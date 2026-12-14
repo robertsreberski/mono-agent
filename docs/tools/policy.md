@@ -192,16 +192,16 @@ for label limits, persistence, and unsupported-destination behavior.
 tools. Only an independently confirmed owner turn in the web console can
 receive them. An extension connection, a successful prerequisite check, or a
 legacy console hint is not permission. Neither reading `mono-agent-browser`
-nor naming the skill grants a tool. Choose **+ → Use Chrome** in web chat or
-select an isolated browser in **Browser options**. Cron, webhook and channel
-turns never receive these tools.
+nor naming the skill grants a tool. On compatible web clients **+ → Agent
+access → Browser** permits lazy use by default. Cron, webhook, voice recording,
+continuation and other channel turns do not get this agent-started access.
 
 - `Browser({ action, … })` uses a web browser, one typed action per call
-  (`open`, `snapshot`, `click`, `fill`, `select`, `press`, `tabs`, …). By
-  default it targets the conversation's tab group in the user's Chrome.
-  A separate isolated turn requires `browser: "isolated"` for every action
-  and uses a fresh browser without the user's logins. A turn cannot switch
-  browsers. It runs `agent-browser`
+  (`open`, `snapshot`, `click`, `fill`, `select`, `press`, `tabs`, …). The
+  agent chooses an offered `browser` on first use: `shared` for signed-in work
+  in the conversation’s Chrome group, `isolated` for a fresh browser without
+  sign-ins. It must name that mode on every action. Calling `BrowserStatus`
+  or `BrowserHandoff` first chooses Chrome. No switching. It runs `agent-browser`
   (`tools.web.fetch.browserCommand`) through the turn's own sandbox, with a
   fresh private session per turn, and takes no selectors, script or cookie
   commands. It refuses to type into password and one-time-code fields: the
@@ -212,8 +212,8 @@ turns never receive these tools.
   never mistaken for its own. Its private session directory is writable from
   the sandbox, so the host signals no process by a pid found there and keeps
   a screenshot only as a fresh, single-link PNG of at most 5 MB. The console
-  shows each step as one Browser card in the conversation; each answer keeps
-  a small structured outcome for that card even when its page text or image
+  shows each step in Activity. Each answer keeps a small structured outcome
+  for the browser card even when its page text or image
   is too large to keep whole (an app-owned tool's `_meta`
   `"mono-agent/retain-structured-content": true`, honoured only for private
   request-scoped servers).
@@ -231,9 +231,9 @@ match), and deny wins. `Browser` runs processes, so it is offered only when
 `mcp__mono-agent-shared-browser__*` does not grant it: name `Browser` (or allow
 everything).
 
-On shared turns only, the app sets `AGENT_BROWSER_CDP` and
-`AGENT_BROWSER_SESSION` (a fresh session name per turn) for foreground `Bash`
-and `Exec`. Shell commands appear separately from the Browser card. The
+Agent-started Chrome gets one private typed-tool grant, never a shell
+environment. Only legacy manual shared dispatches set `AGENT_BROWSER_CDP` and
+`AGENT_BROWSER_SESSION` for foreground `Bash` and `Exec`. The
 [CLI selected for `Browser`](../observability/chrome-extension.md#which-command-does-the-agent-use)
 is not added to `PATH`. A shell command such as `agent-browser --version`
 needs its own `PATH` entry or an explicit executable path. Children

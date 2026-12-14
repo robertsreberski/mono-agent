@@ -7,12 +7,13 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCal
 import { startTuiAdapter } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { createMonoRuntime } from "@mono-agent/turn/host";
-import { confirmWebBrowserTurn, createWebSharedBrowserClient, startWebServer } from "@mono-agent/web";
+import { confirmWebAgentEntry, confirmWebBrowserTurn, createWebSharedBrowserClient, startWebServer } from "@mono-agent/web";
 import { afterEach, expect, it } from "vitest";
 import { browserTurnOperator } from "../channels/browser-intent.js";
 import { createConfiguredAgentResponderForApp } from "../composition/configured-agent.js";
 import { acquireAgentRootOwnership, releaseAgentRootOwnershipWhenIdle } from "../durable-state/agent-root-coordinator.js";
 import { attestProcessJobsRootRegistrySnapshot, loadProcessJobsRootRegistryProtection } from "../process-jobs/process-jobs-root-registry.js";
+import { createAgentEntryRuntimeExtension } from "../request-tools/agent-entry.js";
 import { createBrowserReadiness } from "../request-tools/browser-readiness.js";
 import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
 
@@ -55,6 +56,8 @@ it.skipIf(process.env.BROWSER_SEND_SMOKE !== "1")("sends from a verified Chrome 
   const command = process.env.AGENT_BROWSER_BIN ?? "agent-browser";
   const browserExtension = createSharedBrowserRuntimeExtension({ ...options, browserCommand: command, browserCli: { hostEnv },
     createClient: scope => createWebSharedBrowserClient(scope, { stateDir }),
+    agentEntry: createAgentEntryRuntimeExtension({ ...options, config, browserCommand: command, browserCli: { hostEnv },
+      createClient: scope => createWebSharedBrowserClient(scope, { stateDir }) }),
   });
   const responder = await createConfiguredAgentResponderForApp({ config, cwd: root, runtime,
     runtimeOptions: { piResolvedModels: models },
@@ -67,7 +70,9 @@ it.skipIf(process.env.BROWSER_SEND_SMOKE !== "1")("sends from a verified Chrome 
       try { await attestProcessJobsRootRegistrySnapshot(snapshot, workspace); return lease; }
       catch (error) { lease.releaseAfterSettlement(); throw error; }
     } }),
-    browserIntent: browserTurnOperator(sourceId, (scope, phase) => confirmWebBrowserTurn(scope, phase, { stateDir })),
+    browserIntent: browserTurnOperator(sourceId, (scope, phase) => confirmWebBrowserTurn(scope, phase, { stateDir }), undefined, {
+      verify: (scope, step) => confirmWebAgentEntry(scope, step, { stateDir }),
+    }),
   });
   cleanup.push(() => operator.stop());
   const startedAt = new Date(performance.timeOrigin).toISOString();
@@ -93,7 +98,7 @@ it.skipIf(process.env.BROWSER_SEND_SMOKE !== "1")("sends from a verified Chrome 
     const text = typeof content === "string" ? content : content.map(part => part.type === "text" ? part.text : "").join("");
     turns.push({
       tools: getCurrentTools(messages).map(tool => tool.name).filter(name => name.includes("Browser")).sort(),
-      disclosed: text.includes('"Browser":{"available":true}'),
+      disclosed: text.includes('"Browser":{"available":true,"reason":"starts_on_first_use"}'),
       previousReply: messages.some(message => message.role === "assistant" && JSON.stringify(message.content).includes("Checked the example page.")),
     });
   };
@@ -102,7 +107,7 @@ it.skipIf(process.env.BROWSER_SEND_SMOKE !== "1")("sends from a verified Chrome 
     if (last?.role !== "toolResult" || last.isError || last.toolCallId !== id || last.toolName !== "Browser") return "";
     return last.content.map(part => part.type === "text" ? part.text : "").join("");
   };
-  const action = (name: string, extra = {}) => fauxAssistantMessage([fauxToolCall("Browser", { action: name, ...extra }, { id: name })]);
+  const action = (name: string, extra = {}) => fauxAssistantMessage([fauxToolCall("Browser", { action: name, browser: "shared", ...extra }, { id: name })]);
   const reply = (text: string) => fauxAssistantMessage([fauxText(text)]);
   let listing = "", selection = "", snapshot = "";
   faux.setResponses([

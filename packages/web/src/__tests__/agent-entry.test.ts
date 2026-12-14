@@ -266,6 +266,25 @@ describe("agent entry in the console", () => {
     finish(3);
   });
 
+  it("ends Chrome immediately on independent grant loss, not the computer or response", async () => {
+    const { service, thread, turns } = await start({ chrome: true });
+    service.submit(thread.id, send({ agentEntry: { browser: "auto-with-chrome", computer: "auto" } }) as never, browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = scopeOf(turns[0]!);
+    entryStep(service, scope, "claim");
+    entryStep(service, scope, "activate", "computer");
+    entryStep(service, scope, "bind", "computer");
+    const browser = { ...scope, capability: "browser", mode: "shared" };
+    service.agentEntryRequest({ ...browser, phase: "activate" });
+    const grant = service.mintAgentEntry({ ...browser, client: "tool" });
+    service.agentEntryRequest({ ...browser, phase: "bind" });
+    relays.at(-1)!.revoke(grant.capability);
+    expect(service.thread(thread.id).thread.agentAccess).toMatchObject({ browserEnd: { mode: "shared", reason: "unavailable" }, computer: { state: "active" } });
+    expect(() => service.agentEntryRequest({ ...browser, phase: "use" })).toThrow();
+    entryStep(service, scope, "use", "computer");
+    finish(0);
+  });
+
   it("allows an explicit isolated choice without granting Chrome, and does not switch on disconnect", async () => {
     const { service, thread, turns } = await start({ chrome: true });
     service.submit(thread.id, send({ agentEntry: { browser: "auto-with-chrome" } }) as never, browserInstance);

@@ -1405,10 +1405,9 @@ including when `PATH` is unset or cannot be searched completely. Only the
 included copy is selected by verified absolute path and rechecked for each
 launch. A refused copy launches nothing. See [CLI setup](https://docs.mono-agent.dev/observability/chrome-extension/).
 
-In web chat choose **+ → Use Chrome**, then ask in ordinary language. The
-verified side panel starts selected. Share an existing tab separately; use
-**+ → Browser options** for isolated mode. Neither skill installation nor
-the `$mono-agent-browser` reference is required for the typed tool.
+In web chat or the Chrome side panel, ask normally. **+ → Agent access →
+Browser** permits on-demand use by default. Share existing tabs separately.
+Neither skill installation nor `$mono-agent-browser` is required.
 
 A diagnostic is not permission. This agent ignores legacy automatic schema-1
 browser hints. Without the new [operator dispatch](../channel-operator/README.md)
@@ -1418,15 +1417,18 @@ chat works but cannot grant these tools. Upgrade both ends together.
 `channels/browser-intent.ts` claims a one-use dispatch with the live console
 and carries it by original request metadata identity, never by prompt text,
 conversation history, a skill, extension presence or a serialized hint.
-`request-tools/shared-browser.ts` runs after the protected request overlays.
-It checks the configured allowlist, additional denials, sandbox and network,
-then probes the same trusted absolute executable used by the typed tool. It
-rechecks ordered PATH selection after preparation, including earlier misses.
-For shared Chrome it needs separate commands and tool grants. Foreground
-`Bash` and `Exec` get `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION`
-(`mono-<16 hex>`, fresh per turn). The private MCP server and final owner
-confirmation must succeed before inference. Refusal fails the turn and
-revokes partial grants, not a retry as plain chat or a different browser.
+For negotiated agent entry, `request-tools/agent-entry.ts` declares a private
+server but runs no CLI until the first valid call. Policy, additional denials,
+sandbox and network determine offered modes. The first action chooses shared
+Chrome for signed-in tasks in this chat’s group, or isolated for other work.
+Status and handoff choose Chrome. One serial queue covers activation, trusted
+CLI lookup and version probe, executable recheck, owner confirmation and
+each action. Chrome gets a single revocable typed-tool grant, never a shell
+environment. A refused start leaves the text turn usable; there is no fallback.
+
+Only legacy manual shared dispatches require separate command and tool grants
+before inference. Foreground `Bash` and `Exec` then get `AGENT_BROWSER_CDP`
+and `AGENT_BROWSER_SESSION`. A failed manual binding refuses the dispatch.
 
 The same server offers the typed `Browser` tool (`request-tools/browser-tool.ts`,
 `browser-actions.ts`, `browser-cli.ts`) where `Bash` or `Exec` is allowed and
@@ -1439,7 +1441,7 @@ only the typed tool, without a relay grant or shared environment. Before acting 
 the page and tab, that the user is not driving it, and that a field to fill is
 not a password or one-time code. Each result carries a bounded schema-1
 `structuredContent` (action, readable summary, tab host and title, error code)
-that the console's Browser card reads; typed text never appears in it or in
+that the console’s individual Activity rows and session card read. Typed text never appears in it or in
 errors. Cleanup revokes the capabilities before closing the sessions.
 
 Shared turns can also receive these independently [policy-controlled tools](../../docs/tools/policy.md#browserstatus-and-browserhandoff):
@@ -1779,11 +1781,10 @@ host binding (`createLazyMcpBinding` from `@mono-agent/turn/host`), and the
 driver starts only on the first call, after the console confirms and shows
 it; every call, the first included, is re-confirmed, and the binding opens at
 most once per request (a retry attempt or the driver exiting ends access
-instead of starting a second driver). The same holds for an isolated
-`Browser` tool (never shared Chrome, no Chrome grant or Bash CDP environment;
-a failed page action is an ordinary tool error, while a refused or lost
-console check ends access). Other web turns (older clients, voice
-recordings, wakes and their children) get neither, while terminal and peer
+instead of starting a second driver). Browser entry can independently offer
+isolated or connected Chrome without a Bash CDP environment. A failed page
+action is an ordinary tool error; losing owner confirmation ends access.
+Unarmed requests (such as wakes and their children) get neither, while terminal and peer
 operator clients and other channels keep the configured server. See
 [Computer use](../../docs/tools/computer-use.md) for installation,
 OS grants, privacy, and safe unattended-operation limits.

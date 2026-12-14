@@ -124,7 +124,8 @@ export class AgentEntry {
     this.checkScope(body, 3);
     if (!this.relay || body.client !== "tool" || body.capability !== "browser" || body.mode !== "shared"
       || !this.sharedLive(false) || this.slots.get("browser")?.state !== "starting" || this.grant !== undefined) throw agentEntryRefused();
-    const result = this.relay.mint({ threadId: this.fence.threadId, sourceId: this.fence.sourceId, turnId: this.turnId }, "tool");
+    const result = this.relay.mint({ threadId: this.fence.threadId, sourceId: this.fence.sourceId, turnId: this.turnId }, "tool",
+      () => { if (this.grant) this.end("browser"); });
     if (result.status !== "connected") throw agentEntryRefused();
     this.grant = result.capability;
     return result;
@@ -210,8 +211,9 @@ export class AgentEntry {
 
   private revoke(): void {
     if (!this.grant) return;
-    this.relay?.revoke(this.grant);
+    const grant = this.grant;
     delete this.grant;
+    this.relay?.revoke(grant);
   }
 
   private end(capability: AgentEntryCapability, reason: NonNullable<WebAgentAccess["browserEnd"]>["reason"] = "unavailable"): void {

@@ -1882,30 +1882,24 @@ Type `/` in an empty composer to open the keyboard-friendly command popover for 
 
 ## Shared Chrome
 
-With the [mono-agent for Chrome](/observability/chrome-extension/) extension
-connected to this console, a turn you type in a web conversation can drive
-your own Chrome. Each conversation gets its own tab group, and the agent's
-`Browser` tool (and `agent-browser` commands) reach it through the console.
-Install the extension from **Settings → Console → Chrome extension**.
+Ask normally in an ordinary web chat or the Chrome side panel. With
+**+ → Agent access → Browser** checked (the default on compatible versions),
+the agent can start a browser without asking first when it helps. Connected
+Chrome can use your sign-ins, but only in this chat’s tab group. Share an
+existing page separately. For other tasks the agent can choose an isolated
+browser without sign-ins. The first use locks the mode for the response.
+Installing or reading a skill doesn't grant access. Check the extension
+and agent in **Settings → Console → Chrome extension**.
 
-Each turn's browser work shows as one **Browser** card: where (Chrome on your
-computer, or an isolated browser), its latest steps, and whether the agent
-needs you, with Done and Cancel, **Show tab** on a computer, and an
-on-demand, timestamped screenshot of that tab that is never saved. See
-[the Browser card](/observability/chrome-extension/#the-browser-card).
-
-Choose **+ → Use Chrome** before sending in ordinary web chat. The verified
-extension panel starts with Chrome selected only when Chrome is connected
-and the agent supports it. If Chrome disconnects, reconnect or remove
-**Use Browser ×** above your files to send without it. Sharing a tab is separate.
-**+ → Browser options** shows connection status and lets you choose an
-isolated browser without your logins. There is no automatic fallback. Skills stay in **Browse skills**. Reading
-`mono-agent-browser` does not enable access.
+One [Browser card](/observability/chrome-extension/#the-browser-card) above
+the composer shows this chat’s current session, not a global connection
+badge. Expand it for tab titles, host names, exact-tab focus and on-demand
+screenshots. Each action stays in **Activity**. The card stays compact while
+the chat’s Chrome group has tabs; an isolated summary lasts until the next turn.
 
 Choose **+ → Use Computer** to give one message, and the follow-ups you send
 while it stays selected, the agent's configured desktop tools
-(`tools.computerUse`). It's independent of Use Chrome: either, both or neither
-can be selected, and a message never falls back from one to the other. The
+(`tools.computerUse`). This is independent of browser access. The
 choice applies to this chat in this window until you remove **Use Computer ×**
 or reload. It appears only for agents that support it, and explains when the
 console or agent is offline or desktop control isn't set up. Selecting it makes
@@ -1913,30 +1907,27 @@ no request and starts nothing. Messages sent without it don't get the desktop
 tools up front, and wake-ups and background work never get them. See
 [Computer use](/tools/computer-use/#choose-desktop-control-for-a-web-message).
 
-When you leave these unselected, the agent may start an **isolated browser**
-(never your Chrome or its logins) or, if desktop control is set up, use this
-computer itself when it needs to. Nothing starts until it does, and only
-where the console can run it. While one is starting or in use, a status above
-the message box says so and that the agent started it, with **Stop** to end
-it for the rest of the response: the next action is refused, and one already
-running finishes. It never restarts in that response, and follow-ups queue
-as new messages. Other chats show it in their status line. **+ → Agent
-access** lets you turn off **Isolated browser** or **This computer** for new
-messages in that chat; it's a preference, not a check that either is ready.
-Voice recordings never let the agent start either. See
+When desktop control is configured but not selected, the agent can also
+start it on demand. The browser card and desktop status have independent
+**Stop** controls for the rest of the response. A step already running may
+have taken effect. The agent cannot restart that tool in the same response.
+Follow-ups queue after access starts. In **+ → Agent access**, turning off
+**Browser** stops agent-started browsing for this chat’s running and queued
+messages as of the moment the console handles Off. It does not revoke access
+for messages accepted later from another window. **This computer**
+controls future messages. Preferences apply only in this chat in this
+window until reload. Voice recordings never enable agent-started access. See
 [Computer use](/tools/computer-use/#when-the-agent-starts-it-itself).
 
 If a send is unconfirmed, check its receipt before sending another draft.
 **Close if unsent** prevents a delayed message from starting if it hasn't
 already arrived. It won't cancel accepted work or send the current draft.
 
-The conversation header shows activity and requests, not idle status:
-
-- **Agent driving**: the agent is working in the tab group.
+The card also shows when Chrome needs your attention:
 - **You're driving**: you took over a tab, and the agent's input there pauses
   until you hand it back or stop for 30 seconds.
-- **Chrome needs you**: the agent asked you to sign in or confirm something
-  (`BrowserHandoff`). Press Done or Cancel here or in the page.
+- **Needs you**: complete sign-in or verification yourself, then press Done
+  or Cancel on the card or in the page. Never send passwords or codes in chat.
 
 Cron and webhook conversations never use shared Chrome. See
 [Tool Policy](/tools/policy/#browserstatus-and-browserhandoff) for the agent's

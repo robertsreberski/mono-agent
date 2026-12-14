@@ -1,7 +1,7 @@
 import { sharedBrowserToolKind, type SharedBrowserToolKind } from "../../src/browser-tools.js";
 
 /**
- * One turn's browser work as one activity card.
+ * Safe browser data for individual Activity rows and the chat session card.
  *
  * Everything here is read from the app-owned shared-browser tools' own calls:
  * the Browser tool's bounded structured result (schema 1), BrowserHandoff's
@@ -69,6 +69,10 @@ function hostOf(url: unknown): string | undefined {
   }
 }
 
+/** Even a page title, summary or handoff reason can itself contain a URL. */
+export const browserLabel = (value: string): string => value.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s<>“”]+/giu, url => hostOf(url) ?? "site");
+export const browserHost = (value: string): string => hostOf(`https://${value}`) ?? "";
+
 /** The Browser tool's schema-1 structured result, or nothing when it is not one. */
 export function browserStep(value: unknown): BrowserStepView | undefined {
   const result = record(value);
@@ -78,10 +82,10 @@ export function browserStep(value: unknown): BrowserStepView | undefined {
   const kind = result.kind === "act" || result.kind === "nav" ? result.kind : "read";
   const error = record(result.error);
   return {
-    browser: result.browser, action: result.action.slice(0, 32), kind, ok: result.ok, summary: result.summary.slice(0, 160),
+    browser: result.browser, action: result.action.slice(0, 32), kind, ok: result.ok, summary: browserLabel(result.summary.slice(0, 160)),
     ...(tab === undefined ? {} : { tab: {
       ...(typeof tab.targetId === "string" ? { targetId: tab.targetId.slice(0, 128) } : {}),
-      title: string(tab.title, 160) ?? "", host: string(tab.host, 253) ?? "",
+      title: browserLabel(string(tab.title, 160) ?? ""), host: browserHost(string(tab.host, 253) ?? ""),
     } }),
     ...(typeof result.tabCount === "number" && Number.isSafeInteger(result.tabCount) && result.tabCount >= 0 ? { tabCount: result.tabCount } : {}),
     ...(typeof result.platform === "string" ? { platform: result.platform.slice(0, 16) } : {}),
@@ -123,7 +127,7 @@ export function browserCallView(part: {
   if (tool === "BrowserHandoff") {
     const outcome = handoffOutcome(part.result);
     return {
-      ...base, ...(typeof args.reason === "string" ? { reason: args.reason.slice(0, 500) } : {}), ...(outcome === undefined ? {} : { outcome }),
+      ...base, ...(typeof args.reason === "string" ? { reason: browserLabel(args.reason.slice(0, 500)) } : {}), ...(outcome === undefined ? {} : { outcome }),
       ...(typeof args.targetId === "string" && args.targetId.length > 0 && args.targetId.length <= 128 ? { targetId: args.targetId } : {}),
     };
   }
@@ -144,33 +148,16 @@ export function browserCallView(part: {
 
 interface FoldablePart { readonly type: string; readonly toolCallId?: unknown; readonly toolName?: unknown }
 
-/**
- * Replace every shared-browser tool call of one message with ONE
- * `data-browser-activity` part, at the position of the first: one stable card
- * per turn that does not move while the turn streams. Other parts keep their
- * order, so the rest of the transcript reads exactly as before.
- */
+/** Reduce each browser call in place. Never move a step across prose or a steer. */
 export function foldBrowserActivity<T extends FoldablePart>(
   parts: readonly T[],
   source: ReadonlyMap<string, Parameters<typeof browserCallView>[0]>,
 ): Array<T | { readonly type: "data-browser-activity"; readonly data: BrowserActivityData }> {
-  const calls: BrowserCallView[] = [];
-  let anchor = -1;
-  const kept: Array<T | null> = parts.map((part, index) => {
+  return parts.map(part => {
     if (part.type !== "tool-call" || typeof part.toolCallId !== "string") return part;
     const view = browserCallView(source.get(part.toolCallId) ?? part);
-    if (view === undefined) return part;
-    calls.push(view);
-    if (anchor < 0) anchor = index;
-    return null;
+    return view ? { type: "data-browser-activity", data: { calls: [view] } } : part;
   });
-  if (anchor < 0) return [...parts];
-  const folded: Array<T | { readonly type: "data-browser-activity"; readonly data: BrowserActivityData }> = [];
-  kept.forEach((part, index) => {
-    if (index === anchor) folded.push({ type: "data-browser-activity", data: { calls } });
-    else if (part !== null) folded.push(part);
-  });
-  return folded;
 }
 
 /** Labels for the OS the extension reports. */
@@ -331,18 +318,4 @@ export function browserCardModel(data: BrowserActivityData, messageRunning: bool
     ...(waiting === undefined ? {} : { waiting }),
     ...(lastTab === undefined ? {} : { lastTab }),
   };
-}
-
-/** The outcome chain the collapsed card shows: what changed, newest last, at most `limit`. */
-export function outcomeChain(model: BrowserCardModel, limit = 3): readonly BrowserHistoryItem[] {
-  const meaningful = model.history.filter((item) => item.kind !== "read" || item.state !== "done");
-  return meaningful.slice(-limit);
-}
-
-/** "Chrome on Mac", "Isolated browser", or both for a turn that used both. */
-export function whereLabel(model: Pick<BrowserCardModel, "modes" | "platform">, livePlatform?: string | null): string {
-  const shared = chromeLabel(livePlatform ?? model.platform);
-  if (model.modes.includes("shared") && model.modes.includes("isolated")) return `${shared} + isolated browser`;
-  if (model.modes.includes("isolated")) return "Isolated browser";
-  return shared;
 }

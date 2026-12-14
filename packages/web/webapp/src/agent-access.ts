@@ -46,7 +46,7 @@ export function agentAccessFor(thread: ThreadSummary | null | undefined): AgentA
   if (!thread || thread.runState.status !== "running" || thread.runState.id === undefined) return undefined;
   noteAgentAccess(thread);
   const best = book.get(keyOf(thread.id, thread.runState.id));
-  return best !== undefined && (best.browser !== undefined || best.computer !== undefined) ? best : undefined;
+  return best !== undefined && (best.browser !== undefined || best.chrome !== undefined || best.browserEnd !== undefined || best.computer !== undefined) ? best : undefined;
 }
 
 /** Tests only: forget every noted projection. */
@@ -56,6 +56,7 @@ export function forgetAgentAccess(): void { book.clear(); }
 export function agentAccessText(access: AgentAccess | undefined): string | undefined {
   if (access === undefined) return undefined;
   const parts = [
+    ...(access.chrome ? [access.chrome.state === "starting" ? "starting Chrome" : "using Chrome"] : []),
     ...(access.browser ? [access.browser.state === "starting" ? "starting an isolated browser" : "using an isolated browser"] : []),
     ...(access.computer ? [access.computer.state === "starting" ? "starting desktop control" : "using this computer"] : []),
   ];

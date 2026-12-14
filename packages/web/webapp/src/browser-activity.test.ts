@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { browserCardModel, browserCallView, foldBrowserActivity, outcomeChain, whereLabel, type BrowserActivityData } from "./browser-activity";
+import { browserCardModel, browserCallView, foldBrowserActivity, chromeLabel, type BrowserActivityData } from "./browser-activity";
 import { clusterToolCalls } from "./activity-clustering";
 
 const step = (action: string, summary: string, extra: Record<string, unknown> = {}) => ({
@@ -14,7 +14,7 @@ const browser = (id: string, args: Record<string, unknown>, structuredResult?: u
 });
 
 describe("browser activity folding", () => {
-  it("folds every shared-browser call of a turn into one card at the first, keeping everything else in order", () => {
+  it("keeps each browser call in Activity in its original position", () => {
     const parts = [
       { type: "text", text: "Looking." },
       browser("b1", { action: "open", url: "https://shop.example/checkout?token=secret" }, step("open", "Opened “Checkout”")),
@@ -25,15 +25,24 @@ describe("browser activity folding", () => {
     ];
     const folded = foldBrowserActivity(parts, new Map());
     expect(folded.map((part) => part.type === "tool-call" ? (part as { toolCallId: string }).toolCallId : part.type))
-      .toEqual(["text", "data-browser-activity", "x1", "o1"]);
-    const data = (folded[1] as { data: BrowserActivityData }).data;
+      .toEqual(["text", "data-browser-activity", "x1", "data-browser-activity", "data-browser-activity", "o1"]);
+    const data = { calls: folded.flatMap(part => "data" in part ? part.data.calls : []) };
     expect(data.calls.map((call) => call.toolCallId)).toEqual(["b1", "b2", "h1"]);
     // What the card may see: no typed text, no URL path or query.
     expect(JSON.stringify(data)).not.toMatch(/morgan-private|token=secret|checkout\?/u);
     // Bash agent-browser stays an ordinary row; nothing was parsed from its command.
     expect(folded[2]).toBe(parts[2]);
     // Clustering still sees the remaining tool calls as before.
-    expect(clusterToolCalls(folded as never)).toHaveLength(4);
+    expect(clusterToolCalls(folded as never)).toHaveLength(6);
+  });
+
+  it("keeps only site names from URLs embedded in page titles, results and handoff requests", () => {
+    const title = "See https://someone@example.test/path?private#fragment";
+    const call = browserCallView(browser("open", { action: "open" }, step("open", title, { tab: { title, host: "example.test/path?private" } })));
+    expect(call?.step?.tab).toEqual({ title: "See example.test", host: "example.test" });
+    expect(call?.step?.summary).toBe("See example.test");
+    const handoff = browserCallView({ toolCallId: "handoff", toolName: "BrowserHandoff", args: { reason: `${title} or file:///private` } });
+    expect(handoff?.reason).toBe("See example.test or site");
   });
 
   it("leaves a turn without shared-browser calls untouched", () => {
@@ -52,9 +61,9 @@ describe("browser card model", () => {
       browserCallView(browser("b3", { action: "select" }, step("select", "Selected an option in “Delivery”"))),
       browserCallView({ toolCallId: "h1", toolName: "BrowserHandoff", args: { reason: "Sign in to the shop in Chrome, then press Done." }, status: "running" }),
     ]), true);
-    expect(whereLabel(model)).toBe("Chrome on Mac");
+    expect(chromeLabel(model.platform)).toBe("Chrome on Mac");
     expect(model.tabCount).toBe(2);
-    expect(outcomeChain(model).map((item) => item.text)).toEqual(["Opened “Checkout”", "Selected an option in “Delivery”", "Waiting for you"]);
+    expect(model.history.map((item) => item.text)).toEqual(["Opened “Checkout”", "Read the page", "Selected an option in “Delivery”", "Waiting for you"]);
     expect(model.waiting).toEqual({ toolCallId: "h1", reason: "Sign in to the shop in Chrome, then press Done." });
     expect(model.lastTab).toEqual({ targetId: "T1", title: "Checkout", host: "shop.example" });
     expect(model.running).toBe(true);
@@ -78,8 +87,7 @@ describe("browser card model", () => {
       // A call its ended turn never finished is not shown as still working.
       ["Click: didn't finish", "failed"],
     ]);
-    expect(whereLabel(model)).toBe("Chrome on Mac + isolated browser");
-    expect(whereLabel(browserCardModel(data([browserCallView(browser("i", { action: "open", browser: "isolated" }, step("open", "Opened", { browser: "isolated", platform: undefined })))]), false))).toBe("Isolated browser");
+    expect(model.modes).toEqual(["shared", "isolated"]);
   });
 
   it("shows every status check and every call without an outcome for what it was, never as a success it cannot know", () => {

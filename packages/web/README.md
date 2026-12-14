@@ -354,8 +354,9 @@ submission/receipt path. Send continues for its frozen conversation when you
 navigate elsewhere or hide the app. Failed or interrupted preparation keeps a separate pending message with
 **Retry** and **Remove**, without overwriting newer drafts. These actions
 appear only when recovery is available, not during capture or preparation.
-If the original browser choice differs from the current one, the recovery
-card explains which choice applies to the recording. Retry retranscribes
+Recordings do not enable browser access. For older messages with a positive
+browser selection, check the receipt only; review and send a fresh message
+if needed. For supported messages, Retry retranscribes
 preparation failures; **Check / retry send** reuses the exact prepared
 payload/settings/UUID for a possibly accepted send, without retranscription.
 
@@ -1490,24 +1491,18 @@ This returns the existing receipt or atomically claims the unused UUID as
 rejected, so an overtaken POST cannot arrive later and start a second turn.
 It neither submits the draft nor cancels accepted work. No new schema is
 required. Saved voice attempts instead use their own locked receipt flow;
-an explicit browser retry checks the current agent before rebinding the
-same destination, payload, mode and UUID to its fresh instance.
+legacy attempts with an explicit browser selection are receipt-only. Never
+repost them under new authority or rewrite the saved UUID. New recordings
+use `browserMode: "off"` and no `agentEntry`.
 
-**+** (Add files and tools) → **Use Chrome** starts off in the web composer.
-It becomes available when the console confirms a compatible Chrome connection
-and the online agent advertises browser submission and check support. Only a
-side-panel embed whose immediate parent origin matches bootstrap's extension
-allowlist defaults to Chrome, and only if those checks pass at the start.
-A URL flag alone never enables it. The choice is per conversation and window;
-recorded drafts retain their own mode for explicit retries. A positive Send
-checks the selected agent's prerequisites (locally) and, for shared mode,
-Chrome's connection. A failed check keeps the draft. The control doesn't
-share the current tab. Choose isolated mode separately in **+ → Browser options**.
-Remove **Use Browser ×** or **Isolated ×** above the attachments to turn it off for
-future messages. Losing the connection leaves Chrome selected and blocks Send
-until you reconnect, switch browsers or turn it off.
+The web composer and verified side panel send `browserMode: "off"` (no
+manual browser selection). There is no preflight. Use **Settings → Console
+→ Chrome extension** for diagnostics. **+ → Agent access → Browser** is on
+by default. Turning it off stops current agent-started browsing and disables
+it for new sends in this chat in this window until re-enabled or reloaded.
+Sharing an existing tab is separate.
 
-Positive turns require a human send in an ordinary web conversation and a
+Legacy explicit browser turns require a human send in an ordinary web conversation and a
 [one-use operator dispatch and owner check](./BROWSER-RELAY.md#agent-endpoint).
 `metadata.web.sharedBrowser: { schema: 2, mode }` is only a hint. Shared needs
 live Chrome; isolated needs the extension to have connected since startup
@@ -1519,21 +1514,19 @@ browser support. Upgrade both ends for positive sends.
 
 #### Agent-started access
 
-In an ordinary owner message where the user left a capability unselected, the
-agent may start it itself: the **isolated browser only** (never the user's
-Chrome, a tab group, a Chrome grant or a shell CDP environment) and, when
-`tools.computerUse` is configured, desktop control. Bootstrap advertises
-`browserExtension.agentEntryVersion: 1` and the live agent `agentEntry:
-{ version: 1 }`. Only then does a composer submission carry
-`agentEntry: { browser?: "auto" | "off", computer?: "auto" | "off" }` with
-`X-Mono-Browser-Instance`: `auto` is the neutral default, `off` an explicit
-Off. A capability is either selected or left to the agent, never both (400),
-and `/turns`, `/submissions` and live input reject the field. When present,
-its canonical bits join the submission hash; absent keeps older hashes.
-Ineligible requests (older agent, unconfigured desktop, a console that has
-not seen the extension for the isolated browser, a stale instance) run the
-message unarmed instead of refusing it. Recorded (voice) sends, steering,
-wakes, cron, webhooks and continuations never carry it.
+The agent can use a browser without asking first whenever helpful on an
+eligible owner message. Bootstrap must advertise `browserExtension.agentEntryVersion: 1`
+and the verified agent `agentEntry: { version: 1 }`. Composer submissions can
+then carry `agentEntry: { browser?: "auto" | "off", computer?: "auto" | "off" }`
+with `X-Mono-Browser-Instance`. Browser `auto` remains isolated only. When
+`browserExtension.chromeEntryVersion: 1` and `agent.chromeEntry.version: 1`
+are both present, the web client sends `browser: "auto-with-chrome"` instead.
+Shared access requires the same live extension connection from acceptance
+through use. An unsent request that loses that connection can offer isolated
+only. All browser entry needs an extension seen since startup. Stale or
+ineligible neutral sends run without that access. Voice recordings, steering,
+wakes, cron, webhooks and continuations never carry it. Desktop control
+requires `tools.computerUse` and is independent.
 
 The console sends the eligible bits to the operator with a fresh one-use
 `entryId`, outside metadata (`metadata.web.agentEntry` is only a hint).
@@ -1547,26 +1540,39 @@ final for the turn, and the host reports `abandon` (best effort) when its
 own step failed or what it started is gone; nothing reconnects, starts a
 second driver or replays an action. Once something started, steering stays
 closed for the rest of the turn (also after Stop, matching the agent), and an
-explicit Off sent meanwhile refuses a capability that has not started. Each
-neutral message keeps its own eligibility in memory only: a steer that races
+explicit Browser Off also revokes active access and strips browser eligibility
+from queued neutral messages in this chat. A process-job wake never steers
+into a turn offered Chrome, even before first use. Desktop Off sent meanwhile
+refuses only a capability not yet started. Each neutral message keeps its own
+eligibility in memory only: a steer that races
 an activation and queues keeps it, a delivered steer drops it, nothing is
 upgraded, and after an agent or console change it runs unarmed.
 
-`WebThread.agentAccess: { turnId, revision, browser?, computer? }` is a live,
+`WebThread.agentAccess: { turnId, revision, browser?, chrome?, browserEnd?, computer? }` is a live,
 unstored projection (`state: "starting" | "active"`, `origin: "agent"`); a
 lower `revision` for the same turn is stale. `POST
 /api/v1/threads/:id/agent-access/stop` with an exact Origin and `{ turnId,
 capability }` stops one capability for the rest of that turn and returns
-`{ stopped, thread }` (`stopped: false` when nothing of that turn was starting
-or active); it is in the published console API contract. The next action is
-refused; an action already running finishes. The composer's Stop still
+`{ stopped, thread }`. Stop can also disarm an idle slot. On consoles
+advertising `chromeEntryVersion: 1`, Browser Off sends `{ capability: "browser",
+off: true }` to that route **without a turn ID**. The server revokes
+agent-started browser access for every message it has already accepted in
+this chat, including queued messages and a response promoted while Off was
+in flight. It neither revokes Computer nor blocks messages accepted later.
+The window remembers Off for future sends; a late receipt must not repeat
+the thread-wide request. Older consoles support only exact-turn Stop.
+Duplicate JSON keys are rejected for both forms. Both browser modes use
+`capability: "browser"`; `browser` denotes isolated, `chrome` shared, and
+`browserEnd` records a terminal reason. An action already sent may have taken effect. The composer's Stop still
 cancels the whole response. Clients keep the newest projection seen per
 thread and turn, so a stale read, a late Stop answer or a reconnect cannot
 bring access back. This governs the agent's tools only: the desktop driver
 keeps its own OS permissions, and it is not an OS sandbox.
 
-A bound shared turn gets separate commands and typed tool capabilities on the
-loopback ingress. The agent's CDP client connects to
+The agent chooses one mode for the response on first use. Status and handoff
+choose shared Chrome. Lazy shared entry gets a single typed tool grant and
+no shell environment. Only legacy manual shared turns get separate commands
+and typed tool capabilities. The agent's CDP client connects to
 `ws://127.0.0.1:<ingress port>/internal/v1/browser/<capability>/cdp`. Setting
 `AGENT_BROWSER_CDP` and `AGENT_BROWSER_SESSION` is enough for an unchanged
 `agent-browser` CLI. When the turn ends, is cancelled or its conversation is
@@ -1591,13 +1597,10 @@ reconnects to list it behind its own tabs and selects it explicitly.
 
 `GET /api/v1/browser/status` and the `browser.changed` event report the
 connection, each group's tab counts and driver, and waiting handoffs. The
-composer's **Browser options** shows the connection and tab counts. The
-conversation header shows only activity and waiting handoffs:
-- Agent driving;
-- You're driving;
-- Chrome needs you, with Done and Cancel.
-
-Cron and webhook conversations never show a chip. See
+session card above the composer shows this chat’s current action, takeover,
+and handoff with Done and Cancel. It persists while the Chrome group has tabs,
+not merely while Chrome is connected. Isolated summaries last until the next
+turn. Each tool action remains in Activity. Trigger chats show no card. See
 [BROWSER-RELAY.md](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/BROWSER-RELAY.md)
 for the extension protocol, the CDP rules and the agent endpoints.
 
@@ -1869,8 +1872,9 @@ Migration 48 adds one nullable checked `live_inputs.browser_mode` column.
 Old rows remain off (`NULL`). Only `shared` and `isolated` are stored, never
 credentials. Positive queued turns need their original in-memory connection
 fence; after a restart they fail visibly instead of replaying on another
-browser. Older binaries refuse schema 48. Roll back only by restoring the
-complete pre-upgrade backup with the service stopped.
+browser. Agent entry stores no mode or grant; its eligibility is memory-only.
+Older binaries refuse schema 48. Roll back only by restoring the complete
+pre-upgrade backup with the service stopped.
 
 ### Tool payload storage (schema 47)
 
@@ -2692,7 +2696,7 @@ This loads the built panel in an extension tab in a disposable profile. It
 shares a fictional page, presses Send and follows the protected operator
 request through the configured responder, Pi and private MCP server to the
 real CLI. A scripted provider lists tabs first, selects the shared page by
-its returned tab id and reads it. A second Send with Chrome off checks that
+its returned tab id and reads it. A second Send with Browser off checks that
 browser tools disappear in the same session. Only the agent discovery record
 and model responses are scripted; there is no CDP fallback.
 

@@ -104,7 +104,7 @@ requests, even from the owner. An old owner, missing route or failed
 verification stops admission, never retries on v1. The schema-1 hint is
 ignored by the new app. Upgrade both ends together.
 
-Only an accepted positive [composer submission](./README.md#queued-browser-intent-schema-48)
+Only a legacy manual positive [composer submission](./README.md#queued-browser-intent-schema-48)
 can start this exchange. The console sends its fresh, single-use, random
 32-byte `dispatchId` only to the verified operator, outside request metadata.
 Neither an HTTP streaming response nor a queued receipt confirms binding.
@@ -129,30 +129,37 @@ that remains with the agent; the console fails the turn independently.
   handoff and revoke paths remain unchanged. Revoke partial grants on failure
   and all grants when the owning turn ends. Never persist a dispatch or grant.
 
-Agent-started access (an unselected capability the agent starts itself; see
-[the composer contract](./README.md#agent-started-access)) never touches this
-relay or Chrome. It is the isolated browser or desktop control only:
+[Agent-started access](./README.md#agent-started-access) uses a separate
+one-use owner exchange. The protected version-1 entry supports isolated
+browsing and desktop control. Version 2 requires separate Chrome negotiation,
+`browser: "choice"` and the live connection captured at Send.
 
 - `confirmWebAgentEntry` sends `POST /internal/v2/browser/entry` with the owner
-  bearer and the full scope `{ version: 1, sourceId, instance, entryId,
-  browser?: "isolated", computer?: true, threadId, turnId, userMessageId }`
+  bearer and the full scope (v1: `{ version: 1, sourceId, instance, entryId,
+  browser?: "isolated", computer?: true, threadId, turnId, userMessageId }`;
+  v2: the same fields with `version: 2` and required `browser: "choice"`)
   plus `phase` (and `capability` after `claim`). `claim` happens once per
   request; then, per capability, `activate`, `bind`, `use` before every
   action (the first included), or `abandon` when the host's own step failed or
   what it started is gone. Each must match the live owner turn and the current
   operator and connection generations. The only success is the exact
-  `{ version: 1, status: "confirmed", phase, entryId, ... }`; anything else is
-  403 and final for that capability. No endpoint, grant, tab or CDP
-  environment is ever issued.
+  matching confirmation with version, phase and entry ID. Version-2 browser
+  steps after claim also carry and echo `mode: "shared" | "isolated"`.
+  First use locks that mode. A refusal is final for that capability.
+- Only between shared activation and bind, `POST /internal/v2/browser/entry/grant`
+  takes the exact v2 scope, `capability: "browser"`, `mode: "shared"` and
+  `client: "tool"`. One mint, no command grant or shell environment. The
+  endpoint cannot be used before binding. Stop, Off, disconnection, replacement,
+  timeout, failure or turn end revokes it and ends pending handoffs. No replay.
 
 Shared capability use:
 
 - `POST /internal/v1/browser/turns` is retired and refuses issuance even with
-  an owner bearer. V2 grants are issued in order (`commands`, then `tool`),
+  an owner bearer. Manual grants are issued in order (`commands`, then `tool`),
   once each, as `{ status: "connected", endpoint, capability, group: { title } }`.
   Neither endpoint is usable until `bind` confirms both grants are live.
   Only a live human web turn in an ordinary conversation is eligible. Cron,
-  webhook, scheduled wakes, process-job follow-ups and ordinary chat are not.
+  webhook, scheduled wakes, process-job follow-ups and unarmed chat are not.
 - Losing or replacing the extension connection revokes shared grants and
   invalidates queued shared intent. A restored connection needs a new send.
   Isolated mode has no Chrome grant and remains limited to consoles where
@@ -300,7 +307,7 @@ relies on:
   Comments and edits stay in the panel. Crops require per-mark consent and
   stricter privacy checks than quick picks. Adding the reviewed brief uses
   the embedded console's normal uploads, not the relay. It neither shares a
-  tab nor grants an agent access or changes the browser mode.
+  tab nor grants an agent access or changes the chat’s browser preference.
 - **Pick screenshots.** Taken only when the picked tab stayed the active tab
   of its window, on the same load, from before the capture until after it
   (tab switches and loads are counted, so a switch away and back is caught),
@@ -506,10 +513,9 @@ protocol, until a compatible one connects. `replacedAt` lists when recent
 connections (at most five) replaced the one before them; several within a
 minute mean two Chrome profiles, or two copies of the extension, taking turns.
 
-The status carries no tab titles or addresses. The console shows it as a chip in the conversation header: off, on, agent
-driving, you driving, or "Chrome needs you" with Done and Cancel. It shows no
-chip until the browser has once seen the extension connected, and none on
-cron or webhook conversations.
+Status carries no tab titles or addresses. A card above the composer shows
+this chat’s active session or retained group, takeover and waiting requests.
+Connecting Chrome alone never creates a card. Trigger chats never show one.
 
 `driver` is `user` during a take-over, `agent` within 10 s of agent input or
 navigation, and `idle` otherwise.

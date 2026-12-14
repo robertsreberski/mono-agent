@@ -1,13 +1,16 @@
 import { useAuiState, type DataMessagePartProps } from "@assistant-ui/react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { api, ApiError } from "../api";
 import {
-  browserCardModel, outcomeChain, whereLabel,
-  type BrowserActivityData, type BrowserCardModel, type BrowserHistoryItem,
+  browserCardModel, browserLabel, browserHost, browserCallView, chromeLabel,
+  type BrowserActivityData, type BrowserCallView,
 } from "../browser-activity";
+import { useConsoleStore } from "../console-store";
+import type { AgentAccess, ThreadSummary, ThreadDetail as ChatDetail } from "../types";
 import { isSidePanelEmbed } from "../extension-bridge";
-import { BROWSER_CHANGED_EVENT, useSharedChromeStatus } from "../shared-chrome";
+import { useSharedChromeStatus } from "../shared-chrome";
 import { useModalFocus } from "../use-modal-focus";
 import { ActivityRow } from "./ActivityRow";
 import { formatToolDuration } from "./duration";
@@ -46,35 +49,24 @@ function asData(data: unknown): BrowserActivityData {
   return isRecord(data) && Array.isArray(data.calls) ? data as unknown as BrowserActivityData : { calls: [] };
 }
 
-/**
- * One conversation's group, read only while someone looks at it: when the
- * card is expanded or the turn is live. Follows `browser.changed` for this
- * console, re-reading the one thread; never opens a session.
- */
-function useBrowserThread(threadId: string | undefined, enabled: boolean): { readonly detail: ThreadDetail | null; readonly refresh: () => void } {
+/** Coalesce action completions and pushes. A later refresh, close or change
+ * of owner invalidates the response, even if the request ignores abortion. */
+function useBrowserThread(threadId: string, enabled: boolean, status: BrowserStatus | null, action: string) {
   const [detail, setDetail] = useState<ThreadDetail | null>(null);
+  const [failed, setFailed] = useState(false);
   const [version, setVersion] = useState(0);
-  const refresh = useCallback(() => setVersion((value) => value + 1), []);
+  const refresh = useCallback(() => setVersion(value => value + 1), []);
   useEffect(() => {
-    if (!enabled || threadId === undefined) return undefined;
+    if (!enabled) { setDetail(null); return; }
     const controller = new AbortController();
-    void api.browserThread(threadId, controller.signal).then((next) => { if (!controller.signal.aborted) setDetail(next); }, () => undefined);
-    return () => controller.abort();
-  }, [enabled, threadId, version]);
-  useEffect(() => {
-    if (!enabled) return undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const changed = (): void => {
-      if (timer !== undefined) clearTimeout(timer);
-      timer = setTimeout(refresh, 300);
-    };
-    window.addEventListener(BROWSER_CHANGED_EVENT, changed);
-    return () => {
-      if (timer !== undefined) clearTimeout(timer);
-      window.removeEventListener(BROWSER_CHANGED_EVENT, changed);
-    };
-  }, [enabled, refresh]);
-  return { detail: enabled ? detail : null, refresh };
+    const timer = setTimeout(() => {
+      void api.browserThread(threadId, controller.signal).then(next => {
+        if (!controller.signal.aborted) { setFailed(false); setDetail(next); }
+      }, () => { if (!controller.signal.aborted) { setDetail(null); setFailed(true); } });
+    }, 100);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [enabled, threadId, version, status, action]);
+  return { detail: enabled ? detail : null, refresh, failed };
 }
 
 const VIEW_ERRORS: Readonly<Record<string, string>> = {
@@ -90,7 +82,7 @@ const VIEW_ERRORS: Readonly<Record<string, string>> = {
 };
 
 const viewError = (error: unknown): string =>
-  error instanceof ApiError && typeof error.code === "string" ? VIEW_ERRORS[error.code] ?? error.message : "That didn't work. Try again.";
+  (error instanceof ApiError && typeof error.code === "string" ? VIEW_ERRORS[error.code] : undefined) ?? "That didn't work. Try again.";
 
 /** What Chrome said after the user asked to see a tab; it may still be bringing it forward. */
 const focusNote = (result: { readonly active: boolean; readonly windowFocused: boolean }): string =>
@@ -169,40 +161,18 @@ function ScreenshotFigure({ shot, onClose }: { readonly shot: TabScreenshot; rea
   );
 }
 
-/** Which browser a step ran in, said on every step when a turn used both. */
-function ModeTag({ mode }: { readonly mode: BrowserHistoryItem["mode"] }) {
-  if (mode === undefined) return null;
-  return <span className={`browser-tag is-${mode}`}>{mode === "isolated" ? "Isolated" : "Chrome"}</span>;
-}
-
-function HistoryList({ items, mixed }: { readonly items: readonly BrowserHistoryItem[]; readonly mixed: boolean }) {
-  if (items.length === 0) return <p className="browser-empty">No browser steps yet.</p>;
-  return (
-    <ol className="browser-history">
-      {items.map((item) => (
-        <li key={item.id} className={`is-${item.state} is-${item.kind}`}>
-          <span className="browser-history-mark" aria-hidden="true" />
-          <span className="browser-history-text">{item.text}</span>
-          {mixed && <ModeTag mode={item.mode} />}
-          {item.agentScreenshot === true && <span className="browser-tag" title="The agent took this screenshot for itself. It stays in this conversation's record and the agent's context, like any tool image.">Agent's screenshot · kept</span>}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 /** Tabs, on-demand screenshots and focus for the latest card of a conversation whose group is reachable. */
-function LivePanel({ threadId, model, status, canFocus }: {
+function LivePanel({ threadId, read, status, canFocus }: {
   readonly threadId: string;
-  readonly model: BrowserCardModel;
+  readonly read: ReturnType<typeof useBrowserThread>;
   readonly status: BrowserStatus | null;
   readonly canFocus: boolean;
 }) {
-  const { detail, refresh } = useBrowserThread(threadId, true);
+  const { detail, refresh, failed } = read;
   const screenshot = useTabScreenshot(threadId);
   const [note, setNote] = useState<string | null>(null);
   const focusable = canFocus && (status?.extension?.features ?? []).includes("focus");
-  const tabs = detail?.tabs ?? [];
+  const tabs = detail?.connected && detail.sessionOpen ? detail.tabs : [];
   // A tab that left the group takes its picture with it.
   const shotTab = screenshot.shot?.targetId;
   const clearShot = screenshot.clear;
@@ -215,17 +185,18 @@ function LivePanel({ threadId, model, status, canFocus }: {
   };
   return (
     <div className="browser-live">
+      {detail === null && (failed ? <button className="browser-link" onClick={refresh}>Retry loading tabs</button> : <p className="browser-note">Loading tabs…</p>)}
       {detail !== null && !detail.connected && <p className="browser-note">Chrome isn't connected right now.</p>}
       {detail?.connected === true && !detail.sessionOpen && <p className="browser-note">This tab group isn't reachable from the console until an agent uses it again.</p>}
       {tabs.length > 0 && (
         <ul className="browser-tabs" aria-label="Tabs in this conversation's group">
           {tabs.map((tab) => {
-            const name = tab.title.length > 0 ? tab.title : tab.host.length > 0 ? tab.host : "Untitled tab";
+            const name = browserLabel(tab.title) || browserHost(tab.host) || "Untitled tab";
             return (
               <li key={tab.targetId} className={tab.active ? "is-active" : undefined}>
                 <span className="browser-tab-title">{name}</span>
                 <span className="browser-tab-meta">
-                  {tab.host.length > 0 && <span>{tab.host}</span>}
+                  {tab.host.length > 0 && <span>{browserHost(tab.host)}</span>}
                   <span className="browser-tag">{tab.origin === "user" ? "Shared by you" : "Agent"}</span>
                   {tab.active && <span className="browser-tag">Current</span>}
                   {detail?.handoff?.targetId === tab.targetId && <span className="browser-tag is-you">Needs you</span>}
@@ -233,7 +204,7 @@ function LivePanel({ threadId, model, status, canFocus }: {
                 </span>
                 <span className="browser-tab-actions">
                   {focusable && <button type="button" className="browser-link" aria-label={`Show ${name} in Chrome`} onClick={() => focus(tab.targetId)}>Show</button>}
-                  <button type="button" className="browser-link" aria-label={`Take a screenshot of ${name}`} disabled={screenshot.busy} onClick={() => screenshot.take(tab.targetId, tab.title)}>Screenshot</button>
+                  <button type="button" className="browser-link" aria-label={`Take a screenshot of ${name}`} disabled={screenshot.busy} onClick={() => screenshot.take(tab.targetId, name)}>Screenshot</button>
                 </span>
               </li>
             );
@@ -243,195 +214,183 @@ function LivePanel({ threadId, model, status, canFocus }: {
       {note !== null && <p className="browser-note" role="status">{note}</p>}
       {screenshot.error !== null && <p className="browser-note is-error" role="alert">{screenshot.error}</p>}
       {screenshot.shot !== null && <ScreenshotFigure shot={screenshot.shot} onClose={screenshot.clear} />}
-      {model.lastTab === undefined && tabs.length === 0 && detail !== null && <p className="browser-empty">No tabs to show.</p>}
+      {tabs.length === 0 && detail !== null && <p className="browser-empty">No tabs to show.</p>}
     </div>
   );
 }
 
-/** The live card of a running turn: where, what, and whether the agent needs the user. */
-function LiveBrowserCard({ model, threadId }: { readonly model: BrowserCardModel; readonly threadId: string | undefined }) {
-  const { status, apply } = useSharedChromeStatus();
-  const narrow = useMedia(NARROW_MEDIA);
-  const canFocus = useCanFocus();
+/** Restrict observation to the selected response, not the last browser call in history. */
+function sessionCalls(thread: ThreadSummary, detail: ChatDetail | null): BrowserCallView[] {
+  if (!detail || detail.thread.id !== thread.id || detail.thread.sourceId !== thread.sourceId) return [];
+  const messages = detail.messages;
+  const turn = thread.runState.id ?? (thread.runState.status !== "running" ? messages.at(-1)?.turnId : undefined);
+  if (!turn) return [];
+  const calls: BrowserCallView[] = [];
+  for (let i = messages.length - 1; i >= 0 && calls.length < 24; i--) {
+    const message = messages[i]!;
+    if (message.role !== "assistant" || message.turnId !== turn || message.threadId !== thread.id) continue;
+    for (let j = message.parts.length - 1; j >= 0 && calls.length < 24; j--) {
+      const part = message.parts[j]!;
+      if (part.type !== "tool-call") continue;
+      const call = browserCallView(part);
+      if (call) calls.push(call);
+    }
+  }
+  return calls.reverse();
+}
+
+function sessionView(thread: ThreadSummary, access: AgentAccess | undefined, calls: BrowserCallView[], status: BrowserStatus | null) {
+  const running = thread.runState.status === "running";
+  const group = status?.connected ? status.groups.find(item => item.threadId === thread.id) : undefined;
+  const handoff = status?.connected ? status.handoffs.find(item => item.threadId === thread.id) : undefined;
+  const end = access?.browserEnd;
+  const slot = access?.chrome ?? access?.browser;
+  const last = calls.at(-1);
+  const mode = handoff || access?.chrome ? "shared" : access?.browser ? "isolated" : end?.mode ?? last?.step?.browser ?? last?.browser ?? "shared";
+  const shared = mode === "shared";
+  const count = group?.tabCount ?? 0;
+  // A connected extension is not a session. Only Chrome groups outlive a response.
+  if (!handoff && !slot && !end && !count && !(last && (!shared || running))) return;
+  const matching = calls.filter(call => (call.step?.browser ?? call.browser ?? "shared") === mode);
+  const model = browserCardModel({ calls: matching }, running);
+  const latest = model.history.at(-1);
+  const active = !end && (slot !== undefined || (running && (matching.length > 0 || group?.driver === "agent")));
+  const state = handoff ? "Needs you" : end?.reason === "stopped" ? "Stopped" : end?.reason === "unavailable" ? "Unavailable"
+    : end || (shared && status?.connected === false) ? "Disconnected" : shared && !status ? "Status unknown"
+    : shared && group?.driver === "user" ? "You're driving" : slot?.state === "starting" ? "Starting"
+    : active ? "Working" : last ? "Finished" : "Idle";
+  const step = [...matching].reverse().find(call => call.step?.ok && call.step.tab)?.step;
+  const where = shared ? chromeLabel(status?.extension?.platform ?? model.platform) : "Isolated browser";
+  return { threadId: thread.id, where, state, active, shared, handoff, latest, step, end, stop: !!slot,
+    tabCount: shared ? group?.tabCount ?? model.tabCount : step?.tabCount };
+}
+
+type Session = NonNullable<ReturnType<typeof sessionView>>;
+type Feed = ReturnType<typeof useSharedChromeStatus>;
+type Settings = { readonly openSettings?: (() => void) | undefined };
+
+/** A sibling of the jobs shelf, never a job or a transcript part. */
+export function BrowserSessionCard({ runtimeThreadId, openSettings }: Settings & { runtimeThreadId: string | null }) {
+  const store = useConsoleStore();
+  const thread = store.selectedThread;
+  const selected = !!thread && !thread.trigger && !thread.archivedAt && !store.selectionLoading && !store.selectionError
+    && thread.id === runtimeThreadId && thread.id === store.selectedThreadId && thread.sourceId === store.selectedAgentId
+    && store.conversationVisible !== false;
+  const live = store.connection === "live";
+  const feed = useSharedChromeStatus(selected && live);
+  if (!selected) return null;
+  const access = store.agentAccess?.(thread);
+  const view = sessionView(thread, access, sessionCalls(thread, store.detail), live ? feed.status : null);
+  if (!view) return null;
+  const turn = thread.runState.id;
+  const key = JSON.stringify([thread.id, turn, thread.runState.status, view.shared, view.end?.reason, live,
+    feed.status?.extension?.connectedAt, view.handoff?.handoffId]);
+  return <SessionCard key={key} view={view} feed={feed} live={live} openSettings={openSettings}
+    stop={live && turn && view.stop ? () => store.stopAgentAccess(thread.id, turn, "browser") : undefined} />;
+}
+
+function SessionCard({ view, feed, live, stop, openSettings }: Settings & {
+  view: Session; feed: Feed; live: boolean; stop: (() => Promise<boolean>) | undefined;
+}) {
+  const { threadId, where, shared, latest, handoff, end, active, step, tabCount } = view;
+  const state = live ? view.state : "Status unknown";
+  const { status, current, apply } = feed;
   const [open, setOpen] = useState(false);
   const [answering, setAnswering] = useState(false);
-  const [answerError, setAnswerError] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const screenshot = useTabScreenshot(threadId);
-  const headingId = useId();
-  const sheetTitleId = useId();
-  const sheetRef = useRef<HTMLDivElement | null>(null);
-  const closeSheet = useCallback(() => setOpen(false), []);
-  useModalFocus(open && narrow, sheetRef, closeSheet);
-  const shared = model.modes.includes("shared") || model.modes.length === 0;
-  const mixed = model.modes.includes("shared") && model.modes.includes("isolated");
-  // The request is this thread's only waiting one, and this turn is the one waiting.
-  const handoff = model.waiting === undefined || threadId === undefined ? undefined
-    : status?.handoffs.find((item) => item.threadId === threadId);
-  const group = threadId === undefined ? undefined : status?.groups.find((item) => item.threadId === threadId);
-  const connected = status?.connected === true;
-  const disconnected = shared && status !== null && !connected;
-  const driving = group?.driver === "user";
-  const tabCount = group?.tabCount ?? model.tabCount;
-  const where = whereLabel(model, status?.extension?.platform ?? null);
-  // While the agent waits, the tab it asked about, exactly; never the tab
-  // it acted on last instead. A request about the whole group names none.
-  const waitingTarget = model.waiting === undefined ? undefined : handoff?.targetId ?? model.waiting.targetId;
-  const target = model.waiting !== undefined
-    ? waitingTarget === undefined ? undefined : { targetId: waitingTarget, title: model.lastTab?.targetId === waitingTarget ? model.lastTab.title : "" }
-    : model.lastTab;
-  const focusable = shared && connected && canFocus && target !== undefined && (status?.extension?.features ?? []).includes("focus");
-  const viewable = shared && connected && target !== undefined;
-  const state = model.waiting !== undefined ? "needs-you" : disconnected ? "disconnected" : driving ? "you-driving" : "working";
-  const chain = outcomeChain(model);
-
-  // A different tab, or a different request: what was said or shown about the old one goes.
-  const targetId = target?.targetId;
-  const clearShot = screenshot.clear;
-  useEffect(() => {
-    clearShot();
-    setNote(null);
-  }, [clearShot, targetId]);
-  const waitingId = model.waiting?.toolCallId;
-  useEffect(() => { setAnswerError(null); }, [waitingId]);
-
-  const answer = (outcome: "done" | "cancelled"): void => {
-    if (handoff === undefined) return;
-    setAnswering(true);
-    setAnswerError(null);
-    void api.answerBrowserHandoff(handoff.handoffId, outcome).then(apply, () => setAnswerError("Not sent. Try again.")).finally(() => setAnswering(false));
-  };
-  const focus = (): void => {
-    if (threadId === undefined || target === undefined) return;
-    setNote(null);
-    void api.focusBrowserTab(threadId, target.targetId).then((result) => setNote(focusNote(result)), (error: unknown) => setNote(viewError(error)));
-  };
-
-  const answerControls = model.waiting === undefined ? null : (
-    <>
-      <div className="browser-buttons">
-        <button type="button" className="browser-button is-primary" disabled={answering || handoff === undefined} onClick={() => answer("done")}>Done</button>
-        <button type="button" className="browser-button" disabled={answering || handoff === undefined} onClick={() => answer("cancelled")}>Cancel</button>
-      </div>
-      {answerError !== null && <p className="browser-note is-error" role="alert">{answerError}</p>}
-    </>
-  );
-  const details = threadId === undefined ? null : (
-    <>
-      <section className="browser-section" aria-label="Recent browser steps">
-        <h4>Recent steps</h4>
-        <HistoryList items={model.history.slice(-20)} mixed={mixed} />
-        {model.history.length > 20 && <p className="browser-empty">{`${String(model.history.length - 20)} earlier steps are in the transcript's history.`}</p>}
-      </section>
-      {shared && connected && <section className="browser-section" aria-label="Chrome tabs"><h4>{mixed ? "Chrome tabs" : "Tabs"}</h4><LivePanel threadId={threadId} model={model} status={status} canFocus={canFocus} /></section>}
-    </>
-  );
-
-  return (
-    <section className={`browser-card is-${state}`} aria-labelledby={headingId}>
-      <header className="browser-card-head">
-        <Icon name="globe" size={16} className="browser-card-icon" />
-        <strong id={headingId}>{where}</strong>
-        {shared && tabCount !== undefined && tabCount > 0 && <span className="browser-card-count">{`${String(tabCount)} ${tabCount === 1 ? "tab" : "tabs"}`}</span>}
-        <span className={`browser-state is-${state}`} role="status">
-          {state === "needs-you" ? "Needs you" : state === "disconnected" ? "Chrome disconnected" : state === "you-driving" ? "You're driving" : "Working"}
-        </span>
-      </header>
-      {chain.length > 0 && (
-        <ol className="browser-chain" aria-label="Latest steps">
-          {chain.map((item) => <li key={item.id} className={`is-${item.state}`}>{mixed && <ModeTag mode={item.mode} />}{item.text}</li>)}
-        </ol>
-      )}
-      {model.modes.includes("isolated") && <p className="browser-note">{mixed ? "Steps marked Isolated ran in a separate browser: no logins, on the agent's computer, closed when this turn ends, no screenshots from here." : "Isolated browser: no logins, on the agent's computer, closed when this turn ends. No screenshots from here."}</p>}
-      {state === "you-driving" && <p className="browser-note">The agent's input on that tab is paused until you hand it back or stop for 30 seconds.</p>}
-      {disconnected && <p className="browser-note">The agent was told Chrome is away; nothing switches to another browser on its own.</p>}
-      {model.waiting !== undefined && !(open && narrow) && (
-        <div className="browser-needs-you" role="group" aria-label="The agent needs you in Chrome">
-          <p className="browser-reason">{model.waiting.reason}</p>
-          {answerControls}
-        </div>
-      )}
-      <div className="browser-buttons browser-card-actions">
-        {focusable && <button type="button" className="browser-button" onClick={focus}>{mixed ? "Show Chrome tab" : "Show tab"}</button>}
-        {viewable && <button type="button" className="browser-button" disabled={screenshot.busy} onClick={() => screenshot.take(target.targetId, target.title)}>{screenshot.busy ? "Capturing…" : mixed ? "Screenshot Chrome tab" : "Screenshot tab"}</button>}
-        {threadId !== undefined && <button type="button" className="browser-button is-quiet" aria-expanded={open} aria-haspopup={narrow ? "dialog" : undefined} onClick={() => setOpen(!open)}>{open ? "Hide details" : "Details"}</button>}
-      </div>
-      {note !== null && <p className="browser-note" role="status">{note}</p>}
-      {screenshot.error !== null && <p className="browser-note is-error" role="alert">{screenshot.error}</p>}
-      {screenshot.shot !== null && <ScreenshotFigure shot={screenshot.shot} onClose={screenshot.clear} />}
-      {open && !narrow && <div className="browser-details">{details}</div>}
-      {open && narrow && (
-        <div className="browser-sheet-backdrop" onClick={closeSheet}>
-          <div ref={sheetRef} className="browser-sheet" role="dialog" aria-modal="true" aria-labelledby={sheetTitleId} tabIndex={-1} onClick={(event) => event.stopPropagation()}>
-            <header className="browser-sheet-head">
-              <strong id={sheetTitleId}>{`${where}: details`}</strong>
-              <button type="button" className="icon-button" aria-label="Close details" onClick={closeSheet}><Icon name="close" size={16} /></button>
-            </header>
-            {model.waiting !== undefined && (
-              <div className="browser-needs-you" role="group" aria-label="The agent needs you in Chrome">
-                <p className="browser-reason is-full">{model.waiting.reason}</p>
-                {answerControls}
-              </div>
-            )}
-            {details}
-          </div>
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** A finished turn's browser work: one quiet Activity row with the whole history. */
-function SettledBrowserRow({ model, threadId, latest, stepCount, totalMs }: {
-  readonly model: BrowserCardModel; readonly threadId: string | undefined; readonly latest: boolean; readonly stepCount: number; readonly totalMs: number;
-}) {
-  const [open, setOpen] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const narrow = useMedia(NARROW_MEDIA);
   const canFocus = useCanFocus();
-  const chain = outcomeChain(model, 2).map((item) => item.text).join(" → ");
-  const where = whereLabel(model);
-  const live = latest && open && threadId !== undefined && model.modes.includes("shared");
-  return (
-    <ActivityRow
-      status={model.failedCount > 0 && model.history.every((item) => item.state === "failed") ? "failed" : "complete"}
-      label="Browser"
-      summary={`${where} · ${String(stepCount)} ${stepCount === 1 ? "step" : "steps"}${chain.length > 0 ? ` · ${chain}` : ""}`}
-      failed={model.failedCount === 0 ? undefined : `${String(model.failedCount)} failed`}
-      duration={totalMs > 0 ? formatToolDuration(totalMs) : undefined}
-      open={open}
-      onToggle={setOpen}
-      ariaLabel={`Browser: ${where}`}
-    >
-      <div className="activity-payload is-indented browser-settled">
-        <HistoryList items={model.history} mixed={model.modes.includes("shared") && model.modes.includes("isolated")} />
-        {model.modes.includes("isolated") && <p className="browser-note">The isolated browser closed when the turn ended.</p>}
-        {live && <LiveSettledPanel threadId={threadId} model={model} canFocus={canFocus} />}
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const sheetTitleId = useId();
+  const close = useCallback(() => setOpen(false), []);
+  useModalFocus(open && narrow, sheetRef, close);
+  const reachable = shared && live && !!status?.connected && !end;
+  const read = useBrowserThread(threadId, reachable && (open || active || !!handoff), status, `${latest?.id}:${latest?.state}`);
+  const tabs = read.detail?.tabs ?? [];
+  const tab = handoff ? tabs.find(t => t.targetId === handoff.targetId) : tabs.find(t => t.active);
+  const fallback = handoff || end || (shared && !active) ? undefined : step?.tab;
+  const page = tab ?? fallback;
+  const site = page && [browserLabel(page.title), browserHost(page.host)].filter(Boolean).join(" · ");
+  const summary = !live ? "Reconnect to check access" : end || state === "Disconnected" ? "No further browser actions this response"
+    : handoff ? site || "" : state === "You're driving" ? "Paused until you hand back control or stop for 30 seconds"
+    : [latest?.text, site && `${!tab && shared ? "Last known: " : ""}${site}`, !shared && "No sign-ins"].filter(Boolean).join(" · ");
+  const answer = (outcome: "done" | "cancelled") => {
+    if (!handoff || current() !== status) return;
+    setAnswering(true);
+    setProblem(undefined);
+    void api.answerBrowserHandoff(handoff.handoffId, outcome).then(next => {
+      if (current() === status) apply(next);
+      else if (current()?.handoffs.some(item => item.handoffId === handoff.handoffId)) feed.retry();
+    }, () => setProblem("Not sent. Try again.")).finally(() => setAnswering(false));
+  };
+  const controls = <>
+    {handoff && <div className="browser-needs-you" role="group" aria-label="The agent needs you in Chrome">
+      <p className="browser-reason">{browserLabel(handoff.reason)}</p>
+      <div className="browser-buttons">
+        <button type="button" className="browser-button is-primary" disabled={answering} onClick={() => answer("done")}>Done</button>
+        <button type="button" className="browser-button" disabled={answering} onClick={() => answer("cancelled")}>Cancel</button>
       </div>
-    </ActivityRow>
-  );
+    </div>}
+    {problem && <p className="browser-note is-error" role="alert">{problem}</p>}
+  </>;
+  const stopButton = stop && <button type="button" className="agent-access-stop" aria-label="Stop browser for this response"
+    disabled={stopping} onClick={() => {
+      setStopping(true);
+      setProblem(undefined);
+      void stop().catch(() => setProblem("Couldn’t confirm the stop. Try again or stop the response.")).finally(() => setStopping(false));
+    }}>{stopping ? "Stopping…" : "Stop"}</button>;
+  const details = <>
+    {summary && <p className="browser-note">{summary}</p>}
+    {reachable && <LivePanel key={JSON.stringify(tabs.map(t => [t.targetId, t.active]))} threadId={threadId} read={read} status={status} canFocus={canFocus} />}
+    {!shared && <p className="browser-note">Separate browser on the agent’s computer. Closes when this response ends.</p>}
+    {live && feed.failed && shared && <button className="browser-link" onClick={feed.retry}>Retry Chrome status</button>}
+    {openSettings && shared && <button type="button" className="browser-link" onClick={() => { close(); openSettings(); }}>Chrome settings</button>}
+  </>;
+  const tone = handoff ? "needs-you" : state === "You're driving" ? "you-driving" : end || state === "Disconnected" ? "disconnected" : active ? "working" : "quiet";
+  return <section className={`browser-card is-${tone}`} aria-label="Browser session">
+    <div className="browser-card-head">
+      <button type="button" className="browser-toggle" aria-label={`${where}: details`} aria-expanded={open} aria-haspopup={narrow ? "dialog" : undefined} onClick={() => setOpen(!open)}>
+        <Icon name="globe" size={16} className="browser-card-icon" />
+        <strong>{where}</strong>
+        {tabCount !== undefined && tabCount > 0 && <span className="browser-card-count">{tabCount} {tabCount === 1 ? "tab" : "tabs"}</span>}
+        <span className={`browser-state is-${tone}`} role="status">{state}</span>
+        <Icon name="chevron-down" size={14} />
+      </button>
+      {!(open && narrow) && stopButton}
+    </div>
+    {summary && (handoff || active || end || state === "You're driving" || !live) && <div className="browser-summary">{summary}</div>}
+    {!(open && narrow) && controls}
+    {open && !narrow && <div className="browser-details">{details}</div>}
+    {open && narrow && createPortal(<div className="browser-sheet-backdrop" onClick={close}>
+      <div ref={sheetRef} className="browser-sheet" role="dialog" aria-modal="true" aria-labelledby={sheetTitleId} tabIndex={-1} onClick={event => event.stopPropagation()}>
+        <header className="browser-sheet-head">
+          <strong id={sheetTitleId}>{where}: details</strong>{stopButton}
+          <button type="button" className="icon-button" aria-label="Close details" onClick={close}><Icon name="close" size={16} /></button>
+        </header>
+        {controls}{details}
+      </div>
+    </div>, document.body)}
+  </section>;
 }
 
-function LiveSettledPanel({ threadId, model, canFocus }: { readonly threadId: string; readonly model: BrowserCardModel; readonly canFocus: boolean }) {
-  const { status } = useSharedChromeStatus();
-  if (status === null || !status.connected) return <p className="browser-note">Chrome isn't connected right now.</p>;
-  return <LivePanel threadId={threadId} model={model} status={status} canFocus={canFocus} />;
-}
-
-/**
- * The data part a turn's shared-browser calls fold into (see
- * `foldBrowserActivity`): the live card while the turn runs, then one quiet
- * Activity row.
- */
+/** No controls or raw tool payloads in the transcript. */
 export function BrowserActivityPart({ data }: DataMessagePartProps) {
-  const running = useAuiState((state) => state.message.status?.type === "running");
-  const threadId = useAuiState((state) => state.message.metadata.custom?.threadId);
-  const latest = useAuiState((state) => {
-    const assistants = state.thread.messages.filter((message) => message.role === "assistant");
-    return assistants.at(-1)?.id === state.message.id;
-  });
-  const payload = useMemo(() => asData(data), [data]);
-  const model = useMemo(() => browserCardModel(payload, running), [payload, running]);
-  const thread = typeof threadId === "string" ? threadId : undefined;
-  if (running) return <LiveBrowserCard model={model} threadId={thread} />;
-  const totalMs = payload.calls.reduce((sum, call) => sum + (call.executionMs ?? 0), 0);
-  return <SettledBrowserRow model={model} threadId={thread} latest={latest} stepCount={payload.calls.length} totalMs={totalMs} />;
+  const running = useAuiState(state => state.message.status?.type === "running");
+  const call = asData(data).calls[0];
+  if (!call) return null;
+  const item = browserCardModel({ calls: [call] }, running).history[0]!;
+  const mode = item.mode === "isolated" ? "Isolated" : "Chrome";
+  const interrupted = !running && call.status === "running";
+  const failed = interrupted || item.state === "failed" || call.status === "failed";
+  const summary = `${mode} · ${item.text}`;
+  return <ActivityRow label={call.tool} summary={summary} ariaLabel={`${call.tool}: ${summary}`}
+    status={failed ? "failed" : item.state === "done" ? "complete" : "running"}
+    failed={interrupted ? "interrupted" : failed ? "failed" : undefined}
+    badge={item.agentScreenshot ? <span className="browser-tag">Image kept</span> : undefined}
+    duration={call.executionMs === undefined ? undefined : formatToolDuration(call.executionMs)}>
+    <div className="activity-payload is-indented">{summary}{call.step?.tab?.host && ` · ${call.step.tab.host}`}
+      {item.agentScreenshot && <p>Agent screenshot kept in this conversation.</p>}
+    </div>
+  </ActivityRow>;
 }

@@ -22,7 +22,7 @@ vi.mock("./api", async (importOriginal) => {
     api: {
       ...actual.api,
       searchThreads: vi.fn().mockResolvedValue({ hits: [], truncated: false }),
-      browserStatus: vi.fn(),
+      browserStatus: vi.fn(), browserThread: vi.fn().mockResolvedValue(null),
       answerBrowserHandoff: vi.fn(),
     },
   };
@@ -89,7 +89,7 @@ const chatStore = (selectedThread: unknown) => ({
 
 const mount = (selected: unknown = conversation) => {
   storeMock.current = chatStore(selected);
-  return render(<WebRuntimeProvider><Chat onBack={() => undefined} /></WebRuntimeProvider>);
+  return render(<div style={{ height: "100dvh" }}><WebRuntimeProvider><Chat onBack={() => undefined} /></WebRuntimeProvider></div>);
 };
 
 beforeEach(() => {
@@ -106,26 +106,27 @@ afterEach(() => {
 describe.each([
   { label: "desktop", width: 1_440, height: 900 },
   { label: "phone", width: 390, height: 844 },
-])("the shared Chrome chip at the $label viewport", ({ label, width, height }) => {
-  it("shows only who is driving in the conversation header", async () => {
+])("the Chrome session at the $label viewport", ({ label, width, height }) => {
+  it("shows a quiet idle group in the footer and tracks takeover", async () => {
     await page.viewport(width, height);
     vi.mocked(api.browserStatus).mockResolvedValue(status({ groups: [group("idle")] }));
     const { container } = mount();
     await waitFor(() => expect(api.browserStatus).toHaveBeenCalled());
     expect(container.querySelector(".shared-chrome-chip")).toBeNull();
+    expect(await screen.findByText("Idle")).toBeVisible();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await capture(`shared-chrome-${label}-on`);
 
     window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status({ groups: [group("agent")] }) }));
-    expect(await screen.findByRole("status", { name: "Shared Chrome: Agent driving · 2 tabs" })).toBeVisible();
+    expect(await screen.findByText("2 tabs")).toBeVisible();
     await capture(`shared-chrome-${label}-agent-driving`);
 
     window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status({ groups: [group("user")] }) }));
-    expect(await screen.findByRole("status", { name: "Shared Chrome: You're driving · 2 tabs" })).toBeVisible();
+    expect(await screen.findByText("You're driving")).toBeVisible();
     await capture(`shared-chrome-${label}-user-driving`);
 
     window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: status({ connected: false, extension: null }) }));
-    await waitFor(() => expect(document.querySelector(".shared-chrome-chip")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".browser-card")).toBeNull());
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await capture(`shared-chrome-${label}-off`);
   });
@@ -135,30 +136,30 @@ describe.each([
     vi.mocked(api.browserStatus).mockResolvedValue(status({ groups: [group("agent")], handoffs: [handoff] }));
     vi.mocked(api.answerBrowserHandoff).mockResolvedValue(status({ groups: [group("idle")] }));
     mount();
-    const waiting = await screen.findByRole("group", { name: "Agent needs you in Chrome" });
-    expect(waiting).toHaveTextContent(width < 640 ? "Needs you" : "Chrome needs you");
+    const waiting = await screen.findByRole("group", { name: "The agent needs you in Chrome" });
+    expect(waiting).toHaveTextContent(handoff.reason);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await capture(`shared-chrome-${label}-needs-you`);
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(api.answerBrowserHandoff).toHaveBeenCalledWith("handoff-1", "done");
-    await waitFor(() => expect(document.querySelector(".shared-chrome-chip")).toBeNull());
+    expect(await screen.findByText("Idle")).toBeVisible();
   });
 });
 
-describe("when the shared Chrome chip stays away", () => {
+describe("when the Chrome session stays away", () => {
   it("never appears for a console that has not seen the extension, or on cron conversations", async () => {
     vi.mocked(api.browserStatus).mockResolvedValue(status({ connected: false, extension: null }));
     mount();
     await waitFor(() => expect(api.browserStatus).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(document.querySelector(".shared-chrome-chip")).toBeNull();
+    expect(document.querySelector(".browser-card")).toBeNull();
     cleanup();
 
     vi.mocked(api.browserStatus).mockResolvedValue(status({ groups: [group("agent")] }));
     mount(cronThread);
-    await waitFor(() => expect(api.browserStatus).toHaveBeenCalledTimes(2));
+    expect(api.browserStatus).toHaveBeenCalledTimes(1);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(document.querySelector(".shared-chrome-chip")).toBeNull();
+    expect(document.querySelector(".browser-card")).toBeNull();
   });
 
   it("keeps the handoff open and says so when the answer cannot be sent", async () => {
@@ -168,6 +169,6 @@ describe("when the shared Chrome chip stays away", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(api.answerBrowserHandoff).toHaveBeenCalledWith("handoff-1", "cancelled");
     expect(await screen.findByRole("alert")).toHaveTextContent("Not sent. Try again.");
-    expect(screen.getByRole("group", { name: "Agent needs you in Chrome" })).toBeVisible();
+    expect(screen.getByRole("group", { name: "The agent needs you in Chrome" })).toBeVisible();
   });
 });

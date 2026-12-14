@@ -526,9 +526,12 @@ describe("Browser outcomes through the real transport to the card", () => {
     expect(failed).toMatchObject({ status: "failed", structuredResult: { ok: false, error: { code: "password_field_requires_user" } } });
     expect(JSON.stringify(parts.map((part) => part.structuredResult))).not.toContain("fictional-secret");
 
-    const [folded] = card.foldBrowserActivity(parts, new Map(parts.map((part) => [part.toolCallId as string, part])));
-    const model = card.browserCardModel((folded as { data: unknown }).data, false);
-    expect(model.history.map((item) => [item.text, item.state, item.mode ?? null])).toEqual([
+    const folded = card.foldBrowserActivity(parts, new Map(parts.map((part) => [part.toolCallId as string, part])));
+    expect(folded).toHaveLength(parts.length);
+    expect(JSON.stringify(folded)).not.toMatch(/fictional-secret|iVBORw0KGgo/u);
+    const rows = folded.map(row => card.browserCardModel((row as { data: unknown }).data, false));
+    const history = rows.flatMap(row => row.history);
+    expect(history.map((item) => [item.text, item.state, item.mode ?? null])).toEqual([
       ["Opened “Checkout”", "done", "shared"],
       ["Read the page", "done", "shared"],
       ["Took a screenshot", "done", "shared"],
@@ -536,8 +539,8 @@ describe("Browser outcomes through the real transport to the card", () => {
       ["Checked Chrome", "done", null],
       ["Checked Chrome: not connected", "failed", null],
     ]);
-    expect(model.history[2]).toMatchObject({ agentScreenshot: true });
-    expect(model.modes).toEqual(["shared"]);
-    expect(model.lastTab).toMatchObject({ targetId: "T1" });
+    expect(history[2]).toMatchObject({ agentScreenshot: true });
+    expect(rows[0]!.modes).toEqual(["shared"]);
+    expect(rows[0]!.lastTab).toMatchObject({ targetId: "T1" });
   }, 60_000);
 });

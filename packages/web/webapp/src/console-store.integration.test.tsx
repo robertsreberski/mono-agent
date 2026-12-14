@@ -123,6 +123,7 @@ vi.mock("./api", async (importOriginal) => ({
     deleteProject: vi.fn(),
     projectThreads: vi.fn(),
     stopAgentAccess: vi.fn(),
+    browserOff: vi.fn(),
   },
 }));
 
@@ -306,6 +307,8 @@ describe("ConsoleStoreProvider integration", () => {
     vi.mocked(api.threadIfChanged).mockReset();
     vi.mocked(api.submit).mockReset();
     vi.mocked(api.submission).mockReset();
+    vi.mocked(api.stopAgentAccess).mockReset();
+    vi.mocked(api.browserOff).mockReset();
     vi.mocked(api.cronOverview).mockReset().mockRejectedValue(
       new ApiError(
         "This agent does not expose first-class cron operator state.",
@@ -997,12 +1000,11 @@ describe("ConsoleStoreProvider integration", () => {
   it("never falls back to a receipt on mode conflict and requires resolution before an ambiguous mode change", async () => {
     const selected = thread("browser-recovery", "alpha");
     const instance = crypto.randomUUID();
-    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha", { browserIntentInstance: instance })], [selected], selected.id),
-      browserExtension: { ids: [], composerSubmissionVersion: 1 } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha", { browserIntentInstance: instance, agentEntry: { version: 1 }, chromeEntry: { version: 1 } })], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1, chromeEntryVersion: 1 } });
     vi.mocked(api.thread).mockResolvedValue(detail(selected));
     const store = await renderStore();
     await waitFor(() => expect(store.current.selectedThreadId).toBe(selected.id));
-    act(() => store.current.browserChoice.choose("shared"));
     vi.mocked(api.submit).mockRejectedValueOnce(new ApiError("Conflicting mode", 409, "submission_conflict"));
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Conflicting mode");
     expect(api.submission).not.toHaveBeenCalled();
@@ -1011,17 +1013,74 @@ describe("ConsoleStoreProvider integration", () => {
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Lost response");
     const [first, second] = vi.mocked(api.submit).mock.calls;
     expect(first![1]).not.toBe(second![1]);
-    expect(second![3]).toEqual({ mode: "shared", instance });
+    expect(second![3]).toEqual({ mode: "off", instance, agentEntry: { browser: "auto-with-chrome" } });
+    vi.mocked(api.browserOff).mockResolvedValueOnce({ stopped: false, thread: selected });
     act(() => store.current.browserChoice.choose("off"));
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
-    vi.mocked(api.submission).mockResolvedValue({ threadId: selected.id, submissionId: second![1], outcome: "turn" });
+    act(() => store.current.browserChoice.allowAgent());
+    await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
+    vi.mocked(api.submission).mockResolvedValue({ threadId: selected.id, submissionId: second![1], outcome: "turn", turnId: "recovered" });
     act(() => store.current.submissionReview.current!.check());
     await waitFor(() => expect(store.current.submissionReview.current?.status).toBe("accepted"));
     await expect(store.current.sendSubmission({ text: "Scroll down" })).rejects.toThrow("Review the previous send");
+    expect(api.browserOff).toHaveBeenCalledExactlyOnceWith(selected.id);
+    expect(api.stopAgentAccess).not.toHaveBeenCalled();
     act(() => store.current.submissionReview.current!.acknowledge());
     expect(store.current.submissionReview.current).toBeUndefined();
     expect(api.submit).toHaveBeenCalledTimes(2);
     expect(sessionStorage.getItem("mono-agent.web.pending-submissions") ?? "").not.toContain("shared");
+  });
+
+  it.each(["idle", "running"] as const)("sends one turn-free Browser Off despite a stale %s projection after acceptance", async status => {
+    const selected = thread("receipt-gap", "alpha", { runState: { status, id: "previous" } });
+    const offering = agent("alpha", { browserIntentInstance: crypto.randomUUID(), agentEntry: { version: 1 }, chromeEntry: { version: 1 } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1, chromeEntryVersion: 1 } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected)); // still showing the previous projection
+    vi.mocked(api.submit).mockImplementationOnce(async (threadId, submissionId) => ({ threadId, submissionId, outcome: "turn", turnId: "accepted" }));
+    vi.mocked(api.browserOff).mockResolvedValueOnce({ stopped: true, thread: selected });
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.agentEntrySupported).toBe(true));
+    await act(async () => { await store.current.sendSubmission({ text: "Review this example" }); });
+    expect(store.current.selectedThread?.runState).toMatchObject({ status, id: "previous" });
+    expect(api.browserOff).not.toHaveBeenCalled();
+    act(() => store.current.browserChoice.choose("off"));
+    expect(api.browserOff).toHaveBeenCalledExactlyOnceWith(selected.id);
+    expect(api.stopAgentAccess).not.toHaveBeenCalled();
+  });
+
+  it.each(["current", "legacy"])("does not replay thread Off for a delayed receipt after re-enabling (%s console)", async version => {
+    const selected = thread("browser-off", "alpha");
+    const instance = crypto.randomUUID();
+    const offering = agent("alpha", { browserIntentInstance: instance, agentEntry: { version: 1 }, chromeEntry: { version: 1 } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1, ...(version === "current" ? { chromeEntryVersion: 1 as const } : {}) } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.agentEntrySupported).toBe(true));
+    let accept!: () => void;
+    vi.mocked(api.submit).mockImplementationOnce((threadId, submissionId) => new Promise(resolve => {
+      accept = () => resolve({ threadId, submissionId, outcome: "turn", turnId: "accepted" });
+    }));
+    if (version === "current") vi.mocked(api.browserOff).mockResolvedValueOnce({ stopped: false, thread: selected });
+    else vi.mocked(api.stopAgentAccess).mockResolvedValueOnce({ stopped: true, thread: selected });
+    const pending = store.current.sendSubmission({ text: "Review this example" });
+    await waitFor(() => expect(api.submit).toHaveBeenCalledOnce());
+    act(() => store.current.browserChoice.choose("off"));
+    expect(api.browserOff).toHaveBeenCalledTimes(version === "current" ? 1 : 0);
+    expect(api.stopAgentAccess).not.toHaveBeenCalled();
+    act(() => store.current.browserChoice.allowAgent());
+    await act(async () => { accept(); await pending; });
+    if (version === "current") {
+      expect(api.browserOff).toHaveBeenCalledExactlyOnceWith(selected.id);
+      expect(api.stopAgentAccess).not.toHaveBeenCalled();
+    } else {
+      expect(api.browserOff).not.toHaveBeenCalled();
+      expect(api.stopAgentAccess).toHaveBeenCalledExactlyOnceWith(selected.id, "accepted", "browser");
+    }
+    const legacy = store.current.captureAttachmentSubmission({ ...store.current.captureAttachmentSubmission().snapshot(), browserMode: "shared" });
+    await expect(legacy.submit("Original", [])).rejects.toThrow(/retired browser selection/u);
+    expect(api.submit).toHaveBeenCalledOnce();
   });
 
   it("sends Use Computer independently of the browser mode, keeps an explicit off distinct from the default and recordings on their own choice", async () => {
