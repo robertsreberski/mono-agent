@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.31.0 — Chrome side panel, browser tools and desktop control (2026-12-14)
+
 - Keep "mono-agent for Chrome" in one folder across console updates on a Mac.
   The managed console (`mono-agent web start`) now keeps
   `~/.mono-agent/extensions/chrome` in step with its own build, so you load the
