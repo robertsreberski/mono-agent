@@ -1,14 +1,14 @@
 import { CONSOLE_APPEARANCE_KEY, readAppearanceSetting, type StoredWebConsoleAppearance } from "./console-appearance.js";
 import { assertBranchReady, branchBoundary, branchField, branchMode, boundedBranchText, projectBranches, recentTranscript,
   type AgentBranchInput, type BranchDispatch, type BranchMode, type CreateBranchInput } from "./branches.js";
-import type { WebConsoleToolScope } from "./console-tools.js";
 import { readConversation, readableConversationAnchor } from "./conversation-read.js";
 import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import type { WebCancelOrigin } from "./contracts.js";
 import { agentLogoUrl, type AgentLogo } from "./agent-logo.js";
-import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation, type ConsoleToolCommit } from "./console-tools.js";
+import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation,
+  type ConsoleToolCommit, type WebConsoleToolScope } from "./console-tools.js";
 import { createECDH, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmod, lstat, readdir, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
