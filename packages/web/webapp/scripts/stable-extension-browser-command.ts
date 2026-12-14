@@ -191,8 +191,12 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
         artifactDir: join(root, "example"), pid: process.pid, status: "running", health: "running",
         startedAt: "2030-01-02T12:00:00.000Z", updatedAt: "2030-01-02T12:00:00.000Z", warnings: [] },
     };
+    // Match the flat smoke's advertised readiness and intent so the verified
+    // panel defaults to shared Chrome. No check, turn or grant is served.
+    const browserCapability = { version: 1, instance: crypto.randomUUID(), sourceId: agentRecord.source.sourceId };
     const fetchImpl = async (input: string) => new URL(input).pathname === "/v1/info"
-      ? Response.json({ schema: 1, label: "Example Agent", model: "fixture/olive", pid: process.pid, startedAt: agentRecord.source.startedAt, capabilities: { attachments: true } })
+      ? Response.json({ schema: 1, label: agentRecord.source.label, model: "fixture/olive", pid: process.pid, startedAt: agentRecord.source.startedAt,
+        capabilities: { attachments: true, browserReadiness: browserCapability, browserIntent: browserCapability } })
       : new Response(null, { status: 404 });
 
     let port = 0;
@@ -381,6 +385,32 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
       const state = await panelState(page);
       return state.guidance === null && state.consoleFramed && !state.inert ? "framed" : undefined;
     });
+    // A narrow panel opens on the dashboard. Bootstrap selection alone
+    // leaves the chat region inert, even if a thread's already selected.
+    const openConversation = async (page: Page, build: "A" | "B") => {
+      const embed = page.frameLocator("#console");
+      const message = embed.getByRole("combobox", { name: "Message" });
+      const shared = embed.getByRole("button", { name: "Use Browser — turn off Chrome for new messages", exact: true });
+      const deadline = Date.now() + 15_000;
+      const remaining = () => Math.max(1, deadline - Date.now());
+      let step = "open thread";
+      try {
+        await embed.getByRole("button", { name: "Open New conversation", exact: true }).click({ timeout: remaining() });
+        step = "visible composer";
+        await message.waitFor({ timeout: remaining() });
+        step = "shared Chrome selected";
+        await shared.waitFor({ timeout: remaining() });
+      } catch {
+        // Bounded flags only: never dump the frame, URLs, draft, or bootstrap.
+        const flags = await embed.locator("html").evaluate(() => ({
+          embedded: document.documentElement.dataset.embed === "sidepanel",
+          threadRow: !!document.querySelector(".thread-trigger"), chatOpen: !!document.querySelector(".chat-region.is-open"),
+          pending: !!document.querySelector(".browser-pending"), selected: !!document.querySelector(".browser-indicator"),
+        }), undefined, { timeout: 1_000 }).catch(() => ({ inaccessible: true }));
+        throw new Error(`Panel ${build}: ${step} failed ${JSON.stringify(flags)}`);
+      }
+      return { message, shared, send: embed.getByRole("button", { name: "Send message", exact: true }) };
+    };
     const panelGuidance = async (page: Page): Promise<PanelState> => await until("the side panel to say what to do", async () => {
       const state = await panelState(page);
       if (state.guidance === null) return undefined;
@@ -446,7 +476,7 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
     assert.equal(created.status, 201);
     const panelA = await extensionPage(target, buildA, "sidepanel.html");
     const panelAReady = await panelFramed(panelA.page, "A");
-    await panelA.page.frameLocator("#console").getByRole("combobox", { name: "Message" }).waitFor();
+    await openConversation(panelA.page, "A");
 
     // 2. The console updates to B while Chrome runs A: nothing reloads by itself; pages of B are refused by worker A.
     await checkPublished();
@@ -504,15 +534,14 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
     // 4. The worker stops for a moment under an open panel with an unsent draft: kept but inert, nothing sent, then resumed.
     const panelB = await extensionPage(target, buildB, "sidepanel.html");
     await panelFramed(panelB.page, "B");
-    const embed = panelB.page.frameLocator("#console");
-    const message = embed.getByRole("combobox", { name: "Message" });
-    const send = embed.getByRole("button", { name: "Send message", exact: true });
+    const { message, shared, send } = await openConversation(panelB.page, "B");
     let submitted = 0;
     panelB.page.on("request", (request) => {
       if (request.method() === "POST" && /\/(?:composer-submissions|turns)$/u.test(new URL(request.url()).pathname)) submitted += 1;
     });
     await message.fill(DRAFT);
-    await until("a sendable draft", () => send.isEnabled());
+    const sendable = async () => await shared.isVisible() && await send.isVisible() && await send.isEnabled();
+    await until("a sendable shared Chrome draft", sendable);
     await message.focus();
     const box = await send.boundingBox();
     assert.ok(box);
@@ -543,7 +572,7 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
       return seen.seen.includes(true) && seen.seen.at(-1) === false && state.guidance === null && !state.inert ? seen : undefined;
     }, 30_000);
     const relayAfterStop = await connectedWith(buildB, relayBeforeStop, await workerOf(target, buildB));
-    await until("the same draft to be sendable again", () => send.isEnabled());
+    await until("the shared Chrome draft to be sendable again", sendable);
     const transient = {
       suspended: suspension.seen.includes(true), resumed: suspension.seen.at(-1) === false, draftKept: await message.inputValue() === DRAFT,
       sendBlocked: suspension.blocked, reframed: suspension.loads > 0, submitted,

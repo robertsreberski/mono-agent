@@ -104,7 +104,7 @@ label{display:block;margin:16px 0 6px;font-weight:600}input{font:inherit;padding
 button{font:inherit;margin-top:16px;padding:9px 18px;border:0;border-radius:8px;background:#2f6f4f;color:#fff}.note{background:#555}</style></head>
 <body><main><h1>Checkout · ${name}</h1><p>Two example plans for a fictional shop. Nothing here is real.</p>
 <label for="name">Name on order</label><input id="name" autocomplete="off">
-<div><button id="go" onclick="document.title = 'clicked ' + document.getElementById('name').value">Save changes</button>
+<div><button id="go" onclick="this.dataset.clicks = String(Number(this.dataset.clicks || 0) + 1); document.title = 'clicked ' + document.getElementById('name').value">Save changes</button>
 <button id="note" class="note" data-testid="order-note" onclick="this.dataset.clicks = String(Number(this.dataset.clicks || 0) + 1)">Add a note</button></div>
 <p><a id="help" href="/help" target="_blank">Shipping help</a></p>
 </main></body></html>`);
@@ -1132,15 +1132,29 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     // A person's click, a moment after the agent's last one.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     await checkout.mouse.click(40, 600);
-    const relayDriver = await until("the relay to see the user driving", async () => {
-      const group = (await status()).groups.find((item) => item.threadId === turn.threadId);
-      return group?.driver === "user" ? group.driver : undefined;
-    });
+    const currentDriver = async () => (await status()).groups.find((item) => item.threadId === turn.threadId)?.driver;
+    const relayDriver = await until("the relay to see the user driving", async () => await currentDriver() === "user" ? "user" : undefined);
+    // A repeat click sets the same title, so count actual deliveries in the fixture.
+    const saves = async () => Number(await checkout.locator("#go").getAttribute("data-clicks", { timeout: 5_000 }));
+    assert.equal(await saves(), 1, "initial agent click reached the page once");
     const paused = await agent.run(["click", "#go"]);
+    assert.equal(await saves(), 1, "no click reached the page during take-over");
+    // The extension can refuse the selector's page script before the CLI
+    // reaches Input (where the relay would refuse it). Neither a generic
+    // locator failure nor a timeout counts as a take-over refusal.
+    const pauseReason = paused.error.includes("The user is interacting with this tab. Retry after they finish.") ? "extension"
+      : paused.error.includes("The user is driving this tab in shared Chrome") ? "relay" : "unrecognized";
+    const agentPaused = paused.ok === false && pauseReason !== "unrecognized";
+    assert.ok(agentPaused, `take-over click: driver=${agent.kind}, failed=${paused.ok === false}, refusal=${pauseReason}`);
     await capture("synthetic-page-user-driving.png");
+    assert.equal(await currentDriver(), "user", "take-over still active before Hand back");
     await clickOverlay(checkout, "pill", 8 + 48);
-    const handedBack = await until("the hand-back", async () => (await status()).groups.find((item) => item.threadId === turn.threadId)?.driver !== "user") === true;
+    const handedBack = await until("the hand-back", async () => {
+      const current = await currentDriver();
+      return current === "idle" || current === "agent";
+    });
     const resumed = await agent.run(["click", "#go"]);
+    assert.equal(await saves(), 2, "the agent click after Hand back reached the page once");
 
     // 4. D5: BrowserHandoff waits for Done or Cancel in the page banner.
     const handoff = async (button: "done" | "cancel"): Promise<string> => {
@@ -1727,8 +1741,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
       popup: { origin: popup.origin, grouped: popupGrouped },
       overlayWhileAgentDrives: { driver: overlay.driver, cursor: overlay.cursor !== null, shownInPage: inPage?.shown ?? [] },
       takeover: {
-        relayDriver, agentPaused: !paused.ok && paused.error.includes("The user is driving this tab"),
-        handedBack, agentResumed: resumed.ok,
+        relayDriver, agentPaused, handedBack, agentResumed: resumed.ok,
       },
       handoff: handoffOutcomes,
       sharedTab: {
