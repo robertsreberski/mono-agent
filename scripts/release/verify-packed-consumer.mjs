@@ -2,17 +2,18 @@
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { MINIMUM_NODE_VERSION, SUPPORTED_NODE_ENGINE } from "../node-version.mjs";
 import { assertPackedDependencyResolution } from "./dependency-policy.mjs";
+import { assertPackedAgentBrowserInstall, packedConsumerParent } from "./packed-agent-browser.mjs";
 import { packReleasePackage } from "./pack-release.mjs";
 import { DEPENDENCY_SECTIONS, REPO_ROOT } from "./package-graph.mjs";
 import { RELEASE_REPOSITORY, validateRelease } from "./validate-release.mjs";
 
 const CONSUMER_FIXTURE = path.join(REPO_ROOT, "scripts", "release", "fixtures", "packed-consumer");
+const APP_PACKAGE = "@mono-agent/app";
 
 export function parsePackedConsumerArgs(argv) {
   let tag = process.env.GITHUB_REF_NAME ?? null;
@@ -121,6 +122,24 @@ export function declaredInternalPackageClosure(targetName, packedManifestsByName
   return [...reachable].sort((a, b) => a.localeCompare(b));
 }
 
+/**
+ * The npm arguments of one packed consumer. Every consumer that smokes the
+ * app states how the app's optional agent-browser copy was installed: the
+ * combined consumer installs it as any user would; the isolated app consumer
+ * is the realistic omission, npm's own `--omit=optional`.
+ */
+export function packedConsumerCommands({ target, packageNames }) {
+  const smokesApp = packageNames.includes(APP_PACKAGE);
+  const omitsOptional = target === APP_PACKAGE;
+  const agentBrowser = smokesApp ? (omitsOptional ? "omitted" : "installed") : null;
+  const smokeArgs = [...(target === null ? [] : ["--target", target]), ...(agentBrowser === null ? [] : ["--agent-browser", agentBrowser])];
+  return {
+    install: ["install", "--no-audit", "--no-fund", "--package-lock=false", ...(omitsOptional ? ["--omit=optional"] : [])],
+    smoke: ["run", "smoke", ...(smokeArgs.length === 0 ? [] : ["--", ...smokeArgs])],
+    agentBrowser,
+  };
+}
+
 export function assertPackedReleaseMetadata(pkg, packedManifest) {
   if (packedManifest.name !== pkg.name || packedManifest.version !== pkg.version) {
     throw new Error(
@@ -182,7 +201,8 @@ export function runPackedConsumerVerification(options = {}) {
   const { publishablePackages, version } = validateRelease({ tag: parsed.tag, silent: true });
   const frozen = options.packedPackages === undefined ? undefined
     : requireCompleteTarballSet(publishablePackages, options.packedPackages);
-  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mono-agent-packed-consumer-"));
+  // A location the app itself trusts, so its agent-browser copy can be selected.
+  const temporaryRoot = fs.mkdtempSync(path.join((options.consumerParent ?? packedConsumerParent)(), "mono-agent-packed-consumer-"));
   const consumerDir = path.join(temporaryRoot, "consumer");
 
   try {
@@ -198,14 +218,16 @@ export function runPackedConsumerVerification(options = {}) {
     const consumerManifest = buildPackedConsumerManifest(template, packedPackages);
     fs.writeFileSync(templatePath, `${JSON.stringify(consumerManifest, null, 2)}\n`);
 
-    run("npm", ["install", "--no-audit", "--no-fund", "--package-lock=false"], consumerDir, options.spawn);
+    const combined = packedConsumerCommands({ target: null, packageNames: publishablePackages.map((pkg) => pkg.name) });
+    run("npm", combined.install, consumerDir, options.spawn);
     assertPackedDependencyResolution(consumerDir, publishablePackages);
     for (const pkg of publishablePackages) {
       assertPackedReleaseMetadata(pkg, readInstalledManifest(consumerDir, pkg.name));
     }
+    if (combined.agentBrowser !== null) assertPackedAgentBrowserInstall(consumerDir, { expect: combined.agentBrowser });
     verifyPackedHostTypes(consumerDir, options.spawn);
     verifyPackedTelegramTypes(consumerDir, options.spawn);
-    run("npm", ["run", "smoke"], consumerDir, options.spawn);
+    run("npm", combined.smoke, consumerDir, options.spawn);
     runIsolatedPackedConsumers({
       packedPackages,
       publishablePackages,
@@ -249,11 +271,13 @@ function runIsolatedPackedConsumers({
       `${JSON.stringify(isolatedManifest, null, 2)}\n`,
     );
     const reachableNames = declaredInternalPackageClosure(pkg.name, packedManifestsByName);
-    run("npm", ["install", "--no-audit", "--no-fund", "--package-lock=false"], isolatedDir, spawn);
+    const isolated = packedConsumerCommands({ target: pkg.name, packageNames: [pkg.name] });
+    run("npm", isolated.install, isolatedDir, spawn);
     assertIsolatedInstallLayout(isolatedDir, pkg.name, reachableNames, allPackageNames);
+    if (isolated.agentBrowser !== null) assertPackedAgentBrowserInstall(isolatedDir, { expect: isolated.agentBrowser });
     if (reachableNames.includes("@mono-agent/turn")) verifyPackedHostTypes(isolatedDir, spawn);
     if (reachableNames.includes("@mono-agent/channel-telegram")) verifyPackedTelegramTypes(isolatedDir, spawn);
-    run("npm", ["run", "smoke", "--", "--target", pkg.name], isolatedDir, spawn);
+    run("npm", isolated.smoke, isolatedDir, spawn);
     fs.rmSync(isolatedDir, { recursive: true, force: true });
   }
 }

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,10 +15,12 @@ import {
   buildPackedConsumerManifest,
   declaredInternalPackageClosure,
   declaredInternalPackageNames,
+  packedConsumerCommands,
   parsePackedConsumerArgs,
   runPackedConsumerVerification,
   verifyPackedHostTypes,
 } from "../verify-packed-consumer.mjs";
+import { assertPackedAgentBrowserInstall, hostPlatformPackage, packedConsumerParent } from "../packed-agent-browser.mjs";
 import {
   parsePackedSmokeArgs,
   publicExportSpecifiers,
@@ -98,6 +101,7 @@ describe("packed consumer verification", () => {
     }));
     const options = {
       parsed: { tag, requireMinimum: false },
+      consumerParent: () => fs.realpathSync(os.tmpdir()),
       packOptions: { spawn: () => { throw new Error("must not repack"); } },
       spawn: (command, args, { cwd }) => {
         expect([command, args[0]]).toEqual(["npm", "install"]);
@@ -134,8 +138,15 @@ describe("packed consumer verification", () => {
     })).toThrow(/wildcard export/u);
     expect(parsePackedSmokeArgs(["--target", "@mono-agent/example"])).toEqual({
       target: "@mono-agent/example",
+      agentBrowser: null,
     });
     expect(() => parsePackedSmokeArgs(["--target"])).toThrow(/requires a package name/u);
+    for (const agentBrowser of ["installed", "omitted"]) {
+      expect(parsePackedSmokeArgs(["--agent-browser", agentBrowser])).toEqual({ target: null, agentBrowser });
+    }
+    for (const argv of [["--agent-browser"], ["--agent-browser", "present"], ["--agent-browser", "--target"]]) {
+      expect(() => parsePackedSmokeArgs(argv)).toThrow(/--agent-browser requires installed or omitted/u);
+    }
   });
 
   test("builds an isolated manifest with only the target as a direct dependency", () => {
@@ -434,6 +445,172 @@ describe("packed consumer verification", () => {
       const fixture = packedDependencyFixture({ appOptionalDependencies });
       expect(() => assertPackedDependencyResolution(fixture.consumerDir, fixture.packages)).toThrow(message);
     }
+  });
+});
+
+describe("packed agent-browser install", () => {
+  // Inert synthetic layouts as npm leaves them: a fictional executable pinned
+  // by this test, never run; nothing is installed or fetched.
+  const BYTES = Buffer.from("#!/bin/sh\n# Fictional agent-browser stand-in. Never executed.\nexit 97\n");
+  const HOST_PACKAGE = "@agent-browser/cli-linux-x64-gnu";
+  const linuxGlibc = { platform: "linux", arch: "x64", glibc: () => true };
+  const pinned = {
+    ...PINNED_PLATFORM_DEPENDENCIES,
+    packages: Object.fromEntries(Object.entries(PINNED_PLATFORM_DEPENDENCIES.packages).map(([name, pin]) =>
+      [name, { ...pin, executable: { size: BYTES.length, sha256: createHash("sha256").update(BYTES).digest("hex") } }])),
+  };
+  const notices = `${Object.entries(APP_PLATFORM_PINS).map(([name, version]) => `${name}@${version}`).join("\n")}\nApache-2.0 MPL-2.0 GPL-3.0-only\n`;
+  const check = (consumerDir, expectation, host = linuxGlibc) =>
+    assertPackedAgentBrowserInstall(consumerDir, { expect: expectation, host, pinned });
+
+  function consumer({ placement = "beside", name = HOST_PACKAGE, install = true, manifest = {} } = {}) {
+    const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), "packed-agent-browser-"));
+    temporaryDirectories.push(consumerDir);
+    const app = path.join(consumerDir, "node_modules", "@mono-agent", "app");
+    fs.mkdirSync(app, { recursive: true });
+    writeJson(path.join(app, "package.json"), { name: "@mono-agent/app", version: "1.2.3", optionalDependencies: APP_PLATFORM_PINS });
+    fs.writeFileSync(path.join(app, "THIRD_PARTY_NOTICES.md"), notices);
+    if (!install) return { consumerDir, app };
+    const pin = PINNED_PLATFORM_DEPENDENCIES.packages[name];
+    const dir = path.join(placement === "beside" ? consumerDir : app, "node_modules", ...name.split("/"));
+    fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+    writeJson(path.join(dir, "package.json"), { name, version: pin?.version ?? "0.45.0", os: [pin?.os ?? "linux"], cpu: [pin?.cpu ?? "x64"],
+      ...(pin?.libc === undefined ? {} : { libc: [pin.libc] }), ...manifest });
+    const executable = path.join(dir, "bin", "agent-browser");
+    fs.writeFileSync(executable, BYTES, { mode: 0o755 });
+    fs.chmodSync(executable, 0o755);
+    return { consumerDir, app, dir, executable };
+  }
+
+  test("maps only npm's own platform, architecture and glibc choice to a pinned package", () => {
+    expect(hostPlatformPackage(linuxGlibc)).toBe(HOST_PACKAGE);
+    expect(hostPlatformPackage({ platform: "linux", arch: "arm64", glibc: () => true })).toBe("@agent-browser/cli-linux-arm64-gnu");
+    expect(hostPlatformPackage({ platform: "linux", arch: "x64", glibc: () => false })).toBeUndefined();
+    expect(hostPlatformPackage({ platform: "darwin", arch: "arm64", glibc: () => { throw new Error("libc is never read off Linux"); } }))
+      .toBe("@agent-browser/cli-darwin-arm64");
+    expect(hostPlatformPackage({ platform: "darwin", arch: "x64", glibc: () => false })).toBe("@agent-browser/cli-darwin-x64");
+    for (const [platform, arch] of [["win32", "x64"], ["linux", "ia32"], ["freebsd", "x64"]]) {
+      expect(hostPlatformPackage({ platform, arch, glibc: () => true })).toBeUndefined();
+    }
+  });
+
+  test("accepts exactly the host's pinned copy, beside or inside the app, with the notices and no wrapper", () => {
+    for (const placement of ["beside", "inside"]) {
+      const fixture = consumer({ placement });
+      expect(check(fixture.consumerDir, "installed")).toEqual({ packageName: HOST_PACKAGE, executable: fixture.executable });
+    }
+    // A host without a pin installs nothing, and that is all it may have.
+    const bare = consumer({ install: false });
+    expect(check(bare.consumerDir, "installed", { platform: "win32", arch: "x64", glibc: () => false }))
+      .toEqual({ packageName: undefined, executable: undefined });
+    // --omit=optional leaves no copy at all.
+    expect(check(bare.consumerDir, "omitted")).toEqual({ packageName: undefined, executable: undefined });
+    expect(() => check(bare.consumerDir, "installed")).toThrow(/must be \["@agent-browser\/cli-linux-x64-gnu"\] \(installed\); found \[\]/u);
+    expect(() => check(consumer().consumerDir, "omitted")).toThrow(/must be \[\] \(omitted\); found \["@agent-browser\/cli-linux-x64-gnu"\]/u);
+    expect(() => check(bare.consumerDir, "absent")).toThrow(/Unknown agent-browser expectation/u);
+  });
+
+  test("refuses another platform's copy, an unpinned package, a wrapper or a shim", () => {
+    expect(() => check(consumer({ name: "@agent-browser/cli-darwin-arm64" }).consumerDir, "installed"))
+      .toThrow(/must be \["@agent-browser\/cli-linux-x64-gnu"\] \(installed\); found \["@agent-browser\/cli-darwin-arm64"\]/u);
+    expect(() => check(consumer({ name: "@agent-browser/cli-linux-x64-musl" }).consumerDir, "installed"))
+      .toThrow(/installed unpinned @agent-browser\/cli-linux-x64-musl/u);
+    const both = consumer();
+    const second = consumer({ placement: "inside" });
+    fs.cpSync(path.join(second.app, "node_modules"), path.join(both.app, "node_modules"), { recursive: true });
+    expect(() => check(both.consumerDir, "installed")).toThrow(/found \["@agent-browser\/cli-linux-x64-gnu","@agent-browser\/cli-linux-x64-gnu"\]/u);
+    for (const entry of [["node_modules", "agent-browser"], ["node_modules", ".bin", "agent-browser"],
+      ["node_modules", "@mono-agent", "app", "node_modules", ".bin", "agent-browser"]]) {
+      const fixture = consumer();
+      fs.mkdirSync(path.dirname(path.join(fixture.consumerDir, ...entry)), { recursive: true });
+      fs.writeFileSync(path.join(fixture.consumerDir, ...entry), "#!/bin/sh\n");
+      expect(() => check(fixture.consumerDir, "installed")).toThrow(/must not install/u);
+    }
+  });
+
+  test("refuses a copy that is linked, scripted, misdeclared, hard-linked, writable or not the pinned bytes", () => {
+    const linked = consumer();
+    const elsewhere = path.join(linked.consumerDir, "elsewhere");
+    fs.renameSync(linked.dir, elsewhere);
+    fs.symlinkSync(elsewhere, linked.dir, "dir");
+    expect(() => check(linked.consumerDir, "installed")).toThrow(/must be a real npm package directory/u);
+    for (const [manifest, message] of [[{ version: "0.45.1" }, /manifest does not match its pin/u], [{ libc: ["musl"] }, /manifest does not match/u],
+      [{ cpu: ["arm64"] }, /manifest does not match/u], [{ bin: { "agent-browser": "bin/agent-browser" } }, /must not declare bin/u],
+      [{ scripts: { postinstall: "node install.js" } }, /must not declare scripts/u], [{ dependencies: { other: "1.0.0" } }, /must not declare dependencies/u]]) {
+      expect(() => check(consumer({ manifest }).consumerDir, "installed")).toThrow(message);
+    }
+    const hardLinked = consumer();
+    fs.linkSync(hardLinked.executable, path.join(hardLinked.consumerDir, "second-link"));
+    expect(() => check(hardLinked.consumerDir, "installed")).toThrow(/single-link executable/u);
+    for (const mode of [0o775, 0o757, 0o644, 0o4755]) {
+      const fixture = consumer();
+      fs.chmodSync(fixture.executable, mode);
+      expect(() => check(fixture.consumerDir, "installed"), mode.toString(8)).toThrow(/single-link executable/u);
+    }
+    const otherOwner = consumer();
+    expect(() => assertPackedAgentBrowserInstall(otherOwner.consumerDir, { expect: "installed", host: linuxGlibc, pinned, uid: process.getuid() + 1 }))
+      .toThrow(/owned by this user/u);
+    const changed = consumer();
+    fs.writeFileSync(changed.executable, Buffer.from(BYTES.toString("utf8").replace("97", "98")));
+    expect(() => check(changed.consumerDir, "installed")).toThrow(/does not match its pinned size and SHA-256/u);
+    // The real pins are the released executables, never these bytes.
+    expect(() => assertPackedAgentBrowserInstall(consumer().consumerDir, { expect: "installed", host: linuxGlibc }))
+      .toThrow(/does not match its pinned size and SHA-256/u);
+  });
+
+  test("requires the app's notices to name every pinned package and license", () => {
+    const missing = consumer();
+    fs.rmSync(path.join(missing.app, "THIRD_PARTY_NOTICES.md"));
+    expect(() => check(missing.consumerDir, "installed")).toThrow(/missing THIRD_PARTY_NOTICES\.md/u);
+    for (const text of ["@agent-browser/cli-darwin-x64@0.45.0", "MPL-2.0", "GPL-3.0-only"]) {
+      const fixture = consumer();
+      fs.writeFileSync(path.join(fixture.app, "THIRD_PARTY_NOTICES.md"), notices.replace(text, ""));
+      expect(() => check(fixture.consumerDir, "installed"), text).toThrow(`must name ${text}`);
+    }
+  });
+
+  test("installs consumers only where the app trusts its own location, without weakening that trust", () => {
+    const directory = (uid, mode) => ({ isDirectory: () => true, isSymbolicLink: () => false, uid, mode: 0o040000 | mode });
+    const tree = (entries) => ({
+      realpath: (target) => target,
+      lstat: (target) => {
+        if (!Object.hasOwn(entries, target)) throw new Error(`unexpected lstat ${target}`);
+        return entries[target];
+      },
+    });
+    const uid = 501;
+    const home = "/home/user";
+    const base = { "/": directory(0, 0o755), "/home": directory(0, 0o755), [home]: directory(uid, 0o750) };
+    // An owner-private temporary directory is used as is.
+    expect(packedConsumerParent({ uid, tmpdir: `${home}/tmp`, homedir: home,
+      ...tree({ ...base, [`${home}/tmp`]: directory(uid, 0o700) }) })).toBe(`${home}/tmp`);
+    // Linux's sticky, world-writable /tmp is not trusted: the account home is.
+    expect(packedConsumerParent({ uid, tmpdir: "/tmp", homedir: home,
+      ...tree({ ...base, "/tmp": directory(0, 0o1777) }) })).toBe(home);
+    // Group-writable, foreign or non-directory components never qualify.
+    for (const entry of [directory(uid, 0o770), directory(uid + 1, 0o750), { ...directory(uid, 0o750), isSymbolicLink: () => true }]) {
+      expect(() => packedConsumerParent({ uid, tmpdir: "/tmp", homedir: home,
+        ...tree({ ...base, [home]: entry, "/tmp": directory(0, 0o1777) }) })).toThrow(/needs a temporary or home directory/u);
+    }
+    expect(() => packedConsumerParent({ uid, tmpdir: `${home}/tmp`, homedir: home,
+      ...tree({ ...base, "/home": directory(0, 0o775), [`${home}/tmp`]: directory(uid, 0o700) }) })).toThrow(/needs a temporary or home directory/u);
+  });
+
+  test("states how every app-smoking consumer installed the copy, omitting it only in the isolated app consumer", () => {
+    const base = ["install", "--no-audit", "--no-fund", "--package-lock=false"];
+    expect(packedConsumerCommands({ target: null, packageNames: ["@mono-agent/app", "@mono-agent/turn"] })).toEqual({
+      install: base, smoke: ["run", "smoke", "--", "--agent-browser", "installed"], agentBrowser: "installed",
+    });
+    expect(packedConsumerCommands({ target: null, packageNames: ["@mono-agent/turn"] })).toEqual({
+      install: base, smoke: ["run", "smoke"], agentBrowser: null,
+    });
+    expect(packedConsumerCommands({ target: "@mono-agent/app", packageNames: ["@mono-agent/app"] })).toEqual({
+      install: [...base, "--omit=optional"], smoke: ["run", "smoke", "--", "--target", "@mono-agent/app", "--agent-browser", "omitted"],
+      agentBrowser: "omitted",
+    });
+    expect(packedConsumerCommands({ target: "create-mono-agent", packageNames: ["create-mono-agent"] })).toEqual({
+      install: base, smoke: ["run", "smoke", "--", "--target", "create-mono-agent"], agentBrowser: null,
+    });
   });
 });
 

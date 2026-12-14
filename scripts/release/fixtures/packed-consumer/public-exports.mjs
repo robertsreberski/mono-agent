@@ -1,5 +1,6 @@
 export function parsePackedSmokeArgs(argv) {
   let target = null;
+  let agentBrowser = null;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--target") {
@@ -11,9 +12,19 @@ export function parsePackedSmokeArgs(argv) {
       index += 1;
       continue;
     }
+    if (arg === "--agent-browser") {
+      // How the consumer installed the app's optional agent-browser copy.
+      const value = argv[index + 1];
+      if (value !== "installed" && value !== "omitted") {
+        throw new Error("--agent-browser requires installed or omitted.");
+      }
+      agentBrowser = value;
+      index += 1;
+      continue;
+    }
     throw new Error(`Unknown packed smoke argument: ${arg}`);
   }
-  return { target };
+  return { target, agentBrowser };
 }
 
 export function publicExportSpecifiers(packageName, packageJson) {
