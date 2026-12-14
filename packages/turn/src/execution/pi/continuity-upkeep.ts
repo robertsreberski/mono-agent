@@ -1,7 +1,7 @@
+import { inferenceOptions, resolveInferenceRuntime } from "./sessionless-inference.js";
 import { randomUUID } from "node:crypto";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { RuntimeRunOptions } from "../../host/runtime-contracts.js";
-import { nativePiModelIdentity, resolvePiRuntimeModel } from "../../providers/pi/models.js";
 import { estimateCost } from "../../telemetry/cost.js";
 import { prepareDispatchAuth } from "./prepared-dispatch.js";
 import { buildRunModels } from "./run.js";
@@ -37,32 +37,11 @@ export function constrainUpkeepPayload(api: string, payload: any): void {
   target[key] = 4096;
 }
 
-/** Only inference inputs, never tools, session state, or request authority. */
-export function upkeepInferenceOptions(options: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
-  return Object.fromEntries(["resolvePiApiKey", "resolveCustomPricing", "piResolvedModels", "piResolvedModel",
-    "customProvider", "customModel", "modelCapabilities", "isPrivateProvider", "context1MModels", "providerCheckAuthContext"]
-    .filter(key => options[key] !== undefined).map(key => [key, options[key]]));
-}
-
-function resolveUpkeepRuntime(options: RuntimeRunOptions) {
-  const resolved = (options.piResolvedModels as any)?.getModel(options.model.provider, options.model.model);
-  const pinned = options.piResolvedModel as any;
-  const runtime = resolved ? { model: resolved, apiKeys: new Map() }
-    : pinned?.id === options.model.model && pinned?.provider === options.model.provider ? { model: pinned, apiKeys: new Map() }
-    : resolvePiRuntimeModel(options.model, options);
-  const model = runtime.model;
-  const expected = nativePiModelIdentity(options.model,
-    !resolved && runtime.apiKeys.has(model.provider) ? { customProvider: options.customProvider } : {},
-    (options.toolContext as { runtimeBrand?: { providerModelPrefix: string } } | undefined)?.runtimeBrand);
-  if (model.id !== expected.id || model.provider !== expected.provider) throw new Error("model_identity");
-  return runtime;
-}
-
 /** Model/credential presence only; no completion, fallback, or journal mutation. */
 export async function prepareContinuityUpkeep(options: RuntimeRunOptions, requireRequestCap = false): Promise<ContinuityUpkeepBinding | undefined> {
   try {
-    options = { ...upkeepInferenceOptions(options), model: Object.freeze({ ...options.model }), abortSignal: AbortSignal.any([options.abortSignal, AbortSignal.timeout(60_000)]), messages: [] };
-    const runtime = resolveUpkeepRuntime(options);
+    options = { ...inferenceOptions(options), model: Object.freeze({ ...options.model }), abortSignal: AbortSignal.any([options.abortSignal, AbortSignal.timeout(60_000)]), messages: [] };
+    const runtime = resolveInferenceRuntime(options);
     const cap = upkeepCapEnforcement(runtime.model.api);
     if (requireRequestCap && cap !== "request") return undefined;
     const models = buildRunModels(runtime as any, options as any, []);
@@ -133,7 +112,7 @@ export async function completeContinuityUpkeep(prompt: string, options: RuntimeR
   } });
   try {
     if (budget?.maxEntries !== undefined && (!Number.isInteger(budget.maxEntries) || budget.maxEntries < 1 || budget.maxEntries > 24)) return result("skipped", "input_budget");
-    const runtime = resolveUpkeepRuntime(options);
+    const runtime = resolveInferenceRuntime(options);
     model = runtime.model;
     api = model.api; capEnforcement = upkeepCapEnforcement(api);
     if (capEnforcement === "stream_abort") prompt += `\nOUTPUT LIMIT OVERRIDE: at most ${Math.min(8, budget?.maxEntries ?? 8)} entries, each value at most 96 UTF-8 bytes, total serialized JSON at most 3072 UTF-8 bytes. covered must be the deduplicated array of exactly the span IDs cited in entries, e.g. ["s58","s0"] when those are your citations. Never use a count or numeric prefix. Changed state is a new fact, not restatement: preserve cancellation, rejection, completion and artifact state transitions. Distinguish suggestion, agreement, obligation, report and verified outcome; never promote an unagreed suggestion. Reconcile retained evidence by source order, even across reverse extraction-pass order. Keep prose concise and self-contained. Identifier values stay bare; keep the role in the cited context or a separate entry; never substitute a nearby identifier. If there are no new facts beyond the prior entries, return {"entries":[],"covered":[]}; this is a valid analysis-only result. Cite only supplied span IDs. Identifier values must be exact bare identifiers copied from a cited span, with no entity name, label or explanatory prefix. The host records preserved coverage only for entry-cited spans; omitted facts remain uncovered. No reasoning summary.\n`;

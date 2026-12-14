@@ -121,6 +121,8 @@ export interface ConversationHarness {
     conversationId: string,
     request: AgentContextImportRequest,
   ): Promise<AgentContextImportResult>;
+  forkContext?(parentConversationId: string, request: import("@mono-agent/contracts").AgentContextForkRequest,
+    signal?: AbortSignal): Promise<import("@mono-agent/contracts").AgentContextForkResult>;
   /** Drain admitted work, retire live provider sessions, and permanently stop accepting turns. */
   dispose?(): Promise<void>;
 }

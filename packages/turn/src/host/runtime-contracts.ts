@@ -452,6 +452,11 @@ export interface RuntimeNativePreparedDispatch {
 
 
 export interface MonoRuntimeLike {
+  /** One no-tools summary request on the selected model. Never opens a session. */
+  summarizeContextFork?(evidence: string, options: RuntimeRunOptions): Promise<
+    | { readonly status: "ready"; readonly text: string; readonly accounting: import("@mono-agent/contracts").AgentContextForkAccounting }
+    | Extract<import("@mono-agent/contracts").AgentContextForkResult, { status: "failed" }>
+  >;
   /** Sessionless extraction using this runtime's answer-route inference defaults.
    * Set pinned only for an explicit extractor override distinct from the routed primary.
    */

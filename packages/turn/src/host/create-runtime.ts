@@ -1,4 +1,6 @@
-import { prepareContinuityUpkeep, upkeepInferenceOptions } from "../execution/pi/continuity-upkeep.js";
+import { inferenceOptions } from "../execution/pi/sessionless-inference.js";
+import { summarizeContextFork } from "../execution/pi/context-fork.js";
+import { prepareContinuityUpkeep } from "../execution/pi/continuity-upkeep.js";
 import type { MonoRuntimeFallbackChainEntry, MonoRuntimeRetryPolicy, MonoRuntimeAttemptContext, MonoRuntimeAttemptResolution, MonoRuntimeAttemptResolver, CreateMonoRuntimeOptions } from "./runtime-options.js";
 import { assertParsedRuntimeModelReference, TurnHostError } from "./model-reference.js";
 import { bridgeOwnedForegroundProcesses } from "./owned-foreground-processes.js";
@@ -75,6 +77,23 @@ export function createMonoRuntime(options: CreateMonoRuntimeOptions = {}): MonoR
       });
 
   return {
+    async summarizeContextFork(evidence, runOptions) {
+      assertParsedRuntimeModelReference(runOptions.model);
+      if (chain && (chain[0]!.model.provider !== runOptions.model.provider || chain[0]!.model.model !== runOptions.model.model)) {
+        return { status: "failed", reason: "unsupported" };
+      }
+      const resolution = chain && protectedResolveAttempt
+        ? await protectedResolveAttempt({ model: runOptions.model, attemptIndex: 0, retryIndex: 0 }) : undefined;
+      try {
+        const inference = {
+          ...inferenceOptions(chain && protectedResolveAttempt ? mergeAttemptOptions(runOptions, resolution?.options) : runOptions),
+          model: runOptions.model, abortSignal: runOptions.abortSignal, messages: [], effort: runOptions.effort ?? "auto",
+        };
+        if (resolution?.runtime) return await resolution.runtime.summarizeContextFork?.(evidence, inference)
+          ?? { status: "failed", reason: "unsupported" };
+        return await summarizeContextFork(evidence, { ...inferenceOptions(hostOptions), ...inference });
+      } finally { await resolution?.cleanup?.(); }
+    },
     async prepareContinuityUpkeep(runOptions, settings) {
       assertParsedRuntimeModelReference(runOptions.model);
       // Unpinned extraction must never disagree with the actual routed primary.
@@ -92,7 +111,7 @@ export function createMonoRuntime(options: CreateMonoRuntimeOptions = {}): MonoR
           ...(hostOptions.resolveCustomPricing === undefined ? {} : { resolveCustomPricing: hostOptions.resolveCustomPricing }),
         };
         const inference = {
-          ...upkeepInferenceOptions(chain && protectedResolveAttempt ? mergeAttemptOptions(runOptions, resolution?.options) : runOptions),
+          ...inferenceOptions(chain && protectedResolveAttempt ? mergeAttemptOptions(runOptions, resolution?.options) : runOptions),
           model: runOptions.model, abortSignal: runOptions.abortSignal, messages: [],
         };
         return resolution?.runtime ? await resolution.runtime.prepareContinuityUpkeep?.(inference, { pinned: settings?.pinned === true, requireRequestCap: settings?.requireRequestCap === true })

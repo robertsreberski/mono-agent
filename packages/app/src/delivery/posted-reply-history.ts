@@ -67,6 +67,7 @@ export function createSlackPostedReplyHistory(options: SlackPostedReplyHistoryOp
         ...(responder.deliverVerbatim === undefined
           ? {}
           : { deliverVerbatim: responder.deliverVerbatim.bind(responder) }),
+        ...(responder.forkContext === undefined ? {} : { forkContext: responder.forkContext.bind(responder) }),
         ...(responder.importContext === undefined
           ? {}
           : { importContext: responder.importContext.bind(responder) }),
@@ -90,7 +91,7 @@ export function createSlackPostedReplyHistory(options: SlackPostedReplyHistoryOp
 
 const forwardedResponderKeys = {
   liveInputOwnership: true, respond: true, compactConversation: true, getCompactionPreview: true,
-  offerLiveInput: true, cancel: true, deliverVerbatim: true, importContext: true,
+  offerLiveInput: true, cancel: true, deliverVerbatim: true, importContext: true, forkContext: true,
   openReplyArtifact: true, loadMcpApp: true, requestMcpApp: true,
 } satisfies Record<keyof AgentResponder, true>;
 void forwardedResponderKeys;
@@ -138,6 +139,7 @@ function wrapHistoryStore(
           version: contextImport.version,
           maxTextBytes: contextImport.maxTextBytes,
           providerState: contextImport.providerState,
+          ...(contextImport.fork === undefined ? {} : { fork: contextImport.fork }),
           async beginExclusiveTurn(...args: Parameters<typeof contextImport.beginExclusiveTurn>) {
             const [conversationId] = args;
             const turn = await contextImport.beginExclusiveTurn(...args);

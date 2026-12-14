@@ -730,6 +730,7 @@ export function createMcpAppService(options: McpAppServiceOptions): McpAppServic
     const originalDispose = (responder as AgentResponder & { dispose?: () => Promise<void> }).dispose;
     return {
       ...responder,
+      ...(responder.forkContext === undefined ? {} : { forkContext: responder.forkContext.bind(responder) }),
       ...(responder.importContext === undefined
         ? {}
         : { importContext: responder.importContext.bind(responder) }),

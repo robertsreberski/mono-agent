@@ -20,6 +20,7 @@ import {
   MAX_COMPACTION_PREVIEW_BYTES,
   isCompactionOperationId,
   parseCompactionProgress,
+  isAgentContextForkRequest, isAgentContextForkResult,
   AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES,
   AGENT_CONTEXT_IMPORT_MAX_IDEMPOTENCY_KEY_BYTES,
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
@@ -452,6 +453,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const turnsPath = `${basePath}/v1/turns`;
   const cancelPath = `${basePath}/v1/conversations/:conversationId/cancel`;
   const verbatimPath = `${basePath}/v1/conversations/:conversationId/verbatim`;
+  const contextForkPath = `${basePath}/v1/conversations/:conversationId/context-forks`;
   const contextImportPath = `${basePath}/v1/conversations/:conversationId/context-imports`;
   const manualCompactionPath = `${basePath}/v1/conversations/:conversationId/compact`;
   const compactionPreviewPath = `${basePath}/v1/conversations/:conversationId/compactions/:operationId/preview`;
@@ -546,6 +548,8 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
               ? { liveInputTargeting: { version: 1 } }
               : {}),
             ...(typeof options.responder.deliverVerbatim === "function" ? { historyAppend: true } : {}),
+            ...(typeof options.responder.forkContext === "function"
+              ? { contextFork: { version: 1, maxTextBytes: AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES } } : {}),
             ...(typeof options.responder.importContext === "function"
               ? { contextImport: { version: AGENT_CONTEXT_IMPORT_VERSION, maxTextBytes: AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES } }
               : {}),
@@ -978,6 +982,44 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       res.status(200).json({ recorded: true, conversationId: body.conversationId });
     }).catch(next);
   });
+
+  app.post(
+    contextForkPath,
+    (_req, res, next) => {
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
+      next();
+    },
+    express.json({ limit: "96kb", strict: true }),
+    async (req, res) => {
+      const parent = req.params.conversationId;
+      if (typeof options.responder.forkContext !== "function") {
+        res.status(501).json({ status: "failed", reason: "unsupported" });
+        return;
+      }
+      if (typeof parent !== "string" || !isAgentContextForkRequest(parent, req.body)) {
+        res.status(400).json({ status: "failed", reason: "invalid_request" });
+        return;
+      }
+      const controller = new AbortController();
+      const onClose = () => { if (!res.writableFinished) controller.abort(); };
+      activeTurns.add(controller);
+      res.on("close", onClose);
+      try {
+        const result = await options.responder.forkContext(parent, req.body, controller.signal);
+        if (!isAgentContextForkResult(result)) throw new Error("Invalid fork receipt");
+        const status = result.status !== "failed" ? 200 : result.reason === "unsupported" ? 501
+          : result.reason === "invalid_request" ? 400 : result.reason === "conflict_not_empty" ? 409
+          : result.reason === "storage_failed" || result.reason === "summary_failed" ? 500 : 422;
+        res.status(status).json(result);
+      } catch {
+        // Never echo provider exceptions, request evidence or malformed receipts.
+        res.status(500).json({ status: "failed", reason: "storage_failed" });
+      } finally {
+        res.off("close", onClose);
+        activeTurns.delete(controller);
+      }
+    },
+  );
 
   app.post(
     contextImportPath,

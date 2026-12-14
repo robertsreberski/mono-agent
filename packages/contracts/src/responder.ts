@@ -1,3 +1,4 @@
+import type { AgentContextForkRequest, AgentContextForkResult } from "./context-fork.js";
 import type { AgentCompactionPreview, AgentCompactionProgress } from "./compaction-progress.js";
 
 
@@ -73,6 +74,8 @@ export interface AgentResponder<
     conversationId: string,
     request: AgentContextImportRequest,
   ): Promise<AgentContextImportResult>;
+  /** Summarize committed evidence into an empty child, without resuming the parent. */
+  forkContext?(parentConversationId: string, request: AgentContextForkRequest, signal?: AbortSignal): Promise<AgentContextForkResult>;
   /**
    * Optional app-owned generated-file resolver. Implementations authenticate by
    * exact conversation ownership and return a bounded stream, never a path.

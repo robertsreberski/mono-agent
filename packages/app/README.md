@@ -1524,6 +1524,10 @@ batch retention and provider-state retirement or absence are provable. Slack's
 posted-reply wrapper overlays destination history only on the leased Send view;
 the canonical import itself stays scope-free.
 
+The same decorators preserve the independent `forkContext` capability. Its
+summary uses model-only endpoint resolution, not the turn extension. Only the
+child goes through the mutation queue; parent work can continue concurrently.
+
 For missing context, the agent should use active conversation history first,
 `MemoryRecall` for a targeted intentionally captured durable fact,
 `MemoryJournal` for a broad explicit-period curated retrospective, `History`

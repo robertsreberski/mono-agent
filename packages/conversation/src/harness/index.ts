@@ -1,3 +1,4 @@
+import { forkHarnessContext } from "./context-fork.js";
 import { isCompactionOperationId, manualCompactionDiagnostic, parseCompactionProgress } from "@mono-agent/contracts";
 import { renderToolHistoryProjection } from "../tool-history/projection.js";
 import { withUpkeepAccounting } from "@mono-agent/observability";
@@ -10,6 +11,8 @@ import { senderLabel as canonicalSenderLabel } from "./speaker-context.js";
 import { terminalFailureCanRecover, waitForTerminalSettlement, type TerminalRecoverySkipReason } from "./session-recovery.js";
 import type { RunSummary, RuntimeEventLike } from "@mono-agent/observability";
 import type {
+  AgentContextForkRequest,
+  AgentContextForkResult,
   AgentContextImportRequest,
   AgentContextImportResult,
   AgentLiveInputOffer,
@@ -157,7 +160,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
   private supportsResumeCache: boolean | undefined;
   private activeRuns = 0;
   private readonly activeCompactions = new Set<string>();
-  private readonly compactionControllers = new Set<AbortController>();
+  private readonly summaryControllers = new Set<AbortController>();
   private readonly activeRunWaiters = new Set<() => void>();
   private readonly activeRunWarningSinks = new Set<(event: RuntimeEventLike) => void>();
   private readonly pendingTerminalReseeds = new Map<string, TurnContinuityOutcome>();
@@ -282,7 +285,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
     const onExternalAbort = () => controller.abort(signal?.reason);
     signal?.addEventListener("abort", onExternalAbort, { once: true });
     if (signal?.aborted) onExternalAbort();
-    this.compactionControllers.add(controller);
+    this.summaryControllers.add(controller);
     let record = this.sessionStore?.acquire(conversationId);
     this.activeRuns += 1;
     let providerTurn: ConversationHistoryProviderSessionTurn | undefined;
@@ -470,7 +473,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
             : committing ? "commit_failed" : "internal_error" };
     } finally {
       signal?.removeEventListener("abort", onExternalAbort);
-      this.compactionControllers.delete(controller);
+      this.summaryControllers.delete(controller);
       if (slotHeld) this.runLimiter?.release();
       if (record !== undefined) this.sessionStore?.release(conversationId, record);
       this.activeCompactions.delete(conversationId);
@@ -557,6 +560,27 @@ export class ConversationHarnessImpl implements ConversationHarness {
     options?: { readonly idempotencyKey?: string },
   ): Promise<void> {
     await appendVerbatimHistoryTurn(this.options, this.sessionStore, conversationId, text, options);
+  }
+
+  async performContextFork(parent: string, request: AgentContextForkRequest, signal?: AbortSignal): Promise<AgentContextForkResult> {
+    this.assertAcceptingRuns();
+    const controller = new AbortController();
+    this.summaryControllers.add(controller);
+    this.activeRuns += 1;
+    try {
+      const lifetime = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000), ...(signal ? [signal] : [])]);
+      const snapshot = structuredClone(request);
+      const result = await forkHarnessContext(this.options, this.runtimeForSession, this.runLimiter, parent, snapshot, lifetime);
+      if (result.status === "committed") await this.sessionStore?.evict(snapshot.childConversationId.trim(), "stale");
+      return result;
+    } finally {
+      this.summaryControllers.delete(controller);
+      this.activeRuns -= 1;
+      if (this.activeRuns === 0) {
+        for (const resolve of this.activeRunWaiters) resolve();
+        this.activeRunWaiters.clear();
+      }
+    }
   }
 
   async performContextImport(
@@ -2314,7 +2338,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
     // sessions and the shared lifecycle writer be released.
     for (const mailbox of this.activeLiveInputs.values()) mailbox.cancel();
     this.activeLiveInputs.clear();
-    for (const controller of this.compactionControllers) controller.abort(new Error("Agent harness is shutting down."));
+    for (const controller of this.summaryControllers) controller.abort(new Error("Agent harness is shutting down."));
     const liveSessionDisposal = this.liveSessionManager?.dispose();
     void liveSessionDisposal?.catch(() => undefined);
     const drained = await this.waitForActiveRuns();
@@ -2495,7 +2519,12 @@ export function createConversationHarness(options: ConversationHarnessOptions, i
       ): Promise<AgentManualCompactionResult> => await harness.performManualCompaction(conversationId, compactionOptions, signal, onProgress),
     });
   }
-  if (eligibleContextImport(options) === undefined) return harness;
+  const support = eligibleContextImport(options);
+  if (support === undefined) return harness;
+  if (typeof support.fork?.read === "function" && typeof support.fork.prepare === "function"
+    && typeof options.runtime.summarizeContextFork === "function") {
+    Object.assign(harness, { forkContext: harness.performContextFork.bind(harness) });
+  }
   return Object.assign(harness, {
     importContext: async (
       conversationId: string,

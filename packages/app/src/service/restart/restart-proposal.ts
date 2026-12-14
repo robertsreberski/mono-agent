@@ -80,6 +80,7 @@ export function createRestartProposalService(input: {
     wrapResponder(responder) {
       return {
         ...responder,
+        ...(responder.forkContext === undefined ? {} : { forkContext: responder.forkContext.bind(responder) }),
         ...(responder.importContext === undefined ? {} : { importContext: responder.importContext.bind(responder) }),
         async respond(request, stream) {
           const context = { runIds: new Set<string>() };

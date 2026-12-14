@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { persistContinuityPurge } from "../../tool-history/continuity-purge.js";
 import { bindContinuityQuotation, copyContinuityQuotation, isContinuityTurnBatch, stagedContinuityInput, type StagedContinuityInput } from "../../tool-history/continuity-input.js";
-import { AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES, AGENT_CONTEXT_IMPORT_MAX_IDEMPOTENCY_KEY_BYTES, AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES, AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE, AGENT_CONTEXT_IMPORT_VERSION, type AgentContextImportRequest, type AgentContextImportResult } from "@mono-agent/contracts";
+import { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES, AGENT_CONTEXT_IMPORT_MAX_IDEMPOTENCY_KEY_BYTES, AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES, AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE, AGENT_CONTEXT_IMPORT_VERSION, type AgentContextImportRequest, type AgentContextImportResult } from "@mono-agent/contracts";
 import { OwnedFileDamagedError, isOwned } from "@mono-agent/turn/engine/owned-fs.js";
 import type { MonoRuntimeCompactionRecord, RuntimeDurableCompactionCheckpoint, RuntimeNativeEpochContext, RuntimeNativeJournalAuthority, RuntimeNativeJournalStorage } from "@mono-agent/turn/host/types";
 import type { CanonicalContinuityState, ConversationHistoryContinuityParticipant, PreparedContinuityPublication } from "../continuity-contracts.js";
@@ -144,6 +144,8 @@ export interface DurableHistoryStoreStats {
 }
 
 interface ActiveStage {
+  /** Ephemeral protection against evicting the read-only fork source. */
+  readonly forkParentKey?: string;
   readonly conversationId: string;
   readonly continuity?: PreparedContinuityPublication | undefined;
   readonly logicalConversationKey?: string;
@@ -279,6 +281,14 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
         maxTextBytes: AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
         providerState: options.retireProviderSession === undefined ? "absent" : "retire-fail-closed",
         beginExclusiveTurn: async (conversationId, signal) => await this.beginExclusiveTurn(conversationId, signal),
+        // Reserve room for the pinned fork pair AND at least one later exchange.
+        ...(maxMessages >= 4 && maxConversations >= 2 ? { fork: {
+          read: async (conversationId) => {
+            const record = await this.readRecord(normalizeConversationId(conversationId), await this.ensureRoot(), true);
+            return { messages: retainHistoryMessages(record.messages, this.maxMessages), ...modelBinding(record.providerSession?.modelKey) };
+          },
+          prepare: (parent, child, request) => this.prepareContextImport(child, request, normalizeConversationId(parent)),
+        } } : {}),
         prepareImport: async (conversationId, request) => await this.prepareContextImport(conversationId, request),
       }
       : undefined;
@@ -1282,29 +1292,38 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
   private async prepareContextImport(
     conversationId: string,
     request: AgentContextImportRequest & { readonly timestamp: string },
-  ): Promise<{ readonly result: AgentContextImportResult; readonly append?: PreparedHistoryAppend }> {
+    forkParent?: string,
+  ): Promise<{ readonly result: AgentContextImportResult; readonly append?: PreparedHistoryAppend; readonly duplicateText?: string }> {
     if (this.contextImport === undefined) throw new Error("Canonical context import is unsupported by this store configuration.");
     const normalizedId = normalizeConversationId(conversationId);
     const normalized = validateContextImportRequest(request);
-    const held = await this.acquireConversation(normalizedId);
+    if (forkParent !== undefined && logicalConversationIdForFence(forkParent) === logicalConversationIdForFence(normalizedId)) {
+      throw new TypeError("A context fork requires distinct logical conversations.");
+    }
+    const forkParentKey = forkParent === undefined ? undefined : historyKey(forkParent);
+    const provenance = forkParent === undefined ? AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE : AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE;
+    const held = await this.acquireConversation(normalizedId, undefined, undefined, false, undefined, forkParentKey);
     const rootIdentity = held.rootIdentity;
     try {
       this.requireNativeCapability(await this.readRecord(normalizedId, rootIdentity), "native epoch transition", "context import");
-      await this.settleHeldTurn(normalizedId, held);
+      // Never settle or replace pending child work as a side effect of a fork.
+      if (forkParent === undefined) await this.settleHeldTurn(normalizedId, held);
       const existing = await this.readRecord(normalizedId, rootIdentity, true);
-      const exactPair = findContextImportPair(existing.messages, normalized.idempotencyKey);
+      const exactPair = findContextImportPair(existing.messages, normalized.idempotencyKey, provenance);
       if (exactPair !== undefined) {
         await this.releaseConversation(held, rootIdentity);
+        if (forkParent !== undefined && exactPair.valid) return { result: { status: "duplicate" }, duplicateText: exactPair.text };
         if (exactPair.valid && exactPair.text === normalized.text) return { result: { status: "duplicate" } };
         return { result: { status: "conflict", reason: "idempotency_conflict" } };
       }
-      if (existing.messages.length > 0) {
+      if (existing.messages.length > 0 || (forkParent !== undefined && (existing.native !== undefined
+        || await this.findDirtyFence(historyKey(normalizedId), await this.ensureLocksRoot())))) {
         await this.releaseConversation(held, rootIdentity);
         return { result: { status: "conflict", reason: "conversation_not_empty" } };
       }
       const retirementFence = await this.prepareProviderRetirement(existing, rootIdentity);
       const messages: readonly HistoryMessage[] = [
-        { role: "system", name: "context-import-provenance", content: AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE, timestamp: normalized.timestamp },
+        { role: "system", name: "context-import-provenance", content: provenance, timestamp: normalized.timestamp },
         { role: "assistant", name: "context-import", content: normalized.text, timestamp: normalized.timestamp, idempotencyKey: normalized.idempotencyKey },
       ];
       const record: CanonicalHistoryFile = {
@@ -1316,7 +1335,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
       };
       return {
         result: { status: "appended" },
-        append: await this.prepareRecord(record, held, rootIdentity, undefined, retirementFence),
+        append: await this.prepareRecord(record, forkParentKey ? { ...held, forkParentKey } : held, rootIdentity, undefined, retirementFence),
       };
     } catch (error) {
       await this.releaseConversation(held, rootIdentity).catch(() => undefined);
@@ -2178,7 +2197,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
 
   private async prepareRecord(
     record: CanonicalHistoryFile,
-    held: HeldConversation,
+    held: HeldConversation & { readonly forkParentKey?: string },
     rootIdentity: DirectoryIdentity,
     onSettled?: () => void,
     dirtyFence?: DirtyFence,
@@ -2212,7 +2231,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
       // Write while the root transaction is held so another process cannot
       // pass the same staged-byte reservation before this temp becomes visible.
       const continuity = await this.prepareContinuity(record, record.conversationId, rootIdentity, () => held.assertOwned(), continuityAction, continuityMessages);
-      stage = { ...await this.writeStage(record, rootIdentity), continuity };
+      stage = { ...await this.writeStage(record, rootIdentity), continuity, ...(held.forkParentKey ? { forkParentKey: held.forkParentKey } : {}) };
       await this.validateRetentionReservation(rootIdentity, [stage]);
       return this.createPreparedAppend(stage, rootIdentity, held, onSettled, dirtyFence, afterDurableCommit, keepOwner, afterFenceCleanup);
     } catch (error) {
@@ -2632,7 +2651,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
   }
 
   private async applyRetention(rootIdentity: DirectoryIdentity, committedStage: ActiveStage, nativeIo: NativeHistoryIo, committingOwner: HeldLogicalConversation): Promise<void> {
-    await this.resumeInactiveNativeDeletions(rootIdentity, nativeIo, committingOwner, "maintenance");
+    if (!committedStage.forkParentKey) await this.resumeInactiveNativeDeletions(rootIdentity, nativeIo, committingOwner, "maintenance");
     const attempted = new Set<string>();
     const maxPlans = (await this.scanCommittedEntries(rootIdentity, false)).length + 1;
     for (let iteration = 0; iteration < maxPlans; iteration++) {
@@ -2714,6 +2733,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
     const protectedNames = new Set(
       (await this.claims.scanActiveMarkers(true)).map((marker) => `${marker.conversationKey}${HISTORY_FILE_SUFFIX}`),
     );
+    for (const stage of projectedStages) if (stage.forkParentKey) protectedNames.add(`${stage.forkParentKey}${HISTORY_FILE_SUFFIX}`);
     if (this.continuity) for (const id of await this.continuityAvailable(async () => await this.continuity!.protectedConversations()) ?? []) protectedNames.add(`${historyKey(id)}${HISTORY_FILE_SUFFIX}`);
     // Pending execution/compaction owners cannot be quota/age-evicted before
     // explicit settlement. No native inspection occurs under this transaction.
@@ -2948,6 +2968,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
     exactFence?: HeldExactConversationClaim,
     tryOnly = false,
     signal?: AbortSignal,
+    forkParentKey?: string,
   ): Promise<HeldConversation> {
     signal?.throwIfAborted();
     const expectedLogicalId = logicalConversationIdForFence(conversationId);
@@ -2996,7 +3017,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
       try {
         signal?.throwIfAborted();
         await this.findDirtyFence(conversationKey, locksIdentity);
-        await this.retireInactiveDirtyFences(rootIdentity, locksIdentity, conversationKey, heldLogical);
+        if (!forkParentKey) await this.retireInactiveDirtyFences(rootIdentity, locksIdentity, conversationKey, heldLogical);
         // Cancellation ends here: marker publication and recovery finish uncancelled.
         signal?.throwIfAborted();
         marker = await this.claims.createActiveMarker(conversationKey, locksIdentity);
@@ -3544,6 +3565,7 @@ function validateContextImportRequest(
 function findContextImportPair(
   messages: readonly HistoryMessage[],
   idempotencyKey: string,
+  expectedProvenance: string,
 ): { readonly valid: boolean; readonly text: string } | undefined {
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index];
@@ -3554,7 +3576,7 @@ function findContextImportPair(
       && message.name === "context-import"
       && provenance?.role === "system"
       && provenance.name === "context-import-provenance"
-      && provenance.content === AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE
+      && provenance.content === expectedProvenance
       && provenance.timestamp === message.timestamp
     ) {
       return { valid: true, text: message.content };
@@ -3567,26 +3589,28 @@ function findContextImportPair(
 function retainHistoryMessages(messages: readonly HistoryMessage[], maxMessages: number): readonly HistoryMessage[] {
   if (maxMessages === 0 || messages.length === 0) return [];
   const units: Array<readonly HistoryMessage[]> = [];
+  let pinned: readonly HistoryMessage[] = [];
   for (let index = 0; index < messages.length; index += 1) {
     const first = messages[index]!;
     const second = messages[index + 1];
     if (
       first.role === "system"
       && first.name === "context-import-provenance"
-      && first.content === AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE
+      && (first.content === AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE || first.content === AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE)
       && second?.role === "assistant"
       && second.name === "context-import"
       && second.timestamp === first.timestamp
       && second.idempotencyKey !== undefined
     ) {
-      units.push([first, second]);
+      if (index === 0 && first.content === AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE && maxMessages >= 2) pinned = [first, second];
+      else units.push([first, second]);
       index += 1;
     } else {
       units.push([first]);
     }
   }
   const retained: HistoryMessage[][] = [];
-  let remaining = maxMessages;
+  let remaining = maxMessages - pinned.length;
   for (let index = units.length - 1; index >= 0; index -= 1) {
     const unit = units[index]!;
     if (unit.length > remaining) continue;
@@ -3594,7 +3618,7 @@ function retainHistoryMessages(messages: readonly HistoryMessage[], maxMessages:
     remaining -= unit.length;
     if (remaining === 0) break;
   }
-  return retained.flat();
+  return [...pinned.map(cloneMessage), ...retained.flat()];
 }
 
 function createProviderSessionEpoch(): string {

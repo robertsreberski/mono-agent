@@ -257,6 +257,21 @@ not advertise the capability.
   sanitized `context_import_failed` (`500`); responses are private and
   non-cacheable. Whitespace-only text/keys are invalid, while accepted opaque
   values retain their original whitespace.
+- `POST {basePath}/v1/conversations/:id/context-forks` uses the **parent** id.
+  Detect `capabilities.contextFork = { version: 1, maxTextBytes: 32768 }`
+  independently. Send `childConversationId`, `idempotencyKey` and `boundary`
+  (`{kind:"all"}` or `{kind:"before",at:"2026-03-01T00:00:00.000Z"}`),
+  optionally `extra` with `ownerText` and/or `brief` (4 KiB each), `model`,
+  `effort` and `context1M`. The exclusive UTC cutoff should be the selected
+  turn's dispatch start, not its completion. One no-tools summary request
+  can incur provider charges. The child must be empty. Success (`200`) returns
+  `status` (`committed` or `duplicate`), `bytes`, `sha256` and `accounting`
+  (null for a retry without inference). Failures return `status:"failed"`
+  with `reason`: `invalid_request` (400), `conflict_not_empty` (409),
+  `nothing_to_fork`, `anchor_compacted`, `over_budget` or `cancelled` (422),
+  `summary_failed` or `storage_failed` (500), or `unsupported` (501). No
+  receipt includes the summary. After a lost receipt keep the original child
+  and operation key; do not silently substitute another fork or import.
 - `GET {basePath}/v1/provider-auth` plus the paired session create, poll,
   input, and delete routes expose a host-injected `ProviderAuthOperator`.
   `capabilities.providerAuth = { version: 1 }` and every route are available
