@@ -3,6 +3,7 @@ import type { AgentSummary } from "../../types";
 import { useConsoleStore } from "../../console-store";
 import { Icon } from "../Icon";
 import { relativeTime } from "../time";
+import { AgentRestartProgress } from "../lifecycle-progress/AgentRestartProgress";
 import type { useRestartOwner } from "./RestartOwner";
 
 // Independent of the restart owner: pin is usable while restart status loads.
@@ -31,22 +32,23 @@ export function AgentSection({ agent, runningCount, restart }: { readonly agent:
   const lastAge = last ? relativeTime(last.requestedAt) : null;
   const lastWhen = lastAge === "now" ? "just now" : `${lastAge} ago`;
   const successfulNow = restart.restartedThisVisit && restart.outcome === "success";
-  const stage = restart.requesting ? "requesting" : restart.progressStage;
   return <>
+    {/* The screen announces stage changes, so the panel's title isn't live here. */}
+    {restart.readState === "ready" && inProgress && <AgentRestartProgress label={agent.label} requesting={restart.requesting}
+      operation={restart.currentOperation} pollWarning={restart.pollWarning} live={false} focusOnMount={restart.requesting} />}
     <div className="settings-group">
       {restart.readState === "loading" && <div className="settings-row">Checking restart status…</div>}
       {restart.readState === "error" && <div className="settings-row"><span className="settings-row-copy"><b className="settings-row-title">Couldn't read restart status</b></span><button className="settings-button" type="button" onClick={restart.retry}>Retry</button></div>}
-      {restart.readState === "ready" && <div className="settings-row settings-restart-row">
-        <span className="settings-row-copy"><b className="settings-row-title">{inProgress ? `Restarting ${agent.label}` : restart.confirming ? `Restart ${agent.label} now?` : successfulNow ? `${agent.label} is back online` : `Restart ${agent.label}`}</b>
-          {restart.confirming && !inProgress ? <span className="settings-row-note">Restarting may interrupt active conversations, jobs and monitors.{runningCount !== undefined && runningCount > 0 && <> About {runningCount} running conversation{runningCount === 1 ? "" : "s"} will be interrupted (approximate).</>}</span> : successfulNow ? <span className="settings-row-note">Restarted just now.</span> : <span className="settings-row-note">Relaunches the agent process. Running conversations, jobs and monitors are interrupted.</span>}
-          {inProgress && <ol className="settings-stepper" aria-label="Restart progress">{(["requesting", "restarting", "back_online"] as const).map((step) => <li key={step} aria-current={stage === step ? "step" : undefined} className={step === stage ? "" : "is-done"}><i />{step === "back_online" ? "Back online" : step === "requesting" ? "Requesting" : "Restarting"}</li>)}</ol>}
+      {restart.readState === "ready" && !inProgress && <div className="settings-row settings-restart-row">
+        <span className="settings-row-copy"><b className="settings-row-title">{restart.confirming ? `Restart ${agent.label} now?` : successfulNow ? `${agent.label} is back online` : `Restart ${agent.label}`}</b>
+          {restart.confirming ? <span className="settings-row-note">Restarting may interrupt active conversations, jobs and monitors.{runningCount !== undefined && runningCount > 0 && <> About {runningCount} running conversation{runningCount === 1 ? "" : "s"} will be interrupted (approximate).</>}</span> : successfulNow ? <span className="settings-row-note">Restarted just now.</span> : <span className="settings-row-note">Relaunches the agent process. Running conversations, jobs and monitors are interrupted.</span>}
           {restart.requestUnknown && <span className="settings-row-note is-warning">{restart.requestUnknown}</span>}
           {restart.outcome === "not_confirmed" && <span className="settings-row-note is-warning">Restart not confirmed — check the agent{restart.outcomeReason ? `. ${restart.outcomeReason}` : "."}</span>}
           {restart.outcome === "failure" && restart.currentOperation === null && <span className="settings-row-note is-danger">Restart failed: {restart.outcomeReason ?? "The agent refused the request."}</span>}
           {restart.pollWarning && <span className="settings-row-note is-warning">{restart.pollWarning}</span>}
           {restart.disabled && <span className="settings-row-note is-warning">{restart.disabled}</span>}
         </span>
-        {!inProgress && !restart.disabled?.startsWith("Restart isn’t offered while token setup is unfinished") && <span className="settings-row-actions">{restart.confirming ? <><button type="button" className="settings-button" onClick={() => restart.setConfirming(false)}>Cancel</button><button type="button" className="settings-button is-danger" disabled={restart.requesting} onClick={() => void restart.submit()}>Confirm restart</button></> : <button className="settings-button" type="button" aria-label={`Restart ${agent.label}`} disabled={restart.disabled !== undefined} onClick={() => { restart.restartAgain(); }}>{"Restart…"}</button>}</span>}
+        {!restart.disabled?.startsWith("Restart isn’t offered while token setup is unfinished") && <span className="settings-row-actions">{restart.confirming ? <><button type="button" className="settings-button" onClick={() => restart.setConfirming(false)}>Cancel</button><button type="button" className="settings-button is-danger" disabled={restart.requesting} onClick={() => void restart.submit()}>Confirm restart</button></> : <button className="settings-button" type="button" aria-label={`Restart ${agent.label}`} disabled={restart.disabled !== undefined} onClick={() => { restart.restartAgain(); }}>{"Restart…"}</button>}</span>}
       </div>}
       <div className="settings-row settings-agent-fact-row"><span className="settings-row-copy"><b className="settings-row-title">Running now</b></span><span className="settings-row-value">{runningCount === undefined ? "—" : runningCount === 0 ? "None" : `${runningCount} conversation${runningCount === 1 ? "" : "s"}`}</span></div>
       {restart.readState === "ready" && !successfulNow && (!inProgress || last !== null) && <div className="settings-row settings-agent-fact-row"><span className="settings-row-copy"><b className="settings-row-title">Last restart</b></span><span className="settings-row-value" title={last?.requestedAt}>{last ? `${last.outcome === "failure" ? "Failed" : last.outcome === "success" ? "Back online" : "Not confirmed"} · ${lastWhen}${last.outcome === "failure" && last.reason ? ` · ${last.reason}` : ""}` : "No recent restart"}</span></div>}

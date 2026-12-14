@@ -1364,6 +1364,43 @@ describe("restart proposals in cached conversations", () => {
   });
 });
 
+describe("restart progress in a conversation", () => {
+  it.each([
+    { width: 1_280, height: 800, label: "desktop" },
+    { width: 390, height: 844, label: "phone" },
+  ])("shows an in-flight proposal restart in the shared progress panel at $label size", async ({ width, height, label }) => {
+    await page.viewport(width, height);
+    const mobile = label === "phone";
+    const inFlight: RestartOperation = {
+      id: "fixture-restart", sourceId: "alpha", stage: "restarting",
+      requestedAt: "2026-09-08T08:01:00Z", deadline: "2026-09-08T08:03:00Z",
+    };
+    const answer = detail(alphaThread, "I updated the local configuration. Restart to load it.").messages[0]!;
+    const message: WebMessage = { ...answer, parts: [...answer.parts, { type: "restart_proposal", id: "apply-change",
+      reason: "Load the updated configuration.", restartable: { state: "used", operationId: inFlight.id } }] };
+    vi.mocked(api.thread).mockResolvedValue({ thread: alphaThread, messages: [message] });
+    vi.mocked(api.restartStatus).mockResolvedValue(inFlight);
+    render(<ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>);
+    await enterConversation(alphaThread.title, mobile);
+    const title = await screen.findByRole("heading", { name: "Restarting Alpha", level: 3 });
+    const panel = title.closest<HTMLElement>("section")!;
+    expect(panel).toHaveClass("host-update-progress", "lifecycle-progress", "restart-agent-progress");
+    expect(panel.closest(".activity-root")).toBeNull();
+    expect(screen.getAllByRole("list", { name: "Restart progress" })).toHaveLength(1);
+    expect(within(panel).getByRole("list", { name: "Restart progress" }).querySelector('[aria-current="step"]'))
+      .toHaveTextContent("Reconnect, in progress");
+    // The chat card brings the panel's styles; Settings has never opened.
+    expect(document.querySelector(".settings-workspace")).toBeNull();
+    const segment = panel.querySelector<HTMLElement>(".host-update-bar-segment")!;
+    expect(getComputedStyle(segment).height).toBe("7px");
+    expect(getComputedStyle(panel).borderTopLeftRadius).toBe("12px");
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    const shots = import.meta.env.VITE_RESTART_PROGRESS_SHOTS as string | undefined;
+    if (shots) await page.screenshot({ path: `${shots}/chat-restart-in-progress-${label}-${width}x${height}.png` });
+  });
+});
+
 // Use persisted stale transcripts and hold the read open: every intermediate
 // commit goes through the real assistant-ui providers, messages and parts.
 describe("changing cached transcript shapes", () => {

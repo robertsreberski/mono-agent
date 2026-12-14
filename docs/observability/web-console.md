@@ -885,7 +885,10 @@ new work cannot begin. Cards from an older process, unsupported agents, and
 offline agents remain readable but cannot request a restart. The settings and
 reply cards use the same confirmation and progress flow.
 
-Progress reads **Requesting → Restarting → Back online**. The web service stores
+Progress uses the segmented steps of **Save & restart**: **Request → Restart →
+Reconnect**. A step fills only on evidence (the console took the request, then
+the agent accepted it); an unconfirmed acceptance reads **Restart not
+confirmed**, and Reconnect never fills — the result says how it ended. The web service stores
 the operation before contacting the agent and keeps status across browser reloads.
 An adapter acceptance means only that shutdown was committed; **success** needs
 that same discovered source id to return as a *different process* and answer a

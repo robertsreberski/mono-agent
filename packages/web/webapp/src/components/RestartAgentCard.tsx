@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { shortReason, useAgentRestart } from "./use-agent-restart";
+import { AgentRestartProgress } from "./lifecycle-progress/AgentRestartProgress";
 import type { RestartOperation, RestartProposalPart } from "../types";
 
 type RestartAvailability = NonNullable<RestartProposalPart["restartable"]>;
@@ -24,12 +25,6 @@ export interface RestartAgentCardProps {
   readonly allowRestartAgain?: boolean;
   readonly unavailableReason?: string;
 }
-
-const STAGES: readonly { readonly key: RestartOperation["stage"]; readonly label: string }[] = [
-  { key: "requesting", label: "Requesting" },
-  { key: "restarting", label: "Restarting" },
-  { key: "back_online", label: "Back online" },
-];
 
 type PersistedProposalProps = Pick<RestartAgentCardProps, "sourceId" | "agentLabel" | "reason" | "approximateRunningCount"> & {
   readonly proposal: NonNullable<RestartAgentCardProps["proposal"]>;
@@ -79,7 +74,7 @@ export function RestartAgentCard({
   sourceId, agentLabel, reason, proposal, approximateRunningCount = 0, initialOperation,
   allowRestartAgain = false, unavailableReason,
 }: RestartAgentCardProps) {
-  const { confirming, setConfirming, requesting, requestUnknown, pollWarning, operationId, disabled, submit, outcome, outcomeReason, progressStage, restartAgain } = useAgentRestart({ sourceId, proposal, initialOperation, unavailableReason });
+  const { confirming, setConfirming, requesting, requestUnknown, pollWarning, operationId, currentOperation, disabled, submit, outcome, outcomeReason, restartAgain } = useAgentRestart({ sourceId, proposal, initialOperation, unavailableReason });
   const settledProposalNote = operationId !== undefined ? undefined
     : proposal?.restartable.state === "stale"
       ? shortReason(proposal.restartable.reason) ?? "The agent has restarted since this suggestion."
@@ -89,9 +84,14 @@ export function RestartAgentCard({
       <p className="restart-agent-outcome">{settledProposalNote}</p>
     </section>;
   }
+  // In flight, the shared progress panel is the card: one surface, no nested box.
+  if ((requesting || operationId !== undefined) && outcome === undefined) {
+    return <AgentRestartProgress className="restart-agent-progress" label={agentLabel} requesting={requesting}
+      operation={currentOperation} pollWarning={pollWarning} headingLevel={3} focusOnMount={requesting} />;
+  }
   return (
     <section className={`restart-agent-card${outcome === undefined ? "" : ` is-${outcome}`}`} aria-label="Agent restart" aria-live="polite">
-      {outcome === undefined && !requesting && operationId === undefined && (
+      {outcome === undefined && operationId === undefined && (
         <p className="restart-agent-copy">{shortReason(reason) ?? "Restart this agent when ready."}</p>
       )}
       {confirming && outcome === undefined && operationId === undefined ? (
@@ -101,11 +101,11 @@ export function RestartAgentCard({
             <p>About {approximateRunningCount} running conversation{approximateRunningCount === 1 ? "" : "s"} will be interrupted (approximate).</p>
           )}
           <div className="restart-agent-actions">
-            <button type="button" onClick={() => { void submit(); }} disabled={requesting}>Confirm restart</button>
-            <button type="button" onClick={() => setConfirming(false)} disabled={requesting}>Cancel</button>
+            <button type="button" onClick={() => { void submit(); }}>Confirm restart</button>
+            <button type="button" onClick={() => setConfirming(false)}>Cancel</button>
           </div>
         </div>
-      ) : outcome === undefined && operationId === undefined && !requesting ? (
+      ) : outcome === undefined && operationId === undefined ? (
         <div className="restart-agent-actions">
           <button type="button" disabled={disabled !== undefined} onClick={() => setConfirming(true)}>
             Restart {agentLabel}
@@ -113,14 +113,6 @@ export function RestartAgentCard({
           {disabled !== undefined && <span className="restart-agent-disabled">{disabled}</span>}
         </div>
       ) : null}
-      {(requesting || operationId !== undefined) && outcome === undefined && (
-        <ol className="restart-agent-stages" aria-label="Restart progress">
-          {STAGES.map(({ key, label }) => (
-            <li key={key} className={progressStage === key ? "is-current" : ""}
-              {...(progressStage === key ? { "aria-current": "step" as const } : {})}>{label}</li>
-          ))}
-        </ol>
-      )}
       {outcome === "success" && <p className="restart-agent-outcome">Restarted — agent is back online.</p>}
       {outcome === "failure" && <p className="restart-agent-outcome">Restart failed{outcomeReason === undefined ? "." : `: ${outcomeReason}`}</p>}
       {outcome === "not_confirmed" && <p className="restart-agent-outcome">Restart not confirmed — check the agent{outcomeReason === undefined ? "." : `. ${outcomeReason}`}</p>}
@@ -131,7 +123,6 @@ export function RestartAgentCard({
         </div>
       )}
       {requestUnknown !== null && outcome === undefined && <p className="restart-agent-disabled" role="status">{requestUnknown}</p>}
-      {pollWarning !== null && outcome === undefined && <p className="restart-agent-disabled">{pollWarning}</p>}
     </section>
   );
 }

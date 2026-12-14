@@ -4,6 +4,12 @@
 
 - Keep the web conversation tag menu open so you can add and remove several
   tags without waiting for each change to save.
+- Show an agent restart in progress with the segmented panel that **Save &
+  restart** uses, both on a restart card in a conversation and in **Settings →
+  Restart & status**. It reads **Request → Restart → Reconnect**; a step fills
+  only once the console or agent confirms it, an unconfirmed acceptance reads
+  **Restart not confirmed**, and only the restart's result says it is back
+  online. The card is styled even before Settings has been opened.
 - Copy a `web:<threadId>` reference beside a web conversation’s title or from
   its actions menu. Open conversations the console already knows by their
   title chips in messages and drafts; copying or sending keeps the raw text.

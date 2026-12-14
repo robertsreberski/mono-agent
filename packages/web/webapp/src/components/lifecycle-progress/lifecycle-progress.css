@@ -1,0 +1,16 @@
+/* Shared lifecycle progress: Save & restart, Undo & restart and agent restart.
+ * Panel, segment and reduced-motion rules come from host-updates.css. */
+.lifecycle-progress { overflow-wrap: anywhere; }
+.lifecycle-progress-eyebrow { color: var(--text-muted); font-size: 10.5px; line-height: 1.45; }
+.lifecycle-progress .host-update-headline:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lifecycle-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; list-style: none; margin: 3px 0; padding: 0; color: var(--text-soft); font-size: 11px; line-height: 1.35; }
+.lifecycle-steps li { min-width: 0; }
+.lifecycle-steps li[aria-current] { color: var(--text); font-weight: 650; }
+.lifecycle-steps .host-update-bar-segment { display: block; height: 7px; margin-bottom: 5px; }
+
+/* A transcript card: the Settings scale, with the card's spacing. */
+.host-update-progress.restart-agent-progress { margin: 10px 0; padding: 12px 14px; border-radius: 12px; }
+.restart-agent-progress .host-update-headline { font-size: 14px; line-height: 1.3; }
+@media (max-width: 900px) {
+  .lifecycle-progress-eyebrow { font-size: 11.5px; }
+}

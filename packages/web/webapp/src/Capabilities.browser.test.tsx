@@ -135,11 +135,13 @@ for (const managed of [false, true]) it(`confirms/cancels typed saves and shows 
     expect(await screen.findByText(/Restarting may interrupt active conversations/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-    await screen.findByText("Restarting Atlas");
+    await screen.findByRole("heading", { name: "Asking Atlas to restart…" });
     await userEvent.click(screen.getByRole("button", { name: /^Capabilities(?: Needs attention)?$/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Restart to apply…" }));
-    expect(await screen.findByText("Restarting Atlas")).toBeVisible();
-    expect(screen.getByText("Requesting").getAttribute("aria-current")).toBe("step");
+    expect(await screen.findByRole("heading", { name: "Asking Atlas to restart…" })).toBeVisible();
+    const steps = screen.getByRole("list", { name: "Restart progress" });
+    expect(steps.querySelector('[aria-current="step"]')).toHaveTextContent("Request, in progress");
+    expect(steps).toHaveTextContent("Request, in progressRestart, pendingReconnect, pending");
     expect(screen.queryByRole("button", { name: "Confirm restart" })).toBeNull();
     expect(request).toHaveBeenCalledTimes(1);
     resolveRequest(operation);

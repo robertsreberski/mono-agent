@@ -3,6 +3,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ManagedSettingsStatus, SettingsEligibility, SettingsRecovery, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest } from "../../../../src/managed-settings.js";
 import { api } from "../../api";
+import { LifecycleProgress, type LifecycleStep } from "../lifecycle-progress/LifecycleProgress";
 
 export function eligibilityCopy(reason: Extract<SettingsEligibility, { available: false }>["reason"], label: string): string {
   return {
@@ -167,24 +168,16 @@ export function useManagedSettingsOwner(source: string | undefined) {
 
 /** The three stages are evidence, not time estimates. In particular a lost
  * acknowledgement is not proof of either a refusal or a successful restart. */
-function ApplySteps({ restoring, waitingForReply, disposition }: {
+function applySteps({ restoring, waitingForReply, disposition }: {
   readonly restoring: boolean; readonly waitingForReply: boolean; readonly disposition: ManagedSettingsStatus["restart"] | undefined;
-}) {
+}): readonly LifecycleStep[] {
   const start = restoring ? "Start" : "Restart";
-  const steps = [
+  return [
     { label: restoring ? "Restore" : "Save", state: waitingForReply ? "active" : "done" },
     { label: waitingForReply || !disposition ? start : `${start} ${startText[disposition].toLowerCase()}`,
       state: waitingForReply ? "pending" : disposition === "accepted" ? "done" : "unknown" },
     { label: "Reconnect", state: waitingForReply ? "pending" : "active" },
   ];
-  return <ol className="apply-steps" aria-label="Settings progress">
-    {steps.map(({ label, state }) => <li key={label} aria-current={state === "active" ? "step" : undefined}>
-      <span className="host-update-bar-segment" data-indeterminate={state === "active" ? "" : undefined} aria-hidden="true">
-        {state === "done" && <span className="host-update-bar-fill" style={{ width: "100%" }} />}
-      </span>
-      {label}{state !== "unknown" && <span className="sr-only">, {state === "active" ? "in progress" : state}</span>}
-    </li>)}
-  </ol>;
 }
 
 function applyResult(status: ManagedSettingsStatus, label: string, compact: boolean, offline: boolean) {
@@ -233,15 +226,10 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
   const progressTitle = pending === "save" ? `Saving settings for ${label}…` : pending === "restore" ? `Restoring settings for ${label}…`
     : disposition !== "accepted" ? `Waiting for ${label} to reconnect`
     : isRestore ? `Starting ${label} with the restored settings` : `Restarting ${label} with the saved settings`;
-  if (applying) return <section className="host-update-progress managed-settings-status" data-result="active" aria-labelledby="managed-settings-title">
-    <div className="host-update-progress-head"><div className="host-update-progress-copy">
-      <span className="settings-row-note">{action}</span>
-      <h2 className="host-update-headline" id="managed-settings-title" tabIndex={-1} ref={titleRef} aria-live="polite">{progressTitle}</h2>
-    </div></div>
-    <ApplySteps restoring={isRestore} waitingForReply={pending !== undefined} disposition={disposition} />
-    <p className="host-update-detail">{pending ? `Waiting for confirmation. The console will check for ${label} after ${isRestore ? "startup" : "restart"}.`
-      : `A brief disconnect is normal. The console will verify the ${isRestore ? "restored" : "saved"} settings and refresh this page automatically.`}</p>
-  </section>;
+  if (applying) return <LifecycleProgress className="managed-settings-status" result="active" eyebrow={action} title={progressTitle} headingRef={titleRef}
+    steps={{ label: "Settings progress", items: applySteps({ restoring: isRestore, waitingForReply: pending !== undefined, disposition }) }}
+    detail={pending ? `Waiting for confirmation. The console will check for ${label} after ${isRestore ? "startup" : "restart"}.`
+      : `A brief disconnect is normal. The console will verify the ${isRestore ? "restored" : "saved"} settings and refresh this page automatically.`} />;
   if (status === undefined) return null;
   const restoring = status.restore;
   const reconnect = owner.currentReconnect;
@@ -269,13 +257,11 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
   };
   const canCheck = (reconnect === "not_confirmed" && disposition !== "refused" && issue?.reason !== "owner_restore_only")
     || (reconnect === "not_running" && !available) || restoring?.kind === "unknown" || status.save.kind === "unknown" || disposition === "unknown" && !reconnect;
-  return <section className="host-update-progress managed-settings-status" data-result={verified ? "succeeded" : "interrupted"} aria-labelledby="managed-settings-title">
-    <div className="host-update-progress-head"><div className="host-update-progress-copy">
-      <span className="settings-row-note">{action}{verified && savedTime && ` · ${restoring?.restoredAt ? time(restoring.restoredAt) : savedTime}`}</span>
-      <h2 className="host-update-headline" id="managed-settings-title" tabIndex={-1} ref={titleRef} aria-live="polite">{title}</h2>
-      {detail !== undefined && <span className="host-update-detail">{detail}</span>}
-    </div>{verified && compact ? <button className="settings-button is-ghost" type="button" onClick={() => setDismissed(resultId)}>Dismiss</button>
-      : canCheck && <button className="settings-button" type="button" onClick={() => void refresh()}>Check again</button>}</div>
+  return <LifecycleProgress className="managed-settings-status" result={verified ? "succeeded" : "interrupted"} headingRef={titleRef}
+    eyebrow={<>{action}{verified && savedTime && ` · ${restoring?.restoredAt ? time(restoring.restoredAt) : savedTime}`}</>} title={title}
+    {...(detail === undefined ? {} : { note: detail })}
+    action={verified && compact ? <button className="settings-button is-ghost" type="button" onClick={() => setDismissed(resultId)}>Dismiss</button>
+      : canCheck && <button className="settings-button" type="button" onClick={() => void refresh()}>Check again</button>}>
     {(!compact || !verified) && <dl><div className="settings-row"><dt>Save</dt><dd data-state={status.save.kind}>{status.save.kind === "committed" ? <>Committed <small>{time(status.save.savedAt)} · {status.save.changeCount} {status.save.changeCount === 1 ? "setting" : "settings"}</small></> : status.save.kind === "unknown" ? "Not confirmed" : "Not done"}</dd></div>
       <div className="settings-row"><dt>Restart</dt><dd data-state={status.restart}>{startText[status.restart]}</dd></div>
       {restoring && <><div className="settings-row"><dt>Restore</dt><dd data-state={restored ? "committed" : restoring.kind}><span>{restored ? "Restored" : restoring.kind === "not_done" ? "Not done" : "Not confirmed"}</span> {restoring.restoredAt && <small>{time(restoring.restoredAt)}</small>}</dd></div>
@@ -299,5 +285,5 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
         <footer className="cap-review-actions"><button className="settings-button" type="button" onClick={() => setReview(undefined)}>Back</button>{review.result.status === "ready" && <button className="settings-button is-primary" type="button" onClick={() => void confirm()}>Undo &amp; restart</button>}</footer>
       </Dialog.Popup></Dialog.Portal>
     </Dialog.Root>}
-  </section>;
+  </LifecycleProgress>;
 }
