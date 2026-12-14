@@ -16,9 +16,12 @@
   color: var(--text); box-shadow: var(--shadow-sm); text-decoration: none; line-height: 1.5; font-size: 13px;
 }
 .branch-card { min-height: 44px; grid-template-columns: minmax(0, 1fr); }
+.branch-archived h3 { margin: 8px 0 0; color: var(--text-muted); font-size: 13px; }
+.branch-card.is-archived { background: var(--surface-subtle); color: var(--text-soft); box-shadow: none; border-color: var(--line); }
+.branch-card.is-archived .branch-card-head > svg { color: var(--text-muted); }
 .branch-card:hover { border-color: var(--accent); background: var(--surface-raised); }
 .branch-card-head, .branch-meta, .branch-by, .branch-status, .branch-count, .branch-origin-head, .branch-progress,
-.branch-actions, .branch-disclosure span { display: flex; align-items: center; gap: 8px; }
+.branch-actions, .branch-summary { display: flex; align-items: center; gap: 8px; }
 .branch-card-head > svg, .branch-origin-head > svg { flex: none; color: var(--accent); }
 .branch-card-head strong { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
 .branch-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--text-soft); }
@@ -37,7 +40,7 @@
 .branch-track::after { content: ""; display: block; width: 40%; height: 100%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: branch-shimmer 1.8s linear infinite; }
 @keyframes branch-shimmer { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) {
-  .branch-track::after, .branch-status .thread-running, .branch-disclosure .thread-running { animation: none; }
+  .branch-track::after, .branch-status .thread-running { animation: none; }
 }
 .branch-more, .branch-count, .branch-actions button {
   min-height: 32px; border: 1px solid var(--line-strong); padding: 4px 11px; border-radius: 99px;
@@ -63,11 +66,13 @@
 .branch-task strong { color: var(--accent-strong); }
 .branch-task svg { vertical-align: text-bottom; }
 .branch-task p { margin: 0; white-space: pre-wrap; user-select: text; color: var(--text); }
-.branch-disclosure { flex: none; width: 44px; display: grid; justify-items: center; align-content: center; gap: 7px; background: transparent; color: var(--text-soft); font-size: 11px; font-weight: 600; border-radius: 9px; cursor: pointer; }
+.branch-disclosure { flex: none; width: 44px; display: grid; place-items: center; background: transparent; color: var(--text-soft); border-radius: 9px; cursor: pointer; }
 .branch-disclosure:hover { background: var(--accent-soft); color: var(--accent-strong); }
-.branch-disclosure span { gap: 4px; }
-.branch-attention { width: 6px; height: 6px; background: var(--warning); border-radius: 50%; }
-.branch-disclosure .thread-unread { background: var(--text); }
+.branch-disclosure + .thread-trigger { padding-left: 0; gap: 6px; }
+.branch-disclosure + .thread-trigger .thread-kind { width: 16px; }
+.branch-summary { flex-wrap: wrap; gap: 4px; font-size: 10px; font-weight: 600; }
+.branch-summary span { display: flex; padding: 2px 6px; border-radius: 99px; color: var(--accent-strong); background: var(--accent-soft); }
+.branch-summary .branch-attention { color: var(--warning); background: color-mix(in srgb, var(--warning) 13%, transparent); }
 .thread-item.is-branch { margin-left: 22px; }
 .thread-item.is-branch::after { position: absolute; content: ""; left: -9px; inset-block: 0; width: 2px; background: var(--line-strong); }
 .thread-item.is-branch .thread-kind { color: var(--accent); width: 18px; }

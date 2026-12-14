@@ -47,7 +47,7 @@ const BOTTOM_TOLERANCE_PX = 1;
 function useConversationBottomFollow(selectedThreadId: string | null) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const { jump, readingFork } = useForkJump(contentRef, selectedThreadId);
+  const { jump, readingFork, resumeFollow } = useForkJump(contentRef, selectedThreadId);
   const shouldStickToBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
@@ -96,7 +96,8 @@ function useConversationBottomFollow(selectedThreadId: string | null) {
       const scrollTop = viewport.scrollTop;
       const scrollHeight = viewport.scrollHeight;
       if (isAtBottom()) {
-        shouldStickToBottomRef.current = true;
+        if (readingFork) resumeFollow();
+        else shouldStickToBottomRef.current = true;
       } else if (
         // Height changes can clamp scrollTop; only stable geometry proves an upward operator scroll.
         scrollHeight === lastScrollHeightRef.current
@@ -126,7 +127,7 @@ function useConversationBottomFollow(selectedThreadId: string | null) {
       resizeObserver?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [selectedThreadId, readingFork]);
+  }, [selectedThreadId, readingFork, resumeFollow]);
 
   return { viewportRef, contentRef, jump, readingFork };
 }

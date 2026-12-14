@@ -28,7 +28,7 @@ export function BranchCard({ thread, agent, unread, onOpen }: {
   const count = `${thread.messageCount} message${thread.messageCount === 1 ? "" : "s"}`;
   const route = resolveThreadRoute(thread, agent, undefined);
   const activity = relativeTime(thread.updatedAt);
-  return <a className="branch-card" href={`?thread=${encodeURIComponent(thread.id)}`}
+  return <a className={`branch-card${thread.archivedAt ? " is-archived" : ""}`} href={`?thread=${encodeURIComponent(thread.id)}`}
     aria-label={`Open branch ${thread.title}, by ${origin}, ${label}, ${count}, ${activity}${unread ? ", unread" : ""}`}
     onClick={event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;

@@ -38,7 +38,7 @@ function AgentTask({ parentId, message, note, children }: {
   const { resolveThreadReference } = useConsoleStore();
   const parent = resolveThreadReference(parentId)?.title ?? "the parent conversation";
   return <section className="branch-task" aria-label="Agent task">
-    <strong><Icon name="agent" size={17} /> Task from the agent in ‹{parent}›</strong>
+    <strong><Icon name="agent" size={17} /> Task from the agent in “{parent}”.</strong>
     <p>{message}</p>
     <small>{note}</small>
     {children}
@@ -89,11 +89,12 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
     {branch.state === "ready" ? <CarriedContext key={id} id={id} mode={branch.mode} /> : failed ? <div>
       <strong className="branch-error">Context preparation failed</strong>
       <p>{branch.state === "unknown" ? "The import may have succeeded. Retry the original request to confirm it."
+        : branch.mode === "transcript" ? "Retry with the recent transcript or continue without context."
         : "Retry with the same context, use a recent transcript, or continue without context."}</p>
       {!archivedAt && <div className="branch-actions">
         <button disabled={busy} onClick={() => act({ kind: "retry", mode: branch.mode })}>Retry</button>
         {branch.state !== "unknown" && <>
-          <button disabled={busy} onClick={() => act({ kind: "retry", mode: "transcript" })}>Use recent transcript</button>
+          {branch.mode !== "transcript" && <button disabled={busy} onClick={() => act({ kind: "retry", mode: "transcript" })}>Use recent transcript</button>}
           <button disabled={busy} onClick={() => act({ kind: "retry", mode: "empty" })}>Start empty</button>
         </>}
       </div>}

@@ -132,7 +132,13 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   Events.update({ ...gardens, revision: 2, updatedAt: at(0), lastMessagePreview: "A new path" });
   expect(await within(fork).findByText("A new path")).toBeVisible();
   await waitFor(() => expect(disclosure()).toHaveAccessibleName(/running, needs input, unread/));
-  expect(disclosure().querySelectorAll("i")).toHaveLength(3);
+  const summary = disclosure().closest(".thread-item")!;
+  expect(summary.querySelector(".thread-kind")).toBeVisible();
+  expect(summary.querySelector(".branch-summary")).toHaveTextContent("9 branches");
+  for (const label of ["Agent running", "Needs input", "Unread"]) {
+    expect(summary.querySelector(`[title="${label}"]`)).toBeVisible();
+  }
+  expect(await byName("Show branches (9)")).toBeVisible();
   expect(store.unreadThreadIds.has(parent.id)).toBe(false);
   expect(store.visibleThreads.filter(row => !row.parentThreadId).map(row => row.id)).toEqual([other.id, parent.id]);
   expect(store.selectedThread?.revision).toBe(parent.revision);
@@ -169,8 +175,14 @@ it("exposes paged-out anchors in the header and names the archive cascade", asyn
   const root = { ...parent, branches: { total: 2, running: 0, awaitingInput: 0, archived: 1 } };
   mount([], root);
   vi.mocked(api.branches).mockResolvedValue({ threads: [old, archived] });
-  await userEvent.click(await byName("Show branches (2)"));
+  expect(await card(archived)).toHaveClass("is-archived");
+  expect(await byName("Collapse 1 branch in Trip planning")).toBeVisible();
+  await userEvent.click(await byName("Show branches (1)"));
   expect(await card(old)).toBeVisible();
+  const list = await screen.findByRole("dialog", { name: "Branches (1)" });
+  const archive = within(list).getByRole("region", { name: "Archived" });
+  expect(within(archive).getByRole("link", { name: /Old ideas/ })).toBeVisible();
+  expect(within(archive).getAllByRole("link")).toHaveLength(1);
   await userEvent.keyboard("{Escape}");
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   await userEvent.click(await byName("Conversation actions"));
@@ -199,6 +211,7 @@ it("keeps claimed work in its own non-owner card before the response", async () 
   ] })]);
   expect(await screen.findByText(taskText)).toBeVisible();
   expect(screen.getByText("Start approved by you")).toBeVisible();
+  expect(screen.getByText("Task from the agent in “Trip planning”.")).toBeVisible();
   expect(document.querySelector(".message-user")).toBeNull();
   expect(document.querySelector(".assistant-content")!.textContent).toMatch(/trail.*Here is the route/);
 });
@@ -214,6 +227,16 @@ it.each(["failed", "unknown"] as const)("requires explicit recovery for %s with 
   expect(Boolean(screen.queryByText("Start empty"))).toBe(state === "failed");
   await userEvent.click(await byName(state === "failed" ? "Start empty" : "Retry"));
   expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "retry", mode: state === "failed" ? "empty" : "summary" }, expect.any(AbortSignal));
+});
+
+it("offers only one transcript retry when the transcript itself failed", async () => {
+  const row = child("recovery", "Museum route", { state: "failed" });
+  mount([row], row);
+  vi.mocked(api.branchAction).mockResolvedValue(row);
+  await byName("Start empty");
+  expect(screen.queryByText("Use recent transcript")).toBeNull();
+  await userEvent.click(await byName("Retry"));
+  expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "retry", mode: "transcript" }, expect.any(AbortSignal));
 });
 
 const shots = import.meta.env.VITE_BRANCH_SHOTS as string | undefined;
@@ -232,7 +255,7 @@ for (const { device, width, height } of layouts) {
         .map(animation => animation.finished.catch(() => undefined)));
       await page.screenshot({ path: `${shots}/${device}-${scheme}-${label}.png` });
     };
-    mount([gardens, running, preparing, failed, held]);
+    mount([gardens, running, preparing, failed, held, child("old", "Earlier itinerary", {}, { archivedAt: at(60) })]);
     await byName(`Open ${gardens.title}`);
     Events.update({ ...gardens, revision: 2 });
     await waitFor(() => expect(disclosure()).toHaveAccessibleName(/unread/));
@@ -294,8 +317,55 @@ it("walks earlier pages on jump and holds the fork in view instead of following 
   column.style.paddingBottom = "120px";
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   expect(document.activeElement!.getBoundingClientRect().top).toBeGreaterThan(0);
+  const anchor = document.activeElement!;
+  expect(anchor).toHaveAttribute("tabindex", "-1");
   await userEvent.click(await byName("Scroll to latest message"));
+  expect(anchor).not.toHaveAttribute("tabindex");
   await waitFor(() => expect(Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop)).toBeLessThanOrEqual(1));
+});
+
+it.each(["send", "run start"])("resumes following a streamed reply on %s after jumping to a fork", async action => {
+  const history = [...transcript, ...Array.from({ length: 30 }, (_, i) => message(`later-${i}`, `Later reply ${i}`))];
+  mount([gardens], gardens, history);
+  await userEvent.click(await screen.findByRole("link", { name: "Jump to fork point" }));
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("data-fork-message", "fork"));
+  const viewport = document.querySelector<HTMLElement>(".thread-viewport")!;
+  const gap = () => Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
+  expect(gap()).toBeGreaterThan(100);
+  const active = { ...parent, revision: 2, runState: { status: "running" as const } };
+  const reply = message("reply", "Here is the route", { seq: 1, status: "running" });
+  vi.mocked(api.thread).mockResolvedValue({ thread: active, messages: [...history, reply] });
+  if (action === "send") {
+    let accept!: () => void;
+    const pending = new Promise<void>(resolve => { accept = resolve; });
+    vi.mocked(api.submit).mockImplementation(async (threadId, submissionId) => {
+      await pending;
+      return { threadId, submissionId, outcome: "turn" };
+    });
+    await userEvent.fill(viewport.querySelector<HTMLTextAreaElement>(".thread-footer textarea")!, "Show me the route");
+    await userEvent.click(await byName("Send message"));
+    await waitFor(() => expect(api.submit).toHaveBeenCalled());
+    // Sending resumes follow even before the server admits a new run.
+    await waitFor(() => expect(gap()).toBeLessThanOrEqual(1));
+    accept();
+  } else {
+    Events.update(active);
+    await waitFor(() => expect(gap()).toBeLessThanOrEqual(1));
+    act(() => Events.current.dispatchEvent(new MessageEvent("message.changed", { data: JSON.stringify({
+      version: 1, type: "message.changed", threadId: parent.id, at: at(0), payload: { messageId: reply.id },
+    }) })));
+  }
+  await screen.findByText("Here is the route");
+  await waitFor(() => expect(gap()).toBeLessThanOrEqual(1));
+  const before = viewport.scrollHeight;
+  act(() => Events.current.dispatchEvent(new MessageEvent("message.delta", { data: JSON.stringify({
+    version: 1, type: "message.delta", threadId: parent.id, at: at(0), payload: {
+      messageId: reply.id, baseSeq: 1, seq: 2, status: "running", updatedAt: at(0),
+      ops: [{ op: "append", index: 0, delta: " along the lake".repeat(200) }],
+    },
+  }) })));
+  await waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(before + 100));
+  await waitFor(() => expect(gap()).toBeLessThanOrEqual(1));
 });
 
 it("keeps archived branches flat with breadcrumbs and counts the permanent cascade", async () => {
@@ -322,6 +392,52 @@ it("keeps an active search hit flat with its parent title", async () => {
   await screen.findByRole("button", { name: `Open ${gardens.title}, in ${parent.title}` });
   expect(screen.getByText("in Trip planning")).toBeVisible();
   expect(document.querySelector(".branch-disclosure")).toBeNull();
+});
+
+it("does not restart serial search parent reads on unrelated SSE updates", async () => {
+  mount([]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  expect(document.querySelector(".message[tabindex]")).toBeNull();
+  const first = thread("p1", "sage", { title: "First parent" });
+  const second = thread("p2", "sage", { title: "Second parent" });
+  const hits = [first, second].map((row, i) => ({ thread: child(`hit-${i}`, `Garden ${i}`, {}, { parentThreadId: row.id }),
+    titleMatch: true, messageMatches: 0 }));
+  vi.mocked(api.searchThreads).mockResolvedValue({ hits, truncated: false });
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  vi.mocked(api.thread).mockImplementation(async id => {
+    if (id === second.id) await pending;
+    return { thread: id === second.id ? second : first, messages: [] };
+  });
+  await userEvent.fill(await screen.findByPlaceholderText("Search conversations"), "Garden");
+  await screen.findByText("in First parent");
+  const reads = () => vi.mocked(api.thread).mock.calls.filter(([id]) => id === first.id || id === second.id);
+  await waitFor(() => expect(reads()).toHaveLength(2));
+  Events.update({ ...other, revision: 2 });
+  Events.update({ ...other, revision: 3 });
+  expect(reads()[1][1]?.aborted).toBe(false);
+  finish();
+  await screen.findByText("in Second parent");
+  Events.update({ ...other, revision: 4 });
+  expect(reads().map(([id]) => id)).toEqual([first.id, second.id]);
+});
+
+it("shows a split family flat until a bounded retry recovers its parent", async () => {
+  const older = thread("older", "sage", { title: "Earlier trip", updatedAt: at(90) });
+  const row = { ...gardens, parentThreadId: older.id };
+  mount([row]);
+  const reads = vi.fn().mockRejectedValueOnce(new Error("Offline page")).mockResolvedValue({ thread: older, messages: [] });
+  vi.mocked(api.thread).mockImplementation(async id => id === older.id ? reads() : { thread: parent, messages: transcript });
+  const flat = await byName(`Open ${row.title}, in parent conversation`);
+  expect(flat.closest(".thread-item")).not.toHaveClass("is-branch");
+  await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+  Events.update({ ...other, revision: 2 });
+  Events.update({ ...other, revision: 3 });
+  expect(reads).toHaveBeenCalledTimes(1);
+  const expand = await screen.findByRole("button", { name: "Expand 1 branch in Earlier trip" }, { timeout: 3000 });
+  await userEvent.click(expand);
+  expect((await byName(`Open ${row.title}`)).closest(".thread-item")).toHaveClass("is-branch");
+  expect(reads).toHaveBeenCalledTimes(2);
 });
 
 it("places first-turn branches before the timeline and offers Start after a local dispatch failure", async () => {

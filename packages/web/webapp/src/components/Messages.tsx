@@ -1321,7 +1321,7 @@ export function UserMessage() {
   const id = useAuiState(state => state.message.id);
   return (
     <>
-    <MessagePrimitive.Root className="message message-user" tabIndex={-1} data-fork-message={id}>
+    <MessagePrimitive.Root className="message message-user" data-fork-message={id}>
       <MessageGallery>
         <VoiceMessagePresentation><div className="message-user-content">
           <UserMessageAttachments />
@@ -1348,7 +1348,7 @@ export function AssistantMessage() {
   const id = useAuiState(state => state.message.id);
   return (
     <>
-    <MessagePrimitive.Root className="message message-assistant" tabIndex={-1} data-fork-message={id}>
+    <MessagePrimitive.Root className="message message-assistant" data-fork-message={id}>
       <MessageGallery>
         <div className="assistant-content">
           <AssistantParts />

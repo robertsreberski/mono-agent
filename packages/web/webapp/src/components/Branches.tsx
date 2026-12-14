@@ -1,6 +1,6 @@
-import { useAuiState } from "@assistant-ui/react";
+import { useAuiEvent, useAuiState } from "@assistant-ui/react";
 import { Dialog } from "@base-ui/react/dialog";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../api";
 import { canBranch } from "../branches";
 import { useConsoleStore } from "../console-store";
@@ -28,6 +28,13 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
   // alone is not evidence that the old index-bound rows have been replaced.
   const inRuntime = useAuiState(state => !!target?.messageId && state.thread.messages.some(message => message.id === target.messageId));
   const loading = useRef<string | null>(null);
+  // Ignore initialization and geometry changes while locating the anchor.
+  // Once there, sending, starting a run or returning to the tail ends the jump.
+  const resumeFollow = useCallback(() => {
+    setTarget(current => current?.messageId ? current : null);
+  }, []);
+  useAuiEvent("composer.send", resumeFollow);
+  useAuiEvent("thread.runStart", resumeFollow);
   useEffect(() => {
     if (!target) return;
     if (target.threadId !== selectedThreadId || selectionError) {
@@ -55,16 +62,19 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
     const frame = requestAnimationFrame(() => {
       const anchor = content.current?.querySelector<HTMLElement>(`[data-fork-message="${CSS.escape(messageId)}"]`);
       if (!anchor) return fail();
+      // Only the jump destination needs to accept programmatic focus.
+      anchor.tabIndex = -1;
+      anchor.addEventListener("blur", () => anchor.removeAttribute("tabindex"), { once: true });
       anchor.focus({ preventScroll: true });
       anchor.scrollIntoView({ block: "center" });
-      // Retain the navigation mode for this viewport. Re-enabling initialize
-      // after focus would immediately request a scroll back to the bottom.
+      // Don't re-enable initialization on focus: it would undo the jump.
       setTarget({ threadId });
     });
     return () => cancelAnimationFrame(frame);
   }, [target, inRuntime, runtimeThreadId, selectedThreadId, detail, content, loadOlderMessages, selectionError, selectionLoading]);
   return {
     readingFork: target?.threadId === runtimeThreadId,
+    resumeFollow,
     jump: (threadId: string, messageId: string) => {
       loading.current = null;
       setTarget({ threadId, messageId });
@@ -148,19 +158,27 @@ export function BranchList() {
   const scope = useBranches();
   const [open, setOpen] = useState(false);
   if (!scope?.branches.length) return null;
-  const rows = scope.branches;
+  const active = scope.branches.filter(row => !row.archivedAt);
+  const archived = scope.branches.filter(row => row.archivedAt);
+  const close = () => setOpen(false);
   return <Dialog.Root open={open} onOpenChange={setOpen}>
-    <Dialog.Trigger className="branch-count" aria-label={`Show branches (${rows.length})`} title="Show branches">
-      <Icon name="branch" size={16} />{rows.length}
+    <Dialog.Trigger className="branch-count" aria-label={`Show branches (${active.length})`} title="Show branches">
+      <Icon name="branch" size={16} />{active.length}
     </Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Backdrop className="compaction-preview-backdrop" />
       <Dialog.Popup className="compaction-preview-dialog">
         <header className="compaction-preview-header">
-          <Dialog.Title>Branches ({rows.length})</Dialog.Title>
+          <Dialog.Title>Branches ({active.length})</Dialog.Title>
           <Dialog.Close className="compaction-preview-close" aria-label="Close branches"><Icon name="close" size={18} /></Dialog.Close>
         </header>
-        <div className="compaction-preview-body branch-list"><Cards rows={rows} close={() => setOpen(false)} /></div>
+        <div className="compaction-preview-body branch-list">
+          <Cards rows={active} close={close} />
+          {archived.length > 0 && <section className="branch-list branch-archived" aria-label="Archived">
+            <h3>Archived</h3>
+            <Cards rows={archived} close={close} />
+          </section>}
+        </div>
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;

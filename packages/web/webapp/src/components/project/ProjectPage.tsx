@@ -91,6 +91,7 @@ export function ProjectPage({
     projectMembers,
     projectMembersError,
     projectMembersLoading,
+    resolveThreadReference,
     selectedAgentId,
     selectedThreadId,
     selectionError,
@@ -212,6 +213,8 @@ export function ProjectPage({
                 <ThreadListItem
                   thread={thread}
                   group={tree.disclosure(thread.id)}
+                  nested={tree.nested(thread)}
+                  parentTitle={thread.parentThreadId && !tree.nested(thread) ? resolveThreadReference(thread.parentThreadId)?.title : undefined}
                   tags={(tagsByAgent?.[thread.sourceId] ?? []).filter((tag) => thread.tagIds?.includes(tag.id))}
                   agent={projectAgent}
                   catalogModels={catalogModels}

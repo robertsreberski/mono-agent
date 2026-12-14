@@ -6558,30 +6558,51 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
     return missing;
   }, [threads, selectedAgentId, selectedThread]);
-  const familyReads = useRef(new Map<string, "parent" | "children">());
+  const familyReads = useRef(new Map<string, { kind: "parent" | "children"; retry?: number }>());
   const familyQueue = useRef(Promise.resolve());
   useEffect(() => {
-    if (connection === "offline") { familyReads.current.clear(); return; }
-    for (const id of familyReads.current.keys()) if (!missingFamilies.has(id)) familyReads.current.delete(id);
+    const reads = familyReads.current;
+    return () => {
+      for (const read of reads.values()) clearTimeout(read.retry);
+      reads.clear();
+    };
+  }, []);
+  useEffect(() => {
+    const reads = familyReads.current;
+    for (const [id, read] of reads) {
+      if (connection !== "offline" && missingFamilies.get(id) === read.kind) continue;
+      clearTimeout(read.retry);
+      reads.delete(id);
+    }
+    if (connection === "offline") return;
     for (const [id, kind] of missingFamilies) {
-      if (familyReads.current.get(id) === kind) continue;
-      familyReads.current.set(id, kind);
+      if (reads.has(id)) continue;
+      const read: { kind: typeof kind; retry?: number } = { kind };
+      reads.set(id, read);
       // A parent lookup returns a transcript page as well as a summary. Don't
       // fan those reads out across an entire bucket or retain the messages.
-      familyQueue.current = familyQueue.current.then(async () => {
-        if (!mountedRef.current || familyReads.current.get(id) !== kind) return;
+      const load = async () => {
+        if (reads.get(id) !== read) return;
         const issuedAt = removedThreadsRef.current.epoch();
         const rows = await boundedRequest(async signal => kind === "parent" ? [(await api.thread(id, signal)).thread]
           : (await api.branches(id, signal)).threads, THREAD_READ_TIMEOUT_MS);
-        if (!mountedRef.current || familyReads.current.get(id) !== kind) return;
+        if (reads.get(id) !== read) return;
         const admitted = admitThreads(removedThreadsRef.current, rows, issuedAt)
           .filter(row => !threadsRef.current.some(held => held.id === row.id && held.revision >= row.revision));
         if (!admitted.length) return;
         setBootstrap(current => current && { ...current, threads: mergeThreads(current.threads, admitted) });
         for (const row of admitted) syncProjectMember(row);
-      }).catch(() => {
-        if (selectedThreadRef.current === id) setActionError("Some branches could not be loaded. Reconnect to refresh them.");
-      });
+      };
+      // Keep the slot during backoff so SSE churn can't multiply retries. A
+      // successful read with a stale total is not a reason to poll again.
+      const enqueue = (attempt: number) => {
+        familyQueue.current = familyQueue.current.then(load).catch(() => {
+          if (reads.get(id) !== read) return;
+          if (attempt < 2) read.retry = window.setTimeout(() => enqueue(attempt + 1), 500 * 4 ** attempt);
+          else if (selectedThreadRef.current === id) setActionError("Some branches could not be loaded. Reconnect to refresh them.");
+        });
+      };
+      enqueue(0);
     }
   }, [connection, missingFamilies, syncProjectMember]);
 

@@ -101,6 +101,14 @@ describe("ProjectPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Collapse 1 branch in First" }));
   });
 
+  it("shows a parent breadcrumb while a project page lacks its parent row", () => {
+    const child = { ...second, parentThreadId: first.id };
+    storeMock.current = createStore({ projectMembers: [child], resolveThreadReference: () => first });
+    render(<ProjectPage project={web} />);
+    expect(screen.getByRole("button", { name: "Open Second, in First" })).toBeVisible();
+    expect(screen.getByText("in First")).toBeVisible();
+  });
+
   it("omits the cost segment and its basis without a cost observation", () => {
     render(<ProjectPage project={{ ...web, monthUsd: undefined }} />);
     expect(screen.getByText("2 conversations · 1 running")).toBeVisible();

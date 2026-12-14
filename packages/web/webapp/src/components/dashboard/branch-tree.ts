@@ -19,8 +19,9 @@ export interface Disclosure {
 }
 
 export function useBranchTree(rows: readonly ThreadSummary[], selectedId: string | null, unread: ReadonlySet<string>) {
-  const groups = useMemo(() => groupBranches(rows), [rows]);
-  const ids = useMemo(() => new Set(rows.map(row => row.id)), [rows]);
+  const active = useMemo(() => rows.filter(row => !row.archivedAt), [rows]);
+  const groups = useMemo(() => groupBranches(active), [active]);
+  const ids = useMemo(() => new Set(active.map(row => row.id)), [active]);
   const selected = rows.find(row => row.id === selectedId);
   const parent = selected?.parentThreadId ?? (selected && groups.has(selected.id) ? selected.id : undefined);
   const [expanded, setExpanded] = useState(remembered);
@@ -30,8 +31,10 @@ export function useBranchTree(rows: readonly ThreadSummary[], selectedId: string
   useEffect(() => {
     try { localStorage.setItem(EXPANDED, JSON.stringify([...expanded].slice(-256))); } catch { /* Memory only. */ }
   }, [expanded]);
+  const nested = (row: ThreadSummary) => !row.archivedAt && !!row.parentThreadId && ids.has(row.parentThreadId);
   return {
-    hidden: (row: ThreadSummary) => !!row.parentThreadId && ids.has(row.parentThreadId) && !expanded.has(row.parentThreadId),
+    nested,
+    hidden: (row: ThreadSummary) => !!row.parentThreadId && nested(row) && !expanded.has(row.parentThreadId),
     disclosure: (id: string): Disclosure | undefined => {
       const children = groups.get(id);
       if (!children) return;

@@ -20,20 +20,20 @@ import {
   dashboardThreadKind,
 } from "./dashboard-model";
 
-function BranchDisclosure({ title, group }: { title: string; group: Disclosure }) {
+function branchSummary(group: Disclosure) {
   const { expanded, rows, toggle, unread } = group;
   const running = rows.some(row => row.runState.status === "running");
   const attention = rows.some(row => branchStatus(row).tone === "attention" || branchStatus(row).tone === "error");
   const status = [running && "running", attention && "needs input", unread && "unread"].filter(Boolean).join(", ");
   const count = `${rows.length} ${rows.length === 1 ? "branch" : "branches"}`;
+  return { expanded, toggle, count, running, attention, unread, status };
+}
+
+function BranchDisclosure({ title, summary }: { title: string; summary: ReturnType<typeof branchSummary> }) {
+  const { expanded, toggle, count, status } = summary;
   return <button type="button" className="branch-disclosure" aria-expanded={expanded}
     aria-label={`${expanded ? "Collapse" : "Expand"} ${count} in ${title}${status ? `, ${status}` : ""}`} onClick={toggle}>
-    <span><Icon name={expanded ? "chevron-down" : "chevron"} size={14} />{!expanded && rows.length}</span>
-    {!expanded && status && <span>
-      {running && <i className="thread-running" />}
-      {attention && <i className="branch-attention" />}
-      {unread && <i className="thread-unread" />}
-    </span>}
+    <Icon name={expanded ? "chevron-down" : "chevron"} size={16} />
   </button>;
 }
 
@@ -46,7 +46,8 @@ function BranchDisclosure({ title, group }: { title: string; group: Disclosure }
  */
 export function ThreadListItem({
   group,
-  parentTitle,
+  nested,
+  parentTitle: knownParentTitle,
   tags = [],
   thread,
   agent,
@@ -57,6 +58,7 @@ export function ThreadListItem({
   highlightSelected,
 }: {
   readonly group?: Disclosure;
+  readonly nested?: boolean;
   readonly parentTitle?: string;
   readonly tags?: readonly TagSummary[];
   readonly thread: ThreadSummary;
@@ -82,6 +84,8 @@ export function ThreadListItem({
     (state) => state.threads.mainThreadId === state.threadListItem.id,
   );
   const isActive = selected && highlightSelected;
+  const parentTitle = !nested && thread.parentThreadId ? knownParentTitle ?? "parent conversation" : undefined;
+  const summary = group && branchSummary(group);
   const presentation = threadPresentation(thread);
   const awaitingInput = threadAwaitingInput(thread);
   // A settled success leaves the status slot empty; the row spends it on the
@@ -104,17 +108,17 @@ export function ThreadListItem({
     : dashboardKindLabel(kind);
   return (
     <ThreadListItemPrimitive.Root
-      className={`thread-item is-conversation${thread.parentThreadId && !thread.archivedAt ? " is-branch" : ""}${isActive ? " is-active" : ""}${awaitingInput ? " is-awaiting-input" : ""}`}
+      className={`thread-item is-conversation${nested ? " is-branch" : ""}${isActive ? " is-active" : ""}${awaitingInput ? " is-awaiting-input" : ""}`}
     >
-      {group && <BranchDisclosure title={thread.title} group={group} />}
+      {summary && <BranchDisclosure title={thread.title} summary={summary} />}
       <ThreadListItemPrimitive.Trigger
         className="thread-trigger"
         aria-label={`Open ${thread.title}${parentTitle ? `, in ${parentTitle}` : ""}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
         onClick={onNavigate}
       >
-        {!group && <span className={`thread-kind is-${kind}`} role="img" aria-label={kindName} title={kindName}>
+        <span className={`thread-kind is-${kind}`} role="img" aria-label={kindName} title={kindName}>
           <Icon name={thread.parentThreadId ? "branch" : dashboardKindIcon(kind)} size={16} />
-        </span>}
+        </span>
         <span className="thread-copy">
           <span className="thread-title-line">
             <span className="thread-title">
@@ -151,6 +155,12 @@ export function ThreadListItem({
               title={route.title}
             />
           </span>
+          {summary && !summary.expanded && <span className="branch-summary" aria-hidden="true">
+            <span>{summary.count}</span>
+            {summary.running && <span title="Agent running"><Icon name="activity" size={13} /></span>}
+            {summary.attention && <span className="branch-attention" title="Needs input"><Icon name="alert" size={13} /></span>}
+            {summary.unread && <span title="Unread">Unread</span>}
+          </span>}
         </span>
       </ThreadListItemPrimitive.Trigger>
     </ThreadListItemPrimitive.Root>

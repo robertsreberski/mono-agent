@@ -149,7 +149,8 @@ export function RecentSection({
                   <ThreadListItem
                     thread={thread}
                     group={tree.disclosure(thread.id)}
-                    parentTitle={showArchived && thread.parentThreadId ? threadById.get(thread.parentThreadId)?.title ?? "parent conversation" : undefined}
+                    nested={tree.nested(thread)}
+                    parentTitle={thread.parentThreadId ? threadById.get(thread.parentThreadId)?.title : undefined}
                     tags={(tagsByAgent?.[thread.sourceId] ?? []).filter((tag) => thread.tagIds?.includes(tag.id))}
                     agent={agentBySourceId.get(thread.sourceId) ?? null}
                     catalogModels={thread.sourceId === selectedAgentId ? catalogModels : undefined}

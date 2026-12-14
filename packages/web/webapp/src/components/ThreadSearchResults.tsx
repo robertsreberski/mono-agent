@@ -128,23 +128,21 @@ export function ThreadSearchResults({
 }) {
   const { agents, threads, catalogByProvider, projectsByAgent, selectedAgentId } = useConsoleStore();
   const currentById = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
-  // A search spans unloaded pages. Resolve each missing title only once per
-  // hit set, serially, discarding the transcript and aborting on query change.
-  const [titles, setTitles] = useState(new Map<string, string>());
+  // Resolve one missing parent at a time. Key the read by the next ID, not
+  // the thread map: unrelated SSE updates must not restart a transcript read.
+  // Remember failed attempts too, until search closes.
+  const [titles, setTitles] = useState(new Map<string, string | null>());
+  const missingId = search.hits.map(({ thread }) => thread.parentThreadId)
+    .find(id => id && !currentById.has(id) && !titles.has(id));
   useEffect(() => {
+    if (!missingId) return;
     const request = new AbortController();
-    const missing = new Set(search.hits.flatMap(({ thread }) => thread.parentThreadId && !currentById.has(thread.parentThreadId)
-      ? [thread.parentThreadId] : []));
-    void (async () => {
-      for (const id of missing) {
-        const result = await api.thread(id, request.signal).catch(() => undefined);
-        if (request.signal.aborted) return;
-        if (result) setTitles(current => new Map(current).set(id, result.thread.title));
-      }
-    })();
+    void api.thread(missingId, request.signal).then(result => result.thread.title, () => null).then(title => {
+      if (!request.signal.aborted) setTitles(current => new Map(current).set(missingId, title));
+    });
     return () => request.abort();
-  }, [currentById, search.hits]);
-  const parentTitle = (id?: string) => id ? currentById.get(id)?.title ?? titles.get(id) : undefined;
+  }, [missingId]);
+  const parentTitle = (id?: string) => id ? currentById.get(id)?.title ?? titles.get(id) ?? undefined : undefined;
   const agentBySourceId = useMemo(
     () => new Map(agents.map((agent) => [agent.sourceId, agent])),
     [agents],
