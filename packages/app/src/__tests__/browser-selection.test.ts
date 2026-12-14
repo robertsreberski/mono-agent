@@ -8,9 +8,8 @@ import {
   browserCommandSelection, DEFAULT_BROWSER_COMMAND, resolveBrowserCommand, searchServicePath, webFetchBrowserCommand, webFetchBrowserCommandResolver,
 } from "../request-tools/browser-command.js";
 import { createBrowserReadiness } from "../request-tools/browser-readiness.js";
-import {
-  BUNDLED_AGENT_BROWSER_VERSION, locateBundledAgentBrowser, type BundledAgentBrowser, type BundledAgentBrowserPin,
-} from "../request-tools/bundled-agent-browser.js";
+import { locateBundledAgentBrowser, type BundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
+import { BUNDLED_AGENT_BROWSER_VERSION, type BundledAgentBrowserPin } from "../service/managed-runtime/agent-browser-placement.js";
 import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
 import { configRuntimeFlags } from "../composition/configured-runtime-options.js";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";

@@ -14,7 +14,7 @@ export const PINNED_RUNTIME_DEPENDENCIES = Object.freeze({
  * optional dependencies. They carry no install script and no bin, so nothing
  * runs at install and nothing lands on PATH; the app locates and verifies the
  * host's executable by size and SHA-256 at use (`BUNDLED_AGENT_BROWSER_PINS`
- * in packages/app/src/request-tools/bundled-agent-browser.ts), and the
+ * in packages/app/src/service/managed-runtime/agent-browser-placement.ts), and the
  * lockfile pins every tarball to the integrity below. The `agent-browser`
  * wrapper (install-time download, bin shim) is never a dependency. Changing
  * any entry is a reviewed bump with new digests, provenance and notices.

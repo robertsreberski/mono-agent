@@ -6,9 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { webToolsSection } from "../doctor/web-tools.js";
 import type { DoctorStatusExecFile, ValidateMonoAgentFolderOptions } from "../doctor/options.js";
-import {
-  BUNDLED_AGENT_BROWSER_VERSION, locateBundledAgentBrowser, type BundledAgentBrowser, type BundledAgentBrowserPin,
-} from "../request-tools/bundled-agent-browser.js";
+import { locateBundledAgentBrowser, type BundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
+import { BUNDLED_AGENT_BROWSER_VERSION, type BundledAgentBrowserPin } from "../service/managed-runtime/agent-browser-placement.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 
 // doctor's WebFetch renderer check, section only. Every version check goes to

@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { browserTurnOperator, computerEntryArmed, computerExposure, takeAgentEntry, type AgentEntryVerify } from "../channels/browser-intent.js";
 import { createAgentEntryRuntimeExtension } from "../request-tools/agent-entry.js";
 import { BrowserCliSession, type BrowserCliOptions } from "../request-tools/browser-cli.js";
-import { BUNDLED_AGENT_BROWSER_VERSION, locateBundledAgentBrowser, type BundledAgentBrowserPin } from "../request-tools/bundled-agent-browser.js";
+import { locateBundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
+import { BUNDLED_AGENT_BROWSER_VERSION, type BundledAgentBrowserPin } from "../service/managed-runtime/agent-browser-placement.js";
 import { SHARED_BROWSER_MCP_SERVER_NAME } from "../request-tools/shared-browser.js";
 import { createComputerUseRuntimeExtension } from "../request-tools/computer-use.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";

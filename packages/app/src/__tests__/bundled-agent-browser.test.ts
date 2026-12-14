@@ -5,10 +5,12 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  BUNDLED_AGENT_BROWSER_PINS, BUNDLED_AGENT_BROWSER_VERSION, bundledAgentBrowserPin,
-  defaultBundledAgentBrowserAppRoot, libcFromElf, locateBundledAgentBrowser,
-  type BundledAgentBrowser, type BundledAgentBrowserOptions, type BundledAgentBrowserPin,
+  bundledAgentBrowserPin, defaultBundledAgentBrowserAppRoot, libcFromElf, locateBundledAgentBrowser,
+  type BundledAgentBrowser, type BundledAgentBrowserOptions,
 } from "../request-tools/bundled-agent-browser.js";
+import {
+  BUNDLED_AGENT_BROWSER_PINS, BUNDLED_AGENT_BROWSER_VERSION, type BundledAgentBrowserPin,
+} from "../service/managed-runtime/agent-browser-placement.js";
 import { settingsPathTrust } from "../setup/settings-path-trust.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 

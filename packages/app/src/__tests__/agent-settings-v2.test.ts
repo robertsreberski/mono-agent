@@ -36,7 +36,8 @@ import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { attestChangedSettingsPaths, evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
 import { cuaDriverCandidates, resolveCuaDriverCommand } from "../host/computer-use.js";
 import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "../setup/settings-path-trust.js";
-import { BUNDLED_AGENT_BROWSER_VERSION, locateBundledAgentBrowser, type BundledAgentBrowser, type BundledAgentBrowserPin } from "../request-tools/bundled-agent-browser.js";
+import { locateBundledAgentBrowser, type BundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
+import { BUNDLED_AGENT_BROWSER_VERSION, type BundledAgentBrowserPin } from "../service/managed-runtime/agent-browser-placement.js";
 import { launchdPathsFor } from "../service/launchd/launchd.js";
 
 const roots: string[] = [];

@@ -41,7 +41,7 @@ import {
   runtimeMarkerFromJson,
   writeFinalizedRuntimeMarker,
 } from "./marker.js";
-import { captureExecutionClosure } from "./source-closure.js";
+import { appAgentBrowserPlacementsMatch, captureExecutionClosure } from "./source-closure.js";
 import { MANAGED_RUNTIME_MARKER_PACKAGE, RUNTIME_REUSE_PROOF_SCHEMA } from "./types.js";
 import type {
   ExecutionClosureCapture,
@@ -174,6 +174,9 @@ export async function verifyRuntimeFast(
 
     if (!(await verifyReuseProofStats(layout, proof))) return false;
     if (!(await verifyReuseProofStats(layout, proof))) return false;
+    // Stats cannot show an agent-browser copy that appeared, or stopped being
+    // the app's own, at the app's placements: decide those again.
+    if (!(await appAgentBrowserPlacementsMatch(proof))) return false;
 
     const [markerBytesAfter, proofBytesAfter, finalRoot, finalProofDir] = await Promise.all([
       readPrivateRuntimeMarkerBytes(layout.markerPath),
