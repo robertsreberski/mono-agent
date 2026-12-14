@@ -7,6 +7,8 @@ import { findDuplicateJsonKeyPaths, type SettingsJson } from "@mono-agent/contra
 import { parseToolPolicyDocument } from "@mono-agent/conversation";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
 import { COMPUTER_USE_SERVER_NAME, cuaDriverCandidates } from "../host/computer-use.js";
+import { DEFAULT_BROWSER_COMMAND } from "../request-tools/browser-command.js";
+import { bundledAgentBrowserOutcome, type BundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
 import { DEFAULT_HELPER_RETRY_BUDGET_MS } from "../composition/configured-runtime-options.js";
 import { effectiveProfileTools, inlineSubagentCeiling } from "../composition/configured-subagents.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
@@ -41,6 +43,14 @@ export interface SettingsPolicyInput {
   readonly sandboxBoundary?: typeof inspectEffectiveSandboxBoundary;
   /** Read-only Automations state. Defaults to the agent folder's Cron control store. */
   readonly inspectCronControl?: CronControlInspector;
+  /**
+   * Locates the agent's own agent-browser copy, used for an omitted browser
+   * command only when the complete service PATH search finds no entry. Only the
+   * agent's own process supplies it: a console or CLI restore runs another
+   * installation, so without it an omitted command still needs agent-browser
+   * on the service PATH. Never runs anything.
+   */
+  readonly bundledAgentBrowser?: (options: { readonly account: SettingsPathIdentity }) => Promise<BundledAgentBrowser>;
 }
 export function parseSettingsDocument(bytes: Buffer): SettingsJson {
   const text = bytes.toString("utf8");
@@ -99,7 +109,8 @@ function settingsMcpIdentities(bytes: Buffer): SettingsMcpIdentity[] {
 
 /** Attest before candidate validation is allowed to open a newly selected file. */
 export async function attestChangedSettingsPaths(before: MonoAgentConfig, after: MonoAgentConfig, old: SettingsJson, next: SettingsJson, input: SettingsPolicyInput) {
-  const trust = settingsPathTrust({ uid: input.getuid?.(), ...input.account });
+  const account: SettingsPathIdentity = { uid: input.getuid?.(), ...input.account };
+  const trust = settingsPathTrust(account);
   const evidence: string[] = [];
   const files = new Map<string, { readonly evidence: string; readonly bytes?: Buffer }>();
   const file = async (path: string) => {
@@ -152,8 +163,18 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
     if (input.account?.platform === "win32" || (!input.account?.platform && process.platform === "win32") || nextFetch === undefined) throw new UnsafeSettingsPath();
     // Validate exactly what browser resolution will select: the first present
     // PATH entry, with only the proven npm twin as an extra link. Never run it.
-    evidence.push(await trust.firstPresentLinkedExecutable(typeof authoredCommand === "string" ? authoredCommand : nextFetch.browserCommand,
-      input.env.PATH, (canonical) => npmBrowserSecondLink(canonical)));
+    // Only an omitted command whose complete service PATH search finds no
+    // entry selects the agent's own copy, and only where this process is the
+    // agent and can locate it; a configured name, even agent-browser, never does.
+    const locate = nextFetch.browserCommand === undefined && authoredCommand === undefined ? input.bundledAgentBrowser : undefined;
+    evidence.push(await trust.firstPresentLinkedExecutable(typeof authoredCommand === "string" ? authoredCommand : nextFetch.browserCommand ?? DEFAULT_BROWSER_COMMAND,
+      input.env.PATH, (canonical) => npmBrowserSecondLink(canonical), locate === undefined ? undefined : async () => {
+        const located = await locate({ account });
+        if (bundledAgentBrowserOutcome(located) !== "valid" || located.kind !== "valid") throw new UnsafeSettingsPath();
+        // Bound to who was trusted and to every link, manifest and byte proven.
+        return JSON.stringify(["bundled", [account.uid ?? process.getuid?.() ?? null, account.gid ?? process.getgid?.() ?? null,
+          [...(account.groups ?? process.getgroups?.() ?? [])].sort((a, b) => a - b), account.platform ?? process.platform], located.evidence]);
+      }));
   }
   for (const id of SETTINGS_V2_FIELD_IDS) {
     // Deny entries are absolute or workspace-relative patterns (including

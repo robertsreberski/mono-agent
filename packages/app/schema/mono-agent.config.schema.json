@@ -1967,12 +1967,11 @@
                   ]
                 },
                 "browserCommand": {
-                  "description": "Direct executable name or path for agent-browser; shell fragments are not evaluated.",
+                  "description": "Direct executable name or path for Browser and WebFetch rendering, used exclusively when set, including the bare name agent-browser; no shell parsing. Omit it to check the agent service PATH for agent-browser first. Only a complete search with no entry allows the app's verified optional CLI. A blank value counts as the explicit name agent-browser.",
                   "examples": [
-                    "agent-browser"
+                    "/opt/homebrew/bin/agent-browser"
                   ],
-                  "type": "string",
-                  "default": "agent-browser"
+                  "type": "string"
                 }
               }
             }

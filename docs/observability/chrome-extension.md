@@ -83,7 +83,7 @@ the console tab picks up the new version, and the side panel works again.
 can run its browser tools. From the console computer, choose the agent in
 Settings, then **Console → Chrome extension → Check agent**. Check the name
 beside **Browser tools**. This checks the running service's configuration,
-not your terminal. It runs only the configured CLI with `--version`; it does
+not your terminal. It runs only the selected CLI with `--version`; it does
 not open a tab or test access to any site. The side panel and picking page
 elements do not require the CLI.
 
@@ -99,14 +99,42 @@ elements do not require the CLI.
   version check accepts stable 0.x releases from 0.33.1; the setup below is
   pinned to 0.33.1. A version match alone does not test newer releases.
 
-The check, the `Browser` tool and Settings review of
-`tools.web.fetch.browserCommand` select the command the same way. Without
-that setting they use the first `agent-browser` entry present on the agent
-service's `PATH`. An absolute path selects only that file; a bare name selects
-only the first `PATH` entry present for that name. A dangling, non-executable,
-unsafe or changed selection fails, even if another copy appears later on
-`PATH`. WebFetch rendering and `doctor` start the command by name and do not
-use this selection check.
+### Which command does the agent use?
+
+You usually don't need a global CLI. The `Browser` tool (shared or isolated)
+and **Check agent** use `tools.web.fetch.browserCommand` even when WebFetch
+rendering is off:
+
+1. **Set:** use only that executable. An absolute path names one file. A
+   bare name, including `"agent-browser"`, selects the first entry with that
+   name on the agent service's `PATH`. A missing or unsuitable command never
+   switches to Mono Agent's copy.
+2. **Omitted:** look for `agent-browser` on that same `PATH` first. Even a
+   broken link counts. A dangling, non-executable, unsafe or incompatible first
+   match fails rather than trying another copy. An unset or incompletely
+   searchable `PATH` does not enable the bundled copy either.
+3. **Only if the complete search found no entry:** use the verified CLI
+   installed with this agent, by absolute path. A changed selection stops
+   the launch. Fix or remove a bad override or service `PATH` entry before
+   checking again.
+
+The app uses the official `@agent-browser/cli-*` packages for version 0.45.0
+on macOS and glibc Linux (arm64 and x64). If optional dependencies were omitted,
+reinstall with them enabled or supply a trusted CLI. On other platforms,
+including musl Linux, there is no bundled copy. A copy whose ownership,
+install location or pinned bytes can't be verified is refused. For example,
+installing a platform package separately beside the app does not make it the
+app's copy. A pnpm hard link can't be run directly as the bundled copy; a
+managed runtime can make an independent, single-link copy from the app's
+pnpm store.
+
+This is the **CLI, not Chrome**. Shared Chrome uses the connected browser.
+Isolated browsing and WebFetch rendering need a compatible local browser on
+the agent computer. [WebFetch and doctor](../tools/web-research.md#browser-rendering)
+use normal OS lookup for bare names. [Settings Review](../reference/console-settings-trust.md)
+checks the binding without running it.
+
+### Using a separate CLI
 
 A global npm install can pass without configuration when its `bin` directory
 is on the service `PATH`. npm's `agent-browser` link there points to the

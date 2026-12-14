@@ -6,9 +6,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import { packageCatalog } from "../../package-catalog.mjs";
-import { PINNED_RUNTIME_DEPENDENCIES } from "../dependency-policy.mjs";
+import {
+  PINNED_PLATFORM_DEPENDENCIES,
+  PINNED_RUNTIME_DEPENDENCIES,
+  platformDependencyIssues,
+  platformLockfileIssues,
+} from "../dependency-policy.mjs";
 import {
   discoverPackages,
   sortForPublish,
@@ -40,6 +46,9 @@ import {
 } from "../publish-release.mjs";
 import { SUPPORTED_NODE_ENGINE } from "../../node-version.mjs";
 
+const APP_PLATFORM_PINS = Object.fromEntries(
+  Object.entries(PINNED_PLATFORM_DEPENDENCIES.packages).map(([name, { version }]) => [name, version]),
+);
 const expectedPublishablePackages = packageCatalog.filter((entry) => entry.publishable === true);
 const expectedPublishablePackageCount = expectedPublishablePackages.length;
 const expectedPublishablePackageNames = expectedPublishablePackages.map((entry) => entry.name).sort();
@@ -300,6 +309,7 @@ describe("release graph validation", () => {
         "@mono-agent/channel-a2a": "workspace:1.2.3",
       },
       optionalDependencies: {
+        ...APP_PLATFORM_PINS,
         "@mono-agent/orchestrator": "workspace:1.2.3",
       },
       peerDependencies: {
@@ -328,6 +338,7 @@ describe("release graph validation", () => {
     const app = packageRecord({
       name: "@mono-agent/app",
       dependencies: { "@earendil-works/pi-ai": "^0.80.6" },
+      optionalDependencies: APP_PLATFORM_PINS,
     });
     const runtime = packageRecord({
       name: "@mono-agent/turn",
@@ -357,6 +368,7 @@ describe("release graph validation", () => {
   test("permits only exact development-only Pi pins outside turn", () => {
     const app = packageRecord({
       name: "@mono-agent/app",
+      optionalDependencies: APP_PLATFORM_PINS,
       devDependencies: { "@earendil-works/pi-ai": "1.9.0" },
     });
     expect(() => validateRelease({ tag: "v1.2.3", packages: [app], rootPackageJson: rootPackageRecord(), silent: true }))
@@ -364,6 +376,94 @@ describe("release graph validation", () => {
     app.packageJson.devDependencies["@earendil-works/pi-ai"] = "^1.9.0";
     expect(() => validateRelease({ tag: "v1.2.3", packages: [app], rootPackageJson: rootPackageRecord(), silent: true }))
       .toThrow(/devDependencies\.@earendil-works\/pi-ai must pin/u);
+  });
+
+  test("requires the app to pin exactly the four agent-browser platform packages, and nobody else to declare any", () => {
+    const issuesFor = (packages) => {
+      try {
+        validateRelease({ tag: "v1.2.3", packages, rootPackageJson: rootPackageRecord(), silent: true });
+        return [];
+      } catch (error) {
+        return error.issues;
+      }
+    };
+    const app = (optionalDependencies, extra = {}) => packageRecord({ name: "@mono-agent/app", optionalDependencies, ...extra });
+    expect(Object.keys(PINNED_PLATFORM_DEPENDENCIES.packages)).toEqual([
+      "@agent-browser/cli-darwin-arm64",
+      "@agent-browser/cli-darwin-x64",
+      "@agent-browser/cli-linux-arm64-gnu",
+      "@agent-browser/cli-linux-x64-gnu",
+    ]);
+    expect(PINNED_PLATFORM_DEPENDENCIES).toMatchObject({ owner: "@mono-agent/app", section: "optionalDependencies" });
+    expect(Object.isFrozen(PINNED_PLATFORM_DEPENDENCIES.packages)).toBe(true);
+    expect(issuesFor([app(APP_PLATFORM_PINS)])).toEqual([]);
+
+    // A missing pin is never a smaller supported set.
+    expect(issuesFor([app({})])).toEqual(Object.keys(APP_PLATFORM_PINS).map((name) =>
+      `@mono-agent/app optionalDependencies.${name} must pin 0.45.0 exactly; found (missing)`));
+    const { "@agent-browser/cli-darwin-x64": _dropped, ...withoutOne } = APP_PLATFORM_PINS;
+    expect(issuesFor([app(withoutOne)])).toEqual([
+      "@mono-agent/app optionalDependencies.@agent-browser/cli-darwin-x64 must pin 0.45.0 exactly; found (missing)",
+    ]);
+    for (const range of ["^0.45.0", "~0.45.0", "0.45.1", "latest", "npm:@agent-browser/cli-darwin-arm64@0.45.0"]) {
+      expect(issuesFor([app({ ...APP_PLATFORM_PINS, "@agent-browser/cli-darwin-arm64": range })])).toEqual([
+        `@mono-agent/app optionalDependencies.@agent-browser/cli-darwin-arm64 must pin 0.45.0 exactly; found ${range}`,
+      ]);
+    }
+    // Production dependencies would install every platform's package; the wrapper downloads at install.
+    expect(issuesFor([app(withoutOne, { dependencies: { "@agent-browser/cli-darwin-x64": "0.45.0" } })])).toEqual([
+      "@mono-agent/app dependencies.@agent-browser/cli-darwin-x64 must be declared only by @mono-agent/app in optionalDependencies",
+      "@mono-agent/app optionalDependencies.@agent-browser/cli-darwin-x64 must pin 0.45.0 exactly; found (missing)",
+    ]);
+    for (const section of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
+      expect(issuesFor([app(APP_PLATFORM_PINS, { [section]: { ...(section === "optionalDependencies" ? APP_PLATFORM_PINS : {}), "agent-browser": "0.45.0" } })]))
+        .toEqual([`@mono-agent/app ${section}.agent-browser must not be declared; Mono Agent uses only its pinned agent-browser platform packages`]);
+    }
+    expect(issuesFor([app({ ...APP_PLATFORM_PINS, "@agent-browser/cli-linux-x64-musl": "0.45.0" })])).toEqual([
+      "@mono-agent/app optionalDependencies.@agent-browser/cli-linux-x64-musl is not a pinned agent-browser platform package",
+    ]);
+    // Any other publishable package, in any section, is refused.
+    const web = packageRecord({ name: "@mono-agent/web", devDependencies: { "@agent-browser/cli-linux-x64-gnu": "0.45.0" } });
+    expect(issuesFor([app(APP_PLATFORM_PINS), web])).toEqual([
+      "@mono-agent/web devDependencies.@agent-browser/cli-linux-x64-gnu must be declared only by @mono-agent/app in optionalDependencies",
+    ]);
+  });
+
+  test("keeps the shipped app manifest and lockfile on exactly the pinned platform packages", () => {
+    const app = JSON.parse(fs.readFileSync(new URL("../../../packages/app/package.json", import.meta.url), "utf8"));
+    expect(app.optionalDependencies).toEqual(APP_PLATFORM_PINS);
+    expect(app.files).toContain("THIRD_PARTY_NOTICES.md");
+    expect(platformDependencyIssues(discoverPackages())).toEqual([]);
+    const lockfile = parseYaml(fs.readFileSync(new URL("../../../pnpm-lock.yaml", import.meta.url), "utf8"));
+    expect(platformLockfileIssues(lockfile)).toEqual([]);
+  });
+
+  test("refuses a lockfile that drifts from the pinned platform packages", () => {
+    const key = "@agent-browser/cli-linux-x64-gnu@0.45.0";
+    const lockfile = () => ({
+      importers: { "packages/app": { optionalDependencies: Object.fromEntries(Object.entries(APP_PLATFORM_PINS)
+        .map(([name, version]) => [name, { specifier: version, version }])) } },
+      packages: Object.fromEntries(Object.entries(PINNED_PLATFORM_DEPENDENCIES.packages).map(([name, { version, os, cpu, libc, integrity }]) =>
+        [`${name}@${version}`, { resolution: { integrity }, cpu: [cpu], os: [os], ...(libc === undefined ? {} : { libc: [libc] }) }])),
+      snapshots: Object.fromEntries(Object.entries(APP_PLATFORM_PINS).map(([name, version]) => [`${name}@${version}`, { optional: true }])),
+    });
+    expect(platformLockfileIssues(lockfile())).toEqual([]);
+    const drift = (edit) => { const value = lockfile(); edit(value); return platformLockfileIssues(value); };
+    expect(drift((value) => { value.packages[key].resolution.integrity = "sha512-AAAA"; })).toHaveLength(1);
+    expect(drift((value) => { delete value.packages[key].libc; })).toHaveLength(1);
+    expect(drift((value) => { value.packages[key].hasBin = true; })).toHaveLength(1);
+    expect(drift((value) => { value.packages[key].requiresBuild = true; })).toHaveLength(1);
+    expect(drift((value) => { value.snapshots[key] = { optional: true, dependencies: { "agent-browser": "0.45.0" } }; })).toHaveLength(1);
+    expect(drift((value) => { delete value.importers["packages/app"].optionalDependencies["@agent-browser/cli-linux-x64-gnu"]; }))
+      .toEqual(["pnpm-lock.yaml importers.packages/app.optionalDependencies.@agent-browser/cli-linux-x64-gnu is missing"]);
+    expect(drift((value) => { value.importers["packages/app"].optionalDependencies["@agent-browser/cli-linux-x64-gnu"].specifier = "^0.45.0"; }))
+      .toHaveLength(1);
+    expect(drift((value) => { value.importers["packages/web"] = { dependencies: { "agent-browser": { specifier: "0.45.0", version: "0.45.0" } } }; }))
+      .toEqual(["pnpm-lock.yaml importers.packages/web.dependencies.agent-browser must be only the exact pinned @mono-agent/app optionalDependencies entry"]);
+    expect(drift((value) => { value.packages["agent-browser@0.45.0"] = { resolution: { integrity: "sha512-AAAA" } }; }))
+      .toEqual(["pnpm-lock.yaml packages.agent-browser@0.45.0 is not a pinned agent-browser platform package"]);
+    expect(drift((value) => { value.snapshots["@agent-browser/cli-linux-x64-musl@0.45.0"] = { optional: true }; }))
+      .toEqual(["pnpm-lock.yaml snapshots.@agent-browser/cli-linux-x64-musl@0.45.0 is not a pinned agent-browser platform package"]);
   });
 
   test("detects cycles before publishing", () => {

@@ -233,7 +233,10 @@ everything).
 
 On shared turns only, the app sets `AGENT_BROWSER_CDP` and
 `AGENT_BROWSER_SESSION` (a fresh session name per turn) for foreground `Bash`
-and `Exec`. Shell commands appear separately from the Browser card. Children
+and `Exec`. Shell commands appear separately from the Browser card. The
+[CLI selected for `Browser`](../observability/chrome-extension.md#which-command-does-the-agent-use)
+is not added to `PATH`. A shell command such as `agent-browser --version`
+needs its own `PATH` entry or an explicit executable path. Children
 and background jobs do not inherit these values. Isolated turns offer only
 `Browser` among these three tools, without a shared environment.
 

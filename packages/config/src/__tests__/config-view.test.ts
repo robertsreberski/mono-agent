@@ -74,6 +74,16 @@ describe("buildMonoAgentConfigView", () => {
       .toMatchObject({ source: "json", restatesDefault: true });
   });
 
+  it("shows an explicit agent-browser command as authored, not as the unset default", () => {
+    const id = "tools.web.fetch.browserCommand";
+    const label = "Web browser command";
+    expect(field(buildView({}), id)).toEqual({ id, label, value: "agent-browser", source: "default" });
+    expect(field(buildView({ tools: { web: { fetch: { browserCommand: "agent-browser" } } } }), id))
+      .toEqual({ id, label, value: "agent-browser", source: "json" });
+    expect(field(buildView({ tools: { web: { fetch: { browserCommand: "" } } } }), id))
+      .toEqual({ id, label, value: "agent-browser", source: "json" });
+  });
+
   it("shows an explicitly selected classifier model without inventing an unset default", () => {
     const memory = { mode: "bujo" as const, path: "/repo/memory", writeMode: "capture" as const,
       embeddings: { provider: "ollama" as const, model: "nomic-embed-text" },
@@ -106,6 +116,18 @@ describe("buildMonoAgentConfigView", () => {
     expect(findRemovedConfigWarnings({
       json: { memory: { reflection: { enabled: true } } },
     })).toEqual(["[WARN] memory.reflection is removed and ignored; use memory.consolidation instead."]);
+  });
+
+  it("asks to remove a legacy blank browser command rather than treating it as unset", () => {
+    const blank = "[WARN] tools.web.fetch.browserCommand is blank, which still means the explicit command agent-browser; "
+      + "remove the browserCommand key from mono-agent.config.json to let Mono Agent choose agent-browser automatically.";
+    for (const browserCommand of ["", "   ", "\t\n"]) {
+      expect(findRemovedConfigWarnings({ json: { tools: { web: { fetch: { browserCommand } } } } })).toEqual([blank]);
+    }
+    for (const json of [{}, { tools: { web: { fetch: {} } } }, { tools: { web: { fetch: { browserCommand: "agent-browser" } } } },
+      { tools: { web: { fetch: { browserCommand: "/opt/example/bin/agent-browser" } } } }]) {
+      expect(findRemovedConfigWarnings({ json })).toEqual([]);
+    }
   });
 });
 

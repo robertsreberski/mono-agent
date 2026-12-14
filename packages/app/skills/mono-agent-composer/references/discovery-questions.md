@@ -89,8 +89,12 @@ Fill `tools.web.search.backend`, optional `tools.web.search.searxng.endpoint`,
 optional `tools.web.search.ollama.*`, and optional
 `tools.web.search.codex.model` (default `gpt-5.6-luna`). Keep
 `tools.web.fetch.render: "never"` unless the user explicitly needs
-JavaScript-heavy pages and has `agent-browser` 0.33.1 or newer; then select
-config-level `"auto"` plus the direct `browserCommand`. Explain that the agent
+JavaScript-heavy pages and a compatible local browser is available. Then
+select config-level `"auto"` and verify `agent-browser` 0.33.1 or newer.
+Omit `browserCommand` unless the owner wants a specific name or path. The app
+checks the service `PATH` first and only after a complete miss can use its
+verified CLI. Even an explicit `"agent-browser"` or a legacy blank disables
+that choice for both WebFetch and `Browser`. Explain that the agent
 can request per-call `WebFetch` `render: "always"` when a known page must be
 browser-first; `"always"` is not a config value. Explain that local
 SearXNG/Ollama are infrastructure, not offline indexes, both search and fetch

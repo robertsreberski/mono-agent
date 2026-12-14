@@ -1,12 +1,20 @@
-import { chmod, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { AgentEntryScope } from "@mono-agent/channel-operator";
 import { loadMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { browserTurnOperator, computerEntryArmed, computerExposure, takeAgentEntry, type AgentEntryVerify } from "../channels/browser-intent.js";
 import { createAgentEntryRuntimeExtension } from "../request-tools/agent-entry.js";
+import { BrowserCliSession, type BrowserCliOptions } from "../request-tools/browser-cli.js";
+import { locateBundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
+import { BUNDLED_AGENT_BROWSER_VERSION, type BundledAgentBrowserPin } from "../service/managed-runtime/agent-browser-placement.js";
+import { SHARED_BROWSER_MCP_SERVER_NAME } from "../request-tools/shared-browser.js";
 import { createComputerUseRuntimeExtension } from "../request-tools/computer-use.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 
@@ -201,5 +209,118 @@ describe("agent entry arming", () => {
       return "done";
     }, () => undefined);
     expect(steps).toEqual(["claim", "activate:computer", "bind:computer", "abandon:computer"]);
+  });
+});
+
+describe("the agent-started Browser's command", () => {
+  // The copy installed with Mono Agent is an inert synthetic file; no session
+  // is ever created and every version check is observed, never run.
+  const NAME = "@agent-browser/cli-darwin-arm64";
+  const BYTES = Buffer.from("#!/bin/sh\n# Fictional agent-browser stand-in. Never executed.\nexit 97\n");
+  const pin: BundledAgentBrowserPin = { target: "darwin-arm64", platform: "darwin", arch: "arm64", packageName: NAME,
+    version: BUNDLED_AGENT_BROWSER_VERSION, size: BYTES.length, sha256: createHash("sha256").update(BYTES).digest("hex") };
+
+  async function ownCopy(steps: string[]) {
+    const app = join(dir, "npm-global", "lib", "node_modules", "@mono-agent", "app");
+    const cli = join(app, "node_modules", "@agent-browser", "cli-darwin-arm64");
+    await mkdir(join(cli, "bin"), { recursive: true, mode: 0o755 });
+    await writeFile(join(app, "package.json"), JSON.stringify({ name: "@mono-agent/app", version: "0.0.0-fixture", optionalDependencies: { [NAME]: pin.version } }), { mode: 0o644 });
+    await writeFile(join(cli, "package.json"), JSON.stringify({ name: NAME, version: pin.version, os: ["darwin"], cpu: ["arm64"] }), { mode: 0o644 });
+    const bin = join(cli, "bin", "agent-browser");
+    await writeFile(bin, BYTES, { mode: 0o755 });
+    await chmod(bin, 0o755);
+    const emptyBin = join(dir, "empty-bin");
+    await mkdir(emptyBin, { mode: 0o755 });
+    const bundled = vi.fn(async (signal?: AbortSignal) => {
+      steps.push("locate");
+      return await locateBundledAgentBrowser({ appRoot: app, host: { platform: "darwin", arch: "arm64" }, pins: [pin], ...(signal === undefined ? {} : { signal }) });
+    });
+    const browserCli: Partial<BrowserCliOptions> = { bundled, hostEnv: { PATH: emptyBin } };
+    return { bin, bundled, browserCli };
+  }
+
+  /** Arms one neutral request, declares its Browser, and calls it once. */
+  async function callBrowser(steps: string[], options: { readonly browserCommand?: string; readonly browserCli: Partial<BrowserCliOptions>; readonly refuse?: string; readonly call?: boolean }) {
+    const metadata = metadataFor();
+    const extension = createAgentEntryRuntimeExtension({ sourceId: scope.sourceId, config, policy: config.tools, workspace: dir,
+      ...(options.browserCommand === undefined ? {} : { browserCommand: options.browserCommand }), browserCli: options.browserCli });
+    return await operator(async (_scope, step) => {
+      const name = "capability" in step ? `${step.phase}:${step.capability}` : step.phase;
+      steps.push(name);
+      if (name === options.refuse) throw new Error("fictional refusal");
+    }).arm!(scope, metadata, async () => {
+      const bound = await extension(input(metadata));
+      try {
+        if (options.call === false) return undefined;
+        const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)[SHARED_BROWSER_MCP_SERVER_NAME]!;
+        const client = new Client({ name: "agent-entry-test", version: "1" });
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
+          const result = await client.callTool({ name: "Browser", arguments: { action: "snapshot", browser: "isolated" } });
+          return JSON.parse((result.content as Array<{ text: string }>)[0]!.text) as unknown;
+        } finally { await client.close(); }
+      } finally { await bound.cleanup?.(); }
+    }, () => undefined);
+  }
+
+  let create: MockInstance<typeof BrowserCliSession.create>;
+  beforeEach(() => {
+    create = vi.spyOn(BrowserCliSession, "create").mockRejectedValue(new Error("No browser session in agent-entry tests."));
+  });
+  afterEach(() => {
+    expect(create).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it("declares nothing to resolve: the copy is not even located until a start the console allowed", async () => {
+    const steps: string[] = [];
+    const { bundled, browserCli } = await ownCopy(steps);
+    await callBrowser(steps, { browserCli, call: false });
+    expect(bundled).not.toHaveBeenCalled();
+    expect(steps).toEqual(["claim"]);
+  });
+
+  it("uses the default selection for an omitted command, only after the console allowed the start", async () => {
+    const steps: string[] = [];
+    const { bin, browserCli } = await ownCopy(steps);
+    const checked: Array<{ command: string; commandSource: BrowserCliOptions["commandSource"]; unchanged: boolean | undefined }> = [];
+    vi.spyOn(BrowserCliSession, "checkVersion").mockImplementation(async (cli) => {
+      steps.push("version");
+      checked.push({ command: cli.command, commandSource: cli.commandSource, unchanged: await cli.unchanged?.() });
+      return { state: "failed" };
+    });
+    expect(await callBrowser(steps, { browserCli })).toMatchObject({ error: "browser_unavailable" });
+    expect(checked).toEqual([{ command: realpathSync(bin), commandSource: "default", unchanged: true }]);
+    // Located after the console allowed the start, never before, and located
+    // again by the probe's own recheck; an unusable CLI ends access.
+    expect(steps).toEqual(["claim", "activate:browser", "locate", "version", "locate", "abandon:browser"]);
+  });
+
+  it("keeps the console's bind as the last word after a compatible copy", async () => {
+    const steps: string[] = [];
+    const { browserCli } = await ownCopy(steps);
+    vi.spyOn(BrowserCliSession, "checkVersion").mockImplementation(async () => { steps.push("version"); return { state: "compatible", version: BUNDLED_AGENT_BROWSER_VERSION }; });
+    expect(await callBrowser(steps, { browserCli, refuse: "bind:browser" })).toMatchObject({ error: "browser_access_ended" });
+    expect(steps).toEqual(["claim", "activate:browser", "locate", "version", "bind:browser", "abandon:browser"]);
+  });
+
+  it.each([["agent-browser"], ["/opt/example/bin/agent-browser"]])("keeps a configured %s exclusive: no copy, no version check", async (browserCommand) => {
+    const steps: string[] = [];
+    const { bundled, browserCli } = await ownCopy(steps);
+    const version = vi.spyOn(BrowserCliSession, "checkVersion");
+    expect(await callBrowser(steps, { browserCommand, browserCli })).toMatchObject({ error: "browser_unavailable" });
+    expect(bundled).not.toHaveBeenCalled();
+    expect(version).not.toHaveBeenCalled();
+    expect(steps).toEqual(["claim", "activate:browser", "abandon:browser"]);
+  });
+
+  it("never starts when the console refuses, so nothing is located", async () => {
+    const steps: string[] = [];
+    const { bundled, browserCli } = await ownCopy(steps);
+    const version = vi.spyOn(BrowserCliSession, "checkVersion");
+    expect(await callBrowser(steps, { browserCli, refuse: "activate:browser" })).toMatchObject({ error: "browser_access_ended" });
+    expect(bundled).not.toHaveBeenCalled();
+    expect(version).not.toHaveBeenCalled();
+    expect(steps).toEqual(["claim", "activate:browser", "abandon:browser"]);
   });
 });

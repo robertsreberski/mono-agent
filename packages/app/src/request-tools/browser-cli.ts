@@ -11,6 +11,7 @@ import { prepareSandboxedCommand } from "@mono-agent/turn/host/sandbox";
 import type { SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 
 import { BrowserActionError, type BrowserKind } from "./browser-actions.js";
+import type { BundledAgentBrowser } from "./bundled-agent-browser.js";
 
 /**
  * One agent-browser session owned by one Browser tool for one turn.
@@ -32,10 +33,20 @@ import { BrowserActionError, type BrowserKind } from "./browser-actions.js";
  */
 
 export interface BrowserCliOptions {
-  /** The trusted executable (`tools.web.fetch.browserCommand`, default `agent-browser`). */
+  /** The trusted executable (`tools.web.fetch.browserCommand`, or `agent-browser` when it is not configured). */
   readonly command: string;
+  /**
+   * How `command` was chosen. `configured` (also when omitted) is used
+   * exclusively. `default` means nothing was configured: `agent-browser` on
+   * the service PATH and, only when that complete search finds no entry at
+   * all, the copy installed with Mono Agent, by absolute path. The PATH is
+   * never altered.
+   */
+  readonly commandSource?: "configured" | "default";
   /** Re-attest the ordered selection after sandbox preparation, on every launch. */
   readonly unchanged?: () => Promise<boolean>;
+  /** Test seam: locate the copy installed with Mono Agent (production: this app's own package). */
+  readonly bundled?: (signal?: AbortSignal) => Promise<BundledAgentBrowser>;
   readonly workspace: string;
   readonly sandboxPolicy?: SandboxPolicy;
   readonly sandboxEngine?: SandboxEngine;

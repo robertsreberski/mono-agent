@@ -4,6 +4,8 @@ import { inspectCodexSubscriptionSearch } from "@mono-agent/turn/tools";
 import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { normalizeOptionalString } from "@mono-agent/contracts";
+import { DEFAULT_BROWSER_COMMAND, webFetchBrowserCommand, type WebFetchBrowserCommand } from "../request-tools/browser-command.js";
+import type { BundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
 import type { ValidationSection, ValidationStatus } from "./doctor-types.js";
 import type { ValidateMonoAgentFolderOptions } from "./options.js";
 import { LIVENESS_PROBE_TIMEOUT_MS, OLLAMA_WEB_SEARCH_PROBE_MAX_BYTES, defaultDoctorStatusExecFile, DOCTOR_STATUS_TIMEOUT_MS, DOCTOR_STATUS_MAX_BUFFER_BYTES } from "./probe-defaults.js";
@@ -21,7 +23,7 @@ export async function webToolsSection(
     maxRequestsPerRun: 4,
     codex: { model: "gpt-5.6-luna" },
   };
-  const fetchConfig = web?.fetch ?? { render: "never" as const, browserCommand: "agent-browser" };
+  const fetchConfig: NonNullable<MonoAgentConfig["tools"]["web"]>["fetch"] = web?.fetch ?? { render: "never" };
   const details = [
     `WebSearch backend: ${search.backend}.`,
     `WebSearch request budget: ${search.maxRequestsPerRun ?? 4} per logical run.`,
@@ -148,21 +150,77 @@ export async function webToolsSection(
   if (fetchConfig.render === "never") {
     details.push("Static Defuddle/Readability extraction is active; agent-browser is not required.");
   } else if (!liveness) {
-    details.push(`agent-browser liveness was not probed (${fetchConfig.browserCommand}).`);
+    // Nothing is looked up or located unless liveness was requested.
+    details.push(`agent-browser liveness was not probed (${fetchConfig.browserCommand ?? DEFAULT_BROWSER_COMMAND}).`);
   } else {
-    const version = await readAgentBrowserVersion(fetchConfig.browserCommand, input);
-    if (version === null || compareVersion(version, MIN_AGENT_BROWSER_VERSION) < 0) {
-      status = "waiting";
-      const found = version === null ? "missing or unreadable" : `v${version.join(".")}`;
-      details.push(
-        `[WARN] agent-browser is ${found}; WebFetch auto rendering requires >=${MIN_AGENT_BROWSER_VERSION.join(".")}.`,
-      );
-    } else {
-      details.push(`agent-browser v${version.join(".")} is ready.`);
-    }
+    const browser = await agentBrowserLiveness(fetchConfig.browserCommand, input);
+    if (!browser.ready) status = "waiting";
+    details.push(...browser.details);
   }
 
   return { id: "web-tools", label: "Web search & fetch", status, details };
+}
+
+const INSTALL_OR_PIN = "Install agent-browser on PATH or set tools.web.fetch.browserCommand.";
+
+/** Why the complete PATH search left nothing to launch. Claims only what the locator verified. */
+function missingCopy(bundled: BundledAgentBrowser): string {
+  if (bundled.kind === "absent") {
+    return "PATH has no agent-browser, and the copy this Mono Agent declares is not installed (for example, optional dependencies were omitted). "
+      + `Reinstall Mono Agent with optional dependencies, or ${INSTALL_OR_PIN.charAt(0).toLowerCase()}${INSTALL_OR_PIN.slice(1)}`;
+  }
+  // Only an unsupported platform remains: every other outcome is used or refused.
+  return `PATH has no agent-browser, and Mono Agent includes no copy for this platform. ${INSTALL_OR_PIN}`;
+}
+
+/** What to do after a by-name or configured launch failed its version check. */
+function recovery(selection: Exclude<WebFetchBrowserCommand, { kind: "bundled" | "refused" }>, missing: boolean): string | undefined {
+  if (selection.kind === "configured") {
+    // An explicit command is never replaced, so the only recoveries are the
+    // command itself or giving up the pin. No copy is claimed without proof.
+    return missing ? `tools.web.fetch.browserCommand is set, so WebFetch launches only ${JSON.stringify(selection.command)} and never Mono Agent's own copy. `
+      + "Install or correct it, or remove the setting to use agent-browser from PATH, otherwise a copy installed with Mono Agent where this install includes one." : undefined;
+  }
+  if (selection.kind === "missing") return missing ? missingCopy(selection.bundled) : undefined;
+  // The launch is the operating system's by-name lookup, which may skip an
+  // entry it cannot run; only the copy decision depends on the entry existing.
+  if (selection.search === "present") return "WebFetch launches agent-browser by name from PATH; while PATH has an entry named agent-browser, Mono Agent does not use its own copy.";
+  if (!missing) return undefined;
+  return selection.search === "unset" ? "PATH is unset, so Mono Agent did not look for its own agent-browser copy."
+    : "PATH could not be searched completely (an empty, relative or parent-directory entry, more than 128 entries, or an entry that cannot be checked), so Mono Agent did not look for its own agent-browser copy.";
+}
+
+/**
+ * Check what WebFetch rendering would launch. A configured command, a present
+ * PATH entry and an unset or unsearchable PATH are probed by that string as
+ * before. Only after a complete PATH search finds no entry is this
+ * installation's own copy located; it is rechecked in full just before its
+ * `--version`, and a refused or changed copy is never run.
+ */
+async function agentBrowserLiveness(configured: string | undefined, input: ValidateMonoAgentFolderOptions): Promise<{ readonly ready: boolean; readonly details: readonly string[] }> {
+  const requirement = `WebFetch auto rendering requires >=${MIN_AGENT_BROWSER_VERSION.join(".")}.`;
+  const selection = await webFetchBrowserCommand(configured, { env: input.env,
+    ...(input.agentBrowserCopy === undefined ? {} : { bundled: input.agentBrowserCopy }) });
+  if (selection.kind === "refused") {
+    const reason = selection.bundled.kind === "invalid" ? `it failed verification (${selection.bundled.reason})` : "it is not provably this installation's own";
+    return { ready: false, details: [`[WARN] PATH has no agent-browser, and the copy installed with Mono Agent was refused: ${reason}. `
+      + `WebFetch auto rendering will fail without running it. Reinstall Mono Agent, or ${INSTALL_OR_PIN.charAt(0).toLowerCase()}${INSTALL_OR_PIN.slice(1)}`] };
+  }
+  if (selection.kind === "bundled") {
+    const pinned = selection.bundled.pin.version;
+    // Rechecked against exactly the environment the version check receives.
+    if (!await selection.unchanged(agentBrowserProbeEnv(input))) {
+      return { ready: false, details: ["[WARN] The agent-browser copy installed with Mono Agent, or PATH, changed while it was being checked; it was not run. Run the check again."] };
+    }
+    const version = await readAgentBrowserVersion(selection.command, input);
+    if (version?.join(".") === pinned) return { ready: true, details: [`agent-browser v${pinned} is ready (installed with Mono Agent).`] };
+    return { ready: false, details: [`[WARN] The agent-browser copy installed with Mono Agent ${version === null ? "failed its version check" : `reported v${version.join(".")}, not the pinned v${pinned}`}; WebFetch auto rendering may fail.`] };
+  }
+  const version = await readAgentBrowserVersion(selection.command, input);
+  if (version !== null && compareVersion(version, MIN_AGENT_BROWSER_VERSION) >= 0) return { ready: true, details: [`agent-browser v${version.join(".")} is ready.`] };
+  const advice = recovery(selection, version === null);
+  return { ready: false, details: [`[WARN] agent-browser is ${version === null ? "missing or unreadable" : `v${version.join(".")}`}; ${requirement}`,
+    ...(advice === undefined ? [] : [advice])] };
 }
 
 async function probeOllamaWebSearch(
@@ -296,6 +354,12 @@ async function probeSearxngEndpoint(endpoint: string): Promise<{ readonly ok: bo
   }
 }
 
+/** The environment of agent-browser's `--version` check, PATH included. */
+function agentBrowserProbeEnv(input: ValidateMonoAgentFolderOptions): Record<string, string | undefined> {
+  return Object.fromEntries(["PATH", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TMPDIR", "TMP", "TEMP"]
+    .flatMap((key) => typeof input.env[key] === "string" ? [[key, input.env[key]]] : []));
+}
+
 async function readAgentBrowserVersion(
   command: string,
   input: ValidateMonoAgentFolderOptions,
@@ -304,10 +368,7 @@ async function readAgentBrowserVersion(
   try {
     const { stdout } = await run(command, ["--version"], {
       cwd: input.cwd,
-      env: Object.fromEntries(
-        ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TMPDIR", "TMP", "TEMP"]
-          .flatMap((key) => typeof input.env[key] === "string" ? [[key, input.env[key]]] : []),
-      ),
+      env: agentBrowserProbeEnv(input),
       timeout: DOCTOR_STATUS_TIMEOUT_MS,
       maxBuffer: DOCTOR_STATUS_MAX_BUFFER_BYTES,
       encoding: "utf8",

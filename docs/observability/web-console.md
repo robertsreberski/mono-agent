@@ -55,8 +55,13 @@ Save only.
 - **Web search and Web fetch:** order the providers and review which services
   receive queries, URLs or content. Review host-wide quotas and cooldowns,
   and the browser command and scripts used by automatic rendering. Rendering
-  needs Local in the fetch chain. Browser command editing is unavailable on
-  Windows. Use the existing masked Parallel search/fetch and hosted Ollama
+  needs Local in the fetch chain. For **Browser command**, **Use default**
+  removes the override: the service `PATH` takes priority over the app's own
+  copy. Typing `agent-browser` explicitly rules out that copy. See
+  [browser command changes](../reference/console-settings-trust.md#browser-command-changes)
+  for Review, Undo and legacy blanks. Browser command editing is unavailable
+  on Windows.
+  Use the existing masked Parallel search/fetch and hosted Ollama
   cards to add keys after saving their configuration. An unbound hosted Ollama
   destination is unavailable; an ordered chain can still use its other backends.
 - **Provider definitions:** create and edit endpoints, model allowlists,

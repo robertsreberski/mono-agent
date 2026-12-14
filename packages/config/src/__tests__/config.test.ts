@@ -216,7 +216,7 @@ describe("resolveJsonMonoAgentConfig", () => {
       web: {
         coordination: "process",
         search: { backend: ["parallel", "ollama"], ollama: { baseUrl: "http://127.0.0.1:11434", trustPublicUrl: false }, maxRequestsPerRun: 4, codex: { model: "gpt-5.6-luna" } },
-        fetch: { provider: "local", render: "never", browserCommand: "agent-browser" },
+        fetch: { provider: "local", render: "never" },
       },
     });
     expect(config.artifacts.dir).toBe("/repo/artifacts");
@@ -249,8 +249,9 @@ describe("resolveJsonMonoAgentConfig", () => {
     expect(config.tools.web).toEqual({
       coordination: "process",
       search: { backend: ["parallel", "ollama"], ollama: { baseUrl: "http://127.0.0.1:11434", trustPublicUrl: false }, maxRequestsPerRun: 4, codex: { model: "gpt-5.6-luna" } },
-      fetch: { provider: "local", render: "never", browserCommand: "agent-browser" },
+      fetch: { provider: "local", render: "never" },
     });
+    expect(config.tools.web?.fetch).not.toHaveProperty("browserCommand");
   });
 
   it("loads local web search and browser-render settings from env", () => {
@@ -508,6 +509,30 @@ describe("resolveJsonMonoAgentConfig", () => {
   }
 },
     })).toThrow(/tools\.web\.fetch\.browserCommand/u);
+  });
+
+  it("keeps an omitted browser command distinct from any authored one", () => {
+    const fetchOf = (fetch: Record<string, unknown>) =>
+      resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, tools: { web: { fetch } } } as MonoAgentConfigJson }).tools.web?.fetch;
+    expect(fetchOf({ render: "auto" })).toEqual({ provider: "local", render: "auto" });
+    expect(fetchOf({ render: "auto" })).not.toHaveProperty("browserCommand");
+    // An explicit bare name is kept as written, never folded into absence.
+    expect(fetchOf({ render: "auto", browserCommand: "agent-browser" })).toEqual({ provider: "local", render: "auto", browserCommand: "agent-browser" });
+    expect(fetchOf({ browserCommand: "  /opt/example/bin/agent-browser  " })).toMatchObject({ browserCommand: "/opt/example/bin/agent-browser" });
+    // A blank authored value keeps its historical meaning as an explicit
+    // agent-browser; only removing the key returns to the default selection.
+    for (const blank of ["", "   ", "\n", "\t "]) {
+      expect(fetchOf({ render: "auto", browserCommand: blank })).toEqual({ provider: "local", render: "auto", browserCommand: "agent-browser" });
+    }
+    // Authored scalars that are not strings stay authored (and fail at use);
+    // they never become absence.
+    expect(fetchOf({ browserCommand: false })).toHaveProperty("browserCommand", "false");
+    for (const invalid of [null, ["agent-browser"], { path: "agent-browser" }]) {
+      expect(() => fetchOf({ browserCommand: invalid })).toThrow(/tools\.web\.fetch\.browserCommand must be a string/u);
+    }
+    for (const invalid of ["agent-browser\u0000", "/opt/example/agent\nbrowser", "agent-browser\u007f"]) {
+      expect(() => fetchOf({ browserCommand: invalid })).toThrow(/tools\.web\.fetch\.browserCommand must be one executable name or path/u);
+    }
   });
 
   it("accepts strict Codex search without SearXNG and validates its model id", () => {

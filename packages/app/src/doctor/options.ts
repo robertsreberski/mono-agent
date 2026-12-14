@@ -1,6 +1,7 @@
 import type { SandboxEngine } from "@mono-agent/turn/host/types";
 import type { MonoAgentAppConfigInput } from "../composition/app-config.js";
 import type { ChannelDriver } from "../channels/types.js";
+import type { BundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
 
 interface DoctorStatusExecOptions {
   readonly cwd: string;
@@ -68,6 +69,8 @@ export interface ValidateMonoAgentFolderOptions extends MonoAgentAppConfigInput 
   readonly statusExecFile?: DoctorStatusExecFile;
   /** Injectable ChatGPT-subscription Codex search readiness probe. */
   readonly codexWebSearchProbe?: CodexWebSearchProbe;
+  /** Test seam: locate the agent-browser copy installed with this Mono Agent (production: this app's own package). */
+  readonly agentBrowserCopy?: (signal?: AbortSignal) => Promise<BundledAgentBrowser>;
   /** Managed workers resolve optional plugins only from their attested app closure. */
   /**
    * Internal managed-worker fast path. The launch verifier has already bound

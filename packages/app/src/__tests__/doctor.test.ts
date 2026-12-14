@@ -4211,6 +4211,27 @@ describe("validateMonoAgentFolder — web tools", () => {
     );
   });
 
+  it("probes agent-browser by name when the browser command is unset and no copy is installed", async () => {
+    const execSpy = vi.fn().mockResolvedValue({ stdout: "agent-browser 0.33.1\n", stderr: "" });
+    const configPath = await writeWebToolsConfig({ fetch: { render: "auto" } });
+    const codexWebSearchProbe = vi.fn().mockResolvedValue({ ok: true, reason: "", model: "gpt-5.6-luna" });
+    // This checkout's own copy (installed, hard-linked or absent) must not decide
+    // the case: the locator answers "declared but not installed" here.
+    const agentBrowserCopy = vi.fn(async () => ({ kind: "absent" as const }));
+    const report = await validateMonoAgentFolder({
+      env: { PATH: "/usr/bin:/bin" }, cwd: dir, configPath, liveness: true, statusExecFile: execSpy, codexWebSearchProbe, agentBrowserCopy,
+    });
+    expect(sectionById(report, "web-tools").details).toContain("agent-browser v0.33.1 is ready.");
+    expect(execSpy).toHaveBeenCalledWith("agent-browser", ["--version"], expect.objectContaining({ cwd: dir }));
+    expect(agentBrowserCopy).toHaveBeenCalledTimes(1);
+    const offline = await validateMonoAgentFolder({
+      env: { PATH: "/usr/bin:/bin" }, cwd: dir, configPath, liveness: false, statusExecFile: execSpy, codexWebSearchProbe, agentBrowserCopy,
+    });
+    expect(sectionById(offline, "web-tools").details).toContain("agent-browser liveness was not probed (agent-browser).");
+    expect(execSpy.mock.calls.filter(([command]) => command === "agent-browser")).toHaveLength(1);
+    expect(agentBrowserCopy).toHaveBeenCalledTimes(1);
+  });
+
   it.skipIf(nativeBrowserTarget() === undefined)("reads a global npm agent-browser from the service PATH without configuration", async () => {
     const layout = await npmBrowserLayout(dir);
     const configPath = await writeWebToolsConfig({ fetch: { render: "auto" } });

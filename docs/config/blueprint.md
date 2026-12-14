@@ -224,8 +224,9 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
         }
       },
       "fetch": {
-        "render": "never",                 // never (capability disabled) | auto
-        "browserCommand": "agent-browser"  // direct executable name/path; no shell parsing
+        // Omit browserCommand: service PATH first, then the app's verified CLI if available.
+        // Any explicit name or path, even "agent-browser", disables that fallback.
+        "render": "never"                  // WebFetch rendering off | auto
       }
     }
   },

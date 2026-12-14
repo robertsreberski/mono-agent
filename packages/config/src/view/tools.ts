@@ -191,9 +191,9 @@ export function buildToolsSection(input: BuildMonoAgentConfigViewInput): ConfigV
         id: "tools.web.fetch.browserCommand",
         label: "Web browser command",
         value: tools.web?.fetch.browserCommand ?? "agent-browser",
+        // No defaultValue: an authored "agent-browser" is an explicit choice,
+        // not a restatement of the unset default selection.
         jsonPresent: json.tools?.web?.fetch?.browserCommand !== undefined,
-        jsonValue: json.tools?.web?.fetch?.browserCommand,
-        defaultValue: "agent-browser",
       }),
     ],
   };

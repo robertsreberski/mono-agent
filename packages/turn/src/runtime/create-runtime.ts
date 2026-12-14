@@ -175,6 +175,7 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
     ...(request.webSearchConfig === undefined ? {} : { webSearchConfig: request.webSearchConfig }),
     ...(request.webRequestCoordinator === undefined ? {} : { webRequestCoordinator: request.webRequestCoordinator }),
     ...(request.webFetchConfig === undefined ? {} : { webFetchConfig: request.webFetchConfig }),
+    ...(request.webBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: request.webBrowserCommandResolver }),
     ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
     // A profile that pins effort — declared or authored at call time — means it
     // on this path too; dropping it would silently run the child at the
@@ -236,6 +237,7 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
             ...(options.webSearchConfig === undefined ? {} : { webSearchConfig: options.webSearchConfig }),
             ...(options.webRequestCoordinator === undefined ? {} : { webRequestCoordinator: options.webRequestCoordinator }),
             ...(options.webFetchConfig === undefined ? {} : { webFetchConfig: options.webFetchConfig }),
+            ...(options.webBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: options.webBrowserCommandResolver }),
           })),
         };
     const { onCompactionRecorded: ownedRecorder, ...requestOptions } = options;

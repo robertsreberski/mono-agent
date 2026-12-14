@@ -300,7 +300,7 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
         provider: webFetchProvider,
         ...(webFetchParallel === undefined ? {} : { parallel: webFetchParallel }),
         render: webFetchRender,
-        browserCommand: webBrowserCommand,
+        ...(webBrowserCommand === undefined ? {} : { browserCommand: webBrowserCommand }),
       },
     },
   };

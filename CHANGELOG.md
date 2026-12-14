@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Install a pinned `agent-browser` 0.45.0 CLI as an optional dependency of
+  `@mono-agent/app` on macOS and glibc Linux (arm64 and x64). Leave
+  `tools.web.fetch.browserCommand` out for **Check agent**, `Browser` and
+  WebFetch rendering to use the service `PATH` first. Only a complete search
+  with no entry allows the app's own verified copy. No Chrome, shell command
+  or `PATH` change is included. See `THIRD_PARTY_NOTICES.md` in the package.
+  Omitted optional dependencies and unsupported hosts have no bundled CLI.
+  The app checks install ownership, a single link, size and SHA-256; it
+  refuses a direct hard link, but a managed runtime can stage an independent
+  copy from the app's pnpm store. WebFetch and its `doctor` version probe
+  keep ordinary by-name execution for external names, not `Browser`'s
+  first-entry trust check. A refused bundled copy is never run.
+
+- Keep `tools.web.fetch.browserCommand` absent in resolved configuration
+  when omitted. The schema no longer inserts a default. An explicit name
+  or path, including `"agent-browser"`, disables the bundled choice. With
+  rendering active, Settings checks the selection again on removal and
+  restore. Choose **Use default** to remove a valid override. A legacy blank
+  still means the explicit name; `mono-agent validate` and `mono-agent config`
+  warn to remove that key in the file instead.
+
+- Add the `webBrowserCommandResolver` runtime option to `@mono-agent/turn`:
+  a host may choose the agent-browser that WebFetch rendering launches when
+  `webFetchConfig.browserCommand` is omitted. It is asked once per render
+  before anything starts, every launch of that render including `close` uses
+  its answer, and it can recheck each launch's exact environment after
+  sandbox preparation and refuse it without launching anything. A configured
+  command is always used as given, and without a resolver an omitted command
+  is still `agent-browser`.
+
 - Let the agent start an isolated browser or desktop control itself in a web
   chat when you left them unselected, with nothing extra to enable. The
   isolated browser is a fresh browser without your Chrome or its logins, never

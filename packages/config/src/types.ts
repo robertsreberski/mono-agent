@@ -461,7 +461,13 @@ export interface MonoAgentConfig {
         /** @deprecated Endpoint settings are rejected: local fetch is built in. */
         readonly hound?: LocalWebEndpointConfig;
         readonly render: WebFetchRenderMode;
-        readonly browserCommand: string;
+        /**
+         * The authored agent-browser executable (one bare name or path), used
+         * exclusively. Preserve absence so the app can search the service
+         * PATH first and then consider its verified optional CLI. An explicit
+         * `"agent-browser"` is kept and stays distinct from absence.
+         */
+        readonly browserCommand?: string;
       };
     };
   };

@@ -39,19 +39,34 @@ const BLOCKED_BROWSER_ENV_KEYS = [
 ];
 
 /**
+ * The host's agent-browser selection for one render (the runtime option
+ * `webBrowserCommandResolver`): one command for every launch, including
+ * close, and an optional recheck against each launch's exact environment.
+ */
+export type WebBrowserCommandResolver = (request: { readonly env: Readonly<Record<string, string | undefined>>; readonly signal?: AbortSignal }) => Promise<{
+  readonly command: string;
+  readonly unchanged?: (env: Readonly<Record<string, string | undefined>>) => Promise<boolean>;
+}>;
+
+const renderFailed = (message: string) => Object.assign(new Error(message), { code: "browser_render_failed" });
+
+/**
  * Render one public page in a fresh anonymous agent-browser session.
+ * `browserCommand` is used as given; only when it is omitted does a host
+ * `browserCommandResolver` choose, and without one it stays `agent-browser`.
  */
 export async function renderWithAgentBrowser(
   url: string,
   {
-    browserCommand = "agent-browser",
+    browserCommand,
+    browserCommandResolver,
     namespace = "mono-agent-web",
     sandboxPolicy,
     sandboxEngine,
     ctx,
     signal,
     registerCleanup,
-  }: { browserCommand?: string; namespace?: string; sandboxPolicy?: any; sandboxEngine?: any; ctx?: any; signal?: AbortSignal; registerCleanup?: (cleanup: () => Promise<void>) => () => void } = {},
+  }: { browserCommand?: string; browserCommandResolver?: WebBrowserCommandResolver; namespace?: string; sandboxPolicy?: any; sandboxEngine?: any; ctx?: any; signal?: AbortSignal; registerCleanup?: (cleanup: () => Promise<void>) => () => void } = {},
 ): Promise<{ text: any; finalUrl: string; title: any }> {
   const parsed = new URL(url);
   const resolvedCtx = requireToolContext(ctx);
@@ -64,7 +79,22 @@ export async function renderWithAgentBrowser(
   let tempDir: any = null;
   let unregister = () => {};
   let closed = false;
+  /** Chosen once, before anything exists, and kept for every launch of this render. */
+  let selection: Awaited<ReturnType<WebBrowserCommandResolver>> | null = null;
   const renderDeadlineAt = Date.now() + BROWSER_TIMEOUT_MS;
+
+  async function selectBrowserCommand() {
+    if (browserCommand !== undefined || browserCommandResolver === undefined) return { command: browserCommand ?? "agent-browser" };
+    let selected;
+    try {
+      selected = await browserCommandResolver({ env: isolatedBrowserEnvironment(), ...(signal === undefined ? {} : { signal }) });
+    } catch {
+      if (signal?.aborted) throw new Error("agent-browser was aborted");
+      throw renderFailed("agent-browser could not be selected for rendering");
+    }
+    if (typeof selected?.command !== "string" || selected.command === "") throw renderFailed("agent-browser could not be selected for rendering");
+    return selected;
+  }
 
   function remainingRenderMs() {
     const remaining = renderDeadlineAt - Date.now();
@@ -85,7 +115,8 @@ export async function renderWithAgentBrowser(
   }
 
   async function run(commandArgs: string[], timeoutMs: number = BROWSER_TIMEOUT_MS, abortSignal: AbortSignal | null | undefined = signal) {
-    if (tempDir === null) throw new Error("agent-browser isolated config is not initialized");
+    if (tempDir === null || selection === null) throw new Error("agent-browser isolated config is not initialized");
+    const { command, unchanged } = selection;
     const configPath = join(tempDir, "agent-browser.json");
     const baseArgs = [
       "--namespace",
@@ -105,7 +136,7 @@ export async function renderWithAgentBrowser(
       policy,
       engine: sandboxEngine ?? resolvedCtx.sandboxEngine ?? undefined,
       command: {
-        command: browserCommand,
+        command,
         args: [...baseArgs, ...commandArgs],
         cwd: workspace,
         env: {
@@ -119,9 +150,21 @@ export async function renderWithAgentBrowser(
       },
     });
     try {
+      const env = isolatedBrowserEnvironment(prepared.env, configPath);
+      if (unchanged !== undefined) {
+        // The host's pinned choice must still hold for this launch's own
+        // environment, after preparation. Otherwise nothing is launched, not
+        // even a different agent-browser.
+        let same = false;
+        try { same = await unchanged(Object.freeze({ ...env })); } catch { same = false; }
+        if (!same) throw renderFailed("agent-browser changed during rendering and was not launched");
+        if (abortSignal?.aborted) throw new Error("agent-browser was aborted");
+        // The recheck counts against this render's deadline; close keeps its own budget.
+        if (abortSignal !== null) timeoutMs = Math.min(timeoutMs, remainingRenderMs());
+      }
       const result = await runPreparedProcess({
         ...prepared,
-        env: isolatedBrowserEnvironment(prepared.env, configPath),
+        env,
       }, {
         timeoutMs,
         signal: abortSignal as AbortSignal,
@@ -143,6 +186,8 @@ export async function renderWithAgentBrowser(
   }
 
   try {
+    selection = await selectBrowserCommand();
+    remainingRenderMs();
     tempDir = await mkdtemp(join(workspace, ".mono-agent-web-"));
     await writeFile(join(tempDir, "agent-browser.json"), "{}\n", { encoding: "utf8", mode: 0o600 });
     unregister = registerCleanup?.(closeSession) ?? (() => {});

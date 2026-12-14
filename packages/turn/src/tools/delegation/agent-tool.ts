@@ -220,7 +220,7 @@ export function subagentToolEnvironment(
   return AGENT_BROWSER_SESSION === undefined && AGENT_BROWSER_CDP === undefined ? environment : { ...environment, values };
 }
 
-export function createAgentTool(subagents: RuntimeSubagentsOptions | null | undefined, context: { recoveryAccess?: unknown; instancesEnabled?: boolean; persistentExposure?: boolean; model?: any; effort?: string; cwd?: string; parentRunId?: string; sandboxPolicy?: any; sandboxEngine?: any; skills?: { name: string; description?: string }[]; skillsRoot?: string; toolEnvironment?: any; webSearchConfig?: any; webRequestCoordinator?: any; webFetchConfig?: any; onEvent?: (event: any) => void; persistArtifact?: (artifact: { filename: string; buffer: Buffer; toolName: string; toolUseId: string | null }) => string | null } = {}, continuation?: { record: import("../../contracts/runtime.js").RuntimeSubagentInstance; close?: boolean; acknowledgement?: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest; route?: import("../../contracts/runtime.js").RuntimeSubagentRoute }): any | null {
+export function createAgentTool(subagents: RuntimeSubagentsOptions | null | undefined, context: { recoveryAccess?: unknown; instancesEnabled?: boolean; persistentExposure?: boolean; model?: any; effort?: string; cwd?: string; parentRunId?: string; sandboxPolicy?: any; sandboxEngine?: any; skills?: { name: string; description?: string }[]; skillsRoot?: string; toolEnvironment?: any; webSearchConfig?: any; webRequestCoordinator?: any; webFetchConfig?: any; webBrowserCommandResolver?: any; onEvent?: (event: any) => void; persistArtifact?: (artifact: { filename: string; buffer: Buffer; toolName: string; toolUseId: string | null }) => string | null } = {}, continuation?: { record: import("../../contracts/runtime.js").RuntimeSubagentInstance; close?: boolean; acknowledgement?: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest; route?: import("../../contracts/runtime.js").RuntimeSubagentRoute }): any | null {
   if (!subagents || typeof subagents!.run !== "function") return null;
   // Structural recursion lock #1: a subagent's own tool set never contains
   // `Agent`, regardless of what any host-supplied `run` forwards.
@@ -628,6 +628,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           ...(context.webSearchConfig === undefined ? {} : { webSearchConfig: context.webSearchConfig }),
           ...(context.webRequestCoordinator === undefined ? {} : { webRequestCoordinator: context.webRequestCoordinator }),
           ...(context.webFetchConfig === undefined ? {} : { webFetchConfig: context.webFetchConfig }),
+          ...(context.webBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: context.webBrowserCommandResolver }),
           abortSignal: controller.signal,
           maxTurns: childMaxTurns,
           callId: toolCallId,

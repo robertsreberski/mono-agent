@@ -34,7 +34,8 @@
     "resources",
     "schema",
     "skills",
-    "README.md"
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build": "node scripts/clear-build-identity.mjs && tsc -p tsconfig.build.json",
@@ -62,6 +63,12 @@
     "undici": "8.12.2",
     "yaml": "^2.9.0",
     "zod": "^4.6.6"
+  },
+  "optionalDependencies": {
+    "@agent-browser/cli-darwin-arm64": "0.45.0",
+    "@agent-browser/cli-darwin-x64": "0.45.0",
+    "@agent-browser/cli-linux-arm64-gnu": "0.45.0",
+    "@agent-browser/cli-linux-x64-gnu": "0.45.0"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.9.0",

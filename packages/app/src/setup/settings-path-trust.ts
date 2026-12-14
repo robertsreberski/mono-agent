@@ -57,6 +57,12 @@ const systemPath = (path: string) => /^(?:\/(?:usr\/)?s?bin|\/System)\//u.test(p
  * install layout accounts for, or undefined when that layout has none. */
 export type ExpectedSecondLink = (canonical: string) => string | undefined;
 
+/** The exact bytes an app-owned executable must have: lowercase hex SHA-256 and size. */
+export interface PinnedExecutable {
+  readonly sha256: string;
+  readonly size: number;
+}
+
 export interface SettingsPathIdentity {
   readonly uid?: number | undefined;
   readonly gid?: number | undefined;
@@ -180,7 +186,7 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
     if (!mine.isDirectory() || !theirs.isDirectory() || directoryIdentity(mine) === directoryIdentity(theirs)) return refuse();
     return walked.proof;
   }
-  async function attestPath(path: string, type: "file" | "directory" | "executable", wantBytes: boolean, secondLink?: ExpectedSecondLink) {
+  async function attestPath(path: string, type: "file" | "directory" | "executable", wantBytes: boolean, secondLink?: ExpectedSecondLink, pinned?: PinnedExecutable) {
     try {
       const first = await walk(path);
       const leaf = first.leaf!;
@@ -190,7 +196,9 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
       }
       // System shims may have many links: only a root-owned regular file in a
       // root-owned, trusted system directory qualifies for that exception.
-      const system = leaf.uid === 0 && systemPath(first.current) && (first.onlyRoot || (await walk(first.current)).onlyRoot);
+      // A pinned executable never does: it is always exactly one link.
+      const system = pinned === undefined && leaf.uid === 0 && systemPath(first.current) && (first.onlyRoot || (await walk(first.current)).onlyRoot);
+      if (pinned !== undefined && leaf.size !== pinned.size) return refuse();
       // Only an explicitly requested executable may have one accounted-for
       // second link; generic file, folder and executable trust never does.
       const paired = type === "executable" && secondLink !== undefined && leaf.nlink === 2 && !system;
@@ -221,11 +229,22 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
         const second = await walk(path);
         if (identity(await file.stat()) !== identity(leaf) || second.current !== first.current || second.proof !== first.proof
           || (pair !== undefined && await secondLinkProof(first.current, leaf, secondLink!) !== pair)) return refuse();
-        return { evidence: `${first.proof}${pair === undefined ? "" : `:${pair}`}:${digest.digest("hex")}`, canonical: first.current, bytes: wantBytes ? Buffer.concat(chunks) : undefined };
+        const hex = digest.digest("hex");
+        // Compared inside the no-follow, re-walked block that produced it.
+        if (pinned !== undefined && hex !== pinned.sha256) return refuse();
+        return { evidence: `${first.proof}${pair === undefined ? "" : `:${pair}`}:${hex}`, canonical: first.current, bytes: wantBytes ? Buffer.concat(chunks) : undefined };
       } finally { await file.close(); }
     } catch { return refuse(); }
   }
   const attest = (path: string, type: "file" | "directory" | "executable", wantBytes = false) => attestPath(path, type, wantBytes);
+  /** Strict executable trust for one digest-pinned file: a single link only
+   * (no system-path or second-link exception), the pinned size, and the
+   * SHA-256 of the bytes read under the no-follow handle equal to the pin.
+   * Not used for configured commands or generic executables. */
+  async function attestPinnedExecutable(path: string, pinned: PinnedExecutable) {
+    if (!/^[0-9a-f]{64}$/u.test(pinned.sha256) || !Number.isSafeInteger(pinned.size) || pinned.size < 1) return refuse();
+    return await attestPath(path, "executable", false, undefined, pinned);
+  }
   /** Executable trust that additionally accepts the one second hard link
    * `secondLink` derives from the canonical path, and only after proving it.
    * Not used for settings files, folders or generic executables. */
@@ -433,8 +452,11 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
    * even a dangling link, non-executable file or unsafe executable, is the
    * selection and must pass `attestLinkedExecutable`. Every searched directory
    * keeps the ordinary path-search proof and is rechecked after selection.
+   * A complete search with no entry is refused unless the caller supplies
+   * `absent`: the evidence of what runtime selects then (it throws to refuse),
+   * accepted only if every searched directory still samples the same after it.
    */
-  async function firstPresentLinkedExecutable(raw: string, path: string | undefined, secondLink: ExpectedSecondLink) {
+  async function firstPresentLinkedExecutable(raw: string, path: string | undefined, secondLink: ExpectedSecondLink, absent?: () => Promise<string>) {
     // Refuse what runtime selection refuses, before any normalization: a
     // literal `..` can name a different directory than its lexical
     // resolution once a symlinked parent is involved.
@@ -458,10 +480,15 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
         }
         return JSON.stringify([searched.map(({ proof }) => proof), found.evidence]);
       }
+      if (absent === undefined) return refuse();
+      const selected = await absent();
+      for (const { candidate: earlier, proof } of searched) {
+        if ((await sample(earlier)).proof !== proof) return refuse();
+      }
+      return JSON.stringify([searched.map(({ proof }) => proof), "absent", selected]);
     } catch { return refuse(); }
-    return refuse();
   }
-  return { attest, attestLinkedExecutable, firstPresentLinkedExecutable, markdownFolder, candidates, isBareName };
+  return { attest, attestLinkedExecutable, attestPinnedExecutable, firstPresentLinkedExecutable, markdownFolder, candidates, isBareName };
 }
 
 

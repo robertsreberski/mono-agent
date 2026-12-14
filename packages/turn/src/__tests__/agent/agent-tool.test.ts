@@ -784,14 +784,17 @@ describe("Agent tool confinement", () => {
     const webSearchConfig = { backend: ["parallel", "ollama"], maxRequestsPerRun: 4 };
     const webFetchConfig = { render: "never", browserCommand: "agent-browser" };
     const webRequestCoordinator = { scope: "host:test" };
+    const webBrowserCommandResolver = async () => ({ command: "agent-browser" });
     const tool = createAgentTool(subagentOptions({ run }), {
-      webSearchConfig, webFetchConfig, webRequestCoordinator,
+      webSearchConfig, webFetchConfig, webRequestCoordinator, webBrowserCommandResolver,
     });
     await tool.execute("c1", { prompt: "x" });
 
     expect((run as any).mock.calls[0][0]).toMatchObject({
       webSearchConfig, webFetchConfig, webRequestCoordinator,
     });
+    // The host capability itself, not a copy.
+    expect((run as any).mock.calls[0][0].webBrowserCommandResolver).toBe(webBrowserCommandResolver);
     expect((run as any).mock.calls[0][0]).not.toHaveProperty("webSearchState");
   });
 

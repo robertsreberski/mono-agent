@@ -4,18 +4,23 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { verifyPackedAgentBrowserSelection } from "./agent-browser.mjs";
 import {
   parsePackedSmokeArgs,
   publicExportSpecifiers,
 } from "./public-exports.mjs";
 
 const manifest = JSON.parse(await readFile(new URL("./package.json", import.meta.url), "utf8"));
-const { target } = parsePackedSmokeArgs(process.argv.slice(2));
+const { target, agentBrowser } = parsePackedSmokeArgs(process.argv.slice(2));
 const dependencyNames = Object.keys(manifest.dependencies ?? {}).sort();
 if (target !== null && !dependencyNames.includes(target)) {
   throw new Error(`Packed smoke target ${target} is not installed as a direct consumer dependency.`);
 }
 const packageNames = target === null ? dependencyNames : [target];
+// Every consumer that smokes the app states how it installed the app's optional agent-browser copy.
+if (packageNames.includes("@mono-agent/app") !== (agentBrowser !== null)) {
+  throw new Error("Packed smoke needs --agent-browser exactly when it smokes @mono-agent/app.");
+}
 const packageManifests = new Map();
 for (const name of packageNames) {
   packageManifests.set(name, await readInstalledManifest(name));
@@ -104,6 +109,12 @@ if (packageNames.includes("@mono-agent/app")) {
     await assertRemovedImport("@earendil-works/pi-tui", "ERR_MODULE_NOT_FOUND");
   }
   await verifyRetiredTuiAndRunInspection();
+  const agentBrowserSelection = await verifyPackedAgentBrowserSelection({
+    appDir: installedPackageDirectory("@mono-agent/app"), consumerDir: process.cwd(), expect: agentBrowser,
+  });
+  console.log(agentBrowserSelection.selected === undefined
+    ? `Packed app found no agent-browser copy (${agentBrowser}); nothing fell through.`
+    : "Packed app selected its own agent-browser copy by absolute path and ran only --version.");
 }
 
 if (packageNames.includes("@mono-agent/turn")) {

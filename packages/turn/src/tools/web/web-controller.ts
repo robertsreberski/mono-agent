@@ -37,13 +37,14 @@ export function createWebToolController({
   searchConfig,
   searchState: suppliedSearchState,
   fetchConfig,
+  browserCommandResolver,
   sandboxPolicy,
   sandboxEngine,
   ctx,
   fetchImpl,
   browserRenderer,
   codexSearch,
-}: { coordinator?: any; searchConfig?: any; searchState?: any; fetchConfig?: any; sandboxPolicy?: any; sandboxEngine?: any; ctx?: any; fetchImpl?: typeof fetch; browserRenderer?: any; codexSearch?: any } = {}): { namespace: string; search(params: any, execution?: {}): Promise<any>; fetch(params: any, execution?: {}): Promise<any>; close(): Promise<void> } {
+}: { coordinator?: any; searchConfig?: any; searchState?: any; fetchConfig?: any; browserCommandResolver?: any; sandboxPolicy?: any; sandboxEngine?: any; ctx?: any; fetchImpl?: typeof fetch; browserRenderer?: any; codexSearch?: any } = {}): { namespace: string; search(params: any, execution?: {}): Promise<any>; fetch(params: any, execution?: {}): Promise<any>; close(): Promise<void> } {
   const namespace = `mono-agent-web-${randomUUID()}`;
   const fetchCache = new Map();
   const searchInFlight = new Map();
@@ -177,7 +178,7 @@ export function createWebToolController({
       }
       const key = stableKey({ request, fetchConfig: { ...fetchConfig, parallel: parallelCacheIdentity(fetchConfig?.parallel) }, policy, coordination: coordinator?.scope });
       const result = await cachedRun(fetchCache, fetchInFlight, key, async () => performWebFetch(request, {
-        documentOnly: true, coordinator, fetchConfig, sandboxPolicy: policy, sandboxEngine,
+        documentOnly: true, coordinator, fetchConfig, browserCommandResolver, sandboxPolicy: policy, sandboxEngine,
         ctx: resolvedCtx, fetchImpl, browserRenderer, signal: execution.signal,
         namespace, registerCleanup, sessionId: parallelSessionId(resolvedCtx, searchState),
       } as Parameters<typeof performWebFetch>[1]));

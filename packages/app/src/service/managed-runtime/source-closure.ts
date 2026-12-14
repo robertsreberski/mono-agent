@@ -12,6 +12,11 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
+  agentBrowserPinForPackage,
+  inspectAgentBrowserPlacement,
+  type BundledAgentBrowserPin,
+} from "./agent-browser-placement.js";
+import {
   captureFilesystemPathProof,
   compareCodeUnits,
   fileMode,
@@ -39,6 +44,7 @@ import type {
   InstalledPackageMetadata,
   ManagedRuntimeAdditionalPackage,
   ManagedRuntimeInstallInput,
+  ManagedRuntimeReuseProof,
   MutableExecutionClosureNode,
   ResolvedInstalledDependency,
   SourceCaptureCache,
@@ -196,7 +202,7 @@ export async function captureExecutionClosure(
     ? undefined
     : await createResolutionPathProof(filesystemProofRoot);
 
-  const visit = async (source: string): Promise<number> => {
+  const visit = async (source: string, browserLeaf?: BundledAgentBrowserPin): Promise<number> => {
     await resolutionPathProof?.captureAncestors(source);
     const sourceRoot = await realpath(source);
     await resolutionPathProof?.captureAncestors(sourceRoot);
@@ -205,6 +211,12 @@ export async function captureExecutionClosure(
 
     const sourcePackage = await captureSourcePackage(sourceRoot, deps.sourceCaptures);
     const metadata = readInstalledPackageMetadata(sourceRoot, sourcePackage.packageJson);
+    // A replacement between placement inspection and capture must not
+    // introduce any new dependency walk through a pinned leaf package.
+    if (browserLeaf !== undefined && (sourceRoot !== source || metadata.name !== browserLeaf.packageName
+      || dependencyRequirements(metadata).length > 0)) {
+      throw new Error(`Installed dependency ${browserLeaf.packageName} changed during capture.`);
+    }
     const id = nodes.length;
     const node: MutableExecutionClosureNode = {
       id,
@@ -218,7 +230,12 @@ export async function captureExecutionClosure(
     bySourceRoot.set(sourceRoot, id);
 
     for (const [dependencyName, optional] of dependencyRequirements(metadata)) {
-      const dependency = await resolveInstalledDependencyPackageRoot(sourceRoot, dependencyName);
+      // The app's pinned agent-browser platform packages come only from the
+      // app's own placements, never from Node's ancestor walk.
+      const agentBrowser = appAgentBrowserEdge(id, metadata, dependencyName);
+      const dependency = agentBrowser === undefined
+        ? await resolveInstalledDependencyPackageRoot(sourceRoot, dependencyName)
+        : await resolveAppOwnedAgentBrowser(sourceRoot, agentBrowser);
       if (dependency === undefined) {
         if (optional) continue;
         throw new Error(
@@ -227,7 +244,7 @@ export async function captureExecutionClosure(
         );
       }
       await resolutionPathProof?.captureAncestors(dependency.candidatePath);
-      const dependencyNodeId = await visit(dependency.packageRoot);
+      const dependencyNodeId = await visit(dependency.packageRoot, agentBrowser);
       const [dependencyProofAfter, dependencyRootAfter] = await Promise.all([
         captureFilesystemPathProof(dependency.candidatePath, dependencyName),
         realpath(dependency.candidatePath),
@@ -802,6 +819,51 @@ async function resolveInstalledDependencyPackageRoot(
     if (parent === cursor) return undefined;
     cursor = parent;
   }
+}
+
+/** The pin when `dependencyName` is one of the root app's pinned agent-browser platform packages. */
+function appAgentBrowserEdge(
+  nodeId: number,
+  metadata: InstalledPackageMetadata,
+  dependencyName: string,
+): BundledAgentBrowserPin | undefined {
+  if (nodeId !== 0 || metadata.name !== PACKAGE_NAME) return undefined;
+  const pin = agentBrowserPinForPackage(dependencyName);
+  return pin !== undefined && metadata.optionalDependencies[dependencyName] === pin.version ? pin : undefined;
+}
+
+/** Bind the proof to the checked placement, not a second Node resolution. */
+async function resolveAppOwnedAgentBrowser(
+  appRoot: string,
+  pin: BundledAgentBrowserPin,
+): Promise<ResolvedInstalledDependency | undefined> {
+  const placement = await inspectAgentBrowserPlacement(appRoot, pin, "stage");
+  if (placement.kind !== "placed") return undefined;
+  const proof = await captureFilesystemPathProof(placement.entry, pin.packageName);
+  if (!await placement.unchanged()) throw new Error(`Installed dependency ${pin.packageName} changed during resolution.`);
+  return { candidatePath: placement.entry, packageRoot: placement.canonical, proof };
+}
+
+/**
+ * Stats alone cannot see a new optional or a changed npm owner/hidden lock.
+ * The runtime's root link identifies this direct edge even for older proofs
+ * (including an ancestor previously adopted by generic resolution); source
+ * links alone are deduplicated and may belong to a different package.
+ */
+export async function appAgentBrowserPlacementsMatch(proof: ManagedRuntimeReuseProof): Promise<boolean> {
+  const { packageSource, source, runtime } = proof;
+  const metadata = readInstalledPackageMetadata(packageSource, await readFile(join(packageSource, "package.json")));
+  for (const name of Object.keys(metadata.optionalDependencies)) {
+    const pin = appAgentBrowserEdge(0, metadata, name);
+    if (pin === undefined) continue;
+    const installed = runtime.entries.some(({ path }) => path === `node_modules/${PACKAGE_NAME}/node_modules/${name}`);
+    const current = await inspectAgentBrowserPlacement(packageSource, pin, "stage");
+    if (current.kind !== "placed") {
+      if (installed) return false;
+    } else if (!installed || !source.links.some((link) => link.logicalPath === name && link.path === current.entry)
+      || !source.packages.some((pkg) => pkg.sourceRoot === current.canonical) || !await current.unchanged()) return false;
+  }
+  return true;
 }
 
 function executionClosureDestination(stagingDir: string, node: ExecutionClosureNode): string {

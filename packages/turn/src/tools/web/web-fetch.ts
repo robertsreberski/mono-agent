@@ -9,7 +9,7 @@ import { passthroughSandbox } from "../../agent/sandbox-seam.js";
 import { DEFAULT_MAX_TOOL_OUTPUT_CHARS } from "../shared/constants.js";
 import { writeToolArtifact } from "../shared/output-truncation.js";
 import { requireToolContext, resolveSandboxPolicy } from "../shared/tool-context.js";
-import { renderWithAgentBrowser } from "./web-browser-render.js";
+import { renderWithAgentBrowser, type WebBrowserCommandResolver } from "./web-browser-render.js";
 import { contentKind, decodeWebBytes, extractHtmlLinks, extractWebDocument, markdownToText, shouldAutoRender } from "./web-document-extractor.js";
 import { parseRetryAfter } from "./search-providers/shared.js";
 import { assertNoWebAccessInterstitial, classifyWebAccessInterstitial } from "./web-access-interstitial.js";
@@ -46,14 +46,14 @@ class WebFetchError extends Error {
 /**
  * Compatibility wrapper for direct callers.
  */
-export async function webFetchToolImpl(params: { url: string; headers?: Record<string, string>; max_output_chars?: number; format?: string; render?: string; start_line?: number; max_lines?: number; focus?: string; include_links?: boolean }, options: { ctx: import("../shared/tool-context.js").ToolContext; documentOnly?: boolean; coordinator?: any; sandboxPolicy?: any; sandboxEngine?: any; signal?: AbortSignal; retryDelaysMs?: number[]; fetchConfig?: any; fetchImpl?: typeof fetch; browserRenderer?: typeof renderWithAgentBrowser; namespace?: string; sessionId?: string; registerCleanup?: (cleanup: () => Promise<void>) => () => void }): Promise<any> {
+export async function webFetchToolImpl(params: { url: string; headers?: Record<string, string>; max_output_chars?: number; format?: string; render?: string; start_line?: number; max_lines?: number; focus?: string; include_links?: boolean }, options: { ctx: import("../shared/tool-context.js").ToolContext; documentOnly?: boolean; coordinator?: any; sandboxPolicy?: any; sandboxEngine?: any; signal?: AbortSignal; retryDelaysMs?: number[]; fetchConfig?: any; browserCommandResolver?: WebBrowserCommandResolver; fetchImpl?: typeof fetch; browserRenderer?: typeof renderWithAgentBrowser; namespace?: string; sessionId?: string; registerCleanup?: (cleanup: () => Promise<void>) => () => void }): Promise<any> {
   return (await performWebFetch(params, options)).text;
 }
 
 /**
  * Fetch and locally extract one public URL.
  */
-export async function performWebFetch(params: { url: string; headers?: Record<string, string>; max_output_chars?: number; format?: string; render?: string; start_line?: number; max_lines?: number; focus?: string; include_links?: boolean }, options: { ctx: import("../shared/tool-context.js").ToolContext; documentOnly?: boolean; coordinator?: any; sandboxPolicy?: any; sandboxEngine?: any; signal?: AbortSignal; retryDelaysMs?: number[]; fetchConfig?: any; fetchImpl?: typeof fetch; browserRenderer?: typeof renderWithAgentBrowser; namespace?: string; sessionId?: string; registerCleanup?: (cleanup: () => Promise<void>) => () => void }): Promise<any> {
+export async function performWebFetch(params: { url: string; headers?: Record<string, string>; max_output_chars?: number; format?: string; render?: string; start_line?: number; max_lines?: number; focus?: string; include_links?: boolean }, options: { ctx: import("../shared/tool-context.js").ToolContext; documentOnly?: boolean; coordinator?: any; sandboxPolicy?: any; sandboxEngine?: any; signal?: AbortSignal; retryDelaysMs?: number[]; fetchConfig?: any; browserCommandResolver?: WebBrowserCommandResolver; fetchImpl?: typeof fetch; browserRenderer?: typeof renderWithAgentBrowser; namespace?: string; sessionId?: string; registerCleanup?: (cleanup: () => Promise<void>) => () => void }): Promise<any> {
   // Direct callers own their context: reject a missing one before any network work.
   const resolvedCtx = requireToolContext(options?.ctx);
   const resolvedOptions = { ...(options ?? {}), ctx: resolvedCtx };
@@ -92,11 +92,12 @@ async function performFetch(
     signal,
     retryDelaysMs = DEFAULT_FETCH_RETRY_DELAYS_MS,
     fetchConfig,
+    browserCommandResolver,
     fetchImpl = globalThis.fetch,
     browserRenderer = renderWithAgentBrowser,
     namespace,
     registerCleanup,
-  }: { documentOnly?: boolean; coordinator?: any; sandboxPolicy?: any; sandboxEngine?: any; ctx?: import("../shared/tool-context.js").ToolContext; signal?: AbortSignal; retryDelaysMs?: number[]; fetchConfig?: any; fetchImpl?: typeof fetch; browserRenderer?: typeof renderWithAgentBrowser; namespace?: string; sessionId?: string; registerCleanup?: (cleanup: () => Promise<void>) => () => void; } = {},
+  }: { documentOnly?: boolean; coordinator?: any; sandboxPolicy?: any; sandboxEngine?: any; ctx?: import("../shared/tool-context.js").ToolContext; signal?: AbortSignal; retryDelaysMs?: number[]; fetchConfig?: any; browserCommandResolver?: WebBrowserCommandResolver; fetchImpl?: typeof fetch; browserRenderer?: typeof renderWithAgentBrowser; namespace?: string; sessionId?: string; registerCleanup?: (cleanup: () => Promise<void>) => () => void; } = {},
 ) {
   const startedAt = Date.now();
   if ((start_line !== undefined && (!Number.isSafeInteger(start_line) || start_line < 1))
@@ -129,6 +130,11 @@ async function performFetch(
   if (fetchSettings.error) {
     return failure(`Error: ${fetchSettings.error}`, "invalid_fetch_config", startedAt);
   }
+  // A configured command is used exclusively. Only an omitted one may be
+  // selected by the host; without a host resolver it stays agent-browser.
+  const renderCommand = fetchSettings.browserCommand !== undefined
+    ? { browserCommand: fetchSettings.browserCommand }
+    : browserCommandResolver === undefined ? { browserCommand: "agent-browser" } : { browserCommandResolver };
   if (render !== undefined && !["never", "auto", "always"].includes(render)) {
     return failure("Error: WebFetch render must be never, auto, or always.", "invalid_render_mode", startedAt);
   }
@@ -155,7 +161,7 @@ async function performFetch(
       const renderedResult = await coordinatedWebRequest(coordinator, "fetch", parsed.origin, signal, async () => ({
         ok: true,
         rendered: await browserRenderer(parsed.href, {
-          browserCommand: fetchSettings.browserCommand,
+          ...renderCommand,
           namespace,
           sandboxPolicy: policy,
           sandboxEngine,
@@ -407,7 +413,7 @@ async function performFetch(
   if (shouldRender) {
     try {
       const renderedResult = await coordinatedWebRequest(coordinator, "fetch", new URL(finalUrl).origin, signal, async () => ({ ok: true, rendered: await browserRenderer(finalUrl, {
-        browserCommand: fetchSettings.browserCommand,
+        ...renderCommand,
         namespace,
         sandboxPolicy,
         sandboxEngine,
@@ -627,7 +633,10 @@ function normalizeFetchConfig(input: any) {
   if (!["never", "auto"].includes(render)) {
     return { error: "Configured web fetch render mode must be never or auto." };
   }
-  const browserCommand = input?.browserCommand ?? "agent-browser";
+  // Omitted stays omitted (null always meant omitted here): the caller
+  // decides what an absent command means.
+  const browserCommand = input?.browserCommand;
+  if (browserCommand === undefined || browserCommand === null) return { render, browserCommand: undefined };
   if (
     typeof browserCommand !== "string"
     || browserCommand.trim().length === 0

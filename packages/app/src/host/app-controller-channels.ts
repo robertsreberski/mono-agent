@@ -42,6 +42,7 @@ import type { NotifyDestination } from "../delivery/notify-destinations.js";
 import type { ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
 import { createProviderAuthObservationTracker, type ProviderAuthObservationTracker } from "../providers/provider-auth-observations.js";
 import { createProviderAuthOperator } from "../providers/provider-auth-operator.js";
+import { locateBundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
 import { startAppOwnedTuiChannel } from "../channels/drivers/tui.js";
 import {
   unsafeProcessJobsProtectionStatus,
@@ -424,6 +425,9 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         readNotifyDestinations: () => controller.listNotifyDestinations(),
         provenance: runtimeProvenanceDetail, current: isCurrentGeneration, routeInputsKnown: controller.runtime === undefined,
         policy: {
+          // This Settings service runs in the agent itself, so it may prove the
+          // agent-browser copy installed with this very app.
+          bundledAgentBrowser: locateBundledAgentBrowser,
           loadedSandbox: () => controller.sandboxStatusValue,
           toolNames: () => settingsToolRoster(coreConfig),
           loadedMcp: (path) => path === (controller.privateRuntimePaths?.authoredMcpConfigPath ?? coreConfig.tools.mcpConfigPath)
