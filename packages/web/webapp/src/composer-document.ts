@@ -2,7 +2,7 @@ import { Fragment, Schema, type Node } from "prosemirror-model";
 import { Plugin, TextSelection, type Selection, type Transaction } from "prosemirror-state";
 import { isHistoryTransaction } from "prosemirror-history";
 import type { ComposerRange } from "./composer-input";
-import { datedReference, findConversationReferences } from "./conversation-references";
+import { afterReference, beforeReference, datedReference, findConversationReferences } from "./conversation-references";
 
 // A projection only: neither the document nor a resolved title goes to storage.
 // Allow the rollback build to tree-shake the entire editor dependency graph.
@@ -111,17 +111,25 @@ function project(tr: Transaction) {
   tr.setSelection(editorSelection(tr.doc, selection));
 }
 
-// Keep existing atoms separate from adjacent words on the wire, not just
-// visually. Use both sides' boundary characters, including non-BMP letters.
-const beforeChip = /[\p{L}\p{N}_/@#-]$/u;
-const afterChip = /^[\p{L}\p{N}_/@#-]/u;
-function protectBoundaries(tr: Transaction) {
+type ChangedRange = { from: number; to: number };
+// StepMap coordinates are local to each step. Carry earlier edits forward
+// so one transaction can touch separate chips without rewriting the gap.
+function changedRanges(ranges: ChangedRange[], tr: Transaction) {
+  for (const map of tr.mapping.maps) {
+    ranges = ranges.map(({ from, to }) => ({ from: map.map(from, -1), to: map.map(to, 1) }));
+    map.forEach((_oldFrom, _oldTo, from, to) => ranges.push({ from, to }));
+  }
+  return ranges;
+}
+
+function protectBoundaries(tr: Transaction, ranges: ChangedRange[]) {
+  const touched = (pos: number) => ranges.some(({ from, to }) => from <= pos && pos <= to);
   const line = tr.doc.firstChild!;
   line.forEach((node, offset, index) => {
     if (node.type !== composerSchema.nodes.conversationReference) return;
     const pos = tr.mapping.map(offset + 1);
     const left = index ? line.child(index - 1) : null;
-    if (left?.isText && beforeChip.test(left.textContent)) {
+    if (touched(offset + 1) && left?.isText && beforeReference.test(left.textContent)) {
       const atCaret = tr.selection.empty && tr.selection.from === pos;
       tr.insertText(" ", pos);
       // Further typing belongs to the word, not between its separator and the chip.
@@ -135,19 +143,24 @@ function protectBoundaries(tr: Transaction) {
     const dated = datedReference(raw, suffix);
     if (dated) {
       const length = dated.length - raw.length + (suffix.startsWith(" ") ? 1 : 0);
-      if (tr.selection.empty && tr.selection.from === end + length) {
+      if (touched(offset + 2 + length) && tr.selection.empty && tr.selection.from === end + length) {
         tr.replaceWith(end - 1, end + length, composerSchema.node("conversationReference", { raw: dated }));
         return;
       }
     }
-    if (afterChip.test(suffix)) tr.insertText(" ", end);
+    if (touched(offset + 2) && afterReference.test(suffix)) tr.insertText(" ", end);
   });
 }
 
 // Appended steps share the originating edit's undo unit, including redo. A
 // postponed projection is requested by an empty transaction on that same doc.
-export const projectReferences = (defer: (text: string) => boolean | "composing") => new Plugin({
-  appendTransaction(transactions, _previous, state) {
+export const projectReferences = (defer: (text: string) => boolean | "composing") => new Plugin<ChangedRange[]>({
+  // While composing, postpone the boundary edits as well as projection.
+  state: {
+    init: () => [],
+    apply: (tr, ranges) => tr.getMeta("composition") ? changedRanges(ranges, tr) : [],
+  },
+  appendTransaction(transactions, previous, state) {
     const requested = transactions.some(tr => tr.getMeta("projectReferences"));
     if (!requested && !transactions.some(tr => tr.docChanged)) return;
     const text = state.doc.textContent;
@@ -157,7 +170,7 @@ export const projectReferences = (defer: (text: string) => boolean | "composing"
     if (delay === "composing") return;
     const tr = state.tr;
     const editing = !history && !transactions.some(step => step.getMeta("addToHistory") === false);
-    if (editing) protectBoundaries(tr);
+    if (editing) protectBoundaries(tr, transactions.reduce(changedRanges, this.getState(previous) ?? []));
     if (!delay) project(tr);
     // Only a newly completed chip gets a trailing space. Loading a draft,
     // deleting the space or undoing an edit must preserve the exact text.

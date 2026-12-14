@@ -77,6 +77,11 @@ const composeMessage: BrowserCommand<[text: string, commit: boolean]> = async (c
   } finally { await session.detach(); }
 };
 
+const tapOutsideComposer: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.iframe.getByTestId("composer-surround").tap({ position: { x: 8, y: 8 } });
+};
+
 const tapSuggestion: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   await context.iframe.getByRole("option", { selected: true }).tap();
@@ -373,18 +378,27 @@ export default defineConfig({
           include: ["src/Capabilities.browser.test.tsx"], exclude: ["src/**/!(Capabilities).browser.test.tsx"],
           context: { viewport: { width: 1440, height: 1000 }, hasTouch: true },
         }] : []),
+        // Exercise PM's native Android block-mutation path as well as touch.
+        {
+          browser: "chromium",
+          name: "chromium-composer-touch",
+          include: ["src/components/ComposerCommands.browser.test.tsx"],
+          exclude: ["src/**/!(ComposerCommands).browser.test.tsx"],
+          context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+            userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/153.0.0.0 Mobile Safari/537.36" },
+        },
         // Instance include patterns merge with the suite's include; explicitly
         // exclude other files so only the touch regressions get a second context.
         {
           browser: "chromium",
           name: "chromium-touch",
-          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx"],
-          exclude: ["src/**/!(ComposerCommands|ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|Compaction).browser.test.tsx"],
+          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx"],
+          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|Compaction).browser.test.tsx"],
           provide: { providerUsageTouch: true },
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { tapOutsideComposer, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

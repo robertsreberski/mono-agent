@@ -151,7 +151,7 @@ export function AttachmentMenu({ canUpload, trigger, children, onCommands }: {
   canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode; onCommands?: () => HTMLElement | undefined;
 }) {
   const capture = useContext(CaptureContext);
-  const blocked = !canUpload ? "Attachments are unavailable in this conversation." : capture?.blocked;
+  const blocked = canUpload ? capture?.blocked : undefined;
   const [open, setOpen] = useState(false);
   const returnTarget = useRef<HTMLElement | undefined>(undefined);
   return <Menu.Root open={open} onOpenChange={next => { if (next) returnTarget.current = undefined; setOpen(next); }}><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>

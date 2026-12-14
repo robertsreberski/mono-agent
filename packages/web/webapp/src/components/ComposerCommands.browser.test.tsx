@@ -11,7 +11,7 @@ import { Composer } from "./Composer";
 import "../styles.css";
 
 declare module "@vitest/browser/context" {
-  interface BrowserCommands { tapSuggestion(): Promise<void> }
+  interface BrowserCommands { tapSuggestion(): Promise<void>; tapOutsideComposer(): Promise<void> }
 }
 const mock = vi.hoisted(() => ({ store: {} as Record<string, unknown> }));
 vi.mock("../console-store", async original => ({
@@ -53,7 +53,7 @@ function mount(overrides: Record<string, unknown> = {}) {
   };
   mock.store = store;
   const view = () => <WebRuntimeProvider>
-    <div style={{ minHeight: "100dvh", padding: 12, display: "flex", alignItems: "end" }}>
+    <div data-testid="composer-surround" style={{ minHeight: "100dvh", padding: 12, display: "flex", alignItems: "end" }}>
       <Composer runSettings={RunSettings} notice={<ModelChangeNotice />} />
     </div>
   </WebRuntimeProvider>;
@@ -142,7 +142,7 @@ it("keeps the active model through a catalog refresh and backs out before mobile
   expect(screen.getByRole("option", { name: /Sonnet/u })).toHaveAttribute("aria-selected", "true");
   const navigation = vi.fn();
   window.addEventListener("keydown", navigation);
-  try { await userEvent.keyboard("{Escape}"); expect(screen.getByRole("listbox")).toHaveAccessibleName("Commands"); await userEvent.keyboard("{Escape}"); }
+  try { await userEvent.keyboard("{Escape}"); expect(screen.queryByRole("listbox")).toBeNull(); }
   finally { window.removeEventListener("keydown", navigation); }
   expect(navigation).not.toHaveBeenCalled();
   expect(store.setModel).not.toHaveBeenCalled();
@@ -299,5 +299,143 @@ it("handles software-keyboard Enter and skips disabled actions", async () => {
   if (input instanceof HTMLTextAreaElement) await userEvent.keyboard("{Enter}");
   else input.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true }));
   expect(store.cancelTurn).toHaveBeenCalledExactlyOnceWith("user-stop");
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("leaves short @ prose literal and ends a conversation query at whitespace", async () => {
+  const meeting = thread("10abcdee-0000-4000-8000-111111111111", "garden", { title: "Meeting notes" });
+  const { fill, input, store } = mount({ threads: [selected, meeting] });
+  await fill("cc @me");
+  expect(screen.getByRole("option", { name: /Meeting notes/u })).toHaveAttribute("aria-selected", "false");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("cc @me\n");
+  await fill("ping @alice");
+  await userEvent.keyboard(" ");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("and bob");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await fill("meet @10");
+  expect(screen.queryByRole("option")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("meet @10\n");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(store.sendSubmission).toHaveBeenCalledWith(expect.objectContaining({ text: "meet @10" }), expect.any(Function)));
+});
+
+it("requires a deliberate pick for weak @ and slash matches", async () => {
+  const { fill, input, store } = mount();
+  await fill("@calendar");
+  expect(screen.getByRole("option")).toHaveAttribute("aria-selected", "false");
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(composerValue(input)).toBe(`web:${reference.id} `);
+  await fill("/no");
+  expect(screen.getByRole("option", { name: /New conversation/u })).toHaveAttribute("aria-selected", "false");
+  await userEvent.keyboard("{Enter}");
+  expect(store.createThread).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("/no\n");
+  await fill("/zzzzz");
+  expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+it.each(["/effort is all you need", "/model zzzzz"])("does not block a literal %s", async text => {
+  const { input, fill, store } = mount();
+  await fill(text);
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe(`${text}\n`);
+  await fill(text);
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(store.sendSubmission).toHaveBeenCalledWith(expect.objectContaining({ text }), expect.any(Function)));
+  expect(store.setEffort).not.toHaveBeenCalled();
+  expect(store.setModel).not.toHaveBeenCalled();
+});
+
+it("keeps dismissal through typing until the slash is removed, including outside taps", async () => {
+  const { input, fill, store } = mount();
+  await fill("/model son");
+  expect(screen.getByRole("listbox")).toBeVisible();
+  if (touch) await commands.tapOutsideComposer();
+  else input.blur();
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  input.focus();
+  composerEditor(input).setSelection({ start: 10, end: 10 });
+  await userEvent.keyboard("n");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await fill("");
+  await fill("/model s");
+  expect(screen.getByRole("listbox")).toBeVisible();
+  await userEvent.keyboard("{Escape}on{Enter}");
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("/model son\n");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(store.sendSubmission).toHaveBeenCalledWith(expect.objectContaining({ text: "/model son" }), expect.any(Function)));
+});
+
+it("accepts with Tab and backs out of an empty argument with Backspace", async () => {
+  const { input, fill, store } = mount();
+  await fill("/model");
+  await userEvent.keyboard("{Tab}");
+  expect(screen.getByRole("listbox")).toHaveAccessibleName("Models");
+  await userEvent.keyboard("{Backspace}");
+  expect(await screen.findByRole("listbox", { name: "Commands" })).toBeVisible();
+  await userEvent.keyboard("{Tab}son{Tab}");
+  expect(store.setModel).toHaveBeenCalledExactlyOnceWith(second);
+  expect(input).toHaveFocus();
+});
+
+it("offers commands without an unavailable-attachments warning when uploads are off", async () => {
+  mount({ selectedThread: { ...selected, canUpload: false } });
+  await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+  expect(await screen.findByRole("menuitem", { name: "Commands" })).toBeVisible();
+  expect(screen.queryByRole("menuitem", { name: "Upload files" })).toBeNull();
+  expect(screen.queryByText("Attachments are unavailable in this conversation.")).toBeNull();
+});
+
+it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea").each(["/model son", "@plant"])("never activates %s restored by history", async text => {
+  const { input, fill, store } = mount();
+  await fill(text);
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).not.toBe(text);
+  await userEvent.keyboard("{Control>}z{/Control}");
+  expect(composerValue(input)).toBe(text);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe(`${text}\n`);
+  expect(store.setModel).toHaveBeenCalledTimes(text.startsWith("/") ? 1 : 0);
+});
+
+it.each(["/model son", "@plant"])("does not activate %s restored by redo", async text => {
+  const { input, fill, store } = mount();
+  if (input instanceof HTMLTextAreaElement) {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new InputEvent("input", { inputType: "historyRedo", bubbles: true }));
+    input.focus();
+  } else {
+    await fill(text);
+    await userEvent.keyboard("{Control>}z{Shift>}z{/Shift}{/Control}");
+  }
+  await waitFor(() => expect(composerValue(input)).toBe(text));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe(`${text}\n`);
+  expect(store.setModel).not.toHaveBeenCalled();
+});
+
+// Android readDOMChange synthesizes Enter for the extra native block even
+// when the single-block schema cannot parse it into the document.
+it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea" || !navigator.userAgent.includes("Android")).each(["notes", "/model son"])("turns a native block mutation after %s into one break, not a confirmation", async text => {
+  const { input, fill, store } = mount();
+  await fill(text);
+  if (text.startsWith("/")) expect(screen.getByRole("listbox")).toBeVisible();
+  const options = { bubbles: true, cancelable: true, key: "Enter", keyCode: 13 };
+  input.dispatchEvent(new KeyboardEvent("keydown", options));
+  const block = document.createElement("div");
+  block.append(document.createElement("br"));
+  input.append(block);
+  document.getSelection()?.collapse(block, 0);
+  await waitFor(() => expect(composerValue(input)).toBe(`${text}\n`));
+  input.dispatchEvent(new KeyboardEvent("keyup", options));
+  expect(composerValue(input)).toBe(`${text}\n`);
+  expect(store.setModel).not.toHaveBeenCalled();
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });

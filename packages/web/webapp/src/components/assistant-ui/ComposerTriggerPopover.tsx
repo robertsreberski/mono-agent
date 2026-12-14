@@ -2,13 +2,30 @@ import { useLayoutEffect, useRef } from "react";
 import type { ComposerQuery, Suggestions } from "../../composer-commands";
 import { Icon } from "../Icon";
 
-export function ComposerTriggerPopover({ id, query, rows, notice, active, confirm }: Suggestions & {
+export function ComposerTriggerPopover({ id, query, rows, notice, active, confirm, dismiss }: Suggestions & {
   readonly id: string;
   readonly query: ComposerQuery;
   readonly active: number;
   readonly confirm: (id: string) => void;
+  readonly dismiss?: () => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = list.current?.closest<HTMLElement>(".composer-root");
+    if (!root || !dismiss) return;
+    const outside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !root.contains(event.target)) dismiss();
+    };
+    const leave = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node) || !root.contains(event.relatedTarget)) dismiss();
+    };
+    root.addEventListener("focusout", leave);
+    document.addEventListener("click", outside, true);
+    return () => {
+      root.removeEventListener("focusout", leave);
+      document.removeEventListener("click", outside, true);
+    };
+  }, [dismiss]);
   useLayoutEffect(() => {
     const element = list.current;
     const row = element?.querySelector<HTMLElement>('[aria-selected="true"]');

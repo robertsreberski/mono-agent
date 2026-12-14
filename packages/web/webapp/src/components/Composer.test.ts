@@ -33,6 +33,24 @@ describe("composer registry", () => {
     expect(show("/effort hi", { model: "vendor:1" }).rows[0]?.disabled).toBe("Not supported by this model");
     expect(show("/window ", { model: "vendor:1" }).rows).toEqual([]);
   });
+  it("uses titles for @ prose and only explicit prefixes for conversation IDs", () => {
+    const references = [{ id: "10abcdee-1111-4000-8000-111111111111", title: "Meeting notes", agent: "Garden" }];
+    const pick = (query: string) => show(`@${query}`, { references });
+    expect(detect("ping @alice and bob")).toBeNull();
+    expect(detect("@alice ")).toBeNull();
+    for (const word of ["10", "web", "11111111", "web:abcdee"]) expect(pick(word).rows).toHaveLength(0);
+    for (const prefix of ["10abcdee", "web:10", "meet"]) {
+      expect(pick(prefix).rows[0]?.label).toBe("Meeting notes");
+      expect(pick(prefix).requirePick).toBe(false);
+    }
+    for (const weak of ["me", "notes", "eet", "mtng"]) expect(pick(weak).requirePick).toBe(true);
+    expect(show("@go", { references: [{ ...references[0]!, title: "Go" }] }).requirePick).toBe(false);
+  });
+  it("does not implicitly pick a fuzzy slash command", () => {
+    expect(show("/no").requirePick).toBe(true);
+    expect(show("/new").requirePick).toBe(false);
+    expect(show("/conv").requirePick).toBe(false);
+  });
   it("guards the composer independently of palette availability", () => {
     expect(commands.filter(row => row.surfaces.includes("palette")).map(row => row.id)).toEqual(["new"]);
     const running = show("/", { running: true }).rows;

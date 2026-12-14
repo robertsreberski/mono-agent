@@ -111,8 +111,17 @@ function effortArguments(ctx: CommandContext, query: string): CommandArgument[] 
     value: row.id, label: row.name, detail: model.name, current: row.id === ctx.effort,
   }));
 }
+function referenceIdPrefix(query: string) {
+  const key = normalize(query);
+  if (key.startsWith("web:")) return key.slice(4);
+  return /^[\da-f]{8}/u.test(key) ? key : undefined;
+}
 function referenceArguments(ctx: CommandContext, query: string): CommandArgument[] {
-  return ranked(ctx.references, query, row => [row.title, row.id, `web:${row.id}`]).slice(0, 40)
+  const prefix = referenceIdPrefix(query);
+  const matches = prefix !== undefined
+    ? ctx.references.filter(row => row.id.toLowerCase().startsWith(prefix))
+    : ranked(ctx.references, query, row => [row.title]);
+  return matches.slice(0, 40)
     .map(row => ({ value: row.id, label: row.title || `Conversation ${row.id.slice(0, 8)}`, detail: `${row.agent} · ${row.id}` }));
 }
 
@@ -172,7 +181,7 @@ export function detectComposerQuery(text: string, range: ComposerRange, composin
   }
   const skill = detectSkillQuery(text, end);
   if (skill && !inMarkdownLiteral(text, skill.offset)) return { start: skill.offset, end, trigger: "$", command: "skill", query: skill.query };
-  const at = /(?:^|\s)@([^@\n]*)$/u.exec(line);
+  const at = /(?:^|\s)@([^@\s]*)$/u.exec(line);
   if (!at) return null;
   const start = end - at[1]!.length - 1;
   return inMarkdownLiteral(text, start) ? null : { start, end, trigger: "@", command: "reference", query: at[1]! };
@@ -189,7 +198,7 @@ export interface Suggestion {
 export interface Suggestions {
   readonly rows: readonly Suggestion[];
   readonly notice?: string;
-  /** Unmatched effort: show supported choices, but require a deliberate pick. */
+  /** Show choices, but leave Enter to the editor until the user picks one. */
   readonly requirePick?: boolean;
 }
 
@@ -200,14 +209,17 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
     // An exact disabled command must not fall through to a fuzzy match
     // (for example, /new also matches the letters in “Context window”).
     const exact = candidates.find(cmd => cmd.id === input.query || cmd.aliases.includes(input.query));
-    const matches = exact ? [exact] : ranked(candidates, input.query, cmd => [cmd.id, cmd.label, ...cmd.aliases]);
+    const fields = (cmd: Definition) => [cmd.id, cmd.label, ...cmd.aliases];
+    const matches = exact ? [exact] : ranked(candidates, input.query, fields);
     const rows = matches.flatMap(command => {
       const state = available(command);
       if (state === "hidden") return [];
       return [{ command, id: command.id, label: command.label, detail: command.syntax,
         disabled: state === "enabled" ? undefined : state.disabled }];
     });
-    return { rows };
+    const first = rows.find(row => !row.disabled);
+    // Contains and subsequence hits can still be picked with arrows or a tap.
+    return { rows, requirePick: !!first && !fields(first.command).some(field => score(field, normalize(input.query)) <= 2) };
   }
   const command = commands.find(cmd => cmd.id === input.command && cmd.triggers.includes(input.trigger));
   if (!command) return { rows: [] };
@@ -219,8 +231,8 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
   let args: readonly CommandArgument[] = input.trigger === "$"
     ? rankSkills(ctx.skills, input.query).map(skill => ({ value: skill.name, label: skill.reference!, detail: skill.description, availability: skill.availability }))
     : command.arguments?.(ctx, input.query) ?? [];
-  const requirePick = command.id === "effort" && !args.length && state === "enabled";
-  if (requirePick) args = effortArguments(ctx, "");
+  const unsupportedEffort = command.id === "effort" && !args.length && state === "enabled";
+  if (unsupportedEffort) args = effortArguments(ctx, "");
   const rows = args.map(argument => ({ command, argument, id: `${command.id}:${argument.value}`,
     label: argument.label, detail: argument.detail, disabled: state === "enabled" ? argument.disabled : state.disabled }));
   let notice = state === "enabled" ? undefined : state.disabled;
@@ -228,8 +240,18 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
     if (ctx.catalogStates.includes("loading")) notice = "Loading models…";
     else if (ctx.catalogStates.includes("error")) notice = "Some provider models couldn’t be loaded";
   }
-  if (requirePick) notice = "Not supported by this model";
-  return { rows, notice, requirePick };
+  if (unsupportedEffort) notice = "Not supported by this model";
+  // Short prefixes like “@me” are common prose even if “Meeting notes”
+  // is loaded. Accept exact matches or a meaningful title/ID prefix only.
+  if (input.trigger === "@" && args[0]) {
+    const prefix = referenceIdPrefix(input.query);
+    const query = normalize(input.query);
+    const title = normalize(args[0].label);
+    const strong = prefix !== undefined ? prefix.length > 0
+      : title === query || ([...query].length >= 3 && title.startsWith(query));
+    return { rows, notice, requirePick: !strong };
+  }
+  return { rows, notice, requirePick: unsupportedEffort };
 }
 
 /** Re-resolve the exact offered ID, never an arbitrary typed argument. */

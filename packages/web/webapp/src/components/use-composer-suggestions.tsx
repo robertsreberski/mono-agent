@@ -18,19 +18,22 @@ type Options = {
 export function useComposerSuggestions({ inputRef, text, selection, context, actions, openCatalog }: Options) {
   const id = useId();
   const [composing, setComposing] = useState(false);
-  const [editing, setEditing] = useState<{ text: string; scope: string; slash?: number }>();
-  const [back, setBack] = useState(false);
+  const [editing, setEditing] = useState<{ text: string; scope: string; localLine?: number }>();
   const [menu, setMenu] = useState<number>();
   const [highlight, setHighlight] = useState<{ key: string; id: string }>();
-  const dismiss = () => { setEditing(undefined); setMenu(undefined); setBack(false); setHighlight(undefined); };
+  const [literals, setLiterals] = useState<readonly number[]>([]);
+  useLayoutEffect(() => {
+    if (literals.some(start => text[start] !== "/")) setLiterals(literals.filter(start => text[start] === "/"));
+  }, [text, literals]);
+  const dismiss = () => { setEditing(undefined); setMenu(undefined); setHighlight(undefined); };
   const localEdit = (next: string, programmatic = false) => {
-    setBack(false);
     // Only arm the edited line. Moving the caret into a restored or pasted
     // command after typing elsewhere must not turn Enter into an action.
     const caret = inputRef.current?.getSelection().end ?? next.length;
-    const slash = next.lastIndexOf("\n", caret - 1) + 1;
+    const localLine = next.lastIndexOf("\n", caret - 1) + 1;
+    setHighlight(undefined);
     if (programmatic) setMenu(undefined);
-    setEditing({ text: next, scope: context.scope, slash: programmatic ? undefined : slash });
+    setEditing({ text: next, scope: context.scope, localLine: programmatic ? undefined : localLine });
   };
   const eligible = editing?.scope === context.scope && editing.text === text;
   useEffect(() => { if (!eligible && editing) dismiss(); }, [eligible, editing]);
@@ -43,21 +46,28 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const caret = selection.end - offset;
     const match = detectComposerQuery(text.slice(offset), { start: caret, end: caret }, composing);
     const found = match && { ...match, start: match.start + offset, end: selection.end };
-    if (found?.trigger === "/" && found.start !== editing.slash && found.start !== menu) return null;
-    if (back && found?.trigger === "/") return { start: found.start, end: found.end, query: "", trigger: "/" };
+    if (found?.trigger === "@" && editing.localLine === undefined) return null;
+    if (found?.trigger === "/" && found.start !== menu && (found.start !== editing.localLine || literals.includes(found.start))) return null;
     return found;
-  }, [text, selection.start, selection.end, eligible, editing, composing, back, menu]);
+  }, [text, selection.start, selection.end, eligible, editing, composing, menu, literals]);
   const { rows, notice, requirePick } = query ? suggestions(context, query) : { rows: [] };
-  const visible = query && (query.trigger !== "$" || rows.length > 0);
-  const pending = !!visible && query.trigger === "/" && (!!query.command || rows.length > 0);
+  const visible = query && (rows.length > 0 || (query.trigger === "/" && !!query.command) || query.trigger === "@");
+  function dismissToken() {
+    if (query?.trigger === "/" && text[query.start] === "/" && !literals.includes(query.start)) {
+      setLiterals([...literals, query.start]);
+    }
+    dismiss();
+  }
   const key = JSON.stringify(query);
   const enabled = rows.filter(row => !row.disabled);
   const active = (highlight?.key === key ? enabled.find(row => row.id === highlight.id) : undefined)
     ?? (requirePick ? undefined : enabled[0]);
+  // A list of supported effort examples is not a match for the typed prose.
+  const pending = !!visible && query.trigger === "/" && rows.length > 0 && (!requirePick || !!active);
   // Pin even the implicit first option while additional provider pages arrive.
   useLayoutEffect(() => {
-    if (active && (highlight?.key !== key || highlight.id !== active.id)) setHighlight({ key, id: active.id });
-  }, [active?.id, key, highlight]);
+    if (query?.command === "model" && active && (highlight?.key !== key || highlight.id !== active.id)) setHighlight({ key, id: active.id });
+  }, [active?.id, key, highlight, query?.command]);
   const opening = query?.command === "model" && context.hasSettings && !context.running && context.settled;
   const loaded = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -99,7 +109,7 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     dismiss();
     if (drill) {
       setMenu(menu);
-      setEditing({ text: next, scope: context.scope, slash: start });
+      setEditing({ text: next, scope: context.scope, localLine: start });
       return;
     }
     if (query.trigger !== "$") command.execute(latest.current.actions, argument);
@@ -111,12 +121,13 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   }
   function onKeyDown(event: KeyboardEvent) {
     if (!visible || event.isComposing || event.keyCode === 229) return false;
-    if (event.key === "Tab") { dismiss(); return false; }
-    if (event.key === "Escape") {
-      if (query.trigger === "/" && query.command) setBack(true);
-      else dismiss();
-      return true;
+    if (event.key === "Tab") {
+      if (!event.shiftKey && active) { confirm(active.id); return true; }
+      dismissToken();
+      return false;
     }
+    // Backspace naturally returns to the command list by deleting the space.
+    if (event.key === "Escape") { dismissToken(); return true; }
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       const step = event.key === "ArrowDown" ? 1 : -1;
       const index = active ? enabled.indexOf(active) : step > 0 ? -1 : 0;
@@ -146,5 +157,5 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     return input.element;
   };
   return { pending, dismiss, openMenu, localEdit, confirmEnter, onKeyDown, setComposing, aria,
-    popover: visible && <ComposerTriggerPopover id={id} query={query} rows={rows} active={activeIndex} notice={notice} confirm={confirm} /> };
+    popover: visible && <ComposerTriggerPopover id={id} query={query} rows={rows} active={activeIndex} notice={notice} confirm={confirm} dismiss={dismissToken} /> };
 }

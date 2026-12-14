@@ -1091,9 +1091,10 @@ completed replays idempotent across restart and treats an accepted-but-unsettled
 claim as ambiguous instead of risking a duplicate agent turn.
 
 Type `/` at the start of a line or choose **Add files and tools → Commands**.
-Use the arrows to move, Enter or a tap to choose, and Escape to go back or
-close. Tab leaves the picker. A pending slash choice blocks **Send**; dismiss
-it to send a literal command. Confirming a command removes only its query,
+Use the arrows to move, Enter, Tab or a tap to choose, and Escape or a tap
+outside the composer to close. Backspace over the argument separator to
+return to commands. A pending slash choice blocks **Send**; dismiss it to
+send a literal command. Confirming a command removes only its query,
 keeps the surrounding draft and never sends it.
 
 - Type `/model son` or `/effort hi` and press Enter or tap a result to change
@@ -1107,8 +1108,11 @@ keeps the surrounding draft and never sends it.
 - `/stop` stops a running response, not a recording. `/new` starts a clean
   conversation when idle and there is no staged work to lose.
 - Type `@` after whitespace or at the start of a line (or use `/reference`)
-  to search already loaded conversations by title or ID. Selection inserts a
-  `web:<uuid>` reference without opening the conversation or changing agents.
+  to search loaded conversations by title. Use `web:` or at least eight hex
+  digits to match an ID prefix. Enter accepts an exact title or a title
+  prefix of at least three characters. For weaker matches, use arrows or a
+  tap. Selection inserts a `web:<uuid>` reference without opening the
+  conversation or changing agents.
 
 `/skill` opens **Browse skills**. Typing `$` opens deterministic name/description autocomplete for usable skills from
 the active agent's live registry. The adjacent browse control also shows

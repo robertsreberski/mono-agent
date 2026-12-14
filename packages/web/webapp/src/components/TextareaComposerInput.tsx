@@ -139,7 +139,8 @@ export function TextareaComposerInput({ inputRef, value, setText, placeholder, c
           onChange={(event) => {
             // The input can arrive in a later task than the clipboard event.
             const type = (event.nativeEvent as InputEvent).inputType;
-            onChange(event.currentTarget.value, type === "insertFromPaste" || type === "insertFromDrop");
+            onChange(event.currentTarget.value, type === "insertFromPaste" || type === "insertFromDrop"
+              || type === "historyUndo" || type === "historyRedo");
             onSelectionChange();
           }}
           onSelect={onSelectionChange}

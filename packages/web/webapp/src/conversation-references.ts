@@ -3,7 +3,12 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-const reference = /web:[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?:#\d{4}-\d{2}-\d{2})?(?![\p{L}\p{N}_/#-])/gu;
+// The two boundaries deliberately differ: a preceding hyphen and a
+// following @ are both legal. The editor uses the same tests as Markdown.
+export const beforeReference = /[\p{L}\p{N}_/@#]$/u;
+const trailing = /[\p{L}\p{N}_/#-]/u;
+export const afterReference = new RegExp(`^${trailing.source}`, "u");
+const reference = new RegExp(String.raw`web:[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?:#\d{4}-\d{2}-\d{2})?(?!${trailing.source})`, "gu");
 export function isConversationId(id: string) {
   const raw = `web:${id}`;
   return id.length === 36 && raw.matchAll(reference).next().value?.[0] === raw;
@@ -41,7 +46,7 @@ function visitReferences(
       : source.slice(node.position?.start.offset, node.position?.end.offset);
     // Check the leading boundary without lookbehind (older mobile WebKit).
     const matches = [...text.matchAll(reference)].filter(({ index }) =>
-      index === 0 || !/[\p{L}\p{N}_/@#]$/u.test(text.slice(Math.max(index - 2, 0), index)));
+      index === 0 || !beforeReference.test(text.slice(Math.max(index - 2, 0), index)));
     if (!matches.length || (node.type === "inlineCode" && matches[0]![0] !== node.value)) continue;
     const replacement = visit(node, matches);
     if (replacement) {

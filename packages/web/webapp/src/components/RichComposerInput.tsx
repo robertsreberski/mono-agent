@@ -2,7 +2,7 @@ import {
   unstable_useComposerInput,
   useAui,
 } from "@assistant-ui/react";
-import { history } from "prosemirror-history";
+import { history, isHistoryTransaction } from "prosemirror-history";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -124,6 +124,14 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       keydown(editor, event) {
         pendingEnter = undefined;
         if (editor.composing || event.isComposing || event.keyCode === 229) return true;
+        // Android Chrome skips PM's normal keydown dispatch for keyCode 13,
+        // even with modifiers. Keep modified Enter on the guarded form path.
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (editor.editable && !current().suggestions?.onKeyDown(event)) element.closest("form")?.requestSubmit();
+          return true;
+        }
         // Leave the native default intact but bypass PM's keydown handler:
         // iOS would otherwise dispatch a fallback Enter 200ms after our
         // beforeinput transaction. The same owner handles Gboard and desktop.
@@ -162,12 +170,14 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       drop(_editor, event) { event.preventDefault(); return true; },
     },
     handleKeyDown(editor, event) {
+      // A native block mutation can make readDOMChange dispatch its own
+      // Enter. It represents an edit, never a request to choose a suggestion.
+      if (!event.isTrusted && event.key === "Enter") {
+        pendingEnter = undefined;
+        return insertLineBreak(editor.state, editor.dispatch);
+      }
       if (current().suggestions?.onKeyDown(event)) {
         event.stopPropagation();
-        return true;
-      }
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-        element.closest("form")?.requestSubmit();
         return true;
       }
       if (event.key === "Escape" && !editor.state.selection.empty) {
@@ -190,7 +200,7 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       const projecting = !!tr.getMeta("projectReferences");
       if (changed && (!projecting || previous.doc.textContent !== next.doc.textContent)) {
         const text = next.doc.textContent;
-        bridge.onChange(text, programmatic || projecting);
+        bridge.onChange(text, programmatic || projecting || isHistoryTransaction(tr));
         bridge.setText(text);
       }
       if (view.composing) return;
