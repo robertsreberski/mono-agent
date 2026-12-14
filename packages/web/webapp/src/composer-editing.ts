@@ -5,7 +5,7 @@ import type { EditorView } from "prosemirror-view";
 import { composerContent, composerSchema, editorSelection, rawOffset } from "./composer-document";
 import type { ComposerRange } from "./composer-input";
 
-const insertLineBreak: Command = (state, dispatch) => {
+export const insertLineBreak: Command = (state, dispatch) => {
   dispatch?.(state.tr.replaceSelectionWith(composerSchema.node("hardBreak")).scrollIntoView());
   return true;
 };
@@ -18,7 +18,6 @@ export function composerKeys() {
       dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, 1, state.doc.content.size - 1)));
       return true;
     },
-    Enter: insertLineBreak, "Shift-Enter": insertLineBreak,
   });
 }
 

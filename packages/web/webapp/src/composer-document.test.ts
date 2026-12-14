@@ -45,11 +45,58 @@ describe("plain composer projection", () => {
       expect(state.doc.firstChild!.firstChild!.isText).toBe(true);
       state = state.apply(state.tr.setMeta("projectReferences", true));
     }
-    expect(state.doc.eq(composerDocument(raw))).toBe(true);
+    expect(state.doc.eq(composerDocument(`${raw} `))).toBe(true);
+    expect(rawSelection(state.selection).start).toBe(raw.length + 1);
     expect(undoDepth(state)).toBe(1);
     undo(state, tr => { state = state.apply(tr); });
     expect(state.doc.eq(doc)).toBe(true);
     redo(state, tr => { state = state.apply(tr); });
-    expect(state.doc.eq(composerDocument(raw))).toBe(true);
+    expect(state.doc.eq(composerDocument(`${raw} `))).toBe(true);
+  });
+
+  it.each(["x", "_", "@", "#", "-", "/", "𐐀"])("protects only invalid boundaries when inserting %s", value => {
+    const doc = composerDocument(`${raw} ${mixed}`);
+    let state = EditorState.create({ doc, plugins: [history(), projectReferences(() => false)] });
+    state = state.apply(state.tr.insertText(value, 2, 3));
+    const expected = `${raw}${value === "@" ? "" : " "}${value}${value === "-" ? "" : " "}${mixed}`;
+    expect(state.doc.eq(composerDocument(expected))).toBe(true);
+    undo(state, tr => { state = state.apply(tr); });
+    expect(state.doc.eq(doc)).toBe(true);
+  });
+
+  it("preserves restored hyphen and @ boundaries between unrelated edits", () => {
+    const text = `re-${raw} and ${mixed}@x`;
+    const doc = composerDocument(text);
+    expect(atoms(text)).toEqual([raw, mixed]);
+    const state = EditorState.create({ doc, plugins: [projectReferences(() => false)] });
+    const tr = state.tr.insertText("Notes: ", 1);
+    tr.insertText("!", tr.doc.content.size - 1);
+    expect(state.apply(tr).doc.textContent).toBe(`Notes: ${text}!`);
+  });
+
+  it("does not consume an untouched date elsewhere when the selection moves there", () => {
+    const text = `${raw} #2030-04-15`;
+    const state = EditorState.create({ doc: composerDocument(text), plugins: [projectReferences(() => false)] });
+    const tr = state.tr.insertText("Note: ", 1);
+    tr.setSelection(TextSelection.atEnd(tr.doc));
+    expect(state.apply(tr).doc.textContent).toBe(`Note: ${text}`);
+  });
+
+  it("protects composed text when deferred projection runs", () => {
+    const doc = composerDocument(raw);
+    let state = EditorState.create({ doc, plugins: [projectReferences(() => "composing")] });
+    state = state.apply(state.tr.insertText("x", 2).setMeta("composition", 1));
+    expect(state.doc.textContent).toBe(`${raw}x`);
+    state = state.apply(state.tr.setMeta("projectReferences", true));
+    expect(state.doc.textContent).toBe(`${raw} x`);
+  });
+
+  it("retains an existing atom across Markdown changes and respects explicit deletion", () => {
+    const doc = composerDocument(raw);
+    let state = EditorState.create({ doc, plugins: [history(), projectReferences(() => false)] });
+    state = state.apply(state.tr.insertText("```\n", 1));
+    expect(state.doc.firstChild!.lastChild!.attrs.raw).toBe(raw);
+    state = state.apply(state.tr.delete(5, 6));
+    expect(state.doc.textContent).toBe("```\n");
   });
 });

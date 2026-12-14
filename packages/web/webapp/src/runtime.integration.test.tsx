@@ -603,8 +603,10 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     changeComposer(input, "Use Enter");
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", shiftKey: true });
     expect(sendLiveInput).not.toHaveBeenCalled();
-    // jsdom never performs a textarea's default insertion. The rich editor
-    // handles line breaks in transactions, including under jsdom.
+    // jsdom dispatches neither the native insertion nor beforeinput.
+    if (!(input instanceof HTMLTextAreaElement)) fireEvent(input, new InputEvent("beforeinput", {
+      inputType: "insertLineBreak", bubbles: true, cancelable: true,
+    }));
     const newline = import.meta.env.VITE_COMPOSER_INPUT === "textarea" ? "" : "\n";
     expect(runtime.thread.composer.getState().text).toBe(`Use Enter${newline}`);
 
@@ -670,6 +672,9 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     expect(option).toHaveAttribute("aria-selected", "true");
 
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    if (!(input instanceof HTMLTextAreaElement)) fireEvent(input, new InputEvent("beforeinput", {
+      inputType: "insertParagraph", bubbles: true, cancelable: true,
+    }));
 
     await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("Use $research "));
     expect(sendTurn).not.toHaveBeenCalled();
@@ -718,13 +723,14 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
 
       changeComposer(input, "$res");
       expect(await screen.findByRole("option", { name: /\$research/u })).toBeInTheDocument();
-      expect(screen.getByText("1 skill suggestion available.")).toBeInTheDocument();
+      const announcement = screen.getByText("1 skill suggestion available.");
+      expect(announcement).toHaveAttribute("aria-live", "polite");
       expect(fireEvent.keyDown(input, { key: "Escape", code: "Escape" })).toBe(false);
       await flushAnimationFrames();
       await waitFor(() => expect(screen.queryByRole("listbox", { name: "Skills" })).not.toBeInTheDocument());
 
       expect(screen.queryByRole("listbox", { name: "Skills" })).not.toBeInTheDocument();
-      expect(document.querySelector('[role="status"][aria-live="polite"]')).toBeNull();
+      expect(announcement).not.toBeInTheDocument();
       expect(runtime.thread.composer.getState().text).toBe("$res");
       expect(sendTurn).not.toHaveBeenCalled();
     } finally {

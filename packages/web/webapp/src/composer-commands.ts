@@ -1,0 +1,269 @@
+import type { ComposerRange } from "./composer-input";
+import type { IconName } from "./components/Icon";
+import type { ModelSelectorOption } from "./components/model-catalog";
+import { inMarkdownLiteral } from "./conversation-references";
+import { detectSkillQuery, rankSkills } from "./skill-discovery";
+import { relativeTime } from "./components/time";
+import type { SkillInfo } from "./types";
+
+export type CommandId = "model" | "effort" | "window" | "context" | "reset" | "compact" | "stop" | "new" | "skill" | "reference";
+type Trigger = "/" | "$" | "@";
+type Availability = "enabled" | "hidden" | { readonly disabled: string };
+export interface CommandContext {
+  /** Agent process, selection and active run identity. Never reuse across scopes. */
+  readonly scope: string;
+  readonly settled: boolean;
+  readonly running: boolean;
+  readonly canCreate: boolean;
+  readonly voiceBusy: boolean;
+  readonly hasContext: boolean;
+  readonly canCompact: boolean;
+  readonly compacting: boolean;
+  readonly hasSettings: boolean;
+  readonly hasOverride: boolean;
+  readonly models: readonly ModelSelectorOption[];
+  readonly model: string;
+  readonly effort: string;
+  readonly context1M?: boolean | null;
+  readonly overriddenEffort?: string;
+  readonly overriddenWindow?: boolean | null;
+  readonly catalogStates: readonly string[];
+  readonly skills: readonly SkillInfo[];
+  readonly references: readonly { readonly id: string; readonly title: string; readonly agent: string; readonly updatedAt?: string }[];
+}
+
+export interface CommandArgument {
+  readonly value: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly current?: boolean;
+  readonly disabled?: string;
+  readonly reset?: string;
+  readonly availability?: SkillInfo["availability"];
+}
+export interface CommandActions {
+  route(id: "model" | "effort" | "window" | "reset", choice?: CommandArgument): void;
+  context(): void;
+  compact(): void;
+  stop(): void;
+  create(): void;
+  browse(): void;
+}
+interface Definition {
+  readonly id: CommandId;
+  readonly label: string;
+  readonly aliases: readonly string[];
+  readonly icon: IconName;
+  readonly syntax: string;
+  readonly triggers: readonly Trigger[];
+  readonly surfaces: readonly ("composer" | "palette")[];
+  availability(context: CommandContext): Availability;
+  arguments?(context: CommandContext, query: string): readonly CommandArgument[];
+  execute(actions: CommandActions, choice?: CommandArgument): void;
+}
+
+const normalize = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().trim();
+function score(text: string, query: string): number {
+  const value = normalize(text);
+  if (!query || value === query) return 0;
+  if (value.startsWith(query)) return 1;
+  if (value.split(/[^\p{L}\p{N}]+/u).some(word => word.startsWith(query))) return 2;
+  if (value.includes(query)) return 3;
+  let cursor = 0;
+  for (const letter of query) {
+    const next = value.indexOf(letter, cursor);
+    if (next === -1) return Infinity;
+    cursor = next + letter.length;
+  }
+  return 4;
+}
+
+/** Stable sort keeps catalog order within each tier. Never synthesize IDs. */
+function ranked<T>(items: readonly T[], query: string, fields: (item: T) => string[]) {
+  const key = normalize(query);
+  if (!key) return items;
+  return items.map(item => ({ item, rank: Math.min(...fields(item).map(field => score(field, key))) }))
+    .filter(match => Number.isFinite(match.rank)).sort((a, b) => a.rank - b.rank).map(match => match.item);
+}
+
+const selected = (ctx: CommandContext) => ctx.models.find(row => row.id === ctx.model);
+const duringRun = { disabled: "Available after this response" };
+const idle = (ctx: CommandContext): Availability => ctx.running ? duringRun
+  : ctx.compacting ? { disabled: "Available after compaction" } : "enabled";
+const route = (ctx: CommandContext): Availability => !ctx.hasSettings ? "hidden" : idle(ctx);
+
+function modelArguments(ctx: CommandContext, query: string): CommandArgument[] {
+  return ranked(ctx.models, query, row => [row.name, row.id, row.providerLabel ?? "", row.provider ?? ""]).map(row => {
+    const resets = [];
+    if (ctx.overriddenEffort && !row.efforts.some(item => item.id === ctx.overriddenEffort)) resets.push("effort");
+    if (ctx.overriddenWindow != null && !row.supportsContext1M) resets.push("context window");
+    const reset = resets.length ? `Resets ${resets.join(" and ")}` : undefined;
+    return {
+      value: row.id, label: row.name, current: row.id === ctx.model, disabled: row.unavailableReason, reset,
+      detail: [row.providerLabel, row.description ?? row.id].filter(Boolean).join(" · "),
+    };
+  });
+}
+function effortArguments(ctx: CommandContext, query: string): CommandArgument[] {
+  const model = selected(ctx);
+  if (!model) return [];
+  // The suffix of “Default · …” is explanatory, not an alias for an explicit grade.
+  const choices = ranked(model.efforts, query, row => [row.id ? row.name : "Default", row.id]);
+  return choices.map(row => ({
+    value: row.id, label: row.name, detail: !row.id || choices.length === 1 ? model.name : "", current: row.id === ctx.effort,
+  }));
+}
+function referenceIdPrefix(query: string) {
+  const key = normalize(query);
+  if (key.startsWith("web:")) return key.slice(4);
+  return /^[\da-f]{8}/u.test(key) ? key : undefined;
+}
+function referenceArguments(ctx: CommandContext, query: string): CommandArgument[] {
+  const prefix = referenceIdPrefix(query);
+  const matches = prefix !== undefined
+    ? ctx.references.filter(row => row.id.toLowerCase().startsWith(prefix))
+    : ranked(ctx.references, query, row => [row.title]);
+  return matches.slice(0, 40)
+    .map(row => ({
+      value: row.id, label: row.title || `Conversation ${row.id.slice(0, 8)}`,
+      detail: row.updatedAt ? `${row.agent} · ${relativeTime(row.updatedAt)}` : row.agent,
+    }));
+}
+
+const slash = { surfaces: ["composer"], triggers: ["/"], aliases: [] } as const;
+export const newConversation: Definition = {
+  ...slash, id: "new", label: "New conversation", icon: "new", syntax: "Start a clean conversation", surfaces: ["composer", "palette"],
+  availability: ctx => !ctx.canCreate ? { disabled: "Send or remove attachments, quote or recording first" } : idle(ctx),
+  execute: actions => actions.create(),
+};
+
+export const commands: readonly Definition[] = [
+  { ...slash, id: "model", label: "Choose model", aliases: ["route"], icon: "spark", syntax: "Type a name to filter, e.g. /model sonnet",
+    availability: route, arguments: modelArguments, execute: (actions, arg) => actions.route("model", arg) },
+  { ...slash, id: "effort", label: "Reasoning effort", aliases: ["thinking"], icon: "bulb", syntax: "Type a name to filter, e.g. /effort high",
+    availability: ctx => route(ctx) !== "enabled" ? route(ctx) : selected(ctx)?.efforts.length ? "enabled" : { disabled: "Not supported by this model" },
+    arguments: effortArguments, execute: (actions, arg) => actions.route("effort", arg) },
+  { ...slash, id: "context", label: "Context usage", icon: "activity", syntax: "View tokens and cost",
+    availability: ctx => ctx.hasContext ? "enabled" : "hidden", execute: actions => actions.context() },
+  { ...slash, id: "window", label: "Context window", icon: "desktop", syntax: "Choose Standard or 1M",
+    availability: ctx => !selected(ctx)?.supportsContext1M ? "hidden" : idle(ctx),
+    arguments: (ctx, query) => ranked(["Standard", "1M"], query, label => [label]).map(label => ({
+      label, value: label, detail: "", current: !!ctx.context1M === (label === "1M"),
+    })), execute: (actions, arg) => actions.route("window", arg) },
+  { ...slash, id: "reset", label: "Reset to agent default", icon: "restore", syntax: "Back to the agent's own settings",
+    availability: ctx => ctx.hasOverride ? idle(ctx) : "hidden", execute: actions => actions.route("reset") },
+  { ...slash, id: "compact", label: "Compact context", icon: "refresh", syntax: "Summarize earlier turns",
+    availability: ctx => ctx.canCompact ? idle(ctx) : "hidden", execute: actions => actions.compact() },
+  { ...slash, id: "stop", label: "Stop response", icon: "stop", syntax: "Cancel the current agent run",
+    availability: ctx => !ctx.running ? "hidden" : ctx.voiceBusy ? { disabled: "Finish recording first" } : "enabled",
+    execute: actions => actions.stop() },
+  newConversation,
+  { ...slash, id: "skill", label: "Browse skills", icon: "book", syntax: "Or type $ and a skill name", triggers: ["/", "$"],
+    availability: ctx => ctx.voiceBusy ? { disabled: "Finish recording first" } : "enabled",
+    execute: actions => actions.browse() },
+  { ...slash, id: "reference", label: "Reference conversation", icon: "threads", syntax: "Or type @ and a title", triggers: ["/", "@"],
+    availability: () => "enabled", arguments: referenceArguments, execute: () => { /* insertion is the action */ } },
+];
+
+export interface ComposerQuery extends ComposerRange {
+  readonly trigger: Trigger;
+  readonly query: string;
+  readonly command?: CommandId;
+}
+
+export function detectComposerQuery(text: string, range: ComposerRange, composing: boolean): ComposerQuery | null {
+  if (composing || range.start !== range.end || range.end > text.length) return null;
+  const end = range.end;
+  const line = text.slice(end ? text.lastIndexOf("\n", end - 1) + 1 : 0, end);
+  const slash = /^\/([\p{L}\p{N}_-]*)(?:[ \t]+(.*))?$/u.exec(line);
+  if (slash) {
+    const start = end - line.length;
+    if (inMarkdownLiteral(text, start)) return null;
+    const name = slash[1]!.toLowerCase();
+    const match = commands.find(cmd => cmd.id === name);
+    if (slash[2] !== undefined && match?.arguments) return { start, end, trigger: "/", command: match.id, query: slash[2] };
+    if (slash[2] === undefined) return { start, end, trigger: "/", query: name };
+  }
+  const skill = detectSkillQuery(text, end);
+  if (skill && !inMarkdownLiteral(text, skill.offset)) return { start: skill.offset, end, trigger: "$", command: "skill", query: skill.query };
+  const at = /(?:^|\s)@([^@\s]*)$/u.exec(line);
+  if (!at) return null;
+  const start = end - at[1]!.length - 1;
+  return inMarkdownLiteral(text, start) ? null : { start, end, trigger: "@", command: "reference", query: at[1]! };
+}
+
+export interface Suggestion {
+  readonly command: Definition;
+  readonly argument?: CommandArgument;
+  readonly id: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly disabled?: string;
+}
+export interface Suggestions {
+  readonly rows: readonly Suggestion[];
+  readonly notice?: string;
+  /** Show choices, but leave Enter to the editor until the user picks one. */
+  readonly requirePick?: boolean;
+}
+
+export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggestions {
+  const available = (cmd: Definition) => ctx.settled ? cmd.availability(ctx) : { disabled: "Wait for the conversation to load" };
+  if (!input.command) {
+    const candidates = commands.filter(cmd => cmd.surfaces.includes("composer") && cmd.triggers.includes(input.trigger));
+    // An exact disabled command must not fall through to a fuzzy match
+    // (for example, /new also matches the letters in “Context window”).
+    const exact = candidates.find(cmd => cmd.id === input.query || cmd.aliases.includes(input.query));
+    const fields = (cmd: Definition) => [cmd.id, cmd.label, ...cmd.aliases];
+    const matches = exact ? [exact] : ranked(candidates, input.query, fields);
+    const rows = matches.flatMap(command => {
+      const state = available(command);
+      if (state === "hidden") return [];
+      return [{ command, id: command.id, label: command.label, detail: command.syntax,
+        disabled: state === "enabled" ? undefined : state.disabled }];
+    });
+    const first = rows.find(row => !row.disabled);
+    const notice = rows.find((row, i) => row.disabled && rows.some((other, j) => i !== j && other.disabled === row.disabled))?.disabled;
+    // Contains and subsequence hits can still be picked with arrows or a tap.
+    return { rows, notice, requirePick: !!first && !fields(first.command).some(field => score(field, normalize(input.query)) <= 2) };
+  }
+  const command = commands.find(cmd => cmd.id === input.command && cmd.triggers.includes(input.trigger));
+  if (!command) return { rows: [] };
+  const state = available(command);
+  if (state === "hidden") return { rows: [], notice: command.id === "window"
+    ? "This model doesn’t support a 1M context window" : "Model settings aren’t available for this agent" };
+  if (command.id === "effort" && state !== "enabled" && !selected(ctx)?.efforts.length) {
+    return { rows: [{ command, id: command.id, label: command.label, detail: command.syntax, disabled: state.disabled }] };
+  }
+  let args: readonly CommandArgument[] = input.trigger === "$"
+    ? rankSkills(ctx.skills, input.query).map(skill => ({ value: skill.name, label: skill.reference!, detail: skill.description, availability: skill.availability }))
+    : command.arguments?.(ctx, input.query) ?? [];
+  const unsupportedEffort = command.id === "effort" && !args.length && state === "enabled";
+  if (unsupportedEffort) args = effortArguments(ctx, "");
+  const rows = args.map(argument => ({ command, argument, id: `${command.id}:${argument.value}`,
+    label: argument.label, detail: argument.detail, disabled: state === "enabled" ? argument.disabled : state.disabled }));
+  let notice = state === "enabled" ? undefined : state.disabled;
+  if (!notice && command.id === "model") {
+    if (ctx.catalogStates.includes("loading")) notice = "Loading models…";
+    else if (ctx.catalogStates.includes("error")) notice = "Some provider models couldn’t be loaded";
+    else if (!rows.length && input.query.trim()) notice = `No model matches “${input.query.trim()}”`;
+  }
+  if (unsupportedEffort) notice = `No effort level matches “${input.query.trim()}”`;
+  // Short prefixes like “@me” are common prose even if “Meeting notes”
+  // is loaded. Accept exact matches or a meaningful title/ID prefix only.
+  if (input.trigger === "@" && args[0]) {
+    const prefix = referenceIdPrefix(input.query);
+    const query = normalize(input.query);
+    const title = normalize(args[0].label);
+    const strong = prefix !== undefined ? prefix.length > 0
+      : title === query || ([...query].length >= 3 && title.startsWith(query));
+    return { rows, notice, requirePick: !strong };
+  }
+  return { rows, notice, requirePick: unsupportedEffort };
+}
+
+/** Re-resolve the exact offered ID, never an arbitrary typed argument. */
+export function confirmedSuggestion(ctx: CommandContext, scope: string, input: ComposerQuery, id: string) {
+  if (ctx.scope !== scope || !ctx.settled) return;
+  return suggestions(ctx, input).rows.find(row => row.id === id && !row.disabled);
+}

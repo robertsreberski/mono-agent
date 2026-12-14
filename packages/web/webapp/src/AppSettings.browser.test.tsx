@@ -119,6 +119,19 @@ beforeEach(() => {
   storeMock.setConversationVisible.mockClear();
   latestRestart.mockClear();
 });
+it("keeps new conversation in the global palette and preserves its direct shortcut", async () => {
+  await page.viewport(1280, 800);
+  storeMock.createThread.mockResolvedValue(undefined);
+  render(<App />);
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const palette = await screen.findByRole("dialog", { name: "Command palette" });
+  expect(within(palette).queryByRole("option", { name: /Choose model/u })).toBeNull();
+  fireEvent.click(within(palette).getByRole("option", { name: /^New conversation\b/u }));
+  await waitFor(() => expect(storeMock.createThread).toHaveBeenCalledOnce());
+  fireEvent.keyDown(window, { key: "O", metaKey: true, shiftKey: true });
+  await waitFor(() => expect(storeMock.createThread).toHaveBeenCalledTimes(2));
+});
+
 describe("settings screen navigation", () => {
   it("covers the entire 360px viewport after the entrance animation and keeps the shell inert", async () => {
     await page.viewport(360, 780);

@@ -35,7 +35,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 
 import { Composer } from "./Composer";
-import { ModelChangeNotice, ModelControls } from "./Chat";
+import { ModelChangeNotice, RunSettings } from "./Chat";
 import { WebRuntimeProvider } from "../runtime";
 
 type SendSubmission = (
@@ -186,7 +186,7 @@ describe.each([
     render(
       <WebRuntimeProvider>
         <div style={{ width: "100vw", minHeight: "160px" }}>
-          <Composer runSettings={<ModelControls />} notice={<ModelChangeNotice />} />
+          <Composer runSettings={RunSettings} notice={<ModelChangeNotice />} />
         </div>
       </WebRuntimeProvider>,
     );
@@ -534,6 +534,65 @@ describe.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("inline edit
     return { input, view, send, selectThread, editor: composerEditor(input) };
   }
 
+  it.each([
+    ["iOS Enter", 13, "insertParagraph"], ["Shift+Enter", 13, "insertLineBreak"],
+    ["Android IME", 229, "insertParagraph"],
+  ] as const)("inserts exactly one break for %s keydown followed by beforeinput", async (_, keyCode, inputType) => {
+    const { input, editor, send } = mount();
+    await userEvent.fill(input, "notes");
+    const options = { bubbles: true, cancelable: true };
+    const key = new KeyboardEvent("keydown", { ...options, key: "Enter", keyCode, shiftKey: inputType === "insertLineBreak" });
+    input.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(false);
+    expect(editor.text).toBe("notes");
+    const before = new InputEvent("beforeinput", { ...options, inputType });
+    input.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(true);
+    input.dispatchEvent(new KeyboardEvent("keyup", { ...options, key: "Enter", keyCode }));
+    expect(editor.text).toBe("notes\n");
+    // ProseMirror schedules its iOS keydown fallback 200ms after the press.
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(editor.text).toBe("notes\n");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["type", "paste"])("keeps an existing chip and separates adjacent text on both sides (%s)", async action => {
+    const { input, editor } = mount();
+    editor.setText(ref);
+    await screen.findByText("Conversation b767ba48");
+    for (const pos of [ref.length, 0]) {
+      editor.setSelection({ start: pos, end: pos });
+      if (action === "type") await userEvent.keyboard("x");
+      else {
+        const data = new DataTransfer();
+        data.setData("text/plain", "x");
+        input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }
+      expect(editor.text).toBe(pos ? `${ref} x` : `x ${ref}`);
+      expect(input.querySelector(".composer-reference")).toHaveAttribute("title", ref);
+      await userEvent.keyboard("{Control>}z{/Control}");
+      expect(editor.text).toBe(ref);
+      expect(input.querySelector(".composer-reference")).toHaveAttribute("title", ref);
+    }
+  });
+
+  it("places the caret after a newly pasted chip's separator and allows deleting it", async () => {
+    const { input, editor } = mount();
+    const data = new DataTransfer();
+    data.setData("text/plain", ref);
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    expect(editor.text).toBe(`${ref} `);
+    expect(editor.getSelection().start).toBe(ref.length + 1);
+    await userEvent.keyboard("x");
+    expect(editor.text).toBe(`${ref} x`);
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(editor.text).toBe(`${ref} `);
+    await userEvent.keyboard("{Backspace}");
+    expect(editor.text).toBe(ref);
+    await userEvent.keyboard("{Backspace}");
+    expect(editor.text).toBe("");
+  });
+
   it("navigates, selects, copies and deletes one raw atom, preserving undo/redo", async () => {
     const { input, editor, selectThread } = mount();
     await userEvent.fill(input, `🌿 ${dated}!`);
@@ -585,7 +644,7 @@ describe.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("inline edit
     view.rerender(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
     expect(resolve).toHaveBeenCalledWith(ref.slice(4).toLowerCase());
     expect(chip).toHaveTextContent("Seed catalogue");
-    expect(editor.text).toBe(ref);
+    expect(editor.text).toBe(`${ref} `);
     await userEvent.keyboard("{Control>}z{/Control}");
     expect(editor.text).toBe("");
   });
@@ -617,12 +676,15 @@ describe.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("inline edit
     expect(screen.getByRole("combobox", { name: "Message" })).toBe(input);
   });
 
-  it("reprojects a typed suffix and boundaries, sends raw once and cannot undo a send", async () => {
+  it.each([true, false])("extends a chip with a date, sends raw once and cannot undo a send (auto-space: %s)", async keepSpace => {
     const { input, send, editor } = mount();
     await userEvent.fill(input, ref);
+    if (!keepSpace) await userEvent.keyboard("{Backspace}");
     await userEvent.keyboard("#2030-");
-    expect(input.querySelector(".composer-reference")).toBeNull();
+    expect(input.querySelector(".composer-reference")).toHaveAttribute("title", ref);
+    expect(editor.text).toBe(`${ref} #2030-`);
     await userEvent.keyboard("04-15");
+    expect(editor.text).toBe(`${dated} `);
     expect(input.querySelector(".composer-reference")).toHaveAttribute("title", dated);
     await userEvent.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: dated }), expect.any(Function)));
@@ -663,7 +725,7 @@ describe.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("inline edit
     expect(submit).not.toHaveBeenCalled();
     submit.mockRestore();
     await waitFor(() => expect(input.querySelector(".composer-reference")).toHaveAttribute("title", dated));
-    expect(editor.text).toBe(dated);
+    expect(editor.text).toBe(`${dated} `);
     expect(send).not.toHaveBeenCalled();
     await userEvent.keyboard("{Control>}z{/Control}");
     expect(editor.text).toBe("");

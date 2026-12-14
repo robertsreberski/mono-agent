@@ -3,10 +3,10 @@
 import { isProviderUsageId, PROVIDER_USAGE_LABELS } from "@mono-agent/contracts/provider-usage";
 import type { AgentManualCompactionResult } from "@mono-agent/contracts";
 import { Popover } from "@base-ui/react/popover";
-import { useId, useRef, useState } from "react";
+import { useId, useRef } from "react";
 import type { WebThreadUsage, WebUsageSlice } from "../../../../src/contracts.js";
 import { sumUsageSlices } from "../../../../src/thread-usage.js";
-import { api, ApiError } from "../../api";
+import { useContextDisplayController } from "../context-display-controller";
 import type { AgentSummary, ProviderUsageId, ThreadDetail } from "../../types";
 import { CONTEXT_1M_TOKENS, contextLevel, conversationCacheHitPercent, formatTokenCount, usageCostText, type ConsoleContextProjection } from "../../usage";
 import { CostFigure } from "../CostFigure";
@@ -228,12 +228,20 @@ function CompactFooter({ id, compact, compacting, blocked, percent, result, erro
   </div>;
 }
 
-export function ContextDisplay({ threadId, detail, compactThreadId, compactBlocked = false, manualCompacting = false, running = false,
-  contextLoading = false, context, totals: providedTotals, providerUsage, className }: ContextDisplayProps) {
-  const [open, setOpen] = useState(false);
-  const [compacting, setCompacting] = useState(false);
-  const [compactResult, setCompactResult] = useState<AgentManualCompactionResult | null>(null);
-  const [compactError, setCompactError] = useState<string | null>(null);
+type Controller = ReturnType<typeof useContextDisplayController>;
+
+export function ContextDisplay(props: ContextDisplayProps & { readonly controller?: Controller }) {
+  return props.controller ? <ContextView {...props} controller={props.controller} /> : <StandaloneContext {...props} />;
+}
+
+function StandaloneContext(props: ContextDisplayProps) {
+  const controller = useContextDisplayController({ ...props, manualCompacting: props.manualCompacting || props.context.compaction?.running });
+  return <ContextView {...props} controller={controller} />;
+}
+
+function ContextView({ threadId, detail, compactThreadId, compactBlocked = false, manualCompacting = false, running = false,
+  contextLoading = false, context, totals: providedTotals, providerUsage, className, controller }: ContextDisplayProps & { readonly controller: Controller }) {
+  const { open, changeOpen, compact, compactError, compactResult, busy } = controller;
   const popupRef = useRef<HTMLDivElement>(null);
   const id = useId();
   const loaded = useThreadUsage(threadId, open, running, detail);
@@ -244,7 +252,6 @@ export function ContextDisplay({ threadId, detail, compactThreadId, compactBlock
   const percent = used === undefined || size === undefined ? undefined : Math.min(100, used / size * 100);
   const estimate = context.status === "awaiting_measurement" && context.compaction?.running !== true && used !== undefined;
   const last = context.status === "last_measured" || context.compaction?.running === true || manualCompacting;
-  const busy = compacting || manualCompacting || context.compaction?.running === true;
   const badge = percent === undefined ? "—" : `${estimate ? "≈" : ""}${percentText(percent)}`;
   const label = contextLoading ? "loading" : used === undefined ? "context size not reported"
     : size === undefined ? `${exact(used)} tokens; context window size not reported`
@@ -253,18 +260,6 @@ export function ContextDisplay({ threadId, detail, compactThreadId, compactBlock
   const availableProviderUsage = providerUsage !== undefined && providerUsage.agent.supportsProviderUsage === true
     && providerUsage.agent.status !== "offline" && isProviderUsageId(providerUsage.providerId)
     ? { agent: providerUsage.agent, providerId: providerUsage.providerId } : undefined;
-  const compact = async () => {
-    if (compactThreadId === undefined || busy || compactBlocked) return;
-    setCompacting(true); setCompactError(null); setCompactResult(null);
-    try { setCompactResult(await api.compactThread(compactThreadId)); }
-    catch (error) { setCompactError(error instanceof ApiError ? error.message
-      : "Connection lost — the outcome is unknown. Refresh this conversation."); }
-    finally { setCompacting(false); }
-  };
-  const changeOpen = (next: boolean) => {
-    setOpen(next);
-    if (!next) { setCompactResult(null); setCompactError(null); }
-  };
   const firstTurn = totals?.settledAssistantTurns === 0
     && totals.total.tokens === undefined && totals.total.costUsd === undefined
     && totals.subagents === undefined && totals.byModel.length === 0;
@@ -293,7 +288,7 @@ export function ContextDisplay({ threadId, detail, compactThreadId, compactBlock
           </>}
           {open && availableProviderUsage && <ProviderUsageSection
             key={`${availableProviderUsage.agent.sourceId}:${availableProviderUsage.agent.generation ?? "unknown"}:${availableProviderUsage.providerId}`}
-            agent={availableProviderUsage.agent} providerId={availableProviderUsage.providerId} id={`${id}-plan`} onViewHistory={() => { setOpen(false); window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "usage", sourceId: availableProviderUsage.agent.sourceId } })); }} />}
+            agent={availableProviderUsage.agent} providerId={availableProviderUsage.providerId} id={`${id}-plan`} onViewHistory={() => { changeOpen(false); window.dispatchEvent(new CustomEvent("mono-agent:agent-settings", { detail: { section: "usage", sourceId: availableProviderUsage.agent.sourceId } })); }} />}
           {compactThreadId !== undefined && <CompactFooter id={`${id}-compact`} compact={() => { void compact(); }}
             compacting={busy} blocked={compactBlocked} percent={percent} result={compactResult} error={compactError} measuredModel={context.measuredModel ?? context.usage?.model} />}
         </Popover.Popup>

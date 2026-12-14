@@ -9,8 +9,14 @@ export interface ComposerInputProps {
   readonly setText: (text: string) => void;
   readonly placeholder: string;
   readonly canUpload: boolean;
-  readonly onChange: (text: string) => void;
+  readonly onChange: (text: string, programmatic?: boolean) => void;
   readonly onSelectionChange: () => void;
+  readonly suggestions?: {
+    readonly confirmEnter: () => boolean;
+    readonly onKeyDown: (event: KeyboardEvent) => boolean;
+    readonly setComposing: (value: boolean) => void;
+    readonly aria: { "aria-expanded": boolean; "aria-controls"?: string; "aria-activedescendant"?: string };
+  };
   readonly resolveThreadReference?: (id: string) => { id: string; title: string } | undefined;
   readonly selectThread?: (id: string) => void;
 }

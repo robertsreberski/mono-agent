@@ -18,7 +18,7 @@ import {
   SystemMessage,
   UserMessage,
 } from "./Messages";
-import { Composer } from "./Composer";
+import { Composer, type ComposerRunControls } from "./Composer";
 import { CronChannelHeader } from "./CronChannelHeader";
 import { BrowserSessionCard } from "./BrowserActivity";
 import { Icon } from "./Icon";
@@ -262,6 +262,7 @@ function ConversationTitle({ reference }: { readonly reference: CopyReference | 
       </button>
       {reference && (
         <button type="button" className="icon-button copy-reference" aria-label="Copy conversation reference"
+          data-feedback={reference.feedback ?? undefined}
           title={reference.feedback ?? "Copy conversation reference"} onClick={reference.copy}>
           <Icon name={reference.feedback === "Copied" ? "check" : reference.feedback ? "alert" : "copy"} size={15} />
         </button>
@@ -272,39 +273,24 @@ function ConversationTitle({ reference }: { readonly reference: CopyReference | 
 }
 
 export function ModelControls() {
+  return <RunSettings run={useRunControls()} />;
+}
+
+export function RunSettings({ run, display }: ComposerRunControls) {
   const {
     usage, providerUsage, compactThreadId, compactBlocked, manualCompacting, threadId, detail, running, contextLoading, selectorModels, model, effort, context1M, setContext1M, setModel, setEffort,
     agentDefaultModel, hasRunOverride, resetRunOverride, disabled, hasSettings,
     catalogStatusByProvider, openCatalog, requestProvider, agentProviders,
     showModelChangeHint,
-  } = useRunControls();
+  } = run;
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // `openCatalog` closes over the agent's providers and the shortlist, so its
-  // identity changes as those load. Reading it through a ref keeps the window
-  // listener registered exactly once while still preloading with the current
-  // agent's routes.
-  const openCatalogRef = useRef(openCatalog);
-  useEffect(() => { openCatalogRef.current = openCatalog; }, [openCatalog]);
-
-  // The composer's slash command opens the same picker the header does, so it
-  // has to preload the same catalog pages. Opening by setting state directly
-  // bypasses `onOpenChange`, and with a single provider the chip row is hidden
-  // too -- nothing else would ever trigger the fetch, leaving the operator on
-  // the shortlist until they reopened the picker from the header.
-  useEffect(() => {
-    const openSettings = () => {
-      setSettingsOpen(true);
-      openCatalogRef.current();
-    };
-    window.addEventListener("mono-agent:run-settings", openSettings);
-    return () => { window.removeEventListener("mono-agent:run-settings", openSettings); };
-  }, []);
 
   return (
     <div className="model-controls" aria-label="Next turn settings">
       {usage && (
         <ContextDisplay
           key={threadId ?? "context-only"}
+          controller={display}
           threadId={threadId}
           detail={detail}
           running={running}
@@ -682,7 +668,9 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           </div>
           <div className="chat-title-row">
             <ConversationTitle reference={reference} />
-            <span className="sr-only" aria-live="polite">{reference?.feedback}</span>
+            <span className="sr-only" role="status" aria-live="polite">
+              {reference?.feedback === "Copied" ? "Reference copied" : reference?.feedback}
+            </span>
             <span className={`chat-status is-${statusTone}`}>
               <i />
               {status}
@@ -785,7 +773,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                 ) : (
                   <Composer
                     key={composerDraftKey(selectedAgent?.sourceId ?? null, selectedThreadId) ?? "no-agent"}
-                    runSettings={<ModelControls />}
+                    runSettings={RunSettings}
                     notice={<ModelChangeNotice />}
                   />
                 )}

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Type `/model son` or `/effort hi` in web chat and press Enter or tap a
+  result to change the next turn without opening settings. Undo a recent
+  choice, use `/` for more commands, or type `@` to reference a conversation
+  already loaded in the console. Keep reference chips intact when typing or
+  pasting beside them, and insert just one line break per Enter on phones.
+- Make the web command picker easier to scan on phones and in dark mode.
+  Filter from **+ → Commands**, keep Undo available while hovering or
+  focusing it, and find other conversations by recent activity. Keep Open
+  clear of staged content and announce when a reference was copied.
+- Keep an unmatched single argument to a known slash command from being
+  sent as chat until dismissed. Open setting lists on the current choice,
+  return focus after Undo and remove an unused tools-menu slash on Escape.
 - Use Pi 1.10.0's native GPT-6.3 Astra on `openai` and `openai-codex` and
   remove the temporary mono-agent backfill. Model refs, effort levels, the
   272K window with `context1M`, and pricing are unchanged; Pi also lists

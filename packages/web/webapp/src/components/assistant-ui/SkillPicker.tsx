@@ -1,27 +1,15 @@
 import type { ComposerInputHandle } from "../../composer-input";
 import { Dialog } from "@base-ui/react/dialog";
-import {
-  ComposerPrimitive,
-  unstable_defaultDirectiveFormatter,
-  unstable_useTriggerPopoverScopeContext,
-  type Unstable_TriggerItem,
-} from "@assistant-ui/react";
 import { Command } from "cmdk";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 
 import { isUsableSkill, rankSkills } from "../../skill-discovery";
 import type { SkillInfo, SkillRegistryState } from "../../types";
 import { Icon } from "../Icon";
 
-export interface SkillAutocompleteProps {
-  readonly skills: readonly SkillInfo[];
-  readonly query: string;
-  readonly cursor: number;
-  readonly onSelect: (name: string) => void;
-}
-
 export interface SkillBrowserProps {
+  readonly triggerRef?: RefObject<HTMLButtonElement | null>;
   readonly agentLabel: string | undefined;
   readonly registry: SkillRegistryState;
   readonly onBeforeOpen: () => void;
@@ -37,130 +25,8 @@ const statusLabel = (skill: SkillInfo): string => {
   return "Not selected";
 };
 
-const skillFormatter = {
-  ...unstable_defaultDirectiveFormatter,
-  serialize: (item: Unstable_TriggerItem) => `$${item.id}`,
-};
-
-function SkillPopoverBridge({
-  resultCount,
-  onSelect,
-}: {
-  readonly resultCount: number;
-  readonly onSelect: (name: string) => void;
-}) {
-  const popover = unstable_useTriggerPopoverScopeContext();
-  const onSelectRef = useRef(onSelect);
-  onSelectRef.current = onSelect;
-
-  useEffect(() => popover.registerSelectItemOverride((item) => {
-    onSelectRef.current(item.id);
-    // App-owned insertion revalidates the current agent registry and restores
-    // the DOM caret. Prevent the upstream action from mutating text a second time.
-    return true;
-  }), [popover.registerSelectItemOverride]);
-
-  return popover.open ? (
-    <span className="sr-only" role="status" aria-live="polite">
-      {resultCount} skill suggestion{resultCount === 1 ? "" : "s"} available.
-    </span>
-  ) : null;
-}
-
-function SkillCursorSynchronizer({
-  cursor,
-  onSynchronized,
-}: {
-  readonly cursor: number;
-  readonly onSynchronized: (cursor: number) => void;
-}) {
-  const popover = unstable_useTriggerPopoverScopeContext();
-
-  useLayoutEffect(() => popover.setCursorPosition(cursor), [cursor, popover.setCursorPosition]);
-  useLayoutEffect(() => onSynchronized(cursor), [cursor, onSynchronized]);
-
-  return null;
-}
-
-export function SkillAutocomplete({ skills, query, cursor, onSelect }: SkillAutocompleteProps) {
-  const [resourceMounted, setResourceMounted] = useState(false);
-  const [synchronizedCursor, setSynchronizedCursor] = useState<number>();
-  useEffect(() => {
-    // assistant-ui commits its trigger resource in a passive effect. Mount the
-    // bridge on the following commit so its synchronous layout update targets
-    // a live resource; subsequent cursor changes remain RAF-free.
-    setResourceMounted(true);
-  }, []);
-  const adapter = useMemo(() => ({
-    categories: () => [],
-    categoryItems: () => [],
-    search: (nextQuery: string): readonly Unstable_TriggerItem[] =>
-      rankSkills(skills, nextQuery).map((skill) => ({
-        id: skill.name,
-        type: "skill",
-        label: skill.reference ?? `$${skill.name}`,
-        description: skill.description,
-        metadata: { availability: skill.availability },
-      })),
-  }), [skills]);
-  const resultCount = rankSkills(skills, query).length;
-
-  return (
-    <ComposerPrimitive.Unstable_TriggerPopover
-      char="$"
-      adapter={adapter}
-      aria-label="Skills"
-      data-slot="skill-autocomplete"
-      className="composer-trigger-popover skill-autocomplete"
-    >
-      <ComposerPrimitive.Unstable_TriggerPopover.Action
-        formatter={skillFormatter}
-        onExecute={() => undefined}
-      />
-      {resourceMounted && synchronizedCursor !== cursor
-        ? (
-            <SkillCursorSynchronizer
-              cursor={cursor}
-              onSynchronized={setSynchronizedCursor}
-            />
-          )
-        : null}
-      {resourceMounted
-        ? <SkillPopoverBridge resultCount={resultCount} onSelect={onSelect} />
-        : null}
-      <ComposerPrimitive.Unstable_TriggerPopoverItems aria-label="Available skills">
-        {(items) => (
-          <div className="composer-trigger-list" data-slot="skill-autocomplete-list">
-            {items.map((item, index) => {
-              const skill = skills.find((candidate) => candidate.name === item.id);
-              if (skill === undefined) return null;
-              return (
-                <ComposerPrimitive.Unstable_TriggerPopoverItem
-                  key={item.id}
-                  item={item}
-                  index={index}
-                  className="composer-trigger-item skill-result"
-                  data-slot="skill-autocomplete-item"
-                >
-                  <span className="composer-trigger-item-icon"><Icon name="book" size={16} /></span>
-                  <span className="composer-trigger-item-copy">
-                    <strong>{skill.reference}</strong>
-                    <small>{skill.description}</small>
-                  </span>
-                  <span className="skill-status" data-availability={skill.availability}>
-                    {statusLabel(skill)}
-                  </span>
-                </ComposerPrimitive.Unstable_TriggerPopoverItem>
-              );
-            })}
-          </div>
-        )}
-      </ComposerPrimitive.Unstable_TriggerPopoverItems>
-    </ComposerPrimitive.Unstable_TriggerPopover>
-  );
-}
-
 export function SkillBrowser({
+  triggerRef,
   agentLabel,
   registry,
   onBeforeOpen,
@@ -184,6 +50,7 @@ export function SkillBrowser({
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger
+        ref={triggerRef}
         type="button"
         className="icon-button composer-tool"
         aria-label="Browse skills"

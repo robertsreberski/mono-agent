@@ -1,120 +1,103 @@
-import {
-  ComposerPrimitive,
-  unstable_useSlashCommandAdapter,
-} from "@assistant-ui/react";
-import { Icon, type IconName } from "../Icon";
+import { useLayoutEffect, useRef } from "react";
+import type { ComposerQuery, Suggestions } from "../../composer-commands";
+import { Icon } from "../Icon";
 
-export interface ComposerTriggerCommand {
+function markOverflow(list: HTMLElement) {
+  const overflow = String(list.scrollHeight - list.scrollTop > list.clientHeight + 1);
+  if (list.dataset.overflowEnd !== overflow) list.dataset.overflowEnd = overflow;
+}
+
+export function ComposerTriggerPopover({ id, query, rows, notice, active, confirm, dismiss, hide }: Suggestions & {
   readonly id: string;
-  readonly label: string;
-  readonly description?: string;
-  readonly icon?: string;
-  readonly execute: () => void;
-}
-
-export interface ComposerTriggerPopoverProps {
-  readonly commands: readonly ComposerTriggerCommand[];
-  readonly className?: string;
-}
-
-const iconNames = new Set<IconName>([
-  "agent",
-  "archive",
-  "arrow-down",
-  "attach",
-  "check",
-  "chevron",
-  "close",
-  "command",
-  "copy",
-  "file",
-  "menu",
-  "more",
-  "new",
-  "restore",
-  "search",
-  "send",
-  "settings",
-  "spark",
-  "star",
-  "stop",
-  "threads",
-]);
-
-const commandIcon = (value: unknown): IconName =>
-  typeof value === "string" && iconNames.has(value as IconName)
-    ? value as IconName
-    : "command";
-
-/**
- * Slash-command picker isolated from the assistant-ui unstable trigger API.
- * Keep consumers on this small, app-owned contract so an upstream API change
- * only requires changes in this module.
- */
-export function ComposerTriggerPopover({
-  commands,
-  className,
-}: ComposerTriggerPopoverProps) {
-  const slash = unstable_useSlashCommandAdapter({
-    commands,
-    // These commands mutate console UI state; they must never leave command
-    // syntax behind in the model-visible prompt.
-    removeOnExecute: true,
-  });
-
-  return (
-    <ComposerPrimitive.Unstable_TriggerPopover
-      char="/"
-      adapter={slash.adapter}
-      aria-label="Commands"
-      data-slot="composer-trigger-popover"
-      className={[
-        "composer-trigger-popover",
-        className,
-      ].filter(Boolean).join(" ")}
-    >
-      <ComposerPrimitive.Unstable_TriggerPopover.Action
-        onExecute={slash.action.onExecute}
-        removeOnExecute={slash.action.removeOnExecute}
-      />
-      <ComposerPrimitive.Unstable_TriggerPopoverItems aria-label="Available commands">
-        {(items) => (
-          <div className="composer-trigger-list" data-slot="composer-trigger-list">
-            {items.map((item, index) => {
-              const icon = commandIcon(item.metadata?.icon);
-              return (
-                <ComposerPrimitive.Unstable_TriggerPopoverItem
-                  key={item.id}
-                  item={item}
-                  index={index}
-                  className="composer-trigger-item"
-                  data-slot="composer-trigger-item"
-                >
-                  <span
-                    className="composer-trigger-item-icon"
-                    data-command-icon={icon}
-                  >
-                    <Icon name={icon} size={16} />
-                  </span>
-                  <span className="composer-trigger-item-copy">
-                    <strong>{item.label}</strong>
-                    {item.description && <small>{item.description}</small>}
-                  </span>
-                </ComposerPrimitive.Unstable_TriggerPopoverItem>
-              );
-            })}
-            {items.length === 0 && (
-              <div
-                className="composer-trigger-empty"
-                data-slot="composer-trigger-empty"
-                role="status"
-              >
-                No matching commands
-              </div>
-            )}
-          </div>
-        )}
-      </ComposerPrimitive.Unstable_TriggerPopoverItems>
-    </ComposerPrimitive.Unstable_TriggerPopover>
-  );
+  readonly query: ComposerQuery;
+  readonly active: number;
+  readonly confirm: (id: string) => void;
+  readonly dismiss?: () => void;
+  readonly hide?: () => void;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = list.current?.closest<HTMLElement>(".composer-root");
+    if (!root || !dismiss) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.contains(event.target)) dismiss();
+    };
+    const leave = (event: FocusEvent) => {
+      // Switching apps and closing a software keyboard are not requests
+      // to send a literal command. Only an explicit outside press is.
+      if (!document.hasFocus()) return;
+      if (!(event.relatedTarget instanceof Node) || !root.contains(event.relatedTarget)) hide?.();
+    };
+    root.addEventListener("focusout", leave);
+    document.addEventListener("pointerdown", outside, true);
+    return () => {
+      root.removeEventListener("focusout", leave);
+      document.removeEventListener("pointerdown", outside, true);
+    };
+  }, [dismiss, hide]);
+  useLayoutEffect(() => {
+    const element = list.current;
+    const row = element?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!element || !row) return;
+    const bounds = element.getBoundingClientRect();
+    const selected = row.getBoundingClientRect();
+    if (selected.top < bounds.top) element.scrollTop -= bounds.top - selected.top;
+    else if (selected.bottom > bounds.bottom) element.scrollTop += selected.bottom - bounds.bottom;
+  }, [active, query]);
+  useLayoutEffect(() => {
+    if (list.current) markOverflow(list.current);
+  }, [rows, notice]);
+  useLayoutEffect(() => {
+    const element = list.current;
+    const root = element?.closest(".composer-root");
+    if (!element || !root) return;
+    const viewport = window.visualViewport;
+    const measure = () => {
+      const available = root.getBoundingClientRect().top - (viewport?.offsetTop ?? 0) - 30;
+      element.style.setProperty("--composer-room", `${Math.max(49, available)}px`);
+    };
+    const resize = new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === root)) measure();
+      markOverflow(element);
+    });
+    resize.observe(root);
+    resize.observe(element);
+    viewport?.addEventListener("resize", measure);
+    measure();
+    return () => { resize.disconnect(); viewport?.removeEventListener("resize", measure); };
+  }, []);
+  const skills = query.trigger === "$";
+  const name = skills ? "Skills" : query.command === "reference" ? "Conversations"
+    : query.command === "model" ? "Models" : query.command === "effort" ? "Reasoning effort"
+      : query.command === "window" ? "Context window" : "Commands";
+  const count = `${rows.length} ${skills ? "skill " : ""}suggestion${rows.length === 1 ? "" : "s"} available.`;
+  return <div data-slot="composer-trigger-popover" className="composer-trigger-popover" onMouseDown={event => event.preventDefault()}>
+    <div role="listbox" aria-label={name} ref={list} id={id} className="composer-trigger-list"
+      onScroll={event => markOverflow(event.currentTarget)}
+      data-slot={skills ? "skill-autocomplete-list" : "composer-trigger-list"}>
+      {(notice || !rows.length) && <div className={rows.length ? "composer-trigger-notice" : "composer-trigger-empty"}>
+        {notice ?? `No matching ${name.toLowerCase()}`}
+      </div>}
+      {rows.map(({ id: key, command, argument, label, detail, disabled }, index) => (
+        <div key={key} role="option" id={`${id}-${index}`} aria-selected={index === active} aria-disabled={!!disabled}
+          className="composer-trigger-item" data-slot={skills ? "skill-autocomplete-item" : "composer-trigger-item"}
+          onClick={() => { if (!disabled) confirm(key); }}>
+          <span className="composer-trigger-item-icon" data-command-icon={command.icon}><Icon name={command.icon} size={16} /></span>
+          <span className="composer-trigger-item-copy">
+            <strong>{label}</strong>
+            {(detail || (disabled && disabled !== notice)) && <small title={command.id === "reference" && argument ? `web:${argument.value}` : detail}>
+              {disabled && disabled !== notice ? disabled : detail}
+            </small>}
+            {!disabled && argument?.reset && <small className="composer-reset-note">{argument.reset}</small>}
+          </span>
+          {!argument && <kbd>/{command.id}</kbd>}
+          {argument?.availability && <span className="skill-status" data-availability={argument.availability}>
+            {argument.availability === "inlined" ? "In prompt" : "On demand"}
+          </span>}
+          {argument?.current && <span className="skill-status">Current</span>}
+        </div>
+      ))}
+    </div>
+    <span className="sr-only" role="status" aria-live="polite">{notice ? `${notice}. ` : ""}{count}</span>
+  </div>;
 }

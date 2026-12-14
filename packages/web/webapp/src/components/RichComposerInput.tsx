@@ -1,21 +1,19 @@
 import {
   unstable_useComposerInput,
-  unstable_useTriggerPopoverAriaProps,
-  unstable_useTriggerPopoverRootContext,
   useAui,
 } from "@assistant-ui/react";
-import { history } from "prosemirror-history";
+import { history, isHistoryTransaction } from "prosemirror-history";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import { useLayoutEffect, useRef, useState } from "react";
 import { composerDocument, composerSchema, editorSelection, projectReferences, rawSelection } from "../composer-document";
-import { adjacentReference, beforeInput, composerKeys, copySelection, replaceText } from "../composer-editing";
+import { adjacentReference, beforeInput, composerKeys, copySelection, insertLineBreak, replaceText } from "../composer-editing";
 import { registerComposerInput, type ComposerInputHandle } from "../composer-input";
+import { Icon } from "./Icon";
 import type { ComposerInputProps } from "./ComposerInput";
 
 type Bridge = ComposerInputProps & {
   readonly disabled: boolean;
-  readonly triggers: ReturnType<typeof unstable_useTriggerPopoverRootContext>;
   readonly attach: (file: File) => void;
   readonly selected: (raw: string | null) => void;
 };
@@ -57,7 +55,7 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
     }, delay);
   }
   const plugins = [history(), composerKeys(), projectReferences(text => {
-    if (view.composing) return true;
+    if (view.composing) return "composing";
     if (!longDraft(text)) return false;
     scheduleProjection(50);
     return true;
@@ -69,6 +67,8 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
     return EditorState.create({ doc, plugins, selection: TextSelection.atEnd(doc) });
   }
 
+  let programmatic = false;
+  let pendingEnter: KeyboardEvent | undefined;
   const view: EditorView = new EditorView({ mount: element }, {
     state: stateFor(current().value),
     editable: () => !current().disabled,
@@ -99,13 +99,60 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
     handleDOMEvents: {
       copy: copySelection,
       cut: copySelection,
-      beforeinput: beforeInput,
+      beforeinput(editor, event) {
+        // Software keyboards can emit insertParagraph with no preceding keydown.
+        const shift = pendingEnter?.shiftKey;
+        pendingEnter = undefined;
+        if (event.inputType === "insertParagraph" && !shift && !event.isComposing && !editor.composing
+          && current().suggestions?.confirmEnter()) {
+          event.preventDefault();
+          return true;
+        }
+        return beforeInput(editor, event);
+      },
+      compositionstart() {
+        pendingEnter = undefined;
+        current().suggestions?.setComposing(true);
+        return false;
+      },
       compositionend() {
+        current().suggestions?.setComposing(false);
         // Let PM's own handler finish reading the final composing DOM first.
         scheduleProjection();
         return false;
       },
-      keydown: (editor, event) => editor.composing || event.isComposing || event.keyCode === 229,
+      blur() { pendingEnter = undefined; return false; },
+      keydown(editor, event) {
+        pendingEnter = undefined;
+        if (editor.composing || event.isComposing || event.keyCode === 229) return true;
+        // Android Chrome skips PM's normal keydown dispatch for keyCode 13,
+        // even with modifiers. Keep modified Enter on the guarded form path.
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (editor.editable && !current().suggestions?.onKeyDown(event)) element.closest("form")?.requestSubmit();
+          return true;
+        }
+        // Leave the native default intact but bypass PM's keydown handler:
+        // iOS would otherwise dispatch a fallback Enter 200ms after our
+        // beforeinput transaction. The same owner handles Gboard and desktop.
+        if ((event.key === "Enter" || event.keyCode === 13) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          if (event.repeat && current().suggestions?.aria["aria-expanded"]) event.preventDefault();
+          else pendingEnter = event;
+          return true;
+        }
+        return false;
+      },
+      keyup(editor, event) {
+        // WebKit can deliver a hardware key pair without any beforeinput.
+        // Only that pair needs a fallback; never arm it for IME/keyCode 229.
+        if (event.key !== "Enter" || !pendingEnter) return false;
+        const key = pendingEnter;
+        pendingEnter = undefined;
+        if (key.defaultPrevented || editor.composing || event.isComposing || !editor.editable) return false;
+        if (key.shiftKey || !current().suggestions?.confirmEnter()) insertLineBreak(editor.state, editor.dispatch);
+        return false;
+      },
       paste(editor, event) {
         event.preventDefault();
         const data = event.clipboardData;
@@ -115,7 +162,7 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
           files.forEach(current().attach);
         } else {
           const text = data.getData("text/plain");
-          if (text) replaceText(editor, text);
+          if (text) handle.replaceRange(handle.getSelection(), text);
         }
         return true;
       },
@@ -124,14 +171,14 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       drop(_editor, event) { event.preventDefault(); return true; },
     },
     handleKeyDown(editor, event) {
-      for (const { resource } of current().triggers.getTriggers().values()) {
-        if (resource.handleKeyDown(event)) {
-          event.stopPropagation();
-          return true;
-        }
+      // A native block mutation can make readDOMChange dispatch its own
+      // Enter. It represents an edit, never a request to choose a suggestion.
+      if (!event.isTrusted && event.key === "Enter") {
+        pendingEnter = undefined;
+        return insertLineBreak(editor.state, editor.dispatch);
       }
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-        element.closest("form")?.requestSubmit();
+      if (current().suggestions?.onKeyDown(event)) {
+        event.stopPropagation();
         return true;
       }
       if (event.key === "Escape" && !editor.state.selection.empty) {
@@ -151,9 +198,10 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       const changed = next.doc !== previous.doc;
       if (!changed && next.selection.eq(previous.selection) && !tr.getMeta("projectReferences")) return;
       const bridge = current();
-      if (changed && !tr.getMeta("projectReferences")) {
+      const projecting = !!tr.getMeta("projectReferences");
+      if (changed && (!projecting || previous.doc.textContent !== next.doc.textContent)) {
         const text = next.doc.textContent;
-        bridge.onChange(text);
+        bridge.onChange(text, programmatic || projecting || isHistoryTransaction(tr));
         bridge.setText(text);
       }
       if (view.composing) return;
@@ -161,10 +209,6 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       const { from, to, $from } = next.selection;
       const node = to === from + 1 ? $from.nodeAfter : null;
       bridge.selected(node?.type === composerSchema.nodes.conversationReference ? node.attrs.raw : null);
-      const cursor = rawSelection(next.selection).start;
-      for (const { resource } of bridge.triggers.getTriggers().values()) {
-        resource.setCursorPosition(cursor);
-      }
     },
   });
 
@@ -193,7 +237,8 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       current().setText(text);
     },
     replaceRange(range, text) {
-      replaceText(view, text, range);
+      programmatic = true;
+      try { replaceText(view, text, range); } finally { programmatic = false; }
       return handle.text;
     },
     restoreSelection(range, { ifFocusedWithText, onRestore } = {}) {
@@ -227,12 +272,10 @@ export function RichComposerInput(props: ComposerInputProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const target = selected ? props.resolveThreadReference?.(referenceId(selected)) : undefined;
   const targetTitle = target?.title || (selected && `Conversation ${referenceId(selected).slice(0, 8)}`);
-  const triggers = unstable_useTriggerPopoverRootContext();
-  const aria = unstable_useTriggerPopoverAriaProps();
   const { isDisabled } = unstable_useComposerInput();
   const aui = useAui();
   const bridge: Bridge = {
-    ...props, triggers, disabled: isDisabled, selected: setSelected,
+    ...props, disabled: isDisabled, selected: setSelected,
     attach: file => {
       void aui.composer().addAttachment(file).catch(error => console.error("Error adding attachment:", error));
     },
@@ -259,13 +302,16 @@ export function RichComposerInput(props: ComposerInputProps) {
     if (!text || event.dataTransfer.files.length || !view?.editable) return;
     const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
     if (pos !== undefined) view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
-    replaceText(view, text);
+    props.inputRef.current?.replaceRange(rawSelection(view.state.selection), text);
     view.focus();
   }}>
     <div ref={host} id="composer-input" className="composer-field composer-input" role="combobox"
+      onScroll={({ currentTarget }) => currentTarget.toggleAttribute("data-scrolled", currentTarget.scrollTop > 0)}
       aria-label="Message" aria-autocomplete="list" aria-expanded={false}
-      aria-placeholder={props.placeholder} aria-disabled={isDisabled} {...aria} />
+      aria-placeholder={props.placeholder} aria-disabled={isDisabled} {...props.suggestions?.aria} />
     {target && props.selectThread && <button className="composer-reference-open" type="button"
-      onClick={() => props.selectThread?.(target.id)}>Open {targetTitle}</button>}
+      onClick={() => props.selectThread?.(target.id)}>
+      <Icon name="threads" size={13} /><span>Open {targetTitle}</span>
+    </button>}
   </div>;
 }

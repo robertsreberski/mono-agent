@@ -20,7 +20,7 @@ vi.mock("./api", async (importOriginal) => {
 });
 
 import { Composer } from "./components/Composer";
-import { ModelChangeNotice, ModelControls } from "./components/Chat";
+import { ModelChangeNotice, RunSettings } from "./components/Chat";
 import { WebRuntimeProvider } from "./runtime";
 
 /**
@@ -104,7 +104,7 @@ function Harness({ detail, initial }: { readonly detail: ThreadDetail; readonly 
     context1M: model === ref ? context1M : undefined, setContext1M,
   };
   return <WebRuntimeProvider><div style={{ width: "100vw", minHeight: "200px", paddingTop: 480 }}>
-    <Composer runSettings={<ModelControls />} notice={<ModelChangeNotice />} />
+    <Composer runSettings={RunSettings} notice={<ModelChangeNotice />} />
   </div></WebRuntimeProvider>;
 }
 

@@ -77,6 +77,16 @@ const composeMessage: BrowserCommand<[text: string, commit: boolean]> = async (c
   } finally { await session.detach(); }
 };
 
+const tapOutsideComposer: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.iframe.getByTestId("composer-surround").tap({ position: { x: 8, y: 8 } });
+};
+
+const tapSuggestion: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  await context.iframe.getByRole("option", { selected: true }).tap();
+};
+
 const tapReplyOption: BrowserCommand<[string]> = async (context, label) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   await context.iframe.getByRole("button", { name: label, exact: true }).tap();
@@ -359,8 +369,8 @@ export default defineConfig({
         ...(process.env.WEBAPP_TEST_WEBKIT === "1" ? [{
           browser: "webkit" as const,
           name: "webkit-chat",
-          include: ["src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
-          exclude: ["src/**/!(Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
+          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
+          exclude: ["src/**/!(ComposerCommands|Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         }] : []),
         ...(process.env.WEBAPP_AGENT_SETTINGS_TOUCH_CAPTURE === "1" ? [{
@@ -368,6 +378,18 @@ export default defineConfig({
           include: ["src/Capabilities.browser.test.tsx"], exclude: ["src/**/!(Capabilities).browser.test.tsx"],
           context: { viewport: { width: 1440, height: 1000 }, hasTouch: true },
         }] : []),
+        // Exercise PM's native Android block-mutation path as well as touch.
+        {
+          browser: "chromium",
+          name: "chromium-composer-touch",
+          include: ["src/components/ComposerCommands.browser.test.tsx"],
+          // Opt-in mobile shell captures need genuine coarse pointer CSS too.
+          exclude: [process.env.VITE_REFERENCE_SHOTS
+            ? "src/**/!(ComposerCommands|ConversationSwitch).browser.test.tsx"
+            : "src/**/!(ComposerCommands).browser.test.tsx"],
+          context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+            userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/153.0.0.0 Mobile Safari/537.36" },
+        },
         // Instance include patterns merge with the suite's include; explicitly
         // exclude other files so only the touch regressions get a second context.
         {
@@ -379,7 +401,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { tapOutsideComposer, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

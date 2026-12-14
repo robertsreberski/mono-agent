@@ -10,13 +10,17 @@ import { ConversationReferenceChip, ReferenceText } from "./ConversationReferenc
 // visible and in charge of caret placement, IME, scrolling and selection.
 // Paint only the highlights behind it; give the titles their own hit targets
 // in a single row above the text, outside the textarea's editing surface.
-export function TextareaComposerInput({ inputRef, value, setText, placeholder, canUpload, onChange, onSelectionChange }: ComposerInputProps) {
+export function TextareaComposerInput({ inputRef, value, setText, placeholder, canUpload, onChange, onSelectionChange, suggestions }: ComposerInputProps) {
   const aui = useAui();
+  const composing = useRef(false);
+  const publish = useRef(onChange);
+  useLayoutEffect(() => { publish.current = onChange; });
   const textarea = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const element = textarea.current!;
     const handle: ComposerInputHandle = {
       element,
+      get composing() { return composing.current; },
       get editable() { return !element.disabled && !element.readOnly; },
       get text() { return aui.thread().composer().getState().text; },
       focus: (...args) => element.focus(...args),
@@ -31,6 +35,7 @@ export function TextareaComposerInput({ inputRef, value, setText, placeholder, c
         const text = handle.text;
         const next = text.slice(0, start) + replacement + text.slice(end);
         // Publish synchronously before restoring the controlled caret.
+        publish.current(next, true);
         setText(next);
         return next;
       },
@@ -104,6 +109,9 @@ export function TextareaComposerInput({ inputRef, value, setText, placeholder, c
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={false}
+          {...suggestions?.aria}
+          onCompositionStart={() => { composing.current = true; suggestions?.setComposing(true); }}
+          onCompositionEnd={() => { composing.current = false; suggestions?.setComposing(false); }}
           rows={1}
           addAttachmentOnPaste={canUpload}
           submitMode="ctrlEnter"
@@ -112,6 +120,16 @@ export function TextareaComposerInput({ inputRef, value, setText, placeholder, c
           unstable_focusOnScrollToBottom={false}
           unstable_focusOnThreadSwitched={false}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (composing.current || event.nativeEvent.keyCode === 229) {
+              if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) event.preventDefault();
+              return;
+            }
+            if (suggestions?.onKeyDown(event.nativeEvent)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
             // assistant-ui's queue shortcut otherwise skips form capture entirely.
             if (event.key === "Enter" && event.shiftKey && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -119,7 +137,10 @@ export function TextareaComposerInput({ inputRef, value, setText, placeholder, c
             }
           }}
           onChange={(event) => {
-            onChange(event.currentTarget.value);
+            // The input can arrive in a later task than the clipboard event.
+            const type = (event.nativeEvent as InputEvent).inputType;
+            onChange(event.currentTarget.value, type === "insertFromPaste" || type === "insertFromDrop"
+              || type === "historyUndo" || type === "historyRedo");
             onSelectionChange();
           }}
           onSelect={onSelectionChange}

@@ -1,3 +1,4 @@
+import { newConversation } from "./composer-commands";
 import { findComposerInput } from "./composer-input";
 import { SettingsDiscardDialog } from "./components/agent-settings/AgentSettingsReview";
 import { useModalFocus } from "./use-modal-focus";
@@ -160,12 +161,15 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
   const actions = useMemo<readonly PaletteAction[]>(
     () => [
       {
-        id: "new",
-        label: "New conversation",
+        id: newConversation.id,
+        label: newConversation.label,
         hint: "⌘⇧O",
-        icon: "new",
-        disabled: !store.selectedAgent || store.selectionLoading || store.selectionError !== null,
-        run: () => void store.createThread().catch(() => undefined),
+        icon: newConversation.icon,
+        // Palette navigation does not edit the composer or discard its draft.
+        disabled: !newConversation.surfaces.includes("palette") || !store.selectedAgent || store.selectionLoading || store.selectionError !== null,
+        // The palette schedules after close; the shortcut handler rechecks
+        // the live selection in that frame rather than using a stale store.
+        run: () => window.dispatchEvent(new CustomEvent("mono-agent:new-thread")),
       },
       {
         id: "agent-settings",

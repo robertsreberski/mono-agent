@@ -295,11 +295,11 @@ const referenceShots = import.meta.env.VITE_REFERENCE_SHOTS as string | undefine
 // at 1 CSS px per pixel for comparison when the input implementation changes.
 async function captureComposer(root: HTMLElement, state: string) {
   if (!referenceShots) return;
-  await commands.parkPointer();
+  if (!state.endsWith("-hover")) await commands.parkPointer();
   for (const scheme of ["light", "dark"] as const) {
     await commands.emulateColorScheme(scheme);
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    if (state !== "with-reference" && state !== "selected-open") {
+    if (!["with-reference", "selected-open"].includes(state) && !state.startsWith("copy-") && !state.startsWith("open-")) {
       // Native autosize rounded fractional line boxes to whole CSS pixels.
       const phone = innerWidth === 390;
       const height = state === "capped-scroll" ? 180 : state === "multiline-wrapped" ? (phone ? 113 : 79) : (phone ? 39 : 37);
@@ -385,17 +385,18 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       const composerChip = async () => rich ? within(input).findByText(target.title) : within(await panel.findByRole("group", { name: "Conversation references" }))
         .getByRole("button", { name: target.title });
       expect(await composerChip()).toBeVisible();
-      expect(composerEditor(input).getSelection().start).toBe(`Use ${ref}`.length);
+      expect(composerEditor(input).getSelection().start).toBe(`Use ${ref}`.length + (rich ? 1 : 0));
       expect(input).toHaveFocus();
-      await userEvent.keyboard(" for the north bed.");
+      await userEvent.keyboard(rich ? "for the north bed." : " for the north bed.");
       expect(composerValue(input)).toBe(`Use ${ref} for the north bed.`);
       composerEditor(input).setSelection({ start: 4, end: 4 });
-      // Until the space is typed, "onlyweb:" isn't a reference. Observe the
-      // removal explicitly instead of retaining a detached button across edits.
       await userEvent.keyboard("only");
-      await waitFor(() => expect(rich ? input.querySelector(".composer-reference") : panel.queryByRole("group", { name: "Conversation references" })).toBeNull());
-      await userEvent.keyboard(" ");
-      expect(composerEditor(input).getSelection().start).toBe(9);
+      if (rich) expect(input.querySelector(".composer-reference")).toHaveTextContent(target.title);
+      else {
+        await waitFor(() => expect(panel.queryByRole("group", { name: "Conversation references" })).toBeNull());
+        await userEvent.keyboard(" ");
+      }
+      expect(composerEditor(input).getSelection().start).toBe(rich ? 8 : 9);
       expect(composerValue(input)).toBe(`Use only ${ref} for the north bed.`);
       expect(await composerChip()).toBeVisible();
       if (rich) expect(root.querySelector(".composer-highlights")).toBeNull();
@@ -403,12 +404,29 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       expect(document.documentElement.scrollWidth).toBe(width);
       const button = panel.getByRole("button", { name: "Copy conversation reference" });
       await captureComposer(root, "with-reference");
-      if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/synthetic-${width}.png` });
+      if (shots) {
+        expect(button.getBoundingClientRect().width).toBe(matchMedia("(pointer: coarse)").matches ? 44 : 30);
+        await captureComposer(root, "copy-idle");
+        await userEvent.hover(button);
+        await captureComposer(root, "copy-hover");
+        await commands.parkPointer();
+      }
       button.focus();
+      await captureComposer(root, "copy-focus");
       await userEvent.keyboard("{Enter}");
       expect(copy).toHaveBeenCalledWith(`web:${current.id}`);
-      await panel.findByText("Copied");
-      if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/synthetic-${width}-copied.png` });
+      expect(await panel.findByText("Reference copied")).toHaveAttribute("role", "status");
+      expect(button).toHaveAttribute("data-feedback", "Copied");
+      await captureComposer(root, "copy-copied");
+      const fallbackCopy = vi.spyOn(document, "execCommand").mockReturnValue(false);
+      try {
+        copy.mockRejectedValueOnce(new Error("Clipboard denied"));
+        await userEvent.keyboard("{Enter}");
+        await panel.findByText("Copy failed");
+        expect(button).toHaveAttribute("data-feedback", "Copy failed");
+        await captureComposer(root, "copy-failed");
+      } finally { fallbackCopy.mockRestore(); }
+      if (shots) await waitFor(() => expect(button).not.toHaveAttribute("data-feedback"));
 
       await userEvent.fill(input, `${"Notes\n".repeat(18)}${ref}`);
       input.scrollTop = input.scrollHeight;
@@ -419,9 +437,15 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       if (rich) {
         expect(vi.mocked(api.thread).mock.calls.every(([id]) => id === current.id)).toBe(true);
         const open = await panel.findByRole("button", { name: `Open ${target.title}` });
+        await waitFor(() => expect(input).toHaveAttribute("data-scrolled"));
         await captureComposer(root, "selected-open");
+        if (shots) {
+          await userEvent.hover(open);
+          await captureComposer(root, "open-hover");
+        }
         await userEvent.keyboard("{Tab}");
         expect(open).toHaveFocus();
+        await captureComposer(root, "open-focus");
         await userEvent.keyboard("{Enter}");
       }
       await panel.findByText("Catalog opened");

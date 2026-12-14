@@ -3,7 +3,22 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-const reference = /web:[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?:#\d{4}-\d{2}-\d{2})?(?![\p{L}\p{N}_/#-])/gu;
+// The two boundaries deliberately differ: a preceding hyphen and a
+// following @ are both legal. The editor uses the same tests as Markdown.
+export const beforeReference = /[\p{L}\p{N}_/@#]$/u;
+const trailing = /[\p{L}\p{N}_/#-]/u;
+export const afterReference = new RegExp(`^${trailing.source}`, "u");
+const reference = new RegExp(String.raw`web:[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}(?:#\d{4}-\d{2}-\d{2})?(?!${trailing.source})`, "gu");
+export function isConversationId(id: string) {
+  const raw = `web:${id}`;
+  return id.length === 36 && raw.matchAll(reference).next().value?.[0] === raw;
+}
+/** A completed suffix can follow a chip directly or its single auto-space. */
+export function datedReference(raw: string, after: string) {
+  if (raw.includes("#") || !/^ ?#/u.test(after)) return;
+  const match = (raw + after.replace(/^ /u, "")).matchAll(reference).next().value;
+  if (match?.index === 0 && match[0].includes("#")) return match[0];
+}
 const markdown = unified().use(remarkParse).use(remarkGfm);
 
 export interface ConversationReference {
@@ -31,7 +46,7 @@ function visitReferences(
       : source.slice(node.position?.start.offset, node.position?.end.offset);
     // Check the leading boundary without lookbehind (older mobile WebKit).
     const matches = [...text.matchAll(reference)].filter(({ index }) =>
-      index === 0 || !/[\p{L}\p{N}_/@#]$/u.test(text.slice(Math.max(index - 2, 0), index)));
+      index === 0 || !beforeReference.test(text.slice(Math.max(index - 2, 0), index)));
     if (!matches.length || (node.type === "inlineCode" && matches[0]![0] !== node.value)) continue;
     const replacement = visit(node, matches);
     if (replacement) {
@@ -69,4 +84,17 @@ export function remarkConversationReferences() {
       return parts;
     });
   };
+}
+
+/** Suppress composer triggers in links and code, including an unfinished span. */
+export function inMarkdownLiteral(source: string, offset: number): boolean {
+  if (!/[`~[<>]|^ {4}/mu.test(source)) return false;
+  const contains = (nodes: RootContent[]): boolean => nodes.some(node => {
+    if (!node.position || offset < node.position.start.offset! || offset >= node.position.end.offset!) return false;
+    return node.type === "inlineCode" || node.type === "code" || node.type === "link" || node.type === "linkReference"
+      || node.type === "html" || ("children" in node && contains(node.children));
+  });
+  if (contains(markdown.parse(source).children)) return true;
+  const line = source.slice(0, offset).split("\n").at(-1)!;
+  return (line.replace(/\\`/gu, "").match(/`+/gu)?.length ?? 0) % 2 === 1;
 }

@@ -1,0 +1,193 @@
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { confirmedSuggestion, detectComposerQuery, suggestions, type CommandActions, type CommandContext, type ComposerQuery } from "../composer-commands";
+import type { ComposerInputHandle, ComposerRange } from "../composer-input";
+import { insertSkillReference } from "../skill-discovery";
+import { ComposerTriggerPopover } from "./assistant-ui/ComposerTriggerPopover";
+
+type Options = {
+  readonly inputRef: RefObject<ComposerInputHandle | null>;
+  readonly text: string;
+  readonly selection: ComposerRange;
+  readonly context: CommandContext;
+  readonly actions: CommandActions;
+  readonly openCatalog?: () => void;
+};
+
+function replace(input: ComposerInputHandle, range: ComposerRange, replacement: string, target?: number) {
+  const next = input.replaceRange(range, replacement);
+  const caret = target ?? range.start + replacement.length;
+  // A controlled textarea can defer selection to a frame. Do not pull
+  // the caret backwards over characters already typed by then.
+  const position = { start: caret, end: caret };
+  input.setSelection(position);
+  input.restoreSelection(position, { ifFocusedWithText: next });
+  return next;
+}
+
+/** One caret and keyboard owner. Only a local edit or the tools menu can
+ * activate slash commands: restoring a draft cannot turn Enter into an action. */
+export function useComposerSuggestions({ inputRef, text, selection, context, actions, openCatalog }: Options) {
+  const id = useId();
+  const [composing, setComposing] = useState(false);
+  const [editing, setEditing] = useState<{ text: string; scope: string; localLine?: number }>();
+  // Rich reference boundaries can add a separator on either side of the
+  // inserted slash. Only remove that padding when removing the menu token.
+  const [menu, setMenu] = useState<{ start: number; from: number; trailing: boolean }>();
+  const [highlight, setHighlight] = useState<{ key: string; id: string }>();
+  const [literals, setLiterals] = useState<readonly number[]>([]);
+  useLayoutEffect(() => { setLiterals([]); setMenu(undefined); }, [context.scope]);
+  const dismiss = () => { setEditing(undefined); setMenu(undefined); setHighlight(undefined); };
+  const localEdit = (next: string, programmatic = false) => {
+    // Only arm the edited line. Moving the caret into a restored or pasted
+    // command after typing elsewhere must not turn Enter into an action.
+    const caret = inputRef.current?.getSelection().end ?? next.length;
+    const localLine = next.lastIndexOf("\n", caret - 1) + 1;
+    setHighlight(undefined);
+    // A dismissed slash can survive in the unchanged prefix or suffix,
+    // but replacing a selection with a new slash must activate the new one.
+    if (literals.length) setLiterals(literals.flatMap(start => {
+      if (selection.start <= start && start < selection.end) return [];
+      const shifted = start + next.length - text.length;
+      if (shifted >= caret && next.slice(shifted) === text.slice(start)) return [shifted];
+      if (start < caret && start < selection.start && next.startsWith(text.slice(0, start + 1))) return [start];
+      return [];
+    }));
+    if (programmatic || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);
+    setEditing({ text: next, scope: context.scope, localLine: programmatic ? undefined : localLine });
+  };
+  const eligible = editing?.scope === context.scope && editing.text === text;
+  useEffect(() => { if (!eligible && editing) dismiss(); }, [eligible, editing]);
+  const query = useMemo<ComposerQuery | null>(() => {
+    if (!eligible || composing || selection.start !== selection.end) return null;
+    // A tools-menu invocation can be in the middle of prose. Scope its
+    // temporary slash token to that position, not to the start of the line.
+    const offset = menu && menu.start < selection.start && text[menu.start] === "/" ? menu.start : 0;
+    const caret = selection.end - offset;
+    const match = detectComposerQuery(text.slice(offset), { start: caret, end: caret }, composing);
+    const found = match && { ...match, start: match.start + offset, end: selection.end };
+    if (found?.trigger === "@" && editing.localLine === undefined) return null;
+    if (found?.trigger === "/" && found.start !== menu?.start && (found.start !== editing.localLine || literals.includes(found.start))) return null;
+    return found;
+  }, [text, selection.start, selection.end, eligible, editing, composing, menu, literals]);
+  const { rows, notice, requirePick } = query ? suggestions(context, query) : { rows: [] };
+  const visible = query && (rows.length > 0 || (query.trigger === "/" && !!query.command) || query.trigger === "@");
+  const menuToken = menu && query?.trigger === "/" && query.start === menu.start
+    ? { start: menu.from, end: menu.trailing && text[query.end] === " " ? query.end + 1 : query.end } : undefined;
+  function dismissToken() {
+    if (menuToken && !query?.command && !query?.query && inputRef.current?.text === text) {
+      replace(inputRef.current, menuToken, "");
+    } else if (query?.trigger === "/" && text[query.start] === "/" && !literals.includes(query.start)) {
+      setLiterals([...literals, query.start]);
+    }
+    dismiss();
+  }
+  const key = JSON.stringify(query);
+  const enabled = rows.filter(row => !row.disabled);
+  const active = (highlight?.key === key ? enabled.find(row => row.id === highlight.id) : undefined)
+    ?? (query?.command && !query.query.trim() ? enabled.find(row => row.argument?.current) : undefined)
+    ?? (requirePick ? undefined : enabled[0]);
+  // A single unknown argument is likely a typo. Keep it pending until
+  // explicitly dismissed; unmatched multi-word prose stays sendable.
+  const pending = !!visible && query.trigger === "/" && (!!active || (rows.length > 0 && !requirePick)
+    || (!!query.command && /^\S+$/u.test(query.query.trim())));
+  // Pin even the implicit first option while additional provider pages arrive.
+  useLayoutEffect(() => {
+    if (query?.command === "model" && active && (highlight?.key !== key || highlight.id !== active.id)) setHighlight({ key, id: active.id });
+  }, [active?.id, key, highlight, query?.command]);
+  const opening = query?.command === "model" && context.hasSettings && !context.running && context.settled;
+  const loaded = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!opening) { loaded.current = undefined; return; }
+    if (loaded.current === context.scope) return;
+    loaded.current = context.scope;
+    openCatalog?.();
+  }, [opening, context.scope, openCatalog]);
+
+  const latest = useRef({ context, actions });
+  useLayoutEffect(() => { latest.current = { context, actions }; });
+  function confirm(rowId: string) {
+    const input = inputRef.current;
+    if (!input?.editable || input.composing || !query || input.text !== text) return;
+    const range = input.getSelection();
+    if (range.start !== selection.start || range.end !== selection.end) return;
+    const row = confirmedSuggestion(latest.current.context, context.scope, query, rowId);
+    if (!row) return;
+    const { command, argument } = row;
+    const { start, end } = query;
+    const drill = !argument && !!command.arguments;
+    let replacement = "";
+    let target: number | undefined;
+    if (drill) replacement = `/${command.id} `;
+    if (query.trigger === "$" && argument) {
+      const skill = insertSkillReference(text, start, end, argument.label);
+      target = skill.selectionStart;
+      replacement = skill.text.slice(start, skill.text.length - (text.length - end));
+    } else if (command.id === "reference" && argument) {
+      replacement = `web:${argument.value}${/^\s/u.test(text.slice(end)) ? "" : " "}`;
+    }
+    // Remove the separator only for a whole command line, never inline prose.
+    const token = !replacement && menuToken ? menuToken : { start, end };
+    const wholeLine = !replacement && text[token.start - 1] === "\n" && (token.end === text.length || text[token.end] === "\n");
+    const next = replace(input, wholeLine ? { ...token, start: token.start - 1 } : token, replacement, target);
+    dismiss();
+    if (drill) {
+      setMenu(menu);
+      setEditing({ text: next, scope: context.scope, localLine: start });
+      return;
+    }
+    if (query.trigger !== "$" && !(argument?.current && !query.query.trim())) command.execute(latest.current.actions, argument);
+  }
+  function confirmEnter() {
+    if (!visible) return false;
+    if (active) confirm(active.id);
+    return pending || !!active;
+  }
+  function onKeyDown(event: KeyboardEvent) {
+    if (!visible || event.isComposing || event.keyCode === 229) return false;
+    if (event.key === "Tab") {
+      if (!event.shiftKey && active) { confirm(active.id); return true; }
+      dismissToken();
+      return false;
+    }
+    // Backspace naturally returns to the command list by deleting the space.
+    if (event.key === "Escape") { dismissToken(); return true; }
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const index = active ? enabled.indexOf(active) : step > 0 ? -1 : 0;
+      const next = enabled[(index + step + enabled.length) % enabled.length];
+      if (next) setHighlight({ key, id: next.id });
+      return true;
+    }
+    if (event.key !== "Enter" || event.shiftKey && !(event.ctrlKey || event.metaKey)) return false;
+    if (event.ctrlKey || event.metaKey) return pending;
+    return event.repeat ? pending || !!active : confirmEnter();
+  }
+  const activeIndex = active ? rows.indexOf(active) : -1;
+  const aria = {
+    "aria-expanded": !!visible,
+    "aria-controls": visible ? id : undefined,
+    "aria-activedescendant": visible && activeIndex >= 0 ? `${id}-${activeIndex}` : undefined,
+  };
+  const openMenu = () => {
+    const input = inputRef.current;
+    if (!input?.editable || input.composing) return;
+    input.focus({ preventScroll: true });
+    const pos = input.getSelection().end;
+    const length = input.text.length;
+    const next = input.replaceRange({ start: pos, end: pos }, "/");
+    // The rich editor may have inserted a separator before the slash.
+    // The textarea's DOM selection, on the other hand, can still be stale.
+    const start = next[pos] === "/" ? pos : input.getSelection().end - 1;
+    if (next[start] !== "/") return input.element;
+    const caret = { start: start + 1, end: start + 1 };
+    input.setSelection(caret);
+    input.restoreSelection(caret, { ifFocusedWithText: next });
+    const trailing = next.length - caret.end > length - pos;
+    setMenu({ start, from: pos, trailing });
+    setEditing({ text: next, scope: context.scope, localLine: start });
+    return input.element;
+  };
+  return { pending, dismiss, openMenu, localEdit, confirmEnter, onKeyDown, setComposing, aria,
+    popover: visible && <ComposerTriggerPopover id={id} query={query} rows={rows} active={activeIndex} notice={notice}
+      confirm={confirm} dismiss={dismissToken} hide={() => setEditing(undefined)} /> };
+}
