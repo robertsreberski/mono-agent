@@ -4887,7 +4887,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7884-7916-src_api-contract.ts-7858-7917-src_api-contract.ts-7843-7917-src_api-contract.ts-7841-7919-src_api-contract.ts-7809-7920-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7884-7916-src_api-contract.ts-7858-7917-src_api-contract.ts-7843-7917-src_api-contract.ts-7841-7919-src_api-contract.ts-7809-7920-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
         }
       },
       "required": [
@@ -4915,6 +4915,9 @@
     },
     "ApiBootstrapQuery": {
       "$ref": "#/definitions/WebBootstrapScope"
+    },
+    "ApiBranchContext": {
+      "$ref": "#/definitions/WebBranchContext"
     },
     "ApiBranchTask": {
       "type": "object",
@@ -5125,7 +5128,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5149,7 +5152,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5472,7 +5475,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8076-8105-src_api-contract.ts-8050-8106-src_api-contract.ts-8035-8106-src_api-contract.ts-8033-8108-src_api-contract.ts-8005-8109-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8076-8105-src_api-contract.ts-8050-8106-src_api-contract.ts-8035-8106-src_api-contract.ts-8033-8108-src_api-contract.ts-8005-8109-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
         }
       },
       "required": [
@@ -6059,7 +6062,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7372-7416-src_api-contract.ts-7346-7417-src_api-contract.ts-7331-7417-src_api-contract.ts-7329-7419-src_api-contract.ts-7305-7420-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7372-7416-src_api-contract.ts-7346-7417-src_api-contract.ts-7331-7417-src_api-contract.ts-7329-7419-src_api-contract.ts-7305-7420-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
         }
       },
       "required": [
@@ -7447,7 +7450,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7372-7416-src_api-contract.ts-7346-7417-src_api-contract.ts-7331-7417-src_api-contract.ts-7329-7419-src_api-contract.ts-7305-7420-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7372-7416-src_api-contract.ts-7346-7417-src_api-contract.ts-7331-7417-src_api-contract.ts-7329-7419-src_api-contract.ts-7305-7420-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
       "anyOf": [
         {
           "type": "object",
@@ -7602,7 +7605,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7884-7916-src_api-contract.ts-7858-7917-src_api-contract.ts-7843-7917-src_api-contract.ts-7841-7919-src_api-contract.ts-7809-7920-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7884-7916-src_api-contract.ts-7858-7917-src_api-contract.ts-7843-7917-src_api-contract.ts-7841-7919-src_api-contract.ts-7809-7920-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7650,7 +7653,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8076-8105-src_api-contract.ts-8050-8106-src_api-contract.ts-8035-8106-src_api-contract.ts-8033-8108-src_api-contract.ts-8005-8109-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8076-8105-src_api-contract.ts-8050-8106-src_api-contract.ts-8035-8106-src_api-contract.ts-8033-8108-src_api-contract.ts-8005-8109-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
       "type": "object",
       "properties": {
         "type": {
@@ -13228,6 +13231,34 @@
       "additionalProperties": false,
       "description": "What a bootstrap should carry, when the console knows.\n\nA bootstrap used to carry every discovered agent's conversations -- one 200-row bucket per agent per archive state -- and the console then re-read the single bucket its sidebar shows. `sourceId` names the bucket it wants; an absent or unknown one falls back rather than failing, because the first request a fresh console makes has no selection to name yet."
     },
+    "WebBranchContext": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "summary",
+            "transcript"
+          ]
+        },
+        "bytes": {
+          "type": "number"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "mode",
+        "bytes",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
     "WebBrowserExtensionBootstrap": {
       "type": "object",
       "properties": {
@@ -14364,7 +14395,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
       "anyOf": [
         {
           "type": "object",
@@ -14415,7 +14446,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12490-src_api-contract.ts-0-12491>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
       "anyOf": [
         {
           "type": "object",
@@ -16721,7 +16752,6 @@
           "required": [
             "type",
             "parentThreadId",
-            "anchorMessageId",
             "origin",
             "forkedAt"
           ],
@@ -18286,8 +18316,6 @@
           },
           "required": [
             "origin",
-            "anchorMessageId",
-            "anchorTurnId",
             "forkedAt",
             "state",
             "mode",

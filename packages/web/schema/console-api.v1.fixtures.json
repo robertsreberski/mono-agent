@@ -3827,6 +3827,16 @@
       }
     },
     {
+      "name": "branch-context",
+      "type": "ApiBranchContext",
+      "value": {
+        "text": "A retained fictional summary.",
+        "mode": "summary",
+        "bytes": 29,
+        "sha256": "25d7e05b5683e0cfab64fafe167dbc6f5c5afdb8806afaf3f040cb0efb277755"
+      }
+    },
+    {
       "name": "thread-page",
       "type": "ApiThreadPage",
       "value": {

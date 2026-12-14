@@ -120,6 +120,7 @@ export interface WebApiDtos {
   readonly ApiMcpAppResult: { readonly result: unknown };
   readonly ApiJob: { readonly job: C.ProcessJobProjection };
   readonly ApiCreateBranch: { readonly anchorMessageId?: string; readonly title?: string; readonly mode?: "summary" | "transcript" | "empty" };
+  readonly ApiBranchContext: W.WebBranchContext;
   readonly ApiRetryBranch: { readonly mode: "summary" | "transcript" | "empty" };
   readonly ApiBranchTask: { readonly action: "start" | "cancel" };
   readonly ApiWakeSchedule: { readonly schedule: W.WebWakeSchedule | null };

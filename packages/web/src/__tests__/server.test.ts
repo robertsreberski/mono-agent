@@ -185,6 +185,58 @@ function pushSubscriptionBody(endpoint = "https://push.example.test/send/opaque"
 }
 
 describe("branch HTTP", () => {
+  it("serves only ready, non-empty branch context on demand, with an exact digest and no-store", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let transcript = "";
+    const summary = "Fictional checkpoint: 例";
+    const { baseUrl } = await start({
+      fetchImpl: operatorFetch({ supportsContextImport: true, async onContextImport(id, body) {
+        transcript = String(body.text);
+        await pending;
+        return { imported: true, status: "appended", conversationId: id };
+      } }),
+      branchSummaryStrategy: { async dispatch() { return { text: summary }; } },
+    });
+    const parent = await createThread(baseUrl, "agent-one");
+    const url = `${baseUrl}/api/v1/threads`;
+    const send = (path: string, payload: unknown) => fetch(`${url}/${parent}/${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: baseUrl }, body: JSON.stringify(payload),
+    });
+    const create = async (mode: string) => {
+      const response = await send("branches", { mode });
+      expect(response.status).toBe(201);
+      return ((await json(response)).thread as { id: string }).id;
+    };
+    const get = (id: string) => fetch(`${url}/${id}/branch/context`);
+    const unavailable = async (id: string) => {
+      const response = await get(id);
+      expect(response.status).toBe(404);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await json(response)).toEqual({ error: "branch_context_unavailable" });
+    };
+    await unavailable(parent);
+    await unavailable("unknown-thread");
+    await unavailable(await create("empty"));
+    await send("turns", { text: "Review the example" });
+    await waitFor(async () => ((await json(await fetch(`${url}/${parent}`))).thread as { runState: { status: string } }).runState.status === "complete");
+    const child = await create("transcript");
+    try {
+      await waitFor(async () => transcript.length > 0);
+      await unavailable(child);
+    } finally { release(); }
+    const condensed = await create("summary");
+    for (const [id, mode, text] of [[child, "transcript", transcript], [condensed, "summary", summary]] as const) {
+      await waitFor(async () => (await get(id)).status === 200);
+      const response = await get(id);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await json(response)).toEqual({ text, mode, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") });
+      for (const path of [`/${id}`, `/${parent}/branches`, "?sourceId=agent-one&archived=false"]) {
+        expect(await (await fetch(url + path)).text()).not.toContain(JSON.stringify(text));
+      }
+    }
+  });
+
   it("requires exact origin and strict payloads, lists flat/tree and reports cascade count", async () => {
     const { baseUrl } = await start();
     const parent = await createThread(baseUrl, "agent-one");

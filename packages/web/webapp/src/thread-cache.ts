@@ -541,7 +541,7 @@ const isMessagePart = (value: unknown): value is MessagePart => {
     case "process-job":
       return typeof part.job === "object" && part.job !== null;
     case "branch-origin":
-      return text("parentThreadId") && text("anchorMessageId") && (part.origin === "user" || part.origin === "agent")
+      return text("parentThreadId") && (part.anchorMessageId === undefined || text("anchorMessageId")) && (part.origin === "user" || part.origin === "agent")
         && text("forkedAt") && Number.isFinite(Date.parse(part.forkedAt as string))
         && (part.initialMessage === undefined || (typeof part.initialMessage === "string" && part.initialMessage.length <= 4000));
     case "branch-start":

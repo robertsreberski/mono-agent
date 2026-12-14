@@ -131,6 +131,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/threads/:id/jobs/:jobId", "NoBody", "ApiJob"),
   route("GET", "/threads/:id/branches", "NoBody", "ApiThreadPage"),
   route("POST", "/threads/:id/branches", "ApiCreateBranch", "ApiThread", [201], "exact"),
+  route("GET", "/threads/:id/branch/context", "NoBody", "ApiBranchContext"),
   route("POST", "/threads/:id/branch/retry", "ApiRetryBranch", "ApiThread", [200], "exact"),
   route("POST", "/threads/:id/branch/task", "ApiBranchTask", "ApiThread", [200], "exact"),
   route("GET", "/threads/:id/wake-schedule", "NoBody", "ApiWakeSchedule"),

@@ -1151,6 +1151,17 @@
       "originPolicy": "exact"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/threads/:id/branch/context",
+      "requestType": "NoBody",
+      "responseType": "ApiBranchContext",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/threads/:id/branch/retry",
       "requestType": "ApiRetryBranch",

@@ -1531,6 +1531,14 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       res.status(201).json({ thread: service.createBranch(pathParam(req.params.id), parseCreateBranch(req.body)) });
     } catch (error) { next(error); }
   });
+  app.get("/api/v1/threads/:id/branch/context", (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const context = service.branchContext(pathParam(req.params.id));
+      if (!context) res.status(404).json({ error: "branch_context_unavailable" });
+      else res.status(200).json(context);
+    } catch (error) { next(error); }
+  });
   app.post("/api/v1/threads/:id/branch/retry", (req, res, next) => {
     try {
       exactRequestOrigin(req);

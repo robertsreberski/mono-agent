@@ -455,12 +455,19 @@ export type WebCompactionPreview = import("@mono-agent/contracts").AgentCompacti
   readonly tokenCountsExact?: boolean;
 };
 
+export interface WebBranchContext {
+  readonly text: string;
+  readonly mode: "summary" | "transcript";
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
 export interface WebThread {
   readonly parentThreadId?: string;
   readonly branch?: {
     readonly origin: "user" | "agent";
-    readonly anchorMessageId: string;
-    readonly anchorTurnId: string;
+    readonly anchorMessageId?: string;
+    readonly anchorTurnId?: string;
     readonly forkedAt: string;
     readonly state: "pending" | "dispatched" | "ready" | "failed" | "unknown";
     readonly mode: "summary" | "transcript" | "empty";
@@ -758,7 +765,7 @@ export type WebMessagePart =
   | {
       readonly type: "branch-origin";
       readonly parentThreadId: string;
-      readonly anchorMessageId: string;
+      readonly anchorMessageId?: string;
       readonly origin: "user" | "agent";
       readonly forkedAt: string;
       readonly initialMessage?: string;

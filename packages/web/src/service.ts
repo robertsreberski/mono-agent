@@ -113,6 +113,7 @@ import {
   type WebSkillRegistry,
   type WebProject,
   type WebProjectChangedPayload,
+  type WebBranchContext,
   type WebThread,
   type WebWakeSchedule,
   type WebWakeScheduleDefinition,
@@ -765,6 +766,7 @@ export class WebService {
   ) {
     this.transcriptions = new WebTranscriptions(voice, options.transcriptionFetchImpl);
     this.store = store;
+    store.branchWaiting = id => this.waitingBranches(id);
     store.onBranchChanged = id => this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
     store.onConversationMarker = ({ threadId, messageId, updatedAt }) => this.emit("message.changed", threadId, { messageId, updatedAt });
     this.lease = lease;
@@ -1401,6 +1403,10 @@ export class WebService {
     return this.decorateThreadDetail(detail, options);
   }
 
+  branchContext(id: string): WebBranchContext | undefined {
+    return this.store.branchContext(id);
+  }
+
   listBranches(id: string): WebThread[] {
     return this.store.listBranches(id).map(thread => this.projectThread(thread));
   }
@@ -1491,11 +1497,16 @@ export class WebService {
       if (!this.stopped) this.store.completeBranchDispatch(op.threadId, summary);
     } catch (error) {
       if (this.stopped) return;
-      const known = error instanceof WebConsoleError && ["context_import_failed", "context_import_conflict", "context_import_unsupported",
-        "branch_summary_unsupported", "anchor_compacted", "summary_failed", "summary_too_large", "summary_truncated",
-        "compaction_preview_unavailable", "agent_changed", "no_branch_prose"].includes(error.code);
-      const unknown = sent && !known;
-      this.store.failBranchDispatch(op.threadId, known ? error.code : unknown ? "outcome_unknown" : "snapshot_failed", unknown ? "unknown" : "failed");
+      // A strategy throw never proves non-commit. Only an explicit refusal
+      // above resets sent; context import has its own definitive error codes.
+      const refusedImport = op.mode === "transcript" && error instanceof WebConsoleError
+        && ["context_import_failed", "context_import_conflict", "context_import_unsupported"].includes(error.code);
+      if (sent && !refusedImport) this.store.failBranchDispatch(op.threadId, "outcome_unknown", "unknown");
+      else {
+        const known = refusedImport || error instanceof WebConsoleError && ["branch_summary_unsupported", "anchor_compacted",
+          "summary_failed", "summary_too_large", "summary_truncated", "compaction_preview_unavailable", "agent_changed", "no_branch_prose"].includes(error.code);
+        this.store.failBranchDispatch(op.threadId, known ? error.code : "snapshot_failed");
+      }
     }
     if (this.stopped) return;
     this.emitStoredThread(op.threadId, ["thread.changed", "threads.changed"]);
@@ -3988,7 +3999,7 @@ export class WebService {
   ): { readonly completion: Promise<void>; readonly admitted: Promise<boolean>; readonly refusedBeforeDispatch: () => boolean } {
     const nonOwner = hostTurn !== undefined || hostWakeDeliveryKey !== undefined || !("userMessageId" in started);
     const rawOwnerText = operatorText;
-    operatorText = withProjectContext(operatorText, this.projectContextForThread(started.thread.id), this.store.conversationMarkersForTurn(started.turnId), this.turnBranchHeader(started.thread.id, started.turnId));
+    operatorText = withProjectContext(operatorText, this.projectContextForThread(started.thread.id), this.store.conversationMarkersForTurn(started.turnId), started.branchHeader);
     const ownerText = nonOwner ? undefined : operatorText === rawOwnerText ? rawOwnerText : neutraliseProjectContext(rawOwnerText);
     const threadId = started.thread.id;
     const controller = new AbortController();
@@ -4221,7 +4232,7 @@ export class WebService {
         }
         // Resolved anew: the queued text was stored unprefixed, and the
         // membership or context may have changed while it waited.
-        const operatorText = withProjectContext(started.text, this.projectContextForThread(threadId), this.store.conversationMarkersForTurn(started.turnId), this.turnBranchHeader(threadId, started.turnId));
+        const operatorText = withProjectContext(started.text, this.projectContextForThread(threadId), this.store.conversationMarkersForTurn(started.turnId), started.branchHeader);
         if (operatorText.length > WEB_MAX_TURN_TEXT_CHARACTERS) {
           // Never dispatch an over-limit turn, and never throw into the void
           // drain: the promoted turn settles on the launch-failure path, which
@@ -5493,12 +5504,12 @@ export class WebService {
     this.emit(type, "thread" in projected ? projected.thread.id : projected.threadId, projected);
   }
 
-  private turnBranchHeader(id: string, turnId: string): string {
+  private waitingBranches(id: string): ReadonlyMap<string, string> {
     const waiting = new Map<string, string>();
     for (const [childId, ask] of this.awaitingInput) {
       if (ask.parentThreadId === id && (ask.expiresAt === null || ask.expiresAt > this.currentDate().getTime())) waiting.set(childId, ask.at);
     }
-    return this.store.branchHeader(id, turnId, waiting);
+    return waiting;
   }
 
   private projectThread(thread: WebThread): WebThread {
