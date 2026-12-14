@@ -288,6 +288,14 @@ it("walks earlier pages on jump and holds the fork in view instead of following 
   const rect = document.activeElement!.getBoundingClientRect();
   expect(rect.top).toBeGreaterThan(0);
   expect(rect.bottom).toBeLessThan(window.innerHeight);
+  const viewport = document.querySelector<HTMLElement>(".thread-viewport")!;
+  // Late geometry changes must not revive the initial bottom intent.
+  const column = document.querySelector<HTMLElement>(".message-column")!;
+  column.style.paddingBottom = "120px";
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect(document.activeElement!.getBoundingClientRect().top).toBeGreaterThan(0);
+  await userEvent.click(await byName("Scroll to latest message"));
+  await waitFor(() => expect(Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop)).toBeLessThanOrEqual(1));
 });
 
 it("keeps archived branches flat with breadcrumbs and counts the permanent cascade", async () => {

@@ -1,4 +1,4 @@
-import { BranchList, BranchScope, confirmCascade, useBranches } from "./Branches";
+import { BranchList, BranchScope, confirmCascade, useBranches, useForkJump } from "./Branches";
 import { BranchOrigin } from "./BranchOrigin";
 import { PdfExportNotice, usePdfExport } from "./PdfExport";
 import { ConsoleVoiceScope } from "./ConsoleVoiceScope";
@@ -6,7 +6,7 @@ import { ConversationTags } from "./tag/ConversationTags";
 import { ProjectBadge } from "./project/ProjectIdentity";
 import { ThreadPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { type ConnectionState, useConsoleStore } from "../console-store";
 import { copyTextWithFallback } from "../clipboard";
 import { findComposerInput } from "../composer-input";
@@ -47,6 +47,7 @@ const BOTTOM_TOLERANCE_PX = 1;
 function useConversationBottomFollow(selectedThreadId: string | null) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const { jump, readingFork } = useForkJump(contentRef, selectedThreadId);
   const shouldStickToBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
@@ -61,7 +62,7 @@ function useConversationBottomFollow(selectedThreadId: string | null) {
     const effectThreadId = selectedThreadId;
     let active = true;
     let frame: number | null = null;
-    shouldStickToBottomRef.current = true;
+    shouldStickToBottomRef.current = !readingFork;
 
     const rememberGeometry = () => {
       lastScrollTopRef.current = viewport.scrollTop;
@@ -125,10 +126,9 @@ function useConversationBottomFollow(selectedThreadId: string | null) {
       resizeObserver?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [selectedThreadId]);
+  }, [selectedThreadId, readingFork]);
 
-  const stopFollow = useCallback(() => { shouldStickToBottomRef.current = false; }, []);
-  return { viewportRef, contentRef, stopFollow };
+  return { viewportRef, contentRef, jump, readingFork };
 }
 
 export function ConnectionBanner({ connection }: { readonly connection: ConnectionState }) {
@@ -666,7 +666,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
   // into the shorter target transcript with invalid part indices.
   const runtimeThreadId = useAuiState((state) =>
     (state.thread.extras as { selectedThreadId?: string | null } | undefined)?.selectedThreadId ?? null);
-  const { viewportRef, contentRef, stopFollow } = useConversationBottomFollow(runtimeThreadId);
+  const { viewportRef, contentRef, jump, readingFork } = useConversationBottomFollow(runtimeThreadId);
   const renameRef = useRef<() => void>(null);
   const openRef = useRef<(panel: ConversationPanel) => void>(null);
   const reference = useCopyReference(selectionLoading || creatingThread || selectionError !== null
@@ -699,7 +699,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
     status === "Ready" ? "ready" : status === "Working" ? "working" : status.toLowerCase();
 
   return (
-    <BranchScope content={contentRef} runtimeThreadId={runtimeThreadId} stopFollow={stopFollow}>
+    <BranchScope jump={jump}>
     <main className="chat-panel">
       <header className="chat-header">
         {/* On a phone this conversation is a screen pushed over the Dashboard,
@@ -761,7 +761,9 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
               key={runtimeThreadId ?? "no-thread"}
               ref={viewportRef}
               className="thread-viewport"
-              autoScroll
+              autoScroll={!readingFork}
+              scrollToBottomOnInitialize={!readingFork}
+              scrollToBottomOnThreadSwitch={!readingFork}
             >
               <div ref={contentRef} className="message-column">
                 <EmptyConversation />

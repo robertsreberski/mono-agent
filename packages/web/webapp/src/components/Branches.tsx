@@ -21,22 +21,27 @@ export const useBranches = () => useContext(Scope);
 
 // A deep link can name an anchor outside the first page. Walk only the
 // selected parent's cursor, one page at a time; a new selection cancels it.
-function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeThreadId: string | null, stopFollow: () => void) {
+export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeThreadId: string | null) {
   const { selectThread, selectedThreadId, detail, loadOlderMessages, selectionError, selectionLoading } = useConsoleStore();
-  const [target, setTarget] = useState<{ threadId: string; messageId: string } | null>(null);
+  const [target, setTarget] = useState<{ threadId: string; messageId?: string } | null>(null);
   // The adapter publishes a prepended page after the store commit. A frame
   // alone is not evidence that the old index-bound rows have been replaced.
-  const inRuntime = useAuiState(state => !!target && state.thread.messages.some(message => message.id === target.messageId));
+  const inRuntime = useAuiState(state => !!target?.messageId && state.thread.messages.some(message => message.id === target.messageId));
   const loading = useRef<string | null>(null);
   useEffect(() => {
     if (!target) return;
-    if (target.threadId !== selectedThreadId || selectionError) { setTarget(null); return; }
-    if (selectionLoading || runtimeThreadId !== target.threadId || detail?.thread.id !== target.threadId) return;
+    if (target.threadId !== selectedThreadId || selectionError) {
+      loading.current = null;
+      setTarget(null);
+      return;
+    }
+    const { messageId, threadId } = target;
+    if (!messageId || selectionLoading || runtimeThreadId !== threadId || detail?.thread.id !== threadId) return;
     const fail = () => {
       setTarget(null);
       window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: { message: "Could not locate the fork point." } }));
     };
-    if (!detail.messages.some(message => message.id === target.messageId) && detail.messagesNextCursor) {
+    if (!detail.messages.some(message => message.id === messageId) && detail.messagesNextCursor) {
       const cursor = detail.messagesNextCursor;
       if (loading.current === cursor) return;
       loading.current = cursor;
@@ -47,29 +52,28 @@ function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeThreadId:
       const timer = window.setTimeout(fail, 3000);
       return () => clearTimeout(timer);
     }
-    // Give the viewport's initial bottom scroll and its ResizeObserver a
-    // layout pass before placing focus. Then this is a normal upward scroll.
-    const reveal = () => {
-      const anchor = content.current?.querySelector<HTMLElement>(`[data-fork-message="${CSS.escape(target.messageId)}"]`);
+    const frame = requestAnimationFrame(() => {
+      const anchor = content.current?.querySelector<HTMLElement>(`[data-fork-message="${CSS.escape(messageId)}"]`);
       if (!anchor) return fail();
-      stopFollow();
       anchor.focus({ preventScroll: true });
       anchor.scrollIntoView({ block: "center" });
-      setTarget(null);
-    };
-    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(reveal); });
+      // Retain the navigation mode for this viewport. Re-enabling initialize
+      // after focus would immediately request a scroll back to the bottom.
+      setTarget({ threadId });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [target, inRuntime, runtimeThreadId, selectedThreadId, detail, content, loadOlderMessages, selectionError, selectionLoading, stopFollow]);
-  return (threadId: string, messageId: string) => {
-    loading.current = null;
-    setTarget({ threadId, messageId });
-    selectThread(threadId);
+  }, [target, inRuntime, runtimeThreadId, selectedThreadId, detail, content, loadOlderMessages, selectionError, selectionLoading]);
+  return {
+    readingFork: target?.threadId === runtimeThreadId,
+    jump: (threadId: string, messageId: string) => {
+      loading.current = null;
+      setTarget({ threadId, messageId });
+      selectThread(threadId);
+    },
   };
 }
 
-export function BranchScope({ children, content, runtimeThreadId, stopFollow }: {
-  children: ReactNode; content: RefObject<HTMLDivElement | null>; runtimeThreadId: string | null; stopFollow: () => void;
-}) {
+export function BranchScope({ children, jump }: { children: ReactNode; jump: Timeline["jump"] }) {
   const { threads, detail, branchAction, selectedThread } = useConsoleStore();
   const id = selectedThread?.id;
   const branches = useMemo(() => id ? threads.filter(row => row.parentThreadId === id)
@@ -87,7 +91,6 @@ export function BranchScope({ children, content, runtimeThreadId, stopFollow }: 
     return blocked;
   }, [detail?.messages]);
   const [creating, setCreating] = useState(false);
-  const jump = useForkJump(content, runtimeThreadId, stopFollow);
   const create = canBranch(selectedThread) ? (anchorMessageId?: string) => {
     if (creating) return;
     setCreating(true);
