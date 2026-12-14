@@ -318,7 +318,7 @@ async function warmSearch(app: string) {
 }
 
 describe("managed agent-browser pre-capture warm reuse", () => {
-  it.each(["owner", "hidden", "new lock", "shadow"])("does not reuse past %s drift", async (kind) => {
+  it.each(["owner", "owner sibling", "hidden", "new lock", "shadow"])("does not reuse past %s drift", async (kind) => {
     const app = await installApp(root);
     await installCopy(ownCopy(root));
     await writeFile(join(root, "package.json"), owner);
@@ -327,7 +327,10 @@ describe("managed agent-browser pre-capture warm reuse", () => {
     await mkdir(dirname(ownCopy(app)), { recursive: true });
     const search = await warmSearch(app);
     if (kind === "owner") await writeFile(join(root, "package.json"), "{}");
-    else if (kind === "shadow") await symlink(join(root, "missing"), ownCopy(app));
+    else if (kind === "owner sibling") {
+      await writeFile(join(root, "package.json"), json({ dependencies: { [APP]: APP_VERSION, [NAME]: pin.version } }));
+      await expect(locate(app)).resolves.toEqual({ kind: "unsupported", reason: "layout" });
+    } else if (kind === "shadow") await symlink(join(root, "missing"), ownCopy(app));
     else await writeFile(lock, "{}");
     await expect(search()).resolves.toBeUndefined();
     await expectOmitted(app);

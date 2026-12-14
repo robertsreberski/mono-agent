@@ -175,10 +175,10 @@ function npmLockResolvesBeside(
     && DEPENDENCY_SECTIONS.every((section) => field(field(packages[""], section), pin.packageName) === undefined);
 }
 
-/** The package or project owning a `node_modules` declares the app as a dependency. */
-function ownerDeclaresApp(owner: unknown, excludeSibling?: string): boolean {
+/** Without a lock the owner must declare the app, but not the platform package itself. */
+function ownerDeclaresOnlyApp(owner: unknown, packageName: string): boolean {
   return DEPENDENCY_SECTIONS.slice(0, 2).some((section) => typeof field(field(owner, section), PACKAGE_NAME) === "string")
-    && (excludeSibling === undefined || DEPENDENCY_SECTIONS.every((section) => field(field(owner, section), excludeSibling) === undefined));
+    && DEPENDENCY_SECTIONS.every((section) => field(field(owner, section), packageName) === undefined);
 }
 
 export type BundledAgentBrowserLayout = "npm" | "managed" | "pnpm";
@@ -301,10 +301,7 @@ export async function inspectAgentBrowserPlacement(
         if (npmLockResolvesBeside(json(hidden.bytes), pin, appVersion)) boundary = hidden.evidence;
       } else {
         const owner = await readOptionalEvidence(trust, uid, dirname(parentModules), "package.json", MAX_MANIFEST_BYTES);
-        // Do not import an independently declared sibling into the runtime.
-        if (owner !== undefined && ownerDeclaresApp(json(owner.bytes), staging ? pin.packageName : undefined)) {
-          boundary = owner.evidence;
-        }
+        if (owner !== undefined && ownerDeclaresOnlyApp(json(owner.bytes), pin.packageName)) boundary = owner.evidence;
       }
       // Not provably this app's copy: report it, never use it.
       if (boundary === undefined) return { kind: "unsupported", reason: "layout" } as const;

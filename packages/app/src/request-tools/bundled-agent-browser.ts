@@ -27,7 +27,8 @@ import { settingsPathTrust, type SettingsPathIdentity } from "../setup/settings-
  * - npm, beside the app: a real package directory. When that `node_modules`
  *   has npm's hidden lockfile, it alone decides and must resolve the app's
  *   optional dependency to exactly this copy. Otherwise the package or
- *   project owning that `node_modules` must declare `@mono-agent/app`.
+ *   project owning that `node_modules` must declare `@mono-agent/app` but
+ *   not the platform package itself.
  * - managed runtime: the app's relative link into its own `.mono-agent-store`,
  *   recorded by the runtime's private `package-lock.json`.
  * - pnpm: a link to the exact `.pnpm` slot of the pinned version, either from a

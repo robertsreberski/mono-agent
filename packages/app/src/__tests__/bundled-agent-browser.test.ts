@@ -769,6 +769,18 @@ describe("drift between locating and each launch", () => {
     expect(raced).toBe(true);
   });
 
+  it.each(["dependencies", "optionalDependencies", "devDependencies", "peerDependencies"])(
+    "drops a lockless installer sibling as soon as the owner declares it in %s", async (section) => {
+      const { wrapper, app, bin } = await installerSibling();
+      const selected = valid(await locate(app));
+      expect(selected.path).toBe(realpathSync(bin));
+      const owner: Record<string, Record<string, string>> = { dependencies: { "@mono-agent/app": APP_VERSION } };
+      owner[section] = { ...owner[section], [NAME]: BUNDLED_AGENT_BROWSER_VERSION };
+      await writeFile(join(wrapper, "package.json"), json(owner));
+      expect(await bundledAgentBrowserUnchanged(selected, { appRoot: app, host, pins: [pin] })).toBe(false);
+      expect(await locate(app)).toEqual({ kind: "unsupported", reason: "layout" });
+    });
+
   it("drops the copy beside the app as soon as the app gains its own", async () => {
     const { app } = await installerSibling();
     const beside = valid(await locate(app));
