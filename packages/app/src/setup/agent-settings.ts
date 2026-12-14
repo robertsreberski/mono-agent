@@ -97,7 +97,7 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly log?: (message: string) => void;
   readonly current?: () => boolean;
   readonly now?: () => number;
-  readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary" | "account" | "desktopHome" | "loadedMcp" | "inspectCronControl"> & {
+  readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary" | "account" | "desktopHome" | "loadedMcp" | "inspectCronControl" | "bundledAgentBrowser"> & {
     readonly desktopSupported?: boolean;
     readonly loadedSandbox?: () => SandboxEffectiveState | undefined;
     readonly peerIdentities?: () => Promise<readonly string[]>;

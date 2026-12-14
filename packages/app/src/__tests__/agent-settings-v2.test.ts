@@ -14,7 +14,8 @@ import { deliverWebNotification } from "@mono-agent/web";
 import * as fences from "../setup/channel-credential-fence.js";
 import { beginCredentialPublication, credentialFencePath, credentialPendingByChannel, hasCredentialFence, withCredentialPublication } from "../setup/channel-credential-fence.js";
 import { settingsDurableEnvironment } from "../setup/settings-durable-environment.js";
-import { chmod, link, lstat, mkdir, readFile, readdir, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readFile, readdir, realpath, rm, symlink, unlink, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -34,7 +35,8 @@ import { createCredentialSetupService } from "../setup/credential-setup.js";
 import { createCapabilityActionsService } from "../setup/capability-actions.js";
 import { attestChangedSettingsPaths, evaluateSettingsInverse, type SettingsPolicyInput } from "../setup/agent-settings-v2-policy.js";
 import { cuaDriverCandidates, resolveCuaDriverCommand } from "../host/computer-use.js";
-import { settingsPathTrust } from "../setup/settings-path-trust.js";
+import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "../setup/settings-path-trust.js";
+import { BUNDLED_AGENT_BROWSER_VERSION, locateBundledAgentBrowser, type BundledAgentBrowser, type BundledAgentBrowserPin } from "../request-tools/bundled-agent-browser.js";
 import { launchdPathsFor } from "../service/launchd/launchd.js";
 
 const roots: string[] = [];
@@ -835,6 +837,167 @@ it("reports Win32 browser limitations without hiding or refusing unrelated web e
   expect(web.fields.find(({ id }) => id === "tools.web.fetch.browserCommand")).toMatchObject({ unavailable: { code: "path-platform-unsupported" } });
   expect(await f.edit([{ kind: "set", field: "tools.web.fetch.browserCommand", value: "agent-browser" }])).toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported" }] });
   expect(await f.edit([{ kind: "set", field: "tools.web.search.maxRequestsPerRun", value: 3 }])).toMatchObject({ kind: "ready" });
+});
+
+/**
+ * A synthetic agent install with its own pinned agent-browser copy. The bytes
+ * are an inert script pinned by the test that would leave a sentinel if run.
+ */
+async function ownBrowserCopy(root: string, sentinel: string) {
+  const bytes = Buffer.from(`#!/bin/sh\nprintf ran > '${sentinel}'\nexit 97\n`);
+  const pin: BundledAgentBrowserPin = { target: "darwin-arm64", platform: "darwin", arch: "arm64", packageName: "@agent-browser/cli-darwin-arm64",
+    version: BUNDLED_AGENT_BROWSER_VERSION, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  const app = join(root, "npm-global", "lib", "node_modules", "@mono-agent", "app");
+  const cli = join(app, "node_modules", "@agent-browser", "cli-darwin-arm64");
+  await mkdir(join(cli, "bin"), { recursive: true, mode: 0o755 });
+  await writeFile(join(app, "package.json"), JSON.stringify({ name: "@mono-agent/app", version: "0.0.0-fixture", optionalDependencies: { [pin.packageName]: pin.version } }), { mode: 0o644 });
+  await writeFile(join(cli, "package.json"), JSON.stringify({ name: pin.packageName, version: pin.version, os: ["darwin"], cpu: ["arm64"] }), { mode: 0o644 });
+  const bin = join(cli, "bin", "agent-browser");
+  await writeFile(bin, bytes, { mode: 0o755 });
+  await chmod(bin, 0o755);
+  const located = vi.fn((options: { readonly account: SettingsPathIdentity }) =>
+    locateBundledAgentBrowser({ ...options, appRoot: app, host: { platform: "darwin", arch: "arm64" }, pins: [pin] }));
+  return { app, bin, bytes, located };
+}
+async function ownBrowserSettings(fetch: Record<string, unknown>) {
+  const root = trustedTestScratch("settings-own-browser-"); roots.push(root);
+  const sentinel = join(root, "browser-started"), bin = join(root, "bin");
+  await mkdir(bin, { mode: 0o755 });
+  const own = await ownBrowserCopy(root, sentinel);
+  const f = await fixture({ tools: { web: { fetch: { provider: "local", ...fetch } } } }, { live: { PATH: bin }, policy: { bundledAgentBrowser: own.located } });
+  const global = async () => {
+    const path = join(bin, "agent-browser");
+    await writeFile(path, `#!/bin/sh\nprintf ran > '${sentinel}'\nexit 98\n`, { mode: 0o755 });
+    return path;
+  };
+  return { root, sentinel, bin, own, f, global, savedFetch: async () => JSON.parse(await readFile(f.configPath, "utf8")).tools.web.fetch };
+}
+const browserBinding = { kind: "ready", effects: [{ code: "browser-rendering" }], restartUnavailable: "browser-binding-changed" } as const;
+const unsafeBrowser = { kind: "blocked", issues: [{ code: "unsafe-path" }] } as const;
+const renderAuto = { kind: "set", field: "tools.web.fetch.render", value: "auto" } as const;
+const browserPin = (value: string) => ({ kind: "set", field: "tools.web.fetch.browserCommand", value }) as const;
+
+it("proves the agent's own browser copy for an omitted command only after a complete, empty PATH search, and fences it", async () => {
+  const { sentinel, own, f, global, savedFetch } = await ownBrowserSettings({});
+  let plan = await f.edit([renderAuto]);
+  expect(plan).toMatchObject(browserBinding);
+  // The copy is proven with the Settings account, not an ambient identity.
+  expect(own.located).toHaveBeenLastCalledWith({ account: expect.objectContaining({ uid: process.getuid!() }) });
+  // Metadata drift after Preview: Save refuses, a fresh Preview proves the copy again.
+  await utimes(own.bin, new Date(2030, 0, 2), new Date(2030, 0, 2));
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  plan = await f.edit([renderAuto]);
+  expect(plan).toMatchObject(browserBinding);
+  // Changed bytes: Save refuses and Preview blocks; nothing else is chosen.
+  await writeFile(own.bin, Buffer.from(own.bytes.toString().replace("exit 97", "exit 96")));
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await f.edit([renderAuto])).toMatchObject(unsafeBrowser);
+  await writeFile(own.bin, own.bytes);
+  plan = await f.edit([renderAuto]);
+  // A command that appears on the service PATH after Preview takes over: Save
+  // refuses, and the next Preview proves that entry without locating the copy.
+  const path = await global();
+  await expect(f.save(plan)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  const calls = own.located.mock.calls.length;
+  const viaPath = await f.edit([renderAuto]);
+  expect(viaPath).toMatchObject(browserBinding);
+  expect(own.located).toHaveBeenCalledTimes(calls);
+  // And back: once it is gone, that Preview is stale and the copy is proven again.
+  await unlink(path);
+  await expect(f.save(viaPath)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  await f.save(await f.edit([renderAuto]));
+  expect(await savedFetch()).toEqual({ provider: "local", render: "auto" });
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("never uses the agent's own browser copy for a configured name, path or legacy blank, but does after the setting is cleared", async () => {
+  const { root, sentinel, own, f, savedFetch } = await ownBrowserSettings({ render: "auto" });
+  for (const value of ["agent-browser", join(root, "missing", "agent-browser")]) expect(await f.edit([browserPin(value)])).toMatchObject(unsafeBrowser);
+  const pinned = join(root, "pinned", "agent-browser");
+  await mkdir(dirname(pinned), { mode: 0o755 });
+  await writeFile(pinned, `#!/bin/sh\nprintf ran > '${sentinel}'\nexit 95\n`, { mode: 0o755 });
+  await f.save(await f.edit([browserPin(pinned)]));
+  expect(await f.edit([{ kind: "set", field: "tools.web.search.maxRequestsPerRun", value: 3 }])).toMatchObject({ kind: "ready" });
+  expect(own.located).not.toHaveBeenCalled();
+  // Clearing the pin returns to the default selection, which may use the copy.
+  const cleared = await f.edit([{ kind: "unset", field: "tools.web.fetch.browserCommand" }]);
+  expect(cleared).toMatchObject(browserBinding);
+  expect(own.located).toHaveBeenCalled();
+  await f.save(cleared);
+  expect(await savedFetch()).toEqual({ provider: "local", render: "auto" });
+  // A legacy blank still means the explicit agent-browser: no edit gains the copy.
+  const blank = await ownBrowserSettings({ render: "auto", browserCommand: "" });
+  expect(await blank.f.edit([{ kind: "unset", field: "tools.web.fetch.browserCommand" }])).toMatchObject({ kind: "blocked" });
+  expect(await blank.f.edit([browserPin("agent-browser")])).toMatchObject({ kind: "blocked" });
+  expect(blank.own.located).not.toHaveBeenCalled();
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("restores an omitted browser command only through the same proof of the agent's own copy", async () => {
+  const { root, sentinel, own, f, savedFetch } = await ownBrowserSettings({ render: "auto" });
+  const pinned = join(root, "pinned", "agent-browser");
+  await mkdir(dirname(pinned), { mode: 0o755 });
+  await writeFile(pinned, `#!/bin/sh\nprintf ran > '${sentinel}'\nexit 95\n`, { mode: 0o755 });
+  await f.save(await f.edit([browserPin(pinned)]));
+  expect(own.located).not.toHaveBeenCalled();
+  const restore = await f.review({ kind: "undo" });
+  expect(restore).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "browser-rendering" }]) });
+  expect(own.located).toHaveBeenCalled();
+  await writeFile(own.bin, Buffer.from(own.bytes.toString().replace("exit 97", "exit 96")));
+  await expect(f.save(restore)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await f.review({ kind: "undo" })).toMatchObject({ kind: "blocked" });
+  await writeFile(own.bin, own.bytes);
+  await f.save(await f.review({ kind: "undo" }));
+  expect(await savedFetch()).toEqual({ provider: "local", render: "auto" });
+  await expect(lstat(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("binds the browser copy proof to the complete PATH search and the trusted account, and never treats an unset or invalid PATH as empty", async () => {
+  const root = trustedTestScratch("settings-own-browser-proof-"); roots.push(root);
+  const bin = join(root, "bin"), later = join(root, "later");
+  await mkdir(bin, { mode: 0o755 });
+  await mkdir(later, { mode: 0o755 });
+  const own = await ownBrowserCopy(root, join(root, "browser-started"));
+  const base = { runtime: { model }, context: { identityPath: "IDENTITY.md" } } as const;
+  const old = { ...base, tools: { web: { fetch: { provider: "local" } } } } as const;
+  const next = { ...base, tools: { web: { fetch: { provider: "local", render: "auto" } } } } as const;
+  const before = resolveJsonMonoAgentConfig({ cwd: root, json: old }), after = resolveJsonMonoAgentConfig({ cwd: root, json: next });
+  const attest = (input: Partial<SettingsPolicyInput>) => attestChangedSettingsPaths(before, after, old, next,
+    { cwd: root, configPath: join(root, "mono-agent.config.json"), env: { PATH: [bin, later].join(delimiter) }, getuid: () => process.getuid!(), ...input });
+  for (const env of [{}, { PATH: "" }, { PATH: `${bin}${delimiter}` }, { PATH: "relative-bin" }, { PATH: `${root}/later/../bin` }, { PATH: Array(129).fill(bin).join(delimiter) }]) {
+    await expect(attest({ env, bundledAgentBrowser: own.located })).rejects.toBeInstanceOf(UnsafeSettingsPath);
+  }
+  expect(own.located).not.toHaveBeenCalled();
+  // A console or CLI restore runs another installation and supplies no locator.
+  await expect(attest({})).rejects.toBeInstanceOf(UnsafeSettingsPath);
+  for (const result of [{ kind: "undeclared" }, { kind: "absent" }, { kind: "unsupported", reason: "platform" }, { kind: "unsupported", reason: "layout" },
+    { kind: "invalid", reason: "executable" }] as const satisfies readonly BundledAgentBrowser[]) {
+    await expect(attest({ bundledAgentBrowser: async () => result })).rejects.toBeInstanceOf(UnsafeSettingsPath);
+  }
+  // An entry that appears in any searched directory while the copy is proven invalidates the proof.
+  const shadow = join(later, "agent-browser");
+  await expect(attest({ bundledAgentBrowser: async (options) => {
+    const located = await own.located(options);
+    await writeFile(shadow, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    return located;
+  } })).rejects.toBeInstanceOf(UnsafeSettingsPath);
+  await unlink(shadow);
+  const proof = async (account?: SettingsPathIdentity) => {
+    const { evidence, browserBindingChanged } = await attest({ bundledAgentBrowser: own.located, ...(account === undefined ? {} : { account }) });
+    expect(browserBindingChanged).toBe(true);
+    const [searched, tag, selected] = JSON.parse(evidence.at(-1)!) as [string[], string, string];
+    expect(tag).toBe("absent");
+    return { searched, selected: JSON.parse(selected) as [string, unknown, string] };
+  };
+  const first = await proof();
+  // Every searched directory is part of the proof, not only the first.
+  expect(first.searched).toHaveLength(2);
+  expect(first.selected[0]).toBe("bundled");
+  expect(first.selected[1]).toEqual([process.getuid!(), process.getgid!(), [...process.getgroups!()].sort((a, b) => a - b), process.platform]);
+  // A fictional extra group changes who is trusted, not what was proven.
+  const other = await proof({ uid: process.getuid!(), gid: process.getgid!(), groups: [...process.getgroups!(), 4242] });
+  expect(other.selected[2]).toBe(first.selected[2]);
+  expect(other.selected[1]).not.toEqual(first.selected[1]);
 });
 
 it("masks credential-bearing legacy URLs and refuses unsafe or bound destinations without echoing them", async () => {

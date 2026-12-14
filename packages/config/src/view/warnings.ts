@@ -1,4 +1,6 @@
 
+import { normalizeOptionalString } from "@mono-agent/contracts";
+
 import type { MonoAgentConfigJson } from "../json-types.js";
 
 import type { ConfigViewSection } from "./types.js";
@@ -31,7 +33,10 @@ interface RemovedConfigWarningsInput {
   readonly json: MonoAgentConfigJson;
 }
 
-/** Find migration warnings only for retired JSON keys. Stale core env is ignored. */
+/**
+ * Find migration warnings only for retired JSON keys and legacy spellings.
+ * Stale core env is ignored.
+ */
 export function findRemovedConfigWarnings(input: RemovedConfigWarningsInput): readonly string[] {
   const warnings: string[] = [];
   if (input.json.memory?.reflection !== undefined) {
@@ -39,6 +44,13 @@ export function findRemovedConfigWarnings(input: RemovedConfigWarningsInput): re
   }
   if (input.json.memory?.migration !== undefined) {
     warnings.push("[WARN] memory.migration is removed and ignored; use memory.consolidation instead.");
+  }
+  const browserCommand: unknown = input.json.tools?.web?.fetch?.browserCommand;
+  if (typeof browserCommand === "string" && normalizeOptionalString(browserCommand) === undefined) {
+    // A blank value always meant agent-browser, so it stays that explicit
+    // command; only removing the key returns to the default selection.
+    warnings.push("[WARN] tools.web.fetch.browserCommand is blank, which still means the explicit command agent-browser; "
+      + "remove the browserCommand key from mono-agent.config.json to let Mono Agent choose agent-browser automatically.");
   }
   return warnings;
 }

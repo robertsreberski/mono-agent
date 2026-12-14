@@ -452,8 +452,11 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
    * even a dangling link, non-executable file or unsafe executable, is the
    * selection and must pass `attestLinkedExecutable`. Every searched directory
    * keeps the ordinary path-search proof and is rechecked after selection.
+   * A complete search with no entry is refused unless the caller supplies
+   * `absent`: the evidence of what runtime selects then (it throws to refuse),
+   * accepted only if every searched directory still samples the same after it.
    */
-  async function firstPresentLinkedExecutable(raw: string, path: string | undefined, secondLink: ExpectedSecondLink) {
+  async function firstPresentLinkedExecutable(raw: string, path: string | undefined, secondLink: ExpectedSecondLink, absent?: () => Promise<string>) {
     // Refuse what runtime selection refuses, before any normalization: a
     // literal `..` can name a different directory than its lexical
     // resolution once a symlinked parent is involved.
@@ -477,8 +480,13 @@ export function settingsPathTrust(account: SettingsPathIdentity = {}, stat = lst
         }
         return JSON.stringify([searched.map(({ proof }) => proof), found.evidence]);
       }
+      if (absent === undefined) return refuse();
+      const selected = await absent();
+      for (const { candidate: earlier, proof } of searched) {
+        if ((await sample(earlier)).proof !== proof) return refuse();
+      }
+      return JSON.stringify([searched.map(({ proof }) => proof), "absent", selected]);
     } catch { return refuse(); }
-    return refuse();
   }
   return { attest, attestLinkedExecutable, attestPinnedExecutable, firstPresentLinkedExecutable, markdownFolder, candidates, isBareName };
 }

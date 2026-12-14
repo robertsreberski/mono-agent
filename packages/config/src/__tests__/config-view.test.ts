@@ -117,6 +117,18 @@ describe("buildMonoAgentConfigView", () => {
       json: { memory: { reflection: { enabled: true } } },
     })).toEqual(["[WARN] memory.reflection is removed and ignored; use memory.consolidation instead."]);
   });
+
+  it("asks to remove a legacy blank browser command rather than treating it as unset", () => {
+    const blank = "[WARN] tools.web.fetch.browserCommand is blank, which still means the explicit command agent-browser; "
+      + "remove the browserCommand key from mono-agent.config.json to let Mono Agent choose agent-browser automatically.";
+    for (const browserCommand of ["", "   ", "\t\n"]) {
+      expect(findRemovedConfigWarnings({ json: { tools: { web: { fetch: { browserCommand } } } } })).toEqual([blank]);
+    }
+    for (const json of [{}, { tools: { web: { fetch: {} } } }, { tools: { web: { fetch: { browserCommand: "agent-browser" } } } },
+      { tools: { web: { fetch: { browserCommand: "/opt/example/bin/agent-browser" } } } }]) {
+      expect(findRemovedConfigWarnings({ json })).toEqual([]);
+    }
+  });
 });
 
 describe("sameJsonValue", () => {

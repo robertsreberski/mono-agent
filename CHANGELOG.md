@@ -8,7 +8,9 @@
   `mono-agent config` no longer marks an explicit `"agent-browser"` as the
   default. Settings review treats adding or removing the command as a
   browser binding change. Unset still uses `agent-browser` from the service
-  `PATH`, and a blank value still means `agent-browser`.
+  `PATH`, and a blank value still means `agent-browser`; `mono-agent validate`
+  and `mono-agent config` now warn about a blank value and say to remove the
+  key instead.
 
 - Let the agent start an isolated browser or desktop control itself in a web
   chat when you left them unselected, with nothing extra to enable. The

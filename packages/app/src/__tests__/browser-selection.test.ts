@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { BrowserCliSession, type BrowserCliOptions } from "../request-tools/browser-cli.js";
-import { browserCommandSelection, DEFAULT_BROWSER_COMMAND, resolveBrowserCommand } from "../request-tools/browser-command.js";
+import { browserCommandSelection, DEFAULT_BROWSER_COMMAND, resolveBrowserCommand, searchServicePath, webFetchBrowserCommand } from "../request-tools/browser-command.js";
 import { createBrowserReadiness } from "../request-tools/browser-readiness.js";
 import {
   BUNDLED_AGENT_BROWSER_VERSION, locateBundledAgentBrowser, type BundledAgentBrowser, type BundledAgentBrowserPin,
@@ -271,5 +271,37 @@ describe("shared and isolated Browser binding", () => {
     expect(located).not.toHaveBeenCalled();
     expect(probe).not.toHaveBeenCalled();
     expect(createClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("the shared PATH search and WebFetch's selection", () => {
+  it("distinguishes a present entry, a complete empty search, an unset PATH and one that cannot be searched", async () => {
+    const global = await writeGlobal();
+    expect(await searchServicePath("agent-browser", [emptyBin, globalBin].join(delimiter))).toBe(global);
+    expect(await searchServicePath("agent-browser", emptyBin)).toBeNull();
+    expect(await searchServicePath("agent-browser", undefined)).toBeUndefined();
+    for (const PATH of ["", "relative-bin", `${emptyBin}:`, `${root}/x/../empty-bin`, Array(129).fill(emptyBin).join(delimiter)]) {
+      await expect(searchServicePath("agent-browser", PATH)).rejects.toThrow();
+    }
+  });
+
+  it("keeps WebFetch's command unless nothing is configured and the complete PATH search is empty", async () => {
+    const { bin, located } = await installedApp();
+    expect(await webFetchBrowserCommand("agent-browser", { env: { PATH: emptyBin }, bundled: located })).toEqual({ kind: "configured", command: "agent-browser" });
+    expect(await webFetchBrowserCommand(undefined, { env: {}, bundled: located })).toEqual({ kind: "path", command: "agent-browser", search: "unset" });
+    expect(await webFetchBrowserCommand(undefined, { env: { PATH: "relative-bin" }, bundled: located })).toEqual({ kind: "path", command: "agent-browser", search: "invalid" });
+    expect(located).not.toHaveBeenCalled();
+    const selected = await webFetchBrowserCommand(undefined, { env: { PATH: [emptyBin, globalBin].join(delimiter) }, bundled: located });
+    if (selected.kind !== "bundled") throw new Error(`Expected the bundled copy, got ${selected.kind}`);
+    expect(selected.command).toBe(realpathSync(bin));
+    expect(await selected.unchanged()).toBe(true);
+    // A global that appears afterwards shadows it: the selection no longer holds, and the next one is by name.
+    await writeGlobal(0o644);
+    expect(await selected.unchanged()).toBe(false);
+    expect(await webFetchBrowserCommand(undefined, { env: { PATH: [emptyBin, globalBin].join(delimiter) }, bundled: located }))
+      .toEqual({ kind: "path", command: "agent-browser", search: "present" });
+    for (const [result, kind] of [[{ kind: "absent" }, "missing"], [{ kind: "invalid", reason: "metadata" }, "refused"], [{ kind: "unsupported", reason: "layout" }, "refused"]] as const) {
+      expect(await webFetchBrowserCommand(undefined, { env: { PATH: emptyBin }, bundled: stub(result) })).toMatchObject({ kind });
+    }
   });
 });

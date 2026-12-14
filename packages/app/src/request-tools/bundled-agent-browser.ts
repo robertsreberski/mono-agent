@@ -172,6 +172,17 @@ export type BundledAgentBrowser =
   | { readonly kind: "absent" }
   | { readonly kind: "invalid"; readonly reason: BundledAgentBrowserRefusal };
 
+/**
+ * The one rule every consumer applies to a located copy. `valid`: use exactly
+ * this executable. `missing`: not declared, not installed, or no copy for this
+ * platform. `refused`: a present copy that failed verification or is not
+ * provably this app's own; fail closed, never look elsewhere.
+ */
+export function bundledAgentBrowserOutcome(result: BundledAgentBrowser): "valid" | "missing" | "refused" {
+  if (result.kind === "valid") return "valid";
+  return result.kind === "invalid" || (result.kind === "unsupported" && result.reason === "layout") ? "refused" : "missing";
+}
+
 export interface BundledAgentBrowserOptions {
   /** The executing `@mono-agent/app` package directory. Defaults to this module's package. */
   readonly appRoot?: string;
