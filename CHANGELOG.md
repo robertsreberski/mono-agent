@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Install a pinned `agent-browser` 0.45.0 CLI with `@mono-agent/app` on macOS
+  (arm64, x64) and Linux with glibc (arm64, x64). The app declares the four
+  official platform packages as exact optional dependencies, so npm or pnpm
+  installs only the host's package, with no install script and no `bin`
+  entry. When `tools.web.fetch.browserCommand` is unset and the agent
+  service `PATH` has no `agent-browser`, **Check agent**, the `Browser` tool,
+  Settings review in the agent, WebFetch rendering and `mono-agent doctor`
+  use that copy by absolute path, after verifying its pinned size and
+  SHA-256, that it is a single-link file and that it belongs to this app's
+  own install. A copy in a hard-linked package store, such as pnpm on most
+  Linux file systems, is refused. The copy is never added to `PATH`, so shell
+  commands still need a global `agent-browser`, and Chrome is not included.
+  A configured command, including `agent-browser`, is still used exclusively,
+  and an `agent-browser` on `PATH` always comes first. Omitted optional
+  dependencies leave no copy; an app manifest that no longer declares the
+  exact pin is refused instead. Third-party notices ship in the package's
+  `THIRD_PARTY_NOTICES.md`.
+
 - Keep an omitted `tools.web.fetch.browserCommand` distinct from a
   configured one, including `"agent-browser"`. The configuration schema no
   longer declares a default, so editors do not insert one, and

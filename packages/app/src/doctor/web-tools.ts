@@ -169,8 +169,8 @@ function missingCopy(bundled: BundledAgentBrowser): string {
     return "PATH has no agent-browser, and the copy this Mono Agent declares is not installed (for example, optional dependencies were omitted). "
       + `Reinstall Mono Agent with optional dependencies, or ${INSTALL_OR_PIN.charAt(0).toLowerCase()}${INSTALL_OR_PIN.slice(1)}`;
   }
-  if (bundled.kind === "unsupported") return `PATH has no agent-browser, and Mono Agent includes no copy for this platform. ${INSTALL_OR_PIN}`;
-  return `PATH has no agent-browser, and this Mono Agent package declares no copy of its own. ${INSTALL_OR_PIN}`;
+  // Only an unsupported platform remains: every other outcome is used or refused.
+  return `PATH has no agent-browser, and Mono Agent includes no copy for this platform. ${INSTALL_OR_PIN}`;
 }
 
 /** What to do after a by-name or configured launch failed its version check. */

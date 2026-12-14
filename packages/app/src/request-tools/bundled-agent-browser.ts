@@ -10,8 +10,10 @@ import { settingsPathTrust, type PinnedExecutable, type SettingsPathIdentity } f
  * The agent-browser CLI copy that Mono Agent's own package installs, located
  * and attested without running it.
  *
- * Only the executing `@mono-agent/app` package is consulted, and only when its
- * manifest declares the exact pinned optional dependency for this host. Then
+ * Only the executing `@mono-agent/app` package is consulted. Its own manifest,
+ * read through path trust, must declare the exact pinned optional dependency
+ * for this host: the published app always does, so a missing or different
+ * declaration is refused, never taken as absence. Then
  * exactly two placements are considered, in Node's resolution order: the app's
  * own `node_modules`, and the `node_modules` directory that directly contains
  * the app. Their path components are real directories; a missing one is
@@ -166,17 +168,16 @@ export type BundledAgentBrowser =
   }
   /** No pin for this host, or a copy beside the app that is not provably its own. */
   | { readonly kind: "unsupported"; readonly reason: "platform" | "layout" }
-  /** The executing app does not declare the pinned dependency: nothing else is read. */
-  | { readonly kind: "undeclared" }
   /** Declared but not installed (for example an omitted optional dependency). */
   | { readonly kind: "absent" }
   | { readonly kind: "invalid"; readonly reason: BundledAgentBrowserRefusal };
 
 /**
  * The one rule every consumer applies to a located copy. `valid`: use exactly
- * this executable. `missing`: not declared, not installed, or no copy for this
- * platform. `refused`: a present copy that failed verification or is not
- * provably this app's own; fail closed, never look elsewhere.
+ * this executable. `missing`: declared but not installed, or no copy for this
+ * platform. `refused`: an app that does not declare exactly the pinned copy,
+ * or a present copy that failed verification or is not provably this app's
+ * own; fail closed, never look elsewhere.
  */
 export function bundledAgentBrowserOutcome(result: BundledAgentBrowser): "valid" | "missing" | "refused" {
   if (result.kind === "valid") return "valid";
@@ -259,33 +260,6 @@ async function readTrustedFile(trust: Trust, uid: number | undefined, directory:
       || again.canonical !== folder.canonical || again.evidence !== folder.evidence) return refuse("changed");
     return { bytes, evidence: JSON.stringify([folder.evidence, name, version(info), sha256(bytes)]) };
   } finally { await handle.close(); }
-}
-
-/**
- * True only when the app's own manifest, a bounded single-link regular file
- * read without following a link, plainly lacks the target's declaration. That
- * can only deny, so it needs no path trust: a dev checkout or untrusted
- * location without the declaration stays "undeclared", never "invalid".
- * Anything else, including a linked or unreadable manifest, goes on to the
- * attested read, which refuses it.
- */
-async function plainlyUndeclared(appPath: string, pin: BundledAgentBrowserPin): Promise<boolean> {
-  try {
-    const handle = await open(join(appPath, "package.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const info = await handle.stat();
-      if (!info.isFile() || info.nlink !== 1 || info.size > MAX_MANIFEST_BYTES) return false;
-      const bytes = Buffer.alloc(info.size);
-      for (let count = 0; count < bytes.length;) {
-        const { bytesRead } = await handle.read(bytes, count, bytes.length - count, count);
-        if (bytesRead === 0) return false;
-        count += bytesRead;
-      }
-      const manifest = json(bytes);
-      return field(manifest, "name") === PACKAGE_NAME && typeof field(manifest, "version") === "string"
-        && field(field(manifest, "optionalDependencies"), pin.packageName) === undefined;
-    } finally { await handle.close(); }
-  } catch { return false; }
 }
 
 /** An optional evidence file: undefined only when it does not exist. */
@@ -372,16 +346,15 @@ export async function locateBundledAgentBrowser(options: BundledAgentBrowserOpti
   try {
     step();
     // The executing app and its exact production declaration for this target.
+    // Every supported target is declared by the published app, so a missing
+    // declaration is refused like a different one: never absence.
     const appPath = options.appRoot ?? defaultBundledAgentBrowserAppRoot();
-    if (await plainlyUndeclared(appPath, pin)) return { kind: "undeclared" };
     const app = await trust.attest(appPath, "directory").catch(() => refuse("app"));
     const appManifest = await readTrustedFile(trust, uid, app.canonical, "package.json", MAX_MANIFEST_BYTES).catch(() => refuse("app"));
     const appPackage = json(appManifest.bytes);
     const appVersion = field(appPackage, "version");
     if (field(appPackage, "name") !== PACKAGE_NAME || typeof appVersion !== "string" || appVersion === "") return refuse("app");
-    const declared = field(field(appPackage, "optionalDependencies"), pin.packageName);
-    if (declared === undefined) return { kind: "undeclared" };
-    if (declared !== pin.version) return refuse("declaration");
+    if (field(field(appPackage, "optionalDependencies"), pin.packageName) !== pin.version) return refuse("declaration");
 
     // Exactly two placements, in Node's order: inside the app, then beside it.
     step();

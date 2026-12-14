@@ -77,8 +77,9 @@ async function lookup(options: LookupOptions, signal?: AbortSignal) {
   const bundled = await (options.bundled ?? locateOwnCopy)(signal);
   const outcome = bundledAgentBrowserOutcome(bundled);
   if (outcome === "valid" && bundled.kind === "valid") return { path: bundled.path, evidence: JSON.stringify(["bundled", bundled.evidence]) };
-  // Not declared, not installed or no copy for this platform: missing. A copy
-  // that is present but refused (or not provably this app's): failed.
+  // Declared but not installed, or no copy for this platform: missing. A
+  // missing or different declaration, or a copy that is present but refused
+  // (or not provably this app's): failed.
   if (outcome === "refused") throw new Error();
   return undefined;
 }

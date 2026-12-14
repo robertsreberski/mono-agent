@@ -245,34 +245,68 @@ describe("pins and host gates", () => {
 });
 
 describe("app declaration", () => {
-  it("is dormant: the shipped app manifest declares no copy, so nothing else is read", async () => {
+  /** The shipped manifest's exact pins, as `{ name: version }`. */
+  const shippedPins = () => Object.fromEntries(BUNDLED_AGENT_BROWSER_PINS.map(({ packageName, version }) => [packageName, version]));
+
+  it("ships exactly the four pins as optional dependencies, matching the release policy and the notices", async () => {
     expect(defaultBundledAgentBrowserAppRoot()).toBe(`${join(dirname(fileURLToPath(import.meta.url)), "..", "..")}${sep}`);
+    const shipped = JSON.parse(await readFile(join(defaultBundledAgentBrowserAppRoot(), "package.json"), "utf8")) as Record<string, unknown>;
+    expect(shipped.optionalDependencies).toEqual(shippedPins());
+    for (const section of ["dependencies", "devDependencies", "peerDependencies"]) {
+      expect(Object.keys((shipped[section] ?? {}) as object).filter((name) => name === "agent-browser" || name.startsWith("@agent-browser/")), section).toEqual([]);
+    }
+    // The release gate's table is the same set, version and host constraints.
+    const policy = await import(new URL("../../../../scripts/release/dependency-policy.mjs", import.meta.url).href) as {
+      PINNED_PLATFORM_DEPENDENCIES: { owner: string; section: string; packages: Record<string, { version: string; os: string; cpu: string; libc?: string; integrity: string }> };
+    };
+    expect(policy.PINNED_PLATFORM_DEPENDENCIES).toMatchObject({ owner: "@mono-agent/app", section: "optionalDependencies" });
+    const byName = (rows: (string | null)[][]) => rows.sort((left, right) => String(left[0]).localeCompare(String(right[0])));
+    expect(byName(Object.entries(policy.PINNED_PLATFORM_DEPENDENCIES.packages).map(([name, { version, os, cpu, libc }]) => [name, version, os, cpu, libc ?? null])))
+      .toEqual(byName(BUNDLED_AGENT_BROWSER_PINS.map(({ packageName, version, platform, arch, libc }) => [packageName, version, platform, arch, libc ?? null])));
+    // The notices travel with the package and name every pinned package and embedded component.
+    expect(shipped.files).toContain("THIRD_PARTY_NOTICES.md");
+    const notices = await readFile(join(defaultBundledAgentBrowserAppRoot(), "THIRD_PARTY_NOTICES.md"), "utf8");
+    for (const text of [...BUNDLED_AGENT_BROWSER_PINS.map(({ packageName, version }) => `${packageName}@${version}`),
+      "Apache-2.0", "axe-core 4.12.1", "MPL-2.0", "Copyright (c) 2015 - 2026 Deque Systems, Inc."]) {
+      expect(notices).toContain(text);
+    }
+  });
+
+  it("verifies what the shipped manifest declares, finds an uninstalled copy absent, and refuses a dropped declaration", async () => {
     const shipped = await readFile(join(defaultBundledAgentBrowserAppRoot(), "package.json"));
     const app = join(root, "shipped", "node_modules", "@mono-agent", "app");
     await mkdir(app, { recursive: true, mode: 0o755 });
     await writeFile(join(app, "package.json"), shipped, { mode: 0o644 });
-    // Even an invalid copy in both placements is never consulted.
+    // Synthetic bytes under the real darwin-arm64 pin: located and refused, never used.
     await writeCli(join(app, "node_modules", "@agent-browser", "cli-darwin-arm64"), { bytes: OTHER });
+    const hostOf = (candidate: BundledAgentBrowserPin) => ({ platform: candidate.platform, arch: candidate.arch, libc: () => "glibc" as const });
     for (const candidate of BUNDLED_AGENT_BROWSER_PINS) {
-      expect(await locateBundledAgentBrowser({ appRoot: app, pins: [candidate], host: { platform: candidate.platform, arch: candidate.arch, libc: () => "glibc" } }))
-        .toEqual({ kind: "undeclared" });
+      expect(await locateBundledAgentBrowser({ appRoot: app, pins: [candidate], host: hostOf(candidate) }), candidate.target)
+        .toEqual(candidate.target === "darwin-arm64" ? { kind: "invalid", reason: "executable" } : { kind: "absent" });
+    }
+    // Without its declaration the same app is refused for that target, not "no copy".
+    for (const candidate of BUNDLED_AGENT_BROWSER_PINS) {
+      const { [candidate.packageName]: _dropped, ...rest } = shippedPins();
+      await writeFile(join(app, "package.json"), json({ ...JSON.parse(shipped.toString("utf8")), optionalDependencies: rest }));
+      expect(await locateBundledAgentBrowser({ appRoot: app, pins: [candidate], host: hostOf(candidate) }), candidate.target)
+        .toEqual({ kind: "invalid", reason: "declaration" });
     }
   });
 
-  it("says undeclared without trusting the location, but trusts it before honouring a declaration", async () => {
+  it("trusts the app's location before reading its declaration", async () => {
     const { app } = await npmNested();
     const untrusted = join(root, "npm-global", "lib");
     await chmod(untrusted, 0o777);
     try {
-      await writeApp(app, null);
-      expect(await locate(app)).toEqual({ kind: "undeclared" });
-      await writeApp(app);
-      expect(await locate(app)).toEqual({ kind: "invalid", reason: "app" });
+      for (const declared of [null, BUNDLED_AGENT_BROWSER_VERSION]) {
+        await writeApp(app, declared);
+        expect(await locate(app)).toEqual({ kind: "invalid", reason: "app" });
+      }
     } finally { await chmod(untrusted, 0o755); }
     expect(valid(await locate(app))).toMatchObject({ layout: "npm" });
   });
 
-  it("never follows or accepts a linked manifest as undeclared, even when it lacks the declaration", async () => {
+  it("never follows or accepts a linked manifest, even one that lacks the declaration", async () => {
     const { app } = await npmNested();
     const elsewhere = join(root, "elsewhere");
     await writeApp(elsewhere, null);
@@ -284,21 +318,21 @@ describe("app declaration", () => {
     expect(await locate(app)).toEqual({ kind: "invalid", reason: "app" });
     await unlink(join(app, "package.json"));
     await writeApp(app, null);
-    expect(await locate(app)).toEqual({ kind: "undeclared" });
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "declaration" });
   });
 
   it("refuses a missing, foreign or inexact declaration distinctly", async () => {
     const { app, bin } = await npmNested();
     await writeFile(bin, OTHER);
     await writeApp(app, null);
-    expect(await locate(app)).toEqual({ kind: "undeclared" });
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "declaration" });
     for (const declared of ["^0.45.0", "0.44.0", "latest"]) {
       await writeApp(app, declared);
       expect(await locate(app)).toEqual({ kind: "invalid", reason: "declaration" });
     }
     // Only an optional dependency of the app counts as the production declaration.
     await writeApp(app, null, { dependencies: { [NAME]: "0.45.0" } });
-    expect(await locate(app)).toEqual({ kind: "undeclared" });
+    expect(await locate(app)).toEqual({ kind: "invalid", reason: "declaration" });
     await writeFile(join(app, "package.json"), json({ name: "@example/app", version: APP_VERSION, optionalDependencies: { [NAME]: "0.45.0" } }));
     expect(await locate(app)).toEqual({ kind: "invalid", reason: "app" });
     await writeFile(join(app, "package.json"), "{ not json");

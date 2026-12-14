@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, test } from "vitest";
 
-import { assertPackedDependencyResolution } from "../dependency-policy.mjs";
+import { assertPackedDependencyResolution, PINNED_PLATFORM_DEPENDENCIES } from "../dependency-policy.mjs";
 import {
   assertIsolatedInstallLayout,
   assertMinimumNodeRuntime,
@@ -420,13 +420,33 @@ describe("packed consumer verification", () => {
     );
   });
 
+  test("rejects a packed app that drops, floats or adds to its agent-browser platform pins", () => {
+    const { "@agent-browser/cli-linux-x64-gnu": _dropped, ...withoutOne } = APP_PLATFORM_PINS;
+    for (const [appOptionalDependencies, message] of [
+      [withoutOne, "Packed @mono-agent/app optionalDependencies.@agent-browser/cli-linux-x64-gnu must pin 0.45.0 exactly; found (missing)"],
+      [{ ...APP_PLATFORM_PINS, "@agent-browser/cli-darwin-arm64": "^0.45.0" },
+        "Packed @mono-agent/app optionalDependencies.@agent-browser/cli-darwin-arm64 must pin 0.45.0 exactly; found ^0.45.0"],
+      [{ ...APP_PLATFORM_PINS, "@agent-browser/cli-linux-x64-musl": "0.45.0" },
+        "Packed @mono-agent/app optionalDependencies.@agent-browser/cli-linux-x64-musl is not a pinned agent-browser platform package"],
+      [{ ...APP_PLATFORM_PINS, "agent-browser": "0.45.0" },
+        "Packed @mono-agent/app optionalDependencies.agent-browser must not be declared; Mono Agent uses only its pinned agent-browser platform packages"],
+    ]) {
+      const fixture = packedDependencyFixture({ appOptionalDependencies });
+      expect(() => assertPackedDependencyResolution(fixture.consumerDir, fixture.packages)).toThrow(message);
+    }
+  });
 });
+
+const APP_PLATFORM_PINS = Object.fromEntries(
+  Object.entries(PINNED_PLATFORM_DEPENDENCIES.packages).map(([name, { version }]) => [name, version]),
+);
 
 function packedDependencyFixture({
   runtimePiRange = "1.9.0",
   nestedCorePiVersion = "1.9.0",
   nestedRuntimePiVersion,
   rootPiVersion = "1.9.0",
+  appOptionalDependencies = APP_PLATFORM_PINS,
 } = {}) {
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), "packed-dependency-policy-"));
   temporaryDirectories.push(consumerDir);
@@ -436,6 +456,7 @@ function packedDependencyFixture({
     name: "@mono-agent/app",
     version: "1.2.3",
     dependencies: { "@mono-agent/turn": "1.2.3" },
+    optionalDependencies: appOptionalDependencies,
     devDependencies: { "@earendil-works/pi-ai": "1.9.0" },
   });
   const runtimeDir = writePackage(modulesDir, {
@@ -475,6 +496,7 @@ function packedDependencyFixture({
         name: "@mono-agent/app",
         packageJson: {
           dependencies: { "@mono-agent/turn": "1.2.3" },
+          optionalDependencies: APP_PLATFORM_PINS,
           devDependencies: { "@earendil-works/pi-ai": "1.9.0" },
         },
       },

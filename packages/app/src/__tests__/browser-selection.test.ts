@@ -139,7 +139,7 @@ describe("one authoritative selection", () => {
   });
 
   it.each([
-    ["not declared by this app", { kind: "undeclared" }, "missing"],
+    ["not declared exactly by this app", { kind: "invalid", reason: "declaration" }, "failed"],
     ["not installed", { kind: "absent" }, "missing"],
     ["not available for this platform", { kind: "unsupported", reason: "platform" }, "missing"],
     ["not provably this app's", { kind: "unsupported", reason: "layout" }, "failed"],
@@ -188,9 +188,9 @@ describe("rechecked before every launch", () => {
     await writeFile(bin, BYTES);
     selected = await resolveBrowserCommand(defaults({ bundled: located }), signal);
     await writeFile(join(app, "package.json"), json({ name: "@mono-agent/app", version: "0.0.0-fixture" }));
-    // Undeclared now: the next launch is refused and nothing is selected.
+    // The declaration is gone: the next launch is refused, and so is the copy.
     expect(await selected!.unchanged!()).toBe(false);
-    expect(await resolveBrowserCommand(defaults({ bundled: located }), signal)).toBeUndefined();
+    await expect(resolveBrowserCommand(defaults({ bundled: located }), signal)).rejects.toThrow();
   });
 
   it("never replaces a PATH entry that turned unsafe with the bundled copy", async () => {
@@ -222,7 +222,7 @@ describe("Check agent readiness", () => {
 
   it.each([
     ["an absent bundled copy", () => stub({ kind: "absent" }), {}, { state: "missing" }],
-    ["an undeclared bundled copy", () => stub({ kind: "undeclared" }), {}, { state: "missing" }],
+    ["a copy this app does not declare exactly", () => stub({ kind: "invalid", reason: "declaration" }), {}, { state: "failed" }],
     ["an unsupported platform", () => stub({ kind: "unsupported", reason: "platform" }), {}, { state: "missing" }],
     ["an unproven layout", () => stub({ kind: "unsupported", reason: "layout" }), {}, { state: "failed" }],
     ["an invalid bundled copy", () => stub({ kind: "invalid", reason: "changed" }), {}, { state: "failed" }],

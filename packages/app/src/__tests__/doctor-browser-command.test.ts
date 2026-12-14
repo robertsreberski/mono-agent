@@ -129,6 +129,8 @@ describe("doctor's agent-browser check follows WebFetch's selection", () => {
   it("refuses a present but refused or unprovable copy without running anything", async () => {
     for (const [result, reason] of [
       [{ kind: "invalid", reason: "executable" }, "it failed verification (executable)"],
+      // An app manifest without its exact pin is refused like any other proof, never "no copy".
+      [{ kind: "invalid", reason: "declaration" }, "it failed verification (declaration)"],
       [{ kind: "unsupported", reason: "layout" }, "it is not provably this installation's own"],
     ] as const) {
       const run = versions("agent-browser 0.45.0\n");
@@ -140,7 +142,6 @@ describe("doctor's agent-browser check follows WebFetch's selection", () => {
   });
 
   it.each([
-    ["undeclared", { kind: "undeclared" }, "PATH has no agent-browser, and this Mono Agent package declares no copy of its own. Install agent-browser on PATH or set tools.web.fetch.browserCommand."],
     ["not installed", { kind: "absent" }, "PATH has no agent-browser, and the copy this Mono Agent declares is not installed (for example, optional dependencies were omitted). "
       + "Reinstall Mono Agent with optional dependencies, or install agent-browser on PATH or set tools.web.fetch.browserCommand."],
     ["unsupported here", { kind: "unsupported", reason: "platform" }, "PATH has no agent-browser, and Mono Agent includes no copy for this platform. Install agent-browser on PATH or set tools.web.fetch.browserCommand."],

@@ -970,7 +970,7 @@ it("binds the browser copy proof to the complete PATH search and the trusted acc
   expect(own.located).not.toHaveBeenCalled();
   // A console or CLI restore runs another installation and supplies no locator.
   await expect(attest({})).rejects.toBeInstanceOf(UnsafeSettingsPath);
-  for (const result of [{ kind: "undeclared" }, { kind: "absent" }, { kind: "unsupported", reason: "platform" }, { kind: "unsupported", reason: "layout" },
+  for (const result of [{ kind: "invalid", reason: "declaration" }, { kind: "absent" }, { kind: "unsupported", reason: "platform" }, { kind: "unsupported", reason: "layout" },
     { kind: "invalid", reason: "executable" }] as const satisfies readonly BundledAgentBrowser[]) {
     await expect(attest({ bundledAgentBrowser: async () => result })).rejects.toBeInstanceOf(UnsafeSettingsPath);
   }
