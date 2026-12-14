@@ -5,10 +5,10 @@ import { api } from "./api";
 import { App } from "./App";
 import { ConsoleStoreProvider, SELECTED_AGENT_STORAGE_KEY, SELECTED_THREADS_STORAGE_KEY, useConsoleStore } from "./console-store";
 import { WebRuntimeProvider } from "./runtime";
-import { agent, bootstrap, thread } from "./test/fixtures";
+import { agent, bootstrap, project, thread } from "./test/fixtures";
 import { createThreadPersistence } from "./thread-persistence";
 import type { Branch } from "./branches";
-import type { ThreadSummary, WebMessage } from "./types";
+import type { ProjectSummary, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
 
 vi.mock("./api", async importOriginal => {
@@ -64,11 +64,12 @@ class Events extends EventTarget {
 }
 let store: ReturnType<typeof useConsoleStore>;
 function Probe() { store = useConsoleStore(); return null; }
-function mount(children: ThreadSummary[], selected = parent, messages = transcript, extra: WebMessage[] = []) {
-  const rows = [other, ...children, selected.id === parent.id ? selected : parent];
+function mount(children: ThreadSummary[], selected = parent, messages = transcript, extra: WebMessage[] = [],
+  more: ThreadSummary[] = [], projects: ProjectSummary[] = []) {
+  const rows = [other, ...children, selected.id === parent.id ? selected : parent, ...more];
   localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "sage");
   localStorage.setItem(SELECTED_THREADS_STORAGE_KEY, JSON.stringify({ sage: selected.id }));
-  vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("sage", { label: "Sage" })], rows, selected.id));
+  vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("sage", { label: "Sage" })], rows, selected.id, { projects }));
   vi.mocked(api.thread).mockImplementation(async id => {
     const row = rows.find(row => row.id === id)!;
     return { thread: row, messages: row.branch ? [origin(row), ...extra] : messages };
@@ -105,7 +106,7 @@ afterEach(async () => {
   window.history.replaceState(null, "", "/");
 });
 
-const disclosure = () => screen.getByRole("button", { name: /(?:Expand|Collapse) \d+ branches in Trip planning/ });
+const disclosure = () => screen.getByRole("button", { name: /^\d+ branch(?:es)? in Trip planning/ });
 const card = (row: ThreadSummary) => screen.findByRole("link", { name: new RegExp(`Open branch ${row.title}`) });
 const byName = (name: string) => screen.findByRole("button", { name });
 
@@ -120,14 +121,23 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   expect(within(fork).getAllByRole("link")).toHaveLength(3);
   await userEvent.click(await byName("+7 more (1 archived)"));
   const links = within(fork).getAllByRole("link");
-  ["Idle", "Agent running", "Preparing context…", "Failed · Retry", "Task held · Start", "Task queued", "Needs input", "Task expired · Start", "Start unconfirmed", "Archived"].forEach((label, index) => {
-    expect(links[index]).toHaveTextContent(label);
-    expect(links[index].getAttribute("aria-label")).toContain(label);
+  // Every state is named for assistive technology. On screen an idle branch
+  // says nothing and a preparing one shows its stage instead of a status.
+  ["Idle", "Working", "Preparing context", "Context failed", "Waiting for you", "Queued", "Needs input", "Waiting for you", "Start unconfirmed", "Archived"].forEach((label, index) => {
+    expect(links[index].getAttribute("aria-label")).toContain(`, ${label}, `);
+    const status = links[index].querySelector(".branch-status");
+    if (index === 0 || index === 2) expect(status).toBeNull();
+    else expect(status).toHaveTextContent(label);
   });
+  expect(links[2].querySelector(".branch-progress")).toHaveTextContent("Writing summary");
+  const dot = (index: number) => getComputedStyle(links[index].querySelector(".branch-status")!, "::before").content;
+  expect([1, 3, 4, 6].map(dot)).toEqual(['""', '""', '""', '""']);
+  expect([5, 9].map(dot)).toEqual(["none", "none"]);
+  expect(fork.querySelector(".branch-card svg")).toBeNull();
   expect(links.at(-1)).toHaveClass("is-archived");
   expect(links[0]).toHaveAccessibleName(/by You, Idle, 6 messages/);
   expect(links[1]).toHaveAccessibleName(/by Agent/);
-  expect(links[0].querySelector(".branch-meta")).toHaveTextContent(/by you · .* · 6 messages/);
+  expect(links[0].querySelector(".branch-meta")).toHaveTextContent(/^\S+ · 6 messages$/);
   expect(links[1].querySelector(".branch-meta")).toHaveTextContent(/by agent · .* · 1 message/);
   expect(fork.querySelector(".route-badge")).toBeNull();
   expect(fork.querySelector("[aria-live]")).toBeNull();
@@ -136,11 +146,11 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   expect(screen.queryByRole("button", { name: `Open ${gardens.title}` })).toBeNull();
   Events.update({ ...gardens, revision: 2, updatedAt: at(0), lastMessagePreview: "A new path" });
   expect(await within(fork).findByText("A new path")).toBeVisible();
-  await waitFor(() => expect(disclosure()).toHaveAccessibleName(/running, needs input, unread/));
+  await waitFor(() => expect(disclosure()).toHaveAccessibleName("9 branches in Trip planning, 2 working, needs attention, unread"));
   const summary = disclosure().closest(".thread-item")!;
   expect(summary.querySelector(".thread-kind")).toBeVisible();
-  expect(summary.querySelector(".branch-summary")).toHaveTextContent("9 branches · 2 running · needs input");
-  expect(summary.querySelector('.branch-summary .thread-unread[title="Unread"]')).toBeVisible();
+  expect(summary.querySelector(".branch-summary")).toHaveTextContent("9 branches · 2 working · needs attention");
+  expect(summary.querySelector('.branch-toggle .thread-unread[title="Unread"]')).toBeVisible();
   expect(await byName("Show branches (9)")).toBeVisible();
   expect(store.unreadThreadIds.has(parent.id)).toBe(false);
   expect(store.visibleThreads.filter(row => !row.parentThreadId).map(row => row.id)).toEqual([other.id, parent.id]);
@@ -150,7 +160,10 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   expect(await screen.findByText("Branched from Trip planning")).toBeVisible();
   expect(disclosure()).toHaveAttribute("aria-expanded", "true");
   expect(api.branchContext).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByText(/Carried context/));
+  const context = screen.getByRole("button", { name: "Carried a recent transcript" });
+  expect(context).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(context);
+  expect(context).toHaveAttribute("aria-expanded", "true");
   await screen.findByText(/You: Can we fit/);
   expect(api.branchContext).toHaveBeenCalledTimes(1);
   await userEvent.click(screen.getByRole("link", { name: "Jump to fork point" }));
@@ -179,10 +192,10 @@ it("exposes paged-out anchors in the header and names the archive cascade", asyn
   mount([], root);
   vi.mocked(api.branches).mockResolvedValue({ threads: [old, archived] });
   expect(await card(archived)).toHaveClass("is-archived");
-  expect(await byName("Collapse 1 branch in Trip planning")).toBeVisible();
+  expect(await byName("1 branch in Trip planning")).toHaveAttribute("aria-expanded", "true");
   await userEvent.click(await byName("Show branches (1)"));
   expect(await card(old)).toBeVisible();
-  const list = await screen.findByRole("dialog", { name: "Branches (1)" });
+  const list = await screen.findByRole("dialog", { name: "Branches 1" });
   const archive = within(list).getByRole("region", { name: "Archived" });
   expect(within(archive).getByRole("link", { name: /Old ideas/ })).toBeVisible();
   expect(within(archive).getAllByRole("link")).toHaveLength(1);
@@ -195,28 +208,93 @@ it("exposes paged-out anchors in the header and names the archive cascade", asyn
   expect(confirm.mock.calls[0][0]).not.toContain(archived.title);
 });
 
-it.each(["held", "expired", "pending"] as const)("shows %s work as an agent task with only allowed actions", async state => {
-  const row = child("t", "Task", { task: { state } });
+const firstMessage = () => screen.findByRole("region", { name: /^From the agent in Trip planning/ });
+
+it.each([
+  ["held", undefined, "Waiting for you to start"], ["expired", undefined, "Waiting for you to start"],
+  ["held", "failed_before_dispatch", "Couldn’t start on its own · waiting for you"],
+  ["pending", undefined, "Queued · starts when ready"],
+] as const)("shows a %s start (%s) as the agent’s first message with one quiet line of allowed actions", async (state, heldReason, note) => {
+  const row = child("t", "Task", { task: { state, ...(heldReason ? { heldReason } : {}) } });
   mount([row], row);
   vi.mocked(api.branchAction).mockResolvedValue(row);
-  expect(await screen.findByText(taskText)).toBeVisible();
-  expect(document.querySelector(".message-user")).toBeNull();
-  expect(await byName("Discard")).toBeVisible();
-  if (state === "pending") expect(screen.queryByText("Start task")).toBeNull();
-  await userEvent.click(await byName(state === "pending" ? "Discard" : "Start task"));
+  const brief = await firstMessage();
+  expect(within(brief).getByText(taskText)).toBeVisible();
+  expect(within(brief).getByText(note)).toBeVisible();
+  // A message in the transcript, after the origin header: not a card inside
+  // it, and never the owner's bubble.
+  const header = screen.getByRole("region", { name: "Branch origin" });
+  expect(header).not.toContainElement(brief);
+  expect(header.compareDocumentPosition(brief) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(document.querySelector(".message-user, .message-user-content, .branch-task")).toBeNull();
+  const text = getComputedStyle(within(brief).getByText(taskText));
+  expect(text.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  expect(text.borderTopWidth).toBe("0px");
+  expect(getComputedStyle(brief).borderTopWidth).toBe("0px");
+  expect(within(brief).getAllByRole("button").map(button => button.textContent))
+    .toEqual(state === "pending" ? ["Discard"] : ["Start", "Discard"]);
+  await userEvent.click(within(brief).getByRole("button", { name: state === "pending" ? "Discard" : "Start" }));
   expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "task", action: state === "pending" ? "cancel" : "start" }, expect.any(AbortSignal));
 });
 
-it("keeps claimed work in its own non-owner card before the response", async () => {
+it.each([
+  ["cancelled", "Discarded"], ["uncertain", "Start unconfirmed. It won’t be replayed automatically."], ["claimed", "Starting…"],
+] as const)("keeps a %s first message readable with a one-line note and no actions", async (state, note) => {
+  const row = child("t", "Task", { task: { state } });
+  mount([row], row);
+  const brief = await firstMessage();
+  expect(within(brief).getByText(taskText)).toBeVisible();
+  expect(within(brief).getByText(note)).toBeVisible();
+  expect(within(brief).queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+});
+
+it("holds Start until the context is ready", async () => {
+  const row = child("t", "Task", { state: "failed", task: { state: "held", heldReason: "snapshot_failed" } });
+  mount([row], row);
+  const brief = await firstMessage();
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Discard"]);
+});
+
+it("renders a started branch’s branch-start part as its first message, once, ahead of the reply", async () => {
   const row = child("job", "Day trip", { task: { state: "admitted" } });
   mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
     { type: "branch-start", approved: true, parentThreadId: parent.id, message: taskText }, { type: "text", text: "Here is the route." },
   ] })]);
-  expect(await screen.findByText(taskText)).toBeVisible();
-  expect(screen.getByText("Start approved by you")).toBeVisible();
-  expect(screen.getByText("Task from the agent in “Trip planning”.")).toBeVisible();
-  expect(document.querySelector(".message-user")).toBeNull();
+  const brief = await firstMessage();
+  // The origin row carries the same text until the turn exists; never both.
+  expect(screen.getAllByText(taskText)).toHaveLength(1);
+  expect(within(brief).getByText("From the agent in Trip planning · started by you")).toBeVisible();
+  expect(within(brief).queryByRole("button")).toBeNull();
+  expect(brief.closest(".message-assistant")).not.toBeNull();
+  expect(document.querySelector(".message-user, .message-user-content, .branch-task")).toBeNull();
   expect(document.querySelector(".assistant-content")!.textContent).toMatch(/trail.*Here is the route/);
+  // Same type as the reply beneath it, set apart by a message's own gap.
+  const reply = screen.getByText("Here is the route.");
+  const text = within(brief).getByText(taskText);
+  expect(getComputedStyle(text).fontSize).toBe(getComputedStyle(reply).fontSize);
+  expect(getComputedStyle(text).color).toBe(getComputedStyle(reply).color);
+  expect(text.getBoundingClientRect().left).toBeCloseTo(reply.getBoundingClientRect().left, 0);
+  expect(reply.getBoundingClientRect().top - text.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(24);
+});
+
+it("keeps an unconfirmed start’s note in the origin header once the first turn exists", async () => {
+  const row = child("job", "Day trip", { task: { state: "uncertain" } });
+  mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
+    { type: "branch-start", approved: true, parentThreadId: parent.id, message: taskText },
+  ] })]);
+  await firstMessage();
+  expect(screen.getAllByText(taskText)).toHaveLength(1);
+  expect(within(screen.getByRole("region", { name: "Branch origin" }))
+    .getByText("Start unconfirmed. It won’t be replayed automatically.")).toBeVisible();
+});
+
+it("says the agent asked without owner approval when the start was not held", async () => {
+  const row = child("job", "Day trip", { task: { state: "admitted" } });
+  mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
+    { type: "branch-start", approved: false, parentThreadId: parent.id, message: taskText }, { type: "text", text: "Here is the route." },
+  ] })]);
+  expect(await firstMessage()).toHaveTextContent(/^From the agent in Trip planningFind a quiet/);
 });
 
 it.each(["failed", "unknown"] as const)("requires explicit recovery for %s with no automatic downgrade", async state => {
@@ -253,7 +331,7 @@ it("scrolls a long branch list instead of squeezing its previews below a full li
   const rows = Array.from({ length: 12 }, (_, i) => ({ ...gardens, id: `route-${i}`, title: `Route ${i}` }));
   mount(rows);
   await userEvent.click(await byName("Show branches (12)"));
-  const list = await screen.findByRole("dialog", { name: "Branches (12)" });
+  const list = await screen.findByRole("dialog", { name: "Branches 12" });
   const body = list.querySelector(".branch-list")!;
   expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
   const previews = body.querySelectorAll(".branch-preview");
@@ -266,10 +344,10 @@ const touch = matchMedia("(pointer: coarse)").matches;
 const layouts = touch ? [{ device: "ipad", width: 744, height: 1133 }, { device: "mobile", width: 390, height: 844 }]
   : [{ device: "desktop", width: 1440, height: 960 }];
 for (const { device, width, height } of layouts) {
-  it.each(["light", "dark"] as const)(`keeps ${device} %s branches accessible through the header, sidebar and timeline`, async scheme => {
+  const view = async (scheme: "light" | "dark") => {
     await commands.emulateColorScheme(scheme);
     await page.viewport(width, height);
-    const capture = async (label: string) => {
+    return async (label: string) => {
       const only = import.meta.env.VITE_BRANCH_SHOT_LABEL;
       if (!shots || (only && only !== label)) return;
       await commands.parkPointer();
@@ -278,6 +356,123 @@ for (const { device, width, height } of layouts) {
         .map(animation => animation.finished.catch(() => undefined)));
       await page.screenshot({ path: `${shots}/${device}-${scheme}-${label}.png` });
     };
+  };
+
+  it.each(["light", "dark"] as const)(`keeps a ${device} %s parent on an ordinary row’s columns, collapsed or expanded, with its branches one level in`, async scheme => {
+    const capture = await view(scheme);
+    const recipes = thread("recipes", "sage", { title: "Weekend recipes", messageCount: 4, updatedAt: at(12), runState: { status: "complete" } });
+    const notes = thread("notes", "sage", { title: "Packing notes", updatedAt: at(50) });
+    const soup = child("r1", "Soup for a cold day", { origin: "user" }, { parentThreadId: recipes.id, runState: { status: "complete" } });
+    const bread = child("r2", "Bread schedule", {}, { parentThreadId: recipes.id, runState: { status: "running" } });
+    const family = [gardens, running, held, soup, bread];
+    const trip = project("travel", "sage", { name: "Autumn travel", conversationCount: 2 });
+    mount(family, parent, transcript, [], [recipes, notes], [trip]);
+    vi.mocked(api.branches).mockImplementation(async id => ({ threads: family.filter(row => row.parentThreadId === id) }));
+    const row = (title: string) => screen.getByRole("button", { name: `Open ${title}` }).closest<HTMLElement>(".thread-item")!;
+    await byName(`Open ${gardens.title}`);
+    const toggle = (title: string) => within(row(title)).getByRole("button", { name: new RegExp(`^\\d+ branches in ${title}`) });
+    const box = (item: Element, selector: string) => item.querySelector(selector)!.getBoundingClientRect();
+    const ordinary = row(other.title);
+    for (const item of [row(recipes.title), row(parent.title), row(notes.title)]) {
+      // Nothing leads the row: the icon column, title edge, stamp and first
+      // line sit exactly where an ordinary conversation puts them.
+      expect(item.firstElementChild).toHaveClass("thread-trigger");
+      expect(item.getBoundingClientRect().left).toBe(ordinary.getBoundingClientRect().left);
+      for (const selector of [".thread-kind", ".thread-title", "time"]) {
+        // The stamp is as wide as its text; its column is the right edge.
+        if (selector !== "time") expect(box(item, selector).left).toBe(box(ordinary, selector).left);
+        else expect(box(item, selector).right).toBe(box(ordinary, selector).right);
+        expect(box(item, selector).top - item.getBoundingClientRect().top)
+          .toBeCloseTo(box(ordinary, selector).top - ordinary.getBoundingClientRect().top, 0);
+      }
+    }
+    const closed = toggle(recipes.title), open = toggle(parent.title);
+    expect(closed).toHaveAccessibleName("2 branches in Weekend recipes, 1 working");
+    expect(closed).toHaveAttribute("aria-expanded", "false");
+    expect(closed).toHaveTextContent(/^2 branches · 1 working$/);
+    expect(open).toHaveAccessibleName("3 branches in Trip planning, 1 working, needs attention");
+    expect(open).toHaveAttribute("aria-expanded", "true");
+    // Open, the branches say it themselves.
+    expect(open).toHaveTextContent(/^3 branches$/);
+    for (const button of [closed, open]) {
+      const item = button.closest(".thread-item")!;
+      expect(box(item, ".branch-summary").left).toBe(box(item, ".thread-title").left);
+      expect(button.getBoundingClientRect().top).toBeGreaterThan(box(item, ".thread-preview").top);
+      expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(touch ? 44 : 24);
+    }
+    expect(screen.queryByRole("button", { name: `Open ${soup.title}` })).toBeNull();
+    const nested = [gardens, running, held].map(branch => row(branch.title));
+    for (const item of nested) {
+      expect(item).toHaveClass("is-branch");
+      expect(box(item, ".thread-title").left).toBe(box(nested[0], ".thread-title").left);
+      expect(item.querySelector(".thread-kind, .route-badge")).toBeNull();
+      expect(item.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    }
+    const step = box(nested[0], ".thread-title").left - box(row(parent.title), ".thread-title").left;
+    expect(step).toBeGreaterThanOrEqual(10);
+    expect(step).toBeLessThanOrEqual(16);
+    expect(row(held.title).querySelector(".thread-preview-text")).toHaveTextContent("Waiting for you");
+    // Until the fleet read answers, running rows stand in as last-known
+    // cards above the list. Any stream event asks for that read.
+    Events.update(notes);
+    await waitFor(() => expect(screen.queryByRole("heading", { name: /^Running/ })).toBeNull());
+    await capture("sidebar-family");
+    // The line is a real button: reachable and operable from the keyboard.
+    toggle(recipes.title).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(toggle(recipes.title)).toHaveAttribute("aria-expanded", "true");
+    expect(row(soup.title)).toHaveClass("is-branch");
+    expect(box(row(soup.title), ".thread-title").left).toBe(box(row(gardens.title), ".thread-title").left);
+    toggle(recipes.title).focus();
+    await userEvent.keyboard(" ");
+    expect(toggle(recipes.title)).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: `Open ${soup.title}` })).toBeNull();
+
+    // A project page draws the same family with the same columns.
+    vi.mocked(api.projects).mockResolvedValue([trip]);
+    vi.mocked(api.projectThreads).mockResolvedValue({ threads: [parent, gardens, running, held, notes].map(member => ({ ...member, projectId: trip.id })) });
+    act(() => store.openProjectById(trip.id));
+    await screen.findByRole("heading", { name: trip.name });
+    const page_ = document.querySelector<HTMLElement>(".project-page")!;
+    const member = (title: string) => within(page_).getByRole("button", { name: `Open ${title}` }).closest<HTMLElement>(".thread-item")!;
+    await waitFor(() => expect(member(gardens.title)).toHaveClass("is-branch"));
+    for (const selector of [".thread-kind", ".thread-title"]) expect(box(member(parent.title), selector).left).toBe(box(member(notes.title), selector).left);
+    expect(member(parent.title).firstElementChild).toHaveClass("thread-trigger");
+    expect(box(member(gardens.title), ".thread-title").left - box(member(parent.title), ".thread-title").left).toBe(step);
+    await capture("project-family");
+    await userEvent.click(within(page_).getByRole("button", { name: /^Back to/ }));
+
+    // Search replaces the tree with flat hits that name their parent.
+    vi.mocked(api.searchThreads).mockResolvedValue({ hits: [
+      { thread: gardens, titleMatch: true, messageMatches: 0 }, { thread: parent, titleMatch: false, messageMatches: 2, snippet: "a garden walk on our day trip" },
+    ], truncated: false });
+    await userEvent.fill(await screen.findByPlaceholderText("Search conversations"), "garden");
+    await screen.findByRole("button", { name: `Open ${gardens.title}, in ${parent.title}, in project ${trip.name}` });
+    expect(document.querySelector(".branch-toggle")).toBeNull();
+    await capture("search-results");
+  }, 20_000);
+
+  it.each(["light", "dark"] as const)(`reads a started ${device} %s branch as a transcript that opens with the agent’s message`, async scheme => {
+    const capture = await view(scheme);
+    const row = child("job", "Explore nearby trails", { task: { state: "admitted" } }, { messageCount: 2, runState: { status: "complete" } });
+    mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
+      { type: "branch-start", approved: true, parentThreadId: parent.id, message: taskText },
+      { type: "text", text: "The river loop is the quietest: twenty minutes from the station, flat, and shaded most of the way. If it rains, the covered arcade walk takes ten minutes and ends at the same café." },
+    ] })]);
+    if (touch) await userEvent.click(await byName(`Open ${row.title}`));
+    const brief = await firstMessage();
+    await screen.findByText(/The river loop is the quietest/);
+    const column = document.querySelector<HTMLElement>(".message-column")!;
+    const edge = column.getBoundingClientRect().left + parseFloat(getComputedStyle(column).paddingLeft);
+    // The origin header and the first message share the column's text edge.
+    expect(brief.getBoundingClientRect().left).toBeCloseTo(edge, 0);
+    expect(screen.getByText("Branched from Trip planning").getBoundingClientRect().left).toBeCloseTo(edge, 0);
+    expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
+    await capture("started-first-message");
+  }, 20_000);
+
+  it.each(["light", "dark"] as const)(`keeps ${device} %s branches accessible through the header, sidebar and timeline`, async scheme => {
+    const capture = await view(scheme);
     mount([gardens, running, preparing, failed, held, child("old", "Earlier itinerary", {}, { archivedAt: at(60) })]);
     await byName(`Open ${gardens.title}`);
     Events.update({ ...gardens, revision: 2 });
@@ -306,24 +501,35 @@ for (const { device, width, height } of layouts) {
     const header = await byName("Show branches (5)");
     if (touch) expect(header.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     await userEvent.click(header);
-    const list = await screen.findByRole("dialog", { name: "Branches (5)" });
+    const list = await screen.findByRole("dialog", { name: "Branches 5" });
     const previews = list.querySelectorAll(".branch-preview");
     expect(previews).toHaveLength(2);
     previews.forEach(expectPreviewLine);
     await capture("header-list");
     await userEvent.click(within(list).getByRole("link", { name: /Garden walking route/ }));
-    await userEvent.click(await screen.findByText(/Carried context/));
+    await userEvent.click(await byName("Carried a recent transcript"));
     await screen.findByText(/You: Can we fit/);
     await capture("origin-expanded");
     act(() => store.selectThread(failed.id));
     await byName("Start empty");
     await capture("failure-choices");
     act(() => store.selectThread(held.id));
-    await byName("Start task");
-    await capture("held-agent-task");
+    const start = await byName("Start");
+    // A quiet 32px outline on every device; touch reaches 6px past each edge.
+    const outline = start.getBoundingClientRect();
+    expect(outline.height).toBe(32);
+    for (const y of [outline.top - 5, outline.bottom + 5]) {
+      expect(document.elementFromPoint(outline.left + outline.width / 2, y) === start).toBe(touch);
+    }
+    if (touch) expect(outline.width).toBeGreaterThanOrEqual(44);
+    await capture("held-first-message");
     act(() => store.selectThread(preparing.id));
     expect(await screen.findByText(/You can send a message once/)).toBeVisible();
     expect(screen.queryByRole("combobox", { name: "Message" })).toBeNull();
+    const progress = (await screen.findByRole("region", { name: "Branch origin" })).querySelector(".branch-progress")!;
+    expect(progress).toHaveTextContent("Writing summary");
+    expect(progress.querySelector(".branch-track")!.getBoundingClientRect().height).toBe(1);
+    await capture("preparing-origin");
   }, 20_000);
 }
 
@@ -474,7 +680,8 @@ it("shows a split family flat until a bounded retry recovers its parent", async 
   Events.update({ ...other, revision: 2 });
   Events.update({ ...other, revision: 3 });
   expect(reads).toHaveBeenCalledTimes(1);
-  const expand = await screen.findByRole("button", { name: "Expand 1 branch in Earlier trip" }, { timeout: 3000 });
+  const expand = await screen.findByRole("button", { name: "1 branch in Earlier trip" }, { timeout: 3000 });
+  expect(expand).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(expand);
   expect((await byName(`Open ${row.title}`)).closest(".thread-item")).toHaveClass("is-branch");
   expect(reads).toHaveBeenCalledTimes(2);
@@ -534,12 +741,12 @@ it("places first-turn branches before the timeline and offers Start after a loca
   mount([row]);
   await screen.findByText(/Can we fit in a garden walk/);
   const link = await card(row);
-  expect(link).toHaveAccessibleName(/Needs input · Start/);
+  expect(link).toHaveAccessibleName(/Couldn’t start/);
   const group = screen.getByRole("region", { name: "Branches before the first completed turn" });
   await waitFor(() => expect(group.nextElementSibling).toHaveAttribute("data-fork-message", "question"));
   await userEvent.click(link);
-  expect(await byName("Start task")).toBeVisible();
-  expect(screen.getByText(/Needs input · the task could not start/)).toBeVisible();
+  expect(await byName("Start")).toBeVisible();
+  expect(screen.getByText("Couldn’t start on its own · waiting for you")).toBeVisible();
   expect(screen.queryByText("Jump to fork point")).toBeNull();
   await userEvent.click(screen.getByRole("link", { name: "Open parent conversation" }));
   expect(await card(row)).toBeVisible();

@@ -10,24 +10,30 @@ export type BranchAction =
 export const canBranch = (thread: ThreadSummary | null): thread is ThreadSummary =>
   !!thread && !thread.archivedAt && !thread.trigger && !thread.parentThreadId && !thread.branch;
 
+export const BRANCH_IDLE = "Idle";
+
+/**
+ * One short status per branch. `quiet` rows draw no dot; an idle branch says
+ * nothing at all on screen and keeps the word for its accessible name.
+ */
 export function branchStatus(thread: ThreadSummary) {
   const branch = thread.branch;
   if (thread.archivedAt) return { tone: "quiet", label: "Archived" };
   if (branch?.state === "pending" || branch?.state === "dispatched") {
-    return { tone: "preparing", label: "Preparing context…" };
+    return { tone: "preparing", label: "Preparing context" };
   }
-  if (branch?.state === "failed" || branch?.state === "unknown") return { tone: "error", label: "Failed · Retry" };
+  if (branch?.state === "failed" || branch?.state === "unknown") return { tone: "error", label: "Context failed" };
   if (threadAwaitingInput(thread)) return { tone: "attention", label: "Needs input" };
-  if (thread.runState.status === "running") return { tone: "running", label: "Agent running" };
+  if (thread.runState.status === "running") return { tone: "running", label: "Working" };
   switch (branch?.task.state) {
-    case "pending": return { tone: "pending", label: "Task queued" };
+    case "pending": return { tone: "quiet", label: "Queued" };
     case "held": return { tone: "attention", label: branch.task.heldReason === "failed_before_dispatch"
-      ? "Needs input · Start" : "Task held · Start" };
-    case "expired": return { tone: "attention", label: "Task expired · Start" };
+      ? "Couldn’t start" : "Waiting for you" };
+    case "expired": return { tone: "attention", label: "Waiting for you" };
     case "uncertain": return { tone: "attention", label: "Start unconfirmed" };
   }
   if (thread.runState.status === "failed") return { tone: "error", label: "Run failed" };
-  return { tone: "quiet", label: "Idle" };
+  return { tone: "quiet", label: BRANCH_IDLE };
 }
 
 export function groupBranches(rows: readonly ThreadSummary[]) {

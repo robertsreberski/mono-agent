@@ -89,16 +89,16 @@ describe("ProjectPage", () => {
     storeMock.current = createStore({ projectMembers: [first, child] });
     const firstVisit = render(<ProjectPage project={web} />);
     expect(screen.queryByRole("button", { name: "Open Second" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Expand 1 branch in First" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 branch in First" }));
     firstVisit.unmount();
     const nextVisit = render(<ProjectPage project={web} />);
     expect(screen.getByRole("button", { name: "Open Second" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Collapse 1 branch in First" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 branch in First" }));
     expect(screen.queryByRole("button", { name: "Open Second" })).toBeNull();
     storeMock.current = createStore({ projectMembers: [first, child], selectedThreadId: child.id });
     nextVisit.rerender(<ProjectPage project={web} />);
     expect(screen.getByRole("button", { name: "Open Second" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Collapse 1 branch in First" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 branch in First" }));
   });
 
   it("shows a parent breadcrumb while a project page lacks its parent row", () => {

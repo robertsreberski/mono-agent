@@ -173,7 +173,7 @@ export function BranchList() {
       <Dialog.Backdrop className="compaction-preview-backdrop" />
       <Dialog.Popup className="compaction-preview-dialog">
         <header className="compaction-preview-header">
-          <Dialog.Title>Branches ({active.length})</Dialog.Title>
+          <Dialog.Title>Branches <span className="branch-dialog-count">{active.length}</span></Dialog.Title>
           <Dialog.Close className="compaction-preview-close" aria-label="Close branches"><Icon name="close" size={18} /></Dialog.Close>
         </header>
         <div className="compaction-preview-body branch-list">
