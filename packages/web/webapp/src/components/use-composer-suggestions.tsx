@@ -32,7 +32,7 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const caret = inputRef.current?.getSelection().end ?? next.length;
     const localLine = next.lastIndexOf("\n", caret - 1) + 1;
     setHighlight(undefined);
-    if (programmatic) setMenu(undefined);
+    if (programmatic || (menu !== undefined && next[menu] !== "/")) setMenu(undefined);
     setEditing({ text: next, scope: context.scope, localLine: programmatic ? undefined : localLine });
   };
   const eligible = editing?.scope === context.scope && editing.text === text;
@@ -41,7 +41,6 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     if (!eligible || composing || selection.start !== selection.end) return null;
     // A tools-menu invocation can be in the middle of prose. Scope its
     // temporary slash token to that position, not to the start of the line.
-    if (menu === selection.start) return { start: menu, end: menu, query: "", trigger: "/" };
     const offset = menu !== undefined && menu < selection.start && text[menu] === "/" ? menu : 0;
     const caret = selection.end - offset;
     const match = detectComposerQuery(text.slice(offset), { start: caret, end: caret }, composing);
@@ -99,8 +98,11 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     } else if (command.id === "reference" && argument) {
       replacement = `web:${argument.value}${/^\s/u.test(text.slice(end)) ? "" : " "}`;
     }
-    const next = input.replaceRange({ start, end }, replacement);
-    const caret = target ?? start + replacement.length;
+    // Remove the separator only for a whole command line, never inline prose.
+    const from = !replacement && text[start - 1] === "\n" && (end === text.length || text[end] === "\n")
+      ? start - 1 : start;
+    const next = input.replaceRange({ start: from, end }, replacement);
+    const caret = target ?? from + replacement.length;
     // A native controlled textarea can defer selection to a frame. Do not
     // pull the caret backwards over characters already typed by then.
     const position = { start: caret, end: caret };
@@ -150,10 +152,12 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     if (!input?.editable || input.composing) return;
     input.focus({ preventScroll: true });
     const pos = input.getSelection().end;
-    const range = { start: pos, end: pos };
-    input.setSelection(range);
+    const next = input.replaceRange({ start: pos, end: pos }, "/");
+    const caret = { start: pos + 1, end: pos + 1 };
+    input.setSelection(caret);
+    input.restoreSelection(caret, { ifFocusedWithText: next });
     setMenu(pos);
-    setEditing({ text: input.text, scope: context.scope });
+    setEditing({ text: next, scope: context.scope, localLine: pos });
     return input.element;
   };
   return { pending, dismiss, openMenu, localEdit, confirmEnter, onKeyDown, setComposing, aria,

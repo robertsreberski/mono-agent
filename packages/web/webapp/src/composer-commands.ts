@@ -3,6 +3,7 @@ import type { IconName } from "./components/Icon";
 import type { ModelSelectorOption } from "./components/model-catalog";
 import { inMarkdownLiteral } from "./conversation-references";
 import { detectSkillQuery, rankSkills } from "./skill-discovery";
+import { relativeTime } from "./components/time";
 import type { SkillInfo } from "./types";
 
 export type CommandId = "model" | "effort" | "window" | "context" | "reset" | "compact" | "stop" | "new" | "skill" | "reference";
@@ -28,7 +29,7 @@ export interface CommandContext {
   readonly overriddenWindow?: boolean | null;
   readonly catalogStates: readonly string[];
   readonly skills: readonly SkillInfo[];
-  readonly references: readonly { readonly id: string; readonly title: string; readonly agent: string }[];
+  readonly references: readonly { readonly id: string; readonly title: string; readonly agent: string; readonly updatedAt?: string }[];
 }
 
 export interface CommandArgument {
@@ -122,20 +123,23 @@ function referenceArguments(ctx: CommandContext, query: string): CommandArgument
     ? ctx.references.filter(row => row.id.toLowerCase().startsWith(prefix))
     : ranked(ctx.references, query, row => [row.title]);
   return matches.slice(0, 40)
-    .map(row => ({ value: row.id, label: row.title || `Conversation ${row.id.slice(0, 8)}`, detail: `${row.agent} · ${row.id}` }));
+    .map(row => ({
+      value: row.id, label: row.title || `Conversation ${row.id.slice(0, 8)}`,
+      detail: row.updatedAt ? `${row.agent} · ${relativeTime(row.updatedAt)}` : row.agent,
+    }));
 }
 
 const slash = { surfaces: ["composer"], triggers: ["/"], aliases: [] } as const;
 export const newConversation: Definition = {
   ...slash, id: "new", label: "New conversation", icon: "new", syntax: "Start a clean conversation", surfaces: ["composer", "palette"],
-  availability: ctx => !ctx.canCreate ? { disabled: "Finish or remove staged work first" } : idle(ctx),
+  availability: ctx => !ctx.canCreate ? { disabled: "Send or remove attachments, quote or recording first" } : idle(ctx),
   execute: actions => actions.create(),
 };
 
 export const commands: readonly Definition[] = [
-  { ...slash, id: "model", label: "Choose model", aliases: ["route"], icon: "spark", syntax: "Try /model son",
+  { ...slash, id: "model", label: "Choose model", aliases: ["route"], icon: "spark", syntax: "Type a name to filter, e.g. /model sonnet",
     availability: route, arguments: modelArguments, execute: (actions, arg) => actions.route("model", arg) },
-  { ...slash, id: "effort", label: "Reasoning effort", aliases: ["thinking"], icon: "bulb", syntax: "Try /effort hi",
+  { ...slash, id: "effort", label: "Reasoning effort", aliases: ["thinking"], icon: "bulb", syntax: "Type a name to filter, e.g. /effort high",
     availability: ctx => route(ctx) !== "enabled" ? route(ctx) : selected(ctx)?.efforts.length ? "enabled" : { disabled: "Not supported by this model" },
     arguments: effortArguments, execute: (actions, arg) => actions.route("effort", arg) },
   { ...slash, id: "context", label: "Context usage", icon: "activity", syntax: "View tokens and cost",
@@ -145,7 +149,7 @@ export const commands: readonly Definition[] = [
     arguments: (ctx, query) => ranked(["Standard", "1M"], query, label => [label]).map(label => ({
       label, value: label, detail: selected(ctx)?.name ?? "", current: !!ctx.context1M === (label === "1M"),
     })), execute: (actions, arg) => actions.route("window", arg) },
-  { ...slash, id: "reset", label: "Reset run overrides", icon: "restore", syntax: "Return to inherited settings",
+  { ...slash, id: "reset", label: "Reset to agent default", icon: "restore", syntax: "Clear this conversation's model, effort and context window",
     availability: ctx => ctx.hasOverride ? idle(ctx) : "hidden", execute: actions => actions.route("reset") },
   { ...slash, id: "compact", label: "Compact context", icon: "refresh", syntax: "Summarize earlier turns",
     availability: ctx => ctx.canCompact ? idle(ctx) : "hidden", execute: actions => actions.compact() },
@@ -224,7 +228,8 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
   const command = commands.find(cmd => cmd.id === input.command && cmd.triggers.includes(input.trigger));
   if (!command) return { rows: [] };
   const state = available(command);
-  if (state === "hidden") return { rows: [], notice: "Unavailable here" };
+  if (state === "hidden") return { rows: [], notice: command.id === "window"
+    ? "This model doesn’t support a 1M context window" : "Model settings aren’t available for this agent" };
   if (command.id === "effort" && state !== "enabled" && !selected(ctx)?.efforts.length) {
     return { rows: [{ command, id: command.id, label: command.label, detail: command.syntax, disabled: state.disabled }] };
   }

@@ -2,6 +2,11 @@ import { useLayoutEffect, useRef } from "react";
 import type { ComposerQuery, Suggestions } from "../../composer-commands";
 import { Icon } from "../Icon";
 
+function markOverflow(list: HTMLElement) {
+  const overflow = String(list.scrollHeight - list.scrollTop > list.clientHeight + 1);
+  if (list.dataset.overflowEnd !== overflow) list.dataset.overflowEnd = overflow;
+}
+
 export function ComposerTriggerPopover({ id, query, rows, notice, active, confirm, dismiss }: Suggestions & {
   readonly id: string;
   readonly query: ComposerQuery;
@@ -36,6 +41,9 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
     else if (selected.bottom > bounds.bottom) element.scrollTop += selected.bottom - bounds.bottom;
   }, [active, query]);
   useLayoutEffect(() => {
+    if (list.current) markOverflow(list.current);
+  }, [rows, notice]);
+  useLayoutEffect(() => {
     const element = list.current;
     const root = element?.closest(".composer-root");
     if (!element || !root) return;
@@ -44,8 +52,12 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
       const available = root.getBoundingClientRect().top - (viewport?.offsetTop ?? 0) - 30;
       element.style.setProperty("--composer-room", `${Math.max(49, available)}px`);
     };
-    const resize = new ResizeObserver(measure);
+    const resize = new ResizeObserver(entries => {
+      if (entries.some(entry => entry.target === root)) measure();
+      markOverflow(element);
+    });
     resize.observe(root);
+    resize.observe(element);
     viewport?.addEventListener("resize", measure);
     measure();
     return () => { resize.disconnect(); viewport?.removeEventListener("resize", measure); };
@@ -57,18 +69,24 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
   const count = `${rows.length} ${skills ? "skill " : ""}suggestion${rows.length === 1 ? "" : "s"} available.`;
   return <div data-slot="composer-trigger-popover" className="composer-trigger-popover" onMouseDown={event => event.preventDefault()}>
     <div role="listbox" aria-label={name} ref={list} id={id} className="composer-trigger-list"
+      onScroll={event => markOverflow(event.currentTarget)}
       data-slot={skills ? "skill-autocomplete-list" : "composer-trigger-list"}>
-      {(notice || !rows.length) && <div className="composer-trigger-empty">{notice ?? `No matching ${name.toLowerCase()}`}</div>}
+      {(notice || !rows.length) && <div className={rows.length ? "composer-trigger-notice" : "composer-trigger-empty"}>
+        {notice ?? `No matching ${name.toLowerCase()}`}
+      </div>}
       {rows.map(({ id: key, command, argument, label, detail, disabled }, index) => (
         <div key={key} role="option" id={`${id}-${index}`} aria-selected={index === active} aria-disabled={!!disabled}
           className="composer-trigger-item" data-slot={skills ? "skill-autocomplete-item" : "composer-trigger-item"}
           onClick={() => { if (!disabled) confirm(key); }}>
           <span className="composer-trigger-item-icon" data-command-icon={command.icon}><Icon name={command.icon} size={16} /></span>
           <span className="composer-trigger-item-copy">
-            <strong>{!argument && `/${command.id} · `}{label}</strong>
-            <small title={detail}>{disabled ?? detail}</small>
+            <strong>{label}</strong>
+            <small title={command.id === "reference" && argument ? `web:${argument.value}` : detail}>
+              {disabled && disabled !== notice ? disabled : detail}
+            </small>
             {!disabled && argument?.reset && <small className="composer-reset-note">{argument.reset}</small>}
           </span>
+          {!argument && <kbd>/{command.id}</kbd>}
           {argument?.availability && <span className="skill-status" data-availability={argument.availability}>
             {argument.availability === "inlined" ? "In prompt" : "On demand"}
           </span>}

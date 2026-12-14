@@ -723,13 +723,14 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
 
       changeComposer(input, "$res");
       expect(await screen.findByRole("option", { name: /\$research/u })).toBeInTheDocument();
-      expect(screen.getByText("1 skill suggestion available.")).toBeInTheDocument();
+      const announcement = screen.getByText("1 skill suggestion available.");
+      expect(announcement).toHaveAttribute("aria-live", "polite");
       expect(fireEvent.keyDown(input, { key: "Escape", code: "Escape" })).toBe(false);
       await flushAnimationFrames();
       await waitFor(() => expect(screen.queryByRole("listbox", { name: "Skills" })).not.toBeInTheDocument());
 
       expect(screen.queryByRole("listbox", { name: "Skills" })).not.toBeInTheDocument();
-      expect(document.querySelector('[role="status"][aria-live="polite"]')).toBeNull();
+      expect(announcement).not.toBeInTheDocument();
       expect(runtime.thread.composer.getState().text).toBe("$res");
       expect(sendTurn).not.toHaveBeenCalled();
     } finally {

@@ -752,7 +752,7 @@ describe("Conversation PDF export", () => {
     await screen.findByRole("menuitem", { name: "Export as PDF" }); await shot("menu");
     await userEvent.click(screen.getByRole("menuitem", { name: "Export as PDF" }));
     await screen.findByText("Exporting PDF…");
-    expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite"); await shot("pending");
+    expect(screen.getByRole("status", { busy: true })).toHaveAttribute("aria-live", "polite"); await shot("pending");
     await act(async () => resolve({ blob: new Blob(["%PDF-fixture"], { type: "application/pdf" }), filename: "garden.pdf" }));
     const fallback = await screen.findByRole("link", { name: "Download PDF" });
     expect(fallback).toHaveAttribute("download", "garden.pdf");

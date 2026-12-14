@@ -262,6 +262,7 @@ function ConversationTitle({ reference }: { readonly reference: CopyReference | 
       </button>
       {reference && (
         <button type="button" className="icon-button copy-reference" aria-label="Copy conversation reference"
+          data-feedback={reference.feedback ?? undefined}
           title={reference.feedback ?? "Copy conversation reference"} onClick={reference.copy}>
           <Icon name={reference.feedback === "Copied" ? "check" : reference.feedback ? "alert" : "copy"} size={15} />
         </button>
@@ -667,7 +668,9 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           </div>
           <div className="chat-title-row">
             <ConversationTitle reference={reference} />
-            <span className="sr-only" aria-live="polite">{reference?.feedback}</span>
+            <span className="sr-only" role="status" aria-live="polite">
+              {reference?.feedback === "Copied" ? "Reference copied" : reference?.feedback}
+            </span>
             <span className={`chat-status is-${statusTone}`}>
               <i />
               {status}

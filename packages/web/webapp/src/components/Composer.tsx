@@ -239,10 +239,13 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
     skills: store.skillRegistry.status === "ready" ? store.skillRegistry.items : [],
     get references() {
       const summaries = store.listThreadReferences?.() ?? store.threads ?? [];
-      return summaries.filter(thread => isConversationId(thread.id)).map(thread => ({
-        id: thread.id, title: thread.title,
-        agent: store.agents.find(agent => agent.sourceId === thread.sourceId)?.label ?? thread.sourceId,
-      }));
+      const currentId = selectedThreadId?.toLowerCase();
+      return summaries.filter(thread => isConversationId(thread.id) && thread.id.toLowerCase() !== currentId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map(thread => ({
+          id: thread.id, title: thread.title, updatedAt: thread.updatedAt,
+          agent: store.agents.find(agent => agent.sourceId === thread.sourceId)?.label ?? thread.sourceId,
+        }));
     },
   };
   const routes = useComposerRoutes(store, context, run);
@@ -315,8 +318,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
           <div className="composer-toolbar">
             <div className="composer-tools">
               {(canUpload || computer.menuItem || agentEntryMenu || ready) && <AttachmentMenu onCommands={ready ? suggestions.openMenu : undefined} trigger={trigger} canUpload={canUpload && !voiceBusy}>
-                {computer.menuItem}
-                {agentEntryMenu}
+                {(computer.menuItem || agentEntryMenu) && <>{computer.menuItem}{agentEntryMenu}</>}
               </AttachmentMenu>}
               {!voiceBusy && <SkillBrowser
                 triggerRef={browseRef}

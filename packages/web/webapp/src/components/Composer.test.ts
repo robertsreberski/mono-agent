@@ -31,7 +31,8 @@ describe("composer registry", () => {
     expect(show("/effort hi").rows.map(row => row.label)).toEqual(["High", "Extra high"]);
     expect(show("/effort unknown")).toMatchObject({ notice: "Not supported by this model", rows: expect.any(Array) });
     expect(show("/effort hi", { model: "vendor:1" }).rows[0]?.disabled).toBe("Not supported by this model");
-    expect(show("/window ", { model: "vendor:1" }).rows).toEqual([]);
+    expect(show("/window 1M", { model: "vendor:1" })).toMatchObject({ rows: [], notice: "This model doesn’t support a 1M context window" });
+    expect(show("/model son", { hasSettings: false }).notice).toBe("Model settings aren’t available for this agent");
   });
   it("uses titles for @ prose and only explicit prefixes for conversation IDs", () => {
     const references = [{ id: "10abcdee-1111-4000-8000-111111111111", title: "Meeting notes", agent: "Garden" }];
@@ -59,7 +60,7 @@ describe("composer registry", () => {
     }
     expect(show("/stop", { running: true, voiceBusy: true }).rows[0]?.disabled).toBeTruthy();
     expect(show("/stop").rows).toEqual([]);
-    expect(show("/new", { canCreate: false }).rows).toMatchObject([{ id: "new", disabled: expect.any(String) }]);
+    expect(show("/new", { canCreate: false }).rows).toMatchObject([{ id: "new", disabled: "Send or remove attachments, quote or recording first" }]);
   });
   it("rejects stale selections, catalog removals, run starts and invalid undo snapshots", () => {
     const input = detect("/model son")!;

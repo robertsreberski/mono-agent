@@ -247,11 +247,13 @@ it("copies the selected conversation from the header and actions without changin
     expect(copy.tabIndex).toBe(0);
     fireEvent.click(copy);
     expect(writeText).toHaveBeenCalledWith(`web:${selected.id}`);
-    expect(await screen.findByText("Copied")).toHaveAttribute("aria-live", "polite");
+    expect(await screen.findByText("Reference copied")).toHaveAttribute("aria-live", "polite");
+    expect(copy).toHaveAttribute("data-feedback", "Copied");
     fireEvent.click(screen.getByRole("button", { name: "Conversation actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy reference" }));
     expect(writeText).toHaveBeenNthCalledWith(2, `web:${selected.id}`);
     expect(await screen.findByText("Copy failed")).toHaveAttribute("aria-live", "polite");
+    expect(copy).toHaveAttribute("data-feedback", "Copy failed");
     expect(store.renameThread).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: selected.title }));
     const input = screen.getByRole("textbox", { name: "Conversation title" });

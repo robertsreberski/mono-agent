@@ -383,7 +383,10 @@ export default defineConfig({
           browser: "chromium",
           name: "chromium-composer-touch",
           include: ["src/components/ComposerCommands.browser.test.tsx"],
-          exclude: ["src/**/!(ComposerCommands).browser.test.tsx"],
+          // Opt-in mobile shell captures need genuine coarse pointer CSS too.
+          exclude: [process.env.VITE_REFERENCE_SHOTS
+            ? "src/**/!(ComposerCommands|ConversationSwitch).browser.test.tsx"
+            : "src/**/!(ComposerCommands).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
             userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/153.0.0.0 Mobile Safari/537.36" },
         },

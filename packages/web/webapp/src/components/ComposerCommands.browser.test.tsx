@@ -1,11 +1,12 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { useAssistantRuntime } from "@assistant-ui/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api } from "../api";
+import { api, uploadContent } from "../api";
 import { resetComposerDraft } from "../composer-draft";
 import { WebRuntimeProvider } from "../runtime";
 import { composerEditor, composerValue } from "../test/composer-input";
-import { agent, thread, uploadLimits } from "../test/fixtures";
+import { agent, attachment, thread, uploadLimits } from "../test/fixtures";
 import { ModelChangeNotice, RunSettings } from "./Chat";
 import { Composer } from "./Composer";
 import "../styles.css";
@@ -18,8 +19,19 @@ vi.mock("../console-store", async original => ({
   ...await original<typeof import("../console-store")>(), useConsoleStore: () => mock.store, useUploadLimits: () => uploadLimits,
 }));
 vi.mock("../api", async original => ({
-  ...await original<typeof import("../api")>(), api: { compactThread: vi.fn(), threadUsage: vi.fn() },
+  ...await original<typeof import("../api")>(), api: { compactThread: vi.fn(), threadUsage: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn() },
+  uploadContent: vi.fn(),
 }));
+// Exercise the selector contract's disabled state even though the ordinary
+// conversation shortlist doesn't currently return unavailable rows.
+vi.mock("./model-catalog", async original => {
+  const actual = await original<typeof import("./model-catalog")>();
+  const buildSelectorModels: typeof actual.buildSelectorModels = options => actual.buildSelectorModels(options)
+    .map(row => row.id === "sample:retired" ? { ...row, unavailableReason: "No longer offered by this provider" } : row);
+  return { ...actual, buildSelectorModels };
+});
+let runtime: NonNullable<ReturnType<typeof useAssistantRuntime>>;
+function RuntimeProbe() { runtime = useAssistantRuntime()!; return null; }
 const first = "sample:atlas";
 const second = "sample:sonnet";
 const reference = thread("aaaaaaaa-0000-4000-8000-111111111111", "garden", { title: "Planting calendar" });
@@ -47,12 +59,14 @@ function mount(overrides: Record<string, unknown> = {}) {
     setModel: vi.fn(), setEffort: vi.fn(), setContext1M: vi.fn(), resetRunOverride: vi.fn(), restoreRunOverride: vi.fn(),
     ensureProviderCatalog: vi.fn(), catalogByProvider: {},
     skillRegistry: { status: "ready", items: [{ name: "plan", reference: "$plan", description: "Sketch a plan", availability: "inlined" }], total: 1 },
+    selectThread: vi.fn(),
     resolveThreadReference: (id: string) => id === reference.id ? reference : undefined,
     sendSubmission: vi.fn().mockResolvedValue(undefined), cancelTurn: vi.fn().mockResolvedValue(undefined),
     createThread: vi.fn().mockResolvedValue(undefined), ...overrides,
   };
   mock.store = store;
   const view = () => <WebRuntimeProvider>
+    <RuntimeProbe />
     <div data-testid="composer-surround" style={{ minHeight: "100dvh", padding: 12, display: "flex", alignItems: "end" }}>
       <Composer runSettings={RunSettings} notice={<ModelChangeNotice />} />
     </div>
@@ -77,25 +91,40 @@ afterEach(async () => {
   if (shots) { await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); }
 });
 
+async function capture(name: string) {
+  if (!shots) return;
+  await commands.emulateReducedMotion("reduce");
+  for (const scheme of ["light", "dark"] as const) {
+    await commands.emulateColorScheme(scheme);
+    await waitFor(() => expect(matchMedia(`(prefers-color-scheme: ${scheme})`).matches).toBe(true));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await page.screenshot({ path: `${shots}/commands-${width}-${name}-${scheme}.png` });
+  }
+}
+
 it("selects a route inline with Enter or a real tap, retains the prompt, and offers exact Undo", async () => {
   const { input, store, fill, update } = mount();
-  async function capture(name: string) {
-    if (!shots) return;
-    await commands.emulateReducedMotion("reduce");
-    for (const scheme of ["light", "dark"] as const) {
-      await commands.emulateColorScheme(scheme);
-      await waitFor(() => expect(matchMedia(`(prefers-color-scheme: ${scheme})`).matches).toBe(true));
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      await page.screenshot({ path: `${shots}/commands-${width}-${name}-${scheme}.png` });
-    }
-  }
+  const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement();
   await fill("Plan a garden\n/");
   const list = await screen.findByRole("listbox", { name: "Commands" });
   expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
   expect(list.getBoundingClientRect().bottom).toBeLessThan(input.getBoundingClientRect().top);
   expect(input).toHaveAttribute("aria-controls", list.id);
   for (const row of screen.getAllByRole("option")) expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  expect(list.scrollHeight).toBeLessThanOrEqual(list.clientHeight);
+  expect(screen.getByRole("option", { name: /Reference conversation/u })).toHaveTextContent("/reference");
   await capture("list");
+  // Model the available height above a raised keyboard, not an OS keyboard.
+  const surround = screen.getByTestId("composer-surround");
+  surround.style.minHeight = "440px";
+  surround.style.setProperty("--app-viewport-height", "440px");
+  await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "true"));
+  expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
+  await capture("list-reduced-height");
+  surround.style.minHeight = "100dvh";
+  surround.style.removeProperty("--app-viewport-height");
+  await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
   store.ensureProviderCatalog.mockClear();
   await userEvent.keyboard("model{Enter}son");
   const option = await screen.findByRole("option", { name: /Sonnet/u });
@@ -106,17 +135,35 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   await userEvent.keyboard("{Control>}{Enter}{/Control}");
   expect(store.setModel).not.toHaveBeenCalled();
   await capture("model");
+  if (shots) {
+    for (const theme of ["ocean", "plum", "terracotta"]) {
+      document.documentElement.dataset.consoleTheme = theme;
+      try { await capture(`model-${theme}`); }
+      finally { delete document.documentElement.dataset.consoleTheme; }
+    }
+  }
   if (touch) await commands.tapSuggestion();
   else await userEvent.keyboard("{Enter}");
   expect(store.setModel).toHaveBeenCalledWith(second);
-  expect(composerValue(input)).toBe("Plan a garden\n");
+  expect(composerValue(input)).toBe("Plan a garden");
   expect(input).toHaveFocus();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("listbox")).toBeNull();
   expect(screen.getByRole("button", { name: "Model and reasoning effort" })).toHaveTextContent(/Sonnet/u);
-  expect(screen.getByRole("status")).toHaveTextContent("Sonnet · Resets effort and context window");
+  expect(status).toBeInTheDocument();
+  expect(status).toHaveTextContent("Model: Sonnet · effort and context window reset");
   await capture("confirmation");
-  await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+  const undo = screen.getByRole("button", { name: "Undo" });
+  expect(undo.getBoundingClientRect().height).toBe(touch ? 44 : 28);
+  if (shots) {
+    await userEvent.hover(undo);
+    await capture("undo-hover");
+    await commands.parkPointer();
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(undo).toHaveFocus();
+    await capture("undo-focus");
+  }
+  await userEvent.click(undo);
   expect(store.restoreRunOverride).toHaveBeenCalledWith(previous);
   await fill("See @plant");
   expect(await screen.findByRole("option", { name: /Planting calendar.*GARDEN/u })).toBeVisible();
@@ -128,6 +175,8 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   update({ selectedThread: { ...selected, runState: { status: "running", id: "turn" } } });
   await fill("/effort hi");
   expect(await screen.findByRole("option", { name: /High/u })).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByText("Available after this response")).toHaveClass("composer-trigger-notice");
+  expect(screen.getByRole("option")).toHaveTextContent("Sonnet");
   await capture("effort-disabled");
   await userEvent.keyboard("{Enter}");
   expect(store.setEffort).not.toHaveBeenCalled();
@@ -169,10 +218,17 @@ it("does not substitute unsupported reasoning and uses the selected model’s ex
 it("opens commands from tools and routes window, reset, new and stop without a submission", async () => {
   const { input, fill, store, update } = mount();
   await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Commands" }));
+  const command = await screen.findByRole("menuitem", { name: "Commands" });
+  expect(screen.queryByRole("separator")).toBeNull();
+  await capture("tools");
+  await userEvent.click(command);
   expect(await screen.findByRole("listbox", { name: "Commands" })).toBeVisible();
   await waitFor(() => expect(input).toHaveFocus());
+  expect(composerValue(input)).toBe("/");
+  await userEvent.keyboard("model son");
+  expect(screen.getByRole("option")).toHaveTextContent("Sonnet");
   await userEvent.keyboard("{Escape}");
+  await fill("");
   await fill("/window st");
   await userEvent.keyboard("{Enter}");
   expect(store.setContext1M).toHaveBeenCalledWith(false);
@@ -204,9 +260,10 @@ it.each(["context", "compact"])("reuses the context display for /%s", async comm
   const { fill, store } = mount();
   await fill(`/${command}`);
   await userEvent.keyboard("{Enter}");
-  expect(await screen.findByRole("dialog", { name: "Context usage" })).toBeVisible();
+  const dialog = await screen.findByRole("dialog", { name: "Context usage" });
+  expect(dialog).toBeVisible();
   if (command === "compact") {
-    expect(await screen.findByRole("status")).toHaveTextContent("Compacted.");
+    expect(await within(dialog).findByRole("status")).toHaveTextContent("Compacted.");
     expect(api.compactThread).toHaveBeenCalledExactlyOnceWith(selected.id);
   } else expect(api.compactThread).not.toHaveBeenCalled();
   expect(store.sendSubmission).not.toHaveBeenCalled();
@@ -438,4 +495,142 @@ it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea" || !navigator.userA
   expect(composerValue(input)).toBe(`${text}\n`);
   expect(store.setModel).not.toHaveBeenCalled();
   expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("filters from a tools slash inserted at the caret without replacing the draft", async () => {
+  const { input, fill, store } = mount();
+  await fill("North bed");
+  composerEditor(input).setSelection({ start: 5, end: 5 });
+  await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Commands" }));
+  await screen.findByRole("listbox", { name: "Commands" });
+  expect(composerValue(input)).toBe("North/ bed");
+  await userEvent.keyboard("effort hi{Enter}");
+  expect(store.setEffort).toHaveBeenCalledWith("high");
+  expect(composerValue(input)).toBe("North bed");
+});
+
+it("lists other conversations by recency, reserving their IDs for tooltips", async () => {
+  const current = { ...selected, id: "bbbbbbbb-1111-4000-8000-222222222222" };
+  const recent = thread("cccccccc-2222-4000-8000-333333333333", "garden", { title: "Seed catalog", updatedAt: "2027-01-02T10:00:00Z" });
+  const { fill } = mount({ selectedThread: current, selectedThreadId: current.id, threads: [reference, current, recent] });
+  await fill("@");
+  const options = screen.getAllByRole("option");
+  expect(options).toHaveLength(2);
+  expect(options[0]).toHaveTextContent("Seed catalog");
+  expect(options[0]).toHaveTextContent("GARDEN ·");
+  expect(options[0]).not.toHaveTextContent(recent.id);
+  expect(screen.getByTitle(`web:${recent.id}`)).toBeVisible();
+});
+
+it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("pauses the remaining Undo time across hover and focus", async () => {
+  const { fill, input } = mount();
+  await fill("/effort hi");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    fireEvent(input, new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true }));
+    const undo = screen.getByRole("button", { name: "Undo" });
+    const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+    advance(3000);
+    fireEvent.pointerOver(undo, { pointerType: "mouse" });
+    advance(9000);
+    expect(undo).toBeInTheDocument();
+    act(() => undo.focus());
+    fireEvent.pointerOut(undo, { pointerType: "mouse" });
+    advance(9000);
+    expect(undo).toBeInTheDocument();
+    act(() => undo.blur());
+    advance(4999);
+    expect(undo).toBeInTheDocument();
+    advance(1);
+    expect(undo).not.toBeInTheDocument();
+  } finally { vi.useRealTimers(); }
+});
+
+it("distinguishes no matches, supported choices, skills and running commands", async () => {
+  const { fill, update } = mount();
+  await fill("/effort ");
+  expect(screen.getByText("Current")).toBeVisible();
+  await capture("effort");
+  await fill("/effort xyz");
+  expect(screen.getByText("Not supported by this model")).toBeVisible();
+  await capture("effort-unsupported");
+  await fill("/window ");
+  expect(screen.getByRole("listbox")).toHaveAccessibleName("Context window");
+  await capture("window");
+  await fill("/zzz");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await capture("no-command");
+  await fill("@zzz");
+  expect(screen.getByText("No matching conversations")).toBeVisible();
+  await capture("no-conversation");
+  await fill("/model zzz");
+  expect(screen.getByText("No matching models")).toBeVisible();
+  await capture("no-model");
+  await fill("$");
+  expect(screen.getByRole("listbox")).toHaveAccessibleName("Skills");
+  await capture("skills");
+  update({ selectedThread: { ...selected, runState: { id: "turn", status: "running" } } });
+  await fill("/");
+  const list = screen.getByRole("listbox");
+  expect(screen.getByRole("option", { name: /Stop response/u })).toHaveAttribute("aria-disabled", "false");
+  expect(list).toHaveAttribute("data-overflow-end", "true");
+  await capture("list-running");
+  list.scrollTop = list.scrollHeight;
+  await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
+});
+
+it("renders a loading catalog with an unavailable choice and wraps a long confirmation", async () => {
+  const label = "Canopy · Extended reasoning for landscape and garden planning";
+  const catalog = [
+    { id: "canopy", name: label, provider: "sample", providerLabel: "Garden" },
+    { id: "retired", name: "Orchard", provider: "sample", providerLabel: "Garden" },
+  ];
+  const { fill, update } = mount({ catalogByProvider: { sample: { status: "loading", models: catalog } } });
+  await fill("/model ");
+  expect(screen.getByText("Loading models…")).toBeVisible();
+  expect(screen.getByText("Current")).toBeVisible();
+  expect(screen.getByRole("option", { name: /Orchard/u })).toHaveAttribute("aria-disabled", "true");
+  await capture("model-catalog");
+  await fill("/model canopy");
+  await userEvent.keyboard("{Enter}");
+  expect(screen.getByRole("status")).toHaveTextContent(label);
+  await capture("confirmation-long");
+  update({ modelOptions: [second] });
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  await capture("confirmation-no-undo");
+});
+
+it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("anchors Open above staged content and the confirmation", async () => {
+  vi.mocked(api.deleteUpload).mockResolvedValue(undefined);
+  vi.mocked(api.createUpload).mockResolvedValue(attachment("garden", { name: "Beds.md", contentType: "text/markdown" }));
+  vi.mocked(uploadContent).mockImplementation(async value => ({ ...value, uploaded: true }));
+  const { input, fill } = mount();
+  const composer = runtime.thread.composer;
+  await act(async () => {
+    await composer.addAttachment(new File(["Plan"], "Beds.md", { type: "text/markdown" }));
+    composer.setQuote({ messageId: "garden", text: "Leave room for herbs by the path." });
+  });
+  await fill(`See web:${reference.id}\n/effort high`);
+  await userEvent.keyboard("{Enter}");
+  await userEvent.click(await within(input).findByText(reference.title));
+  const open = await screen.findByRole("button", { name: `Open ${reference.title}` });
+  const root = input.closest(".composer-root")!;
+  expect(open.offsetParent).toBe(root);
+  expect(open.getBoundingClientRect().bottom).toBeLessThan(root.getBoundingClientRect().top);
+  expect(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Remove quote" })).toBeVisible();
+  expect(screen.getByText("Beds.md")).toBeVisible();
+  await capture("open-staged");
+});
+
+it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("truncates a long title and wraps a reference without widening the draft", async () => {
+  const title = "Spring and summer planting plan for the northern garden and the courtyard";
+  const { input, fill } = mount({ resolveThreadReference: (id: string) => id === reference.id ? { id, title } : undefined });
+  await fill(`For the north bed, see web:${reference.id} and web:dddddddd-3333-4000-8000-444444444444.`);
+  const chip = await within(input).findByText(title);
+  expect(chip.scrollWidth).toBeGreaterThan(chip.clientWidth);
+  expect(input.scrollWidth).toBeLessThanOrEqual(input.clientWidth);
+  expect(within(input).getByText("Conversation dddddddd")).toBeVisible();
+  await capture("wrap");
 });

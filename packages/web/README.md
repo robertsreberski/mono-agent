@@ -1090,7 +1090,8 @@ final answer use the normal streamed Activity UI. A private SQLite claim makes
 completed replays idempotent across restart and treats an accepted-but-unsettled
 claim as ambiguous instead of risking a duplicate agent turn.
 
-Type `/` at the start of a line or choose **Add files and tools → Commands**.
+Type `/` at the start of a line or choose **Add files and tools → Commands**
+for a `/` at the caret, then type to filter.
 Use the arrows to move, Enter, Tab or a tap to choose, and Escape or a tap
 outside the composer to close. Backspace over the argument separator to
 return to commands. A pending slash choice blocks **Send**; dismiss it to
@@ -1100,19 +1101,20 @@ keeps the surrounding draft and never sends it.
 - Type `/model son` or `/effort hi` and press Enter or tap a result to change
   the next turn directly. The choices use the toolbar’s model catalog and
   supported reasoning levels. A model row warns when switching clears the
-  effort or context window. **Undo** briefly restores the previous overrides.
-  Settings are unavailable during a response.
+  effort or context window. For eight seconds after a change, **Undo** can
+  restore the previous overrides. Hovering over the confirmation or focusing
+  **Undo** pauses the timer. Settings are unavailable during a response.
 - `/context` shows usage and cost. `/window` chooses Standard or 1M on
   supported models. `/reset` returns to inherited settings. `/compact` uses
   the context display’s manual compaction action when available.
 - `/stop` stops a running response, not a recording. `/new` starts a clean
   conversation when idle and there is no staged work to lose.
 - Type `@` after whitespace or at the start of a line (or use `/reference`)
-  to search loaded conversations by title. Use `web:` or at least eight hex
-  digits to match an ID prefix. Enter accepts an exact title or a title
-  prefix of at least three characters. For weaker matches, use arrows or a
-  tap. Selection inserts a `web:<uuid>` reference without opening the
-  conversation or changing agents.
+  to search other loaded conversations by title, most recent first. Use
+  `web:` or at least eight hex digits to match an ID prefix. Enter accepts
+  an exact title or a title prefix of at least three characters. For weaker
+  matches, use arrows or a tap. Selection inserts a `web:<uuid>` reference
+  without opening the conversation or changing agents.
 
 `/skill` opens **Browse skills**. Typing `$` opens deterministic name/description autocomplete for usable skills from
 the active agent's live registry. The adjacent browse control also shows

@@ -9,6 +9,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { composerDocument, composerSchema, editorSelection, projectReferences, rawSelection } from "../composer-document";
 import { adjacentReference, beforeInput, composerKeys, copySelection, insertLineBreak, replaceText } from "../composer-editing";
 import { registerComposerInput, type ComposerInputHandle } from "../composer-input";
+import { Icon } from "./Icon";
 import type { ComposerInputProps } from "./ComposerInput";
 
 type Bridge = ComposerInputProps & {
@@ -305,9 +306,12 @@ export function RichComposerInput(props: ComposerInputProps) {
     view.focus();
   }}>
     <div ref={host} id="composer-input" className="composer-field composer-input" role="combobox"
+      onScroll={({ currentTarget }) => currentTarget.toggleAttribute("data-scrolled", currentTarget.scrollTop > 0)}
       aria-label="Message" aria-autocomplete="list" aria-expanded={false}
       aria-placeholder={props.placeholder} aria-disabled={isDisabled} {...props.suggestions?.aria} />
     {target && props.selectThread && <button className="composer-reference-open" type="button"
-      onClick={() => props.selectThread?.(target.id)}>Open {targetTitle}</button>}
+      onClick={() => props.selectThread?.(target.id)}>
+      <Icon name="threads" size={13} /><span>Open {targetTitle}</span>
+    </button>}
   </div>;
 }

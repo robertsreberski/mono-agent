@@ -3,6 +3,8 @@ import type { CommandActions, CommandContext } from "../composer-commands";
 import type { StoredRunPreference, useConsoleStore } from "../console-store";
 import type { useRunControls } from "./run-controls";
 
+const undoDuration = 8_000;
+
 interface RouteChange {
   readonly scope: string;
   readonly revision: number;
@@ -41,17 +43,31 @@ export function useComposerRoutes(store: ReturnType<typeof useConsoleStore>, con
     // A temporarily incompatible catalog must not resurrect stale Undo later.
     if (current && !available) invalidate(last.revision);
   }, [current, available, last, store.runOverride]);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || (available && focused);
+  const remaining = useRef(undoDuration);
+  useEffect(() => {
+    remaining.current = undoDuration;
+    if (!last) { setHovered(false); setFocused(false); }
+  }, [last]);
   useEffect(() => {
     if (!last) return;
     if (!current) { setLast(undefined); return; }
-    const timer = window.setTimeout(() => setLast(undefined), 8_000);
-    return () => window.clearTimeout(timer);
-  }, [last, current]);
+    if (paused) return;
+    const started = performance.now();
+    const timer = window.setTimeout(() => setLast(undefined), remaining.current);
+    return () => {
+      window.clearTimeout(timer);
+      remaining.current -= performance.now() - started;
+    };
+  }, [last, current, paused]);
 
   const route: CommandActions["route"] = (id, arg) => {
     if (!run) return;
-    const prefix = { model: "Model", effort: "Effort", window: "Context window", reset: "Run overrides reset" }[id];
-    const label = arg ? `${prefix}: ${arg.label}${arg.reset ? ` · ${arg.reset}` : ""}` : prefix;
+    const prefix = { model: "Model", effort: "Effort", window: "Context window", reset: "Reset to agent default" }[id];
+    const reset = arg?.reset ? ` · ${arg.reset.replace(/^Resets /u, "")} reset` : "";
+    const label = arg ? `${prefix}: ${arg.label}${reset}` : prefix;
     // These are optimistic selections, not a claim that a PATCH has landed.
     // Any other toolbar write or failed request advances the store revision.
     setLast({ scope: context.scope, revision: store.runOverrideRevision + 1, previous: store.runOverride,
@@ -61,10 +77,13 @@ export function useComposerRoutes(store: ReturnType<typeof useConsoleStore>, con
     else if (arg && id === "effort") run.setEffort(arg.value);
     else if (arg && id === "window") run.setContext1M(arg.value === "1M");
   };
-  return { route, clear: () => setLast(undefined), feedback: current && last && (
-    <div className="composer-route-feedback">
-      <span role="status" aria-live="polite">{last.label}</span>
-      {available && <button type="button" onClick={() => {
+  return { route, clear: () => setLast(undefined), feedback: (
+    <div className={current ? "composer-route-feedback" : "sr-only"}
+      onPointerEnter={event => { if (event.pointerType !== "touch") setHovered(true); }}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+      <span role="status" aria-live="polite">{current && last.label}</span>
+      {available && last && <button type="button" onClick={() => {
         if (canUndoRoute(context, last, store.runOverrideRevision)) store.restoreRunOverride(last.previous);
         setLast(undefined);
       }}>Undo</button>}
