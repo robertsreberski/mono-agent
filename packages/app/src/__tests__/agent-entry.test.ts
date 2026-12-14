@@ -272,6 +272,45 @@ describe("the agent-started Browser's command", () => {
     vi.restoreAllMocks();
   });
 
+  it("serializes Chrome helpers through completion, gates again after a wait and never exports a shell grant", async () => {
+    const steps: string[] = [];
+    const { browserCli } = await ownCopy(steps);
+    vi.spyOn(BrowserCliSession, "checkVersion").mockResolvedValue({ state: "compatible", version: BUNDLED_AGENT_BROWSER_VERSION });
+    const metadata = metadataFor({ agentEntry: { schema: 2, browser: "choice" } });
+    let stopped = false;
+    let release!: () => void;
+    const wait = new Promise<Record<string, unknown>>(resolve => { release = () => resolve({ connected: true }); });
+    const describe = vi.fn(() => wait);
+    const revoke = vi.fn(async () => {});
+    const extension = createAgentEntryRuntimeExtension({ sourceId: scope.sourceId, config, workspace: dir, browserCli,
+      policy: { allowedTools: ["*"], disallowedTools: ["BrowserHandoff"] },
+      createClient: async () => ({ status: "connected", endpoint: "ws://127.0.0.1:1234/example", group: { title: "Example" },
+        describe, revoke, handoff: async () => "done" as const }),
+    });
+    await operator(async (_scope, step) => {
+      steps.push(step.phase);
+      if (stopped) throw new Error("Stopped");
+    }).arm!({ ...scope, version: 2, browser: "choice" }, metadata, async () => {
+      const bound = await extension(input(metadata));
+      const client = new Client({ name: "agent-entry-test", version: "1" });
+      try {
+        expect(bound.runtimeOptions).not.toHaveProperty("toolEnvironment");
+        const spec = (bound.runtimeOptions?.mcpServers as Record<string, { url: string }>)[SHARED_BROWSER_MCP_SERVER_NAME]!;
+        await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
+        expect((await client.listTools()).tools.map(t => t.name)).toEqual(["Browser", "BrowserStatus"]);
+        const status = () => client.callTool({ name: "BrowserStatus", arguments: {} });
+        const both = Promise.all([status(), status()]);
+        await vi.waitFor(() => expect(describe).toHaveBeenCalledOnce());
+        stopped = true;
+        release();
+        expect((await both).filter(item => item.isError)).toHaveLength(1);
+        expect(describe).toHaveBeenCalledOnce();
+        expect(revoke).toHaveBeenCalledOnce();
+        expect(steps.filter(step => step !== "locate")).toEqual(["claim", "activate", "bind", "use", "use", "abandon"]);
+      } finally { await client.close(); await bound.cleanup?.(); }
+    }, () => undefined);
+  });
+
   it("declares nothing to resolve: the copy is not even located until a start the console allowed", async () => {
     const steps: string[] = [];
     const { bundled, browserCli } = await ownCopy(steps);
@@ -301,7 +340,7 @@ describe("the agent-started Browser's command", () => {
     const { browserCli } = await ownCopy(steps);
     vi.spyOn(BrowserCliSession, "checkVersion").mockImplementation(async () => { steps.push("version"); return { state: "compatible", version: BUNDLED_AGENT_BROWSER_VERSION }; });
     expect(await callBrowser(steps, { browserCli, refuse: "bind:browser" })).toMatchObject({ error: "browser_access_ended" });
-    expect(steps).toEqual(["claim", "activate:browser", "locate", "version", "bind:browser", "abandon:browser"]);
+    expect(steps).toEqual(["claim", "activate:browser", "locate", "version", "locate", "bind:browser", "abandon:browser"]);
   });
 
   it.each([["agent-browser"], ["/opt/example/bin/agent-browser"]])("keeps a configured %s exclusive: no copy, no version check", async (browserCommand) => {

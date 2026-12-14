@@ -30,7 +30,8 @@ describe("agent access projection", () => {
     expect(agentAccessFor(thread("chat-two", "desk", { runState: { status: "running", id: "turn-two" }, agentAccess: active } as never))).toEqual(active);
   });
 
-  it("names agent origin compactly, browser-neutral and isolated-only", () => {
+  it("distinguishes Chrome, isolated and computer origins", () => {
+    expect(agentAccessText({ turnId: "t", revision: 1, chrome: { state: "active", origin: "agent" } })).toBe("Agent using Chrome");
     expect(agentAccessText({ turnId: "t", revision: 1, browser: { state: "starting", origin: "agent" } })).toBe("Agent starting an isolated browser");
     expect(agentAccessText({ turnId: "t", revision: 1, browser: { state: "active", origin: "agent" }, computer: { state: "active", origin: "agent" } }))
       .toBe("Agent using an isolated browser and using this computer");

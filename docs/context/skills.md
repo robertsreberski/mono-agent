@@ -41,7 +41,7 @@ The folder convention is part of the standard [agent folder layout](/config/fold
 `mono-agent init` creates two versioned project-local skills and selects only memory:
 
 - `mono-agent-memory` explains the built-in memory tiers, prerequisites, and cost/quality tradeoffs. Configuration changes are made by editing `mono-agent.config.json` or `IDENTITY.md`, then running `validate` and restarting.
-- `mono-agent-browser` explains shared tabs, isolated sessions and human handoffs. It is installed **unselected**. In the console choose [**+ → Use Chrome**](/observability/chrome-extension/#choose-a-browser-for-your-message) and ask normally. `$mono-agent-browser` requests the instructions, not access. Neither the file nor the token is required to use browser tools.
+- `mono-agent-browser` explains shared tabs, isolated sessions and human handoffs. It is installed **unselected**. In the console [ask normally](/observability/chrome-extension/#when-the-agent-uses-a-browser). `$mono-agent-browser` requests the instructions, not access. Neither the file nor the token is required to use browser tools.
 
 Generated agents use `skillDisclosure: "index"`. The selected memory body
 is inlined. Browser guidance costs one index line (name and short description)

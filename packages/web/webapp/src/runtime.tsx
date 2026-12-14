@@ -1,7 +1,6 @@
 import { forgetSubmissionRecoveryReference } from "./submission-recovery";
 import { ApiError } from "./api";
 import { BrowserSendContext, KeepReviewDraft, browserMode } from "./browser-choice";
-import { checkBrowserSend } from "./components/ComposerBrowser";
 import { compactionPayload, compactionPreviewMarkersForMessages } from "./compaction-presentation";
 import { CompactionPreviewScope } from "./components/CompactionPreview";
 import { CompactionMotionScope } from "./components/compaction-motion";
@@ -448,8 +447,7 @@ export const convertWebMessage = (
   const ordered = message.role === "assistant" && message.status === "complete" && !hasCronReplyContext
     ? layoutSettledReply(converted)
     : converted;
-  // One shared-browser card per turn, at its first browser call, built from the
-  // store's own calls (their status and structured results).
+  // Reduce each browser action before generic clustering can hide its position.
   const browserCalls = new Map(message.parts.flatMap((part) => part.type === "tool-call" ? [[part.toolCallId, part] as const] : []));
   const withBrowser = message.role === "assistant"
     ? foldBrowserActivity(ordered, browserCalls).map((part) => part.type === "data-browser-activity"
@@ -661,26 +659,18 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
         if (!receiptChecked && state.attempt.dispatched && await recordedSubmissionOutcome(state.attempt.threadId, state.attempt.owner.submissionId) === "accepted") {
           await retireRecorded(state); return;
         }
+        if (browserMode(state.attempt.owner.snapshot().browserMode) !== "off") {
+          state.error = "This recording used a retired browser selection. Check the original send or remove it and send a new message.";
+          return;
+        }
         try {
-          if (retry) {
-            const mode = browserMode(state.attempt.owner.snapshot().browserMode);
-            const computer = state.attempt.owner.snapshot().computerUse === true;
-            if (mode !== "off" || computer) {
-              const current = storeRef.current;
-              if (current.browserChoice?.mode !== mode || current.computerChoice?.on !== computer
-                || current.selectedAgentId !== state.agentId || current.selectedThreadId !== state.attempt.threadId) {
-                throw new Error(!computer ? "Select this recording’s browser mode to retry, or remove it."
-                  : mode === "off" ? "Select Use Computer to retry this recording, or remove it."
-                    : "Select this recording’s browser and computer choices to retry, or remove it.");
-              }
-              if (computer && current.selectedAgent?.computerUse?.configured !== true) throw new Error("Use Computer isn’t available for this agent now.");
-              if (mode !== "off") await checkBrowserSend(current, mode, AbortSignal.timeout(10_000));
-              if (storeRef.current.browserChoice !== current.browserChoice || storeRef.current.computerChoice !== current.computerChoice
-                || storeRef.current.selectionGeneration !== current.selectionGeneration) {
-                throw new Error("Browser choice changed. Check this conversation before retrying.");
-              }
-              state.attempt.rebind(current.captureAttachmentSubmission(state.attempt.snapshot().owner));
+          if (retry && state.attempt.owner.snapshot().computerUse === true) {
+            const current = storeRef.current;
+            if (!current.computerChoice?.on || current.selectedAgentId !== state.agentId || current.selectedThreadId !== state.attempt.threadId) {
+              throw new Error("Select Use Computer to retry this recording, or remove it.");
             }
+            if (current.selectedAgent?.computerUse?.configured !== true) throw new Error("Use Computer isn’t available for this agent now.");
+            state.attempt.rebind(current.captureAttachmentSubmission(state.attempt.snapshot().owner));
           }
           await state.attempt.send(draft => persistRecorded(state, draft));
           await retireRecorded(state);
@@ -838,7 +828,6 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
       };
       if (store.submissionReview?.current || store.selectionLoading || store.selectionError !== null || sender.selectionGeneration !== store.selectionGeneration
         || sender.selectedAgentId !== store.selectedAgentId || sender.selectedThreadId !== store.selectedThreadId
-        || (!admitted && store.browserChoice && store.browserChoice.mode !== "off")
         || (!admitted && store.computerChoice?.on)
         || (admitted && (admitted.text !== text || admitted.quote?.messageId !== quote?.messageId || admitted.quote?.text !== quote?.text
           || admitted.ids.length !== attachments.length || admitted.ids.some((id, index) => id !== attachments[index]?.id)))) {

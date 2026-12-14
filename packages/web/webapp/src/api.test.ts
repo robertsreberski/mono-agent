@@ -169,6 +169,19 @@ describe("turn overrides", () => {
     );
   });
 
+  it("keeps Stop turn-only and sends Browser Off without a turn ID", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json({ stopped: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.stopAgentAccess("thread/one", "one", "browser");
+    await api.stopAgentAccess("thread/one", "one", "computer");
+    await api.browserOff("thread/one");
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { turnId: "one", capability: "browser" },
+      { turnId: "one", capability: "computer" },
+      { capability: "browser", off: true },
+    ]);
+  });
+
   it("posts and recovers one UUID-bearing submission through encoded routes", async () => {
     const receipt = {
       submissionId: "11111111-1111-4111-8111-111111111111",

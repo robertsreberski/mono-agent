@@ -10,9 +10,9 @@ import { confirmWebAgentEntry } from "../notification-client.js";
 import { startWebServer, type WebServerHandle } from "../server.js";
 import { WebService } from "../service.js";
 import { browserInstance } from "./browser-dispatch.js";
-import { fakeDiscoveredAgent, operatorFetch, temporaryRoot } from "./helpers.js";
+import { fakeDiscoveredAgent, fakeProcessJob, operatorFetch, temporaryRoot } from "./helpers.js";
 
-// Agent-started access: the isolated browser and desktop control. Fictional agent and text only.
+// Agent-started access: the browser and desktop control. Fictional agent and text only.
 const roots: string[] = [];
 const services: WebService[] = [];
 const servers: WebServerHandle[] = [];
@@ -112,7 +112,7 @@ describe("agent entry state", () => {
 });
 
 describe("agent entry in the console", () => {
-  async function start(options: { agentEntry?: () => boolean; extension?: boolean; configured?: boolean } = {}) {
+  async function start(options: { agentEntry?: () => boolean; extension?: boolean; chrome?: boolean; configured?: boolean } = {}) {
     const root = await temporaryRoot();
     roots.push(root);
     const turns: Record<string, unknown>[] = [];
@@ -120,7 +120,7 @@ describe("agent entry in the console", () => {
     let entrySupport = options.agentEntry ?? (() => true);
     const service = await WebService.create({ stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
       discoverImpl: async () => [fakeDiscoveredAgent()],
-      fetchImpl: operatorFetch({ browserInstance, computerUse: { configured: options.configured ?? true }, agentEntry: () => entrySupport(),
+      fetchImpl: operatorFetch({ browserInstance, computerUse: { configured: options.configured ?? true }, agentEntry: () => entrySupport(), chromeEntry: options.chrome === true,
         supportsLiveInput: true, supportsLiveInputTargeting: true,
         onLiveInput: (_conversation, body) => { steers.push(body); return { status: "applied", runId: "ordinary" }; },
         onTurn: body => turns.push(body),
@@ -143,6 +143,166 @@ describe("agent entry in the console", () => {
   }
   const entryStep = (service: WebService, scope: AgentEntryScope, phase: string, capability?: string) =>
     service.agentEntryRequest({ ...scope, phase, ...(capability === undefined ? {} : { capability }) } as never);
+
+  it("routes a job wake past a claimed but idle Chrome choice to its own unarmed follow-up", async () => {
+    const { service, thread, turns, steers } = await start({ chrome: true });
+    service.submit(thread.id, send({ agentEntry: { browser: "auto-with-chrome" } }) as never, browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = scopeOf(turns[0]!);
+    expect(scope).toMatchObject({ version: 2, browser: "choice" });
+    entryStep(service, scope, "claim");
+    const processJob = fakeProcessJob({ conversationId: `web:${thread.id}`, state: "succeeded" });
+    const delivery = service.deliverNotification({ sourceId: "agent-one", triggerKind: "job", threadId: thread.id,
+      deliveryKey: processJob.wake.deliveryKey, processJob, wakePrompt: "Inspect the completed example job" });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(steers).toEqual([]);
+    expect(turns).toHaveLength(1);
+    finish(0);
+    expect(await delivery).toMatchObject({ delivery: { delivered: true, disposition: "follow_up" } });
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1]!.text).toContain("Inspect the completed example job");
+    expect(turns[1]).not.toHaveProperty("agentEntry");
+    expect(web(turns[1])).not.toHaveProperty("agentEntry");
+    finish(1);
+  });
+
+  it.each(["stale running projection", "queue promotion"])("fences the accepted Chrome turn despite a %s and preserves later acceptances", async race => {
+    const { service, thread, turns } = await start({ chrome: true });
+    const submit = () => service.submit(thread.id, send({ agentEntry: { browser: "auto-with-chrome", computer: "auto" } }) as never, browserInstance);
+    submit();
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const stale = scopeOf(turns[0]!);
+    entryStep(service, stale, "claim");
+    entryStep(service, stale, "activate", "computer");
+    // The menu still shows A. If B queued, the Off request is in flight
+    // while A settles. Otherwise B is a new send with an accepted receipt.
+    const off = () => service.browserOff(thread.id);
+    if (race === "queue promotion") expect(submit()).toMatchObject({ outcome: "live-input", reason: "closed_before_dispatch" });
+    finish(0);
+    if (race === "stale running projection") {
+      await vi.waitFor(() => expect(service.thread(thread.id).thread.runState.status).not.toBe("running"));
+      expect(submit()).toMatchObject({ outcome: "turn" });
+    }
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    const current = scopeOf(turns[1]!);
+    expect(current.browser).toBe("choice");
+    expect(current.turnId).not.toBe(stale.turnId);
+    entryStep(service, current, "claim");
+    expect(service.stopAgentAccess(thread.id, stale.turnId, "browser").stopped).toBe(false);
+    expect(off().stopped).toBe(true);
+    expect(() => service.agentEntryRequest({ ...current, capability: "browser", phase: "activate", mode: "shared" })).toThrow();
+    entryStep(service, current, "activate", "computer");
+    entryStep(service, current, "bind", "computer");
+    // A later message, e.g. from another window, keeps its own eligibility.
+    expect(submit()).toMatchObject({ outcome: "live-input", reason: "closed_before_dispatch" });
+    finish(1);
+    await vi.waitFor(() => expect(turns).toHaveLength(3));
+    const later = scopeOf(turns[2]!);
+    entryStep(service, later, "claim");
+    expect(service.agentEntryRequest({ ...later, capability: "browser", phase: "activate", mode: "shared" })).toMatchObject({ status: "confirmed" });
+    finish(2);
+  });
+
+  it.each(["off", "message", "stop"])("limits queued neutral browser revocation to Browser Off in this thread (%s)", async action => {
+    const { service, thread, turns } = await start({ chrome: true });
+    const other = service.createThread("agent-one");
+    const neutral = () => send({ agentEntry: { browser: "auto-with-chrome", computer: "auto" } });
+    const startAndQueue = async (id: string, index: number) => {
+      service.submit(id, neutral() as never, browserInstance);
+      await vi.waitFor(() => expect(turns).toHaveLength(index + 1));
+      const scope = scopeOf(turns[index]!);
+      entryStep(service, scope, "claim");
+      entryStep(service, scope, "activate", "computer");
+      expect(service.submit(id, neutral() as never, browserInstance)).toMatchObject({ outcome: "live-input", reason: "closed_before_dispatch" });
+      return scope;
+    };
+    const first = await startAndQueue(thread.id, 0);
+    const second = await startAndQueue(other.id, 1);
+    if (action === "message") service.submit(thread.id, send({ agentEntry: { browser: "off" } }) as never, browserInstance);
+    else if (action === "off") {
+      expect(service.browserOff(thread.id).stopped).toBe(true);
+      expect(() => service.agentEntryRequest({ ...first, capability: "browser", phase: "activate", mode: "isolated" })).toThrow();
+    } else expect(service.stopAgentAccess(thread.id, first.turnId, "browser").stopped).toBe(true);
+    service.agentEntryRequest({ ...second, capability: "browser", phase: "activate", mode: "isolated" });
+    finish(0);
+    await vi.waitFor(() => expect(turns).toHaveLength(3));
+    expect(turns[2]!.agentEntry).toMatchObject({ computer: true });
+    if (action === "stop") expect(scopeOf(turns[2]!).browser).toBe("choice");
+    else expect(turns[2]!.agentEntry).not.toHaveProperty("browser");
+    finish(1);
+    await vi.waitFor(() => expect(turns).toHaveLength(4));
+    expect(scopeOf(turns[3]!)).toMatchObject({ browser: "choice", computer: true });
+    finish(2); finish(3);
+    if (action === "message") {
+      await vi.waitFor(() => expect(turns).toHaveLength(5));
+      expect(turns[4]).not.toHaveProperty("agentEntry");
+      finish(4);
+    }
+  });
+
+  it("does not upgrade old clients or stale instances, or target a replacement Chrome from the queue", async () => {
+    const old = await start();
+    const choice = () => send({ agentEntry: { browser: "auto-with-chrome" } });
+    old.service.submit(old.thread.id, choice() as never, browserInstance);
+    await vi.waitFor(() => expect(old.turns).toHaveLength(1));
+    expect(old.turns[0]).not.toHaveProperty("agentEntry");
+    finish(0);
+    const { service, thread, turns } = await start({ chrome: true });
+    service.submit(thread.id, send({ agentEntry: { browser: "auto" } }) as never, browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const first = scopeOf(turns[0]!);
+    expect(first.browser).toBe("isolated");
+    entryStep(service, first, "claim");
+    entryStep(service, first, "activate", "browser");
+    service.submit(thread.id, choice() as never, browserInstance);
+    service.submit(thread.id, choice() as never, "stale");
+    relays.at(-1)!.attachExtension({ send() {}, close() {} }, "0.0.0-new");
+    finish(1);
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(scopeOf(turns[1]!)).toMatchObject({ version: 1, browser: "isolated" });
+    finish(2);
+    await vi.waitFor(() => expect(turns).toHaveLength(3));
+    expect(turns[2]).not.toHaveProperty("agentEntry");
+    finish(3);
+  });
+
+  it("ends Chrome immediately on independent grant loss, not the computer or response", async () => {
+    const { service, thread, turns } = await start({ chrome: true });
+    service.submit(thread.id, send({ agentEntry: { browser: "auto-with-chrome", computer: "auto" } }) as never, browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = scopeOf(turns[0]!);
+    entryStep(service, scope, "claim");
+    entryStep(service, scope, "activate", "computer");
+    entryStep(service, scope, "bind", "computer");
+    const browser = { ...scope, capability: "browser", mode: "shared" };
+    service.agentEntryRequest({ ...browser, phase: "activate" });
+    const grant = service.mintAgentEntry({ ...browser, client: "tool" });
+    service.agentEntryRequest({ ...browser, phase: "bind" });
+    relays.at(-1)!.revoke(grant.capability);
+    expect(service.thread(thread.id).thread.agentAccess).toMatchObject({ browserEnd: { mode: "shared", reason: "unavailable" }, computer: { state: "active" } });
+    expect(() => service.agentEntryRequest({ ...browser, phase: "use" })).toThrow();
+    entryStep(service, scope, "use", "computer");
+    finish(0);
+  });
+
+  it("allows an explicit isolated choice without granting Chrome, and does not switch on disconnect", async () => {
+    const { service, thread, turns } = await start({ chrome: true });
+    service.submit(thread.id, send({ agentEntry: { browser: "auto-with-chrome" } }) as never, browserInstance);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const scope = scopeOf(turns[0]!);
+    entryStep(service, scope, "claim");
+    expect(() => entryStep(service, scope, "activate", "browser")).toThrow();
+    const step = (phase: string, mode = "isolated") => service.agentEntryRequest({ ...scope, phase, capability: "browser", mode });
+    step("activate");
+    expect(() => service.mintAgentEntry({ ...scope, capability: "browser", mode: "shared", client: "tool" })).toThrow();
+    expect(() => step("bind", "shared")).toThrow();
+    step("bind");
+    expect(service.thread(thread.id).thread.agentAccess?.browser?.state).toBe("active");
+    relays.at(-1)!.attachExtension({ send() {}, close() {} }, "0.0.0-new");
+    service.revalidateBrowserTurns();
+    expect(step("use")).toMatchObject({ mode: "isolated" });
+    finish(0);
+  });
 
   it("arms only advertised, eligible neutral capabilities, with the exact envelope outside metadata", async () => {
     const { service, thread, turns } = await start();
@@ -353,7 +513,7 @@ describe("agent entry routes", () => {
     const options = { stateDir: handle.stateDir };
     await confirmWebAgentEntry(scope, { phase: "claim" }, options);
     await expect(confirmWebAgentEntry(scope, { phase: "claim" }, options)).rejects.toMatchObject({ code: "browser_turn_refused" });
-    await expect(confirmWebAgentEntry({ ...scope, browser: "isolated" }, { phase: "activate", capability: "computer" }, options)).rejects.toMatchObject({ code: "browser_turn_refused" });
+    await expect(confirmWebAgentEntry({ ...scope, version: 1, browser: "isolated" }, { phase: "activate", capability: "computer" }, options)).rejects.toMatchObject({ code: "browser_turn_refused" });
     await confirmWebAgentEntry(scope, { phase: "activate", capability: "computer" }, options);
     await confirmWebAgentEntry(scope, { phase: "bind", capability: "computer" }, options);
     const detail = await (await fetch(`${base}/api/v1/threads/${id}`)).json() as { thread: { agentAccess?: unknown } };
@@ -361,6 +521,13 @@ describe("agent entry routes", () => {
     // Stop needs the exact console origin and the exact turn.
     expect((await post("agent-access/stop", { turnId: scope.turnId, capability: "computer" }, {})).status).toBe(403);
     expect((await post("agent-access/stop", { turnId: scope.turnId, capability: "chrome" })).status).toBe(400);
+    expect((await post("agent-access/stop", { capability: "browser" })).status).toBe(400);
+    expect((await post("agent-access/stop", { capability: "browser", off: true }, {})).status).toBe(403);
+    expect((await post("agent-access/stop", { capability: "browser", off: true })).status).toBe(200);
+    for (const invalid of [{ capability: "computer", off: true }, { capability: "browser", off: false },
+      { turnId: scope.turnId, capability: "browser", off: true }, { capability: "browser", includeQueued: true }]) {
+      expect((await post("agent-access/stop", invalid)).status).toBe(400);
+    }
     const stopped = await (await post("agent-access/stop", { turnId: scope.turnId, capability: "computer" })).json() as { stopped: boolean; thread: { agentAccess?: { computer?: unknown } } };
     expect(stopped.stopped).toBe(true);
     expect(stopped.thread.agentAccess?.computer).toBeUndefined();

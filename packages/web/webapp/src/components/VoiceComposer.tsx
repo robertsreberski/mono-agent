@@ -146,14 +146,13 @@ export const useVoiceBusy = () => { const phase = useContext(CaptureContext)?.ph
 
 export const useUnattachedRecording = () => Boolean(useContext(CaptureContext)?.retryAttachment);
 
-export function AttachmentMenu({ canUpload, trigger, children, onOpenChange }: {
-  onOpenChange: (open: boolean) => void;
+export function AttachmentMenu({ canUpload, trigger, children }: {
   canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode;
 }) {
   const capture = useContext(CaptureContext);
   const blocked = !canUpload ? "Attachments are unavailable in this conversation." : capture?.blocked;
-  return <Menu.Root onOpenChange={onOpenChange}><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
-    <Menu.Portal><Menu.Positioner className="conversation-menu-positioner" side="top" align="start" sideOffset={8}><Menu.Popup className="menu-popup attachment-menu">
+  return <Menu.Root><Menu.Trigger ref={trigger} className="icon-button composer-tool" aria-label="Add files and tools" title="Add files and tools"><Icon name="new" size={20} /></Menu.Trigger>
+    <Menu.Portal><Menu.Positioner className="conversation-menu-positioner attachment-menu-positioner" side="top" align="start" sideOffset={8}><Menu.Popup className="menu-popup attachment-menu">
       {canUpload && <Menu.Item nativeButton render={<ComposerPrimitive.AddAttachment multiple />} className="menu-item"><Icon name="file" size={16} />Upload files</Menu.Item>}
       {canUpload && <Menu.Item className="menu-item" aria-disabled={Boolean(blocked)} onClick={() => { if (!blocked) capture?.start(); }}><Icon name="mic" size={16} />Record audio</Menu.Item>}
       {blocked && <p className="attachment-menu-reason">{blocked}</p>}
@@ -188,12 +187,9 @@ export function RecordingDraft() {
 function RecordingRecovery({ recorded }: { recorded: RecordedAudioState }) {
   const description = useId();
   const store = useConsoleStore();
-  const current = store.browserChoice?.mode ?? "off";
   const original = recorded.browserMode ?? "off"; // Older recordings never gain browser access.
   const computer = recorded.computerUse === true; // Nor desktop access.
-  const context = original !== current ? original === "off" ? "This recording doesn’t use a browser."
-    : original === "shared" ? "Select Chrome to resend this recording."
-    : "Select the isolated browser to resend this recording."
+  const context = original !== "off" ? "This browser selection is no longer available. Check the original send, or remove this recording and send a new message."
     : computer !== (store.computerChoice?.on === true) ? computer ? "Select Use Computer to resend this recording." : "This recording doesn’t use the computer."
     : null;
   return <div className="recorded-recovery" role="group" aria-label="Pending recorded message">
@@ -206,7 +202,7 @@ function RecordingRecovery({ recorded }: { recorded: RecordedAudioState }) {
     </div>}
     {context && <p id={description} className="recorded-recovery-context">{context}</p>}
     <div className="recorded-recovery-actions">
-      <button type="button" className="attachment-retry" aria-describedby={context ? description : undefined} onClick={recorded.retry}>{recorded.uncertain ? "Check / retry send" : "Retry"}</button>
+      <button type="button" className="attachment-retry" aria-describedby={context ? description : undefined} onClick={recorded.retry}>{original !== "off" ? "Check original send" : recorded.uncertain ? "Check / retry send" : "Retry"}</button>
       {recorded.pending && recorded.remove && <button type="button" className="attachment-retry" onClick={recorded.remove}>Remove</button>}
     </div>
   </div>;

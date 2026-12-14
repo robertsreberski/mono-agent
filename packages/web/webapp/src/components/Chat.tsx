@@ -20,7 +20,7 @@ import {
 } from "./Messages";
 import { Composer } from "./Composer";
 import { CronChannelHeader } from "./CronChannelHeader";
-import { SharedChromeChip } from "./SharedChromeChip";
+import { BrowserSessionCard } from "./BrowserActivity";
 import { Icon } from "./Icon";
 import { ProcessJobStack } from "./ProcessJobStack";
 import { WakeScheduleEditor } from "./WakeScheduleEditor";
@@ -679,7 +679,6 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           <div className="chat-metadata-row">
             <ProjectBadge />
             <ConversationTags />
-            <SharedChromeChip />
           </div>
           <div className="chat-title-row">
             <ConversationTitle reference={reference} />
@@ -756,6 +755,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                   <Icon name="arrow-down" size={16} />
                 </ThreadPrimitive.ScrollToBottom>
                 <ProcessJobStack />
+                <BrowserSessionCard runtimeThreadId={runtimeThreadId} openSettings={openChromeSettings} />
                 {selectionError !== null ? (
                   <div className="cron-readonly-footer" role="status">
                     Retry this conversation or choose another one before sending.
@@ -785,7 +785,6 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                 ) : (
                   <Composer
                     key={composerDraftKey(selectedAgent?.sourceId ?? null, selectedThreadId) ?? "no-agent"}
-                    openChromeSettings={openChromeSettings}
                     runSettings={<ModelControls />}
                     notice={<ModelChangeNotice />}
                   />

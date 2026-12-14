@@ -71,7 +71,7 @@ async function freePort(): Promise<number> {
 }
 
 // The console can select a thread during bootstrap, before its row appears.
-// Install before navigation. Hold delivery, not the native request: on opt-out
+// Install before navigation. Hold delivery, not the native request: on unmount
 // an aborted route with no terminal action can block unrouteAll({behavior: "wait"}).
 export async function withPendingPanelStatus(panel: Page, base: string, url: string, inspect: () => Promise<void>): Promise<void> {
   type TestWindow = typeof globalThis & { location: { origin: string }; releaseStatus?: () => number };
@@ -105,7 +105,7 @@ export async function withPendingPanelStatus(panel: Page, base: string, url: str
   }
   let reads: number;
   try {
-    await frame.getByText("Checking Chrome before you send…").waitFor();
+    await frame.getByRole("combobox", { name: "Message" }).waitFor();
     await inspect();
   } finally {
     reads = await frame.locator("body").evaluate(() => (globalThis as TestWindow).releaseStatus!());
@@ -257,9 +257,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await withPendingPanelStatus(panel, base, panelUrl, async () => {
       const input = frame.getByRole("combobox", { name: "Message" });
       await input.fill("Review this page");
-      assert.equal(await send.isDisabled(), true);
-      await input.press("Control+Enter");
-      await frame.getByRole("button", { name: "Continue without Chrome" }).click();
+      // A slow status read must never gate Send.
       assert.equal(await send.isEnabled(), true);
       assert.equal(await input.inputValue(), "Review this page");
       assert.equal(turns.length, 0);
@@ -292,16 +290,15 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     })()`)) === true;
     // A verified panel alone isn't enough: this extension has no relay and
     // this older operator has no browser support. The pick stays an ordinary draft.
-    const toggle = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages", exact: true });
     await frame.getByRole("button", { name: "Add files and tools" }).click();
-    await frame.getByText("Chrome disconnected").waitFor();
-    const choice = frame.getByRole("menuitemcheckbox", { name: "Use Chrome" });
-    assert.equal(await choice.getAttribute("aria-checked"), "false");
-    assert.equal(await choice.getAttribute("aria-disabled"), "true");
-    assert.equal(await toggle.count(), 0);
+    const upload = frame.getByRole("menuitem", { name: "Upload files" });
+    await upload.waitFor();
+    const choice = frame.getByRole("menuitem", { name: "Agent access" });
+    assert.equal(await choice.count(), 0);
     assert.equal(turns.length, 0);
     assert.equal(await chips.count(), 2);
-    await panel.keyboard.press("Escape");
+    await upload.press("Escape");
+    await upload.waitFor({ state: "hidden" });
     const [submitted] = await Promise.all([
       panel.waitForResponse(item => item.url().endsWith("/composer-submissions")),
       send.click(),
@@ -311,6 +308,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await frame.getByRole("main").getByText("Noted the picked button.").waitFor();
     assert.equal(turns.length, 1);
     assert.equal(turns[0]?.browserIntent, undefined);
+    assert.equal(turns[0]?.agentEntry, undefined);
     const sentImage = frame.locator("main img").first();
     await sentImage.waitFor();
     await bounded("sent attachment decode", sentImage.evaluate((node) => (node as unknown as { decode(): Promise<void> }).decode()));
@@ -329,9 +327,8 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await frame.locator("#root > *").first().waitFor();
     // A cached conversation cannot supply a ready Chrome connection on reload.
     await frame.getByRole("button", { name: "Add files and tools" }).click();
-    await frame.getByText("Chrome disconnected").waitFor();
-    assert.equal(await choice.getAttribute("aria-checked"), "false");
-    assert.equal(await toggle.count(), 0);
+    await upload.waitFor();
+    assert.equal(await choice.count(), 0);
     if (!embeddedAfterRoute) throw new Error("The framed console did not enter embed mode");
     const embedModeSurvivesReload = embeddedAfterRoute
       && await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel" && !location.search.includes("embed")') === true;

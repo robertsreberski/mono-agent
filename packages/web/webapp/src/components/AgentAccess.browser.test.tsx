@@ -40,7 +40,9 @@ const stops: Array<[string, string, string]> = [];
 function Harness({ selected, chat, live = true, stop }: { readonly selected: AgentSummary; readonly chat: ThreadSummary; readonly live?: boolean;
   readonly stop?: () => Promise<boolean> }) {
   const data = { ...bootstrap([selected], [chat]), browserExtension: { ids: [], composerSubmissionVersion: 1 as const, agentCheckVersion: 1 as const, agentEntryVersion: 1 as const } };
-  const browserChoice = useBrowserChoice(data, selected.sourceId, chat.id, [chat], selected, live);
+  const browserChoice = useBrowserChoice(selected.sourceId, chat.id, [chat], {
+    legacyStop: (threadId, turnId) => { stops.push([threadId, turnId, "browser"]); },
+  });
   const computerChoice = useComputerChoice(selected.sourceId, chat.id, [chat]);
   const store: Record<string, unknown> = {
     bootstrap: data, agents: [selected], threads: [chat], visibleThreads: [chat], selectedAgent: selected, selectedThread: chat, detail: null,
@@ -76,22 +78,22 @@ describe.each([
     const view = render(<Harness selected={configured} chat={idle} />);
     await openMenu();
     // Collapsed: one short entry, no long permission rows.
-    expect(screen.queryByRole("menuitemcheckbox", { name: "Isolated browser" })).toBeNull();
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Browser" })).toBeNull();
     const toggle = screen.getByRole("menuitem", { name: "Agent access" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(toggle);
-    const browserItem = await screen.findByRole("menuitemcheckbox", { name: "Isolated browser" });
+    const browserItem = await screen.findByRole("menuitemcheckbox", { name: "Browser" });
     const computerItem = screen.getByRole("menuitemcheckbox", { name: "This computer" });
     expect(browserItem).toHaveAttribute("aria-checked", "true");
     expect(computerItem).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("group", { name: "What the agent may start when it needs it" })).toHaveTextContent("For new messages, the agent can start checked tools if needed and available.");
+    expect(screen.getByRole("group", { name: "What the agent may start when it needs it" })).toHaveTextContent("The agent can start checked tools when needed.");
     await capture(`agent-entry-menu-${label}`);
     await userEvent.click(computerItem);
     await waitFor(() => expect((latest.computerChoice as { state: string }).state).toBe("off"));
-    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Isolated browser" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Browser" }));
     await waitFor(() => expect((latest.browserChoice as { explicit: boolean; neutral: boolean })).toMatchObject({ explicit: true, neutral: false }));
     expect(await screen.findByRole("menuitemcheckbox", { name: "This computer" })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByRole("menuitemcheckbox", { name: "Isolated browser" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("menuitemcheckbox", { name: "Browser" })).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("menuitem", { name: /Agent access/u })).toHaveTextContent("Off");
     // Re-allowing returns to the neutral default, never to a pin.
     await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "This computer" }));
@@ -103,7 +105,7 @@ describe.each([
     render(<Harness selected={agent("desk", { ...configured, computerUse: { configured: false } })} chat={idle} />);
     await openMenu();
     await userEvent.click(screen.getByRole("menuitem", { name: "Agent access" }));
-    expect(await screen.findByRole("menuitemcheckbox", { name: "Isolated browser" })).toBeVisible();
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Browser" })).toBeVisible();
     expect(screen.queryByRole("menuitemcheckbox", { name: "This computer" })).toBeNull();
   });
 
@@ -113,7 +115,7 @@ describe.each([
     const view = render(<Harness selected={configured} chat={working(active)} stop={async () => { if (fail) throw new Error("fictional network failure"); return true; }} />);
     const group = await screen.findByRole("group", { name: "Started by the agent" });
     expect(group).toHaveTextContent("Agent is using this computer");
-    expect(group).toHaveTextContent("Agent is starting an isolated browser…");
+    expect(group).not.toHaveTextContent(/browser/u);
     await capture(`agent-access-row-${label}`);
     fail = true;
     await userEvent.click(screen.getByRole("button", { name: "Stop the agent’s desktop control for this response" }));
@@ -121,7 +123,9 @@ describe.each([
     // A failed stop never hides the live state.
     expect(group).toHaveTextContent("Agent is using this computer");
     fail = false;
-    await userEvent.click(screen.getByRole("button", { name: "Stop the agent’s isolated browser for this response" }));
+    await openMenu();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Agent access" }));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Browser" }));
     await waitFor(() => expect(stops).toEqual([["chat-one", "turn-two", "computer"], ["chat-one", "turn-two", "browser"]]));
     view.unmount();
 

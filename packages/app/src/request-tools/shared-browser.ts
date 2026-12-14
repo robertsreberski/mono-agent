@@ -27,7 +27,7 @@ type Policy = Pick<ToolPolicyInput, "allowedTools" | "disallowedTools">;
  */
 const HANDOFF_PROGRESS_INTERVAL_MS = 30_000;
 
-const SCHEMAS = {
+export const BROWSER_SCHEMAS = {
   Browser: BROWSER_INPUT_SCHEMA,
   BrowserStatus: z.object({}).strict(),
   BrowserHandoff: z.object({
@@ -39,8 +39,8 @@ const SCHEMAS = {
   }).strict(),
 } as const;
 
-const DESCRIPTIONS: Record<SharedBrowserToolName, string> = {
-  Browser: "Drive this conversation’s shared Chrome group. Snapshot, act on the refs, then snapshot again. Never enter passwords or one-time codes; ask the user.",
+export const BROWSER_DESCRIPTIONS: Record<SharedBrowserToolName, string> = {
+  Browser: "Use Browser whenever it helps the task without asking first. Stay in this chat’s shared Chrome group. Snapshot, act on fresh refs, then snapshot again. Never request, enter or capture passwords or one-time codes. Hand off sign-in and human verification.",
   BrowserStatus: "Report shared Chrome for this conversation: whether the user's Chrome is connected, the tab group's tabs (title, url, whether the user shared it and has not been selected yet, whether the user is driving it) and any open handoff. Read-only.",
   BrowserHandoff: "Ask the user to act in their Chrome, for example to sign in, solve a CAPTCHA or approve a second factor, and wait for them. Shows a banner with Done and Cancel in the page and in the console. Blocks until the user answers or ten minutes pass; returns done, cancelled, timeout or ended. Afterwards, check the page before continuing.",
 };
@@ -214,7 +214,6 @@ export function createSharedBrowserRuntimeExtension(options: {
         schema: 1 as const, values: { AGENT_BROWSER_CDP: connected.endpoint, AGENT_BROWSER_SESSION: `mono-${randomBytes(8).toString("hex")}` },
       } };
       browserTool = createBrowserTool({ mode, shared: toolConnection, turnSignal: request.abortSignal, cli });
-      const text = (value: unknown, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text: JSON.stringify(value) }] });
       const extension = createRequestScopedMcpRuntimeExtension({
         serverName: SHARED_BROWSER_MCP_SERVER_NAME,
         startingMessage: "Shared Chrome tools are starting",
@@ -224,9 +223,9 @@ export function createSharedBrowserRuntimeExtension(options: {
         createServer: () => {
           const server = new McpServer({ name: SHARED_BROWSER_MCP_SERVER_NAME, version: "1.0.0" });
           for (const tool of tools) {
-            const description = shared ? DESCRIPTIONS[tool]
-              : 'Use browser: "isolated" for every action in this fresh browser without the user’s logins. Never enter passwords or one-time codes.';
-            server.registerTool(tool, { description, inputSchema: SCHEMAS[tool] }, async (args: Record<string, unknown>, extra: unknown) => {
+            const description = shared ? BROWSER_DESCRIPTIONS[tool]
+              : 'Use this fresh browser without asking first whenever helpful. Set browser: "isolated" on every action. No logins. Never request, enter or capture passwords or one-time codes.';
+            server.registerTool(tool, { description, inputSchema: BROWSER_SCHEMAS[tool] }, async (args: Record<string, unknown>, extra: unknown) => {
               if (tool === "Browser") {
                 if (closed || input.request.abortSignal.aborted) return text({ error: "shared_browser_revoked" }, true);
                 return await browserTool!.call(args as BrowserInput, (extra as { signal?: AbortSignal } | undefined)?.signal) as never;
@@ -235,22 +234,7 @@ export function createSharedBrowserRuntimeExtension(options: {
                 return text({ error: "shared_browser_revoked" }, true);
               }
               if (closed || input.request.abortSignal.aborted) return text({ error: "shared_browser_revoked" }, true);
-              try {
-                if (tool === "BrowserStatus") return text(await connected.describe());
-                const started = Date.now();
-                const keepAlive = setInterval(() => { void sendProgress(extra, Math.round((Date.now() - started) / 1000)); }, HANDOFF_PROGRESS_INTERVAL_MS);
-                try {
-                  const outcome = await connected.handoff({
-                    reason: String(args.reason),
-                    ...(typeof args.targetId === "string" ? { targetId: args.targetId } : {}),
-                  }, abortSignalOf(extra, input.request.abortSignal));
-                  return text({ outcome });
-                } finally {
-                  clearInterval(keepAlive);
-                }
-              } catch (error) {
-                return text({ error: errorCode(error) }, true);
-              }
+              return await chromeHelper(connected, tool, args, extra, input.request.abortSignal);
             });
           }
           return server;
@@ -287,7 +271,29 @@ async function sendProgress(extra: unknown, elapsedSeconds: number): Promise<voi
   }
 }
 
+const text = (value: unknown, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: "text" as const, text: JSON.stringify(value) }] });
+
 function errorCode(error: unknown): string {
   const candidate = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
   return /^[a-z_]{1,64}$/u.test(candidate) ? candidate : "shared_browser_unavailable";
+}
+
+export async function chromeHelper(connected: Extract<WebSharedBrowserConnection, { status: "connected" }>,
+  tool: "BrowserStatus" | "BrowserHandoff", args: Record<string, unknown>, extra: unknown, turn: AbortSignal) {
+  try {
+    if (tool === "BrowserStatus") return text(await connected.describe());
+    const started = Date.now();
+    const keepAlive = setInterval(() => { void sendProgress(extra, Math.round((Date.now() - started) / 1000)); }, HANDOFF_PROGRESS_INTERVAL_MS);
+    try {
+      const outcome = await connected.handoff({
+        reason: String(args.reason),
+        ...(typeof args.targetId === "string" ? { targetId: args.targetId } : {}),
+      }, abortSignalOf(extra, turn));
+      return text({ outcome });
+    } finally {
+      clearInterval(keepAlive);
+    }
+  } catch (error) {
+    return text({ error: errorCode(error) }, true);
+  }
 }

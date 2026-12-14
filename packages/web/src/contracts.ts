@@ -228,6 +228,8 @@ export interface WebAgentSummary {
   readonly computerUse?: { readonly configured: boolean };
   /** Present when this live agent accepts agent-started access. Not a grant. */
   readonly agentEntry?: { readonly version: 1 };
+  /** Accepts a negotiated first-use choice between Chrome and isolated. */
+  readonly chromeEntry?: { readonly version: 1 };
   readonly supportsCapabilityActions?: true;
   readonly agentSettingsVersion?: 1;
   readonly agentSettingsV2Groups?: readonly import("@mono-agent/channel-operator/client").SettingsV2Group[];
@@ -1234,6 +1236,8 @@ export interface WebBrowserExtensionBootstrap {
   readonly composerSubmissionVersion?: 1;
   /** The console accepts `agentEntry` on composer submissions and projects `agentAccess`. */
   readonly agentEntryVersion?: 1;
+  /** Accepts `auto-with-chrome` when the selected agent also advertises chromeEntry. */
+  readonly chromeEntryVersion?: 1;
   /** Extension ids (`chrome-extension://<id>`), the pinned production id first. */
   readonly ids: readonly string[];
 }
@@ -1788,7 +1792,7 @@ export interface StartWebComposerSubmissionInput extends StartWebSubmissionInput
   readonly computerUse?: true;
   /**
    * Whether the agent may start a capability itself for this message, per
-   * capability not selected manually: `auto` (the user made no choice) or
+   * capability not selected manually: neutral (see WebAgentEntryRequest) or
    * `off` (the user turned it off). Sent only when the console advertises
    * `browserExtension.agentEntryVersion` and the agent `agentEntry`. Never a
    * grant: the console decides, and the agent's use is confirmed live.
@@ -1798,8 +1802,8 @@ export interface StartWebComposerSubmissionInput extends StartWebSubmissionInput
 
 /** The requested agent-started capabilities of one composer submission. */
 export interface WebAgentEntryRequest {
-  /** The isolated browser only; never the user's Chrome. */
-  readonly browser?: "auto" | "off";
+  /** `auto` remains isolated only. `auto-with-chrome` also permits connected Chrome. */
+  readonly browser?: "auto" | "auto-with-chrome" | "off";
   /** The agent's configured desktop control. */
   readonly computer?: "auto" | "off";
 }
@@ -1821,8 +1825,12 @@ export interface WebAgentAccess {
   readonly turnId: string;
   /** Increases with every change in this console process; a lower one is stale. */
   readonly revision: number;
-  /** The isolated browser, never the user's Chrome. */
+  /** Isolated only, so older clients never mistake Chrome for an isolated session. */
   readonly browser?: WebAgentAccessSlot;
+  /** Mutually exclusive with browser. Both use capability `browser` for Stop. */
+  readonly chrome?: WebAgentAccessSlot;
+  /** Terminal feedback for a started browser, until turn settlement. */
+  readonly browserEnd?: { readonly mode: "shared" | "isolated"; readonly reason: "stopped" | "disconnected" | "unavailable" };
   readonly computer?: WebAgentAccessSlot;
 }
 

@@ -481,6 +481,15 @@ export function parseUsageAnalytics(value: unknown): WebUsageAnalytics {
   return a as unknown as WebUsageAnalytics;
 }
 
+function revokeAgentAccess(threadId: string, body:
+  | { turnId: string; capability: "browser" | "computer" }
+  | { capability: "browser"; off: true }) {
+  return withRequestTimeout(10_000, signal => request<{ stopped: boolean; thread: ThreadSummary }>(
+    `/api/v1/threads/${encodeURIComponent(threadId)}/agent-access/stop`,
+    { method: "POST", body: JSON.stringify(body), redirect: "error", cache: "no-store", signal },
+  ));
+}
+
 export const api = {
   async exportPdf(threadId: string, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
     const response = await fetch(`/api/v1/threads/${encodeURIComponent(threadId)}/export/pdf`, {
@@ -1231,12 +1240,9 @@ export const api = {
       },
     ),
 
-  /** Stop one capability the agent started in this exact running turn. */
   stopAgentAccess: (threadId: string, turnId: string, capability: "browser" | "computer") =>
-    withRequestTimeout(10_000, signal => request<{ stopped: boolean; thread: ThreadSummary }>(
-      `/api/v1/threads/${encodeURIComponent(threadId)}/agent-access/stop`,
-      { method: "POST", body: JSON.stringify({ turnId, capability }), redirect: "error", cache: "no-store", signal },
-    )),
+    revokeAgentAccess(threadId, { turnId, capability }),
+  browserOff: (threadId: string) => revokeAgentAccess(threadId, { capability: "browser", off: true }),
 
   closeUnsentSubmission: (threadId: string, submissionId: string) =>
     withRequestTimeout(10_000, signal => request<SubmissionReceipt>(

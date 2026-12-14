@@ -3,7 +3,7 @@ import { parseBrowserReadiness, type BrowserReadinessOperator } from "../browser
 import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "../compaction-preview-credential.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
 import { AGENT_SETTINGS_CLAIM, type AgentSettingsService } from "../agent-settings.js";
-import { manualCompactionDiagnostic } from "@mono-agent/contracts";
+import { findDuplicateJsonKeyPaths, manualCompactionDiagnostic } from "@mono-agent/contracts";
 import { registerCredentialRoutes } from "./credential-routes.js";
 import type { CredentialSetupService } from "../credential-setup.js";
 import { CapabilityActionError, parseCapabilityActionInput, parseCapabilityActionSaveInput, parseCapabilityActionsSnapshot, parseCapabilityActionPreview, parseCapabilityActionSaved, type CapabilityActionsService } from "../capability-actions.js";
@@ -579,6 +579,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             }),
             ...(!browserOnLoopback || stopping || options.browserIntent?.agentEntry?.version !== 1 || !options.browserIntent.arm ? {} : {
               agentEntry: { version: 1 },
+              ...(options.browserIntent.chromeEntry?.version === 1 ? { chromeEntry: { version: 1 } } : {}),
             }),
             ...(!browserOnLoopback || stopping || !options.browserReadiness ? {} : {
               browserReadiness: { version: 1, instance: browserInstance, sourceId: options.browserReadiness.sourceId },
@@ -818,7 +819,13 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       res.status(400).json({ error: "browser_dispatch_unavailable" }); return;
     }
     next();
-  }, express.json({ limit: MAX_TURN_BODY_BYTES, inflate: false }), submitTurn(true),
+  }, express.json({ limit: MAX_TURN_BODY_BYTES, inflate: false, verify(_req, _res, bytes, encoding) {
+    // As on the owner ingress, reject ambiguous scopes before last-key-wins parsing.
+    if (encoding !== "utf-8") throw new Error("Expected UTF-8");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    JSON.parse(text); // The key scanner expects valid JSON.
+    if (findDuplicateJsonKeyPaths(text).length) throw new Error("Duplicate browser field");
+  } }), submitTurn(true),
   (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     // Never echo parser diagnostics containing the one-use dispatch ID.
     res.status(400).json({ error: "invalid_browser_dispatch" });
@@ -1745,7 +1752,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     const scope = live && isRecord(req.body) && req.body.browserIntent !== undefined
       ? browserTurnScope(req.body, operator.sourceId, browserInstance, operator.computerUse !== undefined) : undefined;
     const entry = live && operator.agentEntry?.version === 1 && operator.arm && isRecord(req.body) && req.body.agentEntry !== undefined
-      ? agentEntryScope(req.body, operator.sourceId, browserInstance) : undefined;
+      ? agentEntryScope(req.body, operator.sourceId, browserInstance, operator.chromeEntry?.version === 1) : undefined;
     if (positive && ((!scope && !entry) || (isRecord(req.body) && ((req.body.browserIntent !== undefined && !scope)
       || (req.body.agentEntry !== undefined && !entry))))) throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
     const body = normalizeTurnBody(req.body, options.requestToolEnvironment);

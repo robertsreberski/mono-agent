@@ -138,9 +138,11 @@ export interface WebApiDtos {
   readonly ApiLiveInputReceipt: W.WebLiveInputReceipt;
   readonly ApiCancel: { readonly origin?: W.WebCancelOrigin };
   readonly ApiCancelled: { readonly cancelled: true; readonly thread: W.WebThread };
-  /** Stop one agent-started capability for the rest of the exact running turn. */
-  readonly ApiAgentAccessStop: { readonly turnId: string; readonly capability: "browser" | "computer" };
-  /** `stopped: false` means nothing of that turn was starting or active; the thread is current. */
+  /** Stop one exact turn, or revoke agent-started browser access already accepted in this thread. */
+  readonly ApiAgentAccessStop:
+    | { readonly turnId: string; readonly capability: "browser" | "computer" }
+    | { readonly capability: "browser"; readonly off: true };
+  /** `stopped: false` means no matching access or queued eligibility was revoked; the thread is current. */
   readonly ApiAgentAccessStopped: { readonly stopped: boolean; readonly thread: W.WebThread };
   readonly ApiAsk: { readonly ask: C.ChannelAskSnapshot | null };
   readonly ApiAnswerAsk: { readonly interactionId: string; readonly answers: readonly C.ChannelAskAnswer[] };

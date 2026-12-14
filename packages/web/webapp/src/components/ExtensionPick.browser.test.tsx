@@ -381,35 +381,31 @@ describe("Chrome side panel picks", () => {
     } finally { release(); fixture.restore(); }
   });
 
-  it("offers an explicit panel opt-out while waiting for the console connection", async () => {
-    const choose = vi.fn();
-    storeMock.current!.browserChoice = { mode: "off", pendingPanel: true, choose };
+  it("does not wait for Chrome or prompt for a browser when reconnecting the side panel", async () => {
     storeMock.current!.connection = "reconnecting";
     storeMock.current!.detail = { thread: open, messages: [] };
     mount();
-    expect(await screen.findByText("Waiting for the console to check Chrome…")).toBeVisible();
+    runtime.thread.composer.setText("Existing text");
+    await waitFor(() => expect(runtime.thread.composer.getState().text).toBe("Existing text"));
+    expect(screen.queryByText(/Waiting for the console to check Chrome/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue without Chrome" })).toBeNull();
     expect(api.browserStatus).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Continue without Chrome" }));
-    expect(choose).toHaveBeenCalledWith("off");
     expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
   });
 
-  it("preserves text and cancels staging before an asynchronous browser preflight", async () => {
-    storeMock.current!.browserChoice = { mode: "shared", choose: vi.fn() };
+  it("sends just the authored text and cancels private staging without a browser preflight", async () => {
     storeMock.current!.selectedAgent = { ...alpha, browserIntentInstance: "instance", browserCheckInstance: "instance" };
     storeMock.current!.bootstrap = { browserExtension: { ids: [EXTENSION_ID], composerSubmissionVersion: 1, agentCheckVersion: 1 } };
-    vi.mocked(api.browserStatus).mockResolvedValueOnce({ connected: true,
-      extension: { version: "1", protocol: 1, connectedAt: "2030-01-02T00:00:00Z" }, groups: [], handoffs: [] })
-      .mockImplementationOnce(() => new Promise(() => {}));
     const { send, result } = await notesFixture();
     runtime.thread.composer.setText("Existing text");
     send("stage"); await result("staged");
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(api.browserStatus).toHaveBeenCalledTimes(2));
     await result("cancelled");
-    send("stage", { attempt: 2 }); await result("busy");
-    expect(runtime.thread.composer.getState().text).toBe("Existing text");
-    expect(storeMock.current!.sendSubmission).not.toHaveBeenCalled();
+    const submit = vi.mocked(storeMock.current!.sendSubmission as ReturnType<typeof vi.fn>);
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0]![0]).toMatchObject({ text: "Existing text", attachmentIds: undefined });
+    expect(api.deleteUpload).toHaveBeenCalledTimes(2);
+    expect(api.browserStatus).not.toHaveBeenCalled();
   });
 
   it("checks retained ids after each yield and won't replace a removed chip", async () => {

@@ -26,8 +26,7 @@ export async function sendFromPanel(base: string, threadId: string, page: string
     await panel.goto(`${origin}/sidepanel.html`);
     const frame = panel.frameLocator("#console");
     await frame.getByRole("button", { name: "Open New conversation" }).click();
-    const selected = frame.getByRole("button", { name: "Use Browser — turn off Chrome for new messages" });
-    await selected.waitFor();
+    await frame.getByRole("combobox", { name: "Message" }).waitFor();
     const order = await browser.newPage();
     await order.goto(page);
     await order.bringToFront();
@@ -49,18 +48,17 @@ export async function sendFromPanel(base: string, threadId: string, page: string
         frame.getByRole("button", { name: "Send message" }).click(),
       ]);
       assert.equal(submitted.status(), 202);
-      assert.equal(submitted.request().postDataJSON().browserMode, shared ? "shared" : "off");
-      assert.equal(Boolean(submitted.request().headers()["x-mono-browser-instance"]), shared);
+      assert.equal(submitted.request().postDataJSON().browserMode, "off");
+      assert.equal(submitted.request().postDataJSON().agentEntry.browser, shared ? "auto-with-chrome" : "off");
+      assert.equal(Boolean(submitted.request().headers()["x-mono-browser-instance"]), true);
     };
-    const [probe] = await Promise.all([
-      panel.waitForResponse(item => item.url().endsWith("/browser/check")),
-      send("Check my shared order page.", true),
-    ]);
-    assert.deepEqual((await probe.json()).cli, { state: "compatible", version: "0.33.1" });
+    await send("Check my shared order page.", true);
     await frame.getByText("Checked the example page.", { exact: true }).first().waitFor({ timeout: 45_000 });
     assert.equal(order.url(), page);
-    await selected.click();
-    await selected.waitFor({ state: "hidden" });
+    await frame.getByRole("button", { name: "Add files and tools" }).click();
+    await frame.getByRole("menuitem", { name: "Agent access" }).click();
+    await frame.getByRole("menuitemcheckbox", { name: "Browser" }).click();
+    await panel.keyboard.press("Escape");
     await send("Just reply here.", false);
     await frame.getByText("Ordinary chat confirmed.", { exact: true }).first().waitFor();
     assert.equal((await group())?.agentConnected, false);

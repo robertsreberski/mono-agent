@@ -178,10 +178,21 @@ optional `computerUse: { configured }` reports only whether the live agent
 accepts the selection and has `tools.computerUse` configured, not driver
 installation, OS permission or readiness; treat it as absent on older servers.
 The same routes reject `agentEntry`; only browser composer submissions can let
-the agent start the isolated browser or desktop control itself. Threads may
-carry an additive, live-only `agentAccess: { turnId, revision, browser?,
-computer? }` projection of what the agent started in the running turn; ignore
+the agent start a browser or desktop control itself. The web client requires
+both `browserExtension.chromeEntryVersion: 1` and `agent.chromeEntry.version: 1`
+before requesting `agentEntry.browser: "auto-with-chrome"`; `"auto"` still
+means isolated only. Threads may carry an additive, live-only `agentAccess:
+{ turnId, revision, browser?, chrome?, browserEnd?, computer? }` projection
+of what the agent started in the running turn; ignore
 it or show it read-only, and prefer the higher `revision` for the same turn.
+
+For exact-turn Stop, post `{ turnId, capability }` to
+`/api/v1/threads/:id/agent-access/stop` with the exact console Origin.
+When `browserExtension.chromeEntryVersion: 1` is advertised, Browser Off
+uses `{ capability: "browser", off: true }` instead, without a turn ID.
+This revokes agent-started browser access for already accepted messages in
+this thread, including queued ones. Do not replay Off on a late receipt:
+it would affect newer messages. Keep the preference local for future sends.
 
 ## One SSE stream
 

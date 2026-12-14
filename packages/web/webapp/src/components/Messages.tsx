@@ -1199,23 +1199,14 @@ const isAskUserPart = (part: unknown): boolean => {
   return value.type === "tool-call" && value.toolName === "AskUser";
 };
 
-/** A live card that must stay in view while its turn runs: AskUser, and the turn's browser card. */
-const isLiveCardPart = (part: unknown): boolean => {
-  if (isAskUserPart(part)) return true;
-  const value = asRecord(part);
-  return (value.type === "data" && value.name === "browser-activity") || value.type === "data-browser-activity";
-};
-
-// A live question (or the browser card asking "does it need me?") must stay
-// reachable even if the user closed Activity earlier in the turn. Once the
-// turn settles, its card goes back into quiet history.
+// Only a pending question belongs outside the live Activity band.
 const RUNNING_ACTIVITY_GROUP_BY: typeof ACTIVITY_GROUP_BY = (part, context) =>
-  isLiveCardPart(part) ? [] : ACTIVITY_GROUP_BY(part, context);
+  isAskUserPart(part) ? [] : ACTIVITY_GROUP_BY(part, context);
 
 /** Index of the last part that belongs to an Activity band, or -1. */
 const lastActivityIndex = (content: readonly unknown[], running: boolean): number => {
   for (let index = content.length - 1; index >= 0; index -= 1) {
-    if (isActivityContentPart(content[index]) && !(running && isLiveCardPart(content[index]))) return index;
+    if (isActivityContentPart(content[index]) && !(running && isAskUserPart(content[index]))) return index;
   }
   return -1;
 };

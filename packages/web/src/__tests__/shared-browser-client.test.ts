@@ -3,14 +3,14 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AgentRequestBase } from "@mono-agent/contracts";
-import { startTuiAdapter } from "@mono-agent/channel-operator";
+import { startTuiAdapter, type AgentEntryScope } from "@mono-agent/channel-operator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 
 import { CHROME_EXTENSION_ID } from "../browser-extension.js";
 import type { ExtensionFrame, RelayFrame } from "../browser-relay/protocol.js";
 import type { WebBrowserStatus } from "../contracts.js";
-import { confirmWebBrowserTurn, createWebSharedBrowserClient, deliverWebNotification } from "../notification-client.js";
+import { confirmWebAgentEntry, confirmWebBrowserTurn, createWebSharedBrowserClient, deliverWebNotification } from "../notification-client.js";
 import { startWebServer, type WebServerHandle } from "../server.js";
 import { FakeExtension } from "./browser-relay-fixtures.js";
 import { fakeDiscoveredAgent, fakeProcessJob, operatorFetch, temporaryRoot } from "./helpers.js";
@@ -42,7 +42,7 @@ async function start(operator?: string): Promise<{ handle: WebServerHandle; base
     discoverImpl: async () => [operator ? fakeDiscoveredAgent({ baseUrl: operator,
       source: { ...fakeDiscoveredAgent().source, pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() },
     }) : fakeDiscoveredAgent()],
-    fetchImpl: operator ? fetch : operatorFetch({ browserInstance, supportsLiveInput: true, supportsLiveInputTargeting: true,
+    fetchImpl: operator ? fetch : operatorFetch({ browserInstance, agentEntry: true, chromeEntry: true, supportsLiveInput: true, supportsLiveInputTargeting: true,
       onLiveInput: (_conversation, body) => { steers.push(body); return { status: "applied", runId: "ordinary" }; },
       onTurn: (body) => { turnBodies.push(body); },
       turns: () => new ReadableStream<Uint8Array>({ start(controller) { heldTurns.push(controller); } }),
@@ -130,6 +130,94 @@ describe("shared Chrome for owner web turns", () => {
     expect(webMetadata(turnBodies[3])).not.toHaveProperty("sharedBrowser");
     await expect(createWebSharedBrowserClient({ sourceId: "agent-one", ...later }, { stateDir: handle.stateDir }))
       .rejects.toMatchObject({ code: "console_tool_revoked" });
+  });
+
+  it("rejects raw duplicate keys in both exact Stop and thread Off before revoking access", async () => {
+    const { baseUrl, turnBodies } = await start();
+    await connectExtension(baseUrl);
+    const threadId = await createThread(baseUrl);
+    const choice = { ...input("off"), agentEntry: { browser: "auto-with-chrome" } };
+    const receipt = await post(baseUrl, threadId, choice);
+    const { turnId } = await receipt.json() as { turnId: string };
+    await waitFor(() => turnBodies.length === 1);
+    for (const body of [
+      `{"capability":"browser","turnId":"old","turnId":"${turnId}"}`,
+      '{"capability":"computer","capability":"browser","off":true}',
+      '{"capability":"browser","off":false,"\\u006fff":true}',
+    ]) {
+      const response = await fetch(`${baseUrl}/api/v1/threads/${threadId}/agent-access/stop`, {
+        method: "POST", headers: { origin: baseUrl, "content-type": "application/json" }, body,
+      });
+      expect(response.status).toBe(400);
+    }
+    const valid = await post(baseUrl, threadId, { capability: "browser", off: true }, { route: "agent-access/stop" });
+    expect(await valid.json()).toMatchObject({ stopped: true });
+    finish(0);
+  });
+
+  it.each(["stop", "thread Off", "off", "replace", "pre-bind", "starting", "settle"])("confirms only the typed Chrome entry and revokes it on %s", async ending => {
+    const { handle, baseUrl, turnBodies } = await start();
+    const { frames } = await connectExtension(baseUrl);
+    const threadId = await createThread(baseUrl);
+    const choice = { ...input("off"), agentEntry: { browser: "auto-with-chrome", computer: "off" } };
+    expect((await post(baseUrl, threadId, choice)).status).toBe(202);
+    expect((await post(baseUrl, threadId, { ...choice, agentEntry: { browser: "auto" } })).status).toBe(409);
+    await waitFor(() => turnBodies.length === 1);
+    const body = turnBodies[0]!;
+    expect(webMetadata(body).agentEntry).toEqual({ schema: 2, browser: "choice" });
+    const { turnId, userMessageId } = webMetadata(body) as { turnId: string; userMessageId: string };
+    const entry = { ...body.agentEntry as Extract<AgentEntryScope, { version: 2 }>, threadId, turnId, userMessageId };
+    const options = { stateDir: handle.stateDir };
+    const step = (phase: "activate" | "bind" | "use") => confirmWebAgentEntry(entry, { phase, capability: "browser", mode: "shared" }, options);
+    const mint = (client: "tool" | "commands" = "tool") => createWebSharedBrowserClient({ sourceId: entry.sourceId, threadId, turnId, client, entry }, options);
+    const refused = { code: "browser_turn_refused" };
+    await confirmWebAgentEntry(entry, { phase: "claim" }, options);
+    await expect(mint()).rejects.toMatchObject(refused);
+    expect(frames.some(frame => frame.type === "session.open")).toBe(false);
+    await step("activate");
+    expect(await detail(baseUrl, threadId)).toContain('"chrome":{"state":"starting"');
+    await expect(mint("commands")).rejects.toMatchObject(refused);
+    const connection = await mint();
+    if (connection.status !== "connected") throw new Error("Missing typed grant");
+    await expect(mint()).rejects.toMatchObject(refused);
+    const off = () => post(baseUrl, threadId, { ...input("off"), agentEntry: { browser: "off" } });
+    const drain = async () => {
+      finish(0);
+      if (ending === "starting" || ending === "off") {
+        await waitFor(() => turnBodies.length === 2);
+        expect(turnBodies[1]).not.toHaveProperty("agentEntry");
+        finish(1);
+      }
+    };
+    if (ending === "pre-bind" || ending === "starting") {
+      if (ending === "starting") expect((await off()).status).toBe(202);
+      await expect(connection.describe()).rejects.toMatchObject({ code: "shared_browser_revoked" });
+      await expect(step("bind")).rejects.toMatchObject(refused);
+      await drain();
+      return;
+    }
+    await step("bind");
+    await step("use");
+    const active = await detail(baseUrl, threadId);
+    expect(active).toContain('"chrome":{"state":"active"');
+    expect(active).not.toContain(entry.entryId);
+    expect(active).not.toContain(connection.endpoint);
+    const waiting = connection.handoff({ reason: "Please finish signing in." });
+    await waitFor(() => frames.some(frame => frame.type === "handoff"));
+    if (ending === "replace") await connectExtension(baseUrl);
+    else if (ending === "off") expect((await off()).status).toBe(202);
+    else if (ending === "settle") finish(0);
+    else {
+      const request = ending === "thread Off" ? { capability: "browser", off: true } : { turnId, capability: "browser" };
+      const stop = await post(baseUrl, threadId, request, { route: "agent-access/stop" });
+      expect(await stop.json()).toMatchObject({ stopped: true, thread: { agentAccess: { browserEnd: { reason: "stopped" } } } });
+    }
+    await expect(waiting).resolves.toBe("ended");
+    await expect(connection.describe()).rejects.toMatchObject({ code: "shared_browser_revoked" });
+    await expect(step("use")).rejects.toMatchObject(refused);
+    await expect(step("activate")).rejects.toMatchObject(refused);
+    await expect(mint()).rejects.toMatchObject(refused);
+    if (ending !== "settle") await drain();
   });
 
   it("grants a CDP endpoint, reports the group, waits for a handoff answered in the console or the page, and revokes", async () => {

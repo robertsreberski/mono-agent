@@ -3,32 +3,9 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 
 type WebBrowserStatus = import("../../src/contracts.js").WebBrowserStatus;
-type WebBrowserHandoff = import("../../src/contracts.js").WebBrowserHandoff;
 
 /** The console store re-dispatches every SSE `browser.changed` as this window event. */
 export const BROWSER_CHANGED_EVENT = "mono-agent:browser-changed";
-/** What the conversation header shows about shared Chrome for one conversation. */
-export type SharedChromeChip =
-  | { readonly kind: "agent-driving"; readonly tabCount: number }
-  | { readonly kind: "user-driving"; readonly tabCount: number }
-  | { readonly kind: "needs-you"; readonly handoff: WebBrowserHandoff };
-
-/** Show only activity in this conversation. A waiting handoff always wins. */
-export function sharedChromeChip(
-  status: WebBrowserStatus | null,
-  thread: { readonly id: string; readonly trigger?: unknown } | null,
-): SharedChromeChip | null {
-  if (thread === null || thread.trigger !== undefined || status === null) return null;
-  const handoff = status.handoffs.find((item) => item.threadId === thread.id);
-  if (handoff !== undefined) return { kind: "needs-you", handoff };
-  if (!status.connected) return null;
-  const group = status.groups.find((item) => item.threadId === thread.id);
-  const tabCount = group?.tabCount ?? 0;
-  if (group?.driver === "user") return { kind: "user-driving", tabCount };
-  if (group?.driver === "agent") return { kind: "agent-driving", tabCount };
-  return null;
-}
-
 function isStatus(value: unknown): value is WebBrowserStatus {
   const status = value as Partial<WebBrowserStatus> | null;
   return typeof status === "object" && status !== null && typeof status.connected === "boolean"
