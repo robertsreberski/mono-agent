@@ -52,6 +52,7 @@ async function fixture(): Promise<Fixture> {
       authority.confirmations += 1;
       if (!authority.valid) throw new Error("authority lost");
     },
+    live: () => true,
   };
   let sources = 0;
   return {
@@ -73,8 +74,13 @@ async function fixture(): Promise<Fixture> {
       for (const file of stamped.files) await writeFile(join(dir, file.name), file.data);
       return { dir, build: stamped.build };
     },
-    publish: (dir, extra = {}) => publishStableExtension({ source: dir, authority, ...extra }),
+    // An authority a test supplies without `live` stays live: what it tests is its `confirm`.
+    publish: (dir, extra = {}) => publishStableExtension({ source: dir, ...extra, authority: alive(extra.authority ?? authority) }),
   };
+}
+
+function alive(authority: Omit<ExtensionPublicationAuthority, "live"> & Partial<Pick<ExtensionPublicationAuthority, "live">>): ExtensionPublicationAuthority {
+  return typeof authority.live === "function" ? authority as ExtensionPublicationAuthority : { home: authority.home, confirm: () => authority.confirm(), live: () => true };
 }
 
 function manifest(extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -267,6 +273,58 @@ describe("the publication authority", () => {
     f.authority.valid = false;
     expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "authority_lost" });
     expect(await readdir(f.home)).toEqual([]);
+  });
+
+  it.each([
+    ["false", () => false],
+    ["something other than true", () => 1 as unknown as boolean],
+    ["a throw", () => { throw new Error("stopped"); }],
+  ])("writes nothing when its last word before a change is %s, even though it confirms", async (_label, live) => {
+    const f = await fixture();
+    const a = await f.build("a");
+    let confirmations = 0;
+    const authority = { home: f.home, async confirm() { confirmations += 1; }, live };
+    expect(await publishStableExtension({ source: a.dir, authority })).toEqual({ status: "refused", reason: "authority_lost" });
+    expect(confirmations).toBeGreaterThanOrEqual(1);
+    expect(await readdir(f.home)).toEqual([]);
+  });
+
+  it("takes no lock and reads no state when its last word is false, even where nothing is left to create", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await f.publish(a.dir);
+    let confirmations = 0;
+    const authority = { home: f.home, async confirm() { confirmations += 1; }, live: () => false };
+    expect(await publishStableExtension({ source: a.dir, authority })).toEqual({ status: "refused", reason: "authority_lost" });
+    // Only the answer on entry: it stopped right before opening the lock (SQLite may change a journal it finds there).
+    expect(confirmations).toBe(1);
+  });
+
+  it("says uncertain, not published, once its last word turns false after the pointer's rename was handed over", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    let live = true;
+    const authority = { home: f.home, async confirm() { /* answers */ }, live: () => live };
+    const outcome = await publishStableExtension({ source: a.dir, authority, interrupt: (step) => { if (step === "pointer-renamed") live = false; } });
+    expect(outcome).toEqual({ status: "uncertain", build: a.build });
+    // The rename held; the next publication reads it back.
+    live = true;
+    expect(await publishStableExtension({ source: a.dir, authority })).toEqual({ status: "current", build: a.build });
+  });
+
+  it("says no current build once its last word turns false during the last answer, after which it only reads back", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await f.publish(a.dir);
+    let answers = 0;
+    let live = true;
+    const authority = { home: f.home, async confirm() { answers += 1; }, live: () => live };
+    expect(await publishStableExtension({ source: a.dir, authority })).toEqual({ status: "current", build: a.build });
+    const last = answers;
+    answers = 0;
+    const stopping = { home: f.home, async confirm() { answers += 1; if (answers === last) live = false; }, live: () => live };
+    expect(await publishStableExtension({ source: a.dir, authority: stopping })).toEqual({ status: "refused", reason: "authority_lost" });
+    expect(answers).toBe(last);
   });
 
   it.each(["staging-written", "pointer-written"] as const)("stops before the next change when it is lost at %s, and the next publication recovers", async (at) => {
@@ -521,7 +579,7 @@ describe("unsafe paths", () => {
     await symlink(f.home, alias);
     expect(await publishStableExtension({ source: a.dir, authority: { ...f.authority, home: alias, confirm: f.authority.confirm } }))
       .toEqual({ status: "refused", reason: "unsafe_home" });
-    expect(await publishStableExtension({ source: a.dir, authority: { home: "relative/home", confirm: f.authority.confirm } }))
+    expect(await publishStableExtension({ source: a.dir, authority: { home: "relative/home", confirm: f.authority.confirm, live: f.authority.live } }))
       .toEqual({ status: "refused", reason: "unsafe_home" });
     await chmod(f.home, 0o770);
     expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "unsafe_home" });
@@ -743,6 +801,7 @@ describe("the publication authority on an existing installation", () => {
         // Lost right after the first answer.
         if (calls > 1) throw new Error("authority lost");
       },
+      live: () => true,
     };
     expect(await publishStableExtension({ source: a.dir, authority: probing })).toEqual({ status: "refused", reason: "authority_lost" });
     expect(lockFree[0]).toBe(true);
@@ -753,7 +812,7 @@ describe("the publication authority on an existing installation", () => {
     const a = await f.build("a");
     const writes: string[] = [];
     let confirmations = 0;
-    const counted = { home: f.home, async confirm() { confirmations += 1; } };
+    const counted = { home: f.home, async confirm() { confirmations += 1; }, live: () => true };
     await publishStableExtension({ source: a.dir, authority: counted, interrupt: (step) => { writes.push(`${step}@${String(confirmations)}`); } });
     // One on entry, one per directory, lock, record update and rename; each step follows a fresh one.
     expect(confirmations).toBeGreaterThanOrEqual(12);
@@ -776,6 +835,7 @@ describe("what changes while the authority answers", () => {
           await change();
         }
       },
+      live: () => true,
     };
     return authority;
   }

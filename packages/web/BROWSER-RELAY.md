@@ -327,17 +327,21 @@ build bytes it verified against the managed runtime, giving it the console's
 own liveness (its state lease held, listening, not stopping). The private
 publisher then copies the build into `b/<fingerprint>/` and points the
 folder's `manifest.json` at it, asking that authority, bracketed by the
-console's liveness, before every change. Startup never waits for it; stopping
-ends it at its next check, and waits for that before the lease is released.
-The description's `stableFolder` reports one status for this start, kept
-apart from `build` (what the console offers) and the connected extension's
-build (the status): `unsupported` (no adapter: install from `directory` or
-the zip, unchanged), `pending`, `verified` (read back after the last check,
-the folder names exactly `build`), `refused` (the folder was left as it was;
-a fixed `reason`) or `uncertain` (it may have changed; the next start reads
-it back). Only `verified` names a build, and only a viewer on this computer
-gets its `path`. Nothing says what Chrome runs. Refusals and uncertainty are
-also logged without paths.
+console's liveness, before every change, and the console's liveness once more,
+synchronously, right before each change is handed to the system. Startup
+never waits for it. Once stopping begins nothing more is handed over; a change
+already handed over completes (it cannot be called back), and stopping waits
+for that before the lease is released. The description's `stableFolder`
+reports one status for this start, kept apart from `build` (what the console
+offers) and the connected extension's build (the status): `unsupported` (no
+adapter: install from `directory` or the zip, unchanged), `pending`,
+`verified` (read back after the last check, while the console still lived,
+the folder names exactly `build`), `refused` (a fixed `reason`; this start
+did not replace `manifest.json`, though files it staged for a later start may
+remain) or `uncertain` (the rename of `manifest.json` was handed over; the
+next start reads it back). Only `verified` names a build, and only a viewer
+on this computer gets its `path`. Nothing says what Chrome runs. Refusals and
+uncertainty are also logged without paths.
 
 **Build fingerprint.** Each build folder carries `build.json`
 (`{ schema: 1, algorithm, build, stamps }`) and its fingerprint is compiled

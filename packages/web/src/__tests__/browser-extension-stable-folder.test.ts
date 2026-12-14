@@ -22,6 +22,70 @@ import { temporaryRoot } from "./helpers.js";
  * double here; the managed macOS host and its authority are app's.
  */
 
+/**
+ * The file system as the publisher sees it, watched while armed: every call
+ * (and every call on a file it opened) is counted, every change is noted with
+ * the console's liveness at the moment it was handed to the OS, and a test
+ * may stop the console while any one call is under way (`stopAt`, counted
+ * from arming, or the first call `stopWhen` picks).
+ */
+const watch = vi.hoisted(() => ({
+  armed: false,
+  live: true,
+  calls: 0,
+  stopAt: 0,
+  /** Stop on the event loop's next turn after the chosen call, not during it: a stop between two turns. */
+  deferred: false,
+  stopWhen: undefined as ((call: { readonly name: string; readonly path: string; readonly to: string; readonly flags: number }) => boolean) | undefined,
+  changes: [] as Array<{ readonly name: string; readonly path: string; readonly to: string; readonly live: boolean; readonly at: number }>,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  const { constants } = await import("node:fs");
+  const writing = constants.O_WRONLY | constants.O_RDWR | constants.O_CREAT | constants.O_TRUNC | constants.O_APPEND;
+  type Call = (...args: any[]) => Promise<unknown>;
+  const watched = (name: string, call: Call, change: (args: unknown[]) => boolean, path: (args: unknown[]) => string): Call =>
+    async (...args: unknown[]) => {
+      if (!watch.armed) return await call(...args);
+      const index = ++watch.calls;
+      const seen = { name, path: path(args), to: typeof args[1] === "string" ? args[1] : "", flags: typeof args[1] === "number" ? args[1] : 0 };
+      if (change(args)) watch.changes.push({ name, path: seen.path, to: seen.to, live: watch.live, at: index });
+      try {
+        return await call(...args);
+      } finally {
+        // The console stops while this call is under way (or right after it, on the next turn).
+        if (index === watch.stopAt || (watch.stopWhen !== undefined && watch.stopWhen(seen))) {
+          watch.stopWhen = undefined;
+          if (watch.deferred) setImmediate(() => { if (watch.armed) watch.live = false; });
+          else watch.live = false;
+        }
+      }
+    };
+  const first = (args: unknown[]): string => String(args[0]);
+  const opening = watched("open", fs.open, (args) => (typeof args[1] === "number" ? (args[1] & writing) !== 0 : args[1] !== undefined && args[1] !== "r"), first);
+  return {
+    ...fs,
+    lstat: watched("lstat", fs.lstat, () => false, first),
+    readdir: watched("readdir", fs.readdir, () => false, first),
+    realpath: watched("realpath", fs.realpath, () => false, first),
+    mkdir: watched("mkdir", fs.mkdir, () => true, first),
+    rename: watched("rename", fs.rename, () => true, first),
+    rmdir: watched("rmdir", fs.rmdir, () => true, first),
+    unlink: watched("unlink", fs.unlink, () => true, first),
+    open: async (...args: unknown[]) => {
+      const handle = await opening(...args);
+      if (!watch.armed) return handle;
+      const methods = handle as Record<string, Call>;
+      for (const [method, change] of [["read", false], ["stat", false], ["sync", false], ["write", true], ["writeFile", true], ["truncate", true]] as const) {
+        const original = methods[method]!.bind(handle);
+        methods[method] = watched(`handle.${method}`, original, () => change, () => String(args[0]));
+      }
+      return handle;
+    },
+  };
+});
+
 const roots: string[] = [];
 const servers: WebServerHandle[] = [];
 afterEach(async () => {
@@ -37,28 +101,39 @@ interface Fixture {
   readonly build: string;
 }
 
-async function fixture(variant = "a"): Promise<Fixture> {
-  const base = await temporaryRoot("mono-agent-stable-folder-");
-  roots.push(base);
-  const home = join(base, "home");
-  await mkdir(home, { mode: 0o700 });
+interface Variant {
+  readonly files: ReadonlyMap<string, Buffer>;
+  readonly build: string;
+}
+
+/** A fictional flat build, distinct per variant. */
+function variant(name: string): Variant {
   const manifest = {
     manifest_version: 3, name: "Example extension", version: "1.0.0", key: CHROME_EXTENSION_MANIFEST_KEY,
     background: { service_worker: "background.js", type: "module" },
   };
   const stamped = stampExtensionBuild([
     { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest)) },
-    { name: "background.js", data: Buffer.from(`const build = "${EXTENSION_BUILD_PLACEHOLDER}"; // ${variant}\n`) },
+    { name: "background.js", data: Buffer.from(`const build = "${EXTENSION_BUILD_PLACEHOLDER}"; // ${name}\n`) },
     { name: "build.json", data: Buffer.from(extensionBuildRecord(EXTENSION_BUILD_PLACEHOLDER, { "background.js": 1, "build.json": 1 })) },
   ]);
-  return {
-    base, home, stable: join(home, ".mono-agent", "extensions", "chrome"),
-    files: new Map(stamped.files.map((file) => [file.name, Buffer.from(file.data)])), build: stamped.build,
-  };
+  return { files: new Map(stamped.files.map((file) => [file.name, Buffer.from(file.data)])), build: stamped.build };
 }
 
-/** A host that prepares the fixture home's authority (each answer counted) and the fixture build. */
-function host(f: Fixture, options: { readonly confirm?: () => Promise<void> | void; readonly prepared?: (console: WebStableExtensionConsole) => Promise<WebStableExtensionPreparation> } = {}) {
+async function fixture(name = "a"): Promise<Fixture> {
+  const base = await temporaryRoot("mono-agent-stable-folder-");
+  roots.push(base);
+  const home = join(base, "home");
+  await mkdir(home, { mode: 0o700 });
+  return { base, home, stable: join(home, ".mono-agent", "extensions", "chrome"), ...variant(name) };
+}
+
+/** A host that prepares the fixture home's authority (each answer counted) and the fixture build (or `files`). */
+function host(f: Fixture, options: {
+  readonly confirm?: () => Promise<void> | void;
+  readonly prepared?: (console: WebStableExtensionConsole) => Promise<WebStableExtensionPreparation>;
+  readonly files?: ReadonlyMap<string, Buffer>;
+} = {}) {
   const calls = { prepare: 0, confirm: 0 };
   let given: WebStableExtensionConsole | undefined;
   const adapter: WebStableExtensionHost = {
@@ -69,12 +144,15 @@ function host(f: Fixture, options: { readonly confirm?: () => Promise<void> | vo
       return {
         ok: true,
         authority: { home: f.home, confirm: async () => { calls.confirm += 1; await options.confirm?.(); } },
-        files: f.files,
+        files: options.files ?? f.files,
       };
     },
   };
   return { adapter, calls, console: () => given };
 }
+
+/** What a refusal logs: only that the folder's pointer was not replaced, never that nothing at all changed. */
+const REFUSED = "The stable Chrome extension folder was not switched to this console's build: its manifest.json was not replaced.";
 
 const settled = async (read: () => { status: string }): Promise<void> => {
   for (let attempt = 0; attempt < 200 && read().status === "pending"; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -120,7 +198,7 @@ describe("one console start's stable folder", () => {
     await settled(() => publication.view(true));
     expect(publication.view(true)).toEqual({ status: "refused", build: null, reason, path: null });
     expect(await readdir(f.home)).toEqual([]);
-    expect(warn).toHaveBeenCalledWith("The stable Chrome extension folder was left as it was.", { reason });
+    expect(warn).toHaveBeenCalledWith(REFUSED, { reason });
     expect(JSON.stringify(warn.mock.calls)).not.toContain("/a/path");
   });
 
@@ -169,6 +247,191 @@ describe("one console start's stable folder", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(publication.view(true).status).toBe("pending");
   });
+});
+
+describe("a console that stops while its folder is being changed", () => {
+  type Seen = { readonly name: string; readonly path: string; readonly to: string; readonly flags: number };
+  const pointerOf = (f: Fixture): string => join(f.stable, "manifest.json");
+  const promotes = (f: Fixture) => (change: { readonly name: string; readonly to: string }): boolean => change.name === "rename" && change.to === pointerOf(f);
+  /** Opening the staged pointer, or a staged build file, for reading: the last checks before the rename. */
+  const readingStagedPointer = (call: Seen): boolean => call.name === "open" && /\/manifest\.json\.tmp-[0-9a-f]{32}$/u.test(call.path) && (call.flags & 3) === 0;
+  const readingStagedBuild = (call: Seen): boolean => call.name === "open" && /\/\.staging-[0-9a-f]{32}\/[^/]+$/u.test(call.path) && (call.flags & 3) === 0;
+
+  function arm(stop: number | ((call: Seen) => boolean), deferred = false): void {
+    Object.assign(watch, {
+      armed: true, live: true, calls: 0, changes: [], deferred,
+      stopAt: typeof stop === "number" ? stop : 0, stopWhen: typeof stop === "number" ? undefined : stop,
+    });
+  }
+  function disarm(): { readonly calls: number; readonly stopped: boolean; readonly late: ReadonlyArray<{ readonly name: string; readonly path: string }>; readonly changes: typeof watch.changes } {
+    const seen = {
+      calls: watch.calls, stopped: !watch.live, changes: [...watch.changes],
+      late: watch.changes.filter((change) => !change.live).map(({ name, path }) => ({ name, path })),
+    };
+    Object.assign(watch, { armed: false, live: true, calls: 0, changes: [], stopAt: 0, deferred: false, stopWhen: undefined });
+    return seen;
+  }
+  afterEach(() => { disarm(); });
+
+  /** One console start against the watched file system, its console exactly as live as `watch.live`. */
+  async function start(f: Fixture, target: Variant = f) {
+    const publication = createStableFolderPublication(host(f, { files: target.files }).adapter, { held: () => watch.live });
+    publication.start();
+    await publication.drain(10_000);
+    return publication.view(true);
+  }
+
+  it("never promotes the staged pointer when the console stops while it is read, and says refused", async () => {
+    const f = await fixture();
+    arm(readingStagedPointer);
+    const view = await start(f);
+    const seen = disarm();
+    expect(seen.stopped).toBe(true);
+    expect(seen.late).toEqual([]);
+    expect(view).toEqual({ status: "refused", build: null, reason: "authority_lost", path: null });
+    expect(await readdir(f.stable)).not.toContain("manifest.json");
+    // The next start recovers what this one left, and publishes.
+    expect(await start(f)).toEqual({ status: "verified", build: f.build, reason: null, path: f.stable });
+  });
+
+  it("keeps the previous pointer byte for byte when the console stops before the next build is promoted", async () => {
+    const f = await fixture();
+    expect(await start(f)).toMatchObject({ status: "verified", build: f.build });
+    const before = await readFile(pointerOf(f));
+    const next = variant("b");
+    arm(readingStagedPointer);
+    expect(await start(f, next)).toEqual({ status: "refused", build: null, reason: "authority_lost", path: null });
+    const seen = disarm();
+    expect(seen.stopped).toBe(true);
+    expect(seen.late).toEqual([]);
+    expect((await readFile(pointerOf(f))).equals(before)).toBe(true);
+    expect(await start(f, next)).toMatchObject({ status: "verified", build: next.build });
+  });
+
+  it("says uncertain, never verified, when the pointer's rename was handed to the OS before the console stopped", async () => {
+    const f = await fixture();
+    arm((call) => call.name === "rename" && call.to === pointerOf(f));
+    const view = await start(f);
+    const seen = disarm();
+    expect(seen.stopped).toBe(true);
+    expect(seen.late).toEqual([]);
+    expect(view).toEqual({ status: "uncertain", build: null, reason: null, path: null });
+    // The rename itself could not be called back: the folder names the build, and the next start reads it back.
+    expect(JSON.parse(await readFile(pointerOf(f), "utf8")).background.service_worker).toBe(`b/${f.build}/background.js`);
+    expect(await start(f)).toEqual({ status: "verified", build: f.build, reason: null, path: f.stable });
+  });
+
+  /** Each starts a console against a prepared folder; `target` is the build that start publishes. */
+  const scenarios: ReadonlyArray<readonly [string, () => Promise<{ readonly f: Fixture; readonly target: Variant }>]> = [
+    ["a first publication", async () => {
+      const f = await fixture();
+      return { f, target: f };
+    }],
+    ["a new build over a published one", async () => {
+      const f = await fixture();
+      await start(f);
+      return { f, target: variant("b") };
+    }],
+    ["the same build again", async () => {
+      const f = await fixture();
+      await start(f);
+      return { f, target: f };
+    }],
+    ["the recovery of a pointer change a stopped console left", async () => {
+      const f = await fixture();
+      await start(f);
+      const target = variant("b");
+      arm(readingStagedPointer);
+      await start(f, target);
+      disarm();
+      return { f, target };
+    }],
+    ["the recovery of a staged build a stopped console left", async () => {
+      const f = await fixture();
+      arm(readingStagedBuild);
+      await start(f);
+      disarm();
+      return { f, target: f };
+    }],
+  ];
+
+  it.each(scenarios)("claims no success when the console stops during the last check of %s", async (_name, prepare) => {
+    const control = await prepare();
+    arm(0);
+    expect(await start(control.f, control.target)).toMatchObject({ status: "verified", build: control.target.build });
+    const total = disarm().calls;
+    const { f, target } = await prepare();
+    arm(total);
+    const view = await start(f, target);
+    const seen = disarm();
+    expect(seen.stopped).toBe(true);
+    expect(view.status).not.toBe("verified");
+    expect(view).toEqual(seen.changes.some(promotes(f))
+      ? { status: "uncertain", build: null, reason: null, path: null }
+      : { status: "refused", build: null, reason: "authority_lost", path: null });
+  });
+
+  /**
+   * Where to stop the console: during the call right before each kind of
+   * change (the last moment a change could still slip through after its
+   * checks: each must be preceded by the console's word with nothing awaited
+   * in between), and during the very last call. A kind is the call and its
+   * paths with tokens and builds left out, so a change repeated by the same
+   * code (each record update) is stopped before once. `EVERY_CALL` stops
+   * during each call in turn instead (slow: minutes).
+   */
+  const EVERY_CALL = false;
+  const kind = (change: { readonly name: string; readonly path: string; readonly to: string }): string =>
+    [change.name, change.path, change.to].join(" ").replace(/[0-9a-f]{32,64}/gu, "#");
+  function stopsFor(total: number, changes: ReadonlyArray<{ readonly name: string; readonly path: string; readonly to: string; readonly at: number }>): number[] {
+    if (EVERY_CALL) return Array.from({ length: total }, (_, index) => index + 1);
+    const first = new Map<string, number>();
+    for (const change of changes) if (!first.has(kind(change))) first.set(kind(change), change.at);
+    return [...new Set([...[...first.values()].map((at) => at - 1).filter((at) => at > 0), total])].sort((left, right) => left - right);
+  }
+
+  it.each(scenarios)("hands nothing to the OS once the console stopped, wherever it stops during %s, and the next start recovers", async (name, prepare) => {
+    const control = await prepare();
+    arm(0);
+    expect(await start(control.f, control.target)).toMatchObject({ status: "verified", build: control.target.build });
+    const { calls: total, changes } = disarm();
+    expect(total).toBeGreaterThan(20);
+    for (const at of stopsFor(total, changes)) {
+      const { f, target } = await prepare();
+      const before = await readFile(pointerOf(f)).catch(() => undefined);
+      arm(at);
+      const view = await start(f, target);
+      const seen = disarm();
+      const where = `${name}: the console stopped during call ${String(at)} of ${String(total)}`;
+      expect(seen.stopped, where).toBe(true);
+      expect(seen.late, where).toEqual([]);
+      if (seen.changes.some(promotes(f))) {
+        expect(view, where).toEqual({ status: "uncertain", build: null, reason: null, path: null });
+      } else {
+        expect(view, where).toEqual({ status: "refused", build: null, reason: "authority_lost", path: null });
+        expect(await readFile(pointerOf(f)).catch(() => undefined), where).toEqual(before);
+      }
+      expect(await start(f, target), where).toMatchObject({ status: "verified", build: target.build });
+    }
+  }, 300_000);
+
+  it("waits for nothing between the console's word and the change, even when the console stops between two turns of the event loop", async () => {
+    const control = await fixture();
+    arm(0);
+    await start(control);
+    const { calls: total, changes } = disarm();
+    for (const at of stopsFor(total, changes)) {
+      const f = await fixture();
+      arm(at, true);
+      const view = await start(f);
+      // A stop still on its way lands before anything is checked.
+      await new Promise((resolve) => setImmediate(resolve));
+      const seen = disarm();
+      const where = `the console stopped right after call ${String(at)} of ${String(total)}`;
+      expect(seen.late, where).toEqual([]);
+      if (view.status !== "verified") expect(view.status, where).toBe(seen.changes.some(promotes(f)) ? "uncertain" : "refused");
+    }
+  }, 120_000);
 });
 
 /** A GET with a chosen Host header (fetch does not let a caller set one). */
@@ -259,7 +522,7 @@ describe("the console's stable folder", () => {
     setTimeout(() => waiting?.(), 100);
     await stopped;
     // It ended (refused at its next check of the console) before stop returned, not after.
-    expect(warn).toHaveBeenCalledWith("The stable Chrome extension folder was left as it was.", { reason: "authority_lost" });
+    expect(warn).toHaveBeenCalledWith(REFUSED, { reason: "authority_lost" });
   });
 
   it("never asks its host when the console fails to listen", async () => {

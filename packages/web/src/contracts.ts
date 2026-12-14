@@ -1421,9 +1421,12 @@ export interface WebBrowserExtensionStableFolder {
    * - `pending`: this console start has not finished with it yet.
    * - `verified`: read back after the console's last check, the folder names
    *   exactly this console's build (`build`).
-   * - `refused`: this console start left the folder as it was (`reason`).
-   * - `uncertain`: the folder may have changed; whether it names this build
-   *   is unknown until the next console start reads it back.
+   * - `refused`: this console start did not replace the folder's
+   *   `manifest.json` (`reason`), so the folder still names what it named
+   *   before. Files it staged for a later start may remain beside it.
+   * - `uncertain`: the folder may have changed (its `manifest.json` rename
+   *   was already handed to the system); whether it names this build is
+   *   unknown until the next console start reads it back.
    */
   readonly status: "unsupported" | "pending" | "verified" | "refused" | "uncertain";
   /** For `verified` only: the build fingerprint (64 hex) the folder names. */

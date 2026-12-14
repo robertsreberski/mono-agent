@@ -43,7 +43,7 @@ export type ManagedChromeExtensionRefusal =
   | "not_serving_console"
   | "source_unverified";
 
-/** Structurally the publisher's `ExtensionPublicationAuthority`. */
+/** The host's authority as `@mono-agent/web` takes it; the console adds its own synchronous liveness for the publisher. */
 export interface ManagedChromeExtensionAuthority {
   readonly home: string;
   confirm(): Promise<void>;

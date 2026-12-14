@@ -37,8 +37,13 @@ import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extensi
  * before every change, and everything a change depends on is checked again
  * after that (possibly slow) answer: the files to be renamed or removed (their
  * bytes, not only their inode), the build the pointer will name, the pointer
- * it replaces, the tree, the private state and the record. `current` and
- * `published` are said only after a read-back that follows the last answer.
+ * it replaces, the tree, the private state and the record. Those checks take
+ * time too, so the authority's synchronous `live()` is asked last, with
+ * nothing awaited between it and the call that hands the change to the OS:
+ * once the caller stops, nothing more is handed over. A change already handed
+ * over cannot be called back; when that was the pointer's rename the outcome
+ * is `uncertain`. `current` and `published` are said only after a read-back
+ * that follows the last answer, and only while `live()` still holds.
  * Nothing is deleted for age, count or because Chrome is not connected; at
  * the bound (32 builds or 64 MiB) the publisher stops and says so. The only
  * deletions are recovery of this publisher's own interrupted writes, and only
@@ -46,11 +51,12 @@ import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extensi
  * authority's answer and unchanged since; anything partial, changed or
  * ambiguous is left in place and counted against the bound.
  *
- * A crash at any point leaves either the previous pointer or the new one,
- * never a partial build behind the pointer. Before the pointer rename the
- * outcome is a refusal and the pointer is unchanged; from the rename on, a
- * failure (a refusal included) is `uncertain` until the next publication
- * reads it back.
+ * A crash or a stop at any point leaves either the previous pointer or the
+ * new one, never a partial build behind the pointer. Before the pointer rename
+ * is handed to the OS the outcome is a refusal and the pointer is the one this
+ * run found (a build it staged and its own record of unfinished work may
+ * remain, for the next run to recover); from that rename on, a failure (a
+ * refusal included) is `uncertain` until the next publication reads it back.
  *
  * None of this defends against another process of the same user changing
  * these files on purpose between a check and the next system call: it keeps
@@ -102,11 +108,17 @@ const INODE = /^[0-9]{1,20}$/u;
  * the canonical account home the folder is fixed under, never `HOME`,
  * configuration or a request. `confirm` rejects once this process no longer
  * holds exclusive publication authority; it is never cached here, so each
- * publication asks it about a dozen times (once per change).
+ * publication asks it about a dozen times (once per change). `live` is the
+ * last word before each change: synchronous and cheap (the caller's own
+ * liveness, such as a console not stopping), asked with nothing awaited
+ * between it and the call that hands the change to the OS, and again before
+ * `published` or `current` is said. Anything but `true` (a throw included)
+ * stops the publication.
  */
 export interface ExtensionPublicationAuthority {
   readonly home: string;
   confirm(): Promise<void>;
+  live(): boolean;
 }
 
 /** Points where a test may stop a publication, the way a crash there would. */
@@ -163,9 +175,13 @@ export type PublicationOutcome =
   | { readonly status: "published"; readonly build: string; readonly staged: boolean }
   /** The pointer already named this exact build; nothing changed. */
   | { readonly status: "current"; readonly build: string }
-  /** Refused before the pointer changed: Chrome sees the same folder as before. */
+  /**
+   * Stopped before the pointer rename was handed to the OS: `manifest.json` is
+   * the one this run found. A build it staged under `b/` and its record of
+   * unfinished work may remain, for the next publication to recover.
+   */
   | { readonly status: "refused"; readonly reason: PublicationRefusal }
-  /** The pointer rename was attempted; whether it (or its record) holds is unknown until the next publication reads it back. */
+  /** The pointer rename was handed to the OS (it cannot be called back); whether it (or its record) holds is unknown until the next publication reads it back. */
   | { readonly status: "uncertain"; readonly build: string };
 
 class Refused extends Error {
@@ -265,6 +281,28 @@ async function lstatOrUndefined(path: string): Promise<BigIntStats | undefined> 
 
 const identity = (info: BigIntStats): string => `${String(info.dev)}:${String(info.ino)}`;
 
+/** The authority's last word, synchronous: anything but `true`, a throw included, stops the publication. */
+function stillLive(authority: ExtensionPublicationAuthority): void {
+  let live = false;
+  try {
+    live = authority.live() === true;
+  } catch {
+    live = false;
+  }
+  if (!live) refuse("authority_lost");
+}
+
+/**
+ * Hand one change to the OS only while the authority is still live, asked
+ * right before with nothing awaited in between (a `node:fs/promises` call
+ * dispatches its system call when it is called). Not a function that awaits:
+ * there is no gap between the answer and the change.
+ */
+function change<T>(authority: ExtensionPublicationAuthority, dispatch: () => Promise<T>): Promise<T> {
+  stillLive(authority);
+  return dispatch();
+}
+
 /** A real directory (never a link) of this user that nobody else may write. */
 function isSafeDirectory(info: BigIntStats | undefined, privateOnly = false): info is BigIntStats {
   return info !== undefined && info.isDirectory() && !info.isSymbolicLink() && Number(info.uid) === ownUid
@@ -280,7 +318,7 @@ async function ensureDirectory(path: string, authority: ExtensionPublicationAuth
   if (info === undefined) {
     await confirm(authority);
     try {
-      await mkdir(path, { mode: 0o700 });
+      await change(authority, () => mkdir(path, { mode: 0o700 }));
     } catch (error) {
       if (!isCode(error, "EEXIST")) throw error;
     }
@@ -338,11 +376,15 @@ async function listDirectory(path: string, limit: number, withMetadata = false):
 const entries = async (path: string, limit = MAX_DIRECTORY_ENTRIES): Promise<string[]> =>
   await listDirectory(path, limit).catch(() => refuse("unsafe_path"));
 
-/** Create a new file (never an existing one or through a link), write it durably, and return its identity. */
-async function writeNew(path: string, data: Uint8Array): Promise<string> {
-  const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+/**
+ * Create a new file (never an existing one or through a link), write it
+ * durably, and return its identity; each of the two changes only while the
+ * authority is live.
+ */
+async function writeNew(authority: ExtensionPublicationAuthority, path: string, data: Uint8Array): Promise<string> {
+  const handle = await change(authority, () => open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
   try {
-    await handle.writeFile(data);
+    await change(authority, () => handle.writeFile(data));
     await handle.sync();
     return identity(await handle.stat({ bigint: true }));
   } finally {
@@ -608,7 +650,7 @@ async function acquireLock(state: string, authority: ExtensionPublicationAuthori
     // Nothing may have appeared beside it while the authority was asked.
     await checkState(state);
     try {
-      await writeNew(path, new Uint8Array(0));
+      await writeNew(authority, path, new Uint8Array(0));
     } catch (error) {
       if (!isCode(error, "EEXIST")) throw error;
     }
@@ -621,6 +663,8 @@ async function acquireLock(state: string, authority: ExtensionPublicationAuthori
   location.searchParams.set("mode", "rw");
   let database: DatabaseSync | undefined;
   try {
+    // Opened synchronously, right after the authority's last word.
+    stillLive(authority);
     database = new DatabaseSync(location, { timeout: 0 });
     database.exec(PUBLICATION_LOCK_SQL);
   } catch (error) {
@@ -728,8 +772,8 @@ async function save(run: Run, record: PublicationRecord): Promise<void> {
   const path = join(state, RECORD);
   const data = Buffer.from(`${JSON.stringify(record, null, 2)}\n`, "utf8");
   const temp = join(state, `${RECORD}.${token()}.tmp`);
-  const written = await writeNew(temp, data);
-  await rename(temp, path);
+  const written = await writeNew(run.options.authority, temp, data);
+  await change(run.options.authority, () => rename(temp, path));
   await syncDirectory(state);
   const back = await readBounded(path, MAX_RECORD_BYTES).catch(() => refuse("record_changed"));
   if (identity(back.info) !== written || !back.data.equals(data)) refuse("record_changed");
@@ -908,6 +952,8 @@ async function publishBuild(run: Run): Promise<PublicationOutcome> {
     if (current !== undefined && current.data.equals(source.pointer) && run.record.pointer?.build === source.build) {
       await confirm(options.authority);
       await readBack(run, target);
+      // No success said for a caller that stopped meanwhile.
+      stillLive(options.authority);
       return { status: "current", build: source.build };
     }
   }
@@ -954,7 +1000,7 @@ async function stage(run: Run, target: string): Promise<void> {
   await step(run, "staging-recorded");
   await confirm(options.authority);
   await sameTree(run);
-  await mkdir(directory, { mode: 0o700 });
+  await change(options.authority, () => mkdir(directory, { mode: 0o700 }));
   const created = await lstatOrUndefined(directory);
   if (!isSafeDirectory(created)) refuse("staging_mismatch");
   const staged = identity(created!);
@@ -964,7 +1010,7 @@ async function stage(run: Run, target: string): Promise<void> {
     // Only ever into the directory it created and recorded.
     const into = await lstatOrUndefined(directory);
     if (!isSafeDirectory(into) || identity(into!) !== staged) refuse("staging_mismatch");
-    written[name] = (await writeNew(join(directory, name), data)).split(":")[1]!;
+    written[name] = (await writeNew(options.authority, join(directory, name), data)).split(":")[1]!;
     await step(run, "staging-file");
   }
   await syncDirectory(directory);
@@ -977,7 +1023,7 @@ async function stage(run: Run, target: string): Promise<void> {
   if (inodes === undefined) refuse("staging_mismatch");
   await sameTree(run);
   if (await lstatOrUndefined(target) !== undefined) refuse("foreign_build");
-  await rename(directory, target);
+  await change(options.authority, () => rename(directory, target));
   await syncDirectory(paths.builds);
   if (await holdsExactly(target, source.list, { identity: staged, inodes: inodes! }) === undefined) refuse("staging_mismatch");
   await step(run, "build-renamed");
@@ -1004,7 +1050,7 @@ async function point(run: Run, target: string): Promise<void> {
   await step(run, "pointer-recorded");
   await confirm(options.authority);
   await sameTree(run);
-  const written = await writeNew(tempPath, source.pointer);
+  const written = await writeNew(options.authority, tempPath, source.pointer);
   await save(run, { ...run.record, pending: { ...intent, identity: written } });
   await step(run, "pointer-written");
   await confirm(options.authority);
@@ -1015,7 +1061,10 @@ async function point(run: Run, target: string): Promise<void> {
   if (!samePointer(await readPointer(paths.root), previous)) refuse("pointer_modified");
   const staged = await readBounded(tempPath, source.pointer.byteLength).catch(() => refuse("staging_mismatch"));
   if (!isOwnFile(staged.info) || identity(staged.info) !== written || !staged.data.equals(source.pointer)) refuse("staging_mismatch");
-  // From the rename on, any failure (a refusal included) is `uncertain`, never a refusal.
+  // Those reads took time: the authority's last word comes now, and nothing is
+  // awaited between it and the rename. From the rename on, any failure (a
+  // refusal included) is `uncertain`, never a refusal: it cannot be called back.
+  stillLive(options.authority);
   run.committed = source.build;
   await rename(tempPath, join(paths.root, POINTER));
   await step(run, "pointer-renamed");
@@ -1025,6 +1074,8 @@ async function point(run: Run, target: string): Promise<void> {
   await save(run, { ...run.record, pointer: { build: source.build, sha256: sha, size: source.pointer.byteLength, identity: written }, pending: null });
   // The record update waited for the authority once more.
   await readBack(run, target);
+  // No success said for a caller that stopped meanwhile: `uncertain`.
+  stillLive(options.authority);
 }
 
 /**
@@ -1056,11 +1107,11 @@ async function ownCompleteFiles(directory: string, recorded: string, inodes: Rea
  * Remove a file only while it is still, by every attribute a change would
  * touch, the very file verified; `false` (nothing removed) otherwise.
  */
-async function removeIfUnchanged(path: string, verified: string): Promise<boolean> {
+async function removeIfUnchanged(authority: ExtensionPublicationAuthority, path: string, verified: string): Promise<boolean> {
   const info = await lstatOrUndefined(path);
   if (info === undefined || !isOwnFile(info) || fingerprint(info) !== verified) return false;
   try {
-    await unlink(path);
+    await change(authority, () => unlink(path));
     return true;
   } catch (error) {
     if (isCode(error, "ENOENT")) return false;
@@ -1080,13 +1131,13 @@ async function removeOwnStaging(run: Run, directory: string, pending: Extract<Pe
   const own = await ownCompleteFiles(directory, pending.identity, pending.inodes, pending.files);
   if (own === undefined) return false;
   for (const file of own) {
-    if (!await removeIfUnchanged(join(directory, file.name), file.fingerprint)) return false;
+    if (!await removeIfUnchanged(run.options.authority, join(directory, file.name), file.fingerprint)) return false;
   }
   const info = await lstatOrUndefined(directory);
   if (!isSafeDirectory(info) || identity(info!) !== pending.identity) return false;
   try {
     // Only an empty directory: anything that appeared in it meanwhile stays.
-    await rmdir(directory);
+    await change(run.options.authority, () => rmdir(directory));
   } catch (error) {
     if (isCode(error, "ENOTEMPTY") || isCode(error, "EEXIST") || isCode(error, "ENOENT")) return false;
     throw error;
@@ -1107,7 +1158,7 @@ async function removeOwnPointerTemp(run: Run, path: string, pending: Extract<Pen
   const read = await readBounded(path, pending.size).catch(() => undefined);
   if (read === undefined || !isOwnFile(read.info) || identity(read.info) !== pending.identity
     || read.data.byteLength !== pending.size || sha256(read.data) !== pending.sha256) return false;
-  if (!await removeIfUnchanged(path, fingerprint(read.info))) return false;
+  if (!await removeIfUnchanged(run.options.authority, path, fingerprint(read.info))) return false;
   await syncDirectory(run.paths.root);
   return true;
 }

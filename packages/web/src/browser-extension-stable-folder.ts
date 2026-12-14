@@ -57,7 +57,11 @@ export interface StableFolderPublication {
   start(): void;
   /** The status one viewer sees: the folder path only for a viewer on this computer. */
   view(local: boolean): WebBrowserExtensionStableFolder;
-  /** Wait for a running publication to end (it stops at its next authority answer once the console stops), at most `boundMs`. */
+  /**
+   * Wait for a running publication to end, at most `boundMs`. Once the console
+   * stops it hands nothing more to the OS (its liveness is asked right before
+   * each change); a change already handed over completes first.
+   */
   drain(boundMs: number): Promise<void>;
 }
 
@@ -78,6 +82,8 @@ export function createStableFolderPublication(
         await prepared.authority.confirm();
         if (!console.held()) throw new Error("The console is stopping.");
       },
+      // And the last word right before each change is handed to the OS, and before any success is said.
+      live: (): boolean => console.held(),
     };
     return await publishStableExtension({ source: { files: prepared.files }, authority });
   };
@@ -98,7 +104,8 @@ export function createStableFolderPublication(
       next = { status: "refused", reason: "internal_error" };
     }
     state = next;
-    if (next.status === "refused") logger?.warn?.("The stable Chrome extension folder was left as it was.", { reason: next.reason });
+    // A refusal says only what holds: this start did not replace the folder's manifest.json (it may have staged files for the next start).
+    if (next.status === "refused") logger?.warn?.("The stable Chrome extension folder was not switched to this console's build: its manifest.json was not replaced.", { reason: next.reason });
     else if (next.status === "uncertain") logger?.warn?.("The stable Chrome extension folder may have changed; the next console start reads it back.");
   };
 
