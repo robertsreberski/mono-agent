@@ -1,4 +1,4 @@
-import { changeComposer } from "../test/composer-input";
+import { changeComposer, composerValue } from "../test/composer-input";
 import {
   AssistantRuntimeProvider,
   type AssistantRuntime,
@@ -1978,9 +1978,14 @@ describe("conversation references", () => {
     const input = screen.getByRole("combobox", { name: "Message" });
     const text = `Compare ${raw} and ${other}.`;
     changeComposer(input, text);
-    expect(await screen.findByRole("button", { name: "Planting plan" })).toBeVisible();
-    expect(screen.getByRole("note", { name: "Conversation ce043c84" })).toBeVisible();
-    expect(input).toHaveValue(text);
+    if (import.meta.env.VITE_COMPOSER_INPUT === "textarea") {
+      expect(await screen.findByRole("button", { name: "Planting plan" })).toBeVisible();
+      expect(screen.getByRole("note", { name: "Conversation ce043c84" })).toBeVisible();
+    } else {
+      expect(within(input).getByText("Planting plan")).toBeVisible();
+      expect(within(input).getByText("Conversation ce043c84")).toBeVisible();
+    }
+    expect(composerValue(input)).toBe(text);
     flushComposerDrafts();
     expect(readComposerDraft("fixture-agent", "thread")).toBe(text);
     expect(localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)).toContain(text);
@@ -2061,7 +2066,7 @@ describe("non-blocking quick replies", () => {
     changeComposer(input, draft);
     const button = screen.getByRole("button", { name: "Review draft" });
     fireEvent.click(button);
-    await waitFor(() => expect(input).toHaveValue("Review draft"));
+    await waitFor(() => expect(composerValue(input)).toBe("Review draft"));
     expect(input).toHaveFocus();
     expect(button).toBeEnabled();
     expect(onNew).not.toHaveBeenCalled();
@@ -2070,7 +2075,7 @@ describe("non-blocking quick replies", () => {
     expect(localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)).toContain("Review draft");
     unmount();
     render(<MessagesHarness messages={[quickReplyMessage]} onNew={onNew} withComposer />);
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Review draft"));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("Review draft"));
   });
 
   it("appends reusable choices to typed text and sends only the edited draft on Send", async () => {
@@ -2081,11 +2086,11 @@ describe("non-blocking quick replies", () => {
     changeComposer(input, "  My notes  \n ");
     const review = screen.getByRole("button", { name: "Review draft" });
     fireEvent.click(review);
-    await waitFor(() => expect(input).toHaveValue("  My notes\nReview draft"));
+    await waitFor(() => expect(composerValue(input)).toBe("  My notes\nReview draft"));
     fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
-    await waitFor(() => expect(input).toHaveValue("  My notes\nReview draft\nKeep going"));
+    await waitFor(() => expect(composerValue(input)).toBe("  My notes\nReview draft\nKeep going"));
     fireEvent.click(review);
-    await waitFor(() => expect(input).toHaveValue("  My notes\nReview draft\nKeep going\nReview draft"));
+    await waitFor(() => expect(composerValue(input)).toBe("  My notes\nReview draft\nKeep going\nReview draft"));
     expect(onNew).not.toHaveBeenCalled();
     changeComposer(input, "My notes\nReview the draft today");
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -2101,7 +2106,7 @@ describe("non-blocking quick replies", () => {
     const button = screen.getByRole("button", { name: "Review draft" });
     expect(button).toBeEnabled();
     fireEvent.click(button);
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Review draft"));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("Review draft"));
     expect(onNew).not.toHaveBeenCalled();
   });
 
@@ -2120,7 +2125,7 @@ describe("non-blocking quick replies", () => {
     rerender(<MessagesHarness messages={[quickReplyMessage]} onNew={onNew} withComposer />);
     await waitFor(() => expect(choice()).toBeDisabled());
     fireEvent.click(choice());
-    expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("");
+    expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("");
     expect(onNew).not.toHaveBeenCalled();
   });
 });

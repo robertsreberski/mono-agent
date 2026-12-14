@@ -57,6 +57,7 @@ function store(selectedThread: ReturnType<typeof thread>): Record<string, unknow
     effortOptions: [],
     skillRegistry: { status: "ready", items: [], total: 0 },
     selectAgent: vi.fn(),
+    resolveThreadReference: () => undefined,
     selectThread: vi.fn(),
     createThread: vi.fn(),
     renameThread: vi.fn(),
@@ -80,11 +81,12 @@ function store(selectedThread: ReturnType<typeof thread>): Record<string, unknow
  */
 const reopenApp = async () => {
   vi.resetModules();
-  const [{ Composer }, { WebRuntimeProvider }] = await Promise.all([
+  const [{ Composer }, { WebRuntimeProvider }, helpers] = await Promise.all([
     import("./Composer"),
     import("../runtime"),
+    import("../test/composer-input"),
   ]);
-  return { Composer, WebRuntimeProvider };
+  return { Composer, WebRuntimeProvider, ...helpers };
 };
 
 const composerInput = () => screen.getByRole("combobox", { name: "Message" });
@@ -117,7 +119,8 @@ describe.each([
       </opened.WebRuntimeProvider>,
     );
 
-    await userEvent.fill(composerInput(), "Draft I did not send before closing the app");
+    const draft = "Draft before closing the app: web:b767ba48-049c-4107-8a11-22058763d286#2030-04-15\n";
+    await userEvent.fill(composerInput(), draft);
     // The app going to the background is the only warning a phone gives.
     window.dispatchEvent(new Event("pagehide"));
     view.unmount();
@@ -131,8 +134,8 @@ describe.each([
       </reopened.WebRuntimeProvider>,
     );
 
-    await waitFor(() => expect(composerInput())
-      .toHaveValue("Draft I did not send before closing the app"));
+    await waitFor(() => expect(reopened.composerValue(composerInput())).toBe(draft));
+    if (composerInput().isContentEditable) expect(composerInput().querySelector(".composer-reference")).toHaveTextContent("Conversation b767ba48");
     await capture(`restored-after-reopen-${label}`);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   });
@@ -158,7 +161,7 @@ describe.each([
         </div>
       </opened.WebRuntimeProvider>,
     );
-    await waitFor(() => expect(composerInput()).toHaveValue(""));
+    await waitFor(() => expect(opened.composerValue(composerInput())).toBe(""));
     await userEvent.fill(composerInput(), "Second conversation draft");
 
     storeMock.current = store(first);
@@ -170,7 +173,12 @@ describe.each([
       </opened.WebRuntimeProvider>,
     );
 
-    await waitFor(() => expect(composerInput()).toHaveValue("First conversation draft"));
+    await waitFor(() => expect(opened.composerValue(composerInput())).toBe("First conversation draft"));
+    if (composerInput().isContentEditable) {
+      composerInput().focus();
+      await userEvent.keyboard("{Control>}z{/Control}");
+      expect(opened.composerValue(composerInput())).toBe("First conversation draft");
+    }
     await capture(`restored-after-switch-${label}`);
   });
 });

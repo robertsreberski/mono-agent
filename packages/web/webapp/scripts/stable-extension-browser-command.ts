@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
+import { readComposerLine, typeComposerLine } from "./composer-browser";
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
 
 /**
@@ -535,7 +536,7 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
     panelB.page.on("request", (request) => {
       if (request.method() === "POST" && /\/(?:composer-submissions|submissions|live-input|turns)$/u.test(new URL(request.url()).pathname)) submitted += 1;
     });
-    await message.fill(DRAFT);
+    await typeComposerLine(message, DRAFT);
     const sendable = async () => await message.isVisible() && await send.isVisible() && await send.isEnabled();
     await until("a sendable panel draft", sendable);
     await message.focus();
@@ -575,7 +576,7 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
     const relayAfterStop = await connectedWith(buildB, relayBeforeStop, await workerOf(target, buildB));
     await until("the panel draft to be sendable again", sendable);
     const transient = {
-      suspended: suspension.seen.includes(true), resumed: suspension.seen.at(-1) === false, draftKept: await message.inputValue() === DRAFT,
+      suspended: suspension.seen.includes(true), resumed: suspension.seen.at(-1) === false, draftKept: await readComposerLine(message) === DRAFT,
       sendBlocked: suspension.blocked, reframed: suspension.loads > 0, submitted,
       relay: { build: labelOf(relayAfterStop.build), fresh: relayAfterStop.connectedAt !== relayBeforeStop },
     };

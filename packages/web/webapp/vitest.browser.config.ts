@@ -66,6 +66,17 @@ const dragVoiceNote: BrowserCommand<[]> = async (context) => {
   await context.page.mouse.up();
 };
 
+// Playwright keyboard typing bypasses the composition lifecycle. Drive a real
+// Chromium composition in the test iframe, leaving WebKit to device testing.
+const composeMessage: BrowserCommand<[text: string, commit: boolean]> = async (context, text, commit) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const session = await context.page.context().newCDPSession(context.page);
+  try {
+    if (commit) await session.send("Input.insertText", { text });
+    else await session.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  } finally { await session.detach(); }
+};
+
 const tapReplyOption: BrowserCommand<[string]> = async (context, label) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   await context.iframe.getByRole("button", { name: label, exact: true }).tap();
@@ -348,8 +359,8 @@ export default defineConfig({
         ...(process.env.WEBAPP_TEST_WEBKIT === "1" ? [{
           browser: "webkit" as const,
           name: "webkit-chat",
-          include: ["src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
-          exclude: ["src/**/!(Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
+          include: ["src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx"],
+          exclude: ["src/**/!(Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         }] : []),
         ...(process.env.WEBAPP_AGENT_SETTINGS_TOUCH_CAPTURE === "1" ? [{
@@ -368,7 +379,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

@@ -1,0 +1,10 @@
+/* Temporary rollback only; never mounted or bundled by the rich build. */
+.composer-references { display: flex; gap: 6px; overflow-x: auto; padding: 4px; }
+.composer-references .conversation-reference { flex: none; min-height: 28px; }
+.composer-highlights {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none; user-select: none;
+  white-space: pre-wrap; overflow-wrap: break-word;
+}
+.composer-highlights, .composer-highlights mark { color: transparent; }
+.composer-highlights mark { background: var(--accent-soft); border-radius: 4px; }
+@media (forced-colors: active) { .composer-highlights { display: none; } }

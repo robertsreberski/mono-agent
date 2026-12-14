@@ -1,7 +1,8 @@
-import { composerEditor } from "../test/composer-input";
+import { resetComposerDraft } from "../composer-draft";
+import { composerEditor, composerValue } from "../test/composer-input";
 import { ConsoleVoiceScope } from "./ConsoleVoiceScope";
 import { render, screen, waitFor } from "@testing-library/react";
-import { page, userEvent } from "@vitest/browser/context";
+import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { StartTurnInput } from "../types";
@@ -9,6 +10,10 @@ import { installVoiceFixture } from "../test/voice-fixtures";
 import { api, uploadContent } from "../api";
 import { agent, attachment, thread, uploadLimits } from "../test/fixtures";
 import "../styles.css";
+
+declare module "@vitest/browser/context" {
+  interface BrowserCommands { composeMessage(text: string, commit: boolean): Promise<void> }
+}
 
 const storeMock = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 
@@ -80,6 +85,7 @@ function store(sendSubmission: SendSubmission): Record<string, unknown> {
     effortOptions: [],
     skillRegistry: { status: "ready", items: [], total: 0 },
     selectAgent: vi.fn(),
+    resolveThreadReference: () => undefined,
     selectThread: vi.fn(),
     createThread: vi.fn(),
     renameThread: vi.fn(),
@@ -253,6 +259,7 @@ describe.each([[1440, 900, "desktop"], [390, 844, "phone"]])("manual compaction 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetComposerDraft();
   localStorage.clear();
   document.body.style.margin = "0";
 });
@@ -307,25 +314,29 @@ describe.each([
       storeMock.current = store(send);
       render(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
       const input = screen.getByRole("combobox", { name: "Message" });
+      const submit = vi.spyOn(input.closest("form")!, "requestSubmit");
       await userEvent.fill(input, "first");
       await userEvent.keyboard("{Escape}");
       expect(storeMock.current.cancelTurn).not.toHaveBeenCalled();
       await userEvent.keyboard("{Enter}");
       expect(send).not.toHaveBeenCalled();
-      expect(input).toHaveValue("first\n");
+      expect(composerValue(input)).toBe("first\n");
       await userEvent.keyboard("second");
       await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
       expect(send).not.toHaveBeenCalled();
-      expect(input).toHaveValue("first\nsecond\n");
+      expect(composerValue(input)).toBe("first\nsecond\n");
       await userEvent.keyboard("third");
       await userEvent.keyboard(`{${modifier}>}{Enter}{/${modifier}}`);
       await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: "first\nsecond\nthird" }), expect.any(Function)));
       expect(send).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(1);
       send.mockClear();
       await userEvent.fill(input, "steer");
       await userEvent.keyboard(`{${modifier}>}{Shift>}{Enter}{/Shift}{/${modifier}}`);
       await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: "steer" }), expect.any(Function)));
       expect(send).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(2);
+      submit.mockRestore();
       await userEvent.click(screen.getByRole("button", { name: "Stop response" }));
       expect(storeMock.current.cancelTurn).toHaveBeenCalledWith("user-stop");
     } finally { platformSpy.mockRestore(); }
@@ -341,12 +352,12 @@ it("dismisses slash suggestions without stopping the run or removing literal tex
   expect(await screen.findByRole("option", { name: /Stop response/u })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull());
-  expect(input).toHaveValue("/stop");
+  expect(composerValue(input)).toBe("/stop");
   expect(storeMock.current.cancelTurn).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
 
-it.each(["text", "file", "mixed"])("handles %s paste without duplicating text or uploads", async (kind) => {
+it.each(["text", "file", "mixed", "file drop"])("handles %s clipboard or drop without duplicating text or uploads", async (kind) => {
   const send = vi.fn<SendSubmission>();
   storeMock.current = store(send);
   vi.mocked(api.createUpload).mockResolvedValue(attachment("notes", { name: "notes.md", contentType: "text/markdown" }));
@@ -358,12 +369,14 @@ it.each(["text", "file", "mixed"])("handles %s paste without duplicating text or
   const data = new DataTransfer();
   if (kind !== "file") data.setData("text/plain", " draft\nintact");
   if (kind !== "text") data.items.add(new File(["A note"], "notes.md", { type: "text/markdown" }));
-  const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+  const paste = kind === "file drop"
+    ? new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true })
+    : new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
   input.dispatchEvent(paste);
   if (kind === "text") {
     // Synthetic paste has no browser default. Simulate only its native edit.
     if (!paste.defaultPrevented) document.execCommand("insertText", false, data.getData("text/plain"));
-    expect(input).toHaveValue("Keep this draft\nintact");
+    expect(composerValue(input)).toBe("Keep this draft\nintact");
     expect(api.createUpload).not.toHaveBeenCalled();
   } else {
     // With uploads enabled, even a mixed paste is files ONLY.
@@ -371,7 +384,7 @@ it.each(["text", "file", "mixed"])("handles %s paste without duplicating text or
     expect(await screen.findByText("notes.md")).toBeVisible();
     expect(api.createUpload).toHaveBeenCalledTimes(1);
     expect(uploadContent).toHaveBeenCalledTimes(1);
-    expect(input).toHaveValue("Keep this");
+    expect(composerValue(input)).toBe("Keep this");
   }
   expect(send).not.toHaveBeenCalled();
 });
@@ -424,7 +437,7 @@ describe.each([
         await userEvent.click(screen.getByRole("combobox", { name: "Search skills" }));
         await userEvent.keyboard("{Enter}");
       }
-      await waitFor(() => expect(input).toHaveValue("Before $research after"));
+      await waitFor(() => expect(composerValue(input)).toBe("Before $research after"));
       if (method === "pointer") {
         expect(focusedInSelectionEvent).toBe(true);
         expect(focusedEffectivelyInSelectionEvent).toBe(true);
@@ -463,6 +476,22 @@ it.each(["close button", "Escape"])("returns focus to the book trigger when dism
 describe("voice and existing text drafts", () => {
   let fixture: ReturnType<typeof installVoiceFixture> | undefined;
   afterEach(() => fixture?.restore());
+  it("blocks both modified shortcuts while recording", async () => {
+    fixture = installVoiceFixture();
+    const send = vi.fn<SendSubmission>();
+    storeMock.current = { ...store(send), conversationVisible: true, bootstrap: { voice: { enabled: true, maxBytes: 10485760 } }, captureAttachmentSubmission: vi.fn(), selectionGeneration: 0 };
+    render(<WebRuntimeProvider><ConsoleVoiceScope><Composer /></ConsoleVoiceScope></WebRuntimeProvider>);
+    const input = screen.getByRole("combobox", { name: "Message" });
+    await userEvent.fill(input, "Keep this draft");
+    await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Record audio" }));
+    await screen.findByRole("button", { name: "Stop recording" });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    input.focus();
+    await userEvent.keyboard("{Control>}{Enter}{Shift>}{Enter}{/Shift}{/Control}");
+    expect(composerValue(input)).toBe("Keep this draft");
+    expect(send).not.toHaveBeenCalled();
+  });
   it("offers Record audio beside a nonempty draft without requesting permission until selected", async () => {
     fixture = installVoiceFixture();
     const send = vi.fn<SendSubmission>();
@@ -471,11 +500,172 @@ describe("voice and existing text drafts", () => {
     const input = screen.getByRole("combobox", { name: "Message" });
     await userEvent.fill(input, "Keep this fictional draft intact.");
     await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
-    expect(screen.getByRole("menuitem", { name: "Record audio" })).toHaveAttribute("aria-disabled", "false");
-    expect(input).toHaveValue("Keep this fictional draft intact.");
+    expect(await screen.findByRole("menuitem", { name: "Record audio" })).toHaveAttribute("aria-disabled", "false");
+    expect(composerValue(input)).toBe("Keep this fictional draft intact.");
     expect(fixture.getUserMedia).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     await userEvent.keyboard("{Escape}");
-    expect(input).toHaveValue("Keep this fictional draft intact.");
+    expect(composerValue(input)).toBe("Keep this fictional draft intact.");
+  });
+});
+
+it("blocks both modified shortcuts during submission review", async () => {
+  const send = vi.fn<SendSubmission>();
+  storeMock.current = { ...store(send), submissionReview: { current: { status: "checking" } } };
+  render(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
+  const input = screen.getByRole("combobox", { name: "Message" });
+  await userEvent.fill(input, "Keep this draft");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await userEvent.keyboard("{Control>}{Enter}{Shift>}{Enter}{/Shift}{/Control}");
+  expect(composerValue(input)).toBe("Keep this draft");
+  expect(send).not.toHaveBeenCalled();
+});
+
+describe.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("inline editor", () => {
+  const ref = "web:b767BA48-049c-4107-8a11-22058763d286";
+  const dated = `${ref}#2030-04-15`;
+  function mount() {
+    const send = vi.fn<SendSubmission>().mockResolvedValue(undefined);
+    const selectThread = vi.fn();
+    storeMock.current = { ...store(send), selectThread };
+    const view = render(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
+    const input = screen.getByRole("combobox", { name: "Message" });
+    input.focus();
+    return { input, view, send, selectThread, editor: composerEditor(input) };
+  }
+
+  it("navigates, selects, copies and deletes one raw atom, preserving undo/redo", async () => {
+    const { input, editor, selectThread } = mount();
+    await userEvent.fill(input, `🌿 ${dated}!`);
+    const chip = await screen.findByText("Conversation b767ba48");
+    expect(chip).toHaveAttribute("title", dated);
+    await userEvent.click(chip);
+    expect(editor.getSelection()).toMatchObject({ start: 3, end: 3 + dated.length });
+    expect(chip).toHaveClass("is-selected");
+    expect(selectThread).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Open Conversation/u })).toBeNull();
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(editor.getSelection()).toMatchObject({ start: 3, end: 3 });
+    await userEvent.keyboard("{ArrowRight}");
+    expect(editor.getSelection().start).toBe(3 + dated.length);
+    await userEvent.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+    expect(editor.getSelection()).toEqual({ start: 3, end: 3 + dated.length, direction: "backward" });
+    const transfer = new DataTransfer();
+    input.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: transfer }));
+    expect(transfer.getData("text/plain")).toBe(dated);
+    expect(transfer.getData("text/html")).toBe("");
+    const denied = new DataTransfer();
+    vi.spyOn(denied, "setData").mockImplementation(() => { throw new Error("refused"); });
+    input.dispatchEvent(new ClipboardEvent("cut", { bubbles: true, cancelable: true, clipboardData: denied }));
+    expect(editor.text).toBe(`🌿 ${dated}!`);
+    transfer.clearData();
+    input.dispatchEvent(new ClipboardEvent("cut", { bubbles: true, cancelable: true, clipboardData: transfer }));
+    expect(transfer.getData("text/plain")).toBe(dated);
+    expect(editor.text).toBe("🌿 !");
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(editor.text).toBe(`🌿 ${dated}!`);
+    await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    expect(editor.text).toBe("🌿 !");
+    await userEvent.keyboard("{Control>}z{/Control}");
+    editor.setSelection({ start: 3, end: 3 });
+    await userEvent.keyboard("{Delete}");
+    expect(editor.text).toBe("🌿 !");
+    await userEvent.keyboard("{Control>}z{/Control}");
+    editor.setSelection({ start: 3 + dated.length, end: 3 + dated.length });
+    await userEvent.keyboard("{Backspace}");
+    expect(editor.text).toBe("🌿 !");
+  });
+
+  it("refreshes a title without rewriting raw text or inserting an undo step", async () => {
+    const { input, editor, view, send } = mount();
+    await userEvent.fill(input, ref);
+    const chip = await screen.findByText("Conversation b767ba48");
+    const resolve = vi.fn((id: string) => ({ id, title: "Seed catalogue" }));
+    storeMock.current = { ...store(send), resolveThreadReference: resolve };
+    view.rerender(<WebRuntimeProvider><Composer /></WebRuntimeProvider>);
+    expect(resolve).toHaveBeenCalledWith(ref.slice(4).toLowerCase());
+    expect(chip).toHaveTextContent("Seed catalogue");
+    expect(editor.text).toBe(ref);
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(editor.text).toBe("");
+  });
+
+  it("coalesces a long draft's deferred recognition and ignores a replaced revision", async () => {
+    const { input, editor } = mount();
+    const draft = `${"a ".repeat(17000)}${ref}`;
+    editor.replaceRange({ start: 0, end: 0 }, draft);
+    expect(editor.text).toBe(draft);
+    editor.replaceRange({ start: 0, end: draft.length }, "Updated");
+    editor.replaceRange({ start: 0, end: 7 }, `${draft}#2030-04-15`);
+    await waitFor(() => expect(input.querySelector(".composer-reference")).toHaveAttribute("title", dated));
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(editor.text).toBe("Updated");
+  });
+
+  it("keeps a failed send's raw reference alongside newer edits", async () => {
+    const { input, editor, send } = mount();
+    let reject!: () => void;
+    send.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = () => fail(new Error("unavailable")); }));
+    await userEvent.fill(input, dated);
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(editor.text).toBe("");
+    await userEvent.keyboard("new notes");
+    reject();
+    await waitFor(() => expect(editor.text).toBe(`${dated}\n\nnew notes`));
+    expect(input.querySelector(".composer-reference")).toHaveAttribute("title", dated);
+    expect(screen.getByRole("combobox", { name: "Message" })).toBe(input);
+  });
+
+  it("reprojects a typed suffix and boundaries, sends raw once and cannot undo a send", async () => {
+    const { input, send, editor } = mount();
+    await userEvent.fill(input, ref);
+    await userEvent.keyboard("#2030-");
+    expect(input.querySelector(".composer-reference")).toBeNull();
+    await userEvent.keyboard("04-15");
+    expect(input.querySelector(".composer-reference")).toHaveAttribute("title", dated);
+    await userEvent.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: dated }), expect.any(Function)));
+    expect(send).toHaveBeenCalledTimes(1);
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(editor.text).toBe("");
+  });
+
+  it.each(["paste", "drop"])("accepts only plain text from HTML %s", async action => {
+    const { input, editor } = mount();
+    await userEvent.fill(input, "");
+    const data = new DataTransfer();
+    data.setData("text/html", "<b>Wrong</b>");
+    data.setData("text/plain", `Right\n${ref}\n`);
+    const init = { bubbles: true, cancelable: true };
+    input.dispatchEvent(action === "paste"
+      ? new ClipboardEvent(action, { ...init, clipboardData: data })
+      : new DragEvent(action, { ...init, dataTransfer: data }));
+    expect(editor.text).toBe(`Right\n${ref}\n`);
+    expect(input.querySelector("b")).toBeNull();
+    expect(input.querySelector(".composer-reference")).toHaveAttribute("title", ref);
+  });
+
+  it.skipIf(!navigator.userAgent.includes("Chrome"))("defers recognition and modified Enter during Chromium composition", async () => {
+    const { input, editor, send } = mount();
+    await userEvent.fill(input, "");
+    const submit = vi.spyOn(input.closest("form")!, "requestSubmit");
+    await commands.composeMessage(dated, false);
+    await waitFor(() => expect(editor.composing).toBe(true));
+    expect(input.textContent).toContain(dated);
+    expect(input.querySelector(".composer-reference")).toBeNull();
+    for (const shiftKey of [true, false]) {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey, isComposing: shiftKey, bubbles: true }));
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    await commands.composeMessage(dated, true);
+    expect(submit).not.toHaveBeenCalled();
+    submit.mockRestore();
+    await waitFor(() => expect(input.querySelector(".composer-reference")).toHaveAttribute("title", dated));
+    expect(editor.text).toBe(dated);
+    expect(send).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(editor.text).toBe("");
   });
 });

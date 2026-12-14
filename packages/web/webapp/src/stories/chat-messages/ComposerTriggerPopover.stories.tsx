@@ -1,31 +1,20 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useEffect } from "react";
-import { AssistantRuntimeProvider, ComposerPrimitive, useLocalRuntime } from "@assistant-ui/react";
+import { ExampleComposer } from "./ExampleComposer";
 import { ComposerTriggerPopover, type ComposerTriggerCommand } from "../../components/assistant-ui/ComposerTriggerPopover";
 import { waitForOverlay } from "../overlay-play";
 const commands: ComposerTriggerCommand[] = [
   { id: "new", label: "New conversation", description: "Start a fictional garden topic", icon: "new", execute: () => {} },
   { id: "stop", label: "Stop response", description: "End the current example", icon: "stop", execute: () => {} },
 ];
-function Popover({ value = "/" }: { readonly value?: string }) {
-  const runtime = useLocalRuntime({ run: async () => ({ content: [{ type: "text", text: "Example only" }] }) });
-  useEffect(() => {
-    runtime.thread.composer.setText(value);
-    const timer = setTimeout(() => document.querySelector<HTMLElement>('[aria-label="Example command prompt"]')?.focus(), 40);
-    return () => clearTimeout(timer);
-  }, [runtime, value]);
-  return <AssistantRuntimeProvider runtime={runtime}><ComposerPrimitive.Unstable_TriggerPopoverRoot><ComposerPrimitive.Root><ComposerPrimitive.Input aria-label="Example command prompt" /><ComposerTriggerPopover commands={commands} /></ComposerPrimitive.Root></ComposerPrimitive.Unstable_TriggerPopoverRoot></AssistantRuntimeProvider>;
+function Popover() {
+  return <ExampleComposer><ComposerTriggerPopover commands={commands} /></ExampleComposer>;
 }
 export default { title: "Chat & Messages/ComposerTriggerPopover", component: ComposerTriggerPopover, tags: ["autodocs"] } satisfies Meta<typeof ComposerTriggerPopover>;
 type Story = StoryObj<typeof ComposerTriggerPopover>;
-const typeCommand: NonNullable<Story["play"]> = async ({ canvasElement, userEvent }) => {
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  const field = canvasElement.querySelector<HTMLElement>('[aria-label="Example command prompt"]');
-  if (!field) return;
-  await userEvent.clear(field);
-  await userEvent.type(field, "/n");
+const typeCommand = (text: string): NonNullable<Story["play"]> => async ({ canvas, canvasElement, userEvent }) => {
+  await userEvent.type(canvas.getByRole("combobox", { name: "Message" }), text);
   await waitForOverlay(canvasElement, '[data-slot="composer-trigger-list"]');
 };
-export const CommandsOpen: Story = { render: () => <Popover />, play: typeCommand };
-export const Filtered: Story = { render: () => <Popover value="/new" />, play: typeCommand };
-export const Mobile: Story = { render: () => <Popover />, play: typeCommand, globals: { viewport: { value: "phone" } } };
+export const CommandsOpen: Story = { render: () => <Popover />, play: typeCommand("/") };
+export const Filtered: Story = { render: () => <Popover />, play: typeCommand("/n") };
+export const Mobile: Story = { ...CommandsOpen, globals: { viewport: { value: "phone" } } };

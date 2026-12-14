@@ -12,6 +12,10 @@
   `doctor` reports a route still using one, so choose a listed model.
   `opencode-go:step-5` now offers `low` through `max` effort instead of
   `none` through `high`; replace `none` or `minimal` with `low`.
+- Show conversation references as inline chips while you type in web chat.
+  Select a chip, then choose **Open** to visit a known conversation. Copying
+  and sending still use the original reference. Cmd/Ctrl+Shift+Enter now
+  respects the same restrictions as the Send button.
 - Keep the web conversation tag menu open so you can add and remove several
   tags without waiting for each change to save.
 - Show an agent restart in progress with the segmented panel that **Save &

@@ -7,7 +7,7 @@ import { ThreadPrimitive } from "@assistant-ui/react";
 import { act, cleanup as cleanupDom, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { changeComposer } from "./test/composer-input";
+import { changeComposer, composerValue } from "./test/composer-input";
 import {
   api,
   ApiError,
@@ -749,7 +749,7 @@ describe("ConsoleStoreProvider integration", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Open Alpha second" }));
       expect(await screen.findByText("Alpha second answer", {}, { timeout: REAL_SHELL_RENDER_TIMEOUT_MS })).toBeInTheDocument();
-      await waitFor(() => expect(input()).toHaveValue(""));
+      await waitFor(() => expect(composerValue(input())).toBe(""));
       // The other conversation's composer must not have inherited the text, and
       // the draft must survive being switched away from.
       expect(readComposerDraft("alpha", second.id)).toBe("");
@@ -757,7 +757,7 @@ describe("ConsoleStoreProvider integration", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Open Alpha first" }));
       expect(await screen.findByText("Alpha first answer", {}, { timeout: REAL_SHELL_RENDER_TIMEOUT_MS })).toBeInTheDocument();
-      await waitFor(() => expect(input()).toHaveValue("unfinished thought"));
+      await waitFor(() => expect(composerValue(input())).toBe("unfinished thought"));
       expect(readComposerDraft("alpha", first.id)).toBe("unfinished thought");
     } finally {
       cleanupDom();
@@ -6509,7 +6509,7 @@ describe("ConsoleStoreProvider integration", () => {
       expect(view.container.querySelectorAll(".activity-dot")).toHaveLength(0);
       expect(screen.queryByRole("button", { name: "Stop response" })).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Message" }))
-        .toHaveAttribute("placeholder", "Message Alpha…");
+        .toHaveAttribute(import.meta.env.VITE_COMPOSER_INPUT === "textarea" ? "placeholder" : "aria-placeholder", "Message Alpha…");
       changeComposer(screen.getByRole("combobox", { name: "Message" }), "next turn");
       expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
       expect(api.bootstrap).toHaveBeenCalledTimes(1);

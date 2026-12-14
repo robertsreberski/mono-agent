@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import type { BrowserContext, FrameLocator, Page, Worker } from "playwright";
 import type { BrowserCommand } from "vitest/node";
+import { readComposerLine, typeComposerLine } from "./composer-browser";
 import { withPendingPanelStatus } from "./extension-embed-browser-command";
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "../../src/browser-extension.js";
 
@@ -346,7 +347,7 @@ async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
   };
   panel.on("request", onUpload);
   const message = frame.getByRole("combobox", { name: "Message" });
-  await message.fill("Check the heading");
+  await typeComposerLine(message, "Check the heading");
   await page.bringToFront();
   await entry.waitFor();
   await panel.setViewportSize({ width: 320, height: 720 });
@@ -491,7 +492,7 @@ async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
   await snapshot("retry-dark-360");
   assert.equal(puts.length, 2);
   assert.equal(await frame.locator(".attachment-chip").count(), chips);
-  assert.equal(await message.inputValue(), "Check the heading");
+  assert.equal(await readComposerLine(message), "Check the heading");
   assert.equal(await tray.locator("pre").textContent(), reviewed);
   await button("Try again").click();
   await panel.locator("#notes-result").filter({ hasText: /Added to message/ }).waitFor();
@@ -516,7 +517,7 @@ async function checkNotesPanel(panel: Page, page: Page, shots?: string) {
     return rect.top >= strip.top && rect.bottom <= strip.bottom + 1;
   }));
   assert.match((await names.allTextContents()).slice(-2).join(" "), /^design-notes-([a-f0-9]{12})\.md design-notes-\1-1\.png$/u);
-  assert.equal(await message.inputValue(), "Check the heading");
+  assert.equal(await readComposerLine(message), "Check the heading");
   if (shots) {
     await panel.screenshot({ animations: "disabled" });
     await panel.waitForTimeout(150);
@@ -1181,14 +1182,14 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     const frame = panel.frameLocator("#console");
     const firstInput = frame.getByRole("combobox", { name: "Message" });
     await withPendingPanelStatus(panel, base, `chrome-extension://${ID}/sidepanel.html`, async () => {
-      await firstInput.fill("Review the order");
+      await typeComposerLine(firstInput, "Review the order");
       assert.equal(await frame.getByRole("button", { name: "Send message" }).isEnabled(), true, "Send while status pending");
       await panel.setViewportSize({ width: 320, height: 720 });
       await composerShot(panel, "panel-320-pending");
       await panel.setViewportSize({ width: 400, height: 800 });
     });
-    assert.equal(await firstInput.inputValue(), "Review the order");
-    await firstInput.fill("");
+    assert.equal(await readComposerLine(firstInput), "Review the order");
+    await firstInput.clear();
     await composerShot(panel, "panel-off-400");
     // Record every pick status the panel shows: where it sits, whether anything covers the console, how long it stays.
     const watchStatus = (): void => {
@@ -1235,7 +1236,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     // The note, then its screenshot: wait for both.
     await until("the toggled pick", async () => await chips.count() >= 4, 15_000).catch(() => undefined);
     const toggleAttachments = await chips.count();
-    await frame.getByRole("combobox", { name: "Message" }).fill("The note button overlaps the footer on narrow screens.");
+    await typeComposerLine(frame.getByRole("combobox", { name: "Message" }), "The note button overlaps the footer on narrow screens.");
     await panel.bringToFront();
     const picksShown = await until("both pick confirmations to clear", async () => {
       // "Adding…" (pending) precedes each confirmation; the confirmations are what the user is told.
@@ -1380,7 +1381,7 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
     // The agent's first turn in that conversation: BrowserStatus lists the shared tab before any browse; it is used only once selected.
     const prompt = "The checkout button looks clipped; take a look";
     const shareTurn = await liveTurnIn(shareThreadId, prompt, async () => {
-      await frame.getByRole("combobox", { name: "Message" }).fill(prompt);
+      await typeComposerLine(frame.getByRole("combobox", { name: "Message" }), prompt);
       const response = panel.waitForResponse(item => item.url() === `${base}/api/v1/threads/${shareThreadId}/composer-submissions`);
       await frame.getByRole("button", { name: "Send message" }).click();
       const submitted = await response;
