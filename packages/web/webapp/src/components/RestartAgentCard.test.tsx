@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "../api";
 import type { RestartOperation, RestartProposalPart, WebMessage } from "../types";
@@ -43,10 +43,14 @@ describe("RestartAgentCard", () => {
     fireEvent.click(confirm);
     await act(async () => { await Promise.resolve(); });
     expect(post).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("list", { name: "Restart progress" })).toBeVisible();
+    expect(screen.getAllByRole("list", { name: "Restart progress" })).toHaveLength(1);
     await act(async () => { await Promise.resolve(); });
     expect(status).toHaveBeenCalledWith("agent-one", "web-op", expect.any(AbortSignal));
-    expect(screen.getByText("Restarting").getAttribute("aria-current")).toBe("step");
+    const steps = screen.getByRole("list", { name: "Restart progress" });
+    expect(screen.getByRole("heading", { name: "Restarting Agent One" })).toBeVisible();
+    expect(steps.querySelector('[aria-current="step"]')).toHaveTextContent("Reconnect, in progress");
+    expect(steps).toHaveTextContent("Request, doneRestart accepted, doneReconnect, in progress");
+    expect(screen.queryByText(/back online/iu)).toBeNull();
     await act(async () => { vi.advanceTimersByTime(2_000); await Promise.resolve(); });
     expect(screen.getByText("Restarted — agent is back online.")).toBeVisible();
     const count = status.mock.calls.length;
@@ -190,6 +194,55 @@ describe("RestartAgentCard", () => {
     expect(screen.queryByText(/Restart not confirmed/u)).toBeNull();
     expect(screen.getByRole("button", { name: "Restart Agent One" })).toBeEnabled();
     expect(post).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("RestartAgentCard progress", () => {
+  it("is one shared progress panel while the console sends the request, then focuses its title", async () => {
+    let resolve!: (value: RestartOperation) => void;
+    vi.spyOn(api, "restartFromProposal").mockImplementation(() => new Promise((done) => { resolve = done; }));
+    vi.spyOn(api, "restartStatus").mockReturnValue(new Promise(() => undefined));
+    const { container } = render(<RestartAgentCard {...base} proposal={proposal("available")} />);
+    fireEvent.click(screen.getByRole("button", { name: "Restart Agent One" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm restart" }));
+    const title = screen.getByRole("heading", { name: "Asking Agent One to restart…", level: 3 });
+    const panel = screen.getByRole("region", { name: "Asking Agent One to restart…" });
+    expect(panel).toHaveClass("host-update-progress", "lifecycle-progress", "restart-agent-progress");
+    expect(panel).toHaveAttribute("data-result", "active");
+    expect(container.querySelector(".restart-agent-card")).toBeNull();
+    expect(document.activeElement).toBe(title);
+    const steps = screen.getByRole("list", { name: "Restart progress" });
+    expect(steps).toHaveTextContent("Request, in progressRestart, pendingReconnect, pending");
+    expect(steps.querySelectorAll(".host-update-bar-fill")).toHaveLength(0);
+    expect(screen.queryByRole("button")).toBeNull();
+    await act(async () => { resolve(operation("restarting")); await Promise.resolve(); });
+    expect(screen.getByRole("heading", { name: "Restarting Agent One" })).toBe(title);
+    expect(screen.getAllByRole("list", { name: "Restart progress" })).toHaveLength(1);
+  });
+
+  it("restores an in-flight card without taking focus and keeps a failed poll inside the panel", async () => {
+    vi.spyOn(api, "restartStatus").mockRejectedValue(new TypeError("Offline"));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    render(<RestartAgentCard {...base} proposal={proposal("used", "web-op")} />);
+    expect(screen.getByRole("heading", { name: "Checking restart status…" })).toBeVisible();
+    await act(async () => { await Promise.resolve(); });
+    const panel = screen.getByRole("region", { name: "Checking restart status…" });
+    expect(within(panel).getByRole("status")).toHaveTextContent("Restart status is temporarily unavailable.");
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("never marks an unconfirmed acceptance done and keeps checking for a new process", () => {
+    vi.spyOn(api, "restartStatus").mockReturnValue(new Promise(() => undefined));
+    render(<RestartAgentCard {...base} initialOperation={operation("requesting", undefined,
+      "The restart request was sent, but acceptance was not confirmed.")} />);
+    expect(screen.getByRole("heading", { name: "Waiting for Agent One to reconnect" })).toBeVisible();
+    const steps = screen.getByRole("list", { name: "Restart progress" });
+    expect(steps).toHaveTextContent("Request, doneRestart not confirmedReconnect, in progress");
+    expect(steps.querySelectorAll(".host-update-bar-fill")).toHaveLength(1);
+    expect(screen.getByText(/acceptance was not confirmed\. .*doesn't mean the restart failed/u)).toBeVisible();
   });
 });
 

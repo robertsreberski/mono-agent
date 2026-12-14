@@ -1107,8 +1107,6 @@ button.conversation-reference:hover { box-shadow: inset 0 0 0 1px currentColor; 
 .restart-agent-actions button:hover:not(:disabled) { background: var(--surface-hover); }
 .restart-agent-actions button:disabled { opacity: .6; cursor: not-allowed; }
 .restart-agent-disabled { color: var(--text-soft); font-size: 12px; }
-.restart-agent-stages { display: flex; flex-wrap: wrap; gap: 5px 12px; list-style: none; margin: 0; padding: 0; color: var(--text-soft); }
-.restart-agent-stages li.is-current { color: var(--text); font-weight: 700; }
 .restart-agent-card.is-success { border-color: var(--success, #4b956b); }
 .restart-agent-card.is-failure { border-color: var(--danger); }
 .restart-agent-card.is-not_confirmed { border-color: var(--line-strong); }
@@ -2786,14 +2784,6 @@ textarea.wake-text { min-height: calc(3lh + 24px); max-height: calc(12lh + 24px)
 .settings-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 
 /* ---- Restart ----------------------------------------------------------- */
-.settings-stepper { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 0; list-style: none; font-size: 11px; color: var(--text-muted); }
-.settings-stepper li { display: inline-flex; align-items: center; gap: 6px; }
-.settings-stepper li + li::before { content: ""; width: 18px; height: 1px; margin-right: 2px; background: var(--line-strong); }
-.settings-stepper li i { width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
-.settings-stepper li.is-done { color: var(--text-soft); }
-.settings-stepper li.is-done i { background: var(--accent); }
-.settings-stepper li[aria-current="step"] { color: var(--text); font-weight: 650; }
-.settings-stepper li[aria-current="step"] i { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); animation: pulse 1.2s ease infinite; }
 .settings-row-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 
 @media (max-width: 900px) {
@@ -2844,7 +2834,6 @@ textarea.wake-text { min-height: calc(3lh + 24px); max-height: calc(12lh + 24px)
   .settings-section-actions-row { min-height: 44px; gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .settings-stepper li[aria-current="step"] i { animation: none; }
   .settings-switch, .settings-switch-thumb { transition: none; }
 }
 

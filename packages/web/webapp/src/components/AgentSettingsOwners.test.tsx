@@ -222,6 +222,23 @@ describe("SettingsHarness", () => {
     expect(screen.getByRole("list", { name: "Restart progress" })).toBeVisible();
   });
 
+  it("shows an in-flight restart once, in the shared panel, without marking later steps done", async () => {
+    storeMock.selectedAgent = agent("alpha", { label: "Alpha", restart: { supported: true } });
+    apiMock.latestAgentRestart.mockResolvedValue(restartOperation("requesting"));
+    apiMock.restartStatus.mockReturnValue(new Promise(() => undefined));
+    render(<SettingsHarness section="agent" open onClose={vi.fn()} />);
+    const title = await screen.findByRole("heading", { name: "Waiting for Alpha to accept the restart" });
+    expect(title).not.toHaveAttribute("aria-live");
+    expect(document.activeElement).not.toBe(title);
+    expect(title.closest("section")).toHaveClass("host-update-progress", "lifecycle-progress");
+    const lists = screen.getAllByRole("list", { name: "Restart progress" });
+    expect(lists).toHaveLength(1);
+    expect(lists[0]).toHaveTextContent("Request, doneRestart, in progressReconnect, pending");
+    expect(lists[0]!.querySelectorAll(".host-update-bar-fill")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Restart Alpha" })).toBeNull();
+    expect(screen.queryByText(/Back online/u)).toBeNull();
+  });
+
   it("disables unsupported settings restart with the server's short reason", async () => {
     storeMock.selectedAgent = agent("alpha", { label: "Alpha", restart: { supported: false, reason: "Restart=no" } });
     render(<SettingsHarness section="agent" open onClose={vi.fn()} />);
