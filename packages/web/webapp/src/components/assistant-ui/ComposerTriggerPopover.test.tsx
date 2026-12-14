@@ -1,16 +1,26 @@
+import { changeComposer } from "../../test/composer-input";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
   type ThreadMessage,
+  unstable_useComposerInput,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   ComposerTriggerPopover,
   type ComposerTriggerCommand,
 } from "./ComposerTriggerPopover";
+import { ComposerInput } from "../ComposerInput";
+import type { ComposerInputHandle } from "../../composer-input";
+
+function Input() {
+  const { value, setText } = unstable_useComposerInput();
+  return <ComposerInput inputRef={useRef<ComposerInputHandle>(null)} value={value} setText={setText}
+    placeholder="" canUpload={false} onChange={() => {}} onSelectionChange={() => {}} />;
+}
 
 function Harness({
   children,
@@ -25,8 +35,8 @@ function Harness({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        <ComposerPrimitive.Root>
-          <ComposerPrimitive.Input aria-label="Message" />
+        <ComposerPrimitive.Root className="composer-root">
+          <Input />
           {children}
         </ComposerPrimitive.Root>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
@@ -60,9 +70,9 @@ describe("ComposerTriggerPopover", () => {
         execute: archive,
       },
     ]);
-    const input = screen.getByRole("textbox", { name: "Message" });
+    const input = screen.getByRole("combobox", { name: "Message" });
 
-    fireEvent.change(input, { target: { value: "/new" } });
+    changeComposer(input, "/new");
 
     const option = await screen.findByRole("option", { name: /New conversation/i });
     expect(screen.getByRole("listbox", { name: "Commands" })).toBeInTheDocument();
@@ -87,9 +97,9 @@ describe("ComposerTriggerPopover", () => {
         execute,
       },
     ]);
-    const input = screen.getByRole("textbox", { name: "Message" });
+    const input = screen.getByRole("combobox", { name: "Message" });
 
-    fireEvent.change(input, { target: { value: "/" } });
+    changeComposer(input, "/");
 
     const option = await screen.findByRole("option", { name: /Mystery command/i });
     expect(option).toHaveAttribute("aria-selected", "true");

@@ -1,3 +1,4 @@
+import { findComposerInput } from "./composer-input";
 import { SettingsDiscardDialog } from "./components/agent-settings/AgentSettingsReview";
 import { useModalFocus } from "./use-modal-focus";
 import { useManagedSettingsOwner } from "./components/agent-settings/ManagedSettingsStatus";
@@ -206,7 +207,7 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
         label: "Focus message composer",
         hint: "/",
         icon: "threads",
-        run: () => document.querySelector<HTMLTextAreaElement>("#composer-input")?.focus(),
+        run: () => findComposerInput()?.focus(),
       },
       {
         id: "archive-view",
@@ -995,7 +996,7 @@ export function App() {
       }
       if (!typing && event.key === "/") {
         event.preventDefault();
-        document.querySelector<HTMLTextAreaElement>("#composer-input")?.focus();
+        findComposerInput()?.focus();
       }
       if (event.key === "Escape") {
         setPalette(false);

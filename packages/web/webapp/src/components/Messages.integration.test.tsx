@@ -1,3 +1,4 @@
+import { changeComposer } from "../test/composer-input";
 import {
   AssistantRuntimeProvider,
   type AssistantRuntime,
@@ -1976,7 +1977,7 @@ describe("conversation references", () => {
     render(<MessagesHarness messages={[userMessage]} onNew={onNew} withComposer />);
     const input = screen.getByRole("combobox", { name: "Message" });
     const text = `Compare ${raw} and ${other}.`;
-    fireEvent.change(input, { target: { value: text } });
+    changeComposer(input, text);
     expect(await screen.findByRole("button", { name: "Planting plan" })).toBeVisible();
     expect(screen.getByRole("note", { name: "Conversation ce043c84" })).toBeVisible();
     expect(input).toHaveValue(text);
@@ -2057,7 +2058,7 @@ describe("non-blocking quick replies", () => {
     const onNew = vi.fn(async (_message: unknown) => undefined);
     const { unmount } = render(<MessagesHarness messages={[quickReplyMessage]} onNew={onNew} withComposer />);
     const input = screen.getByRole("combobox", { name: "Message" });
-    fireEvent.change(input, { target: { value: draft } });
+    changeComposer(input, draft);
     const button = screen.getByRole("button", { name: "Review draft" });
     fireEvent.click(button);
     await waitFor(() => expect(input).toHaveValue("Review draft"));
@@ -2077,7 +2078,7 @@ describe("non-blocking quick replies", () => {
     const onNew = vi.fn(async (_message: unknown) => undefined);
     render(<MessagesHarness messages={[quickReplyMessage]} onNew={onNew} withComposer />);
     const input = screen.getByRole("combobox", { name: "Message" });
-    fireEvent.change(input, { target: { value: "  My notes  \n " } });
+    changeComposer(input, "  My notes  \n ");
     const review = screen.getByRole("button", { name: "Review draft" });
     fireEvent.click(review);
     await waitFor(() => expect(input).toHaveValue("  My notes\nReview draft"));
@@ -2086,7 +2087,7 @@ describe("non-blocking quick replies", () => {
     fireEvent.click(review);
     await waitFor(() => expect(input).toHaveValue("  My notes\nReview draft\nKeep going\nReview draft"));
     expect(onNew).not.toHaveBeenCalled();
-    fireEvent.change(input, { target: { value: "My notes\nReview the draft today" } });
+    changeComposer(input, "My notes\nReview the draft today");
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(onNew).toHaveBeenCalledTimes(1));
     expect(onNew.mock.calls[0]?.[0]).toMatchObject({ role: "user", content: [{ type: "text", text: "My notes\nReview the draft today" }] });

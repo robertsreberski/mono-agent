@@ -1,3 +1,4 @@
+import type { ComposerInputHandle } from "../../composer-input";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   ComposerPrimitive,
@@ -24,7 +25,7 @@ export interface SkillBrowserProps {
   readonly agentLabel: string | undefined;
   readonly registry: SkillRegistryState;
   readonly onBeforeOpen: () => void;
-  readonly composerInputRef: RefObject<HTMLTextAreaElement | null>;
+  readonly composerInputRef: RefObject<ComposerInputHandle | null>;
   readonly onSelect: (name: string) => void;
 }
 
@@ -202,7 +203,7 @@ export function SkillBrowser({
           initialFocus={(interaction) => interaction === "keyboard" ? searchRef.current : null}
           // Only a selection returns to the composer; Escape, close and backdrop
           // retain Base UI's normal return to the book trigger.
-          finalFocus={() => selectedRef.current ? composerInputRef.current : true}
+          finalFocus={() => selectedRef.current ? composerInputRef.current?.element ?? null : true}
         >
           <header className="skill-browser-header">
             <span>

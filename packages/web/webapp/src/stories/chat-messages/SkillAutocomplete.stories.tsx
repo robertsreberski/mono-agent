@@ -12,21 +12,19 @@ function Suggestions({ query = "garden" }: { readonly query?: string }) {
   const runtime = useLocalRuntime({ run: async () => ({ content: [{ type: "text", text: "Example only" }] }) });
   useEffect(() => {
     runtime.thread.composer.setText(`${query}`);
-    const timer = setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Example skill prompt"]')?.focus(), 40);
+    const timer = setTimeout(() => document.querySelector<HTMLElement>('[aria-label="Example skill prompt"]')?.focus(), 40);
     return () => clearTimeout(timer);
   }, [runtime, query]);
   return <AssistantRuntimeProvider runtime={runtime}><ComposerPrimitive.Unstable_TriggerPopoverRoot><ComposerPrimitive.Root><ComposerPrimitive.Input aria-label="Example skill prompt" /><SkillAutocomplete skills={skills} query={query} cursor={0} onSelect={() => {}} /></ComposerPrimitive.Root></ComposerPrimitive.Unstable_TriggerPopoverRoot></AssistantRuntimeProvider>;
 }
 export default { title: "Chat & Messages/SkillAutocomplete", component: SkillAutocomplete, tags: ["autodocs"] } satisfies Meta<typeof SkillAutocomplete>;
 type Story = StoryObj<typeof SkillAutocomplete>;
-const typeSuggestion: NonNullable<Story["play"]> = async ({ canvasElement }) => {
+const typeSuggestion: NonNullable<Story["play"]> = async ({ canvasElement, userEvent }) => {
   await new Promise((resolve) => setTimeout(resolve, 120));
-  const field = canvasElement.querySelector<HTMLTextAreaElement>('textarea[aria-label="Example skill prompt"]');
+  const field = canvasElement.querySelector<HTMLElement>('[aria-label="Example skill prompt"]');
   if (!field) return;
-  field.focus();
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-  setter?.call(field, "$garden");
-  field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "$garden" }));
+  await userEvent.clear(field);
+  await userEvent.type(field, "$garden");
   await waitForOverlay(canvasElement, '[data-slot="skill-autocomplete-list"]');
 };
 export const SuggestionsOpen: Story = { render: () => <Suggestions />, play: typeSuggestion };

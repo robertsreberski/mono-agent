@@ -1,4 +1,5 @@
 import { BrowserSendContext, KeepReviewDraft } from "../browser-choice";
+import type { ComposerInputHandle, ComposerRange } from "../composer-input";
 import { ComposerInput } from "./ComposerInput";
 import { useComposerComputer } from "./ComposerComputer";
 import { AgentAccessRow, useAgentEntryMenu } from "./AgentAccess";
@@ -101,8 +102,8 @@ export function Composer({ runSettings, notice }: {
   } = store;
   const composer = unstable_useComposerInput();
   const trigger = useRef<HTMLButtonElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const [selection, setSelection] = useState({ start: composer.value.length, end: composer.value.length });
+  const inputRef = useRef<ComposerInputHandle>(null);
+  const [selection, setSelection] = useState<ComposerRange>({ start: composer.value.length, end: composer.value.length });
   const savedBrowseSelection = useRef(selection);
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const selectionUnavailable = store.selectionLoading || store.selectionError !== null;
@@ -120,7 +121,7 @@ export function Composer({ runSettings, notice }: {
   const hasRecordedDraft = useAuiState((state) => recorded?.adapter.hasRecordings(state.composer.attachments) ?? false);
   const wasVoiceBusy = useRef(voiceBusy);
   useLayoutEffect(() => {
-    const root = inputRef.current?.closest(".composer-root");
+    const root = inputRef.current?.element.closest(".composer-root");
     if (wasVoiceBusy.current && !voiceBusy && store.conversationVisible !== false
       && (document.activeElement === document.body || root?.contains(document.activeElement))) {
       trigger.current?.focus({ preventScroll: true });
@@ -201,8 +202,8 @@ export function Composer({ runSettings, notice }: {
         input?.focus({ preventScroll: true });
         // Only scroll the chip strip, not the conversation or containing panel.
         requestAnimationFrame(() => {
-          if (!input || inputRef.current !== input || !input.isConnected) return;
-          const chips = input.closest(".composer-root")?.querySelector(".composer-attachments");
+          if (!input || inputRef.current !== input || !input.element.isConnected) return;
+          const chips = input.element.closest(".composer-root")?.querySelector(".composer-attachments");
           if (chips) chips.scrollTop = chips.scrollHeight;
         });
       } });
@@ -212,7 +213,7 @@ export function Composer({ runSettings, notice }: {
     if (!settled) return;
     const text = readComposerDraft(selectedAgentId, selectedThreadId);
     restorationRef.current = { key: draftContextKey, text };
-    if (composer.value !== text) composer.setText(text);
+    if (composer.value !== text) inputRef.current?.setText(text);
     setSelection({ start: text.length, end: text.length });
     savedBrowseSelection.current = { start: text.length, end: text.length };
   }, [draftContextKey, settled]);
@@ -243,38 +244,21 @@ export function Composer({ runSettings, notice }: {
     return () => window.cancelAnimationFrame(frame);
   }, [selectedThreadId, store.composerFocusThreadId, store.consumeComposerFocus]);
 
-  const captureSelection = useCallback((input = inputRef.current) => {
-    if (input === null) return;
-    const next = {
-      start: input.selectionStart ?? input.value.length,
-      end: input.selectionEnd ?? input.value.length,
-    };
+  const captureSelection = useCallback(() => {
+    const next = inputRef.current?.getSelection();
+    if (!next) return;
     setSelection(next);
     savedBrowseSelection.current = next;
-  }, []);
-
-  const restoreSelection = useCallback((start: number, end: number) => {
-    window.requestAnimationFrame(() => {
-      const input = inputRef.current;
-      if (input === null) return;
-      if (document.activeElement !== input) input.focus({ preventScroll: true });
-      input.setSelectionRange(start, end);
-      setSelection({ start, end });
-      savedBrowseSelection.current = { start, end };
-    });
   }, []);
 
   const insertSkill = useCallback((name: string, source: "autocomplete" | "browse") => {
     if (store.skillRegistry.status !== "ready") return;
     const skill = store.skillRegistry.items.find((candidate) => candidate.name === name);
     if (skill === undefined || !isUsableSkill(skill)) return;
+    const input = inputRef.current;
+    if (!input) return;
     const currentText = composer.value;
-    let range = source === "browse"
-      ? savedBrowseSelection.current
-      : {
-          start: inputRef.current?.selectionStart ?? selection.start,
-          end: inputRef.current?.selectionEnd ?? selection.end,
-        };
+    let range = source === "browse" ? savedBrowseSelection.current : input.getSelection();
     if (source === "autocomplete") {
       const currentQuery = detectSkillQuery(currentText, range.start, range.end);
       if (
@@ -290,16 +274,16 @@ export function Composer({ runSettings, notice }: {
       range.end,
       skill.reference,
     );
-    composer.setText(inserted.text);
+    input.setText(inserted.text);
     if (source === "browse") {
       // WebKit only raises/retains the software keyboard when focus() runs in
       // the selection's user-activation handler, not in requestAnimationFrame.
-      inputRef.current?.focus();
+      input.focus();
     }
-    // The controlled textarea receives the new text on React's next commit;
-    // restore its caret then, without deferring the browse focus until that frame.
-    restoreSelection(inserted.selectionStart, inserted.selectionEnd);
-  }, [composer, restoreSelection, selection.end, selection.start, store.skillRegistry]);
+    input.restoreSelection({ start: inserted.selectionStart, end: inserted.selectionEnd }, {
+      onRestore: captureSelection,
+    });
+  }, [captureSelection, composer.value, store.skillRegistry]);
 
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
@@ -343,34 +327,19 @@ export function Composer({ runSettings, notice }: {
                 <button type="button" onClick={review.close}>Close if unsent</button>
               </>}
           </div>}
-          <ComposerInput inputRef={inputRef} value={composer.value}>
-            <ComposerPrimitive.Input
-              ref={inputRef}
-              id="composer-input"
-              className="composer-input"
-              placeholder={statusText ?? (isRunning
-                ? `Message ${selectedAgent?.label ?? "the agent"} while it works…`
-                : `Message ${selectedAgent?.label ?? "an agent"}…`)}
-              aria-label="Message"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={false}
-              rows={1}
-              addAttachmentOnPaste={canUpload}
-              submitMode="ctrlEnter"
-              cancelOnEscape={false}
-              unstable_focusOnRunStart={false}
-              unstable_focusOnScrollToBottom={false}
-              unstable_focusOnThreadSwitched={false}
-              onChange={(event) => {
-                if (settled) writeComposerDraft(selectedAgentId, selectedThreadId, event.currentTarget.value);
-                captureSelection(event.currentTarget);
-              }}
-              onSelect={(event) => captureSelection(event.currentTarget)}
-              onKeyUp={(event) => captureSelection(event.currentTarget)}
-              onClick={(event) => captureSelection(event.currentTarget)}
-            />
-          </ComposerInput>
+          <ComposerInput
+            inputRef={inputRef}
+            value={composer.value}
+            setText={composer.setText}
+            placeholder={statusText ?? (isRunning
+              ? `Message ${selectedAgent?.label ?? "the agent"} while it works…`
+              : `Message ${selectedAgent?.label ?? "an agent"}…`)}
+            canUpload={canUpload}
+            onChange={(text) => {
+              if (settled) writeComposerDraft(selectedAgentId, selectedThreadId, text);
+            }}
+            onSelectionChange={captureSelection}
+          />
           {computer.feedback}
           <div className="composer-toolbar">
             <div className="composer-tools">
@@ -381,7 +350,7 @@ export function Composer({ runSettings, notice }: {
               {!voiceBusy && <SkillBrowser
                 agentLabel={selectedAgent?.label}
                 registry={store.skillRegistry}
-                onBeforeOpen={() => captureSelection()}
+                onBeforeOpen={captureSelection}
                 composerInputRef={inputRef}
                 onSelect={(name) => insertSkill(name, "browse")}
               />}

@@ -11,21 +11,19 @@ function Popover({ value = "/" }: { readonly value?: string }) {
   const runtime = useLocalRuntime({ run: async () => ({ content: [{ type: "text", text: "Example only" }] }) });
   useEffect(() => {
     runtime.thread.composer.setText(value);
-    const timer = setTimeout(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Example command prompt"]')?.focus(), 40);
+    const timer = setTimeout(() => document.querySelector<HTMLElement>('[aria-label="Example command prompt"]')?.focus(), 40);
     return () => clearTimeout(timer);
   }, [runtime, value]);
   return <AssistantRuntimeProvider runtime={runtime}><ComposerPrimitive.Unstable_TriggerPopoverRoot><ComposerPrimitive.Root><ComposerPrimitive.Input aria-label="Example command prompt" /><ComposerTriggerPopover commands={commands} /></ComposerPrimitive.Root></ComposerPrimitive.Unstable_TriggerPopoverRoot></AssistantRuntimeProvider>;
 }
 export default { title: "Chat & Messages/ComposerTriggerPopover", component: ComposerTriggerPopover, tags: ["autodocs"] } satisfies Meta<typeof ComposerTriggerPopover>;
 type Story = StoryObj<typeof ComposerTriggerPopover>;
-const typeCommand: NonNullable<Story["play"]> = async ({ canvasElement }) => {
+const typeCommand: NonNullable<Story["play"]> = async ({ canvasElement, userEvent }) => {
   await new Promise((resolve) => setTimeout(resolve, 120));
-  const field = canvasElement.querySelector<HTMLTextAreaElement>('textarea[aria-label="Example command prompt"]');
+  const field = canvasElement.querySelector<HTMLElement>('[aria-label="Example command prompt"]');
   if (!field) return;
-  field.focus();
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-  setter?.call(field, "/n");
-  field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "/n" }));
+  await userEvent.clear(field);
+  await userEvent.type(field, "/n");
   await waitForOverlay(canvasElement, '[data-slot="composer-trigger-list"]');
 };
 export const CommandsOpen: Story = { render: () => <Popover />, play: typeCommand };
