@@ -151,6 +151,9 @@ function host(f: Fixture, options: {
   return { adapter, calls, console: () => given };
 }
 
+/** A console as live as `held` says, whose stop signal never fires. */
+const alive = (held: () => boolean): WebStableExtensionConsole => ({ held, signal: new AbortController().signal });
+
 /** What a refusal logs: only that the folder's pointer was not replaced, never that nothing at all changed. */
 const REFUSED = "The stable Chrome extension folder was not switched to this console's build: its manifest.json was not replaced.";
 
@@ -160,7 +163,7 @@ const settled = async (read: () => { status: string }): Promise<void> => {
 
 describe("one console start's stable folder", () => {
   it("is unsupported without the managed host, and then publishes nothing and waits for nothing", async () => {
-    const publication = createStableFolderPublication(undefined, { held: () => true });
+    const publication = createStableFolderPublication(undefined, alive(() => true));
     publication.start();
     await publication.drain(1_000);
     expect(publication.view(true)).toEqual({ status: "unsupported", build: null, reason: null, path: null });
@@ -169,7 +172,7 @@ describe("one console start's stable folder", () => {
   it("publishes once, and says verified with the build the folder names, and the folder only to this computer", async () => {
     const f = await fixture();
     const h = host(f);
-    const publication = createStableFolderPublication(h.adapter, { held: () => true });
+    const publication = createStableFolderPublication(h.adapter, alive(() => true));
     expect(publication.view(true)).toMatchObject({ status: "pending", build: null, path: null });
     publication.start();
     publication.start();
@@ -179,7 +182,7 @@ describe("one console start's stable folder", () => {
     expect(publication.view(false)).toEqual({ status: "verified", build: f.build, reason: null, path: null });
     expect(JSON.parse(await readFile(join(f.stable, "manifest.json"), "utf8")).background.service_worker).toBe(`b/${f.build}/background.js`);
     // The next console start finds the folder current, and says verified again.
-    const next = createStableFolderPublication(host(f).adapter, { held: () => true });
+    const next = createStableFolderPublication(host(f).adapter, alive(() => true));
     next.start();
     await settled(() => next.view(true));
     expect(next.view(true)).toMatchObject({ status: "verified", build: f.build });
@@ -193,7 +196,7 @@ describe("one console start's stable folder", () => {
   ])("says refused when %s, claims no build and writes nothing", async (_label, options, reason) => {
     const f = await fixture();
     const warn = vi.fn();
-    const publication = createStableFolderPublication(host(f, options).adapter, { held: () => true }, { warn });
+    const publication = createStableFolderPublication(host(f, options).adapter, alive(() => true), { warn });
     publication.start();
     await settled(() => publication.view(true));
     expect(publication.view(true)).toEqual({ status: "refused", build: null, reason, path: null });
@@ -208,7 +211,7 @@ describe("one console start's stable folder", () => {
     let answers = 0;
     // The console stops while the host answers for the second time.
     const h = host(f, { confirm: () => { answers += 1; if (answers === 2) live = false; } });
-    const publication = createStableFolderPublication(h.adapter, { held: () => live });
+    const publication = createStableFolderPublication(h.adapter, alive(() => live));
     publication.start();
     await settled(() => publication.view(true));
     expect(publication.view(true)).toMatchObject({ status: "refused", reason: "authority_lost" });
@@ -231,7 +234,7 @@ describe("one console start's stable folder", () => {
         }
       },
     });
-    const publication = createStableFolderPublication(h.adapter, { held: () => true });
+    const publication = createStableFolderPublication(h.adapter, alive(() => true));
     publication.start();
     await settled(() => publication.view(true));
     expect(publication.view(true)).toEqual({ status: "uncertain", build: null, reason: null, path: null });
@@ -240,7 +243,7 @@ describe("one console start's stable folder", () => {
   it("waits no longer than its bound for a publication that does not end", async () => {
     const f = await fixture();
     const h = host(f, { prepared: () => new Promise<never>(() => undefined) });
-    const publication = createStableFolderPublication(h.adapter, { held: () => true });
+    const publication = createStableFolderPublication(h.adapter, alive(() => true));
     publication.start();
     const started = Date.now();
     await publication.drain(50);
@@ -275,7 +278,7 @@ describe("a console that stops while its folder is being changed", () => {
 
   /** One console start against the watched file system, its console exactly as live as `watch.live`. */
   async function start(f: Fixture, target: Variant = f) {
-    const publication = createStableFolderPublication(host(f, { files: target.files }).adapter, { held: () => watch.live });
+    const publication = createStableFolderPublication(host(f, { files: target.files }).adapter, alive(() => watch.live));
     publication.start();
     await publication.drain(10_000);
     return publication.view(true);
@@ -481,10 +484,39 @@ describe("the console's stable folder", () => {
     // The download is the console's own flat build, untouched by the stable folder.
     const download = Buffer.from(await (await fetch(`${s.base}/api/v1/browser/extension-package/download`)).arrayBuffer());
     expect(download.equals((await extensionPackageZip(s.dir))!.zip)).toBe(true);
-    // The console's liveness: held while it serves, not once it stops.
+    // The console's liveness: held while it serves, not once it stops; its stop signal fires only then.
     expect(h.console()?.held()).toBe(true);
+    expect(h.console()?.signal.aborted).toBe(false);
     await s.handle.stop();
     expect(h.console()?.held()).toBe(false);
+    expect(h.console()?.signal.aborted).toBe(true);
+  });
+
+  it("tells a host that is still waiting that the console stops the moment it starts stopping", async () => {
+    const f = await fixture();
+    let given: WebStableExtensionConsole | undefined;
+    let ended: string | undefined;
+    // A host that waits for something only the console's stop can end (as the managed host waits out a lifecycle command).
+    const waiting: WebStableExtensionHost = {
+      prepare: async (console) => {
+        given = console;
+        await new Promise<void>((resolve) => {
+          if (console.signal.aborted) resolve();
+          console.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        ended = console.held() ? "held" : "stopping";
+        return { ok: false, reason: "lease_not_held" };
+      },
+    };
+    const s = await serve(f, waiting);
+    for (let attempt = 0; attempt < 200 && given === undefined; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(given?.signal.aborted).toBe(false);
+    const started = Date.now();
+    await s.handle.stop();
+    // Stop never waits out the host: the wait ended at once, well inside the drain's bound.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(ended).toBe("stopping");
+    expect(await readdir(f.home)).toEqual([]);
   });
 
   it("publishes nothing once it stops, even when its host answers after that", async () => {

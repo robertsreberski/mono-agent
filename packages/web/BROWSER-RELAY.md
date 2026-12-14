@@ -324,7 +324,18 @@ other console has one, and nothing accepts a path or destination. Once per
 start, after the console listens and its ingress is up and outside any
 request, the console asks the adapter for its publication authority and the
 build bytes it verified against the managed runtime, giving it the console's
-own liveness (its state lease held, listening, not stopping). The private
+own liveness (its state lease held, listening, not stopping) and a signal
+that fires the moment it starts stopping. A console that a lifecycle command
+(install, restart, update) launched is not accepted until that command ends:
+the command may still find it unhealthy and restore the previous console. So
+the managed host first waits while the console's lifecycle lock is held,
+only looking (it never takes, reclaims or writes that lock), for at most five
+minutes and not at all once the console stops; then it proves everything
+afresh (launchd's console is this process, running what the service record
+publishes, from a verified runtime) and hands over only if no lifecycle lock
+was taken or released meanwhile. Each later answer also requires that no
+lifecycle command is in progress. A start outside any command (launchd's own
+respawn) does not wait. The private
 publisher then copies the build into `b/<fingerprint>/` and points the
 folder's `manifest.json` at it, asking that authority, bracketed by the
 console's liveness, before every change, and the console's liveness once more,

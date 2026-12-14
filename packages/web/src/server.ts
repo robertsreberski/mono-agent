@@ -344,8 +344,11 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   // The host's authority is only ever as live as this console: listening, holding its lease, not stopping.
   let consoleReady = false;
   let consoleStopping = false;
+  // Aborted the moment this console starts stopping: the host ends any wait at once.
+  const consoleStop = new AbortController();
   const stableFolder = createStableFolderPublication(options.stableExtension, {
     held: () => consoleReady && !consoleStopping && server.listening && service.leaseHeld(),
+    signal: consoleStop.signal,
   }, logger);
 
   app.disable("x-powered-by");
@@ -1922,8 +1925,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
 
   const stop = (): Promise<void> => {
     stopPromise ??= (async () => {
-      // From here the stable folder's authority answers no more.
+      // From here the stable folder's authority answers no more, and its host waits for nothing.
       consoleStopping = true;
+      consoleStop.abort();
       let ingressFailure: unknown;
       try {
         await notificationIngress?.stop();
@@ -1975,6 +1979,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     };
   } catch (error) {
     consoleStopping = true;
+    consoleStop.abort();
     await notificationIngress?.stop().catch(() => undefined);
     stopBrowserRelay();
     if (server.listening) await closeServerBounded(server, 500).catch(() => undefined);

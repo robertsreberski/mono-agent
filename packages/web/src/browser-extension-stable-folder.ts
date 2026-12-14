@@ -15,9 +15,14 @@ import type { WebServiceLogger } from "./service.js";
  * and in the log, never a failed console.
  */
 
-/** This console's own liveness, read-only: its state lease is held, it listens and is not stopping. */
+/**
+ * This console's own liveness, read-only: its state lease is held, it listens
+ * and is not stopping. `signal` aborts as soon as it starts stopping: a host
+ * ends any wait at once.
+ */
 export interface WebStableExtensionConsole {
   held(): boolean;
+  readonly signal: AbortSignal;
 }
 
 /** What the managed host returns: its publication authority and the verified build, or why there is none. */
@@ -39,7 +44,7 @@ export interface WebStableExtensionHost {
 
 const REASONS: ReadonlySet<string> = new Set<WebBrowserExtensionStableFolderReason>([
   "unsupported_platform", "fixture_scope", "unsafe_home", "lease_not_held", "runtime_unverified", "not_serving_console", "source_unverified",
-  "unsafe_path", "invalid_source", "unsupported_manifest", "authority_lost", "busy", "record_invalid", "record_changed", "foreign_root",
+  "lifecycle_busy", "lifecycle_unverified", "unsafe_path", "invalid_source", "unsupported_manifest", "authority_lost", "busy", "record_invalid", "record_changed", "foreign_root",
   "foreign_entry", "foreign_build", "root_missing", "root_replaced", "build_modified", "pointer_missing", "pointer_modified",
   "staging_mismatch", "retention_full", "io_error", "internal_error",
 ]);

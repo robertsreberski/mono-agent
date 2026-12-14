@@ -1380,7 +1380,13 @@ export interface WebBrowserExtensionPackage {
   readonly stableFolder?: WebBrowserExtensionStableFolder;
 }
 
-/** Why this console start left the stable folder as it was: a fixed, path-free code. */
+/**
+ * Why this console start did not replace the stable folder's `manifest.json`:
+ * a fixed, path-free code. `lifecycle_busy`: a lifecycle command (install,
+ * restart, update) still held the console's lifecycle lock when this start
+ * stopped waiting for it; `lifecycle_unverified`: that lock's place was not
+ * what the lifecycle commands make it.
+ */
 export type WebBrowserExtensionStableFolderReason =
   | "unsupported_platform"
   | "fixture_scope"
@@ -1389,6 +1395,8 @@ export type WebBrowserExtensionStableFolderReason =
   | "runtime_unverified"
   | "not_serving_console"
   | "source_unverified"
+  | "lifecycle_busy"
+  | "lifecycle_unverified"
   | "unsafe_path"
   | "invalid_source"
   | "unsupported_manifest"

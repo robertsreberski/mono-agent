@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,13 @@ import { writeClosureManifest } from "../service/managed-runtime/installed-closu
 import { runtimeLayout, runtimeLayoutForRoot } from "../service/managed-runtime/layout.js";
 import { captureExecutionClosure, materializeExactExecutionClosure } from "../service/managed-runtime/source-closure.js";
 import { accountHomeDirectory } from "../host/account-home.js";
-import { managedChromeExtensionDeps, prepareManagedChromeExtensionPublication, runningWebEntry, type ManagedChromeExtensionDeps } from "../service/web/chrome-extension-authority.js";
+import { acquireFilesystemLifecycleLock, filesystemLifecycleLockLocation } from "../service/launchd/launchd-lifecycle-lock.js";
+import {
+  MANAGED_CHROME_EXTENSION_LIFECYCLE_WAIT_MS, managedChromeExtensionDeps, prepareManagedChromeExtensionPublication, runningWebEntry, type ManagedChromeExtensionDeps,
+} from "../service/web/chrome-extension-authority.js";
+import { withWebLifecycleLock } from "../service/web/service.js";
+import { managedWebPaths } from "../service/web/web-maintenance-paths.js";
+import { observeWebLifecycle } from "../service/web/web-lifecycle-fence.js";
 import { servingConsoleMatchesRecord, type WebRecordBinding } from "../service/update/inventory.js";
 
 /**
@@ -330,15 +336,17 @@ interface Host {
   /** What launchd answers about the console; `real` runs the actual check against `printed`. */
   serving: "match" | "mismatch" | "unavailable" | "real";
   printed: string | undefined;
-  readonly calls: { records: number; serving: number; provenance: number };
+  readonly calls: { records: number; serving: number; provenance: number; observe: number };
 }
 
 async function host(): Promise<Host> {
   const r = await runtime();
   const manifestSha = await r.seal();
   const marker = { closureManifestSha256: manifestSha } as RuntimeMarker;
+  // The managed console's own state directory, which it runs from.
+  mkdirSync(join(r.home, ".mono-agent", "web"), { mode: 0o700 });
   const h: Host = {
-    r, marker, lease: true, serving: "match", printed: undefined, calls: { records: 0, serving: 0, provenance: 0 },
+    r, marker, lease: true, serving: "match", printed: undefined, calls: { records: 0, serving: 0, provenance: 0, observe: 0 },
     record: { host: "127.0.0.1", port: 5050, theme: "evergreen", controllerCli: r.cli, runtimeCli: r.cli, runtimeNode: r.node },
     deps: undefined as unknown as ManagedChromeExtensionDeps,
   };
@@ -353,6 +361,15 @@ async function host(): Promise<Host> {
     appPackageRoot: r.appRoot,
     webEntry: () => r.webEntry,
     lease: { held: () => h.lease },
+    // The real, read-only look at the fixture home's lifecycle lock; short bounds for tests.
+    lifecycle: {
+      observe: async (home, uid) => {
+        h.calls.observe += 1;
+        return await observeWebLifecycle(home, uid);
+      },
+      waitMs: 5_000,
+      pollMs: 10,
+    },
     launchctl: async () => (h.printed === undefined ? { code: 113, stdout: "", stderr: "" } : { code: 0, stdout: h.printed, stderr: "" }),
     readRecord: async () => {
       h.calls.records += 1;
@@ -378,9 +395,12 @@ const prepared = async (h: Host) => {
 
 describe("the managed console's Chrome-folder publication authority", () => {
   it("takes its production inputs only from this process, this package and the account home", () => {
-    const lease = { held: (): boolean => true };
+    const lease = { held: (): boolean => true, signal: new AbortController().signal };
     const deps = managedChromeExtensionDeps(lease);
     expect(deps).toMatchObject({ platform: process.platform, pid: process.pid, execPath: process.execPath, cliPath: process.argv[1], home: accountHomeDirectory(), lease });
+    // The real lifecycle look, waiting out a lifecycle command for at most five minutes.
+    expect(deps.lifecycle).toMatchObject({ observe: observeWebLifecycle, waitMs: MANAGED_CHROME_EXTENSION_LIFECYCLE_WAIT_MS });
+    expect(MANAGED_CHROME_EXTENSION_LIFECYCLE_WAIT_MS).toBe(300_000);
     // This package's root; the web entry is Node's own resolution from this package (`import.meta.resolve`, which Vitest lacks).
     expect(JSON.parse(readFileSync(join(deps.appPackageRoot, "package.json"), "utf8"))).toMatchObject({ name: "@mono-agent/app" });
     expect(deps.webEntry).toBe(runningWebEntry);
@@ -491,5 +511,176 @@ describe("the managed console's Chrome-folder publication authority", () => {
     await expect(authority.confirm()).rejects.toThrow("authority is lost");
     h.printed = print(definition(h.r.cli), 4242);
     await expect(authority.confirm()).resolves.toBeUndefined();
+  });
+});
+
+describe("a lifecycle command in progress", () => {
+  /** The console's lifecycle lock in the fixture home, taken by the real lock code exactly as its lifecycle commands take it. */
+  const target = (h: Host) => ({ label: WEB_LAUNCHD_LABEL, paths: managedWebPaths(h.r.home).launchd });
+  const where = (h: Host) => filesystemLifecycleLockLocation(target(h));
+  async function command(h: Host): Promise<() => Promise<void>> {
+    const release = await acquireFilesystemLifecycleLock(target(h));
+    if (release === undefined) throw new Error("the fixture lock was not taken");
+    return release;
+  }
+  const pause = async (ms: number): Promise<void> => { await new Promise((resolve) => setTimeout(resolve, ms)); };
+  const uid = process.getuid!();
+
+  it("is watched exactly where the console's lifecycle commands take their lock, only by looking", async () => {
+    const h = await host();
+    const before = await observeWebLifecycle(h.r.home, uid);
+    expect(before).toEqual({ kind: "quiet", stamp: expect.any(String) });
+    // The production lock function the updater uses around its reads of the console.
+    expect(await withWebLifecycleLock(managedWebPaths(h.r.home), 0, async () => await observeWebLifecycle(h.r.home, uid))).toEqual({ kind: "held" });
+    const after = await observeWebLifecycle(h.r.home, uid);
+    expect(after.kind).toBe("quiet");
+    // Taking and releasing it shows: the two looks differ.
+    expect(after).not.toEqual(before);
+    expect(await observeWebLifecycle(h.r.home, uid)).toEqual(after);
+  });
+
+  it("hands nothing over for a console the command rolls back: it waits, proving nothing, then proves afresh", async () => {
+    const h = await host();
+    const release = await command(h);
+    const pending = prepareManagedChromeExtensionPublication(h.deps);
+    await pause(150);
+    // Launchd and the record still name this console, but nothing is proved while the command decides.
+    expect(h.calls.provenance + h.calls.records + h.calls.serving).toBe(0);
+    expect(h.calls.observe).toBeGreaterThan(2);
+    // The command finds it unhealthy and restores the previous console and its record.
+    h.record = { ...h.record!, runtimeCli: join(h.r.base, "previous", "cli.js") };
+    h.serving = "mismatch";
+    await release();
+    expect(await pending).toEqual({ ok: false, reason: "not_serving_console" });
+  });
+
+  it("hands over once the command that launched this console accepted it", async () => {
+    const h = await host();
+    const release = await command(h);
+    const pending = prepareManagedChromeExtensionPublication(h.deps);
+    await pause(150);
+    expect(h.calls.provenance).toBe(0);
+    await release();
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    // Proved after the command ended (once more if its release was still tidying the locks directory).
+    expect(h.calls.provenance).toBeGreaterThanOrEqual(1);
+    if (result.ok) await expect(result.authority.confirm()).resolves.toBeUndefined();
+  });
+
+  it("ends its wait once the console's lease is lost, even without a stop signal", async () => {
+    const h = await host();
+    const release = await command(h);
+    const pending = prepareManagedChromeExtensionPublication(h.deps);
+    await pause(50);
+    h.lease = false;
+    const lost = Date.now();
+    expect(await pending).toEqual({ ok: false, reason: "lease_not_held" });
+    // Well before its deadline: the lease is asked at every look.
+    expect(Date.now() - lost).toBeLessThan(2_000);
+    expect(h.calls.provenance).toBe(0);
+    await release();
+  });
+
+  it("does not wait when no lifecycle command is in progress (launchd's own respawn)", async () => {
+    const h = await host();
+    expect((await prepareManagedChromeExtensionPublication(h.deps)).ok).toBe(true);
+    // One look before the proof and one after it: no wait.
+    expect(h.calls.observe).toBe(2);
+    expect(h.calls.provenance).toBe(1);
+  });
+
+  it("ends its wait the moment the console stops, leaving the command's lock as it took it", async () => {
+    const h = await host();
+    const release = await command(h);
+    const owner = readFileSync(join(where(h).lockDir, "owner.json"));
+    const stop = new AbortController();
+    // Looking only once a minute: only the console's stop can end this wait in time.
+    const deps: ManagedChromeExtensionDeps = { ...h.deps, lease: { held: () => h.lease, signal: stop.signal }, lifecycle: { ...h.deps.lifecycle, pollMs: 60_000, waitMs: 120_000 } };
+    const pending = prepareManagedChromeExtensionPublication(deps);
+    await pause(50);
+    const stopped = Date.now();
+    stop.abort();
+    expect(await pending).toEqual({ ok: false, reason: "lease_not_held" });
+    expect(Date.now() - stopped).toBeLessThan(2_000);
+    expect(h.calls.provenance).toBe(0);
+    expect(readFileSync(join(where(h).lockDir, "owner.json")).equals(owner)).toBe(true);
+    await release();
+    expect(existsSync(where(h).lockDir)).toBe(false);
+  });
+
+  it("refuses when the command still holds the lock at its deadline, proving nothing and leaving the lock alone", async () => {
+    const h = await host();
+    const release = await command(h);
+    const owner = readFileSync(join(where(h).lockDir, "owner.json"));
+    expect(await prepareManagedChromeExtensionPublication({ ...h.deps, lifecycle: { ...h.deps.lifecycle, waitMs: 150 } }))
+      .toEqual({ ok: false, reason: "lifecycle_busy" });
+    expect(h.calls.provenance).toBe(0);
+    expect(readFileSync(join(where(h).lockDir, "owner.json")).equals(owner)).toBe(true);
+    await release();
+  });
+
+  it.each([
+    ["the lock is a link", (h: Host) => { mkdirSync(where(h).locksDir, { mode: 0o700 }); symlinkSync(h.r.base, where(h).lockDir); }],
+    ["the lock is a file", (h: Host) => { mkdirSync(where(h).locksDir, { mode: 0o700 }); writeFileSync(where(h).lockDir, ""); }],
+    ["others may write the locks directory", (h: Host) => { mkdirSync(where(h).locksDir); chmodSync(where(h).locksDir, 0o770); }],
+    ["the locks directory is a link", (h: Host) => { mkdirSync(join(h.r.base, "elsewhere"), { mode: 0o700 }); symlinkSync(join(h.r.base, "elsewhere"), where(h).locksDir); }],
+    ["the console's state directory is missing", (h: Host) => { rmSync(where(h).managedRoot, { recursive: true }); }],
+    ["others may write the console's state directory", (h: Host) => { chmodSync(where(h).managedRoot, 0o777); }],
+  ])("is refused, proving nothing, when %s", async (_label, change) => {
+    const h = await host();
+    change(h);
+    expect(await prepareManagedChromeExtensionPublication(h.deps)).toEqual({ ok: false, reason: "lifecycle_unverified" });
+    expect(h.calls.provenance).toBe(0);
+  });
+
+  it("proves again when a lifecycle lock was taken and released while it proved", async () => {
+    const h = await host();
+    const provenance = h.deps.provenance;
+    let first = true;
+    const deps: ManagedChromeExtensionDeps = { ...h.deps, provenance: async (root) => {
+      if (first) {
+        first = false;
+        await (await command(h))();
+      }
+      return await provenance(root);
+    } };
+    expect((await prepareManagedChromeExtensionPublication(deps)).ok).toBe(true);
+    expect(h.calls.provenance).toBe(2);
+  });
+
+  it("gives up when lifecycle locks keep being taken around every proof", async () => {
+    const h = await host();
+    const provenance = h.deps.provenance;
+    const deps: ManagedChromeExtensionDeps = { ...h.deps, provenance: async (root) => {
+      await (await command(h))();
+      return await provenance(root);
+    } };
+    expect(await prepareManagedChromeExtensionPublication(deps)).toEqual({ ok: false, reason: "lifecycle_busy" });
+    expect(h.calls.provenance).toBe(4);
+  });
+
+  it("answers no confirmation while a lifecycle command is in progress, and again once it ended with this console in place", async () => {
+    const h = await host();
+    const { authority } = await prepared(h);
+    await expect(authority.confirm()).resolves.toBeUndefined();
+    const release = await command(h);
+    await expect(authority.confirm()).rejects.toThrow("authority is lost");
+    await release();
+    await expect(authority.confirm()).resolves.toBeUndefined();
+  });
+
+  it("answers no confirmation when a command begins while it proves this process is the console", async () => {
+    const h = await host();
+    const { authority } = await prepared(h);
+    let release: (() => Promise<void>) | undefined;
+    const serving = h.deps.serving;
+    (h.deps as { serving: ManagedChromeExtensionDeps["serving"] }).serving = async (input) => {
+      const answer = await serving(input);
+      release ??= await command(h);
+      return answer;
+    };
+    await expect(authority.confirm()).rejects.toThrow("authority is lost");
+    await release?.();
   });
 });

@@ -2,6 +2,7 @@ import type { BigIntStats } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import type { WebStableExtensionHost } from "@mono-agent/web";
@@ -13,6 +14,7 @@ import { isLauncherRuntimePaths } from "../launchd/launcher-paths.js";
 import { closureExtensionFiles } from "../managed-runtime/closure-extension-files.js";
 import { readWebRecordBinding } from "../update/host-update.js";
 import { createLaunchctlPrinter, servingConsoleMatchesRecord, type LaunchctlPrinter, type WebRecordBinding } from "../update/inventory.js";
+import { observeWebLifecycle, type WebLifecycleObservation } from "./web-lifecycle-fence.js";
 
 /**
  * Who may publish the stable "mono-agent for Chrome" folder, and what. The
@@ -22,16 +24,30 @@ import { createLaunchctlPrinter, servingConsoleMatchesRecord, type LaunchctlPrin
  * only: Linux keeps the manual download until a systemd equivalent of every
  * check below exists.
  *
- * Prepared once, it pins the running managed runtime: this very app package
- * is a verified managed closure (`verifyRuntimeProvenance`), the process runs
- * that runtime's CLI, and the extension bytes are read from the closure's own
- * `@mono-agent/web` and checked against its pinned closure manifest. It then
- * answers the publisher's `confirm()` before every change, each time afresh
- * and never from a cache: the web state lease is still held, the runtime
- * (root, marker, closure manifest) is unchanged, and launchd's loaded console
- * is this process, running exactly what a freshly read service record
- * publishes. Nothing here reads the environment, configuration or a request
- * for a path; the fixture account home never gets an authority.
+ * A console that a lifecycle command (install, restart, the updater) launched
+ * is not accepted yet: the command may still find it unhealthy and restore
+ * the previous console, which may predate this folder and never publish it
+ * again. So preparing first waits, only looking and for a bounded time, while
+ * the console's lifecycle lock is held (`web-lifecycle-fence.ts`); a start
+ * outside any command (launchd's own respawn) finds it free at once. A stop
+ * ends the wait at once; a lock still held at the deadline, or a place that is
+ * not what the lifecycle commands make it, is a refusal.
+ *
+ * Then it proves everything afresh and pins the running managed runtime: this
+ * very app package is a verified managed closure (`verifyRuntimeProvenance`),
+ * the process runs that runtime's CLI, launchd's loaded console is this
+ * process running what the service record publishes, and the extension bytes
+ * are read from the closure's own `@mono-agent/web` and checked against its
+ * pinned closure manifest. Only if no lifecycle lock was taken or released
+ * meanwhile does it hand them over (otherwise it waits and proves again). It
+ * then answers the publisher's `confirm()` before every change, each time
+ * afresh and never from a cache: no lifecycle command is in progress, the web
+ * state lease is still held, the runtime (root, marker, closure manifest) is
+ * unchanged, and launchd's loaded console is this process, running exactly
+ * what a freshly read service record publishes. Nothing here reads the
+ * environment, configuration or a request for a path, and nothing here takes
+ * or writes a lifecycle lock; the fixture account home never gets an
+ * authority.
  */
 
 export type ManagedChromeExtensionRefusal =
@@ -41,7 +57,18 @@ export type ManagedChromeExtensionRefusal =
   | "lease_not_held"
   | "runtime_unverified"
   | "not_serving_console"
-  | "source_unverified";
+  | "source_unverified"
+  /** A lifecycle command still held the console's lifecycle lock at the deadline (or kept taking it while this proved). */
+  | "lifecycle_busy"
+  /** The lifecycle lock's place is not what the lifecycle commands make it. */
+  | "lifecycle_unverified";
+
+/** How long a console start waits for a lifecycle command in progress: the updater's readiness wait alone may take 3 minutes. */
+export const MANAGED_CHROME_EXTENSION_LIFECYCLE_WAIT_MS = 5 * 60_000;
+/** How often it looks meanwhile (two `lstat`s each time). */
+const LIFECYCLE_POLL_MS = 500;
+/** Proofs one start makes at most while lifecycle locks keep being taken or released around it. */
+const MAX_PROOFS = 4;
 
 /** The host's authority as `@mono-agent/web` takes it; the console adds its own synchronous liveness for the publisher. */
 export interface ManagedChromeExtensionAuthority {
@@ -73,8 +100,14 @@ export interface ManagedChromeExtensionDeps {
   readonly appPackageRoot: string;
   /** The `@mono-agent/web` entry module the running app resolves (asked once, while preparing). */
   readonly webEntry: () => string;
-  /** The console's own liveness from `@mono-agent/web`: its state lease held, listening, not stopping. */
-  readonly lease: { held(): boolean };
+  /** The console's own liveness from `@mono-agent/web`: its state lease held, listening, not stopping; `signal` aborts once it stops. */
+  readonly lease: { held(): boolean; readonly signal?: AbortSignal };
+  /** The console's lifecycle, observed read-only, and how long and how often to look while a lifecycle command is in progress. */
+  readonly lifecycle: {
+    observe(home: string, uid: number): Promise<WebLifecycleObservation>;
+    readonly waitMs: number;
+    readonly pollMs: number;
+  };
   readonly launchctl: LaunchctlPrinter;
   readonly readRecord: (home: string) => Promise<WebRecordBinding | undefined>;
   readonly serving: typeof servingConsoleMatchesRecord;
@@ -82,7 +115,7 @@ export interface ManagedChromeExtensionDeps {
 }
 
 /** The production inputs: this process, this package, the account home. */
-export function managedChromeExtensionDeps(lease: { held(): boolean }): ManagedChromeExtensionDeps {
+export function managedChromeExtensionDeps(lease: { held(): boolean; readonly signal?: AbortSignal }): ManagedChromeExtensionDeps {
   return {
     platform: process.platform,
     uid: typeof process.getuid === "function" ? process.getuid() : -1,
@@ -96,6 +129,7 @@ export function managedChromeExtensionDeps(lease: { held(): boolean }): ManagedC
     appPackageRoot: resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
     webEntry: runningWebEntry,
     lease,
+    lifecycle: { observe: observeWebLifecycle, waitMs: MANAGED_CHROME_EXTENSION_LIFECYCLE_WAIT_MS, pollMs: LIFECYCLE_POLL_MS },
     launchctl: createLaunchctlPrinter(),
     readRecord: readWebRecordBinding,
     serving: servingConsoleMatchesRecord,
@@ -163,7 +197,8 @@ async function canonical(path: string | undefined): Promise<string | undefined> 
 /**
  * Prepare the managed console's publication authority and verified source,
  * or say why there is none. Call once, after the console bound its listener
- * and passed readiness.
+ * and its ingress is up; it first waits (looking only, bounded, ended by the
+ * console's stop) while a lifecycle command is in progress.
  */
 export async function prepareManagedChromeExtensionPublication(deps: ManagedChromeExtensionDeps): Promise<ManagedChromeExtensionPreparation> {
   try {
@@ -195,6 +230,46 @@ async function prepare(deps: ManagedChromeExtensionDeps): Promise<ManagedChromeE
   if (await canonical(deps.cliPath) !== cli || node === undefined || !isLauncherRuntimePaths(home, node, cli)) refuse("runtime_unverified");
   const installRoot = dirname(dirname(dirname(packageRoot)));
 
+  // Not while a lifecycle command may still roll this console back: wait until
+  // none is in progress, prove everything afresh, and hand it over only if no
+  // lifecycle lock was taken or released meanwhile.
+  const deadline = Date.now() + deps.lifecycle.waitMs;
+  for (let proofs = 1; ; proofs += 1) {
+    const quiet = await untilNoLifecycleCommand(deps, home, deadline);
+    const proved = await prove(deps, home, installRoot, packageRoot, cli, node!);
+    const again = await deps.lifecycle.observe(home, deps.uid);
+    if (again.kind === "unverified") refuse("lifecycle_unverified");
+    if (again.kind === "quiet" && again.stamp === quiet.stamp) return { ok: true, ...proved };
+    if (proofs >= MAX_PROOFS || Date.now() >= deadline) refuse("lifecycle_busy");
+  }
+}
+
+/**
+ * Wait while a lifecycle command holds the console's lifecycle lock: only
+ * looking, at most until `deadline`, and not at all once the console stops.
+ */
+async function untilNoLifecycleCommand(deps: ManagedChromeExtensionDeps, home: string, deadline: number): Promise<Extract<WebLifecycleObservation, { kind: "quiet" }>> {
+  for (;;) {
+    if (!deps.lease.held() || deps.lease.signal?.aborted === true) refuse("lease_not_held");
+    const seen = await deps.lifecycle.observe(home, deps.uid);
+    if (seen.kind === "quiet") return seen;
+    if (seen.kind === "unverified") refuse("lifecycle_unverified");
+    const left = deadline - Date.now();
+    if (left <= 0) refuse("lifecycle_busy");
+    try {
+      await sleep(Math.min(deps.lifecycle.pollMs, left), undefined, { ref: false, ...(deps.lease.signal === undefined ? {} : { signal: deps.lease.signal }) });
+    } catch {
+      refuse("lease_not_held");
+    }
+  }
+}
+
+const noLifecycleCommand = async (deps: ManagedChromeExtensionDeps, home: string): Promise<boolean> =>
+  (await deps.lifecycle.observe(home, deps.uid)).kind === "quiet";
+
+/** Everything afresh: the runtime pinned while its provenance is verified, this process as launchd's console, the build from the closure. */
+async function prove(deps: ManagedChromeExtensionDeps, home: string, installRoot: string, packageRoot: string, cli: string, node: string):
+  Promise<{ readonly authority: ManagedChromeExtensionAuthority; readonly files: ReadonlyMap<string, Buffer> }> {
   // The provenance verified is the runtime pinned: nothing changed while it was verified.
   const before = await runtimePin(installRoot).catch(() => refuse("runtime_unverified"));
   const marker = await deps.provenance(packageRoot);
@@ -205,11 +280,14 @@ async function prepare(deps: ManagedChromeExtensionDeps): Promise<ManagedChromeE
   const authority: ManagedChromeExtensionAuthority = {
     home,
     confirm: async () => {
-      // Each answer is fresh; any failure is a refusal, never a retry here.
-      if (!await live(deps, home, installRoot, cli, node!, pinned)) throw new Error("The Chrome extension publication authority is lost.");
+      // Each answer is fresh; any failure is a refusal, never a retry or a wait here. No lifecycle
+      // command is in progress before and after the proof that this process is the console.
+      if (!await noLifecycleCommand(deps, home) || !await live(deps, home, installRoot, cli, node, pinned) || !await noLifecycleCommand(deps, home)) {
+        throw new Error("The Chrome extension publication authority is lost.");
+      }
     },
   };
-  if (!await live(deps, home, installRoot, cli, node!, pinned)) refuse("not_serving_console");
+  if (!await live(deps, home, installRoot, cli, node, pinned)) refuse("not_serving_console");
 
   let files: ReadonlyMap<string, Buffer>;
   try {
@@ -219,7 +297,7 @@ async function prepare(deps: ManagedChromeExtensionDeps): Promise<ManagedChromeE
   }
   const after = await runtimePin(installRoot).catch(() => refuse("runtime_unverified"));
   if (!samePin(pinned, after)) refuse("runtime_unverified");
-  return { ok: true, authority, files };
+  return { authority, files };
 }
 
 /**
