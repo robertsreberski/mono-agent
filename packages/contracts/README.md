@@ -10,6 +10,16 @@ capability. `AGENT_CONTEXT_IMPORT_VERSION` and the shared 32 KiB text, 512-byte
 idempotency-key, and 4096-byte conversation-id limits define legal programmatic
 requests; legacy `deliverVerbatim` support never implies this capability.
 
+`AgentResponder.forkContext` is independently optional. An
+`AgentContextForkRequest` selects an empty child, an exclusive UTC cutoff or
+all committed history, and a source-qualified idempotency key. Retrying in
+that child with a different logical parent, cutoff or extra text conflicts
+(`conflict_not_empty`), even if the operation key is unchanged. A successful
+`AgentContextForkResult` contains the summary byte count, SHA-256 digest and
+per-invocation accounting, never the source or summary text. Failures carry a
+closed reason. Use `isAgentContextForkRequest` and `isAgentContextForkResult`
+at untrusted boundaries.
+
 `AgentUpkeepAccounting` v1 is a closed, content-free, non-aggregate accounting
 envelope (`usageIncluded:false`). Its parser rejects invalid counters and its
 merge helper rejects conflicting operation/origin/model/budget identities.
@@ -312,6 +322,7 @@ Every symbol exported by each public code entrypoint is listed below.
 **`@mono-agent/contracts`**
 
 ```text
+AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE
 AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES
 AGENT_CONTEXT_IMPORT_MAX_IDEMPOTENCY_KEY_BYTES
 AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES
@@ -330,6 +341,9 @@ AgentAttachment
 AgentCompactionAccounting
 AgentCompactionPreview
 AgentCompactionProgress
+AgentContextForkAccounting
+AgentContextForkRequest
+AgentContextForkResult
 AgentContextImportConflictReason
 AgentContextImportRequest
 AgentContextImportResult
@@ -564,6 +578,8 @@ forwardUpkeepAccounting
 generateBearerToken
 hostForUrl
 isAgentCompactionAccounting
+isAgentContextForkRequest
+isAgentContextForkResult
 isAgentReplyOptions
 isAgentReplyPartDeliveryOutcomes
 isAgentResponseCancelledError

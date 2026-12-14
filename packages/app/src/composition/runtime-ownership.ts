@@ -14,7 +14,7 @@ import { configuredRoutesOnlyPiNative } from "./configured-runtime-routes.js";
 
 // Explicit ownership boundary: new runtime/prepared methods require disposition.
 const ownedRuntimeKeys = {
-  run: true, prepareNativeDispatch: true, prepareContinuityUpkeep: true,
+  run: true, prepareNativeDispatch: true, prepareContinuityUpkeep: true, summarizeContextFork: true,
   configureTools: true, syncSession: true, sessionTurnReconciliation: true,
   reconcileSessionTurn: true, recoverSession: true, refreshSession: true,
   // Deliberately omitted: switch dispatch does not need default-path salvage.
@@ -125,6 +125,7 @@ export function wrapOwnedConfiguredRuntime(
     }
   };
   return {
+    ...(runtime.summarizeContextFork === undefined ? {} : { summarizeContextFork: runtime.summarizeContextFork.bind(runtime) }),
     ...(runtime.prepareContinuityUpkeep === undefined ? {} : { prepareContinuityUpkeep: runtime.prepareContinuityUpkeep.bind(runtime) }),
     async run(systemPrompt, runOptions) {
       const secured = await secureOptions(runOptions);
@@ -202,7 +203,7 @@ const ownedHarnessKeys = {
   cancel: true,
   resetConversation: true,
   appendVerbatimTurn: true,
-  importContext: true,
+  importContext: true, forkContext: true,
   dispose: true,
 } satisfies Record<keyof ConversationHarness, true>;
 void ownedHarnessKeys;
@@ -230,6 +231,7 @@ export function harnessWithAgentRootOwnership(
     ...(harness.appendVerbatimTurn === undefined
       ? {}
       : { appendVerbatimTurn: harness.appendVerbatimTurn.bind(harness) }),
+    ...(harness.forkContext === undefined ? {} : { forkContext: harness.forkContext.bind(harness) }),
     ...(harness.importContext === undefined
       ? {}
       : { importContext: harness.importContext.bind(harness) }),

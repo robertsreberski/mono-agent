@@ -162,7 +162,9 @@ export async function createE2PaidModels(a, safety) {
             },
           }) });
         };
-        if (typeof key === "symbol" || ["then", "toJSON"].includes(key)) return undefined;
+        // Context forks dispatch a sessionless summary; these guarded runtimes never
+        // offer them, so the optional capability reads as absent instead of escaping.
+        if (typeof key === "symbol" || ["then", "toJSON", "summarizeContextFork"].includes(key)) return undefined;
         need(["sessionTurnReconciliation", "configureTools", "disposeAllSessions", "disposeSession", "invalidateSession", "retireDurableSession", "syncSession", "refreshSession", "recoverSession", "reconcileSessionTurn", "compact"].includes(key), "e2_method_forbidden");
         const method = Reflect.get(target, key, target); return typeof method === "function" ? method.bind(target) : method;
       } });

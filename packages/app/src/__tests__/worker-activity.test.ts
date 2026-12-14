@@ -66,6 +66,22 @@ it("tracks concurrent invocations and wakes, including throws/cancellation; pres
   expect(tracker.busy()).toBe(false);
 });
 
+it("keeps the worker busy until a context fork settles", async () => {
+  const tracker = new WorkerActivityTracker();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const responder = trackResponderActivity({
+    respond: async () => ({ text: "unused" }),
+    forkContext: async () => { await pending; return { status: "failed", reason: "cancelled" }; },
+  }, tracker);
+  const result = responder.forkContext!("parent", { childConversationId: "child", boundary: { kind: "all" }, idempotencyKey: "one" });
+  expect(tracker.snapshot().turns).toBe(1);
+  expect(tracker.busy()).toBe(true);
+  release();
+  await expect(result).resolves.toMatchObject({ reason: "cancelled" });
+  expect(tracker.busy()).toBe(false);
+});
+
 describe("owner-private snapshot contract", () => {
   it("publishes real process identity and activity promptly, then removes on clean shutdown", async () => {
     const t = await target(); const tracker = new WorkerActivityTracker();

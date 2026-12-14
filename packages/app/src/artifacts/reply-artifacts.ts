@@ -652,6 +652,7 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
   function wrapResponder(responder: AgentResponder): AgentResponder {
     return {
       ...responder,
+      ...(responder.forkContext === undefined ? {} : { forkContext: responder.forkContext.bind(responder) }),
       ...(responder.importContext === undefined
         ? {}
         : { importContext: responder.importContext.bind(responder) }),

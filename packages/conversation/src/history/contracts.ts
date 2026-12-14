@@ -128,6 +128,20 @@ export interface ConversationHistoryContextImport {
   readonly providerState: "absent" | "retire-fail-closed";
   /** Cancel ownership acquisition only; an already-started mutation finishes. */
   beginExclusiveTurn(conversationId: string, signal?: AbortSignal): Promise<ConversationHistoryExclusiveTurn>;
+  /** Strict committed snapshot, never a provider lease or a channel overlay. */
+  readonly fork?: {
+    /** Signal any lost history between a pinned fork pair and the remaining suffix. */
+    read(conversationId: string): Promise<{
+      readonly messages: readonly HistoryMessage[];
+      readonly modelKey?: string;
+      readonly truncatedAfterPin: boolean;
+    }>;
+    prepare(parentConversationId: string, childConversationId: string, request: AgentContextImportRequest & { readonly timestamp: string }): Promise<{
+      readonly result: AgentContextImportResult;
+      readonly duplicateText?: string;
+      readonly append?: PreparedHistoryAppend;
+    }>;
+  };
   prepareImport(
     conversationId: string,
     request: AgentContextImportRequest & { readonly timestamp: string },

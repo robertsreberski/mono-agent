@@ -13,6 +13,13 @@ it("preserves canonical JSON framing, field order and escaped UTF-8 bytes", () =
   expect(parseHistoryFile(Buffer.from(expected), "record")).toEqual({ sourceVersion: 3, conversationId: record.conversationId, messages: record.messages, providerSession: record.providerSession });
 });
 
+it("rejects retention gap metadata outside the pinned fork provenance", () => {
+  const record = { version: 3 as const, conversationId: "child", providerSession: { epoch, revision: 0 },
+    messages: [{ role: "user" as const, content: "Example", forkRetentionGap: true as const }] };
+  expect(() => serializeHistoryFile(record)).toThrow("Only fork provenance");
+  expect(() => parseHistoryFile(Buffer.from(JSON.stringify(record)), "record")).toThrow("Only fork provenance");
+});
+
 it("keeps legacy version dispatch and first-error ordering", () => {
   expect(parseHistoryFile(Buffer.from('{"version":1,"conversationId":"morgan","messages":[]}'), "record")).toEqual({ sourceVersion: 1, conversationId: "morgan", messages: [] });
   expect(parseHistoryFile(Buffer.from(`{"version":2,"conversationId":"morgan","messages":[],"providerSession":{"epoch":"${epoch}"}}`), "record")).toEqual({ sourceVersion: 2, conversationId: "morgan", messages: [], providerSession: { epoch } });

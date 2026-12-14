@@ -250,6 +250,7 @@ export function bindProcessJobWakeContextToResponder(responder: AgentResponder):
     ...(responder.deliverVerbatim === undefined
       ? {}
       : { deliverVerbatim: responder.deliverVerbatim.bind(responder) }),
+    ...(responder.forkContext === undefined ? {} : { forkContext: responder.forkContext.bind(responder) }),
     ...(responder.importContext === undefined
       ? {}
       : { importContext: responder.importContext.bind(responder) }),

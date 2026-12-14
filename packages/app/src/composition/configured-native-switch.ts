@@ -44,7 +44,7 @@ function enqueue<T>(key: string, signal: AbortSignal, action: () => Promise<T>):
 const forwardedKeys = {
   compactConversation: true, getCompactionPreview: true, liveInputOwnership: true, run: true, submit: true,
   offerLiveInput: true, cancel: true, resetConversation: true,
-  appendVerbatimTurn: true, importContext: true, dispose: true,
+  appendVerbatimTurn: true, importContext: true, forkContext: true, dispose: true,
 } satisfies Record<keyof ConversationHarness, true>;
 void forwardedKeys;
 
@@ -109,6 +109,12 @@ export function serializeNativeSwitchHarness(harness: ConversationHarness, root:
     ...(harness.compactConversation === undefined ? {} : { compactConversation: (...args: Parameters<NonNullable<ConversationHarness["compactConversation"]>>) => mutation(args[0], () => harness.compactConversation!(...args), args[2]) }),
     ...(harness.resetConversation === undefined ? {} : { resetConversation: (id: string) => mutation(id, () => harness.resetConversation!(id)) }),
     ...(harness.appendVerbatimTurn === undefined ? {} : { appendVerbatimTurn: (...args: Parameters<NonNullable<ConversationHarness["appendVerbatimTurn"]>>) => mutation(args[0], () => harness.appendVerbatimTurn!(...args)) }),
+    ...(harness.forkContext === undefined ? {} : {
+      async forkContext(parent, request, signal) {
+        const snapshot = structuredClone(request);
+        return mutation(snapshot.childConversationId, () => harness.forkContext!(parent, snapshot, signal), signal);
+      },
+    }),
     ...(harness.importContext === undefined ? {} : { importContext: (...args: Parameters<NonNullable<ConversationHarness["importContext"]>>) => mutation(args[0], () => harness.importContext!(...args)) }),
     dispose() {
       if (disposal) return disposal;

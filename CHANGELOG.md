@@ -27,6 +27,11 @@
 - Fix false model mismatches after successful replies from LM Studio and other
   configured custom providers. Pending turns can settle without replaying
   requests or tools; recorded failures and cancellations remain in effect.
+- Add optional `forkContext` for operator clients. Summarize committed history
+  into an empty child conversation without resuming or changing the parent.
+  Reject truncated summaries and results larger than 32 KiB instead of clipping.
+  After retention drops messages following a fork, older builds cannot reopen
+  that child on downgrade, but its history stays on disk.
 - Copy a `web:<threadId>` reference beside a web conversation’s title or from
   its actions menu. Open conversations the console already knows by their
   title chips in messages and drafts; copying or sending keeps the raw text.

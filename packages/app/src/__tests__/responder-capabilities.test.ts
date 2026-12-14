@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { createConversationResponder } from "@mono-agent/conversation";
+import { createConversationResponder, createDurableHistoryStore, type ConversationHarness } from "@mono-agent/conversation";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { RuntimeRunOptions, RuntimeResult } from "@mono-agent/turn/host/types";
 import { createConfiguredConversationHarness } from "../composition/configured-agent.js";
@@ -13,6 +13,15 @@ import { startTuiAdapter } from "@mono-agent/channel-operator";
 
 import { createSlackPostedReplyHistory } from "../delivery/posted-reply-history.js";
 import { bindProcessJobWakeContextToResponder } from "../process-jobs/process-jobs-context.js";
+
+import { createMcpAppService } from "../mcp-apps/mcp-apps.js";
+import { createReplyArtifactService } from "../artifacts/reply-artifacts.js";
+import { createReplyPartBudget } from "../delivery/reply-part-budget.js";
+import { createSuggestRepliesService } from "../request-tools/suggest-replies.js";
+import { createRestartProposalService } from "../service/restart/restart-proposal.js";
+import { acquireAgentRootOwnership } from "../durable-state/agent-root-coordinator.js";
+import { harnessWithAgentRootOwnership } from "../composition/runtime-ownership.js";
+import { serializeNativeSwitchHarness } from "../composition/configured-native-switch.js";
 
 // Keep this inventory tied to the shared contract: a new optional capability
 // must be considered by the app's explicit responder decorators.
@@ -24,6 +33,7 @@ const optionalResponderKeys = [
   "cancel",
   "deliverVerbatim",
   "importContext",
+  "forkContext",
   "openReplyArtifact",
   "loadMcpApp",
   "requestMcpApp",
@@ -33,6 +43,42 @@ const noUnlistedResponderKeys: UnlistedResponderKey extends never ? true : never
 void noUnlistedResponderKeys;
 
 describe("app responder decorators", () => {
+  it("preserves bound forks independently at every decorator and gates the child, not the parent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fork-decorators-"));
+    const artifactDir = join(dir, "artifacts");
+    const apps = createMcpAppService({ artifactDir });
+    const posted = createSlackPostedReplyHistory({ maxMessages: 16 });
+    const store = createDurableHistoryStore({ root: join(dir, "history") });
+    const budget = createReplyPartBudget();
+    const args = ["parent", { childConversationId: "child", boundary: { kind: "all" }, idempotencyKey: "one" }, new AbortController().signal] as const;
+    const failed = { status: "failed", reason: "nothing_to_fork" } as const;
+    const owner: AgentResponder = { respond: async () => ({ text: "unused" }),
+      async forkContext(...actual) { expect(this).toBe(owner); expect(actual).toEqual(args); return failed; } };
+    const inner: ConversationHarness = { run: async () => { throw new Error("unused"); },
+      async forkContext(...actual) { expect(this).toBe(inner); expect(actual).toEqual(args); return failed; } };
+    const owned = harnessWithAgentRootOwnership(inner, await acquireAgentRootOwnership(dir));
+    try {
+      expect(posted.wrapHistoryStore(store).contextImport?.fork).toBe(store.contextImport!.fork);
+      for (const wrapper of [apps, posted, createReplyArtifactService({ artifactDir, workspace: dir }),
+        createSuggestRepliesService({ budget }), createRestartProposalService({ budget, authority: undefined }),
+        { wrapResponder: bindProcessJobWakeContextToResponder }]) {
+        expect(await wrapper.wrapResponder(owner).forkContext!(...args)).toEqual(failed);
+      }
+      const nested = serializeNativeSwitchHarness(owned, dir, store);
+      const outer = serializeNativeSwitchHarness({ run: async () => {
+        expect(await nested.forkContext!(...args)).toEqual(failed);
+        return { metadata: { runId: "run", conversationId: "parent", contextSources: [], contextSectionIds: [] } };
+      } }, dir, store);
+      await outer.run({ conversationId: "parent", userMessage: "active", abortSignal: args[2] });
+      const responder = createConversationResponder({ harness: nested });
+      expect(await responder.forkContext!(...args)).toEqual(failed);
+    } finally {
+      await owned.dispose!();
+      await apps.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("retains a bound manual compaction capability across posted-reply and process-job wrappers", async () => {
     const previewId = "abcdef01-2345-4678-89ab-cdef01234567";
     const inner: AgentResponder & { name: string } = {

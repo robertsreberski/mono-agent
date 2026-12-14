@@ -16,6 +16,7 @@ import { parseCapabilityActionsSnapshot, parseCapabilityActionPreview, parseCapa
 import { parseCapabilitySetupSnapshot, MAX_CAPABILITY_SETUP_BYTES, type CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
 import { isAgentCompactionAccounting, parseProviderUsageSnapshot, parseProviderUsageHistory, type ProviderUsageHistory, type ProviderUsageHistoryQuery, type ProviderUsageId, type ProviderUsageSnapshot } from "@mono-agent/contracts";
 import {
+  isAgentContextForkResult, type AgentContextForkRequest, type AgentContextForkResult,
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
   bearerTokensEqual,
   COMPACTION_PROGRESS_MEDIA_TYPE,
@@ -215,6 +216,7 @@ export interface OperatorInfo {
   readonly supportsCompactionProgress?: true;
   readonly supportsCompactionPreview?: true;
   readonly compactionPreviewInstance?: string;
+  readonly contextFork?: { readonly version: 1; readonly maxTextBytes: number };
   readonly contextImport?: {
     readonly version: typeof AGENT_CONTEXT_IMPORT_VERSION;
     readonly maxTextBytes: number;
@@ -354,7 +356,8 @@ export class OperatorClient {
     if (claimV2?.version === 2) { try { settingsGroups = parseSettingsV2Groups(claimV2.groups); } catch { /* No partial claim. */ } }
     const replyAttachments = parseReplyAttachmentsCapability(capabilities?.replyAttachments);
     const mcpApps = parseMcpAppsCapability(capabilities?.mcpApps);
-    const contextImport = parseContextImportCapability(capabilities?.contextImport);
+    const contextImport = parseContextSeedCapability(capabilities?.contextImport);
+    const contextFork = parseContextSeedCapability(capabilities?.contextFork);
     const preview = record(capabilities?.compactionPreview);
     const browser = record(capabilities?.browserReadiness);
     const intent = record(capabilities?.browserIntent);
@@ -383,6 +386,7 @@ export class OperatorClient {
       ...(preview?.version === 1 ? { supportsCompactionPreview: true,
         ...(isCompactionOperationId(preview.instance) ? { compactionPreviewInstance: preview.instance } : {}) } : {}),
       ...(contextImport === undefined ? {} : { contextImport }),
+      ...(contextFork === undefined ? {} : { contextFork }),
       supportsAskUser: capabilities?.askUser === true,
       ...(capabilities?.askById === true ? { supportsAskById: true } : {}),
       supportsLiveInput: capabilities?.liveInput === true,
@@ -933,6 +937,27 @@ export class OperatorClient {
     });
   }
 
+  async forkContext(parentConversationId: string, request: AgentContextForkRequest, signal?: AbortSignal): Promise<AgentContextForkResult> {
+    const timeout = AbortSignal.timeout(190_000);
+    let response: Response | undefined;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/v1/conversations/${encodeURIComponent(parentConversationId)}/context-forks`, {
+        method: "POST", redirect: "error", headers: this.headers(true), body: JSON.stringify(request),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const body: unknown = JSON.parse(await readBoundedBody(response, 4096, "context_fork_response_too_large"));
+      if (isAgentContextForkResult(body) && response.ok === (body.status !== "failed")) return body;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (timeout.aborted) throw new WebConsoleError("context_fork_outcome_unknown", "Context fork timed out; its outcome is unknown.", 504);
+    }
+    // A gateway or body parser can reject before the fork route emits a receipt.
+    if (response && response.status >= 400 && response.status < 500) {
+      throw new WebConsoleError("context_fork_rejected", "The agent rejected the context fork request.", response.status);
+    }
+    throw new WebConsoleError("context_fork_outcome_unknown", "No valid context fork receipt; the outcome is unknown.", 502);
+  }
+
   async recordContextImport(
     conversationId: string,
     text: string,
@@ -1404,7 +1429,7 @@ function parseReplyAttachmentsCapability(
     : undefined;
 }
 
-function parseContextImportCapability(value: unknown): OperatorInfo["contextImport"] | undefined {
+function parseContextSeedCapability(value: unknown): OperatorInfo["contextImport"] | undefined {
   const capability = record(value);
   return capability?.version === AGENT_CONTEXT_IMPORT_VERSION
     && Number.isSafeInteger(capability.maxTextBytes)

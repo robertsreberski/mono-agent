@@ -374,3 +374,6 @@ export { manualCompactionReasons, isManualCompactionReason, manualCompactionDiag
 export type { AgentManualCompactionReason, AgentManualCompactionDiagnostic } from "./manual-compaction.js";
 
 export { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "./subagent-tools.js";
+
+export { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, isAgentContextForkRequest, isAgentContextForkResult } from "./context-fork.js";
+export type { AgentContextForkRequest, AgentContextForkResult, AgentContextForkAccounting } from "./context-fork.js";

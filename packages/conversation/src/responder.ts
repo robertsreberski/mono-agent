@@ -1,4 +1,4 @@
-import { parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
+import { isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
 import { forwardedUpkeepAccounting } from "./harness/external-summary.js";
 import { stripDailyBucketSuffix, hasDailyBucketSuffix } from "./history/conversation-id.js";
 import type { ConversationHarness, ConversationHarnessFailure, ConversationHarnessSessionBoundary } from "./harness/contracts.js";
@@ -175,6 +175,18 @@ export function createConversationResponder(options: {
         cancellationReasonByBaseConversation.delete(serializationKey);
       }
     },
+    ...(options.harness.forkContext === undefined ? {} : {
+      async forkContext(parent, request, signal) {
+        if (!isAgentContextForkRequest(parent, request)) return { status: "failed", reason: "invalid_request" };
+        const child = request.childConversationId;
+        const key = responseSerializationKey(child, options.rollover);
+        const parentKey = responseSerializationKey(parent, options.rollover);
+        if (parentKey === key) return { status: "failed", reason: "invalid_request" };
+        const source = activeBucketByBaseConversation.get(parentKey) ?? bucket(parent);
+        const snapshot = { ...structuredClone(request), childConversationId: bucket(child) };
+        return await serializeByKey(responseTailsByBaseConversation, key, () => options.harness.forkContext!(source, snapshot, signal));
+      },
+    }),
     ...(options.harness.importContext === undefined
       ? {}
       : {

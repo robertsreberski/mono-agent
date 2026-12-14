@@ -9,6 +9,7 @@ import {
 import { isValidMcpServerName } from "@mono-agent/turn/host/config";
 
 import type { HistoryMessage } from "../context/index.js";
+import { projectHistoryMessage } from "../history/project-message.js";
 import { classifyContinuationMcpServerTransport, isStdioMcpServerSpec } from "../mcp-server-transport.js";
 import type { ConversationHarnessContinuationClaimCapability, ConversationHarnessContinuationContextOptions, ConversationHarnessMcpRequestContextOptions, ConversationHarnessProgressCapability, ConversationHarnessRequest } from "./contracts.js";
 import { ConversationHarnessError } from "./error.js";
@@ -297,7 +298,7 @@ export function buildContinuationOriginContext(input: {
   // silently truncated. The completed origin turn itself must fit or the run
   // fails closed before reporting success.
   const availableMessages = AGENT_CONTINUATION_ORIGIN_CONTEXT_MAX_MESSAGES - input.completedTurn.length;
-  const priorGroups = continuationSnapshotHistoryGroups(input.priorHistory)
+  const priorGroups = continuationSnapshotHistoryGroups(input.priorHistory.map(projectHistoryMessage))
     .filter((group) => group.every(isContinuationSnapshotHistoryMessage));
   const selectedGroups: HistoryMessage[][] = [];
   let selectedCount = 0;
@@ -315,7 +316,7 @@ export function buildContinuationOriginContext(input: {
       originRunId: input.runId,
       historyBoundary: input.runId,
       capturedAt: input.capturedAt,
-      messages: [...prior, ...input.completedTurn],
+      messages: [...prior, ...input.completedTurn.map(projectHistoryMessage)],
     };
     try {
       assertAgentContinuationOriginContext(snapshot);
@@ -344,13 +345,15 @@ function continuationSnapshotHistoryGroups(messages: readonly HistoryMessage[]):
       continue;
     }
     const next = messages[index + 1];
-    if (message.role === "user" && next?.role === "assistant" && next.runId === undefined) {
+    // A summary without its provenance would lose the untrusted-history framing.
+    const importMarker = message.role === "system" && message.name === "context-import-provenance"
+      && next?.name === "context-import" && next.timestamp === message.timestamp;
+    if ((message.role === "user" || importMarker) && next?.role === "assistant" && next.runId === undefined) {
       groups.push([message, next]);
       index += 2;
       continue;
     }
-    // Legacy history can contain standalone system/tool entries. Retain them
-    // atomically; only user/assistant pairs are inferred as a turn.
+    // Legacy history can contain standalone system/tool entries.
     groups.push([message]);
     index += 1;
   }

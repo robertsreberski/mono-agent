@@ -9,6 +9,10 @@ and is not evidence of import support. Import performs no cron or model turn and
 accepts at most 32 KiB of decoded UTF-8 text with a source-qualified 512-byte
 idempotency key and a 4096-byte conversation id.
 
+Detect `contextFork` v1 separately. This operator-only capability runs one
+tools-disabled summary request over committed history and seeds an empty child
+without changing the parent. It has no config toggle and transfers no authority.
+
 Pi lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
 GitHub Copilot. Pi also lists `openai:gpt-6.3-astra` and
 `openai-codex:gpt-6.3-astra` natively with GPT-6.2 Astra's efforts, window,

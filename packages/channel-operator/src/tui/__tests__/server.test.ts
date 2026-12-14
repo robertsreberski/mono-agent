@@ -1287,6 +1287,46 @@ describe("startTuiAdapter", () => {
     expect(recorded).toEqual([["web:notification-1", "Morning brief", "cron:job:one"]]);
   });
 
+  it.each([true, false])("advertises only supported forks and returns bounded typed receipts (supported: %s)", async supported => {
+    const forkContext = vi.fn<NonNullable<AgentResponder["forkContext"]>>(async (_parent, request) => {
+      if (request.idempotencyKey === "conflict") return { status: "failed", reason: "conflict_not_empty" };
+      if (request.idempotencyKey === "cancel") throw new AgentResponseCancelledError("Cancelled before admission");
+      if (request.idempotencyKey === "busy") throw Object.assign(new Error("busy"), { failureKind: "native_switch_busy", details: { retryable: true } });
+      if (request.idempotencyKey === "exception") throw new Error("private diagnostics");
+      return { status: "duplicate", bytes: 42, sha256: "a".repeat(64), accounting: null };
+    });
+    running = await startTuiAdapter({ responder: { respond: async () => ({ text: "unused" }), ...(supported ? { forkContext } : {}) } });
+    const info = await (await fetch(running.infoUrl)).json() as { capabilities: Record<string, unknown> };
+    const url = `${running.baseUrl}/v1/conversations/web%3Aparent/context-forks`;
+    const request = { childConversationId: "web:child", boundary: { kind: "all" }, idempotencyKey: "key" };
+    const post = (patch = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...request, ...patch }) });
+    const response = await post();
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    if (!supported) {
+      expect(info.capabilities.contextFork).toBeUndefined();
+      expect(response.status).toBe(501);
+      expect(await response.json()).toEqual({ status: "failed", reason: "unsupported" });
+      return;
+    }
+    expect(info.capabilities.contextFork).toEqual({ version: 1, maxTextBytes: 32768 });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "duplicate", bytes: 42, sha256: "a".repeat(64), accounting: null });
+    expect(forkContext).toHaveBeenCalledWith("web:parent", request, expect.any(AbortSignal));
+    expect((await post({ childConversationId: "web:parent" })).status).toBe(400);
+    expect((await post({ extra: { ownerText: "é".repeat(2049) } })).status).toBe(400);
+    expect(forkContext).toHaveBeenCalledOnce();
+    expect((await post({ idempotencyKey: "conflict" })).status).toBe(409);
+    const cancelled = await post({ idempotencyKey: "cancel" });
+    expect(cancelled.status).toBe(422);
+    expect(await cancelled.json()).toEqual({ status: "failed", reason: "cancelled" });
+    const busy = await post({ idempotencyKey: "busy" });
+    expect(busy.status).toBe(500);
+    expect(await busy.json()).toEqual({ status: "failed", reason: "storage_failed" });
+    const error = await post({ idempotencyKey: "exception" });
+    expect(error.status).toBe(500);
+    expect(await error.text()).not.toContain("private diagnostics");
+  });
+
   it("advertises, validates, and maps canonical context import results", async () => {
     const imported: Array<[string, string, string]> = [];
     running = await startTuiAdapter({

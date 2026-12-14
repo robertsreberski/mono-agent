@@ -63,7 +63,9 @@ export function assertResolvedLookupSafety({ plan, config, arm, captureUpkeepOut
 export const LOOKUP_RUNTIME_LIFECYCLE = Object.freeze(["configureTools", "disposeAllSessions", "disposeSession", "invalidateSession", "retireDurableSession", "syncSession", "refreshSession", "recoverSession", "reconcileSessionTurn"]);
 export function controlledLookupRuntime(base, route, check, routeKind = "faux") {
   return new Proxy(base, { get(target, key) {
-    if (typeof key === "symbol" || ["then", "toJSON"].includes(key)) return undefined;
+    // Context forks dispatch a sessionless summary; these guarded runtimes never
+    // offer them, so the optional capability reads as absent instead of escaping.
+    if (typeof key === "symbol" || ["then", "toJSON", "summarizeContextFork"].includes(key)) return undefined;
     if (key === "run") return async (prompt, options) => {
       // Lazy binding avoids a static guard -> policy -> guard initialization cycle.
       const { isFauxLookupDecorator } = await import("./continuity-lookup-guard.mjs");

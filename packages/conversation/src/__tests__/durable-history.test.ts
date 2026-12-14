@@ -42,6 +42,7 @@ async function compileDurableHistoryFixture(dir: string): Promise<string> {
     .replaceAll('"./codec.js"', JSON.stringify(new URL("../../dist/history/canonical/codec.js", import.meta.url).href))
     .replaceAll('"./identity.js"', JSON.stringify(new URL("../../dist/history/canonical/identity.js", import.meta.url).href))
     .replaceAll('"./record-contracts.js"', JSON.stringify(new URL("../../dist/history/canonical/record-contracts.js", import.meta.url).href))
+    .replaceAll('"../project-message.js"', JSON.stringify(new URL("../../dist/history/project-message.js", import.meta.url).href))
     .replaceAll('"../conversation-id.js"', JSON.stringify(new URL("../../dist/history/conversation-id.js", import.meta.url).href))
     .replaceAll('"../../tool-history/continuity-purge.js"', JSON.stringify(new URL("../../dist/tool-history/continuity-purge.js", import.meta.url).href))
     .replaceAll('"../../tool-history/continuity-input.js"', JSON.stringify(new URL("../../dist/tool-history/continuity-input.js", import.meta.url).href))

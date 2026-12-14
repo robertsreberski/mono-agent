@@ -1398,6 +1398,17 @@ conversation whose pair was evicted fails closed as `conversation_not_empty`.
 Warm process-local handles carry the canonical history version and are retired
 before the next Send when a reset/import advanced it.
 
+A separate operator capability, `contextFork` v1, lets a client seed an empty
+child from all retained committed messages or a prefix before a UTC instant.
+It does not join the parent queue, resume or compact the parent. Uncommitted
+work is not part of the snapshot. Inference shares the harness concurrency
+limit and can wait for an execution slot. One tools-disabled request summarizes the evidence;
+truncated output or a summary larger than 32 KiB fails without a partial seed.
+The child starts a fresh provider epoch. Its pinned provenance and summary
+remain together through message retention, compaction and cold replay until
+the conversation is reset or removed. Jobs, wake schedules, approvals and
+subagent instances are historical context only, not transferred authority.
+
 :::caution
 `mono-agent restart --clear-sessions` purges `runtime.session.root` (including the continuous-mode default store, subject to the adoption checks above), canonical message-history files, the separate canonical tool-history sidecar, and ACP session authorizations, so the agent neither resumes a provider transcript nor replays or searches an earlier chat turn — a fresh start. Previously issued ACP session ids are revoked. Output reports message-history files/bytes separately from tool-history calls/records/bytes, v3 continuity records/pins/retained text bytes/generations, and ACP authorization counts. Durable memory under `memory.path`, recorded run artifacts, and process-job records/output remain untouched. Any nonterminal process job is interrupted by restart independently of the flag. A missing store is a no-op.
 :::
