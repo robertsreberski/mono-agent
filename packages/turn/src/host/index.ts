@@ -1,6 +1,7 @@
 export { observeMonoToolRosterDuring } from "#turn/runtime/create-runtime";
 export { createMonoRuntime, describeMonoRuntimeSupport, monoRuntimeSupportsLiveInput, monoRuntimeSupportsMcpApps, monoRuntimeSupportsSessionResume } from "./create-runtime.js";
 
+export { nativePiModelIdentity } from "../providers/pi/models.js";
 export { discoverLocalProviderModels } from "./providers/local-providers.js";
 export { discoverLocalProviders } from "./providers/provider-discovery.js";
 

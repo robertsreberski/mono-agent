@@ -1,8 +1,7 @@
-import { DEFAULT_RUNTIME_BRAND } from "../../runtime-brand.js";
 import { randomUUID } from "node:crypto";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { RuntimeRunOptions } from "../../host/runtime-contracts.js";
-import { resolvePiRuntimeModel } from "../../providers/pi/models.js";
+import { nativePiModelIdentity, resolvePiRuntimeModel } from "../../providers/pi/models.js";
 import { estimateCost } from "../../telemetry/cost.js";
 import { prepareDispatchAuth } from "./prepared-dispatch.js";
 import { buildRunModels } from "./run.js";
@@ -52,10 +51,10 @@ function resolveUpkeepRuntime(options: RuntimeRunOptions) {
     : pinned?.id === options.model.model && pinned?.provider === options.model.provider ? { model: pinned, apiKeys: new Map() }
     : resolvePiRuntimeModel(options.model, options);
   const model = runtime.model;
-  const custom = options.customProvider as { id?: string } | undefined;
-  const mappedProvider = !resolved && runtime.apiKeys.has(model.provider) && custom?.id === options.model.provider
-    ? `${(options.toolContext as { runtimeBrand?: { providerModelPrefix?: string } } | undefined)?.runtimeBrand?.providerModelPrefix ?? DEFAULT_RUNTIME_BRAND.providerModelPrefix}-${custom.id}` : options.model.provider;
-  if (model.id !== options.model.model || model.provider !== mappedProvider) throw new Error("model_identity");
+  const expected = nativePiModelIdentity(options.model,
+    !resolved && runtime.apiKeys.has(model.provider) ? { customProvider: options.customProvider } : {},
+    (options.toolContext as { runtimeBrand?: { providerModelPrefix: string } } | undefined)?.runtimeBrand);
+  if (model.id !== expected.id || model.provider !== expected.provider) throw new Error("model_identity");
   return runtime;
 }
 

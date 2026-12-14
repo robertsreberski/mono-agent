@@ -10,6 +10,9 @@
   only once the console or agent confirms it, an unconfirmed acceptance reads
   **Restart not confirmed**, and only the restart's result says it is back
   online. The card is styled even before Settings has been opened.
+- Fix false model mismatches after successful replies from LM Studio and other
+  configured custom providers. Pending turns can settle without replaying
+  requests or tools; recorded failures and cancellations remain in effect.
 - Copy a `web:<threadId>` reference beside a web conversation’s title or from
   its actions menu. Open conversations the console already knows by their
   title chips in messages and drafts; copying or sending keeps the raw text.

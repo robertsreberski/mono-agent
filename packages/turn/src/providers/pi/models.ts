@@ -1,7 +1,8 @@
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { getPiCatalogModel } from "./builtin-models.js";
 import { withContext1M } from "./context-1m.js";
-import { DEFAULT_RUNTIME_BRAND } from "../../runtime-brand.js";
+import type { RuntimeModelRef } from "../../contracts/model.js";
+import { DEFAULT_RUNTIME_BRAND, type RuntimeBrand } from "../../runtime-brand.js";
 
 export const EMPTY_USAGE = {
   input: 0,
@@ -22,8 +23,23 @@ function openAiCompatBaseUrl(provider: any): string {
   return /\/v\d+$/.test(baseUrl) ? baseUrl : `${baseUrl}/v1`;
 }
 
-function customProviderName(provider: any, brand: import("../../runtime-brand.js").RuntimeBrand | undefined): string {
-  return `${(brand ?? DEFAULT_RUNTIME_BRAND).providerModelPrefix}-${provider.id}`;
+function customPiModelIdentity(provider: string, id: string, brand?: Pick<RuntimeBrand, "providerModelPrefix">) {
+  return { provider: `${brand?.providerModelPrefix ?? DEFAULT_RUNTIME_BRAND.providerModelPrefix}-${provider}`, id, api: "openai-completions" };
+}
+
+/** Project a public selection into its exact native binding without resolving
+ * credentials or consulting the journal. A pinned Pi model bypasses custom
+ * model construction and must itself match the selected public identity. */
+export function nativePiModelIdentity(
+  selected: RuntimeModelRef,
+  options: { readonly customProvider?: unknown; readonly piResolvedModel?: unknown },
+  brand?: Pick<RuntimeBrand, "providerModelPrefix">,
+): { provider: string; id: string; api?: string } {
+  const custom = options.customProvider;
+  if (!options.piResolvedModel && custom && typeof custom === "object" && "id" in custom && custom.id === selected.provider) {
+    return customPiModelIdentity(selected.provider, selected.model, brand);
+  }
+  return { provider: selected.provider, id: selected.model };
 }
 
 function customProviderKey(provider: any, isPrivate: boolean): any {
@@ -76,14 +92,12 @@ function resolveCustomPiModel(resolved: any, options: any) {
   const isPrivate = typeof options.isPrivateProvider === "boolean"
     ? options.isPrivateProvider
     : false;
-  const providerName = customProviderName(provider, options.toolContext?.runtimeBrand);
+  const identity = customPiModelIdentity(provider.id, resolved.model, options.toolContext?.runtimeBrand);
   const pricing = modelRow?.pricing || {};
   return {
     model: {
-      id: resolved.model,
+      ...identity,
       name: modelRow?.display_name || resolved.model,
-      api: "openai-completions",
-      provider: providerName,
       baseUrl: openAiCompatBaseUrl(provider),
       reasoning: !!capabilities.reasoning,
       input: capabilities.vision === false ? ["text"] : ["text", "image"],
@@ -98,7 +112,7 @@ function resolveCustomPiModel(resolved: any, options: any) {
       compat: customCompat(capabilities, isPrivate),
     },
     capabilities,
-    apiKeys: new Map([[providerName, customProviderKey(provider, isPrivate)]]),
+    apiKeys: new Map([[identity.provider, customProviderKey(provider, isPrivate)]]),
   };
 }
 

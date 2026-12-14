@@ -7,7 +7,7 @@
 // pattern, so it fell through to a misleading provider_unavailable classification
 // instead of failing cleanly as a non-retryable, unambiguous "model not found".
 import { describe, expect, it } from "vitest";
-import { reasoningLevelsForPiModel, resolvePiRuntimeModel } from "../../providers/pi/models.js";
+import { nativePiModelIdentity, reasoningLevelsForPiModel, resolvePiRuntimeModel } from "../../providers/pi/models.js";
 import { retryableProviderFailureInfo } from "../../telemetry/failure.js";
 import { thinkingLevelForEffort } from "../../execution/pi/turn-runner.js";
 import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
@@ -364,5 +364,32 @@ describe("Pi 0.99.2 Anthropic workload identity federation", () => {
   it("keeps an API key ahead of federation", async () => {
     await expect(checkPiProviderAuth("anthropic", undefined, { ...federation, ANTHROPIC_API_KEY: "example-key" }))
       .resolves.toEqual({ source: "environment", type: "api_key" });
+  });
+});
+
+describe("nativePiModelIdentity — exact native binding for public selections", () => {
+  const harbor = { id: "harbor", provider_type: "openai_compat", base_url: "http://127.0.0.1:2345", enabled: true };
+  const selected = { provider: "harbor", model: "fictional:small", reference: "harbor:fictional:small" };
+  const caps = { modelCapabilities: { tool_use: true, reasoning: false } };
+  const native = (model: { provider: string; id: string; api?: string }) => ({ provider: model.provider, id: model.id, api: model.api });
+
+  it("projects a configured custom provider to the identity its resolver binds", () => {
+    const resolved = resolvePiRuntimeModel(selected, { ...caps, customProvider: harbor });
+    expect(nativePiModelIdentity(selected, { customProvider: harbor })).toEqual(native(resolved.model));
+    expect(nativePiModelIdentity(selected, { customProvider: harbor })).toEqual({ provider: "agent-harbor", id: "fictional:small", api: "openai-completions" });
+    const branded = resolvePiRuntimeModel(selected, { ...caps, customProvider: harbor, toolContext: { runtimeBrand: { providerModelPrefix: "fictional" } } });
+    expect(nativePiModelIdentity(selected, { customProvider: harbor }, { providerModelPrefix: "fictional" })).toEqual(native(branded.model));
+  });
+
+  it("keeps built-in and pinned selections raw and never maps a foreign endpoint", () => {
+    const builtin = { provider: "openai", model: "gpt-6-luna", reference: "openai:gpt-6-luna" };
+    expect(nativePiModelIdentity(builtin, {})).toEqual({ provider: "openai", id: "gpt-6-luna" });
+    expect(native(resolvePiRuntimeModel(builtin, {}).model)).toMatchObject(nativePiModelIdentity(builtin, {}));
+    expect(nativePiModelIdentity(selected, { customProvider: harbor, piResolvedModel: { provider: "harbor", id: "fictional:small" } }))
+      .toEqual({ provider: "harbor", id: "fictional:small" });
+    // A block for another endpoint is a misroute, not the selected identity.
+    const foreign = { ...harbor, id: "other" };
+    expect(nativePiModelIdentity(selected, { customProvider: foreign })).toEqual({ provider: "harbor", id: "fictional:small" });
+    expect(resolvePiRuntimeModel(selected, { ...caps, customProvider: foreign }).model.provider).not.toBe(nativePiModelIdentity(selected, { customProvider: foreign }).provider);
   });
 });
