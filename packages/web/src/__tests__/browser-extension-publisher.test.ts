@@ -517,6 +517,21 @@ describe("the retention bound", () => {
     expect(await f.publish(first)).toEqual({ status: "published", build: published[0], staged: false });
   }, 60_000);
 
+  it("makes room only when the owner removes builds by hand, and forgets just those", async () => {
+    const f = await fixture();
+    const published: string[] = [];
+    for (let index = 0; index < STABLE_EXTENSION_MAX_BUILDS; index += 1) {
+      published.push((await f.publish((await f.build(`build-${String(index)}`)).dir) as { build: string }).build);
+    }
+    const extra = await f.build("one-too-many");
+    expect(await f.publish(extra.dir)).toEqual({ status: "refused", reason: "retention_full" });
+    // The owner deletes the two oldest builds themselves.
+    for (const build of published.slice(0, 2)) await rm(join(f.stable, "b", build), { recursive: true });
+    expect(await f.publish(extra.dir)).toEqual({ status: "published", build: extra.build, staged: true });
+    const kept = Object.keys((await record(f.state)).builds as Record<string, unknown>).sort();
+    expect(kept).toEqual([...published.slice(2), extra.build].sort());
+  }, 60_000);
+
   it("stops at 64 MiB in total instead of deleting a build", async () => {
     const f = await fixture();
     const filler = 15 * 1024 * 1024;

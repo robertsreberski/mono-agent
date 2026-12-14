@@ -657,17 +657,34 @@ async function sameRoot(run: Run): Promise<void> {
   }
 }
 
+/**
+ * Forget recorded builds and leftovers that are gone from the folder (the
+ * owner removed them by hand): nothing of anyone's is there any more. This
+ * deletes nothing, and it is how the owner makes room after `retention_full`.
+ */
+async function forgetVanished(run: Run): Promise<void> {
+  const { paths } = run;
+  const builds: Record<string, { readonly files: FileList; readonly bytes: number }> = {};
+  for (const [build, entry] of Object.entries(run.record.builds)) {
+    if (await lstatOrUndefined(join(paths.builds, build)) !== undefined) builds[build] = entry;
+  }
+  const leftovers: Leftover[] = [];
+  for (const leftover of run.record.leftovers) {
+    const path = STAGING.test(leftover.name) ? join(paths.builds, leftover.name) : join(paths.root, leftover.name);
+    if (await lstatOrUndefined(path) !== undefined) leftovers.push(leftover);
+  }
+  if (Object.keys(builds).length !== Object.keys(run.record.builds).length || leftovers.length !== run.record.leftovers.length) {
+    await save(run, { ...run.record, builds, leftovers });
+  }
+}
+
 async function publishBuild(run: Run): Promise<PublicationOutcome> {
   const { paths, source } = run;
   const current = await readPointer(paths.root);
   if (!samePointer(current, run.record.pointer)) refuse("pointer_modified");
-  let recorded = run.record.builds[source.build];
+  await forgetVanished(run);
+  const recorded = run.record.builds[source.build];
   const target = join(paths.builds, source.build);
-  if (recorded !== undefined && await lstatOrUndefined(target) === undefined) {
-    // Gone from the folder: nothing of anyone's is there to keep. Forget it and copy it again.
-    await save(run, { ...run.record, builds: Object.fromEntries(Object.entries(run.record.builds).filter(([build]) => build !== source.build)) });
-    recorded = undefined;
-  }
   if (recorded !== undefined) {
     if (!await holdsExactly(target, recorded.files)) refuse("build_modified");
     if (current !== undefined && current.data.equals(source.pointer) && run.record.pointer?.build === source.build) {
