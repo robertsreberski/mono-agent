@@ -3,6 +3,7 @@ import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "./browser-extension.js";
 import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extension-build.js";
@@ -33,18 +34,22 @@ import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extensi
  *
  * The caller's publication authority is asked on entry and again right
  * before every change, and everything a change depends on is checked again
- * after that (possibly slow) answer: the files to be renamed, the build the
- * pointer will name, the pointer it replaces, the tree, the record. Nothing
- * is deleted for age, count or because Chrome is not connected; at the bound
- * (32 builds or 64 MiB) the publisher stops and says so. The only deletions
- * are recovery of this publisher's own interrupted writes, and only complete
- * files whose bytes and inode the record names; anything partial or changed
- * is left in place and counted against the bound.
+ * after that (possibly slow) answer: the files to be renamed or removed (their
+ * bytes, not only their inode), the build the pointer will name, the pointer
+ * it replaces, the tree, the private state and the record. `current` and
+ * `published` are said only after a read-back that follows the last answer.
+ * Nothing is deleted for age, count or because Chrome is not connected; at
+ * the bound (32 builds or 64 MiB) the publisher stops and says so. The only
+ * deletions are recovery of this publisher's own interrupted writes, and only
+ * complete files whose bytes and inode the record names, verified after the
+ * authority's answer and unchanged since; anything partial, changed or
+ * ambiguous is left in place and counted against the bound.
  *
  * A crash at any point leaves either the previous pointer or the new one,
  * never a partial build behind the pointer. Before the pointer rename the
  * outcome is a refusal and the pointer is unchanged; from the rename on, a
- * failure is `uncertain` until the next publication reads it back.
+ * failure (a refusal included) is `uncertain` until the next publication
+ * reads it back.
  *
  * None of this defends against another process of the same user changing
  * these files on purpose between a check and the next system call: it keeps
@@ -275,7 +280,19 @@ async function ensureDirectory(path: string, authority: ExtensionPublicationAuth
   return info!;
 }
 
-/** Read a whole regular file without following a link, refusing more than `limit` bytes. */
+/**
+ * Everything about a file a change to it or its bytes would change (never
+ * the access time a read itself updates): what a removal compares against
+ * the file it verified.
+ */
+const fingerprint = (info: BigIntStats): string =>
+  [info.dev, info.ino, info.mode, info.uid, info.nlink, info.size, info.mtimeNs, info.ctimeNs].map(String).join(":");
+
+/**
+ * Read a whole regular file without following a link, refusing more than
+ * `limit` bytes and a file that changed while it was read. `info` describes
+ * the file as read.
+ */
 async function readBounded(path: string, limit: number): Promise<{ readonly data: Buffer; readonly info: BigIntStats }> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -290,6 +307,7 @@ async function readBounded(path: string, limit: number): Promise<{ readonly data
       offset += bytesRead;
     }
     if ((await handle.read(Buffer.alloc(1), 0, 1, size)).bytesRead !== 0) throw new Error("file grew while read");
+    if (fingerprint(await handle.stat({ bigint: true })) !== fingerprint(info)) throw new Error("file changed while read");
     return { data, info };
   } finally {
     await handle.close();
@@ -539,35 +557,74 @@ async function readRecord(state: string): Promise<{ readonly record: Publication
   }
 }
 
-/** Exclusive for the whole publication, across processes; the OS releases it if this one dies. */
-async function acquireLock(state: string, authority: ExtensionPublicationAuthority): Promise<() => void> {
+/**
+ * The private state as the lock needs it: its directory (identity) holds
+ * only what `checkState` allows, and the lock is the empty file this
+ * publisher creates (identity), never someone's SQLite database.
+ */
+async function lockState(state: string): Promise<{ readonly directory: string; readonly lock: string }> {
+  const directory = await lstatOrUndefined(state);
+  if (!isSafeDirectory(directory, true)) refuse("unsafe_path");
+  await checkState(state);
+  const lock = await lstatOrUndefined(join(state, LOCK));
+  if (lock === undefined || !isOwnFile(lock) || lock.size !== 0n) refuse("foreign_entry");
+  return { directory: identity(directory!), lock: fingerprint(lock!) };
+}
+
+const SQLITE_BUSY = 5;
+const SQLITE_LOCKED = 6;
+
+/**
+ * Exclusive for the whole publication, across processes; the OS releases it
+ * if this one dies. Returns the identity of the private state directory the
+ * lock is in: every record update must land in that very directory.
+ */
+async function acquireLock(state: string, authority: ExtensionPublicationAuthority): Promise<{ readonly release: () => void; readonly directory: string }> {
   const path = join(state, LOCK);
-  let info = await lstatOrUndefined(path);
-  if (info === undefined) {
+  if (await lstatOrUndefined(path) === undefined) {
     await confirm(authority);
+    // Nothing may have appeared beside it while the authority was asked.
+    await checkState(state);
     try {
       await writeNew(path, new Uint8Array(0));
     } catch (error) {
       if (!isCode(error, "EEXIST")) throw error;
     }
-    info = await lstatOrUndefined(path);
   }
-  // Only the empty file this publisher creates: never someone's SQLite database.
-  if (info === undefined || !isOwnFile(info) || info.size !== 0n) refuse("foreign_entry");
-  const database = new DatabaseSync(path, { timeout: 0 });
+  // Checked last, with no wait before SQLite opens the file: SQLite deletes
+  // or replays a journal it finds beside an empty database. `mode=rw` never
+  // creates a file if this one is gone by then.
+  const before = await lockState(state);
+  const location = pathToFileURL(path);
+  location.searchParams.set("mode", "rw");
+  let database: DatabaseSync | undefined;
   try {
+    database = new DatabaseSync(location, { timeout: 0 });
     database.exec(PUBLICATION_LOCK_SQL);
-  } catch {
-    database.close();
-    refuse("busy");
+  } catch (error) {
+    database?.close();
+    const code = (error as { errcode?: unknown }).errcode;
+    if (code === SQLITE_BUSY || code === SQLITE_LOCKED) refuse("busy");
+    throw error;
   }
-  return () => {
+  const held = database;
+  const release = (): void => {
     try {
-      database.exec("ROLLBACK");
+      held.exec("ROLLBACK");
     } finally {
-      database.close();
+      held.close();
     }
   };
+  // The file locked is the file checked, in the directory checked.
+  const after = await lockState(state).catch((error: unknown) => {
+    release();
+    throw error;
+  });
+  if (after.directory !== before.directory || after.lock !== before.lock) {
+    release();
+    refuse("foreign_entry");
+  }
+  return { release, directory: before.directory };
 }
 
 // ---- verification against the record ---------------------------------------
@@ -623,6 +680,8 @@ interface Run {
   readonly paths: Layout;
   readonly source: Source;
   readonly options: PublishStableExtensionOptions;
+  /** Identity of the private state directory holding the lock: the record is only ever read and written there. */
+  readonly state: string;
   record: PublicationRecord;
   /** The record file as this run last read or wrote it: any other change to it stops publication. */
   recordFile: RecordFile | null;
@@ -641,13 +700,10 @@ const step = async (run: Run, name: PublicationStep): Promise<void> => { await r
 async function save(run: Run, record: PublicationRecord): Promise<void> {
   const { state } = run.paths;
   await confirm(run.options.authority);
+  // After the answer: the same private directory, holding only what it may, and the record this run last read or wrote.
+  await sameState(run);
+  await recordUnchanged(run);
   const path = join(state, RECORD);
-  const present = await lstatOrUndefined(path) !== undefined;
-  if (present !== (run.recordFile !== null)) refuse("record_changed");
-  if (run.recordFile !== null) {
-    const now = await readBounded(path, MAX_RECORD_BYTES).catch(() => refuse("record_changed"));
-    if (!isOwnFile(now.info) || identity(now.info) !== run.recordFile.identity || sha256(now.data) !== run.recordFile.sha256) refuse("record_changed");
-  }
   const data = Buffer.from(`${JSON.stringify(record, null, 2)}\n`, "utf8");
   const temp = join(state, `${RECORD}.${token()}.tmp`);
   const written = await writeNew(temp, data);
@@ -655,8 +711,28 @@ async function save(run: Run, record: PublicationRecord): Promise<void> {
   await syncDirectory(state);
   const back = await readBounded(path, MAX_RECORD_BYTES).catch(() => refuse("record_changed"));
   if (identity(back.info) !== written || !back.data.equals(data)) refuse("record_changed");
+  await sameState(run);
   run.record = record;
   run.recordFile = { identity: written, sha256: sha256(data) };
+}
+
+/** The private state is still the directory the lock is in, and holds only what it may. */
+async function sameState(run: Run): Promise<void> {
+  const info = await lstatOrUndefined(run.paths.state);
+  if (info === undefined) refuse("root_missing");
+  if (!isSafeDirectory(info, true) || identity(info!) !== run.state) refuse("root_replaced");
+  await checkState(run.paths.state);
+}
+
+/** The record is still exactly the file this run last read or wrote (or still absent). */
+async function recordUnchanged(run: Run): Promise<void> {
+  const path = join(run.paths.state, RECORD);
+  if (run.recordFile === null) {
+    if (await lstatOrUndefined(path) !== undefined) refuse("record_changed");
+    return;
+  }
+  const now = await readBounded(path, MAX_RECORD_BYTES).catch(() => refuse("record_changed"));
+  if (!isOwnFile(now.info) || identity(now.info) !== run.recordFile.identity || sha256(now.data) !== run.recordFile.sha256) refuse("record_changed");
 }
 
 /**
@@ -677,10 +753,11 @@ export async function publishStableExtension(options: PublishStableExtensionOpti
     await ensureDirectory(paths.extensions, options.authority);
     await ensureDirectory(paths.state, options.authority, true);
     await checkState(paths.state);
-    const release = await acquireLock(paths.state, options.authority);
+    const { release, directory } = await acquireLock(paths.state, options.authority);
     try {
       const { record, file } = await readRecord(paths.state);
-      run = { paths, source, options, record, recordFile: file, committed: undefined };
+      run = { paths, source, options, state: directory, record, recordFile: file, committed: undefined };
+      await sameState(run);
       // The whole recorded tree first: nothing is recovered in a tree that is not the recorded one.
       await checkTree(run);
       await recover(run);
@@ -749,7 +826,7 @@ async function checkTree(run: Run): Promise<void> {
 /** Every directory of the recorded tree is still the very one recorded. */
 async function sameTree(run: Run): Promise<void> {
   const tree = run.record.tree;
-  if (tree === null) return refuse("root_replaced");
+  if (tree === null || tree.state !== run.state) return refuse("root_replaced");
   const { paths } = run;
   for (const [path, recorded, privateOnly] of [
     [paths.extensions, tree.extensions, false], [paths.state, tree.state, true], [paths.root, tree.root, false], [paths.builds, tree.builds, false],
@@ -766,10 +843,12 @@ async function establishTree(run: Run): Promise<void> {
   const { paths, options } = run;
   const extensions = await ensureDirectory(paths.extensions, options.authority);
   const state = await ensureDirectory(paths.state, options.authority, true);
+  if (identity(state) !== run.state) refuse("root_replaced");
   const root = await ensureDirectory(paths.root, options.authority);
   const builds = await ensureDirectory(paths.builds, options.authority);
   await save(run, { ...run.record, tree: { extensions: identity(extensions), state: identity(state), root: identity(root), builds: identity(builds) } });
-  await sameTree(run);
+  // Still empty after the authority's answers: nothing was adopted along with it.
+  await checkTree(run);
 }
 
 /**
@@ -805,6 +884,7 @@ async function publishBuild(run: Run): Promise<PublicationOutcome> {
     if (await holdsExactly(target, recorded.files, recorded) === undefined) refuse("build_modified");
     if (current !== undefined && current.data.equals(source.pointer) && run.record.pointer?.build === source.build) {
       await confirm(options.authority);
+      await readBack(run, target);
       return { status: "current", build: source.build };
     }
   }
@@ -820,6 +900,25 @@ async function publishBuild(run: Run): Promise<PublicationOutcome> {
   }
   await point(run, target);
   return { status: "published", build: source.build, staged };
+}
+
+/**
+ * The last check before saying `current` or `published`, after the last
+ * authority answer (for `published`, the one of the final record update):
+ * the tree, the private state and the record are the ones this run left,
+ * the pointer is the recorded one with exactly the bytes for this build, and
+ * the build is exactly the recorded one.
+ */
+async function readBack(run: Run, target: string): Promise<void> {
+  const { paths, source } = run;
+  await sameTree(run);
+  await sameState(run);
+  await recordUnchanged(run);
+  const pointer = run.record.pointer;
+  const recorded = run.record.builds[source.build];
+  const now = await readPointer(paths.root);
+  if (pointer?.build !== source.build || now === undefined || !samePointer(now, pointer) || !now.data.equals(source.pointer)) refuse("pointer_modified");
+  if (recorded === undefined || await holdsExactly(target, recorded.files, recorded) === undefined) refuse("build_modified");
 }
 
 /** Copy the build into a fresh staging directory, verify it after the last authority check, rename it into `b/<build>/`, read it back. */
@@ -839,6 +938,9 @@ async function stage(run: Run, target: string): Promise<void> {
   await save(run, { ...run.record, pending: { ...intent, identity: staged } });
   const written: Record<string, string> = {};
   for (const [name, data] of source.files) {
+    // Only ever into the directory it created and recorded.
+    const into = await lstatOrUndefined(directory);
+    if (!isSafeDirectory(into) || identity(into!) !== staged) refuse("staging_mismatch");
     written[name] = (await writeNew(join(directory, name), data)).split(":")[1]!;
     await step(run, "staging-file");
   }
@@ -883,12 +985,14 @@ async function point(run: Run, target: string): Promise<void> {
   await save(run, { ...run.record, pending: { ...intent, identity: written } });
   await step(run, "pointer-written");
   await confirm(options.authority);
-  // Everything the rename depends on, checked after the authority's answer.
-  const staged = await readBounded(tempPath, source.pointer.byteLength).catch(() => refuse("staging_mismatch"));
-  if (!isOwnFile(staged.info) || identity(staged.info) !== written || !staged.data.equals(source.pointer)) refuse("staging_mismatch");
+  // Everything the rename depends on, checked after the authority's answer; the file renamed, last.
   if (await holdsExactly(target, recorded.files, recorded) === undefined) refuse("build_modified");
   await sameTree(run);
+  await sameState(run);
   if (!samePointer(await readPointer(paths.root), previous)) refuse("pointer_modified");
+  const staged = await readBounded(tempPath, source.pointer.byteLength).catch(() => refuse("staging_mismatch"));
+  if (!isOwnFile(staged.info) || identity(staged.info) !== written || !staged.data.equals(source.pointer)) refuse("staging_mismatch");
+  // From the rename on, any failure (a refusal included) is `uncertain`, never a refusal.
   run.committed = source.build;
   await rename(tempPath, join(paths.root, POINTER));
   await step(run, "pointer-renamed");
@@ -896,66 +1000,112 @@ async function point(run: Run, target: string): Promise<void> {
   if (now === undefined || now.identity !== written || now.sha256 !== sha) throw new Error("the pointer read back differently");
   await syncDirectory(paths.root);
   await save(run, { ...run.record, pointer: { build: source.build, sha256: sha, size: source.pointer.byteLength, identity: written }, pending: null });
+  // The record update waited for the authority once more.
+  await readBack(run, target);
 }
 
 /**
  * The files of an interrupted staging of this publisher, when the directory
  * and every file in it are the very ones the record names, complete and
- * unchanged; `undefined` when anything is partial, changed, unrecorded or
- * someone else's.
+ * unchanged, each with the fingerprint it was read with; `undefined` when
+ * anything is partial, changed, unrecorded or someone else's.
  */
 async function ownCompleteFiles(directory: string, recorded: string, inodes: Readonly<Record<string, string>>, list: FileList):
-  Promise<Array<{ readonly name: string; readonly identity: string }> | undefined> {
+  Promise<ReadonlyArray<{ readonly name: string; readonly fingerprint: string }> | undefined> {
   try {
     const info = await lstatOrUndefined(directory);
     if (!isSafeDirectory(info) || identity(info) !== recorded) return undefined;
-    const found: Array<{ name: string; identity: string }> = [];
+    const files: Array<{ name: string; fingerprint: string }> = [];
     for (const name of await listDirectory(directory, MAX_BUILD_FILES + 1, true)) {
       const entry = list[name];
       if (entry === undefined) return undefined;
       const read = await readBounded(join(directory, name), entry.size);
       if (!isOwnFile(read.info) || String(read.info.ino) !== inodes[name] || read.data.byteLength !== entry.size || sha256(read.data) !== entry.sha256) return undefined;
-      found.push({ name, identity: identity(read.info) });
+      files.push({ name, fingerprint: fingerprint(read.info) });
     }
-    return found;
+    return files;
   } catch {
     return undefined;
   }
 }
 
-/** Remove one verified file, only if it is still the very file verified. */
-async function removeVerified(path: string, expected: string): Promise<void> {
+/**
+ * Remove a file only while it is still, by every attribute a change would
+ * touch, the very file verified; `false` (nothing removed) otherwise.
+ */
+async function removeIfUnchanged(path: string, verified: string): Promise<boolean> {
   const info = await lstatOrUndefined(path);
-  if (info === undefined || !isOwnFile(info) || identity(info) !== expected) refuse("staging_mismatch");
-  await unlink(path);
+  if (info === undefined || !isOwnFile(info) || fingerprint(info) !== verified) return false;
+  try {
+    await unlink(path);
+    return true;
+  } catch (error) {
+    if (isCode(error, "ENOENT")) return false;
+    throw error;
+  }
+}
+
+/**
+ * Remove an interrupted staging directory of this publisher, verified after
+ * the authority's answer: every file complete, unchanged and the very one
+ * recorded. `false` when anything is ambiguous; whatever is left stays.
+ */
+async function removeOwnStaging(run: Run, directory: string, pending: Extract<Pending, { op: "stage" }>): Promise<boolean> {
+  if (pending.identity === null || pending.inodes === null) return false;
+  await confirm(run.options.authority);
+  await sameTree(run);
+  const own = await ownCompleteFiles(directory, pending.identity, pending.inodes, pending.files);
+  if (own === undefined) return false;
+  for (const file of own) {
+    if (!await removeIfUnchanged(join(directory, file.name), file.fingerprint)) return false;
+  }
+  const info = await lstatOrUndefined(directory);
+  if (!isSafeDirectory(info) || identity(info!) !== pending.identity) return false;
+  try {
+    // Only an empty directory: anything that appeared in it meanwhile stays.
+    await rmdir(directory);
+  } catch (error) {
+    if (isCode(error, "ENOTEMPTY") || isCode(error, "EEXIST") || isCode(error, "ENOENT")) return false;
+    throw error;
+  }
+  await syncDirectory(run.paths.builds);
+  return true;
+}
+
+/**
+ * Remove an interrupted pointer temp of this publisher, verified after the
+ * authority's answer: the very file recorded, with exactly the recorded
+ * bytes. `false` when anything is ambiguous; it then stays.
+ */
+async function removeOwnPointerTemp(run: Run, path: string, pending: Extract<Pending, { op: "pointer" }>): Promise<boolean> {
+  if (pending.identity === null) return false;
+  await confirm(run.options.authority);
+  await sameTree(run);
+  const read = await readBounded(path, pending.size).catch(() => undefined);
+  if (read === undefined || !isOwnFile(read.info) || identity(read.info) !== pending.identity
+    || read.data.byteLength !== pending.size || sha256(read.data) !== pending.sha256) return false;
+  if (!await removeIfUnchanged(path, fingerprint(read.info))) return false;
+  await syncDirectory(run.paths.root);
+  return true;
 }
 
 /**
  * Resolve what the record says was in progress, in the verified tree.
- * Staging and pointer temps are removed only when every file is complete and
- * exactly the one recorded; anything else is left where it is and counted. A
- * pointer change is read back: the new file rolls forward, the old one rolls
- * back, anything else stops publication.
+ * Staging and pointer temps are removed only when, after the authority's
+ * answer, every file is complete and exactly the one recorded; anything
+ * else is left where it is and counted. A pointer change is read back: the
+ * new file rolls forward, the old one rolls back, anything else stops
+ * publication.
  */
 async function recover(run: Run): Promise<void> {
-  const { paths, options } = run;
+  const { paths } = run;
   const pending = run.record.pending;
   if (pending === null) return;
   const leftovers = [...run.record.leftovers];
   if (pending.op === "stage") {
     const directory = join(paths.builds, pending.staging);
-    if (await lstatOrUndefined(directory) !== undefined) {
-      const files = pending.identity === null || pending.inodes === null ? undefined
-        : await ownCompleteFiles(directory, pending.identity, pending.inodes, pending.files);
-      if (files === undefined) {
-        leftovers.push({ name: pending.staging, bytes: bytesOf(pending.files) });
-      } else {
-        await confirm(options.authority);
-        await sameTree(run);
-        for (const file of files) await removeVerified(join(directory, file.name), file.identity);
-        await rmdir(directory);
-        await syncDirectory(paths.builds);
-      }
+    if (await lstatOrUndefined(directory) !== undefined && !await removeOwnStaging(run, directory, pending)) {
+      leftovers.push({ name: pending.staging, bytes: bytesOf(pending.files) });
     }
     let builds = run.record.builds;
     const target = join(paths.builds, pending.build);
@@ -970,21 +1120,8 @@ async function recover(run: Run): Promise<void> {
     return;
   }
   const tempPath = join(paths.root, pending.temp);
-  if (await lstatOrUndefined(tempPath) !== undefined) {
-    let ours = false;
-    if (pending.identity !== null) {
-      const read = await readBounded(tempPath, pending.size).catch(() => undefined);
-      ours = read !== undefined && isOwnFile(read.info) && identity(read.info) === pending.identity
-        && read.data.byteLength === pending.size && sha256(read.data) === pending.sha256;
-    }
-    if (ours) {
-      await confirm(options.authority);
-      await sameTree(run);
-      await removeVerified(tempPath, pending.identity!);
-      await syncDirectory(paths.root);
-    } else {
-      leftovers.push({ name: pending.temp, bytes: pending.size });
-    }
+  if (await lstatOrUndefined(tempPath) !== undefined && !await removeOwnPointerTemp(run, tempPath, pending)) {
+    leftovers.push({ name: pending.temp, bytes: pending.size });
   }
   const current = await readPointer(paths.root);
   const intended: Pointer | null = pending.identity === null ? null
