@@ -36,7 +36,7 @@ export const storyStore = {
   clearCachedData: async (): Promise<import("../thread-persistence").CacheClearResult> => ({ status: "cleared" }),
   ensureProviderCatalog: asyncNoop, createThread: asyncNoop, updateProject: asyncNoop,
   createProject: asyncNoop, createTag: asyncNoop, updateTag: asyncNoop,
-  loadTags: asyncNoop, setThreadTags: asyncNoop, loadProjects: asyncNoop,
+  loadTags: asyncNoop, setThreadTag: asyncNoop, loadProjects: asyncNoop,
 };
 // Most stories still use the baseline mock; previews that need isolated
 // fixtures can scope the same Storybook-only store to their own subtree.

@@ -188,8 +188,14 @@ describe.each([
   it("shows three rounded colored tags beside the project label and their membership menu", async () => {
     await page.viewport(width, height);
     const tags = [tag("planning", "alpha", { name: "planning", color: "blue" }), tag("implementing", "alpha", { name: "implementing", color: "amber" }), tag("reviewing", "alpha", { name: "reviewing", color: "green" })];
-    storeMock.current = { ...chatStore(), selectedThread: { ...first, tagIds: tags.map((item) => item.id) }, tagsByAgent: { alpha: tags }, loadTags: vi.fn().mockResolvedValue(tags), setThreadTags: vi.fn().mockResolvedValue(undefined) };
-    const { container } = render(<WebRuntimeProvider><Chat onBack={() => undefined} /></WebRuntimeProvider>);
+    const options = [...tags, tag("ready", "alpha", { color: "purple" })];
+    const setThreadTag = vi.fn().mockResolvedValue(undefined);
+    storeMock.current = { ...chatStore(), tagsByAgent: { alpha: options }, loadTags: vi.fn().mockResolvedValue(options), setThreadTag };
+    const chat = (tagIds: string[]) => {
+      storeMock.current = { ...storeMock.current, selectedThread: { ...first, tagIds } };
+      return <WebRuntimeProvider><Chat onBack={() => undefined} /></WebRuntimeProvider>;
+    };
+    const { container, rerender } = render(chat(tags.map((item) => item.id)));
     const line = screen.getByLabelText("Conversation tag line");
     const title = container.querySelector(".chat-title-row")!;
     const titleBounds = title.getBoundingClientRect();
@@ -206,15 +212,29 @@ describe.each([
     await capture(`tags-header-${label}`);
     await userEvent.click(screen.getByRole("button", { name: "Conversation tags" }));
     expect(await screen.findByRole("menuitem", { name: "New tag…" })).toBeVisible();
-    for (const item of tags) expect(screen.getByRole("menuitem", { name: `Remove ${item.name}` })).toBeVisible();
+    for (const item of tags) expect(screen.getByRole("menuitemcheckbox", { name: item.name, checked: true })).toBeVisible();
     expect(title.getBoundingClientRect()).toEqual(titleBounds);
     await capture(`tags-header-menu-${label}`);
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "ready", checked: false }));
+    expect(setThreadTag).toHaveBeenLastCalledWith(first.id, "ready", true);
+    rerender(chat(options.map((item) => item.id)));
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "planning", checked: true }));
+    expect(setThreadTag).toHaveBeenLastCalledWith(first.id, "planning", false);
+    rerender(chat(["implementing", "reviewing", "ready"]));
+    expect(screen.getByRole("menuitemcheckbox", { name: "ready", checked: true })).toBeVisible();
+    expect(screen.getByRole("menuitemcheckbox", { name: "planning", checked: false })).toBeVisible();
+    await capture(`tags-after-toggles-${label}`);
+    const x = width / 2, y = height - 32;
+    const outside = document.elementFromPoint(x, y)!;
+    const bounds = outside.getBoundingClientRect();
+    await userEvent.click(outside, { position: { x: x - bounds.left, y: y - bounds.top } });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 
   it("keeps tags above the title without a dangling separator when there is no project", async () => {
     await page.viewport(width, height);
     const tags = [tag("planning", "alpha", { name: "planning", color: "blue" })];
-    storeMock.current = { ...chatStore(), selectedThread: { ...first, projectId: undefined, tagIds: [tags[0]!.id] }, tagsByAgent: { alpha: tags }, loadTags: vi.fn().mockResolvedValue(tags), setThreadTags: vi.fn().mockResolvedValue(undefined) };
+    storeMock.current = { ...chatStore(), selectedThread: { ...first, projectId: undefined, tagIds: [tags[0]!.id] }, tagsByAgent: { alpha: tags }, loadTags: vi.fn().mockResolvedValue(tags), setThreadTag: vi.fn().mockResolvedValue(undefined) };
     const { container } = render(<WebRuntimeProvider><Chat onBack={() => undefined} /></WebRuntimeProvider>);
     const line = screen.getByLabelText("Conversation tag line");
     expect(container.querySelector(".chat-project-identity")).toBeNull();
@@ -249,7 +269,7 @@ describe.each([
   it("keeps ten long tags scrollable beside the project label with their menu visible", async () => {
     await page.viewport(width, height);
     const tags = Array.from({ length: 10 }, (_, i) => ({ id: `tag-${String(i)}`, sourceId: "alpha", name: `planning long status ${String(i)} ` + "x".repeat(60), color: "green", revision: 1 }));
-    storeMock.current = { ...chatStore(), selectedThread: { ...first, tagIds: tags.map((tag) => tag.id) }, tagsByAgent: { alpha: tags }, loadTags: vi.fn().mockResolvedValue(tags), setThreadTags: vi.fn().mockResolvedValue(undefined) };
+    storeMock.current = { ...chatStore(), selectedThread: { ...first, tagIds: tags.map((tag) => tag.id) }, tagsByAgent: { alpha: tags }, loadTags: vi.fn().mockResolvedValue(tags), setThreadTag: vi.fn().mockResolvedValue(undefined) };
     const { container } = render(<WebRuntimeProvider><Chat onBack={() => undefined} /></WebRuntimeProvider>);
     const line = screen.getByLabelText("Conversation tag line");
     const title = container.querySelector(".chat-title-row")!;

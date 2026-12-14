@@ -264,7 +264,7 @@ interface ConsoleStoreValue {
   readonly createTag: (name: string, sourceId?: string, color?: TagColor) => Promise<TagSummary>;
   readonly patchTag: (id: string, patch: { readonly name?: string; readonly color?: TagColor }) => Promise<TagSummary>;
   readonly deleteTag: (id: string) => Promise<void>;
-  readonly setThreadTags: (threadId: string, tagIds: readonly string[]) => Promise<void>;
+  readonly setThreadTag: (threadId: string, tagId: string, checked: boolean) => Promise<void>;
   readonly projectsByAgent: Readonly<Record<string, readonly ProjectSummary[]>>;
   /** The project whose page replaces the Dashboard, or null for the Dashboard. */
   readonly openProjectId: string | null;
@@ -1742,6 +1742,19 @@ export const createThreadWriteChain = (
   };
 };
 
+interface TagChange {
+  readonly threadId: string;
+  readonly tagId: string;
+  readonly checked: boolean;
+}
+
+const applyTagChange = (ids: readonly string[], { tagId, checked }: TagChange): string[] => {
+  const next = new Set(ids);
+  if (checked) next.add(tagId);
+  else next.delete(tagId);
+  return [...next];
+};
+
 /** One operator run-setting write for a conversation, in the order it was made. */
 export interface PendingRunOverride {
   readonly id: number;
@@ -1976,6 +1989,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   // `withPendingRunOverrides`.
   const [pendingRunOverrides, setPendingRunOverrides] = useState<Readonly<Record<string, readonly PendingRunOverride[]>>>({});
   const pendingRunOverrideSeqRef = useRef(0);
+  const [pendingTagChanges, setPendingTagChanges] = useState<readonly TagChange[]>([]);
+  const tagWriteResultsRef = useRef(new Map<string, ThreadSummary>());
   // Every write to one conversation -- the one-time migration, each operator
   // choice, rename, archive, unarchive -- queues behind the previous one, so
   // the server sees them in the order the operator made them. Two writes
@@ -1986,7 +2001,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // this chain: with the queue empty there is none left to guard. Kept, the
     // map grew one entry per conversation ever written to for the life of the
     // tab and was pruned only by a permanent delete.
-    (threadId) => { overrideWriteRef.current.delete(threadId); },
+    (threadId) => {
+      overrideWriteRef.current.delete(threadId);
+      tagWriteResultsRef.current.delete(threadId);
+    },
   ));
   const deleteThreadRef = useRef<(
     threadId: string,
@@ -5400,10 +5418,13 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const projectedSelectedThread = selectedSummary === null ? null : compactionOrderRef.current.overlay(selectedSummary);
   const selectedPendingRunOverrides = projectedSelectedThread === null
     ? undefined : pendingRunOverrides[projectedSelectedThread.id];
-  const selectedThread = useMemo(
-    () => withPendingRunOverrides(projectedSelectedThread, selectedPendingRunOverrides),
-    [projectedSelectedThread, selectedPendingRunOverrides],
-  );
+  const selectedThread = useMemo(() => {
+    const thread = withPendingRunOverrides(projectedSelectedThread, selectedPendingRunOverrides);
+    if (thread === null || pendingTagChanges.length === 0) return thread;
+    const changes = pendingTagChanges.filter((change) => change.threadId === thread.id);
+    if (changes.length === 0) return thread;
+    return { ...thread, tagIds: changes.reduce<readonly string[]>(applyTagChange, thread.tagIds ?? []) };
+  }, [projectedSelectedThread, selectedPendingRunOverrides, pendingTagChanges]);
   const revokeAgentAccess = useCallback(async (threadId: string, send: () => ReturnType<typeof api.stopAgentAccess>) => {
     // Only the server's answer changes the live projection. Apply the result
     // under the original epoch so a late answer cannot resurrect a chat.
@@ -6545,20 +6566,33 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }).catch(() => undefined);
   }, [loadProjectMembers, loadProjects, selectAgent, setNavigationScope, setShowArchived]);
 
-  const setThreadTags = useCallback(async (threadId: string, tagIds: readonly string[]): Promise<void> => {
+  const setThreadTag = useCallback(async (threadId: string, tagId: string, checked: boolean): Promise<void> => {
+    const change = { threadId, tagId, checked };
+    setPendingTagChanges((pending) => [...pending, change]);
+    setActionError(null);
     try {
       const target = await fetchThreadSummary(threadId);
       const issuedAt = removedThreadsRef.current.epoch();
-      const thread = await enqueueThreadWrite(target.id, (signal) =>
-        api.patchThread(target.id, { tagIds }, signal));
+      const thread = await enqueueThreadWrite(threadId, async (signal) => {
+        // PATCH replaces the whole list. Compose only with confirmed changes,
+        // including the preceding write even if React hasn't rendered it yet.
+        const listed = threadsRef.current.find((item) => item.id === threadId);
+        const cached = threadCacheRef.current.get(threadId)?.thread;
+        const latest = [listed, cached, tagWriteResultsRef.current.get(threadId)].reduce<ThreadSummary>(newerProjection, target);
+        const tagIds = applyTagChange(latest.tagIds ?? [], change);
+        const saved = await api.patchThread(threadId, { tagIds }, signal);
+        tagWriteResultsRef.current.set(threadId, saved);
+        return saved;
+      });
       applyThreadUpdate(thread, issuedAt);
       syncProjectMember(thread);
-      setActionError(null);
     } catch (error) {
       setActionError(errorMessage(error));
       throw error;
+    } finally {
+      setPendingTagChanges((pending) => pending.filter((item) => item !== change));
     }
-  }, [applyThreadUpdate, enqueueThreadWrite, fetchThreadSummary, syncProjectMember]);
+  }, [applyThreadUpdate, enqueueThreadWrite, fetchThreadSummary, setActionError, syncProjectMember]);
 
   const setThreadProject = useCallback(async (threadId: string, projectId: string | null): Promise<void> => {
     try {
@@ -7707,7 +7741,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       createTag,
       patchTag,
       deleteTag,
-      setThreadTags,
+      setThreadTag,
       projectsByAgent,
       openProjectId,
       openProject,
@@ -7869,7 +7903,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       createTag,
       patchTag,
       deleteTag,
-      setThreadTags,
+      setThreadTag,
       projectsByAgent,
       openProjectId,
       openProject,
