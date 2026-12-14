@@ -9,6 +9,9 @@ class ResizeObserverStub implements ResizeObserver {
   unobserve(): void {}
 }
 
+// jsdom has no layout. ProseMirror measures the caret when scrolling a transaction.
+Range.prototype.getClientRects ??= () => document.body.getClientRects();
+Range.prototype.getBoundingClientRect ??= () => document.body.getBoundingClientRect();
 globalThis.ResizeObserver ??= ResizeObserverStub;
 HTMLElement.prototype.scrollIntoView ??= () => undefined;
 

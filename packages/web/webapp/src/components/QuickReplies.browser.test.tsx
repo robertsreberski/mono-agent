@@ -1,4 +1,4 @@
-import { composerEditor } from "../test/composer-input";
+import { composerEditor, composerValue } from "../test/composer-input";
 import { useState } from "react";
 import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime } from "@assistant-ui/react";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -96,7 +96,7 @@ it(`inserts, combines, and focuses quick replies without sending (${touch ? "mob
     if (touch) await commands.tapReplyOption(label);
     else await page.getByRole("button", { name: label }).click();
     await waitFor(() => {
-      expect(input).toHaveValue(text);
+      expect(composerValue(input)).toBe(text);
       expect(input).toHaveFocus();
       expect(composerEditor(input).getSelection()).toMatchObject({ start: text.length, end: text.length });
     });

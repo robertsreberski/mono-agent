@@ -53,6 +53,9 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes("/node_modules/")) return undefined;
+          // Initial, not lazy: the editor must mount with the composer for
+          // gesture-bound focus. Cache its stable vendor code separately.
+          if (id.includes("/prosemirror-")) return "composer-editor";
           if (id.includes("@assistant-ui/react-markdown")) return "markdown";
           // remark-gfm is imported from app code, so without this it would land
           // in the index chunk that rehashes on every UI edit.

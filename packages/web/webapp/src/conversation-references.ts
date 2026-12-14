@@ -41,7 +41,7 @@ function visitReferences(
   }
 }
 
-/** Raw offsets for a native textarea, including Markdown punctuation and escapes. */
+/** Raw offsets for the plain composer draft, including Markdown punctuation and escapes. */
 export function findConversationReferences(source: string): ConversationReference[] {
   if (source.length < 40 || !source.includes("web:")) return [];
   const references: ConversationReference[] = [];

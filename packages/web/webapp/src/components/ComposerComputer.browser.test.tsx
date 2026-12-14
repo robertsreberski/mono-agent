@@ -1,3 +1,4 @@
+import { composerValue } from "../test/composer-input";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -125,7 +126,10 @@ describe.each([
     selected.rerender(<Harness selected={{ ...configured, status: "offline" }} />);
     await screen.findByText("Agent offline");
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
-    expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Keep this draft");
+    const input = screen.getByRole("combobox", { name: "Message" });
+    input.focus();
+    await userEvent.keyboard("{Control>}{Enter}{Shift>}{Enter}{/Shift}{/Control}");
+    expect(composerValue(input)).toBe("Keep this draft");
     await capture(`${label}-blocked`);
     expect(sent).toEqual([]);
   });

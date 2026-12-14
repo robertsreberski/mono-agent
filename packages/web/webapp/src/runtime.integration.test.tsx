@@ -1,4 +1,4 @@
-import { changeComposer, composerEditor } from "./test/composer-input";
+import { changeComposer, composerEditor, composerValue } from "./test/composer-input";
 import type { AssistantRuntime } from "@assistant-ui/react";
 import { useAssistantRuntime } from "@assistant-ui/react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -314,7 +314,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     });
     await waitFor(() => expect(sendTurn).toHaveBeenCalledTimes(1));
     expect(composer.getState().text).toBe("");
-    expect(input).toHaveValue("");
+    expect(composerValue(input)).toBe("");
     changeComposer(input, "newer work");
 
     await act(async () => {
@@ -325,7 +325,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     await waitFor(() =>
       expect(composer.getState().text).toBe("keep this draft\n\nnewer work"),
     );
-    await waitFor(() => expect(input).toHaveValue("keep this draft\n\nnewer work"));
+    await waitFor(() => expect(composerValue(input)).toBe("keep this draft\n\nnewer work"));
     expect(composer.getState().quote).toEqual({
       text: "quoted context",
       messageId: "source-message",
@@ -603,7 +603,10 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     changeComposer(input, "Use Enter");
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", shiftKey: true });
     expect(sendLiveInput).not.toHaveBeenCalled();
-    expect(runtime.thread.composer.getState().text).toBe("Use Enter");
+    // jsdom never performs a textarea's default insertion. The rich editor
+    // handles line breaks in transactions, including under jsdom.
+    const newline = import.meta.env.VITE_COMPOSER_INPUT === "textarea" ? "" : "\n";
+    expect(runtime.thread.composer.getState().text).toBe(`Use Enter${newline}`);
 
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     expect(sendTurn).not.toHaveBeenCalled();
@@ -627,7 +630,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     editor.setSelection({ start: 3, end: 8, direction: "backward" });
     expect(editor.getSelection()).toEqual({ start: 3, end: 8, direction: "backward" });
     act(() => { editor.replaceRange(editor.getSelection(), "south"); });
-    await waitFor(() => expect(input).toHaveValue("🌱 south bed"));
+    await waitFor(() => expect(composerValue(input)).toBe("🌱 south bed"));
     expect(runtime.thread.composer.getState().text).toBe("🌱 south bed");
     expect(send).not.toHaveBeenCalled();
   });
@@ -1042,7 +1045,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
       selectedThreadId: otherThread.id,
     });
     view.rerender();
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue(""));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe(""));
     changeComposer(screen.getByRole("combobox", { name: "Message" }), "draft for B");
 
     storeMock.current = createStore(sendTurn, {
@@ -1050,7 +1053,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
       visibleThreads: [idleThread, otherThread],
     });
     view.rerender();
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("draft for A"));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("draft for A"));
 
     storeMock.current = createStore(sendTurn, {
       threads: [idleThread, otherThread],
@@ -1059,7 +1062,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
       selectedThreadId: otherThread.id,
     });
     view.rerender();
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("draft for B"));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("draft for B"));
   });
 
   it("restores switched text but disposes the old context's attachment", async () => {
@@ -1093,7 +1096,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
       visibleThreads: [idleThread, otherThread],
     });
     view.rerender();
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("text survives"));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("text survives"));
     expect(view.runtime.thread.composer.getState().attachments).toHaveLength(0);
   });
 
@@ -1125,8 +1128,7 @@ describe("what the composer is holding, for anything that would destroy it", () 
 
     // The same context comes back with the text the bridge retained.
     view.rerender(tree(true));
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" }))
-      .toHaveValue("half a thought"));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("half a thought"));
     expect(hasUnsentComposerDraft()).toBe(true);
   });
 });

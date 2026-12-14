@@ -1,4 +1,4 @@
-import { changeComposer } from "../../test/composer-input";
+import { changeComposer, composerValue } from "../../test/composer-input";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -84,7 +84,7 @@ describe("ComposerTriggerPopover", () => {
 
     expect(startNew).toHaveBeenCalledTimes(1);
     expect(archive).not.toHaveBeenCalled();
-    await waitFor(() => expect(input).toHaveValue(""));
+    await waitFor(() => expect(composerValue(input)).toBe(""));
   });
 
   it("uses native listbox keyboard behavior and a safe icon fallback", async () => {
@@ -108,6 +108,6 @@ describe("ComposerTriggerPopover", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     expect(execute).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(input).toHaveValue(""));
+    await waitFor(() => expect(composerValue(input)).toBe(""));
   });
 });

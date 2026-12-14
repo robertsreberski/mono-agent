@@ -1,3 +1,4 @@
+import { composerValue } from "./test/composer-input";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import indexHtml from "../index.html?raw";
@@ -855,7 +856,7 @@ describe.each(tabletViewports)("tablet layout at $name", (viewport) => {
     await userEvent.fill(element(".composer-input"), "A fictional draft for Morgan");
     await page.viewport(600, 600);
     await slideSettled();
-    expect(element(".composer-input")).toHaveValue("A fictional draft for Morgan");
+    expect(composerValue(element(".composer-input"))).toBe("A fictional draft for Morgan");
     expectInside(element(".composer-root"), element(".chat-panel"));
     expect(element(".chat-panel").getBoundingClientRect().left).toBe(0);
     expect(element(".thread-viewport").getBoundingClientRect().height).toBeGreaterThan(300);
@@ -971,7 +972,7 @@ describe.each(keyboardViewports)("synthetic keyboard at $name", (viewport) => {
     document.documentElement.style.removeProperty("--app-viewport-height");
     document.documentElement.style.removeProperty("--app-viewport-top");
     await waitFor(() => expectKeyboardBox(element(".app-shell"), viewport.height, 0));
-    expect(element(".composer-input")).toHaveValue("A fictional draft for Morgan");
+    expect(composerValue(element(".composer-input"))).toBe("A fictional draft for Morgan");
   });
 
   it("pins the real settings screen to the same box", async () => {

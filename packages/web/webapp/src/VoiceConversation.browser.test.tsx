@@ -1,3 +1,4 @@
+import { composerValue } from "./test/composer-input";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { useLayoutEffect } from "react";
@@ -458,7 +459,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
         await capture("01-menu");
         await userEvent.click(screen.getByRole("menuitem", { name: "Record audio" }));
         await screen.findByRole("button", { name: "Stop recording" });
-        expect(input).toBeEnabled(); expect(input).toHaveValue("Include easy-care herbs.");
+        expect(input).toBeEnabled(); expect(composerValue(input)).toBe("Include easy-care herbs.");
         expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
         expect(screen.getByRole("timer")).toHaveAttribute("aria-live", "off");
         await userEvent.click(input); await userEvent.keyboard("{Control>}{Enter}{/Control}");
@@ -499,7 +500,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
         checkLayout(); await capture("02-recording-with-draft");
         await stop();
         expect(api.submit).not.toHaveBeenCalled(); expect(api.transcribe).not.toHaveBeenCalled();
-        expect(input).toHaveValue("Include easy-care herbs."); expect(screen.getByText("plants.txt")).toBeVisible();
+        expect(composerValue(input)).toBe("Include easy-care herbs."); expect(screen.getByText("plants.txt")).toBeVisible();
         await waitFor(() => expect(screen.getByRole("button", { name: "Play voice note, 0:07" })).toBeVisible());
         expect([...view.container.querySelectorAll<HTMLElement>(".voice-waveform i")].some(bar => parseFloat(bar.style.height) > 3)).toBe(true);
         const player = view.container.querySelector(".voice-note-player")!;
@@ -555,7 +556,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
         await send();
         await screen.findByText("Synthetic transcription failure. Retry Send.");
         await screen.findByRole("button", { name: "Retry" });
-        expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("");
+        expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("");
         expect(api.submit).not.toHaveBeenCalled(); expect(api.createUpload).toHaveBeenCalledTimes(3);
         checkLayout(); await capture("05-preparation-failure");
         let resolveTranscript!: (value: { text: string }) => void;
@@ -580,7 +581,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
         await waitFor(() => expect(screen.queryByRole("button", { name: "Check / retry send" })).toBeNull());
         expect(vi.mocked(api.submit).mock.calls[1]).toEqual(first);
         expect(api.transcribe).toHaveBeenCalledTimes(4); expect(api.createUpload).toHaveBeenCalledTimes(3);
-        expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("A later draft stays separate.");
+        expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("A later draft stays separate.");
         const sent = { ...message("garden-sent", selected.id, "user", first[2].text!), attachments: [...uploads.values()].map((value) => ({ ...value, status: "committed" as const, contentUrl: `/api/v1/uploads/${value.id}/content` })) };
         const reply = message("garden-answer", selected.id, "assistant", "Basil and mint are on the plan.");
         vi.mocked(api.thread).mockResolvedValue({ thread: { ...selected, messageCount: 4, revision: 2 }, messages: [...history, sent, reply] });
@@ -624,7 +625,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
       act(() => { for (let sample = 0; sample < 4; sample++) visualFixture.emit(Array(24).fill((index * 4 + sample) / 20)); });
       expect(visualFixture.composerRenders).toBe(renders);
     }
-    expect(input).toHaveValue("basil"); expect(input).toBeEnabled();
+    expect(composerValue(input)).toBe("basil"); expect(input).toBeEnabled();
     expect(document.querySelector<HTMLElement>(".capture-meter i")!.style.height).toBe("19.15px");
     await userEvent.click(screen.getByRole("button", { name: "Cancel recording" }));
     expect(visualFixture.composerRenders).toBeGreaterThan(renders); // The counter observes real context-driven renders.
@@ -762,7 +763,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     await act(async () => runtime.thread.composer.send());
     await act(async () => runtime.thread.append({ role: "user", content: [{ type: "text", text: "Newer draft" }], attachments, parentId: null }));
     await waitFor(() => expect(api.transcribe).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Newer draft"));
+    await waitFor(() => expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("Newer draft"));
     expect(runtime.thread.composer.getState().attachments).toHaveLength(0);
     await act(async () => resolve({ text: "Original transcript" }));
     await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
@@ -796,13 +797,13 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     await act(async () => runtime.thread.composer.addAttachment(new File(["notes"], "notes.txt", { type: "text/plain" })));
     act(() => runtime.thread.composer.setQuote({ messageId: "fictional", text: "A quote to keep" }));
     await record(); await userEvent.click(screen.getByRole("button", { name: "Cancel recording" }));
-    expect(input).toHaveValue("Keep this draft."); expect(screen.getByText("notes.txt")).toBeVisible();
+    expect(composerValue(input)).toBe("Keep this draft."); expect(screen.getByText("notes.txt")).toBeVisible();
     expect(runtime.thread.composer.getState().quote?.text).toBe("A quote to keep");
     fixture.getUserMedia.mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"));
     const deniedOption = await openRecordingMenu();
     await deniedOption.click();
     expect(await screen.findByRole("alert")).toHaveTextContent("permission denied");
-    expect(input).toHaveValue("Keep this draft."); expect(api.transcribe).not.toHaveBeenCalled(); expect(api.submit).not.toHaveBeenCalled();
+    expect(composerValue(input)).toBe("Keep this draft."); expect(api.transcribe).not.toHaveBeenCalled(); expect(api.submit).not.toHaveBeenCalled();
   });
   it("generic audio from Upload files is never automatically transcribed", async () => {
     seed(created); mount(); await waitFor(() => expect(store.detail?.thread.id).toBe(created.id)); await screen.findByRole("button", { name: "Add files and tools" });
@@ -865,7 +866,7 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     await act(async () => runtime.thread.composer.addAttachment(new File(["new"], "newer.txt", { type: "text/plain" })));
     await act(async () => reject(new Error("Synthetic preparation refusal")));
     await screen.findByText("Synthetic preparation refusal");
-    expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Newer authored text.");
+    expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("Newer authored text.");
     expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
     expect(runtime.thread.composer.getState().quote?.text).toBe("Newer quote");
     expect(screen.getByText("newer.txt")).toBeVisible(); expect(screen.getByLabelText("Audio attachment: recording.webm")).toBeVisible();
@@ -1371,7 +1372,7 @@ describe("automatic browser at Send and receipt-only recording recovery", () => 
     await act(async () => answer());
     const reviewed = await screen.findByRole("button", { name: "I’ve checked" });
     expect(api.submit).toHaveBeenCalledTimes(1);
-    expect(draft).toHaveValue("Edited after reload");
+    expect(composerValue(draft)).toBe("Edited after reload");
     await userEvent.click(reviewed);
     expect(sessionStorage.getItem("mono-agent.web.pending-submissions")).toBeNull();
     expect(api.submit).toHaveBeenCalledTimes(1);
@@ -1398,7 +1399,7 @@ describe("automatic browser at Send and receipt-only recording recovery", () => 
     await screen.findByText("order.txt");
     expect(api.deleteUpload).not.toHaveBeenCalled();
     expect(runtime.thread.composer.getState().quote?.text).toBe("Quoted total");
-    expect(screen.getByRole("combobox", { name: "Message" })).toHaveValue("Updated draft");
+    expect(composerValue(screen.getByRole("combobox", { name: "Message" }))).toBe("Updated draft");
     expect(api.submit).not.toHaveBeenCalled();
     vi.mocked(api.closeUnsentSubmission).mockResolvedValue({ threadId: created.id, submissionId: id, outcome: "rejected" });
     await userEvent.click(screen.getByRole("button", { name: "Close if unsent" }));

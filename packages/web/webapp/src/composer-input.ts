@@ -10,6 +10,8 @@ export interface ComposerInputHandle {
   readonly element: HTMLElement;
   readonly editable: boolean;
   readonly text: string;
+  readonly composing?: boolean;
+  clearHistory?(): void;
   focus(options?: FocusOptions): void;
   getSelection(): ComposerRange;
   setSelection(range: ComposerRange): void;

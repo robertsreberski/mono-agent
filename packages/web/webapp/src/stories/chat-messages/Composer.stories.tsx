@@ -10,6 +10,12 @@ export const ConversationReference: Story = {
     await userEvent.type(canvas.getByRole("combobox", { name: "Message" }), `Use web:${runningThread.id} for the north bed.`);
   },
 };
+export const LongDraft: Story = {
+  args: {},
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.type(canvas.getByRole("combobox", { name: "Message" }), "Garden notes{Enter}".repeat(12));
+  },
+};
 export const Empty: Story = { args: {} };
 export const WithNotice: Story = { args: { notice: <p>Example: a garden plan is ready.</p> } };
 export const Mobile: Story = { args: {}, globals: { viewport: { value: "phone" } } };

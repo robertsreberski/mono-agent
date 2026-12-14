@@ -257,7 +257,7 @@ export function Composer({ runSettings, notice }: {
     if (skill === undefined || !isUsableSkill(skill)) return;
     const input = inputRef.current;
     if (!input) return;
-    const currentText = composer.value;
+    const currentText = input.text;
     let range = source === "browse" ? savedBrowseSelection.current : input.getSelection();
     if (source === "autocomplete") {
       const currentQuery = detectSkillQuery(currentText, range.start, range.end);
@@ -274,7 +274,8 @@ export function Composer({ runSettings, notice }: {
       range.end,
       skill.reference,
     );
-    input.setText(inserted.text);
+    const suffixLength = currentText.length - range.end;
+    input.replaceRange(range, inserted.text.slice(range.start, inserted.text.length - suffixLength));
     if (source === "browse") {
       // WebKit only raises/retains the software keyboard when focus() runs in
       // the selection's user-activation handler, not in requestAnimationFrame.
@@ -283,15 +284,17 @@ export function Composer({ runSettings, notice }: {
     input.restoreSelection({ start: inserted.selectionStart, end: inserted.selectionEnd }, {
       onRestore: captureSelection,
     });
-  }, [captureSelection, composer.value, store.skillRegistry]);
+  }, [captureSelection, store.skillRegistry]);
 
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root className="composer-root" onSubmitCapture={(event) => {
-        if (!sendable || adapter?.publishing()) event.preventDefault();
+        const input = inputRef.current;
+        if (!sendable || adapter?.publishing() || input?.composing || input?.text !== notesComposer.getState().text) event.preventDefault();
         else if (computer.allows(event)) {
           adapter?.interruptNotes();
           if (!settled || (captureSend && !captureSend(store, notesComposer.getState()))) event.preventDefault();
+          else input.clearHistory?.();
         }
       }}>
         <ComposerTriggerPopover commands={commands} />
@@ -328,6 +331,9 @@ export function Composer({ runSettings, notice }: {
               </>}
           </div>}
           <ComposerInput
+            key={draftContextKey}
+            resolveThreadReference={store.resolveThreadReference}
+            selectThread={store.selectThread}
             inputRef={inputRef}
             value={composer.value}
             setText={composer.setText}

@@ -567,6 +567,17 @@ Cmd/Ctrl+Enter sends and Cmd/Ctrl+Shift+Enter steers into a running turn. The
 composer shows no keyboard-shortcut hint line. Escape dismisses input
 suggestions without stopping a run; use Stop response (or `/stop`) deliberately.
 Mid-turn plain-text sends use the active turn’s live-input admission path.
+Both modified Enter shortcuts go through the same checks as **Send**.
+
+The web composer displays `web:<uuid>` references (including an optional
+`#YYYY-MM-DD` suffix) as inline chips. Select a chip, then choose **Open** to
+visit a conversation already known to the console. With the keyboard, extend
+selection across the chip with Shift+Arrow, then Tab to **Open**. Unknown
+references stay selectable but have no action. Copy, cut, saved drafts and
+messages keep the original spelling, not the title. The editor accepts plain
+text, not HTML formatting. During the editor rollout only, building the webapp
+with `VITE_COMPOSER_INPUT=textarea` selects the previous native input instead;
+there is no runtime switch or draft migration.
 
 On iPhone and iPad the installed console uses an opaque system status bar
 (`apple-mobile-web-app-status-bar-style: default`) and starts the web view below
