@@ -1619,7 +1619,7 @@ stamps its fingerprint into the worker and `build.json`
 The console offers it for installing (decision D1, unpacked):
 
 - `GET /api/v1/browser/extension-package` returns
-  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features, build }`:
+  `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features, build, stableFolder? }`:
   the pinned id, whether this console has a valid build, its manifest version
   and permissions, the optional abilities the build announces (`features`; a
   connected copy without one is an older build even at the same version), the
@@ -1630,7 +1630,11 @@ The console offers it for installing (decision D1, unpacked):
   interface), and, only for a viewer on this computer (a loopback peer naming
   a loopback Host, the extension's own admission rule), its folder for
   Chrome's "Load unpacked" and the OS for the folder-dialog shortcut. Another
-  device gets `local: false` and no path.
+  device gets `local: false` and no path. `stableFolder` is the managed macOS
+  console's stable folder for this start (`unsupported`, `pending`,
+  `verified` with its `build`, `refused` with a fixed `reason`, or
+  `uncertain`), its path again only for this computer; see
+  [BROWSER-RELAY.md](./BROWSER-RELAY.md).
 - `GET /api/v1/browser/extension-package/download` returns it as
   `mono-agent-for-chrome-<version>.zip` with one `mono-agent-for-chrome/`
   folder, or 404 `browser_extension_unavailable`. Kept for compatibility;
@@ -1645,16 +1649,30 @@ The console offers it for installing (decision D1, unpacked):
   while one runs, 504 without an answer.
 - Settings → Console → Chrome extension (`?settings=chrome-extension`) is
   **Connect Chrome**: copy `chrome://extensions`, turn on Developer mode, Load
-  unpacked the shipped folder (with a copy button and the OS's folder
-  shortcut), set the console address when it is not the default, then a live
+  unpacked the stable folder when it is ready (else the shipped build folder,
+  and while the stable folder is prepared, a wait that reads the package again
+  every 2 s for at most 5 minutes), with a copy button and the OS's folder
+  shortcut, set the console address when it is not the default, then a live
   wait that turns into the relay's own record of the connection (version,
-  protocol, platform, since), its compatibility with this console's copy, the
-  test, what needs attention (older copy, a copy lacking an ability, refused
-  protocol, replacements) and the manifest's permissions in words. Set-up and
-  the test appear only once the console said this is its computer and it has
-  a build; a failed read says so with **Try again**. On another device the
-  page is read-only and says to open `http://localhost:<port>` in Chrome on
-  the console's computer.
+  protocol, platform, since, build). The build Chrome runs is compared by
+  fingerprint (`webapp/src/components/settings/chrome-extension-state.ts`): the same
+  fingerprint is **Up to date**; another fingerprint, none where the console's
+  build has one, another version or a missing ability is **reload required**,
+  even at the same version. What needs attention says what to do from the
+  worker's `layout` and the stable folder's state: ↻ for a copy laid out like
+  the stable folder, a one-time move to it for a copy from a build folder (or
+  one that doesn't say), and no ↻ while the stable folder doesn't hold the
+  console's build (pending, refused, uncertain or naming another build), each
+  with the warning to send or copy unsent side-panel content first. Nothing
+  reloads the extension. The package is read again when the connection
+  changes, and nothing is claimed until that answer arrives; an answer
+  overtaken by a later read, and a test result from an earlier connection or
+  build, are dropped. Also: the test, refused protocol, replacements and the
+  manifest's permissions in words. Set-up and the test appear only once the
+  console said this is its computer and it has a build; a failed read says so
+  with **Try again**. On another device the page is read-only, never shows a
+  path and says to open `http://localhost:<port>` in Chrome on the console's
+  computer.
 
 What the build contains:
 

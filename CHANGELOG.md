@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Keep "mono-agent for Chrome" in one folder across console updates on a Mac.
+  The managed console (`mono-agent web start`) now keeps
+  `~/.mono-agent/extensions/chrome` in step with its own build, so you load the
+  extension from there once and, after each update, press ↻ on its card in
+  `chrome://extensions`. **Settings → Console → Chrome extension** offers that
+  folder for **Load unpacked**, compares the build Chrome runs with the
+  console's by its fingerprint rather than its version, and says **Connected ·
+  reload required** when they differ, even at the same version number; after
+  ↻ it confirms Chrome runs the console's build. An extension loaded from an
+  earlier build folder gets the one-time move instead: Load unpacked the
+  stable folder (and enter the console address again if you removed the old
+  copy). Before any reload, send or copy unsent side-panel messages,
+  attachments and design notes: reloading closes the panel. Settings never
+  reloads the extension, and doesn't suggest ↻ while the console is still
+  preparing the folder or couldn't update it (it says why and tries again at
+  its next start). The console never overwrites or deletes anything in that
+  folder it didn't write; to start afresh, rename `~/.mono-agent/extensions`
+  and restart the console. The extension now tells the console whether it
+  runs from a build folder or the stable folder's layout, never a path. Linux,
+  `web run` and source consoles keep offering their own build folder, and the
+  download stays available. Update both the console and the extension; an
+  older extension shows as an earlier build.
+
 - Install a pinned `agent-browser` 0.45.0 CLI as an optional dependency of
   `@mono-agent/app` on macOS and glibc Linux (arm64 and x64). Leave
   `tools.web.fetch.browserCommand` out for **Check agent**, `Browser` and
