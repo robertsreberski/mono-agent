@@ -22,7 +22,7 @@ async function journal(raw: any) {
   return (await readFile(raw.metadata.path, "utf8")).trim().split("\n").map((line: any) => JSON.parse(line));
 }
 async function fixture(tools: any, responses: any, beforeDispatch: (...args: any[]) => any = () => {}, toolExecution = "parallel") {
-  expect(require("@earendil-works/pi-agent-core/package.json").version).toBe("1.9.0");
+  expect(require("@earendil-works/pi-agent-core/package.json").version).toBe("1.10.0");
   const root = await mkdtemp(join(tmpdir(), "loop-contract-"));
   const raw: any = await new JsonlSessionRepo({ sessionsRoot: root }).create();
   const faux = fauxProvider({ provider: "faux", models: [{ id: "fictional-loop", rank: 7, label: "Fictional catalog note" }] });
@@ -38,7 +38,7 @@ async function fixture(tools: any, responses: any, beforeDispatch: (...args: any
   return { raw, driver, get requests() { return requests; }, async close() { await driver.close(); await raw.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
-describe("installed Pi 1.9.0 loop contract through the run driver", () => {
+describe("installed Pi 1.10.0 loop contract through the run driver", () => {
   it("keeps model ranking and labels out of the journal and the next request's messages", async () => {
     const run = await fixture([tool("Effect", async () => result("Fictional outcome"))], [
       fauxAssistantMessage([fauxToolCall("Effect", {}, { id: "effect" })]), fauxAssistantMessage("Fictional answer"),

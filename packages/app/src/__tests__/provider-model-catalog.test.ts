@@ -12,7 +12,6 @@ describe("provider-model-catalog", () => {
     ["openai", "gpt-6.2-astra", ["low", "medium", "high", "xhigh", "max"], 272_000],
     ["openai-codex", "gpt-6.2-sol", ["minimal", "low", "medium", "high", "xhigh", "max"], 500_000],
     ["openai-codex", "gpt-6.2-astra", ["minimal", "low", "medium", "high", "xhigh", "max"], 272_000],
-    // Temporary backfill until the pinned Pi ships GPT-6.3 Astra.
     ["openai", "gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max"], 272_000],
     ["openai-codex", "gpt-6.3-astra", ["minimal", "low", "medium", "high", "xhigh", "max"], 272_000],
     ["google", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],

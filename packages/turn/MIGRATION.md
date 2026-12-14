@@ -28,20 +28,29 @@ their original context.
 
 Contributors: run `pnpm run clean` once after updating a checkout built before this change.
 
-## Unreleased GPT-6.3 Astra catalog backfill
+## Unreleased Pi 1.10.0 compatibility
 
-- `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra` now behave as
-  built-ins on the pinned Pi 1.9.0 without changing the Pi version or default
-  route. Existing config needs no migration. Each row matches that provider's
-  `gpt-6.2-astra` row apart from its id and name: effort ladder, 272K window and
-  `context1M` eligibility, $8/$40 pricing with the >272K whole-request tier.
-- This is a temporary gap backfill, not a catalog override: a native Pi row
-  with the same provider + id takes precedence. When upgrading Pi to a release
-  with both rows, remove `src/providers/pi/supplement.ts`, its hooks in
-  `builtin-models.ts` and `execution/pi/run.ts`, and the supplement tests.
-  GitHub Copilot and Azure rows are not added.
+- Pi AI and Pi Agent Core are exact-pinned to `1.10.0`, including fixture pins
+  and packed-consumer resolution. Agent Core's low-level run loop has not
+  changed; the mono-agent engine still owns admission, steering, and storage.
+- `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra` now come from Pi's
+  native catalog. The 0.31.0 backfill (`src/providers/pi/supplement.ts` and its
+  catalog and dispatch hooks) is removed. Existing config needs no migration:
+  model refs, effort ladders, the 272K window with `context1M` eligibility, and
+  $8/$40 pricing with the >272K whole-request tier are unchanged.
+- Pi also lists `azure:gpt-6.3-astra` natively. GitHub Copilot still has no
+  GPT-6.3 Astra row; mono-agent does not add one.
+- The catalog drops GitHub Copilot's `claude-fable-5`, `gemini-3.8-flash`,
+  `gemini-4-argon`, `kimi-k3` and `grok-4.6`, OpenCode's `flint-40b-free`
+  and `tinsel-alpha-free`, and older OpenRouter, Hugging Face, Radius and
+  Vercel AI Gateway models. Choose a current route explicitly; mono-agent does
+  not alias missing model IDs. `opencode-go:step-5` now offers `low` through
+  `max` effort instead of `none` through `high`; replace `none` or `minimal`
+  with `low`.
+- Anthropic OAuth requests keep Claude Code tool names by default; mono-agent
+  does not set Pi's new `claudeCodeToolNames` option.
 
-## Unreleased Pi 1.9.0 compatibility
+## Pi 1.9.0 compatibility (0.30.0)
 
 - Pi AI and Pi Agent Core are exact-pinned to `1.9.0`, including fixture pins
   and packed-consumer resolution. The low-level agent loop is unchanged;
@@ -322,7 +331,7 @@ The canonical adapter API is `resolveEngineTurnAdapter`,
 the optional resolver shares the same malformed-reference validation. Config,
 wire identifiers and the `"pi"` adapter id are unchanged.
 
-The runtime exact-pins Pi AI and Pi Agent Core at `1.9.0` (the terminal TUI
+The runtime exact-pins Pi AI and Pi Agent Core at `1.10.0` (the terminal TUI
 renderer is retired, so no Pi TUI pin remains). Pi Core removed its high-level
 harness. The Pi provider glue uses the runtime-owned engine for model-run admission,
 steering, journal/storage and compaction over upstream `runAgentLoop`; provider
@@ -1121,7 +1130,7 @@ falls back to its own env vars, exactly as returning `undefined` from the old ho
 did). **No host action needed** — `resolvePiApiKey` behaves as before.
 
 Current dependency pins: **`@earendil-works/pi-ai` and
-`@earendil-works/pi-agent-core` are both `1.9.0`** (the initial Pi 0.80
+`@earendil-works/pi-agent-core` are both `1.10.0`** (the initial Pi 0.80
 migration landed at `0.80.5`, from `^0.79.1`). Pi 0.85's durable lane harness is
 adapted behind the runtime's existing public API. Pi 0.86 folds request prompts
 and tool declarations into the transcript's leading system message (providers
@@ -1208,7 +1217,7 @@ Worklab's runtime fork:
    `@earendil-works/pi-ai`, its separate Pi version constraint, and local copies
    of provider bridge code. Move tests off Pi's faux-provider helpers too; until
    that is complete, isolate the fixture or pin its development-only dependencies
-  to the exact Pi AI `1.9.0` and Pi Agent Core `1.9.0` compatibility pins
+  to the exact Pi AI `1.10.0` and Pi Agent Core `1.10.0` compatibility pins
    rather than floating ranges. Do not restore the
    removed `pi-sdk.js` subpath.
 3. **Use the public Pi surfaces.** Run models through
@@ -1216,7 +1225,7 @@ Worklab's runtime fork:
    `listPiBuiltinModels`, `getPiBuiltinModel`,
    `reasoningLevelsForPiModel`, `resolvePiOAuthApiKey`, and `loginPiOAuth` for
    catalog and OAuth integration. Those façades keep Pi provider objects and the
-   exact Pi AI `1.9.0` and Pi Agent Core `1.9.0` compatibility pins inside the
+   exact Pi AI `1.10.0` and Pi Agent Core `1.10.0` compatibility pins inside the
    runtime and its engine dependency. OAuth login adapters
    must supply `onAuth`, `onDeviceCode`, `onPrompt`, and `onSelect`; the façade
    rejects an incomplete callback contract before starting provider login.

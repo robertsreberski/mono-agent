@@ -765,9 +765,11 @@ describe("pi-native AgentHarness bridge", () => {
     ["anthropic", "claude-opus-5-5", "medium"],
     ["openai-codex", "gpt-6-sol", "none"],
     ["openai-codex", "gpt-6-luna", "none"],
+    ["openai", "gpt-6.3-astra", "max"],
+    ["openai-codex", "gpt-6.3-astra", "max"],
   ])("resolves catalog %s:%s through the real run collection before auth", async (provider, model, effort) => {
-    // No injected model or collection: Pi's built-in run collection plus the
-    // upstream-first supplement registration must resolve this id. Isolate
+    // No injected model or collection: Pi's native built-in run collection
+    // must resolve this id. Isolate
     // Pi's entire ambient auth context, including
     // ANTHROPIC_AUTH_TOKEN and ANTHROPIC_OAUTH_TOKEN, not just the API key.
     // Pi 0.99.2 then probes workload identity federation, which stops at its

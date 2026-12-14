@@ -90,15 +90,12 @@ pricing and `context1M` eligibility. Sol costs $2/$10 and Astra $8/$40 per milli
 input/output tokens; above 272K prompt tokens, input/cache rates double and
 output is 1.5x for the whole request.
 
-`openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra` are available before
-Pi publishes them through a temporary mono-agent backfill of the pinned Pi
-1.9.0 catalog. Each row copies GPT-6.2 Astra on the same provider, as Pi's
-upstream row does: the same effort levels (no `none`), 272K window with
-`context1M` eligibility, $8/$40 pricing with the same long-prompt tier, and the
-same sign-in. The routes appear in the web picker and guided setup and pass
-`doctor`/`validate`. A native Pi row with the same provider and model ID always
-takes precedence, and the backfill is deleted on the next Pi upgrade. GitHub
-Copilot and Azure do not get a GPT-6.3 Astra row.
+Pi 1.10.0 supplies `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`
+natively, with the same effort levels as GPT-6.2 Astra on each provider (no
+`none`), a 272K window with `context1M` eligibility, $8/$40 pricing with the
+same long-prompt tier, and the same sign-in. The routes appear in the web
+picker and guided setup and pass `doctor`/`validate`. Pi also lists
+`azure:gpt-6.3-astra`; GitHub Copilot has no GPT-6.3 Astra row.
 
 OpenCode Go offers these routes with text and image input through Pi:
 
@@ -108,7 +105,7 @@ OpenCode Go offers these routes with text and image input through Pi:
 | `opencode-go:minimax-m4` | `none`, `minimal`, `low`, `medium`, `high` | 1,000,000 / 262,144 |
 | `opencode-go:subq-savant-1.4-free` | `low`, `high`, `max` | 4,194,304 / 4,194,304 |
 
-All three rows are native to Pi 1.9.0. MiniMax M4 uses Anthropic Messages;
+All three rows are native to Pi. MiniMax M4 uses Anthropic Messages;
 if an existing route selects `xhigh` or `max`, choose `high` instead. SubQ
 Savant uses OpenAI Responses without explicit prompt-cache keys or extended
 retention. It is free and in beta but does not offer zero data retention:

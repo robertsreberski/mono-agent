@@ -1,6 +1,5 @@
 import { type Api, type Model, type MutableModels } from "@earendil-works/pi-ai";
 import { getBuiltinModel, getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
-import { getPiSupplementModel, missingPiSupplementModels } from "./supplement.js";
 
 // Pi publishes catalog data for Google AI Ultra but does not register it in
 // builtinProviders(). It needs an app-owned OAuth client. Do not advertise a
@@ -22,19 +21,14 @@ function withModelCachePolicy(model: Model<Api>): Model<Api> {
 export function getPiCatalogModel(provider: string, id: string): Model<Api> | undefined {
   if (provider === unregisteredProvider) return undefined;
   // Pi's literal overload is for static pairs; dynamic lookup may miss.
-  // Temporary backfill rows apply only after the upstream lookup misses.
-  const model = (getBuiltinModel as (provider: string, id: string) => Model<Api> | undefined)(provider, id)
-    ?? getPiSupplementModel(provider, id);
+  const model = (getBuiltinModel as (provider: string, id: string) => Model<Api> | undefined)(provider, id);
   return model === undefined ? undefined : withModelCachePolicy(model);
 }
 
 export function listPiCatalogModels(provider: string): Model<Api>[] {
   if (provider === unregisteredProvider) return [];
   const native = getBuiltinModels(provider as BuiltinProvider);
-  if (provider === "opencode-go") return native.map(withModelCachePolicy);
-  // Keep Pi's order; append only temporary backfill rows Pi does not ship.
-  const missing = missingPiSupplementModels(provider, native);
-  return missing.length === 0 ? native : [...native, ...missing];
+  return provider === "opencode-go" ? native.map(withModelCachePolicy) : native;
 }
 
 /** Apply the same cache policy to the built-in collection used for dispatch. */
