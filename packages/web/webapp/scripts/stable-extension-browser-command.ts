@@ -565,7 +565,12 @@ export const checkStableExtensionReload: BrowserCommand<[]> = async (context) =>
     const relayBeforeStop = (await relay()).extension?.connectedAt;
     assert.ok(relayBeforeStop);
     const stopper = await target.newCDPSession(panelB.page);
-    try { await stopper.send("ServiceWorker.stopAllWorkers"); } finally { await stopper.detach(); }
+    try {
+      await stopper.send("ServiceWorker.enable");
+      await stopper.send("ServiceWorker.stopAllWorkers");
+    } finally {
+      await stopper.detach();
+    }
     const suspension = await until("the panel to suspend and resume", async () => {
       const seen = await panelB.page.evaluate(() => window.monoAgentTransient()) as { seen: boolean[]; loads: number; blocked: boolean };
       const state = await panelState(panelB.page);
