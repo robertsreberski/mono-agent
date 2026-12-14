@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, cp, link, lstat, mkdir, readdir, readFile, rename, rm, symlink, truncate, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -9,7 +11,7 @@ import * as identity from "../browser-extension-build.js";
 import { EXTENSION_BUILD_PLACEHOLDER, extensionBuildRecord, stampExtensionBuild } from "../browser-extension-build.js";
 import { CHROME_EXTENSION_MANIFEST_KEY } from "../browser-extension.js";
 import {
-  publishStableExtension, stableRootManifest, STABLE_EXTENSION_MAX_BUILDS,
+  PUBLICATION_LOCK_SQL, publishStableExtension, stableRootManifest, STABLE_EXTENSION_MAX_BUILDS,
   type ExtensionPublicationAuthority, type PublicationStep, type PublishStableExtensionOptions,
 } from "../browser-extension-publisher.js";
 import { temporaryRoot } from "./helpers.js";
@@ -279,32 +281,32 @@ describe("interrupted publications", () => {
     expect(again).toEqual(at === "pointer-renamed" ? { status: "current", build: b.build } : expect.objectContaining({ status: "published", build: b.build }));
     expect((await readFile(join(f.stable, "manifest.json"))).equals(pointerB)).toBe(true);
     expect(await readdir(f.stable)).toEqual(["b", "manifest.json"]);
-    expect((await readdir(join(f.stable, "b"))).sort()).toEqual([a.build, b.build].sort());
+    expect((await readdir(join(f.stable, "b"))).filter((name) => at !== "staging-file" || !name.startsWith(".staging-")).sort()).toEqual([a.build, b.build].sort());
     expect(await filesOf(join(f.stable, "b", b.build))).toEqual(await filesOf(b.dir));
     expect(await tree(join(f.stable, "b", a.build))).toEqual(copyOfA);
-    expect(await record(f.state)).toMatchObject({ pointer: { build: b.build }, pending: null, leftovers: [] });
+    // Mid-copy, which files are its own is not recorded yet: that staging stays, counted, never deleted.
+    const leftovers = at === "staging-file" ? [{ name: expect.stringMatching(/^\.staging-/u), bytes: expect.any(Number) }] : [];
+    expect(await record(f.state)).toMatchObject({ pointer: { build: b.build }, pending: null, leftovers });
   });
 
-  it("removes a half-written file of its own staging, but leaves a staging file someone changed and counts it", async () => {
+  it.each([
+    ["half written (a prefix of its bytes is no proof it is unchanged)", async (path: string) => { await truncate(path, 10); }],
+    ["changed", async (path: string) => { await writeFile(path, "// not what was written\n"); }],
+    ["replaced by another file with the same bytes", async (path: string) => {
+      const bytes = await readFile(path);
+      await unlink(path);
+      await writeFile(path, bytes, { mode: 0o600 });
+    }],
+  ])("leaves an interrupted staging with a file %s where it is, counts it, and publishes anyway", async (_label, change) => {
     const f = await fixture();
     const a = await f.build("a");
-    const stop = (at: PublicationStep) => (step: PublicationStep) => { if (step === at) throw new Error("stopped"); };
-    await f.publish(a.dir, { interrupt: stop("staging-written") });
-    const pending = (await record(f.state)).pending as { staging: string };
-    const staging = join(f.stable, "b", pending.staging);
-    // A crash mid-write: a byte-exact prefix of the intended file.
-    await truncate(join(staging, "background.js"), 10);
+    await f.publish(a.dir, { interrupt: (step) => { if (step === "staging-written") throw new Error("stopped"); } });
+    const staging = ((await record(f.state)).pending as { staging: string }).staging;
+    await change(join(f.stable, "b", staging, "background.js"));
+    const before = await tree(join(f.stable, "b", staging));
     expect(await f.publish(a.dir)).toEqual({ status: "published", build: a.build, staged: true });
-    expect(await exists(staging)).toBe(false);
-
-    const b = await f.build("b");
-    await f.publish(b.dir, { interrupt: stop("staging-written") });
-    const second = join(f.stable, "b", ((await record(f.state)).pending as { staging: string }).staging);
-    await writeFile(join(second, "content.js"), "// not what was written\n");
-    expect(await f.publish(b.dir)).toEqual({ status: "published", build: b.build, staged: true });
-    expect(await readFile(join(second, "content.js"), "utf8")).toBe("// not what was written\n");
-    expect((await record(f.state)).leftovers).toEqual([{ name: ((await record(f.state)).leftovers[0] as { name: string }).name, bytes: expect.any(Number) }]);
-    expect(((await record(f.state)).leftovers[0] as { name: string }).name).toBe(second.split("/").at(-1));
+    expect(await tree(join(f.stable, "b", staging))).toEqual(before);
+    expect((await record(f.state)).leftovers).toEqual([{ name: staging, bytes: expect.any(Number) }]);
   });
 
   it("stops, keeping what it knows, when the pointer of an interrupted change was replaced by someone else", async () => {
@@ -320,13 +322,19 @@ describe("interrupted publications", () => {
     expect((await readdir(join(f.stable, "b"))).sort()).toEqual([a.build, b.build].sort());
   });
 
-  it("is not stopped by its own record update that a crash left half written", async () => {
+  it("leaves record updates a crash interrupted where they are, and stops before there are too many", async () => {
     const f = await fixture();
     const a = await f.build("a");
     await f.publish(a.dir);
-    await writeFile(join(f.state, "record.json.next"), "{\"schema\":1,", { mode: 0o600 });
+    const temps = Array.from({ length: 8 }, (_, index) => join(f.state, `record.json.${index.toString(16).padStart(32, "0")}.tmp`));
+    for (const temp of temps) await writeFile(temp, "{\"schema\":1,", { mode: 0o600 });
     const b = await f.build("b");
     expect(await f.publish(b.dir)).toMatchObject({ status: "published", build: b.build });
+    for (const temp of temps) expect(await readFile(temp, "utf8")).toBe("{\"schema\":1,");
+    await writeFile(join(f.state, `record.json.${"f".repeat(32)}.tmp`), "{", { mode: 0o600 });
+    const before = await tree(f.home);
+    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "retention_full" });
+    expect(await tree(f.home)).toEqual(before);
   });
 
   it("lets one publication at a time change the folder; another waits its turn as busy", async () => {
@@ -368,20 +376,23 @@ describe("what is not this publisher's", () => {
     expect(await tree(f.stable)).toEqual(before);
   });
 
-  it("never writes over a build directory it did not record, even one with the same bytes, and leaves other entries in b/ alone", async () => {
+  it.each([
+    ["a build directory it did not record, even with the same bytes", async (f: Fixture, b: { dir: string; build: string }) => {
+      await mkdir(join(f.stable, "b", b.build));
+      for (const name of await readdir(b.dir)) await writeFile(join(f.stable, "b", b.build, name), await readFile(join(b.dir, name)));
+    }],
+    ["another entry in b/", async (f: Fixture) => { await writeFile(join(f.stable, "b", "notes.txt"), "the user's notes"); }],
+    ["another entry in the folder", async (f: Fixture) => { await writeFile(join(f.stable, "notes.txt"), "the user's notes"); }],
+    ["another entry in its private state", async (f: Fixture) => { await writeFile(join(f.state, "record.json.next"), "fictional marker", { mode: 0o600 }); }],
+  ])("stops at %s and leaves everything as it is", async (_label, add) => {
     const f = await fixture();
     const a = await f.build("a");
     const b = await f.build("b");
     await f.publish(a.dir);
-    await writeFile(join(f.stable, "b", "notes.txt"), "the user's notes");
-    await mkdir(join(f.stable, "b", b.build));
-    for (const name of await readdir(b.dir)) await writeFile(join(f.stable, "b", b.build, name), await readFile(join(b.dir, name)));
-    const before = await tree(f.stable);
-    expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "foreign_build" });
-    expect(await tree(f.stable)).toEqual(before);
-    const c = await f.build("c");
-    expect(await f.publish(c.dir)).toMatchObject({ status: "published", build: c.build });
-    expect(await readFile(join(f.stable, "b", "notes.txt"), "utf8")).toBe("the user's notes");
+    await add(f, b);
+    const before = await tree(f.home);
+    expect((await f.publish(b.dir) as { reason?: string }).reason).toBe("foreign_entry");
+    expect(await tree(f.home)).toEqual(before);
   });
 });
 
@@ -430,6 +441,27 @@ describe("drift", () => {
     await mkdir(f.stable, { mode: 0o700 });
     expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "root_replaced" });
     expect(await readdir(f.stable)).toEqual([]);
+  });
+
+  it("neither recreates nor adopts a recorded folder that is gone, and says so", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await f.publish(a.dir);
+    await rm(f.stable, { recursive: true });
+    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "root_missing" });
+    expect(await exists(f.stable)).toBe(false);
+    await mkdir(join(f.stable, "b"), { recursive: true, mode: 0o700 });
+    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "root_replaced" });
+  });
+
+  it("refuses a pointer that is gone instead of writing a new one over the gap", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    await rm(join(f.stable, "manifest.json"));
+    expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "pointer_missing" });
+    expect(await readdir(f.stable)).toEqual(["b"]);
   });
 
   it("refuses a record it did not write, and changes nothing", async () => {
@@ -481,21 +513,267 @@ describe("unsafe paths", () => {
     expect(await readdir(target)).toEqual([]);
   });
 
-  it("refuses group-writable directories it would write in, and links among its own files", async () => {
+  it("refuses group-writable directories it would write in", async () => {
     const f = await fixture();
     const a = await f.build("a");
-    const b = await f.build("b");
     await mkdir(join(f.home, ".mono-agent"), { mode: 0o700 });
     await chmod(join(f.home, ".mono-agent"), 0o775);
     expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "unsafe_path" });
-    await chmod(join(f.home, ".mono-agent"), 0o700);
+    expect(await readdir(join(f.home, ".mono-agent"))).toEqual([]);
+  });
+});
+
+describe("its own private state", () => {
+  it.each([
+    ["a link to a file elsewhere", async (path: string, outside: string) => { await symlink(outside, path); }],
+    ["someone's SQLite database", async (path: string) => {
+      const database = new DatabaseSync(path);
+      database.exec("CREATE TABLE notes (text TEXT); INSERT INTO notes VALUES ('fictional note');");
+      database.close();
+    }],
+  ])("never locks or writes %s found where its lock belongs", async (_label, place) => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await mkdir(f.state, { recursive: true, mode: 0o700 });
+    const outside = join(f.base, "outside.db");
+    await writeFile(outside, "fictional bytes");
+    await place(join(f.state, "lock.sqlite"), outside);
+    const before = await tree(f.home);
+    const outsideBefore = await readFile(outside);
+    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "foreign_entry" });
+    expect(await tree(f.home)).toEqual(before);
+    expect((await readFile(outside)).equals(outsideBefore)).toBe(true);
+  });
+
+  it("leaves a journal next to its lock alone instead of letting SQLite replay or remove it", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
     await f.publish(a.dir);
-    const outside = join(f.base, "outside.json");
-    await writeFile(outside, "{}");
-    await rm(join(f.state, "record.json.next"), { force: true });
-    await symlink(outside, join(f.state, "record.json.next"));
-    expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "unsafe_path" });
-    expect(await readFile(outside, "utf8")).toBe("{}");
+    await writeFile(join(f.state, "lock.sqlite-journal"), "fictional journal bytes");
+    const before = await tree(f.home);
+    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "foreign_entry" });
+    expect(await tree(f.home)).toEqual(before);
+  });
+
+  it("never writes its lock: it stays an empty file with nothing beside it", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    await f.publish(b.dir);
+    expect((await lstat(join(f.state, "lock.sqlite"))).size).toBe(0);
+    expect(await readdir(f.state)).toEqual(["lock.sqlite", "record.json"]);
+  });
+
+  it("stops, without overwriting it, when its record changes while it publishes", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    const edited = "{\"fictional\":\"edit\"}\n";
+    const outcome = await f.publish(b.dir, { interrupt: async (step) => {
+      if (step === "staging-written") await writeFile(join(f.state, "record.json"), edited);
+    } });
+    expect(outcome).toEqual({ status: "refused", reason: "record_changed" });
+    expect(await readFile(join(f.state, "record.json"), "utf8")).toBe(edited);
+    expect((await readFile(join(f.stable, "manifest.json"))).equals(await pointerFor(a.dir, a.build))).toBe(true);
+  });
+});
+
+describe("what it is about to rename", () => {
+  const temp = async (f: Fixture): Promise<string> => join(f.stable, (await readdir(f.stable)).find((name) => name.startsWith("manifest.json.tmp-"))!);
+
+  it.each([
+    ["its bytes changed", async (path: string) => { await writeFile(path, "{\"fictional\":\"change\"}\n"); }],
+    ["it was replaced by a link", async (path: string, f: Fixture) => {
+      const bytes = await readFile(path);
+      await writeFile(join(f.base, "elsewhere.json"), bytes);
+      await unlink(path);
+      await symlink(join(f.base, "elsewhere.json"), path);
+    }],
+    ["it gained a second link", async (path: string, f: Fixture) => { await link(path, join(f.base, "second-link.json")); }],
+    ["it was replaced by a file with the same bytes", async (path: string) => {
+      const bytes = await readFile(path);
+      await unlink(path);
+      await writeFile(path, bytes, { mode: 0o600 });
+    }],
+  ])("never renames a pointer temp after %s, and the next publication goes on without it", async (_label, change) => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    const pointerA = await readFile(join(f.stable, "manifest.json"));
+    let changed = "";
+    const outcome = await f.publish(b.dir, { interrupt: async (step) => {
+      if (step !== "pointer-written") return;
+      changed = await temp(f);
+      await change(changed, f);
+    } });
+    expect(outcome).toEqual({ status: "refused", reason: "staging_mismatch" });
+    expect((await readFile(join(f.stable, "manifest.json"))).equals(pointerA)).toBe(true);
+    const left = await tree(f.stable);
+    // The changed temp is not this publisher's any more: it stays, counted, and the next publication uses a new one.
+    expect(await f.publish(b.dir)).toEqual({ status: "published", build: b.build, staged: false });
+    expect((await readFile(join(f.stable, "manifest.json"))).equals(await pointerFor(b.dir, b.build))).toBe(true);
+    expect((await tree(f.stable))[changed.split("/").at(-1)!]).toBe(left[changed.split("/").at(-1)!]);
+    expect((await record(f.state)).leftovers).toEqual([{ name: changed.split("/").at(-1), bytes: expect.any(Number) }]);
+  });
+
+  it.each([
+    ["a file changed", async (dir: string) => { await writeFile(join(dir, "content.js"), "// changed\n"); }],
+    ["a file added", async (dir: string) => { await writeFile(join(dir, "extra.js"), "// added\n", { mode: 0o600 }); }],
+    ["a file replaced by a link", async (dir: string, f: Fixture) => {
+      await writeFile(join(f.base, "content.js"), await readFile(join(dir, "content.js")));
+      await unlink(join(dir, "content.js"));
+      await symlink(join(f.base, "content.js"), join(dir, "content.js"));
+    }],
+  ])("never renames a staged build after %s", async (_label, change) => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    const pointerA = await readFile(join(f.stable, "manifest.json"));
+    const outcome = await f.publish(b.dir, { interrupt: async (step) => {
+      if (step !== "staging-written") return;
+      await change(join(f.stable, "b", ((await record(f.state)).pending as { staging: string }).staging), f);
+    } });
+    expect(outcome).toEqual({ status: "refused", reason: "staging_mismatch" });
+    expect(await exists(join(f.stable, "b", b.build))).toBe(false);
+    expect((await readFile(join(f.stable, "manifest.json"))).equals(pointerA)).toBe(true);
+  });
+
+  it("does not claim a publication it cannot read back", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    const outcome = await f.publish(b.dir, { interrupt: async (step) => {
+      if (step === "pointer-renamed") await writeFile(join(f.stable, "manifest.json"), "{\"fictional\":\"race\"}\n");
+    } });
+    expect(outcome).toEqual({ status: "uncertain", build: b.build });
+    expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "pointer_modified" });
+  });
+});
+
+describe("a tree that is not the recorded one", () => {
+  it.each([
+    ["the folder", (f: Fixture) => f.stable],
+    ["its private state", (f: Fixture) => f.state],
+  ])("recovers nothing in a copy of %s made under another inode", async (_label, which) => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await f.publish(a.dir, { interrupt: (step) => { if (step === "staging-written") throw new Error("stopped"); } });
+    const path = which(f);
+    await rename(path, join(f.base, "original"));
+    await cp(join(f.base, "original"), path, { recursive: true, preserveTimestamps: true });
+    const before = await tree(f.home);
+    expect(await f.publish(a.dir)).toEqual({ status: "refused", reason: "root_replaced" });
+    expect(await tree(f.home)).toEqual(before);
+  });
+});
+
+describe("the publication authority on an existing installation", () => {
+  it("changes nothing, records nothing and reports nothing current without it", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    await f.publish(b.dir, { interrupt: (step) => { if (step === "pointer-written") throw new Error("stopped"); } });
+    const before = await tree(f.home);
+    const recordBefore = await lstat(join(f.state, "record.json"));
+    f.authority.valid = false;
+    for (const source of [a.dir, b.dir]) expect(await f.publish(source)).toEqual({ status: "refused", reason: "authority_lost" });
+    expect(await tree(f.home)).toEqual(before);
+    expect((await lstat(join(f.state, "record.json"))).ino).toBe(recordBefore.ino);
+  });
+
+  it("asks it on entry, before taking the lock or reading its state, and again before saying the build is current", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    await f.publish(a.dir);
+    const lockFree: boolean[] = [];
+    let calls = 0;
+    const probing = {
+      home: f.home,
+      async confirm() {
+        calls += 1;
+        const database = new DatabaseSync(join(f.state, "lock.sqlite"), { timeout: 0 });
+        try {
+          database.exec(PUBLICATION_LOCK_SQL);
+          database.exec("ROLLBACK");
+          lockFree.push(true);
+        } catch {
+          lockFree.push(false);
+        } finally {
+          database.close();
+        }
+        // Lost right after the first answer.
+        if (calls > 1) throw new Error("authority lost");
+      },
+    };
+    expect(await publishStableExtension({ source: a.dir, authority: probing })).toEqual({ status: "refused", reason: "authority_lost" });
+    expect(lockFree[0]).toBe(true);
+  });
+
+  it("asks it again before every change", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const writes: string[] = [];
+    let confirmations = 0;
+    const counted = { home: f.home, async confirm() { confirmations += 1; } };
+    await publishStableExtension({ source: a.dir, authority: counted, interrupt: (step) => { writes.push(`${step}@${String(confirmations)}`); } });
+    // One on entry, one per directory, lock, record update and rename; each step follows a fresh one.
+    expect(confirmations).toBeGreaterThanOrEqual(12);
+    const seen = writes.map((entry) => Number(entry.split("@")[1]));
+    expect(seen).toEqual([...seen].sort((left, right) => left - right));
+  });
+});
+
+describe("another process", () => {
+  /** A separate Node process taking the same lock the way the publisher does. */
+  function holder(state: string): { readonly locked: Promise<string>; stop(): void; kill(): Promise<void> } {
+    const script = `
+      const { DatabaseSync } = require("node:sqlite");
+      const database = new DatabaseSync(process.argv[1], { timeout: 0 });
+      try { database.exec(process.argv[2]); process.stdout.write("locked\\n"); }
+      catch { process.stdout.write("busy\\n"); process.exit(0); }
+      process.stdin.resume();
+      process.stdin.on("end", () => { database.exec("ROLLBACK"); database.close(); process.exit(0); });`;
+    const child = spawn(process.execPath, ["-e", script, join(state, "lock.sqlite"), PUBLICATION_LOCK_SQL], { stdio: ["pipe", "pipe", "inherit"] });
+    const locked = new Promise<string>((resolve) => { child.stdout.once("data", (data: Buffer) => resolve(data.toString().trim())); });
+    const exited = new Promise<void>((resolve) => { child.once("exit", () => resolve()); });
+    return { locked, stop: () => child.stdin.end(), kill: async () => { child.kill("SIGKILL"); await exited; } };
+  }
+
+  it("waits its turn while another process holds the lock, and goes on after that process dies", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    const other = holder(f.state);
+    expect(await other.locked).toBe("locked");
+    const before = await tree(f.home);
+    expect(await f.publish(b.dir)).toEqual({ status: "refused", reason: "busy" });
+    expect(await tree(f.home)).toEqual(before);
+    // A crash releases it: nothing to clean up or break.
+    await other.kill();
+    expect(await f.publish(b.dir)).toEqual({ status: "published", build: b.build, staged: true });
+  });
+
+  it("keeps another process out while it publishes", async () => {
+    const f = await fixture();
+    const a = await f.build("a");
+    const b = await f.build("b");
+    await f.publish(a.dir);
+    let other: ReturnType<typeof holder> | undefined;
+    let answer = "";
+    expect(await f.publish(b.dir, { interrupt: async (step) => {
+      if (step !== "staging-written") return;
+      other = holder(f.state);
+      answer = await other.locked;
+    } })).toEqual({ status: "published", build: b.build, staged: true });
+    expect(answer).toBe("busy");
+    other?.stop();
   });
 });
 
