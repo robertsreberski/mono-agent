@@ -86,6 +86,17 @@ describe("applyMessageDelta", () => {
     expect(readMessageDelta(delta({ ops: [{ op: "set", index: 0, part }] }))).toBeDefined();
   });
 
+  it("accepts branch provenance and validates task text on cache delta replay", () => {
+    const origin = { type: "branch-origin", origin: "agent", parentThreadId: "parent", forkedAt: "2027-01-04T09:00:00Z" } as const;
+    const task = { type: "branch-start", message: "Check the report.", approved: false, parentThreadId: "parent" } as const;
+    for (const part of [origin, { ...origin, anchorMessageId: "anchor" }, task]) {
+      const wire = delta({ ops: [{ op: "set", index: 0, part }] });
+      expect(readMessageDelta(wire)).toBeDefined();
+      expect(applyMessageDelta(message("m1"), wire).parts).toEqual([part]);
+    }
+    expect(readMessageDelta(delta({ ops: [{ op: "set", index: 0, part: { ...task, message: "x".repeat(4001) } }] }))).toBeUndefined();
+  });
+
   it("retains a scheduled wake marker across cache delta replay and rejects oversized messages", () => {
     const part = { type: "scheduled-wake", occurrenceId: "sample", scheduledAt: "2027-01-04T09:00:00Z",
       firedAt: "2027-01-04T09:00:01Z", timezone: "UTC", message: "Review the sample." } as const;

@@ -1745,6 +1745,31 @@ describe("WebStore", () => {
     reopened.close();
   });
 
+  it("does not elevate a host wake through a steer; typed and promoted owner turns still qualify", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    try {
+      store.replaceAgents([agent()]);
+      const threadId = store.createThread("agent-one").id;
+      const typed = store.beginTurn({ threadId, text: "Run the check", attachmentIds: [] });
+      expect(store.isOwnerConsoleTurn(threadId, typed.turnId)).toBe(true);
+      expect(store.isOwnerConsoleTurn(threadId, typed.turnId, typed.userMessageId)).toBe(true);
+      store.completeTurn(typed.turnId, "Checked");
+      const wake = store.beginAssistantTurn({ threadId, prompt: "Check progress" });
+      const applied = store.reserveLiveInput(threadId, "Use the short version");
+      store.markLiveInputApplied(applied.input.id);
+      expect(store.isOwnerConsoleTurn(threadId, wake.turnId)).toBe(false);
+      expect(store.isOwnerConsoleTurn(threadId, wake.turnId, applied.message.id)).toBe(false);
+      const queued = store.reserveLiveInput(threadId, "Follow up");
+      store.queueLiveInput(queued.input.id);
+      store.completeTurn(wake.turnId, "Finished");
+      const promoted = store.promoteNextQueuedLiveInput(threadId)!;
+      expect(store.isOwnerConsoleTurn(threadId, promoted.turnId)).toBe(true);
+      expect(store.isOwnerConsoleTurn(threadId, promoted.turnId, queued.message.id)).toBe(true);
+    } finally { store.close(); }
+  });
+
   it("promotes a queued follow-up with the idle thread's captured route", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

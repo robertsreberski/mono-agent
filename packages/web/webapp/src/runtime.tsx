@@ -164,6 +164,9 @@ const convertPart = (
       // tool-call part (those carry no nested calls). A named data part keeps
       // the whole group intact and lets it render as one disclosure.
       return { type: "data-subagent", data: jsonObject(part) };
+    case "branch-origin":
+    case "branch-start":
+      return null;
     case "process-job":
       return { type: "data-process-job", data: jsonObject(part) };
     case "scheduled-wake":

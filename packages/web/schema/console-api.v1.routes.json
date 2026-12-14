@@ -1130,6 +1130,61 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/threads/:id/branches",
+      "requestType": "NoBody",
+      "responseType": "ApiThreadPage",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/threads/:id/branches",
+      "requestType": "ApiCreateBranch",
+      "responseType": "ApiThread",
+      "successStatus": [
+        201
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/threads/:id/branch/context",
+      "requestType": "NoBody",
+      "responseType": "ApiBranchContext",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/threads/:id/branch/retry",
+      "requestType": "ApiRetryBranch",
+      "responseType": "ApiThread",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/threads/:id/branch/task",
+      "requestType": "ApiBranchTask",
+      "responseType": "ApiThread",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/threads/:id/wake-schedule",
       "requestType": "NoBody",
       "responseType": "ApiWakeSchedule",

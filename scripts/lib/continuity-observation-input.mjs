@@ -76,7 +76,9 @@ export function openSnapshot(path, role) {
       // 43 is the last layout these readers were built against; 47 adds only
       // tool payload references (bodies stay in a file never opened here).
       // 48 and 49 each add only a live_inputs column, outside this read projection.
-      if (version !== 43 && version !== 47 && version !== 48 && version !== 49) fail("UNSUPPORTED_WEB_SCHEMA");
+      // 50 adds branch columns on threads, branch_operations and indexes only;
+      // the selected thread fields and the exact messages layout are unchanged.
+      if (![43, 47, 48, 49, 50].includes(version)) fail("UNSUPPORTED_WEB_SCHEMA");
       assertColumns(db, "messages", { id: "TEXT", thread_id: "TEXT", turn_id: "TEXT", role: "TEXT", parts_json: "TEXT", created_at: "TEXT", updated_at: "TEXT", status: "TEXT", seq: "INTEGER", cron_suppressed: "INTEGER" }, true);
       if (version >= 47) {
         assertColumns(db, "tool_payload_refs", { message_id: "TEXT", digest: "TEXT" }, true);

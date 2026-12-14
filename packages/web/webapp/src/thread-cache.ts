@@ -540,6 +540,13 @@ const isMessagePart = (value: unknown): value is MessagePart => {
         && (part.attribution === undefined || isRunAttribution(part.attribution));
     case "process-job":
       return typeof part.job === "object" && part.job !== null;
+    case "branch-origin":
+      return text("parentThreadId") && (part.anchorMessageId === undefined || text("anchorMessageId")) && (part.origin === "user" || part.origin === "agent")
+        && text("forkedAt") && Number.isFinite(Date.parse(part.forkedAt as string))
+        && (part.initialMessage === undefined || (typeof part.initialMessage === "string" && part.initialMessage.length <= 4000));
+    case "branch-start":
+      return text("parentThreadId") && typeof part.approved === "boolean" && typeof part.message === "string"
+        && part.message.length > 0 && part.message.length <= 4000;
     case "scheduled-wake":
       return text("occurrenceId") && text("scheduledAt") && text("firedAt") && text("timezone")
         && (part.message === undefined || (text("message") && new TextEncoder().encode(part.message as string).length <= 1000));

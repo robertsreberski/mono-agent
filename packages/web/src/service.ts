@@ -22,7 +22,8 @@ import { detectLocalProvider } from "./local-provider-detection.js";
 import type { ProviderUsageId, ProviderUsageSnapshot, ProviderUsageHistoryQuery } from "@mono-agent/contracts";
 import type { WebCancelOrigin, WebExternalConversationChannel } from "./contracts.js";
 import { validateAgentLogo, type AgentLogo } from "./agent-logo.js";
-import type { ConsoleToolScope, ConsoleToolOperation, ExternalConsoleToolScope } from "./console-tools.js";
+import { assertBranchReady, type AgentBranchInput, type BranchDispatch, type BranchMode, type BranchSummaryStrategy, type CreateBranchInput } from "./branches.js";
+import type { WebConsoleToolScope, ConsoleToolScope, ConsoleToolOperation, ExternalConsoleToolScope } from "./console-tools.js";
 import type { ExternalConversationObservation } from "./external-conversations.js";
 import type { ExternalTurnContext } from "./store.js";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -112,6 +113,7 @@ import {
   type WebSkillRegistry,
   type WebProject,
   type WebProjectChangedPayload,
+  type WebBranchContext,
   type WebThread,
   type WebWakeSchedule,
   type WebWakeScheduleDefinition,
@@ -431,6 +433,7 @@ export interface WebServiceLogger {
 }
 
 export interface CreateWebServiceOptions extends WebStatePathOptions, DiscoverOperatorAgentsOptions {
+  readonly branchSummaryStrategy?: BranchSummaryStrategy;
   readonly fetchImpl?: typeof fetch;
   readonly managedSettings?: WebManagedSettingsController;
   /** Server-only voice configuration; false disables the optional owner-private voice.json. */
@@ -538,6 +541,8 @@ interface AskWatch {
 }
 
 interface AwaitingInput {
+  readonly parentThreadId: string | undefined;
+  readonly at: string;
   readonly turnId: string;
   readonly toolCallId: string;
   readonly interactionId: string;
@@ -654,6 +659,7 @@ export class WebService {
   private readonly activeTurns = new Map<string, ActiveTurn>();
   /** Threads with an in-flight manual compaction; wakes wait on the promise. */
   private readonly activeCompactions = new Map<string, Promise<unknown>>();
+  private readonly branchProgress = new Map<string, { progress?: AgentCompactionProgress }>();
   private readonly manualCompactionState = new Map<string, { startedAt: string; progress?: AgentCompactionProgress }>();
   private readonly activeLiveInputs = new Map<string, ActiveLiveInput>();
   private readonly drainingLiveInputThreads = new Set<string>();
@@ -760,6 +766,8 @@ export class WebService {
   ) {
     this.transcriptions = new WebTranscriptions(voice, options.transcriptionFetchImpl);
     this.store = store;
+    store.branchWaiting = id => this.waitingBranches(id);
+    store.onBranchChanged = id => this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
     store.onConversationMarker = ({ threadId, messageId, updatedAt }) => this.emit("message.changed", threadId, { messageId, updatedAt });
     this.lease = lease;
     this.options = options;
@@ -1395,7 +1403,140 @@ export class WebService {
     return this.decorateThreadDetail(detail, options);
   }
 
+  branchContext(id: string): WebBranchContext | undefined {
+    return this.store.branchContext(id);
+  }
+
+  listBranches(id: string): WebThread[] {
+    return this.store.listBranches(id).map(thread => this.projectThread(thread));
+  }
+
+  createBranch(parentThreadId: string, input: CreateBranchInput = {}): WebThread {
+    return this.branchCreated(this.store.createBranch(parentThreadId, input));
+  }
+
+  createAgentBranch(scope: WebConsoleToolScope, input: AgentBranchInput): WebThread {
+    this.assertConsoleToolTurn(scope);
+    return this.branchCreated(this.store.createAgentBranch(scope, input));
+  }
+
+  private branchCreated(thread: WebThread): WebThread {
+    this.emitStoredThread(thread.id, ["thread.changed", "threads.changed"]);
+    this.refreshMemberProject(thread);
+    this.dispatchBranchOperations();
+    return this.projectThread(this.store.getThread(thread.id)!);
+  }
+
+  retryBranch(id: string, mode: BranchMode): WebThread {
+    this.store.retryBranch(id, mode);
+    this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
+    this.dispatchBranchOperations();
+    return this.projectThread(this.store.getThread(id)!);
+  }
+
+  branchTaskAction(id: string, action: "start" | "cancel"): WebThread {
+    this.store.branchTaskAction(id, action);
+    this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
+    this.dispatchBranchStarts();
+    return this.projectThread(this.store.getThread(id)!);
+  }
+
+  /** Invoked after commit, on reconnect and from the wake timer. Only pending work is replayable. */
+  dispatchBranchOperations(): void {
+    if (this.stopped) return;
+    for (const { id, sourceId, mode } of this.store.pendingBranchDispatches()) {
+      const connection = this.connections.get(sourceId);
+      if (mode !== "empty" && !connection) continue;
+      const op = this.store.claimBranchDispatch(id);
+      if (!op) continue;
+      this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
+      void this.runBranchDispatch(op, connection).catch(error => {
+        this.options.logger?.error?.("Branch dispatch settlement failed.", { threadId: id, errorCode: errorCode(error) ?? "unknown" });
+      });
+    }
+    this.dispatchBranchStarts();
+  }
+
+  private async runBranchDispatch(op: BranchDispatch, connection?: AgentConnection): Promise<void> {
+    let sent = false;
+    try {
+      let summary;
+      if (op.mode === "summary") {
+        if (!this.options.branchSummaryStrategy) throw new WebConsoleError("branch_summary_unsupported", "Summary unavailable.", 409);
+        sent = true;
+        const current: { progress?: AgentCompactionProgress } = {};
+        this.branchProgress.set(op.threadId, current);
+        try {
+          const result = await this.options.branchSummaryStrategy.dispatch(op, progress => {
+            if (this.stopped || this.branchProgress.get(op.threadId) !== current) return;
+            current.progress = progress;
+            this.emitStoredThread(op.threadId, ["thread.changed"]);
+          });
+          if ("failure" in result) {
+            sent = false;
+            throw new WebConsoleError(result.failure, "Branch summary was refused.", 409);
+          }
+          summary = result;
+        } finally { this.branchProgress.delete(op.threadId); }
+      } else if (op.mode === "transcript") {
+        if (!connection || connection.info.contextImport?.version !== 1
+          || connection.info.contextImport.maxTextBytes < AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES) {
+          throw new WebConsoleError("context_import_unsupported", "Context import unavailable.", 409);
+        }
+        const preview = op.snapshotText === undefined && op.boundary.previewMarkerId
+          ? await this.getCompactionPreview(op.parentThreadId, op.boundary.previewMarkerId) : undefined;
+        if (this.stopped) return;
+        if (this.connections.get(op.sourceId)?.generation !== connection.generation) {
+          throw new WebConsoleError("agent_changed", "Agent changed during preparation.", 409);
+        }
+        const text = this.store.prepareBranchTranscript(op, preview?.text);
+        sent = true;
+        await connection.client.recordContextImport(`web:${op.threadId}`, text, op.idempotencyKey);
+      }
+      // Empty is intentionally a local no-op: importing invented text would not be empty.
+      if (!this.stopped) this.store.completeBranchDispatch(op.threadId, summary);
+    } catch (error) {
+      if (this.stopped) return;
+      // A strategy throw never proves non-commit. Only an explicit refusal
+      // above resets sent; context import has its own definitive error codes.
+      const refusedImport = op.mode === "transcript" && error instanceof WebConsoleError
+        && ["context_import_failed", "context_import_conflict", "context_import_unsupported"].includes(error.code);
+      if (sent && !refusedImport) this.store.failBranchDispatch(op.threadId, "outcome_unknown", "unknown");
+      else {
+        const known = refusedImport || error instanceof WebConsoleError && ["branch_summary_unsupported", "anchor_compacted",
+          "summary_failed", "summary_too_large", "summary_truncated", "compaction_preview_unavailable", "agent_changed", "no_branch_prose"].includes(error.code);
+        this.store.failBranchDispatch(op.threadId, known ? error.code : "snapshot_failed");
+      }
+    }
+    if (this.stopped) return;
+    this.emitStoredThread(op.threadId, ["thread.changed", "threads.changed"]);
+    this.dispatchBranchStarts();
+  }
+
+  private dispatchBranchStarts(): void {
+    if (this.stopped) return;
+    for (const id of this.store.expireBranchTasks()) this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
+    for (const { id, sourceId } of this.store.pendingBranchStarts()) {
+      const connection = this.connections.get(sourceId);
+      if (!connection || this.activeTurns.has(id) || this.hostWakeReservations.has(id)
+        || this.activeCompactions.has(id) || this.drainingLiveInputThreads.has(id)) continue;
+      try {
+        const claim = this.store.claimBranchStart(id, sourceId, () => !this.stopped && this.connections.get(sourceId) === connection,
+          this.resolveTurnSelection(id));
+        if (!claim) continue;
+        const { started, prompt } = claim;
+        this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
+        this.emit("message.changed", id, { messageId: started.assistantMessageId, updatedAt: started.thread.updatedAt });
+        this.emit("turn.changed", id, { turn: started.thread.runState });
+        this.detachTurn(id, this.launchTurn(started, connection.client, prompt, undefined, "branch").completion);
+      } catch (error) {
+        this.options.logger?.error?.("Branch task admission failed.", { threadId: id, errorCode: errorCode(error) ?? "unknown" });
+      }
+    }
+  }
+
   threadsPage(input: {
+    readonly tree?: boolean;
     readonly sourceId: string;
     readonly archived: boolean;
     readonly limit?: number;
@@ -1868,6 +2009,7 @@ export class WebService {
     const before = this.store.getThread(id);
     const thread = this.store.patchThread(id, patch);
     if (thread.archivedAt !== null) this.revalidateBrowserTurns();
+    if (patch.archived === false) this.dispatchBranchOperations();
     if (patch.tagIds !== undefined && before?.revision === thread.revision) return this.projectThread(thread);
     this.emitThread("thread.changed", { thread });
     this.emitThread("threads.changed", { thread });
@@ -1880,11 +2022,12 @@ export class WebService {
     return this.projectThread(thread);
   }
 
-  async deleteThread(id: string, options: { readonly emptyOnly?: boolean } = {}): Promise<void> {
+  async deleteThread(id: string, options: { readonly emptyOnly?: boolean } = {}): Promise<number> {
     const resolved = this.store.getThread(id)?.id;
     if (resolved === undefined) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
     const projectId = this.store.getThread(resolved)?.projectId ?? null;
-    if (this.activeTurns.has(resolved)) {
+    const children = this.store.listBranches(resolved);
+    if (this.activeTurns.has(resolved) || children.some(child => this.activeTurns.has(child.id))) {
       throw new WebConsoleError("turn_active", "Cancel the active turn before deleting this conversation.", 409);
     }
     const result = await this.store.deleteArchivedThread(resolved, options);
@@ -1894,9 +2037,12 @@ export class WebService {
         count: result.orphanedFiles,
       });
     }
-    this.emitThread("thread.changed", { threadId: resolved, removed: true });
-    this.emitThread("threads.changed", { threadId: resolved, removed: true });
+    for (const threadId of [resolved, ...children.map(child => child.id)]) {
+      this.emitThread("thread.changed", { threadId, removed: true });
+      this.emitThread("threads.changed", { threadId, removed: true });
+    }
     if (projectId !== null) this.refreshProject(projectId);
+    return children.length;
   }
 
   /** Shared entry point for settings and (later) persisted reply-part clicks. */
@@ -2989,6 +3135,7 @@ export class WebService {
     threadId = thread.id;
     if (thread.trigger?.kind === "cron") throw cronChannelReadOnlyError();
     const connection = this.connections.get(thread.sourceId);
+    assertBranchReady(thread);
     if (connection === undefined || !thread.canSend) {
       throw new WebConsoleError("agent_offline", "This agent is offline.", 409);
     }
@@ -3106,6 +3253,7 @@ export class WebService {
     const connection = this.connections.get(thread.sourceId);
     if (this.activeCompactions.has(threadId)) throw new WebConsoleError("compaction_busy", "Wait for compaction to finish.", 409);
     if (thread.trigger?.kind === "cron") throw cronChannelReadOnlyError();
+    assertBranchReady(thread);
     if (connection === undefined || !thread.canSend) {
       throw new WebConsoleError("agent_offline", "This agent is offline. The conversation remains available read-only.", 409);
     }
@@ -3191,6 +3339,7 @@ export class WebService {
     assertTurnTextWithinLimit(operatorText);
     if (thread.trigger?.kind === "cron") throw cronChannelReadOnlyError();
     const connection = this.connections.get(thread.sourceId);
+    assertBranchReady(thread);
     if (connection === undefined || !thread.canSend) {
       throw new WebConsoleError("agent_offline", "This agent is offline. The conversation remains available read-only.", 409);
     }
@@ -3283,7 +3432,7 @@ export class WebService {
       if (requestedEntry.computer === "off") activeTarget?.entry?.deny("computer");
     }
     if (claimed.created && started !== undefined) {
-      this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText, undefined, false, undefined, fence, entryFence).completion);
+      this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, quotedText, undefined, undefined, undefined, fence, entryFence).completion);
       this.emit("message.changed", threadId, { messageId: started.userMessageId, updatedAt: started.thread.updatedAt });
       this.emit("turn.changed", threadId, { turn: started.thread.runState });
       this.emitThread("threads.changed", { thread: started.thread });
@@ -3591,7 +3740,7 @@ export class WebService {
     operatorText: string,
     hostWakeDeliveryKey?: string,
     onAdmitted?: () => void,
-    scheduledWake = false,
+    nonOwner = false,
     ownerText?: string,
     hostWakeAttempt?: string,
     onRefusedBeforeDispatch?: () => void,
@@ -3614,6 +3763,7 @@ export class WebService {
     let operatorTurnFailure: unknown;
     let operatorTurnRejected = false;
     try {
+      assertTurnTextWithinLimit(operatorText);
       const attachmentBytes = started.attachments.reduce((total, attachment) => total + attachment.sizeBytes, 0);
       releaseAttachmentBudget = await this.attachmentTurnBudget.acquire(attachmentBytes, controller.signal);
       const reads = started.attachments.map(async (attachment) => this.toAgentAttachment(attachment));
@@ -3627,7 +3777,7 @@ export class WebService {
         throw error;
       }) : preparation);
       if (browser && (!browser.live || !this.currentBrowserFence(browser.fence)
-        || this.activeTurns.get(started.thread.id)?.browser !== browser || hostWakeDeliveryKey !== undefined || scheduledWake
+        || this.activeTurns.get(started.thread.id)?.browser !== browser || hostWakeDeliveryKey !== undefined || nonOwner
         || this.clientConnectionGeneration.get(client) !== browser.fence.generation)) throw dispatchUnavailable(browser.fence);
       const agent = this.store.getAgent(started.thread.sourceId);
       // Queued selections retain intent, but capability can disappear while waiting.
@@ -3645,11 +3795,11 @@ export class WebService {
       // webhook channels stay excluded here and in `assertConsoleToolTurn`.
       const consoleTools = started.thread.trigger === undefined;
       if (consoleTools) this.consoleToolTurns.add(started.turnId);
-      if (consoleTools && !scheduledWake && hostWakeDeliveryKey === undefined
+      if (consoleTools && !nonOwner && hostWakeDeliveryKey === undefined
         && ownerText !== undefined && "userMessageId" in started) {
         this.agentLogoTurns.add(started.turnId);
       }
-      if (hostWakeDeliveryKey !== undefined && !scheduledWake) {
+      if (hostWakeDeliveryKey !== undefined) {
         // Attachment preparation yields: re-check the exact wake claim and
         // connection immediately before dispatch, not just before launchTurn.
         const connection = this.connections.get(started.thread.sourceId);
@@ -3665,13 +3815,13 @@ export class WebService {
       }
       if (browser) this.browserDispatch({ sourceId: started.thread.sourceId, threadId: started.thread.id, turnId: started.turnId });
       // Eligibility can lapse while attachments load: the turn then runs unarmed.
-      const armed = entry !== undefined && !entry.closed && hostWakeDeliveryKey === undefined && !scheduledWake
+      const armed = entry !== undefined && !entry.closed && hostWakeDeliveryKey === undefined && !nonOwner
         && ownerText !== undefined && "userMessageId" in started && started.thread.trigger === undefined
         && this.activeTurns.get(started.thread.id)?.entry === entry && this.clientConnectionGeneration.get(client) === entry.fence.generation
         && this.currentEntryFence(entry.fence);
       if (entry && !armed) entry.close();
       const interruptionContext = this.store.markTurnDispatchStarted(started.turnId, this.clientProcessGeneration.get(client),
-        !scheduledWake && hostWakeDeliveryKey === undefined && "userMessageId" in started);
+        !nonOwner && hostWakeDeliveryKey === undefined && "userMessageId" in started);
       if (interruptionContext) operatorText += `\n\n${interruptionContext}`;
       let response;
       try {
@@ -3687,11 +3837,11 @@ export class WebService {
             threadId: started.thread.id,
             turnId: started.turnId,
             // Persisted inbound message identity, independent of run/HTTP attempt.
-            ...(!scheduledWake && hostWakeDeliveryKey === undefined && ownerText !== undefined && "userMessageId" in started
+            ...(!nonOwner && hostWakeDeliveryKey === undefined && ownerText !== undefined && "userMessageId" in started
               ? { userMessageId: started.userMessageId } : {}),
             // Host-only unprefixed owner text for memory; the dispatched text
             // still includes project context, tags and conversation markers.
-            ...(!scheduledWake && hostWakeDeliveryKey === undefined && ownerText !== undefined ? { ownerText } : {}),
+            ...(!nonOwner && hostWakeDeliveryKey === undefined && ownerText !== undefined ? { ownerText } : {}),
             ...modelMetadata,
             ...(consoleTools ? { consoleProjects: { schema: 1 } } : {}),
             ...(this.agentLogoTurns.has(started.turnId) ? { agentLogo: { schema: 1 } } : {}),
@@ -3700,7 +3850,7 @@ export class WebService {
             ...(browser?.fence.computer ? { computerUse: { schema: 1 } } : {}),
             // A hint, never authorization. Matches the envelope's bits exactly.
             ...(armed ? { agentEntry: entry.hint() } : {}),
-            ...(!scheduledWake && hostWakeDeliveryKey === undefined && this.store.canApplyAgentTitle(started.thread.id)
+            ...(!nonOwner && hostWakeDeliveryKey === undefined && this.store.canApplyAgentTitle(started.thread.id)
               ? { conversationTitle: { schema: 1, writable: true } }
               : {}),
           },
@@ -3711,7 +3861,7 @@ export class WebService {
         onFrame: (frame) => {
           if (browser && (!browser.bound || !browser.live)) return;
           this.observeAskUserFrame(started.thread.id, started.turnId, frame);
-          this.observeConversationTitleFrame(started.thread.id, started.turnId, frame);
+          if (!nonOwner) this.observeConversationTitleFrame(started.thread.id, started.turnId, frame);
           coalescer.push(frame);
         },
         ...(onAdmitted === undefined || browser ? {} : { onAdmitted }),
@@ -3842,19 +3992,20 @@ export class WebService {
     client: OperatorClient,
     operatorText: string,
     hostWakeDeliveryKey?: string,
-    scheduledWake = false,
+    hostTurn?: "scheduled" | "branch",
     hostWakeAttempt?: string,
     fence?: BrowserFence,
     entryFence?: AgentEntryFence,
   ): { readonly completion: Promise<void>; readonly admitted: Promise<boolean>; readonly refusedBeforeDispatch: () => boolean } {
+    const nonOwner = hostTurn !== undefined || hostWakeDeliveryKey !== undefined || !("userMessageId" in started);
     const rawOwnerText = operatorText;
-    operatorText = withProjectContext(operatorText, this.projectContextForThread(started.thread.id), this.store.conversationMarkersForTurn(started.turnId));
-    const ownerText = operatorText === rawOwnerText ? rawOwnerText : neutraliseProjectContext(rawOwnerText);
+    operatorText = withProjectContext(operatorText, this.projectContextForThread(started.thread.id), this.store.conversationMarkersForTurn(started.turnId), started.branchHeader);
+    const ownerText = nonOwner ? undefined : operatorText === rawOwnerText ? rawOwnerText : neutraliseProjectContext(rawOwnerText);
     const threadId = started.thread.id;
     const controller = new AbortController();
     const browser = fence ? new BrowserDispatch(fence, started.turnId,
       "userMessageId" in started ? started.userMessageId : "", controller, this.browserRelay) : undefined;
-    const entry = entryFence && entryFence.threadId === threadId && "userMessageId" in started && hostWakeDeliveryKey === undefined && !scheduledWake
+    const entry = entryFence && entryFence.threadId === threadId && "userMessageId" in started && hostWakeDeliveryKey === undefined && !nonOwner
       ? new AgentEntry(entryFence, started.turnId, started.userMessageId, () => { this.emitAgentAccess(threadId); }, () => ++this.agentAccessRevision, this.browserRelay)
       : undefined;
     let resolveAdmitted!: (admitted: boolean) => void;
@@ -3866,8 +4017,14 @@ export class WebService {
       controller,
       operatorText,
       hostWakeDeliveryKey,
-      () => { resolveAdmitted(true); },
-      scheduledWake,
+      () => {
+        resolveAdmitted(true);
+        if (hostTurn === "branch" && !this.stopped) {
+          this.store.markBranchAdmitted(started.turnId);
+          this.emitStoredThread(threadId, ["thread.changed", "threads.changed"]);
+        }
+      },
+      nonOwner,
       ownerText,
       hostWakeAttempt,
       () => { refusedBeforeDispatch = true; },
@@ -3889,7 +4046,7 @@ export class WebService {
         }, SETTLED_TURN_LIVE_INPUT_GRACE_MS);
         input.graceTimer.unref();
       }
-      if (scheduledWake) {
+      if (hostTurn === "scheduled") {
         try {
           if (this.store.finishWake(started.turnId) !== null) this.emitWakeThread(threadId);
         } catch (error) {
@@ -3898,6 +4055,7 @@ export class WebService {
           });
         }
       }
+      this.dispatchBranchOperations();
       if (!this.stopped && !this.hostWakeReservations.has(threadId)) {
         void this.drainQueuedLiveInputs(threadId);
         this.dispatchWake(threadId);
@@ -4074,7 +4232,7 @@ export class WebService {
         }
         // Resolved anew: the queued text was stored unprefixed, and the
         // membership or context may have changed while it waited.
-        const operatorText = withProjectContext(started.text, this.projectContextForThread(threadId), this.store.conversationMarkersForTurn(started.turnId));
+        const operatorText = withProjectContext(started.text, this.projectContextForThread(threadId), this.store.conversationMarkersForTurn(started.turnId), started.branchHeader);
         if (operatorText.length > WEB_MAX_TURN_TEXT_CHARACTERS) {
           // Never dispatch an over-limit turn, and never throw into the void
           // drain: the promoted turn settles on the launch-failure path, which
@@ -4082,7 +4240,7 @@ export class WebService {
           this.failTurnBeforeDispatch(threadId, started.turnId, operatorText.length);
           continue;
         }
-        this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, started.text, undefined, false, undefined, fence, entryFence).completion);
+        this.detachTurn(started.thread.id, this.launchTurn(started, connection.client, started.text, undefined, undefined, undefined, fence, entryFence).completion);
         // BOTH rows. `promoteNextQueuedLiveInput` rewrites the queued operator
         // message (its live-input status becomes "applied") as well as opening
         // the assistant row, and a console that heard only about the second was
@@ -4377,7 +4535,7 @@ export class WebService {
         refreshedConnection.client,
         input.wakePrompt,
         input.deliveryKey,
-        false,
+        undefined,
         attemptToken,
       );
       // Receipt ownership moves to the durable turn below. The turn remains
@@ -5104,6 +5262,7 @@ export class WebService {
   /** Indexed due scan; sync admission avoids an interleaving with ordinary user input. */
   private dispatchWakes(): void {
     if (this.stopped) return;
+    this.dispatchBranchOperations();
     for (const threadId of this.store.wakeDueThreadIds()) this.dispatchWake(threadId);
   }
 
@@ -5173,7 +5332,7 @@ export class WebService {
     this.emitWakeThread(threadId);
     this.emit("message.changed", threadId, { messageId: started.assistantMessageId, updatedAt: started.thread.updatedAt });
     this.emit("turn.changed", threadId, { turn: started.thread.runState });
-    const { completion, admitted } = this.launchTurn(started, connection.client, prompt, undefined, true);
+    const { completion, admitted } = this.launchTurn(started, connection.client, prompt, undefined, "scheduled");
     void admitted.then((accepted) => {
       if (accepted && !this.stopped) {
         this.store.markWakeAdmitted(started.turnId);
@@ -5345,7 +5504,22 @@ export class WebService {
     this.emit(type, "thread" in projected ? projected.thread.id : projected.threadId, projected);
   }
 
+  private waitingBranches(id: string): ReadonlyMap<string, string> {
+    const waiting = new Map<string, string>();
+    for (const [childId, ask] of this.awaitingInput) {
+      if (ask.parentThreadId === id && (ask.expiresAt === null || ask.expiresAt > this.currentDate().getTime())) waiting.set(childId, ask.at);
+    }
+    return waiting;
+  }
+
   private projectThread(thread: WebThread): WebThread {
+    const progress = this.branchProgress.get(thread.id)?.progress;
+    if (thread.branch && progress) thread = { ...thread, branch: { ...thread.branch, progress } };
+    if (thread.branches && this.awaitingInput.size) {
+      const asks = [...this.awaitingInput.values()].filter(ask => ask.parentThreadId === thread.id
+        && (ask.expiresAt === null || ask.expiresAt > this.currentDate().getTime())).length;
+      if (asks) thread = { ...thread, branches: { ...thread.branches, awaitingInput: thread.branches.awaitingInput + asks } };
+    }
     const compaction = this.manualCompactionState.get(thread.id);
     const waiting = this.awaitingInput.get(thread.id);
     const needsInput = thread.runState.status === "running" && waiting !== undefined
@@ -5583,6 +5757,7 @@ export class WebService {
     if (prior?.turnId === turnId && prior.interactionId === snapshot.interactionId) return;
     if (prior !== undefined) this.clearAwaitingInput(threadId, prior, false);
     const waiting: AwaitingInput = {
+      parentThreadId: this.store.getThread(threadId)?.parentThreadId, at: this.currentDate().toISOString(),
       turnId, toolCallId, interactionId: snapshot.interactionId,
       expiresAt: snapshot.expiresAt === null ? null : Date.parse(snapshot.expiresAt),
     };

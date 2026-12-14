@@ -96,8 +96,8 @@ const decodeProjectCursor = (value: unknown): readonly [string, string] => {
   return invalid("Invalid cursor.");
 };
 /** What the model needs to pick or move a conversation: identity, placement and recency, never message bodies. */
-const conversationSummary = (tags: ReadonlyMap<string, WebTag>, { id, title, projectId, tagIds, pendingProject, archivedAt, updatedAt }: WebThread) =>
-  ({ id, title, projectId, tags: tagIds.flatMap((tagId) => { const tag = tags.get(tagId); return tag === undefined ? [] : [{ id: tag.id, name: tag.name }]; }), ...(pendingProject === undefined ? {} : { pendingProject }), archived: archivedAt !== null, updatedAt });
+const conversationSummary = (tags: ReadonlyMap<string, WebTag>, { id, title, projectId, tagIds, pendingProject, archivedAt, updatedAt, parentThreadId }: WebThread) =>
+  ({ id, title, projectId, ...(parentThreadId ? { parentConversationId: parentThreadId } : {}), tags: tagIds.flatMap((tagId) => { const tag = tags.get(tagId); return tag === undefined ? [] : [{ id: tag.id, name: tag.name }]; }), ...(pendingProject === undefined ? {} : { pendingProject }), archived: archivedAt !== null, updatedAt });
 
 /** Strict source-scoped operations shared by the authenticated callback and its tests. */
 export function executeConsoleTool(store: WebStore, scope: ConsoleToolScope, operation: ConsoleToolOperation): ConsoleToolCommit {

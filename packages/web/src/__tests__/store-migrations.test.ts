@@ -45,7 +45,7 @@ async function seeded(version: number, sequenced17 = false): Promise<string> {
 }
 
 function schema(database: DatabaseSync): unknown {
-  const tables = ["external_conversations", "external_tool_operations", "tags", "thread_tags", "pending_project_memberships", "console_tool_operations", "agents", "threads", "projects", "turns", "messages", "live_inputs", "web_submissions", "cron_reply_operations", "attachments", "notification_deliveries", "monitor_wake_deliveries", "agent_run_overrides"];
+  const tables = ["branch_operations", "external_conversations", "external_tool_operations", "tags", "thread_tags", "pending_project_memberships", "console_tool_operations", "agents", "threads", "projects", "turns", "messages", "live_inputs", "web_submissions", "cron_reply_operations", "attachments", "notification_deliveries", "monitor_wake_deliveries", "agent_run_overrides"];
   return tables.map((table) => ({
     table,
     // ALTER appends columns, so physical column ordinal is not a shape claim.
@@ -647,10 +647,58 @@ it("upgrades schema 47 queues as off and permits only explicit positive modes", 
   } finally { inspect.close(); upgraded.close(); }
 });
 
+describe("conversation branches migration", () => {
+  async function version49(): Promise<string> {
+    const stateDir = await seeded(18);
+    (await WebStore.open({ stateDir })).close();
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      db.exec(`DROP TABLE branch_operations; DROP INDEX threads_by_parent;
+        ALTER TABLE threads DROP COLUMN parent_thread_id;
+        ALTER TABLE threads DROP COLUMN branch_anchor_message_id;
+        ALTER TABLE threads DROP COLUMN branch_anchor_turn_id;
+        ALTER TABLE threads DROP COLUMN branch_origin;
+        ALTER TABLE threads DROP COLUMN archived_with_parent;
+        PRAGMA user_version = 49;`);
+    } finally { db.close(); }
+    return stateDir;
+  }
+
+  it("preserves v49 history, defaults and validates the new columns and indexes", async () => {
+    const stateDir = await version49();
+    (await WebStore.open({ stateDir })).close();
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 50 });
+      expect(db.prepare("SELECT * FROM threads WHERE id = 'fixture-thread'").get()).toMatchObject({
+        parent_thread_id: null, branch_anchor_message_id: null, branch_anchor_turn_id: null, branch_origin: null, archived_with_parent: 0,
+      });
+      expect(db.prepare("SELECT text FROM turns WHERE id = 'fixture-turn'").get()).toEqual({ text: "Retained answer" });
+      validateWebStorageShape(db);
+      db.exec("ALTER TABLE threads DROP COLUMN branch_anchor_turn_id");
+      expect(() => validateWebStorageShape(db)).toThrowError(expect.objectContaining({ code: "storage_corrupt" }));
+    } finally { db.close(); }
+  });
+
+  it("rolls back v50 additions and stamp on failure", async () => {
+    const stateDir = await version49();
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+    db.exec("CREATE TABLE branch_dispatch(id TEXT)");
+    db.close();
+    await expect(WebStore.open({ stateDir })).rejects.toThrow("migration 50 (conversation-branches) failed");
+    const check = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 49 });
+      expect(check.prepare("SELECT * FROM threads").get()).not.toHaveProperty("parent_thread_id");
+      expect(check.prepare("SELECT 1 FROM sqlite_master WHERE name='branch_operations'").get()).toBeUndefined();
+    } finally { check.close(); }
+  });
+});
+
 describe("named migration registry", () => {
   const step = (version: number, name: string): WebStorageMigration => ({ version, name, up: vi.fn() });
-  it("is immutable and derives schema 49 from its last step", () => {
-    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(49);
+  it("is immutable and derives schema 50 from its last step", () => {
+    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(50);
     expect(WEB_STORAGE_SCHEMA_VERSION).toBe(WEB_STORAGE_MIGRATIONS.at(-1)?.version);
     expect(Object.isFrozen(WEB_STORAGE_MIGRATIONS)).toBe(true);
     expect(WEB_STORAGE_MIGRATIONS.every(Object.isFrozen)).toBe(true);

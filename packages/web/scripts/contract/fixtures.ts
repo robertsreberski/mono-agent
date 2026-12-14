@@ -78,6 +78,10 @@ const messages: readonly W.WebMessage[] = [
   { ...message, id: "message-user", role: "user", parts: [{ type: "text", text: "Show an example." }], attachments: [{ ...attachment, status: "committed", uploaded: true }] },
   message,
   { ...message, id: "message-system", role: "system", parts: [{ type: "text", text: "Example notice." }] },
+  { ...message, id: "branch-origin-example", role: "system", parts: [{ type: "branch-origin", parentThreadId: "parent-example",
+    anchorMessageId: "anchor-example", origin: "agent", forkedAt: at, initialMessage: "Check the draft." }] },
+  { ...message, id: "branch-task-example", parts: [{ type: "branch-start", parentThreadId: "parent-example",
+    message: "Check the draft.", approved: false }] },
 ];
 const delta = { messageId: message.id, baseSeq: 1, seq: 2, status: "complete", updatedAt: at,
   ops: [{ op: "append", index: 0, delta: " Welcome." }] } satisfies W.WebMessageDelta;
@@ -316,6 +320,8 @@ export const FIXTURES = [
   fixture("host-update-check-failed", "ApiHostUpdateCheck", { update: { state: "ready", status: { ...hostUpdateStatus, stale: true, staleReason: "check_failed",
     error: { code: "fetch_failed", message: "Fetching from the trusted upstream failed.", at } } }, checking: false,
     checkError: { code: "fetch_failed", message: "Fetching from the trusted upstream failed.", at } }),
+  fixture("branch-context", "ApiBranchContext", { text: "A retained fictional summary.", mode: "summary", bytes: 29,
+    sha256: "25d7e05b5683e0cfab64fafe167dbc6f5c5afdb8806afaf3f040cb0efb277755" }),
   fixture("thread-page", "ApiThreadPage", { threads: [thread], nextCursor: "opaque-example-cursor" }),
   fixture("thread-detail", "ApiThreadDetail", { thread, messages }),
   fixture("message-page", "ApiMessagePage", { messages }),
