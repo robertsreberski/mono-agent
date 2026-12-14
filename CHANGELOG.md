@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Copy a `web:<threadId>` reference beside a web conversation’s title or from
+  its actions menu. Open conversations the console already knows by their
+  title chips in messages and drafts; copying or sending keeps the raw text.
+
 ## 0.31.0 — Chrome side panel, browser tools and desktop control (2026-12-14)
 
 - Keep "mono-agent for Chrome" in one folder across console updates on a Mac.

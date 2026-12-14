@@ -287,6 +287,92 @@ afterEach(async () => {
   window.history.replaceState(null, "", "/");
 });
 
+it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
+  "keeps conversation references selectable, editable and navigable at $width", async ({ width, height }) => {
+    const shots = import.meta.env.VITE_REFERENCE_SHOTS as string | undefined;
+    if (shots) await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(width, height);
+    const current = thread("e0991829-d96e-48b0-b252-0496043c9662", "alpha", { title: "Spring planting plan", messageCount: 2 });
+    const target = thread("b767ba48-049c-4107-8a11-22058763d286", "beta", { title: "Seed catalog", runState: { status: "running" } });
+    const ref = `web:${target.id}`;
+    const other = "web:ce043c84-ba26-42a1-85db-7de46b2e68f4";
+    const text = `Compare ${ref} with ${other}.`;
+    const answer = detail(current, `The **spring varieties** are listed in \`${ref}\`. I can use those for the garden plan.`);
+    localStorage.setItem(SELECTED_THREADS_STORAGE_KEY, JSON.stringify({ alpha: current.id }));
+    const activeThreads = { threads: [target], total: 1, truncated: false, runningCounts: { beta: 1 } };
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...bootstrap([agent("alpha", { label: "Atlas" }), agent("beta", { label: "Grove" })], [current], current.id),
+      activeThreads,
+    });
+    vi.mocked(api.activeThreads).mockResolvedValue(activeThreads);
+    vi.mocked(api.threads).mockResolvedValue({ threads: [target] });
+    vi.mocked(api.thread).mockImplementation(async id => id === target.id ? detail(target, "Catalog opened") : {
+      thread: current, messages: [
+        { ...answer.messages[0]!, id: "garden-question", role: "user", parts: [{ type: "text", text }] },
+        ...answer.messages,
+      ],
+    });
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.append(root);
+    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    try {
+      render(<ConsoleStoreProvider><WebRuntimeProvider><App /></WebRuntimeProvider></ConsoleStoreProvider>, { container: root });
+      await waitForLiveConsole();
+      await enterConversation(current.title, width < 900);
+      const panel = within(chatRegion());
+      const fallback = await panel.findByRole("note", { name: "Conversation ce043c84" });
+      expect(fallback).toHaveAttribute("title", other);
+      const paragraph = fallback.closest("p")!;
+      const selection = window.getSelection()!;
+      selection.selectAllChildren(paragraph);
+      expect(selection.toString()).toBe(text);
+      selection.removeAllRanges();
+
+      const input = panel.getByRole("combobox", { name: "Message" }) as HTMLTextAreaElement;
+      await userEvent.fill(input, `Use ${ref.slice(0, -1)}`);
+      await userEvent.keyboard(ref.slice(-1));
+      const composerChip = async () => within(await panel.findByRole("group", { name: "Conversation references" }))
+        .getByRole("button", { name: target.title });
+      expect(await composerChip()).toBeVisible();
+      expect(input.selectionStart).toBe(input.value.length);
+      expect(input).toHaveFocus();
+      await userEvent.keyboard(" for the north bed.");
+      expect(input.value).toBe(`Use ${ref} for the north bed.`);
+      input.setSelectionRange(4, 4);
+      // Until the space is typed, "onlyweb:" isn't a reference. Observe the
+      // removal explicitly instead of retaining a detached button across edits.
+      await userEvent.keyboard("only");
+      await waitFor(() => expect(panel.queryByRole("group", { name: "Conversation references" })).toBeNull());
+      await userEvent.keyboard(" ");
+      expect(input.selectionStart).toBe(9);
+      expect(input.value).toBe(`Use only ${ref} for the north bed.`);
+      expect(await composerChip()).toBeVisible();
+      expect(root.querySelector(".composer-highlights mark")).toHaveTextContent(ref);
+      expect(document.documentElement.scrollWidth).toBe(width);
+      const button = panel.getByRole("button", { name: "Copy conversation reference" });
+      if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/synthetic-${width}.png` });
+      button.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(copy).toHaveBeenCalledWith(`web:${current.id}`);
+      await panel.findByText("Copied");
+      if (shots) await page.elementLocator(root).screenshot({ path: `${shots}/synthetic-${width}-copied.png` });
+
+      await userEvent.fill(input, `${"Notes\n".repeat(18)}${ref}`);
+      input.scrollTop = input.scrollHeight;
+      expect(input.scrollTop).toBeGreaterThan(0);
+      await waitFor(() => expect(root.querySelector(".composer-highlights")!.scrollTop).toBe(input.scrollTop));
+      expect(vi.mocked(api.thread).mock.calls.every(([id]) => id === current.id)).toBe(true);
+      await userEvent.click(await composerChip());
+      await panel.findByText("Catalog opened");
+    } finally {
+      copy.mockRestore();
+      cleanup();
+      root.remove();
+    }
+  },
+);
+
 describe("viewport shell", () => {
   it("keeps Send in a resized side panel even when dynamic viewport units retain the previous height", async () => {
     // The test runner is itself an iframe. Model the 81px panel bar outside

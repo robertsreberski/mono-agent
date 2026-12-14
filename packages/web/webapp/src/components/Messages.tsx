@@ -1,3 +1,4 @@
+import { copyTextWithFallback } from "../clipboard";
 import { compactionPayload } from "../compaction-presentation";
 import { ContextCompactionRow } from "./ContextCompactionRow";
 import { dismissThreadNotifications } from "../notification-dismissal";
@@ -59,6 +60,7 @@ import {
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
 import { Icon } from "./Icon";
+import { ReferenceText } from "./ConversationReference";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { AskUserCard, type AskUserAnsweredSummary, type AskUserCardState } from "./AskUserCard";
 import { shortDateTime } from "./time";
@@ -73,34 +75,6 @@ import { RunAttribution } from "./RunAttribution";
 import { ProcessJobActivityEventPart } from "./ProcessJob";
 import { PersistedRestartProposalCard } from "./RestartAgentCard";
 import { BrowserActivityPart } from "./BrowserActivity";
-
-export const copyTextWithFallback = async (text: string): Promise<void> => {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // LAN HTTP and denied clipboard permissions can still use the selection fallback.
-    }
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.readOnly = true;
-  textarea.setAttribute("aria-hidden", "true");
-  textarea.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  document.body.append(textarea);
-  textarea.select();
-  textarea.setSelectionRange(0, text.length);
-  let copied = false;
-  try {
-    copied = typeof document.execCommand === "function" && document.execCommand("copy");
-  } finally {
-    textarea.remove();
-    active?.focus();
-  }
-  if (!copied) throw new Error("This browser did not allow clipboard access.");
-};
 
 export const copyableMessageText = (
   content: readonly { readonly type: string; readonly text?: string }[],
@@ -1013,7 +987,7 @@ function InlineSteerPart({ data }: DataMessagePartProps) {
             <span>{quoteText}</span>
           </blockquote>
         )}
-        <p className="inline-steer-text">{text}</p>
+        <p className="inline-steer-text"><ReferenceText text={text} /></p>
       </div>
     </div>
   );

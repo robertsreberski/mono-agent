@@ -233,6 +233,37 @@ const chatTree = () => (
   </WebRuntimeProvider>
 );
 
+it("copies the selected conversation from the header and actions without changing title editing", async () => {
+  const selected = thread("b767ba48-049c-4107-8a11-22058763d286", "agent", { title: "Planting plan" });
+  const store = chatStore(selected, chatDetail(selected, 1));
+  store.renameThread.mockResolvedValue(undefined);
+  storeMock.current = store;
+  const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Denied"));
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    render(chatTree());
+    const copy = screen.getByRole("button", { name: "Copy conversation reference" });
+    expect(copy.tabIndex).toBe(0);
+    fireEvent.click(copy);
+    expect(writeText).toHaveBeenCalledWith(`web:${selected.id}`);
+    expect(await screen.findByText("Copied")).toHaveAttribute("aria-live", "polite");
+    fireEvent.click(screen.getByRole("button", { name: "Conversation actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy reference" }));
+    expect(writeText).toHaveBeenNthCalledWith(2, `web:${selected.id}`);
+    expect(await screen.findByText("Copy failed")).toHaveAttribute("aria-live", "polite");
+    expect(store.renameThread).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: selected.title }));
+    const input = screen.getByRole("textbox", { name: "Conversation title" });
+    fireEvent.change(input, { target: { value: "Updated planting plan" } });
+    fireEvent.blur(input);
+    expect(store.renameThread).toHaveBeenCalledWith(selected.id, "Updated planting plan");
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
 it("shows an owned loading surface instead of a false new-conversation state", () => {
   const prior = thread("thread-a", "agent");
   storeMock.current = {

@@ -6,6 +6,7 @@ import { ThreadPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type ConnectionState, useConsoleStore } from "../console-store";
+import { copyTextWithFallback } from "../clipboard";
 import { composerDraftKey } from "../composer-draft";
 import { ContextDisplay } from "./assistant-ui/ContextDisplay";
 import { ManualCompactionMarker } from "./ManualCompactionMarker";
@@ -154,7 +155,31 @@ export function ConnectionBanner({ connection }: { readonly connection: Connecti
   );
 }
 
-function ConversationTitle() {
+type CopyReference = {
+  readonly copy: () => void;
+  readonly feedback: "Copied" | "Copy failed" | null;
+};
+
+function useCopyReference(threadId: string | null): CopyReference | null {
+  const [result, setResult] = useState<{ id: string; feedback: CopyReference["feedback"] } | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+  if (!threadId) return null;
+  return {
+    feedback: result?.id === threadId ? result.feedback : null,
+    copy: () => {
+      void copyTextWithFallback(`web:${threadId}`).then(
+        () => setResult({ id: threadId, feedback: "Copied" }),
+        () => setResult({ id: threadId, feedback: "Copy failed" }),
+      );
+    },
+  };
+}
+
+function ConversationTitle({ reference }: { readonly reference: CopyReference | null }) {
   const {
     selectedThread,
     renameThread,
@@ -235,6 +260,12 @@ function ConversationTitle() {
             ? "Loading conversation…"
             : selectedThread?.title ?? "New conversation"}
       </button>
+      {reference && (
+        <button type="button" className="icon-button copy-reference" aria-label="Copy conversation reference"
+          title={reference.feedback ?? "Copy conversation reference"} onClick={reference.copy}>
+          <Icon name={reference.feedback === "Copied" ? "check" : reference.feedback ? "alert" : "copy"} size={15} />
+        </button>
+      )}
       {triggerBadge}
     </div>
   );
@@ -358,7 +389,7 @@ function ProjectPickerItems({ threadId, sourceId, currentProjectId }: {
   );
 }
 
-function ConversationActions() {
+function ConversationActions({ reference }: { readonly reference: CopyReference | null }) {
   // The conversation the schedule editor was opened for. A different selected
   // conversation closes it rather than silently retargeting the open editor.
   const [scheduleThreadId, setScheduleThreadId] = useState<string | null>(null);
@@ -464,6 +495,12 @@ function ConversationActions() {
                 <WakeScheduleStatus thread={selectedThread} />
               </span>
             </Menu.Item>}
+            {reference && (
+              <Menu.Item className="conversation-menu-item" onClick={reference.copy}>
+                <Icon name="copy" size={16} />
+                <span>Copy reference</span>
+              </Menu.Item>
+            )}
             <Menu.Item className="conversation-menu-item" disabled={pdfExport.state.kind === "pending"}
               onClick={() => { void pdfExport.start(); }}>
               <Icon name="download" size={16} />
@@ -598,6 +635,8 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
   const runtimeThreadId = useAuiState((state) =>
     (state.thread.extras as { selectedThreadId?: string | null } | undefined)?.selectedThreadId ?? null);
   const { viewportRef, contentRef } = useConversationBottomFollow(runtimeThreadId);
+  const reference = useCopyReference(selectionLoading || creatingThread || selectionError !== null
+    ? null : selectedThread?.id ?? null);
   const runStatus = selectedThread?.runState.status;
   const runNeedsAttention =
     runStatus === "running" ||
@@ -643,7 +682,8 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
             <SharedChromeChip />
           </div>
           <div className="chat-title-row">
-            <ConversationTitle />
+            <ConversationTitle reference={reference} />
+            <span className="sr-only" aria-live="polite">{reference?.feedback}</span>
             <span className={`chat-status is-${statusTone}`}>
               <i />
               {status}
@@ -651,7 +691,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           </div>
         </div>
         <div className="chat-header-actions">
-          <ConversationActions />
+          <ConversationActions reference={reference} />
         </div>
       </header>
       <ConnectionBanner connection={connection} />

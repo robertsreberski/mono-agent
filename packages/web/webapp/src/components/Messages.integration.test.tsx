@@ -25,6 +25,9 @@ import { ToolCallRepairProvider } from "./tool-call-repair";
 
 const consoleStoreMock = vi.hoisted(() => ({
   current: {
+    resolveThreadReference: (id: string) => id === "b767ba48-049c-4107-8a11-22058763d286"
+      ? { id, title: "Planting plan", sourceId: "another-agent" } : undefined,
+    selectThread: vi.fn(),
     connection: "live",
     effectiveModel: "provider:primary",
     loadCronRunActivity: vi.fn(),
@@ -1931,6 +1934,60 @@ const markdownMessage = (text: string): WebMessage => ({
 });
 
 const ALIGNED_TABLE = "| Agent | Status |\n| --- | ---: |\n| alpha | ready |\n";
+
+describe("conversation references", () => {
+  const id = "b767ba48-049c-4107-8a11-22058763d286";
+  const raw = `web:${id.toUpperCase()}#2030-04-15`;
+  const other = "web:ce043c84-ba26-42a1-85db-7de46b2e68f4";
+
+  it("keeps selectable raw prose and only opens loaded references, including inline code", () => {
+    const text = `Compare ${raw} with ${other}.`;
+    const { container } = render(<MessagesHarness messages={[
+      { ...userMessage, parts: [{ type: "text", text }] },
+      markdownMessage(`See \`${raw}\` or [${raw}](https://example.test).\n\n\`\`\`\n${raw}\n\`\`\``),
+    ]} />);
+    const [user, assistant] = screen.getAllByRole("button", { name: "Planting plan" });
+    expect(user).toHaveAttribute("title", raw);
+    expect(assistant).toHaveTextContent(raw);
+    expect(container.querySelector(".message-user .markdown")?.textContent).toBe(text);
+    expect(screen.getByRole("link")).toHaveTextContent(raw);
+    expect(container.querySelector("pre code")).toHaveTextContent(raw);
+    const fallback = screen.getByRole("note", { name: "Conversation ce043c84" });
+    expect(fallback).toHaveAttribute("title", other);
+    fireEvent.click(fallback);
+    expect(consoleStoreMock.current.selectThread).not.toHaveBeenCalled();
+    fireEvent.click(assistant!);
+    expect(consoleStoreMock.current.selectThread).toHaveBeenCalledWith(id);
+  });
+
+  it("also recognizes references in an applied user follow-up without parsing its formatting", () => {
+    render(<MessageHarness message={{ ...assistantMessage("complete"), parts: [
+      { type: "steer", inputId: "input", messageId: "follow-up", text: `**Use** ${raw}` },
+      { type: "text", text: "Done." },
+    ] }} />);
+    const followUp = screen.getByRole("group", { name: "Steered follow-up" });
+    expect(followUp.textContent).toBe(`**Use** ${raw}`);
+    expect(within(followUp).getByRole("button", { name: "Planting plan" })).toBeVisible();
+  });
+
+  it("renders chips without substituting a title in the draft or submission", async () => {
+    consoleStoreMock.current.selectedThreadId = "thread";
+    const onNew = vi.fn(async (_message: unknown) => undefined);
+    render(<MessagesHarness messages={[userMessage]} onNew={onNew} withComposer />);
+    const input = screen.getByRole("combobox", { name: "Message" });
+    const text = `Compare ${raw} and ${other}.`;
+    fireEvent.change(input, { target: { value: text } });
+    expect(await screen.findByRole("button", { name: "Planting plan" })).toBeVisible();
+    expect(screen.getByRole("note", { name: "Conversation ce043c84" })).toBeVisible();
+    expect(input).toHaveValue(text);
+    flushComposerDrafts();
+    expect(readComposerDraft("fixture-agent", "thread")).toBe(text);
+    expect(localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)).toContain(text);
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(onNew).toHaveBeenCalledOnce());
+    expect(onNew.mock.calls[0]?.[0]).toMatchObject({ role: "user", content: [{ type: "text", text }] });
+  });
+});
 
 describe("GitHub-Flavored Markdown rendering", () => {
   it("renders a pipe table as a real table inside a focusable scroll wrapper", () => {

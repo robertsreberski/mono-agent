@@ -1,6 +1,8 @@
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import type { ComponentProps } from "react";
 import remarkGfm from "remark-gfm";
+import { remarkConversationReferences } from "../conversation-references";
+import { ConversationReferenceChip } from "./ConversationReference";
 
 type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownTextPrimitive>["components"]>;
 
@@ -25,8 +27,15 @@ function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { r
 // Both stay module-level so streaming re-renders reuse the same identities: the
 // primitive memoizes its component map on `components`, and react-markdown
 // rebuilds its processor from `remarkPlugins`.
-const MARKDOWN_REMARK_PLUGINS = [remarkGfm];
-const MARKDOWN_COMPONENTS: MarkdownComponents = { a: MarkdownLink, table: MarkdownTable };
+const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences];
+const MARKDOWN_COMPONENTS: MarkdownComponents = {
+  a: MarkdownLink,
+  table: MarkdownTable,
+  span: ({ node, ...props }) => {
+    const raw = node?.properties.dataConversationReference;
+    return typeof raw === "string" ? <ConversationReferenceChip raw={raw} /> : <span {...props} />;
+  },
+};
 
 export function MessageMarkdown({ className = "markdown", ...props }: Omit<
   ComponentProps<typeof MarkdownTextPrimitive>, "components" | "remarkPlugins"
