@@ -9,21 +9,27 @@
   `chrome://extensions`. **Settings → Console → Chrome extension** offers that
   folder for **Load unpacked**, compares the build Chrome runs with the
   console's by its fingerprint rather than its version, and says **Connected ·
-  reload required** when they differ, even at the same version number; after
-  ↻ it confirms Chrome runs the console's build. An extension loaded from an
-  earlier build folder gets the one-time move instead: Load unpacked the
-  stable folder (and enter the console address again if you removed the old
-  copy). Before any reload, send or copy unsent side-panel messages,
+  reload required** when they differ, even at the same version number,
+  describing what differs rather than which is older; after ↻ it confirms
+  Chrome runs the console's build. An extension laid out like a build folder
+  or the download gets the one-time move instead: Load unpacked the stable
+  folder (and enter the console address again if you removed the old copy).
+  Before any reload, move or removal, send or copy unsent side-panel messages,
   attachments and design notes: reloading closes the panel. Settings never
-  reloads the extension, and doesn't suggest ↻ while the console is still
-  preparing the folder or couldn't update it (it says why and tries again at
-  its next start). The console never overwrites or deletes anything in that
-  folder it didn't write; to start afresh, rename `~/.mono-agent/extensions`
-  and restart the console. The extension now tells the console whether it
-  runs from a build folder or the stable folder's layout, never a path. Linux,
+  reloads the extension, and says **Connected · another build** without
+  suggesting ↻ while it can't confirm the folder holds the console's build
+  (still being prepared, or not confirmed at the console's start); it says why,
+  offers the console's own build folder meanwhile, and the console tries again
+  at its next start. Settings reads the console's build again whenever Chrome
+  reconnects, claims nothing until then, and offers **Try again** when that
+  read fails. The console never overwrites or deletes anything in that folder
+  it didn't write; to start afresh, rename `~/.mono-agent/extensions` and
+  restart the console. The extension now tells the console whether it runs
+  from a build folder or the stable folder's layout, never a path. Linux,
   `web run` and source consoles keep offering their own build folder, and the
   download stays available. Update both the console and the extension; an
-  older extension shows as an earlier build.
+  extension that doesn't report its build shows as unconfirmed, with the move
+  to the stable folder as an option.
 
 - Install a pinned `agent-browser` 0.45.0 CLI as an optional dependency of
   `@mono-agent/app` on macOS and glibc Linux (arm64 and x64). Leave

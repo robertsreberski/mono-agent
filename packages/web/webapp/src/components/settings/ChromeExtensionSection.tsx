@@ -4,11 +4,15 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 
 import { api, ApiError } from "../../api";
 import { useSharedChromeStatus } from "../../shared-chrome";
-import { advice, connectedLabel, runningBuild, shortBuild, stableFolder, type Advice, type RunningBuild, type StableFolder } from "./chrome-extension-state";
+import {
+  advice, connectedLabel, connectionGeneration, copyIdentity, fingerprint, loadWay, runningBuild, shortBuild, stableFolder,
+  type Advice, type LoadWay, type RunningBuild, type StableFolder,
+} from "./chrome-extension-state";
 
 type ExtensionPackage = import("../../../../src/contracts.js").WebBrowserExtensionPackage;
 type BrowserStatus = import("../../../../src/contracts.js").WebBrowserStatus;
 type TestResult = import("../../../../src/contracts.js").WebBrowserTestResult;
+type ConnectedCopy = NonNullable<BrowserStatus["extension"]>;
 
 /** Chrome's extensions page: a web page cannot open it, so it is copied, never linked. */
 const EXTENSIONS_PAGE = "chrome://extensions";
@@ -69,44 +73,60 @@ function useChurn(status: BrowserStatus | null): boolean {
 }
 
 /**
- * This console's extension package, read again when the extension's
- * connection changes (another worker, or another console behind this page)
- * and every 2 s while the stable folder is being prepared (at most 5
- * minutes). An answer to an earlier read is never applied over a later one,
- * and `fresh` says whether the answer belongs to the current connection: until
- * it does, nothing is claimed about the build Chrome runs.
+ * This console's extension package as far as it belongs to the current
+ * connection: `reading` until the console answered for it (`first` before
+ * any answer at all), then `read`, or `failed` with Try again.
+ */
+type PackageRead =
+  | { readonly kind: "reading"; readonly first: boolean }
+  | { readonly kind: "failed" }
+  | { readonly kind: "read"; readonly pkg: ExtensionPackage };
+
+/**
+ * This console's extension package, read again whenever the connection
+ * changes (`connectionGeneration`: another copy, a replacement, none) and
+ * every 2 s while the stable folder is being prepared (at most 5 minutes per
+ * connection, then Check again). The connection the answers belong to
+ * advances while rendering, not in an effect, so no render ever pairs a new
+ * connection with an earlier answer; an answer to an earlier read is never
+ * applied over a later one. A failed read says so, whenever it happens,
+ * except a poll of a folder still being prepared, which keeps polling.
  */
 function useExtensionPackage(connection: string | undefined): {
-  readonly pkg: ExtensionPackage | null | "failed";
-  readonly fresh: boolean;
+  readonly read: PackageRead;
+  /** Whether the latest answer (for any connection) said this is the console's computer: the viewer, not the build. */
+  readonly local: boolean | undefined;
   readonly stalled: boolean;
   readonly retry: () => void;
 } {
-  const [answer, setAnswer] = useState<{ readonly value: ExtensionPackage | null | "failed"; readonly epoch: number }>({ value: null, epoch: 0 });
-  const [epoch, setEpoch] = useState(0);
+  const [seen, setSeen] = useState<{ readonly connection: string | undefined; readonly generation: number }>({ connection, generation: 0 });
+  let generation = seen.generation;
+  if (connection !== undefined && connection !== seen.connection) {
+    // The first connection seen is the one the first read belongs to; every later change starts another generation.
+    generation = seen.connection === undefined ? seen.generation : seen.generation + 1;
+    setSeen({ connection, generation });
+  }
+  const [answer, setAnswer] = useState<{ readonly value: ExtensionPackage | "failed"; readonly generation: number } | null>(null);
+  const [local, setLocal] = useState<boolean | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
   const [stalled, setStalled] = useState(false);
-  const lastConnection = useRef<string | undefined>(undefined);
   const polls = useRef(0);
   useEffect(() => {
-    if (connection === undefined) return;
-    const previous = lastConnection.current;
-    lastConnection.current = connection;
-    if (previous !== undefined && previous !== connection) setEpoch((value) => value + 1);
-  }, [connection]);
-  useEffect(() => {
     const controller = new AbortController();
-    const at = epoch;
     void Promise.resolve().then(() => api.browserExtensionPackage(controller.signal)).then((value) => {
-      if (!controller.signal.aborted) setAnswer({ value, epoch: at });
+      if (controller.signal.aborted) return;
+      setAnswer({ value, generation });
+      setLocal(value.local);
     }, () => {
       if (controller.signal.aborted) return;
-      // A failed re-read keeps what was read, so a poll can follow; a first read says it failed.
-      setAnswer((current) => (current.value === null || current.value === "failed" ? { value: "failed", epoch: at } : { ...current }));
+      setAnswer((current) => (current !== null && current.generation === generation && current.value !== "failed" && current.value.stableFolder?.status === "pending"
+        ? { ...current }
+        : { value: "failed", generation }));
     });
     return () => controller.abort();
-  }, [attempt, epoch]);
-  const pending = answer.value !== null && answer.value !== "failed" && answer.value.stableFolder?.status === "pending";
+  }, [attempt, generation]);
+  const fresh = answer !== null && answer.generation === generation;
+  const pending = fresh && answer.value !== "failed" && answer.value.stableFolder?.status === "pending";
   useEffect(() => {
     if (!pending) {
       polls.current = 0;
@@ -126,10 +146,12 @@ function useExtensionPackage(connection: string | undefined): {
   const retry = useCallback(() => {
     polls.current = 0;
     setStalled(false);
-    setAnswer((current) => (current.value === "failed" ? { value: null, epoch: current.epoch } : current));
+    setAnswer((current) => (current?.value === "failed" ? null : current));
     setAttempt((value) => value + 1);
   }, []);
-  return { pkg: answer.value, fresh: answer.epoch === epoch, stalled, retry };
+  const read: PackageRead = !fresh ? { kind: "reading", first: answer === null }
+    : answer.value === "failed" ? { kind: "failed" } : { kind: "read", pkg: answer.value };
+  return { read, local, stalled, retry };
 }
 
 /** A value to copy, with its own confirmation right next to it (visible on a narrow screen too). */
@@ -170,65 +192,69 @@ function Step({ number, title, done, children }: { readonly number: number; read
   );
 }
 
-const TEST_ERRORS: Readonly<Record<string, string>> = {
-  browser_extension_outdated: "This copy of the extension can't run the test. Reload it: press ↻ on its card in chrome://extensions.",
-  browser_test_timeout: "The extension didn't answer within 3 seconds. Reload it in chrome://extensions, or restart Chrome.",
-  browser_test_busy: "A test is already running.",
-  browser_extension_reconnected: "Chrome reconnected during the test. Run it again.",
-  shared_browser_unavailable: "Chrome isn't connected.",
-};
+/** Why a connection test didn't answer, in the user's words; `fix` is how to reload it from where it runs. */
+function testErrorText(code: string, fix: ReactNode): ReactNode {
+  switch (code) {
+    case "browser_extension_outdated":
+      return <>This copy of the extension can't run the test. {fix}</>;
+    case "browser_test_timeout":
+      return <>The extension didn't answer within 3 seconds. Run the test again; if it still doesn't answer, reload it. {fix}</>;
+    case "browser_test_busy":
+      return "A test is already running.";
+    case "browser_extension_reconnected":
+      return "Chrome reconnected during the test. Run it again.";
+    case "shared_browser_unavailable":
+      return "Chrome isn't connected.";
+    default:
+      return "The test didn't reach the console. Try again.";
+  }
+}
+
+type TestOutcome = { readonly result: TestResult } | { readonly error: string };
 
 /**
- * The user's connection test: one round trip to the extension now. An
- * answer from a connection that has since been replaced is never shown as
- * this one's: the request is aborted when the connection or either build
- * changes (`generation`), and an answer for another connection is set aside.
+ * The user's connection test: one round trip to the extension now. Only a
+ * test of the current connection is shown, from the first render with
+ * another one (`generation`: the connection and this console's build), and
+ * its request is aborted then. An answer from a copy other than the one
+ * this page shows (`identity`) is set aside, not shown as this one's.
  */
-function useConnectionTest(connectedAt: string | undefined, generation: string): {
-  readonly result: TestResult | null;
-  readonly error: string | null;
+function useConnectionTest(identity: string | undefined, generation: string): {
+  readonly outcome: TestOutcome | null;
   readonly busy: boolean;
   readonly run: () => void;
 } {
-  const [result, setResult] = useState<TestResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, setState] = useState<{ readonly generation: string; readonly busy: boolean; readonly outcome: TestOutcome | null } | null>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
     request.current?.abort();
     request.current = null;
-    setResult(null);
-    setError(null);
-    setBusy(false);
+    setState(null);
   }, [generation]);
   useEffect(() => () => request.current?.abort(), []);
   const run = useCallback(() => {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setBusy(true);
-    setError(null);
-    setResult(null);
+    const at = generation;
+    setState({ generation: at, busy: true, outcome: null });
     const live = (): boolean => request.current === controller && !controller.signal.aborted;
     void api.browserTest(controller.signal).then((answer) => {
       if (!live()) return;
-      if (answer.extension.connectedAt !== connectedAt) setError(TEST_ERRORS.browser_extension_reconnected!);
-      else setResult(answer);
+      setState({ generation: at, busy: false, outcome: copyIdentity(answer.extension) === identity ? { result: answer } : { error: "browser_extension_reconnected" } });
     }, (failure: unknown) => {
       if (!live()) return;
-      const code = failure instanceof ApiError ? failure.code : undefined;
-      setError((code === undefined ? undefined : TEST_ERRORS[code]) ?? "The test didn't reach the console. Try again.");
+      setState({ generation: at, busy: false, outcome: { error: (failure instanceof ApiError ? failure.code : undefined) ?? "unreachable" } });
     }).finally(() => {
-      if (request.current !== controller) return;
-      request.current = null;
-      setBusy(false);
+      if (request.current === controller) request.current = null;
     });
-  }, [connectedAt]);
-  return { result, error, busy, run };
+  }, [identity, generation]);
+  const current = state !== null && state.generation === generation ? state : null;
+  return { outcome: current?.outcome ?? null, busy: current?.busy ?? false, run };
 }
 
 /** The test's answer, compared with the manifest of the build this console ships (known whenever the test is offered). */
-function TestResultList({ result, build }: { readonly result: TestResult; readonly build: ExtensionPackage }) {
+function TestResultList({ result, build, fix }: { readonly result: TestResult; readonly build: ExtensionPackage; readonly fix: ReactNode }) {
   const granted = result.permissions;
   const missing = granted === null ? [] : build.permissions.filter((permission) => !granted.includes(permission));
   const site = "Details on its card in chrome://extensions → Site access → On all sites";
@@ -237,9 +263,9 @@ function TestResultList({ result, build }: { readonly result: TestResult; readon
     <ul className="connect-chrome-checks" aria-label="Connection test">
       <li className="is-ok">{`The extension answered in ${String(result.roundTripMs)} ms.`}</li>
       <li className={granted !== null && missing.length === 0 ? "is-ok" : "is-warn"}>
-        {granted === null ? "Chrome couldn't report its permissions, so they weren't checked. Run the test again; if this stays, reload the extension (↻ on its card)."
+        {granted === null ? <>Chrome couldn't report its permissions, so they weren't checked. Run the test again; if this stays, reload it. {fix}</>
           : missing.length === 0 ? `Chrome granted the ${String(build.permissions.length)} permissions its manifest asks for.`
-            : `Chrome hasn't granted: ${missing.join(", ")}. Reload the extension and accept its permissions.`}
+            : <>Chrome hasn't granted: {missing.join(", ")}. Reload the extension and accept its permissions. {fix}</>}
       </li>
       <li className={result.hostAccess === "all" ? "is-ok" : "is-warn"}>
         {result.hostAccess === "all" ? "Chrome granted its access to all sites (pages Chrome protects stay off limits)."
@@ -248,7 +274,7 @@ function TestResultList({ result, build }: { readonly result: TestResult; readon
               : "Chrome couldn't report its site access, so it wasn't checked. Run the test again."}
       </li>
       <li className={lacking.length === 0 ? "is-ok" : "is-warn"}>
-        {lacking.length === 0 ? "This copy supports Show tab and Share this tab." : `This copy doesn't support ${featureNames(lacking)}. Reload it (↻ on its card).`}
+        {lacking.length === 0 ? "This copy supports Show tab and Share this tab." : <>This copy doesn't support {featureNames(lacking)}. {fix}</>}
       </li>
     </ul>
   );
@@ -260,47 +286,93 @@ const BEFORE_RELOAD = <>Reloading closes Chrome's side panel, and anything not y
 /** The way to start the stable folder afresh, never by deleting anything. */
 const START_AFRESH = <>To start it afresh, rename the folder <code>~/.mono-agent/extensions</code> (for example to <code>extensions-old</code>), then run <code>mono-agent web restart</code> on the console's computer; the console makes a new stable folder in the same place.</>;
 
+/**
+ * How to load this console's build again from where the copy runs, after
+ * saving what is unsent: ↻ only where it loads this build (or as before,
+ * without a stable folder), never a reload that may load another one.
+ */
+function reloadFix(way: LoadWay, where: ReactNode): ReactNode {
+  const first = "To reload it, send or copy anything not yet sent in Chrome's side panel, then";
+  return way === "reload" ? <>{first} press ↻ on its card in <code>chrome://extensions</code>.</>
+    : way === "move" ? <>{first} Load unpacked the stable folder {where}.</>
+      : <>{first} Load unpacked this console's own build folder {where}.</>;
+}
+
 /** The stable folder's state when it isn't ready, in the user's words; `null` when there is nothing to say. */
 function stableFolderText(folder: StableFolder, stalled: boolean, check: () => void): ReactNode {
   switch (folder.kind) {
     case "pending":
       return stalled
-        ? <>This console is still preparing its stable folder. <button type="button" className="settings-button" onClick={check}>Check again</button></>
+        ? <>This console is still preparing its stable folder, and this page has stopped checking. <button type="button" className="settings-button" onClick={check}>Check again</button></>
         : <>This console is preparing its stable folder. This page updates by itself when it's ready.</>;
     case "refused":
       return folder.refusal === "retry"
         ? <>This console couldn't update its stable folder when it started (<code>{folder.reason}</code>), for example because an update or a restart was in progress. It tries again the next time the console starts; <code>mono-agent web restart</code> on the console's computer starts it again now.</>
         : folder.refusal === "changed"
-          ? <>Something other than this console changed its stable folder (<code>{folder.reason}</code>), so the console leaves it as it is: it never overwrites or deletes what it didn't write. {START_AFRESH}</>
+          ? <>This console found its stable folder other than it left it (<code>{folder.reason}</code>), so it leaves it as it is: it never overwrites or deletes what it didn't write. {START_AFRESH}</>
           : folder.refusal === "full"
             ? <>The stable folder holds as many builds as it keeps (<code>{folder.reason}</code>), and the console never deletes them by itself. {START_AFRESH}</>
             : <>This console couldn't prepare its stable folder (<code>{folder.reason}</code>).</>;
     case "uncertain":
       return <>This console may have changed its stable folder but couldn't confirm it. It checks again the next time it starts (<code>mono-agent web restart</code> on the console's computer).</>;
     case "inconsistent":
-      return <>The stable folder doesn't hold the build this console offers, so Settings can't tell which build Chrome should run. <code>mono-agent web restart</code> on the console's computer prepares it again.</>;
+      return <>The stable folder and the build this console offers don't match, so Settings can't tell which build Chrome should run. <code>mono-agent web restart</code> on the console's computer prepares it again.</>;
     default:
       return null;
   }
 }
 
-/** The connected copy compared with this console's, in one line under its summary. */
-function summaryNote(running: RunningBuild, next: Advice, extension: NonNullable<BrowserStatus["extension"]>, build: ExtensionPackage | null, lacking: readonly string[]): string {
-  if (running.kind === "matches") return "Up to date with this console.";
-  if (running.kind === "checking") return "Checking which build it runs…";
-  if (running.kind === "unknown") {
-    return build === null || !build.available ? "Connected to this console."
-      : "The same version as this console's copy; Settings can't confirm which build it runs.";
+/** What differs between the copy Chrome runs and this console's build, as observed: never an age, never a folder. */
+function differences(running: Extract<RunningBuild, { kind: "differs" }>, extension: ConnectedCopy, build: ExtensionPackage): ReactNode {
+  const theirs = extension.version;
+  const ours = build.version;
+  const lacks = running.lacking.length > 0 ? <> It lacks {featureNames(running.lacking)}, which this console's build has.</> : null;
+  if (running.running !== null && running.offered !== null && running.running !== running.offered) {
+    return <>Chrome runs build <code>{shortBuild(running.running)}</code>{running.sameVersion
+      ? <>, with the same version number ({theirs}) as this console's build <code>{shortBuild(running.offered)}</code></>
+      : <> (version {theirs}); this console's is <code>{shortBuild(running.offered)}</code> (version {ours})</>}.{lacks}</>;
   }
-  if (running.kind !== "differs") return "Connected to this console.";
-  const which = running.sameVersion ? `The same version as this console's (${extension.version}), but another build`
-    : `Version ${extension.version}; this console's is ${build?.version ?? "another"}`;
-  const lacks = lacking.length > 0 ? ` It lacks ${featureNames(lacking)}.` : "";
-  const then = next.kind === "move" ? ": move it to the stable folder (see below)."
-    : next.kind === "wait" ? ". The stable folder is still being prepared (see below)."
-      : next.kind === "unavailable" ? " (see below)."
-        : ": reload it (see below).";
-  return `${which}${then}${lacks}`;
+  if (running.running !== null && running.running === running.offered) {
+    // Its fingerprint says this build, what it reports besides doesn't: it isn't shown to be up to date.
+    const otherVersion = running.sameVersion ? null : <>version {theirs} (this console's is {ours})</>;
+    const missing = running.lacking.length > 0 ? <>lacks {featureNames(running.lacking)}</> : null;
+    return <>Chrome's copy reports this console's build <code>{shortBuild(running.running)}</code>, but {otherVersion}{otherVersion !== null && missing !== null ? " and " : null}{missing}, so it doesn't match that build.</>;
+  }
+  if (running.offered !== null) {
+    return <>Chrome runs a copy that reports no build, {running.sameVersion
+      ? <>with the same version number ({theirs}) as this console's build <code>{shortBuild(running.offered)}</code></>
+      : <>at version {theirs}; this console's build is <code>{shortBuild(running.offered)}</code> (version {ours})</>}.{lacks}</>;
+  }
+  return running.sameVersion
+    ? <>The connected copy has the same version number as this console's ({theirs}), but lacks {featureNames(running.lacking)}.</>
+    : <>Chrome runs version {theirs}; this console ships {ours}.{lacks}</>;
+}
+
+/** The connected copy compared with this console's, in one line under its summary. */
+function summaryNote(running: RunningBuild, next: Advice, extension: ConnectedCopy, build: ExtensionPackage | null): string {
+  switch (running.kind) {
+    case "matches":
+      return "Up to date with this console.";
+    case "checking":
+      return "Checking which build it runs…";
+    case "unknown":
+      return running.why === "unverified" ? "The same version as this console's copy; Settings can't confirm which build it runs."
+        : running.why === "unreported" ? `The same version as this console's copy, but it doesn't report its build, so Settings can't confirm which one it runs${next.kind === "move" ? " (see below)" : ""}.`
+          : "Connected to this console.";
+    case "differs": {
+      const which = running.running !== null && running.running === running.offered ? "It reports this console's build, but doesn't match it"
+        : running.sameVersion ? `The same version as this console's (${extension.version}), but another build`
+          : `Version ${extension.version}; this console's is ${build?.version ?? "another"}`;
+      const lacks = running.lacking.length > 0 ? ` It lacks ${featureNames(running.lacking)}.` : "";
+      const then = next.kind === "move" ? ": move it to the stable folder (see below)."
+        : next.kind === "wait" ? ". The stable folder is still being prepared (see below)."
+          : next.kind === "unavailable" ? " (see below)."
+            : ": reload it (see below).";
+      return `${which}${then}${lacks}`;
+    }
+    default:
+      return "Connected to this console.";
+  }
 }
 
 /**
@@ -309,8 +381,9 @@ function summaryNote(running: RunningBuild, next: Advice, extension: NonNullable
  * console keeps up to date (or this console's own build folder). Chrome
  * connects only from this computer, so set-up is offered here only; another
  * device sees whether it is connected and what to do on the console's
- * computer. Every state shown comes from the relay or the console's package,
- * never from what the page assumes, and nothing here reloads the extension.
+ * computer. Every state shown comes from the relay or the console's answer
+ * for the current connection, never from what the page assumes or an
+ * earlier answer, and nothing here reloads the extension.
  */
 export function ChromeExtensionSection({ agent, live, supported }: {
   readonly agent: AgentSummary | null; readonly live: boolean; readonly supported: boolean;
@@ -319,17 +392,17 @@ export function ChromeExtensionSection({ agent, live, supported }: {
   const { status, failed: statusFailed, retry: retryStatus } = useSharedChromeStatus();
   const connected = status?.connected === true && status.extension !== null;
   const extension = connected ? status.extension : null;
-  const connection = status === null ? undefined : extension === null ? "none" : extension.connectedAt;
-  const { pkg, fresh, stalled, retry: retryPackage } = useExtensionPackage(connection);
-  const build = pkg === null || pkg === "failed" ? null : pkg;
+  const connection = connectionGeneration(status);
+  const { read, local: viewerLocal, stalled, retry: retryPackage } = useExtensionPackage(connection);
+  // Only the answer for the current connection decides anything here.
+  const build = read.kind === "read" ? read.pkg : null;
   const folder = stableFolder(build);
-  const running = runningBuild(status, build, fresh);
+  const running = runningBuild(status, build, read.kind !== "reading");
   const next = advice(running, folder, extension?.layout);
-  // Abilities this console's copy has and the connected copy lacks.
-  const lacking = extension === null || build === null || !build.available ? [] : build.features.filter((feature) => !(extension.features ?? []).includes(feature));
+  const way = loadWay(folder, extension?.layout);
   const churning = useChurn(status);
-  const offered = build?.build ?? null;
-  const test = useConnectionTest(extension?.connectedAt, JSON.stringify([extension?.connectedAt ?? null, extension?.build ?? null, offered]));
+  const offered = build === null ? null : fingerprint(build.build);
+  const test = useConnectionTest(extension === null ? undefined : copyIdentity(extension), JSON.stringify([connection ?? null, offered]));
   // Set-up and the test are offered only where the console positively said: this computer, with a usable build.
   const local = build?.local === true;
   const usable = build !== null && build.local && build.available;
@@ -337,7 +410,7 @@ export function ChromeExtensionSection({ agent, live, supported }: {
   const testable = usable && extension !== null && (extension.features ?? []).includes("probe");
   const refused = !connected ? status?.refused : undefined;
   const stateLabel = status === null ? statusFailed ? "Couldn't check" : "Checking…"
-    : pkg === null ? "Checking…"
+    : read.kind === "reading" && (read.first || !connected) && refused === undefined ? "Checking…"
       : connected ? connectedLabel(running, next)
         : refused !== undefined ? "Not connected · reload needed"
           : usable ? "Waiting for Chrome…" : "Not connected";
@@ -351,13 +424,14 @@ export function ChromeExtensionSection({ agent, live, supported }: {
   /** The stable folder to copy, on this computer only. */
   const stableCopy = local && folder.kind === "ready" && folder.path !== null ? <CopyField value={folder.path} label="the stable folder path" /> : null;
   const folderStatus = stableFolderText(folder, stalled, retryPackage);
+  const fix = reloadFix(way, setupThere);
 
   const summary = extension === null ? null : [
     `mono-agent for Chrome ${extension.version}`,
     `protocol ${String(extension.protocol)}`,
     extension.platform === undefined ? "Chrome" : `Chrome on ${PLATFORM_NAME[extension.platform] ?? extension.platform}`,
     `since ${timeOf(extension.connectedAt)}`,
-    ...(typeof extension.build === "string" && /^[0-9a-f]{64}$/u.test(extension.build) ? [`build ${shortBuild(extension.build)}`] : []),
+    ...(fingerprint(extension.build) === null ? [] : [`build ${shortBuild(extension.build!)}`]),
   ].join(" · ");
 
   const folderTip = build?.hostPlatform === "mac" ? <>In the folder dialog, press <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>G</kbd>, paste the path and press <kbd>Return</kbd>, then choose <b>Select</b>.</>
@@ -382,7 +456,7 @@ export function ChromeExtensionSection({ agent, live, supported }: {
           <p className="connect-chrome-waiting" aria-live="polite">{!stalled && <span className="connect-chrome-spinner" aria-hidden="true" />}<span>{folderStatus}</span></p>
           {buildFolder !== null && <details className="connect-chrome-disclosure connect-chrome-fallback">
             <summary>Use this console's build folder instead</summary>
-            <p>Choose <b>Load unpacked</b> and select this console's own build folder. A later update replaces it; Settings then shows how to move to the stable folder once.</p>
+            <p>Choose <b>Load unpacked</b> and select this console's own build folder. Later console updates may not reach it with ↻; Settings then shows how to move to the stable folder once.</p>
             {buildFolder}
           </details>}
         </Step>
@@ -423,55 +497,67 @@ export function ChromeExtensionSection({ agent, live, supported }: {
     </ol>
   );
 
-  /** Moving a copy loaded from a build folder to the stable folder: once, by hand. */
-  const move = (needed: boolean): ReactNode => <>
-    <p>{needed ? "It was loaded from a folder that a console update replaces, so ↻ can't bring it up to date."
-      : "Chrome runs this console's build from a folder that the next console update replaces."} Move it to the stable folder once; after that, each update needs only ↻ on its card.</p>
-    <ol className="connect-chrome-move">
-      <li>Send or copy anything not yet sent in Chrome's side panel (a message, its attachments, design notes): the move reloads the extension and closes the panel, and it may be lost. Settings never does this for you.</li>
-      <li>In <code>chrome://extensions</code> choose <b>Load unpacked</b> and select the stable folder{stableCopy !== null ? ":" : <> {setupThere}.</>}{stableCopy}
-        {" "}It is the same extension, so its card should then show the stable folder; if it still shows the old one, <b>Remove</b> it and choose <b>Load unpacked</b> again.</li>
-      <li>If you removed it, set the console address in its options again (<b>Details</b> → <b>Extension options</b>), and reload pages it was working in.</li>
-    </ol>
-  </>;
+  /**
+   * Moving the copy Chrome runs to the stable folder: once, by hand, after
+   * saving what is unsent, then confirmed by its build. Says what was
+   * observed (its layout, or no build), never which folder Chrome loaded.
+   */
+  const move = (needed: boolean): ReactNode => {
+    const flat = extension?.layout === "flat";
+    const why = needed
+      ? flat ? "It runs from a folder laid out like a build folder or the download, not like the stable folder, so ↻ may not load this console's build."
+        : "It doesn't say how its folder is laid out, so ↻ may not load this console's build."
+      : flat ? "Chrome runs this console's build from a folder laid out like a build folder or the download, so ↻ may not pick up later console updates."
+        : "It doesn't report its build, so Settings can't confirm that it runs this console's build.";
+    return <>
+      <p>{why} Move it to the stable folder once; after that, each update needs only ↻ on its card.</p>
+      <ol className="connect-chrome-move">
+        <li>Send or copy anything not yet sent in Chrome's side panel (a message, its attachments, design notes): the move reloads the extension and closes the panel, and it may be lost. Settings never does this for you.</li>
+        <li>In <code>chrome://extensions</code> choose <b>Load unpacked</b> and select the stable folder{stableCopy !== null ? ":" : <> {setupThere}.</>}{stableCopy}
+          {" "}It is the same extension, so its card should then show the stable folder; if it still shows the old one, <b>Remove</b> it and choose <b>Load unpacked</b> again.</li>
+        <li>If you removed it, set the console address in its options again (<b>Details</b> → <b>Extension options</b>), and reload pages it was working in.</li>
+      </ol>
+      <p>This page confirms the build Chrome runs once it reconnects.</p>
+    </>;
+  };
 
   const problems: Array<{ key: string; text: ReactNode }> = [];
   if (refused !== undefined) {
-    problems.push({ key: "refused", text: <>An extension (version {refused.version}) tried to connect at {timeOf(refused.at)} but speaks protocol {String(refused.protocol)}, and this console speaks protocol 1. Remove it in <code>chrome://extensions</code> and Load unpacked the folder {setupThere}.</> });
+    problems.push({ key: "refused", text: <>An extension (version {refused.version}) tried to connect at {timeOf(refused.at)} but speaks protocol {String(refused.protocol)}, and this console speaks protocol 1. Send or copy anything not yet sent in its side panel, then Remove it in <code>chrome://extensions</code> and Load unpacked the folder {setupThere}.</> });
   }
-  if (running.kind === "differs") {
-    const which = running.running !== null && running.offered !== null
-      ? <>Chrome runs build <code>{shortBuild(running.running)}</code>{running.sameVersion ? <>, with the same version number ({extension!.version}) as this console's build <code>{shortBuild(running.offered)}</code></> : <> (version {extension!.version}); this console's is <code>{shortBuild(running.offered)}</code> (version {build?.version})</>}.</>
-      : running.offered !== null
-        ? <>Chrome runs an earlier build (version {extension!.version}) that predates build checks; this console's is <code>{shortBuild(running.offered)}</code>{running.sameVersion ? " with the same version number" : <> (version {build?.version})</>}.</>
-        : running.sameVersion
-          ? <>The connected copy has the same version number as this console's, but is an earlier build{lacking.length > 0 ? <>: it lacks {featureNames(lacking)}</> : ""}.</>
-          : <>Chrome runs version {extension!.version}; this console ships {build?.version}{lacking.length > 0 ? <>, and the connected copy lacks {featureNames(lacking)}</> : ""}.</>;
+  if (running.kind === "differs" && extension !== null && build !== null) {
+    const which = differences(running, extension, build);
     if (next.kind === "reload") {
       problems.push({ key: "reload", text: <>
         <p><b>Reload required.</b> {which}</p>
-        <p>{BEFORE_RELOAD} Then press ↻ on the extension's card in <code>chrome://extensions</code>; this page confirms the new build when it reconnects. If it still says so afterwards, Chrome loads another copy of the folder: Load unpacked the stable folder {setupThere}.</p>
+        <p>{BEFORE_RELOAD} Then press ↻ on the extension's card in <code>chrome://extensions</code>; this page confirms the new build when it reconnects. If it still shows another build afterwards, Load unpacked the stable folder {setupThere}.</p>
       </> });
     } else if (next.kind === "move") {
       problems.push({ key: "move", text: <><p><b>Reload required.</b> {which}</p>{move(true)}</> });
     } else if (next.kind === "wait") {
-      problems.push({ key: "wait", text: <>{which} This console is still preparing its stable folder, so reloading wouldn't load its build yet. This page updates by itself when it's ready.</> });
+      problems.push({ key: "wait", text: <>
+        <p>{which} Until this console's stable folder is ready, ↻ may not load its build, so this page doesn't suggest it.</p>
+        <p>{folderStatus}</p>
+      </> });
     } else if (next.kind === "unavailable") {
       problems.push({ key: "unavailable", text: <>
-        <p>{which} The stable folder doesn't hold this console's build, so reloading won't help yet.</p>
+        <p>{which} Settings can't confirm that the stable folder holds this console's build, so ↻ may load another one; this page doesn't suggest it.</p>
         <p>{folderStatus}</p>
-        <p>To use this console's build before then, Load unpacked its own build folder {setupThere}, and move back to the stable folder once it's ready.</p>
+        <p>To run this console's build now, send or copy anything not yet sent in Chrome's side panel, then Load unpacked its own build folder {setupThere}; move back to the stable folder once it's ready.</p>
       </> });
     } else {
       problems.push({ key: "reload", text: <>
         <p><b>Reload required.</b> {which}</p>
-        <p>{BEFORE_RELOAD} Then press ↻ on its card in <code>chrome://extensions</code>. If Chrome says the folder is missing (an update moved it), or this page still says so afterwards, Remove the extension and Load unpacked the folder {setupThere}.</p>
+        <p>{BEFORE_RELOAD} Then press ↻ on its card in <code>chrome://extensions</code>. If Chrome says its folder is missing, or this page still shows another build afterwards, Remove the extension and Load unpacked the folder {setupThere}.</p>
       </> });
     }
   }
   if (churning) {
-    problems.push({ key: "churn", text: <>Connections keep replacing each other: the extension is probably loaded in two Chrome profiles, or twice. Keep it in one profile and remove the other copy.</> });
+    problems.push({ key: "churn", text: <>Connections keep replacing each other: the extension is probably loaded in two Chrome profiles, or twice. Keep it in one profile and remove the other copy (send or copy anything not yet sent in its side panel first).</> });
   }
+  /** The stable folder's trouble while Chrome runs a build that doesn't differ: no alarm, and Check again stays in reach. */
+  const folderAside = connected && running.kind !== "differs"
+    && (folder.kind === "refused" || folder.kind === "uncertain" || folder.kind === "inconsistent" || (folder.kind === "pending" && stalled));
 
   return <>
     <div className="settings-group chrome-extension-group">
@@ -482,35 +568,35 @@ export function ChromeExtensionSection({ agent, live, supported }: {
       </div>
       {connected && summary !== null && <div className="settings-row connect-chrome-summary">
         <span className="settings-row-copy"><span className="settings-row-title">{summary}</span>
-          <span className="settings-row-note">{summaryNote(running, next, extension!, build, lacking)}</span></span>
+          <span className="settings-row-note">{summaryNote(running, next, extension!, build)}</span></span>
         {testable && <button type="button" className="settings-button" disabled={test.busy} onClick={test.run}>{test.busy ? "Testing…" : "Test connection"}</button>}
       </div>}
     </div>
     {status === null && statusFailed && <p className="connect-chrome-warning connect-chrome-retry" role="alert">
       Couldn't read whether Chrome is connected. <button type="button" className="settings-button" onClick={retryStatus}>Try again</button>
     </p>}
-    {testable && (test.result !== null || test.error !== null) && <div className="connect-chrome-test" aria-live="polite">
-      {test.error !== null && <p className="connect-chrome-warning" role="alert">{test.error}</p>}
-      {test.result !== null && build !== null && <TestResultList result={test.result} build={build} />}
+    {testable && test.outcome !== null && <div className="connect-chrome-test" aria-live="polite">
+      {"error" in test.outcome && <p className="connect-chrome-warning" role="alert">{testErrorText(test.outcome.error, fix)}</p>}
+      {"result" in test.outcome && build !== null && <TestResultList result={test.outcome.result} build={build} fix={fix} />}
     </div>}
     <BrowserAgentCheck key={JSON.stringify([agent?.sourceId, agent?.generation, agent?.status, agent?.browserCheckInstance,
-      build?.local, extension?.connectedAt, live, supported])} agent={agent} local={build?.local} live={live} supported={supported}
+      viewerLocal, extension?.connectedAt, live, supported])} agent={agent} local={viewerLocal} live={live} supported={supported}
       command={<CopyField value={BROWSER_SETUP} label="the agent setup command" />} />
     {problems.length > 0 && <section className="connect-chrome-problems" aria-labelledby={`${id}-problems`}>
       <h3 className="dashboard-section-label" id={`${id}-problems`}>Needs attention</h3>
       <ul>{problems.map((problem) => <li key={problem.key}>{problem.text}</li>)}</ul>
     </section>}
     {next.kind === "move" && !next.needed && <section className="connect-chrome-recommended" aria-labelledby={`${id}-recommended`}>
-      <h3 className="dashboard-section-label" id={`${id}-recommended`}>Recommended</h3>
+      <h3 className="dashboard-section-label" id={`${id}-recommended`}>{running.kind === "unknown" ? "Optional" : "Recommended"}</h3>
       {move(false)}
     </section>}
-    {connected && running.kind !== "differs" && (folder.kind === "refused" || folder.kind === "uncertain" || folder.kind === "inconsistent")
-      && <section className="connect-chrome-recommended" aria-labelledby={`${id}-stable`}>
-        <h3 className="dashboard-section-label" id={`${id}-stable`}>Stable folder</h3>
-        <p>{folderStatus} Chrome keeps running its current build meanwhile.</p>
-      </section>}
-    {pkg === "failed" && <p className="connect-chrome-warning connect-chrome-retry" role="alert">
-      Couldn't read this console's extension build, so set-up isn't shown. <button type="button" className="settings-button" onClick={retryPackage}>Try again</button>
+    {folderAside && <section className="connect-chrome-recommended" aria-labelledby={`${id}-stable`}>
+      <h3 className="dashboard-section-label" id={`${id}-stable`}>Stable folder</h3>
+      <p>{folderStatus}</p>
+      <p>Chrome keeps running its current build meanwhile.</p>
+    </section>}
+    {read.kind === "failed" && <p className="connect-chrome-warning connect-chrome-retry" role="alert">
+      Couldn't read this console's extension build, so set-up isn't shown and Settings can't check the build Chrome runs. <button type="button" className="settings-button" onClick={retryPackage}>Try again</button>
     </p>}
     {build !== null && !build.available && <p className="settings-row-note">This console has no extension build. It comes with the published console; a console run from source includes it after <code>pnpm run build</code>.</p>}
     {remote && <section className="connect-chrome-remote" aria-labelledby={`${id}-remote`}>
@@ -549,15 +635,18 @@ export function ChromeExtensionSection({ agent, live, supported }: {
     </details>}
     {usable && <details className="connect-chrome-disclosure">
       <summary>Troubleshooting</summary>
+      <p className="settings-row-note">Before any step here that reloads or removes the extension, send or copy anything not yet sent in Chrome's side panel (a message, its attachments, design notes): it may be lost.</p>
       <ul className="connect-chrome-troubleshooting">
         <li><b>It stays on “Waiting for Chrome…”.</b> Check that Chrome is open on this computer, Developer mode is on, and the extension is turned on in <code>chrome://extensions</code>. Then open its options and choose <b>Reconnect</b>.</li>
         <li><b>Its options say it can't reach the console.</b> The address there must be {build.consoleUrl === null ? "an address on this computer" : <code>{build.consoleUrl}</code>}. An address of another device never works: Chrome connects only on the console's own computer.</li>
         <li><b>It connected, then dropped.</b> Chrome may have closed or stopped the extension; open Chrome or choose <b>Reconnect</b> in its options. It reconnects by itself while the console runs.</li>
-        <li><b>It still says “reload required” after ↻.</b> Chrome loads it from another folder. Load unpacked the {folder.kind === "ready" ? "stable folder" : "folder"} in the set-up steps.</li>
-        <li><b>“Folder missing” after an update.</b> {folder.kind === "ready"
-          ? <>It was loaded from a build folder the update replaced. Load unpacked the stable folder in the set-up steps once; after that, updates need only ↻.</>
-          : <>Remove the extension and Load unpacked the folder in the set-up steps again.</>}</li>
-        <li><b>Its card shows Errors.</b> Press ↻ to reload it. If the errors stay, Remove it and load the folder again.</li>
+        <li><b>It still says “reload required” after ↻.</b> Load unpacked the {folder.kind === "ready" ? "stable folder" : "folder"} in the set-up steps; this page then confirms the build Chrome runs.</li>
+        <li><b>Chrome says its folder is missing.</b> Chrome can't find the folder it loaded the extension from. Load unpacked the {folder.kind === "ready"
+          ? <>stable folder in the set-up steps once; after that, updates need only ↻</>
+          : <>folder in the set-up steps</>}. If the old card stays, Remove it and choose Load unpacked again.</li>
+        <li><b>Its card shows Errors.</b> {way === "reload"
+          ? <>Press ↻ to reload it. If the errors stay, Remove it and Load unpacked the folder in the set-up steps.</>
+          : <>Load unpacked the folder in the set-up steps. If the errors stay, Remove it and choose Load unpacked again.</>}</li>
       </ul>
     </details>}
   </>;

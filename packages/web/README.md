@@ -1622,7 +1622,7 @@ The console offers it for installing (decision D1, unpacked):
   `{ id, available, version, directory, permissions, hostPermissions, local, consoleUrl, defaultConsoleUrl, hostPlatform, features, build, stableFolder? }`:
   the pinned id, whether this console has a valid build, its manifest version
   and permissions, the optional abilities the build announces (`features`; a
-  connected copy without one is an older build even at the same version), the
+  connected copy without one is another build even at the same version), the
   build's verified fingerprint (`build`, `null` when it does not verify; see
   [BROWSER-RELAY.md](./BROWSER-RELAY.md)), the
   loopback address Chrome on the console's computer reaches it at
@@ -1656,23 +1656,33 @@ The console offers it for installing (decision D1, unpacked):
   wait that turns into the relay's own record of the connection (version,
   protocol, platform, since, build). The build Chrome runs is compared by
   fingerprint (`webapp/src/components/settings/chrome-extension-state.ts`): the same
-  fingerprint is **Up to date**; another fingerprint, none where the console's
-  build has one, another version or a missing ability is **reload required**,
-  even at the same version. What needs attention says what to do from the
-  worker's `layout` and the stable folder's state: ↻ for a copy laid out like
-  the stable folder, a one-time move to it for a copy from a build folder (or
-  one that doesn't say), and no ↻ while the stable folder doesn't hold the
-  console's build (pending, refused, uncertain or naming another build), each
-  with the warning to send or copy unsent side-panel content first. Nothing
-  reloads the extension. The package is read again when the connection
-  changes, and nothing is claimed until that answer arrives; an answer
-  overtaken by a later read, and a test result from an earlier connection or
-  build, are dropped. Also: the test, refused protocol, replacements and the
-  manifest's permissions in words. Set-up and the test appear only once the
-  console said this is its computer and it has a build; a failed read says so
-  with **Try again**. On another device the page is read-only, never shows a
-  path and says to open `http://localhost:<port>` in Chrome on the console's
-  computer.
+  fingerprint, version and abilities are **Up to date**; another fingerprint,
+  another version or a missing ability (even beside the same fingerprint) is
+  **reload required**, even at the same version, described as what differs,
+  never as older. A copy without a well-formed fingerprint at the same version
+  and abilities is unconfirmed, not reload required, with the move to the
+  stable folder as an option that lets Settings confirm it. What needs
+  attention says what to do from the worker's `layout` and the stable
+  folder's state: ↻ for a copy laid out like the stable folder, a one-time
+  move to it for a copy laid out like a build folder (or one that doesn't
+  say), and no ↻ while Settings can't confirm the stable folder holds the
+  console's build (pending, refused, uncertain or naming another build:
+  **Connected · another build**, with the console's own build folder instead),
+  each with the warning to send or copy unsent side-panel content first; the
+  connection test's advice follows the same rule. Nothing reloads the
+  extension. The package is read again whenever the connection changes (the
+  copy the relay reports, every field of it, and the replacements it counted,
+  since `connectedAt` alone need not be unique), decided while rendering so
+  no render pairs a new connection with an earlier answer; nothing is claimed
+  until that answer arrives, and a failed read, first or later, says so with
+  **Try again**. An answer overtaken by a later read, and a test result from
+  an earlier connection or build, are dropped. While the stable folder is
+  prepared, **Check again** stays in reach after the 5 minutes also when the
+  set-up steps are folded away or on another device. Also: the test, refused
+  protocol, replacements and the manifest's permissions in words. Set-up and
+  the test appear only once the console said this is its computer and it has
+  a build. On another device the page is read-only, never shows a path and
+  says to open `http://localhost:<port>` in Chrome on the console's computer.
 
 What the build contains:
 

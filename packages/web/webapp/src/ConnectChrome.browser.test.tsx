@@ -73,8 +73,9 @@ const connected = (patch: Partial<NonNullable<BrowserStatus["extension"]>> = {},
   extension: { version: "0.30.1", protocol: 1, connectedAt: "2030-01-02T10:02:00.000Z", platform: "mac", features: ["focus", "probe", "share"], build: BUILD, ...patch },
   ...status,
 });
+/** The connected copy's answer: the same copy the status reports (the relay builds both from one record). */
 const testResult = (connectedAt = "2030-01-02T10:02:00.000Z", patch: Partial<TestResult> = {}): TestResult => ({
-  extension: { version: "0.30.1", protocol: 1, connectedAt, platform: "mac", features: ["focus", "probe", "share"] },
+  extension: { version: "0.30.1", protocol: 1, connectedAt, platform: "mac", features: ["focus", "probe", "share"], build: BUILD },
   roundTripMs: 6, permissions: PERMISSIONS, hostAccess: "all", ...patch,
 });
 
@@ -218,7 +219,8 @@ describe("Connect Chrome in Settings", () => {
     push(connected());
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
     expect(within(section).getAllByText(/^mono-agent for Chrome 0\.30\.1 · protocol 1 · Chrome on Mac · since /u)[0]).toBeVisible();
-    expect(within(section).getByText("Up to date with this console.")).toBeVisible();
+    // The console's build is read again for the new connection before anything is claimed.
+    expect(await within(section).findByText("Up to date with this console.")).toBeVisible();
     // Set-up folds away once it is done.
     expect(within(section).getByText("Set-up steps").closest("details")!.open).toBe(false);
     await userEvent.click(within(section).getByRole("button", { name: "Test connection" }));
@@ -251,7 +253,7 @@ describe("Connect Chrome in Settings", () => {
     expect(within(section).queryByRole("list", { name: "Connection test" })).toBeNull();
     // An answer naming another connection is set aside, not shown as this one's.
     calls.test.mockResolvedValueOnce(testResult("2030-01-02T10:02:00.000Z"));
-    await userEvent.click(within(section).getByRole("button", { name: "Test connection" }));
+    await userEvent.click(await within(section).findByRole("button", { name: "Test connection" }));
     expect(await within(section).findByRole("alert")).toHaveTextContent("Chrome reconnected during the test. Run it again.");
     // Limited site access is a warning with the fix, not a pass.
     calls.test.mockResolvedValueOnce(testResult("2030-01-02T10:05:00.000Z", { hostAccess: "some", permissions: PERMISSIONS.filter((item) => item !== "debugger") }));
@@ -268,16 +270,18 @@ describe("Connect Chrome in Settings", () => {
     expect(unknown).not.toMatch(/hasn't granted|no site access|granted the/u);
     calls.test.mockRejectedValueOnce(new ApiError("old", 409, "browser_extension_outdated"));
     await userEvent.click(within(section).getByRole("button", { name: "Test connection" }));
-    expect(await within(section).findByRole("alert")).toHaveTextContent("This copy of the extension can't run the test. Reload it");
+    // Without a stable folder, ↻ is how it reloads (as before), after saving what is unsent.
+    expect(await within(section).findByRole("alert")).toHaveTextContent("This copy of the extension can't run the test. To reload it, send or copy anything not yet sent in Chrome's side panel, then press ↻ on its card in chrome://extensions.");
   });
 
-  it("names what needs attention: an older copy, a refused protocol, two profiles taking turns", async () => {
+  it("names what needs attention: another version, a refused protocol, two profiles taking turns", async () => {
     await page.viewport(1280, 900);
     mockConsole(localPackage(), connected({ version: "0.29.0", features: [], build: undefined }));
     const section = await openSection();
     await waitFor(() => expect(state()).toHaveTextContent("Connected · reload required"));
     const attention = within(section).getByRole("region", { name: "Needs attention" });
-    expect(attention.textContent).toContain("Chrome runs an earlier build (version 0.29.0) that predates build checks; this console's is 0123456789ab (version 0.30.1).");
+    expect(attention.textContent).toContain("Chrome runs a copy that reports no build, at version 0.29.0; this console's build is 0123456789ab (version 0.30.1).");
+    expect(attention.textContent).not.toMatch(/\b(?:older|earlier|newer|predates)\b/u);
     expect(attention.textContent).toContain("Then press ↻ on its card in chrome://extensions.");
     expect(attention.textContent).toContain("Load unpacked the folder in the set-up steps below");
     // No test that cannot run: the visible advice is to reload.
@@ -299,32 +303,32 @@ describe("Connect Chrome in Settings", () => {
     expect(section.textContent).not.toContain("Up to date");
     expect(within(section).getByText("The same version as this console's (0.30.1), but another build: reload it (see below). It lacks the connection test and Share this tab.")).toBeVisible();
     const attention = within(section).getByRole("region", { name: "Needs attention" });
-    expect(attention).toHaveTextContent("Chrome runs an earlier build (version 0.30.1) that predates build checks; this console's is 0123456789ab with the same version number.");
-    expect(attention).toHaveTextContent("Then press ↻ on its card in chrome://extensions. If Chrome says the folder is missing (an update moved it), or this page still says so afterwards, Remove the extension and Load unpacked the folder in the set-up steps below.");
+    expect(attention).toHaveTextContent("Chrome runs a copy that reports no build, with the same version number (0.30.1) as this console's build 0123456789ab. It lacks the connection test and Share this tab, which this console's build has.");
+    expect(attention).toHaveTextContent("Then press ↻ on its card in chrome://extensions. If Chrome says its folder is missing, or this page still shows another build afterwards, Remove the extension and Load unpacked the folder in the set-up steps below.");
     expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
     await capture("connect-chrome-desktop-reload-needed");
     // Reloaded from the shown folder: up to date, and the test is offered.
     push(connected({ connectedAt: "2030-01-02T10:09:00.000Z" }));
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
     expect(within(section).queryByRole("region", { name: "Needs attention" })).toBeNull();
-    expect(within(section).getByRole("button", { name: "Test connection" })).toBeEnabled();
+    expect(await within(section).findByRole("button", { name: "Test connection" })).toBeEnabled();
   });
 
   it("the same version from before Share this tab is not up to date, and its connection test says what it lacks", async () => {
     await page.viewport(1280, 900);
     const calls = mockConsole(localPackage(), connected({ features: ["focus", "probe"], build: undefined }));
-    calls.test.mockResolvedValue(testResult(undefined, { extension: { ...testResult().extension, features: ["focus", "probe"] } }));
+    calls.test.mockResolvedValue(testResult(undefined, { extension: { ...testResult().extension, features: ["focus", "probe"], build: undefined } }));
     const section = await openSection();
     await waitFor(() => expect(state()).toHaveTextContent("Connected · reload required"));
     expect(section.textContent).not.toContain("Up to date");
     expect(within(section).getByText("The same version as this console's (0.30.1), but another build: reload it (see below). It lacks Share this tab.")).toBeVisible();
     expect(within(section).getByRole("region", { name: "Needs attention" }))
-      .toHaveTextContent("Chrome runs an earlier build (version 0.30.1) that predates build checks");
+      .toHaveTextContent("Chrome runs a copy that reports no build, with the same version number (0.30.1) as this console's build 0123456789ab. It lacks Share this tab, which this console's build has.");
     // That copy can still run the test (it has the probe), which names what it lacks.
     await userEvent.click(within(section).getByRole("button", { name: "Test connection" }));
     const checks = await within(section).findByRole("list", { name: "Connection test" });
     expect(calls.test).toHaveBeenCalledTimes(1);
-    expect([...checks.querySelectorAll("li")].at(-1)!.textContent).toBe("This copy doesn't support Share this tab. Reload it (↻ on its card).");
+    expect([...checks.querySelectorAll("li")].at(-1)!.textContent).toBe("This copy doesn't support Share this tab. To reload it, send or copy anything not yet sent in Chrome's side panel, then press ↻ on its card in chrome://extensions.");
   });
 
   it("failed reads say so and recover; set-up and the test wait for a known local build", async () => {
@@ -408,7 +412,7 @@ describe("Connect Chrome in Settings", () => {
     push(connected());
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
     expect(within(section).queryByRole("button", { name: "Test connection" })).toBeNull();
-    expect(within(section).getByRole("region", { name: "On the console's computer" })).toHaveTextContent("is connected");
+    expect(await within(section).findByRole("region", { name: "On the console's computer" })).toHaveTextContent("is connected");
     expect(within(section).getByRole("region", { name: "On the console's computer" })).toHaveTextContent("Open http://localhost:6060 in Chrome.");
     await capture("connect-chrome-phone-remote-connected");
   });
@@ -435,6 +439,7 @@ describe("Connect Chrome in Settings", () => {
     await capture("connect-chrome-narrow-setup");
     push(connected());
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
+    await within(section).findByText("Up to date with this console.");
     await capture("connect-chrome-narrow-connected");
   });
 });
@@ -442,8 +447,10 @@ describe("Connect Chrome in Settings", () => {
 /**
  * The managed console's stable folder: the one folder to load, a reload
  * required for another build (even at the same version), the one-time move
- * from a build folder, and the states in which reloading can't help yet.
- * Screenshot scenarios for review (`VITE_CONNECT_CHROME_SHOTS`).
+ * for a copy not laid out like it, the optional move for a copy that reports
+ * no build, a failed re-read, and the states in which Settings can't confirm
+ * the folder holds the console's build. Screenshot scenarios for review
+ * (`VITE_CONNECT_CHROME_SHOTS`).
  */
 describe("The stable folder in Settings", () => {
   it.each([[1280, 900], [360, 780]])("is the folder to load on this computer, copied in one step (%ipx)", async (width, height) => {
@@ -478,32 +485,75 @@ describe("The stable folder in Settings", () => {
     await capture(`stable-folder-reload-required-${scheme}`);
     push(connected({ connectedAt: "2030-01-02T10:09:00.000Z", layout: "versioned" }));
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
-    expect(within(section).getByText("Up to date with this console.")).toBeVisible();
+    expect(await within(section).findByText("Up to date with this console.")).toBeVisible();
     expect(within(section).queryByRole("region", { name: "Needs attention" })).toBeNull();
     await capture(`stable-folder-confirmed-${scheme}`);
   });
 
-  it.each([[1280, 900], [390, 844]])("moves a copy from a build folder to the stable folder once (%ipx)", async (width, height) => {
+  it.each([[1280, 900], [390, 844]])("moves a copy laid out like a build folder to the stable folder once (%ipx)", async (width, height) => {
     await page.viewport(width, height);
     mockConsole(stablePackage(), connected({ build: OTHER, layout: "flat" }));
     const section = await openSection();
     await waitFor(() => expect(state()).toHaveTextContent("Connected · reload required"));
     const attention = within(section).getByRole("region", { name: "Needs attention" });
-    expect(attention).toHaveTextContent("so ↻ can't bring it up to date. Move it to the stable folder once");
+    expect(attention).toHaveTextContent("so ↻ may not load this console's build. Move it to the stable folder once");
     expect(within(attention).getByText(STABLE)).toBeVisible();
     expect(section.scrollWidth).toBeLessThanOrEqual(section.clientWidth + 1);
     attention.scrollIntoView({ block: "start" });
     await capture(`stable-folder-move-${width}`);
   });
 
-  it("recommends the move, without a warning, for an up-to-date copy from a build folder", async () => {
+  it("recommends the move, without a warning, for an up-to-date copy laid out like a build folder", async () => {
     await page.viewport(1280, 900);
     mockConsole(stablePackage(), connected({ layout: "flat" }));
     const section = await openSection();
     await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
-    expect(within(section).getByRole("region", { name: "Recommended" })).toHaveTextContent("from a folder that the next console update replaces");
+    expect(within(section).getByRole("region", { name: "Recommended" })).toHaveTextContent("from a folder laid out like a build folder or the download");
     expect(within(section).queryByRole("region", { name: "Needs attention" })).toBeNull();
     await capture("stable-folder-recommended");
+  });
+
+  it.each([[1280, 900], [390, 844]])("offers the move as an option for a copy that reports no build, without calling it older or reload required (%ipx)", async (width, height) => {
+    await page.viewport(width, height);
+    mockConsole(stablePackage(), connected({ build: undefined }));
+    const section = await openSection();
+    await waitFor(() => expect(state()).toHaveTextContent(/^Connected$/u));
+    const optional = within(section).getByRole("region", { name: "Optional" });
+    expect(optional).toHaveTextContent("It doesn't report its build, so Settings can't confirm that it runs this console's build.");
+    expect(optional).toHaveTextContent("This page confirms the build Chrome runs once it reconnects.");
+    expect(within(section).queryByRole("region", { name: "Needs attention" })).toBeNull();
+    expect(section.textContent).not.toMatch(/\b(?:older|earlier|predates)\b|Up to date/u);
+    expect(section.scrollWidth).toBeLessThanOrEqual(section.clientWidth + 1);
+    optional.scrollIntoView({ block: "start" });
+    await capture(`stable-folder-unconfirmed-${width}`);
+  });
+
+  it("says a failed re-read after Chrome reconnects, with Try again, and claims nothing until it reads", async () => {
+    await page.viewport(1280, 900);
+    mockConsole(stablePackage(), connected({ layout: "versioned" }));
+    const section = await openSection();
+    expect(await within(section).findByText("Up to date with this console.")).toBeVisible();
+    const read = vi.spyOn(api, "browserExtensionPackage").mockRejectedValue(new Error("offline"));
+    push(connected({ connectedAt: "2030-01-02T10:20:00.000Z", layout: "versioned" }));
+    const failed = await within(section).findByText(/Couldn't read this console's extension build/u);
+    expect(section.textContent).not.toMatch(/Up to date|Checking which build/u);
+    expect(within(section).queryByText(STABLE)).toBeNull();
+    await capture("stable-folder-reread-failed");
+    read.mockResolvedValue(stablePackage());
+    await userEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    expect(await within(section).findByText("Up to date with this console.")).toBeVisible();
+  });
+
+  it("offers no reload while Settings can't confirm the folder holds the console's build, and the build folder instead", async () => {
+    await page.viewport(1280, 900);
+    mockConsole(stablePackage({ stableFolder: { status: "uncertain", build: null, reason: null, path: null } }), connected({ build: OTHER, layout: "versioned" }));
+    const section = await openSection();
+    await waitFor(() => expect(state()).toHaveTextContent("Connected · another build"));
+    const attention = within(section).getByRole("region", { name: "Needs attention" });
+    expect(attention).toHaveTextContent("Settings can't confirm that the stable folder holds this console's build");
+    expect(attention).toHaveTextContent("then Load unpacked its own build folder in the set-up steps below");
+    expect(attention.textContent).not.toMatch(/press ↻|Reload required|doesn't hold/u);
+    await capture("stable-folder-uncertain");
   });
 
   it("waits while the folder is prepared, then offers it", async () => {
@@ -522,9 +572,9 @@ describe("The stable folder in Settings", () => {
     await page.viewport(1280, 900);
     mockConsole(stablePackage({ stableFolder: { status: "refused", build: null, reason: "lifecycle_busy", path: null } }), connected({ build: OTHER, layout: "versioned" }));
     const section = await openSection();
-    await waitFor(() => expect(state()).toHaveTextContent("Connected · older build"));
+    await waitFor(() => expect(state()).toHaveTextContent("Connected · another build"));
     const attention = within(section).getByRole("region", { name: "Needs attention" });
-    expect(attention).toHaveTextContent("reloading won't help yet");
+    expect(attention).toHaveTextContent("Settings can't confirm that the stable folder holds this console's build, so ↻ may load another one");
     expect(attention).toHaveTextContent("lifecycle_busy");
     expect(attention.textContent).not.toMatch(/press ↻|Reload required/u);
     await capture("stable-folder-refused");
