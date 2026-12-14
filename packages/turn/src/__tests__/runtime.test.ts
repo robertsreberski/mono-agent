@@ -535,8 +535,9 @@ describe("createRuntime subagent seam", () => {
     const webSearchConfig = { backend: "keyless", maxRequestsPerRun: 2 };
     const webFetchConfig = { render: "never", browserCommand: "agent-browser" };
     const webRequestCoordinator = { scope: "test", acquire: vi.fn() };
+    const webBrowserCommandResolver = async () => ({ command: "agent-browser" });
     await runtime.run("parent", {
-      model, subagents, webSearchConfig, webFetchConfig, webRequestCoordinator,
+      model, subagents, webSearchConfig, webFetchConfig, webRequestCoordinator, webBrowserCommandResolver,
     });
 
     const parentOptions = executeMock.mock.calls[0]![1];
@@ -555,6 +556,8 @@ describe("createRuntime subagent seam", () => {
 
     const childOptions = executeMock.mock.calls[0]![1];
     expect(childOptions).toMatchObject({ webSearchConfig, webFetchConfig, webRequestCoordinator });
+    expect(parentOptions.webBrowserCommandResolver).toBe(webBrowserCommandResolver);
+    expect(childOptions.webBrowserCommandResolver).toBe(webBrowserCommandResolver);
     expect(childOptions.webSearchState).not.toBe(parentOptions.webSearchState);
     expect(childOptions.webSearchState).toMatchObject({ maxRequests: 2, requestsUsed: 0 });
   });

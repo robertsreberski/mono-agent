@@ -178,11 +178,13 @@ function recovery(selection: Exclude<WebFetchBrowserCommand, { kind: "bundled" |
   if (selection.kind === "configured") {
     // An explicit command is never replaced, so the only recoveries are the
     // command itself or giving up the pin. No copy is claimed without proof.
-    return missing ? `tools.web.fetch.browserCommand is set, so WebFetch uses only ${JSON.stringify(selection.command)} and never another agent-browser. `
+    return missing ? `tools.web.fetch.browserCommand is set, so WebFetch launches only ${JSON.stringify(selection.command)} and never Mono Agent's own copy. `
       + "Install or correct it, or remove the setting to use agent-browser from PATH, otherwise a copy installed with Mono Agent where this install includes one." : undefined;
   }
   if (selection.kind === "missing") return missing ? missingCopy(selection.bundled) : undefined;
-  if (selection.search === "present") return "WebFetch uses the first agent-browser on PATH; while that entry exists, Mono Agent does not use its own copy.";
+  // The launch is the operating system's by-name lookup, which may skip an
+  // entry it cannot run; only the copy decision depends on the entry existing.
+  if (selection.search === "present") return "WebFetch launches agent-browser by name from PATH; while PATH has an entry named agent-browser, Mono Agent does not use its own copy.";
   if (!missing) return undefined;
   return selection.search === "unset" ? "PATH is unset, so Mono Agent did not look for its own agent-browser copy."
     : "PATH could not be searched completely (an empty, relative or parent-directory entry, more than 128 entries, or an entry that cannot be checked), so Mono Agent did not look for its own agent-browser copy.";
@@ -206,7 +208,8 @@ async function agentBrowserLiveness(configured: string | undefined, input: Valid
   }
   if (selection.kind === "bundled") {
     const pinned = selection.bundled.pin.version;
-    if (!await selection.unchanged()) {
+    // Rechecked against exactly the environment the version check receives.
+    if (!await selection.unchanged(agentBrowserProbeEnv(input))) {
       return { ready: false, details: ["[WARN] The agent-browser copy installed with Mono Agent, or PATH, changed while it was being checked; it was not run. Run the check again."] };
     }
     const version = await readAgentBrowserVersion(selection.command, input);
@@ -351,6 +354,12 @@ async function probeSearxngEndpoint(endpoint: string): Promise<{ readonly ok: bo
   }
 }
 
+/** The environment of agent-browser's `--version` check, PATH included. */
+function agentBrowserProbeEnv(input: ValidateMonoAgentFolderOptions): Record<string, string | undefined> {
+  return Object.fromEntries(["PATH", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TMPDIR", "TMP", "TEMP"]
+    .flatMap((key) => typeof input.env[key] === "string" ? [[key, input.env[key]]] : []));
+}
+
 async function readAgentBrowserVersion(
   command: string,
   input: ValidateMonoAgentFolderOptions,
@@ -359,10 +368,7 @@ async function readAgentBrowserVersion(
   try {
     const { stdout } = await run(command, ["--version"], {
       cwd: input.cwd,
-      env: Object.fromEntries(
-        ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TMPDIR", "TMP", "TEMP"]
-          .flatMap((key) => typeof input.env[key] === "string" ? [[key, input.env[key]]] : []),
-      ),
+      env: agentBrowserProbeEnv(input),
       timeout: DOCTOR_STATUS_TIMEOUT_MS,
       maxBuffer: DOCTOR_STATUS_MAX_BUFFER_BYTES,
       encoding: "utf8",

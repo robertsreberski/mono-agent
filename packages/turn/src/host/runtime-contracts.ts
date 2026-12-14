@@ -394,6 +394,20 @@ export type RuntimeRunOptions = Readonly<Pick<RuntimeContracts.RuntimeRunOptions
     readonly render?: "never" | "auto";
     readonly browserCommand?: string;
   };
+  /**
+   * Host-owned agent-browser selection for WebFetch rendering, used only when
+   * `webFetchConfig.browserCommand` is omitted. Called once per render, before
+   * anything is created or launched, with the environment the render starts
+   * from; it throws to refuse the render. Every launch of that render,
+   * including close, uses the returned `command`. When `unchanged` is present
+   * it is awaited after sandbox preparation with the exact environment of each
+   * launch, and `false` refuses that launch without launching anything else.
+   * A host capability, never data: not copied, serialized or model-configurable.
+   */
+  readonly webBrowserCommandResolver?: (request: { readonly env: Readonly<Record<string, string | undefined>>; readonly signal?: AbortSignal }) => Promise<{
+    readonly command: string;
+    readonly unchanged?: (env: Readonly<Record<string, string | undefined>>) => Promise<boolean>;
+  }>;
   readonly [key: string]: unknown;
 };
 

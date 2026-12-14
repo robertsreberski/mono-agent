@@ -4,12 +4,16 @@ import { realpathSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { BrowserCliSession, type BrowserCliOptions } from "../request-tools/browser-cli.js";
-import { browserCommandSelection, DEFAULT_BROWSER_COMMAND, resolveBrowserCommand, searchServicePath, webFetchBrowserCommand } from "../request-tools/browser-command.js";
+import {
+  browserCommandSelection, DEFAULT_BROWSER_COMMAND, resolveBrowserCommand, searchServicePath, webFetchBrowserCommand, webFetchBrowserCommandResolver,
+} from "../request-tools/browser-command.js";
 import { createBrowserReadiness } from "../request-tools/browser-readiness.js";
 import {
   BUNDLED_AGENT_BROWSER_VERSION, locateBundledAgentBrowser, type BundledAgentBrowser, type BundledAgentBrowserPin,
 } from "../request-tools/bundled-agent-browser.js";
 import { createSharedBrowserRuntimeExtension } from "../request-tools/shared-browser.js";
+import { configRuntimeFlags } from "../composition/configured-runtime-options.js";
+import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { accepted, browserRequest, scope } from "./browser-dispatch-fixture.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
 
@@ -294,14 +298,66 @@ describe("the shared PATH search and WebFetch's selection", () => {
     const selected = await webFetchBrowserCommand(undefined, { env: { PATH: [emptyBin, globalBin].join(delimiter) }, bundled: located });
     if (selected.kind !== "bundled") throw new Error(`Expected the bundled copy, got ${selected.kind}`);
     expect(selected.command).toBe(realpathSync(bin));
-    expect(await selected.unchanged()).toBe(true);
+    const env = { PATH: [emptyBin, globalBin].join(delimiter) };
+    expect(await selected.unchanged(env)).toBe(true);
+    // Rechecked against the PATH each launch is given, not the one it was selected with.
+    expect(await selected.unchanged({ PATH: emptyBin })).toBe(true);
+    expect(await selected.unchanged({})).toBe(false);
+    expect(await selected.unchanged({ PATH: "relative-bin" })).toBe(false);
     // A global that appears afterwards shadows it: the selection no longer holds, and the next one is by name.
     await writeGlobal(0o644);
-    expect(await selected.unchanged()).toBe(false);
+    expect(await selected.unchanged(env)).toBe(false);
+    expect(await selected.unchanged({ PATH: emptyBin })).toBe(true);
     expect(await webFetchBrowserCommand(undefined, { env: { PATH: [emptyBin, globalBin].join(delimiter) }, bundled: located }))
       .toEqual({ kind: "path", command: "agent-browser", search: "present" });
     for (const [result, kind] of [[{ kind: "absent" }, "missing"], [{ kind: "invalid", reason: "metadata" }, "refused"], [{ kind: "unsupported", reason: "layout" }, "refused"]] as const) {
       expect(await webFetchBrowserCommand(undefined, { env: { PATH: emptyBin }, bundled: stub(result) })).toMatchObject({ kind });
+    }
+  });
+});
+
+describe("WebFetch's host resolver", () => {
+  it("is part of the runtime options only for an omitted command with rendering on", () => {
+    const flags = (fetch: Record<string, string> | undefined) => configRuntimeFlags(resolveJsonMonoAgentConfig({ cwd: root, json: {
+      runtime: { model: "openai-codex:gpt-6.1-terra" }, context: { identityPath: "IDENTITY.md" }, ...(fetch === undefined ? {} : { tools: { web: { fetch } } }) } }));
+    expect(flags({ render: "auto" }).webBrowserCommandResolver).toBeTypeOf("function");
+    for (const fetch of [undefined, { render: "never" }, { render: "auto", browserCommand: "agent-browser" }, { render: "auto", browserCommand: "/opt/example/bin/agent-browser" }]) {
+      expect(flags(fetch)).not.toHaveProperty("webBrowserCommandResolver");
+    }
+  });
+
+  it("exists only for an omitted command with rendering on, outside Windows", () => {
+    expect(webFetchBrowserCommandResolver(undefined)).toBeUndefined();
+    expect(webFetchBrowserCommandResolver({ render: "never" })).toBeUndefined();
+    expect(webFetchBrowserCommandResolver({ render: "auto", browserCommand: "agent-browser" })).toBeUndefined();
+    expect(webFetchBrowserCommandResolver({ render: "auto", browserCommand: "/opt/example/bin/agent-browser" })).toBeUndefined();
+    expect(webFetchBrowserCommandResolver({ render: "auto" }, { platform: "win32" })).toBeUndefined();
+    expect(webFetchBrowserCommandResolver({ render: "auto" })).toBeTypeOf("function");
+  });
+
+  it("launches by name as before unless the complete PATH search is empty, and pins the copy against each launch's PATH", async () => {
+    const { bin, located } = await installedApp();
+    const resolve = webFetchBrowserCommandResolver({ render: "auto" }, { bundled: located })!;
+    const env = { PATH: [emptyBin, globalBin].join(delimiter), HOME: root };
+    const pinned = await resolve({ env, signal });
+    expect(pinned.command).toBe(realpathSync(bin));
+    expect(await pinned.unchanged!(env)).toBe(true);
+    const global = await writeGlobal();
+    // Mid-render, the launch PATH now has an entry: refused, never relaunched by name.
+    expect(await pinned.unchanged!(env)).toBe(false);
+    expect(await pinned.unchanged!({ ...env, PATH: emptyBin })).toBe(true);
+    // A by-name selection is the legacy launch: no copy, no recheck.
+    expect(await resolve({ env })).toEqual({ command: "agent-browser" });
+    await unlink(global);
+    for (const PATH of [undefined, "relative-bin"]) expect(await resolve({ env: { PATH } })).toEqual({ command: "agent-browser" });
+    expect(await webFetchBrowserCommandResolver({ render: "auto" }, { bundled: stub({ kind: "absent" }) })!({ env })).toEqual({ command: "agent-browser" });
+  });
+
+  it("refuses a refused copy without naming it", async () => {
+    for (const result of [{ kind: "invalid", reason: "executable" }, { kind: "unsupported", reason: "layout" }] as const) {
+      const failure = await webFetchBrowserCommandResolver({ render: "auto" }, { bundled: stub(result) })!({ env: { PATH: emptyBin } }).then(() => undefined, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(String((failure as Error).message)).not.toContain(root);
     }
   });
 });

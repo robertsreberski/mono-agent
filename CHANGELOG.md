@@ -12,6 +12,15 @@
   and `mono-agent config` now warn about a blank value and say to remove the
   key instead.
 
+- Add the `webBrowserCommandResolver` runtime option to `@mono-agent/turn`:
+  a host may choose the agent-browser that WebFetch rendering launches when
+  `webFetchConfig.browserCommand` is omitted. It is asked once per render
+  before anything starts, every launch of that render including `close` uses
+  its answer, and it can recheck each launch's exact environment after
+  sandbox preparation and refuse it without launching anything. A configured
+  command is always used as given, and without a resolver an omitted command
+  is still `agent-browser`.
+
 - Let the agent start an isolated browser or desktop control itself in a web
   chat when you left them unselected, with nothing extra to enable. The
   isolated browser is a fresh browser without your Chrome or its logins, never

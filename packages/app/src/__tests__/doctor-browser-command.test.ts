@@ -161,7 +161,7 @@ describe("configured and PATH commands keep their probe", () => {
       const missing = versions();
       expect(await check({ browserCommand: command }, { statusExecFile: missing, agentBrowserCopy: located })).toEqual({ status: "waiting", browser: [
         "[WARN] agent-browser is missing or unreadable; WebFetch auto rendering requires >=0.33.1.",
-        `tools.web.fetch.browserCommand is set, so WebFetch uses only ${JSON.stringify(command)} and never another agent-browser. `
+        `tools.web.fetch.browserCommand is set, so WebFetch launches only ${JSON.stringify(command)} and never Mono Agent's own copy. `
         + "Install or correct it, or remove the setting to use agent-browser from PATH, otherwise a copy installed with Mono Agent where this install includes one."] });
       expect(missing.mock.calls.map(([file]) => file)).toEqual([command]);
       const old = versions("agent-browser 0.26.0\n");
@@ -188,7 +188,7 @@ describe("configured and PATH commands keep their probe", () => {
       expect(ok.mock.calls.map(([file]) => file)).toEqual(["agent-browser"]);
       expect((await check({}, { statusExecFile: versions(), agentBrowserCopy: located, env })).browser).toEqual([
         "[WARN] agent-browser is missing or unreadable; WebFetch auto rendering requires >=0.33.1.",
-        "WebFetch uses the first agent-browser on PATH; while that entry exists, Mono Agent does not use its own copy."]);
+        "WebFetch launches agent-browser by name from PATH; while PATH has an entry named agent-browser, Mono Agent does not use its own copy."]);
       await rm(entry, { force: true });
     }
     expect(located).not.toHaveBeenCalled();

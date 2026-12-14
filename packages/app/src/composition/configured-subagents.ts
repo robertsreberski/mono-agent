@@ -19,6 +19,7 @@ import { createSubagentInstanceRegistry, persistentSubagentsEnabled, subagentIns
 import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
 import type { InstanceRegistryHandle } from "../subagents/types.js";
 import { createHostWebRequestCoordinator } from "../host/web-request-coordinator.js";
+import { webFetchBrowserCommandResolver } from "../request-tools/browser-command.js";
 import type { ConfiguredAgentInternalHooks, ConfiguredConversationHarnessOptions, StaticRuntimeOptions } from "./configured-agent-options.js";
 
 /**
@@ -234,6 +235,9 @@ export function buildSubagentsOptions(
       ? deps.runtimeForModel(childModel)
       : deps.runtime;
 
+    // The same WebFetch selection as the parent: only for an omitted command.
+    const childBrowserCommandResolver = webFetchBrowserCommandResolver(config.tools.web?.fetch);
+
     // Whether this child may inherit the parent's skill index. Decided here
     // because this is the only layer holding all four inputs: the offered
     // entries, the config's deny list, the profile's, and the child's RESOLVED
@@ -361,6 +365,7 @@ export function buildSubagentsOptions(
       ...(config.tools.web?.search === undefined ? {} : { webSearchConfig: config.tools.web.search }),
       ...(config.tools.web?.coordination === "host" ? { webRequestCoordinator: createHostWebRequestCoordinator() } : {}),
       ...(config.tools.web?.fetch === undefined ? {} : { webFetchConfig: config.tools.web.fetch }),
+      ...(childBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: childBrowserCommandResolver }),
       // Both keys or neither: pi-bridge builds ReadSkill only when it has the
       // names AND the root, and a half-set pair fails by silently omitting the
       // tool rather than erroring.

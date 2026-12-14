@@ -103,6 +103,7 @@ export async function buildTurnTools(runState: PiRunState, {
       searchState: options.webSearchState,
       coordinator: options.webRequestCoordinator,
       fetchConfig: options.webFetchConfig,
+      browserCommandResolver: options.webBrowserCommandResolver,
       sandboxPolicy: options.sandboxPolicy,
       sandboxEngine,
       ctx: runCtx,
@@ -179,6 +180,7 @@ export async function buildTurnTools(runState: PiRunState, {
           webSearchConfig: options.webSearchConfig,
           webRequestCoordinator: options.webRequestCoordinator,
           webFetchConfig: options.webFetchConfig,
+          webBrowserCommandResolver: options.webBrowserCommandResolver,
         },
         ctx: runCtx,
       }) as any));

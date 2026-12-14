@@ -8,6 +8,7 @@ import type { SandboxEngine } from "@mono-agent/turn/host/types";
 
 import { computerUseToolExposure } from "../host/computer-use.js";
 import { createHostWebRequestCoordinator } from "../host/web-request-coordinator.js";
+import { webFetchBrowserCommandResolver } from "../request-tools/browser-command.js";
 import type { StaticRuntimeOptions } from "./configured-agent-options.js";
 
 export function configuredSandboxEngine(
@@ -95,6 +96,8 @@ export function configRuntimeFlags(config: MonoAgentConfig, scope: "conversation
   const { mcpCallTimeoutMs, mcpCallMaxTotalTimeoutMs } = config.tools;
   const webSearchConfig = config.tools.web?.search;
   const webFetchConfig = config.tools.web?.fetch;
+  // Only an omitted command with rendering on lets the host choose agent-browser.
+  const webBrowserCommandResolver = webFetchBrowserCommandResolver(webFetchConfig);
   const toolLimits = mcpCallTimeoutMs === undefined && mcpCallMaxTotalTimeoutMs === undefined
     ? undefined
     : {
@@ -115,6 +118,7 @@ export function configRuntimeFlags(config: MonoAgentConfig, scope: "conversation
     ...(toolLimits === undefined ? {} : { toolLimits }),
     ...(webSearchConfig === undefined ? {} : { webSearchConfig }),
     ...(webFetchConfig === undefined ? {} : { webFetchConfig }),
+    ...(webBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver }),
     ...(config.tools.web?.coordination === "host" ? { webRequestCoordinator: createHostWebRequestCoordinator() } : {}),
   };
 }

@@ -114,8 +114,12 @@ export type WebFetchBrowserCommand =
   | { readonly kind: "path"; readonly command: typeof DEFAULT_BROWSER_COMMAND; readonly search: "present" | "unset" | "invalid" }
   /** The complete search found no entry and there is no copy to use: launching by name fails as before. */
   | { readonly kind: "missing"; readonly command: typeof DEFAULT_BROWSER_COMMAND; readonly bundled: BundledAgentBrowser }
-  /** The copy installed with Mono Agent, by absolute path. Before each launch, the whole selection must still hold. */
-  | { readonly kind: "bundled"; readonly command: string; readonly bundled: Extract<BundledAgentBrowser, { kind: "valid" }>; unchanged(): Promise<boolean> }
+  /**
+   * The copy installed with Mono Agent, by absolute path. Before each launch,
+   * the whole selection must still hold for that launch's own environment.
+   */
+  | { readonly kind: "bundled"; readonly command: string; readonly bundled: Extract<BundledAgentBrowser, { kind: "valid" }>;
+    unchanged(env: Readonly<Record<string, string | undefined>>): Promise<boolean> }
   /** The complete search found no entry and the copy was refused: launch nothing. */
   | { readonly kind: "refused"; readonly bundled: BundledAgentBrowser };
 
@@ -145,8 +149,34 @@ export async function webFetchBrowserCommand(configured: string | undefined, opt
   const outcome = bundledAgentBrowserOutcome(bundled);
   if (outcome === "missing") return { kind: "missing", command: DEFAULT_BROWSER_COMMAND, bundled };
   if (outcome !== "valid" || bundled.kind !== "valid") return { kind: "refused", bundled };
-  const recheck: LookupOptions = { ...browserCommandSelection(undefined), hostEnv: { PATH: env.PATH },
-    ...(options.bundled === undefined ? {} : { bundled: options.bundled }) };
   const selected = { path: bundled.path, evidence: JSON.stringify(["bundled", bundled.evidence]) };
-  return { kind: "bundled", command: bundled.path, bundled, unchanged: () => sameSelection(recheck, selected) };
+  // Checked against the PATH the launch actually receives, never a copy taken here.
+  return { kind: "bundled", command: bundled.path, bundled, unchanged: (launch) => sameSelection({ ...browserCommandSelection(undefined),
+    hostEnv: { PATH: launch.PATH }, ...(options.bundled === undefined ? {} : { bundled: options.bundled }) }, selected) };
+}
+
+/** Turn's `webBrowserCommandResolver`: one host selection per WebFetch render. */
+export type WebFetchBrowserCommandResolver = (request: { readonly env: Readonly<Record<string, string | undefined>>; readonly signal?: AbortSignal }) => Promise<{
+  readonly command: string;
+  readonly unchanged?: (env: Readonly<Record<string, string | undefined>>) => Promise<boolean>;
+}>;
+
+/**
+ * WebFetch's resolver for an omitted command, or undefined when WebFetch
+ * never renders, a command is configured, or the platform has no CLI copy.
+ * By-name selections launch `agent-browser` as before and are not rechecked;
+ * only the copy installed with Mono Agent is pinned, by absolute path, and
+ * checked against each launch's own environment. A refused copy refuses the
+ * render. Nothing here runs anything.
+ */
+export function webFetchBrowserCommandResolver(fetch: { readonly render?: string; readonly browserCommand?: string } | undefined,
+  options: { readonly bundled?: LocateBundled; readonly platform?: NodeJS.Platform } = {}): WebFetchBrowserCommandResolver | undefined {
+  if (fetch?.render !== "auto" || fetch.browserCommand !== undefined || (options.platform ?? process.platform) === "win32") return undefined;
+  return async ({ env, signal }) => {
+    const selection = await webFetchBrowserCommand(undefined, { env,
+      ...(options.bundled === undefined ? {} : { bundled: options.bundled }), ...(signal === undefined ? {} : { signal }) });
+    if (selection.kind === "refused") throw new Error("The agent-browser copy installed with Mono Agent was refused.");
+    if (selection.kind !== "bundled") return { command: selection.command };
+    return { command: selection.command, unchanged: (launch) => selection.unchanged(launch) };
+  };
 }
