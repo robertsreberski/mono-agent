@@ -68,7 +68,7 @@ describe("managed project skills", () => {
       selectedSkills: ["mono-agent-memory"],
       skillDisclosure: "index",
     });
-    expect(PROJECT_SKILL_VERSION).toBe("2.1.0");
+    expect(PROJECT_SKILL_VERSION).toBe("2.2.0");
     expect((await checkManagedProjectSkills(dir)).ok).toBe(true);
     await expect(access(join(dir, "skills", RETIRED, "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
     const memory = await readFile(join(dir, "skills", "mono-agent-memory", "SKILL.md"), "utf8");
@@ -105,7 +105,7 @@ describe("managed project skills", () => {
     await expect(access(browser)).rejects.toMatchObject({ code: "ENOENT" });
     const result = await updateManagedProjectSkills(dir);
     expect(result.updated).toEqual([expect.stringMatching(/mono-agent-browser[\\/]SKILL.md$/u)]);
-    expect(result.manifestVersion).toBe("2.1.0");
+    expect(result.manifestVersion).toBe("2.2.0");
     expect(await stat(memory)).toMatchObject({ ino: original.ino, mtimeMs: original.mtimeMs });
     expect(await readFile(config, "utf8")).toBe(custom);
     expect((await updateManagedProjectSkills(dir)).updated).toEqual([]);

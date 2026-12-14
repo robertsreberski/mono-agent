@@ -339,8 +339,8 @@ export async function buildResponder(
     workspace: coreConfig.runtime.workspace,
     onUnavailable: (reason) => { controller.logger?.warn?.("Shared Chrome or Use Computer is unavailable for this web turn.", { reason }); },
     computer: createComputerUseDispatchBinding({ config: coreConfig, env: controller.env }),
-    // What the agent may start itself in a neutral owner message: the isolated
-    // browser and the configured desktop driver, each confirmed live.
+    // A neutral owner message may offer one browser (isolated or negotiated
+    // shared Chrome) and the configured desktop driver, each confirmed live.
     agentEntry: createAgentEntryRuntimeExtension({
       sourceId: observabilityContext.sourceId, config: coreConfig, ...(controller.env === undefined ? {} : { env: controller.env }), policy: coreConfig.tools,
       ...(checkedPolicy === undefined ? {} : { sandboxPolicy: checkedPolicy }),

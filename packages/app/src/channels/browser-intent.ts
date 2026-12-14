@@ -39,7 +39,7 @@ export function browserTurnOperator(sourceId: string, verify = confirmWebBrowser
     sourceId,
     ...(computerUse === undefined ? {} : { computerUse: { configured: computerUse.configured } }),
     ...(agentEntry === undefined ? {} : {
-      agentEntry: { version: 1 as const },
+      agentEntry: { version: 1 as const }, chromeEntry: { version: 1 as const },
       arm: (scope, metadata, respond, onEntered) => armAgentEntry(sourceId, computerUse, agentEntry.verify ?? confirmWebAgentEntry,
         scope, metadata, respond, onEntered, agentEntry.onUnavailable),
     }),
@@ -120,13 +120,13 @@ export function computerExposure(metadata: Record<string, unknown> | undefined):
 
 // ---------------------------------------------------------------------------
 // Agent-started access: what the agent may start itself on first use (only
-// the isolated browser, and the configured desktop driver), confirmed by the
+// the negotiated browser, and the configured desktop driver), confirmed by the
 // owning console at every step. Bound to the exact request metadata object,
 // like a manual dispatch, but wrapped in no guard of its own: the manual
 // dispatch guard (or the web marker) stays the outer one.
 
 export type AgentEntryCapability = "browser" | "computer";
-type AgentEntryStep = { readonly phase: "claim" } | { readonly phase: "activate" | "bind" | "use" | "abandon"; readonly capability: AgentEntryCapability };
+type AgentEntryStep = { readonly phase: "claim" } | { readonly phase: "activate" | "bind" | "use" | "abandon"; readonly capability: AgentEntryCapability; readonly mode?: "shared" | "isolated" };
 export type AgentEntryVerify = (scope: AgentEntryScope, step: AgentEntryStep) => Promise<void>;
 
 interface EntryRecord {
@@ -145,7 +145,7 @@ async function armAgentEntry<T>(sourceId: string, computerUse: { readonly config
   scope: AgentEntryScope, metadata: object, respond: () => Promise<T>, onEntered: () => void, onUnavailable?: (reason: string) => void): Promise<T> {
   // A duplicate or foreign envelope is refused before inference.
   if (scope.sourceId !== sourceId || entries.has(metadata)) throw bindingFailure();
-  const requested = new Set<AgentEntryCapability>([...(scope.browser === "isolated" ? ["browser" as const] : []), ...(scope.computer ? ["computer" as const] : [])]);
+  const requested = new Set<AgentEntryCapability>([...(scope.browser !== undefined ? ["browser" as const] : []), ...(scope.computer ? ["computer" as const] : [])]);
   const unavailable = new Map<AgentEntryCapability, string>();
   if (requested.has("computer") && computerUse?.configured !== true) unavailable.set("computer", "desktop_control_not_configured");
   let claimed = false;
@@ -179,7 +179,7 @@ export interface AgentEntryHandle {
   readonly offered: ReadonlySet<AgentEntryCapability>;
   readonly unavailable: ReadonlyMap<AgentEntryCapability, string>;
   /** The one activation: the console projects "starting". Never a second time. */
-  enter(capability: AgentEntryCapability, signal: AbortSignal): Promise<void>;
+  enter(capability: AgentEntryCapability, signal: AbortSignal, mode?: "shared" | "isolated"): Promise<void>;
   /** Prepared: the console projects "active". */
   bind(capability: AgentEntryCapability, signal: AbortSignal): Promise<void>;
   /** Before every action, the first one after `bind` included. */
@@ -198,7 +198,7 @@ export class AgentEntryEnded extends Error {
   constructor(capability: AgentEntryCapability) {
     super(capability === "computer"
       ? "Desktop control is not available for the rest of this response (stopped, ended or not confirmed)."
-      : "The isolated browser is not available for the rest of this response (stopped, ended or not confirmed).");
+      : "The browser is not available for the rest of this response (stopped, ended or not confirmed).");
   }
 }
 
@@ -230,11 +230,13 @@ export function takeAgentEntry(metadata: Record<string, unknown> | undefined, so
   // console, so it never keeps showing access nothing here can use. Nothing
   // is retried: a lost acknowledgement or an abort after an accepted step is
   // as final as a refusal.
+  let mode: "shared" | "isolated" | undefined;
+  const selection = (capability: AgentEntryCapability) => capability === "browser" && mode ? { mode } : {};
   const end = (capability: AgentEntryCapability) => {
     if (!states.has(capability) || states.get(capability) === "ended") return;
     const started = states.get(capability) !== "idle";
     states.set(capability, "ended");
-    if (started && record.state !== "closed") void record.verify(scope, { phase: "abandon", capability }).catch(() => undefined);
+    if (started && record.state !== "closed") void record.verify(scope, { phase: "abandon", capability, ...selection(capability) }).catch(() => undefined);
   };
   // An out-of-order step (a second activation, a gate before binding) is
   // refused without touching what already started.
@@ -244,7 +246,7 @@ export function takeAgentEntry(metadata: Record<string, unknown> | undefined, so
     if (signal.aborted) { end(capability); signal.throwIfAborted(); }
   };
   const step = async (capability: AgentEntryCapability, phase: "activate" | "bind" | "use", signal: AbortSignal) => {
-    try { await record.verify(scope, { phase, capability }); } catch {
+    try { await record.verify(scope, { phase, capability, ...selection(capability) }); } catch {
       end(capability);
       throw new AgentEntryEnded(capability);
     }
@@ -253,8 +255,12 @@ export function takeAgentEntry(metadata: Record<string, unknown> | undefined, so
   };
   return {
     scope, offered: record.offered, unavailable: record.unavailable,
-    enter: (capability, signal) => serial(capability, async () => {
+    enter: (capability, signal, browser) => serial(capability, async () => {
       live(capability, signal, "idle");
+      if (capability === "browser" && scope.version === 2) {
+        if (!browser) throw new AgentEntryEnded(capability);
+        mode = browser;
+      } else if (browser) throw new AgentEntryEnded(capability);
       states.set(capability, "starting");
       await step(capability, "activate", signal);
       try { record.onEntered(); } catch { /* steering guard only */ }

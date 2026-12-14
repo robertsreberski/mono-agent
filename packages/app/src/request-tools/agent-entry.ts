@@ -2,33 +2,27 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { ConversationHarnessRuntimeOptionsExtension, ConversationHarnessRuntimeOptionsInput, ToolPolicyInput } from "@mono-agent/conversation";
 import { createLazyMcpBinding } from "@mono-agent/turn/host";
-import { mergeSandboxPolicies } from "@mono-agent/turn/host/sandbox";
+import { createWebSharedBrowserClient, type WebSharedBrowserConnection } from "@mono-agent/web";
+import { mergeSandboxPolicies, networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
 import type { SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 import * as z from "zod/v4";
 
 import { AgentEntryEnded, takeAgentEntry, type AgentEntryCapability, type AgentEntryHandle } from "../channels/browser-intent.js";
 import { COMPUTER_USE_SERVER_NAME, computerUseServerSpec } from "../host/computer-use.js";
 import { createRequestScopedMcpRuntimeExtension } from "../mcp/request-scoped-mcp.js";
-import { BROWSER_INPUT_SCHEMA, type BrowserInput } from "./browser-actions.js";
+import { BROWSER_INPUT_SCHEMA, validateBrowserInput, type BrowserInput, type BrowserKind } from "./browser-actions.js";
 import { browserCommandSelection, resolveBrowserCommand } from "./browser-command.js";
 import { BrowserCliSession, type BrowserCliOptions } from "./browser-cli.js";
 import { createBrowserTool } from "./browser-tool.js";
-import { isBrowserToolOffered, SHARED_BROWSER_MCP_SERVER_NAME } from "./shared-browser.js";
+import { BROWSER_DESCRIPTIONS, BROWSER_SCHEMAS, chromeHelper, isBrowserToolOffered, isSharedBrowserToolAllowed, SHARED_BROWSER_MCP_SERVER_NAME } from "./shared-browser.js";
 
 type Policy = Pick<ToolPolicyInput, "allowedTools" | "disallowedTools">;
 
-/**
- * The agent-started Browser: the isolated browser only. `browser` is required
- * and can only be `isolated`, so a shared (logged-in Chrome) call fails at
- * schema validation, before anything starts. There is no default to inherit.
- */
-export const AGENT_BROWSER_INPUT_SCHEMA = BROWSER_INPUT_SCHEMA.extend({
-  browser: z.literal("isolated").describe("Always isolated: a fresh browser on the agent's computer, without the user's logins."),
-}).strict();
-
-const AGENT_BROWSER_DESCRIPTION = "Use an isolated browser for this response: a fresh browser on the agent's computer, without the user's logins or Chrome. "
-  + "Off until you need it: the first call starts it and the user sees that you started it and can stop it. Only start it when the task needs a browser. "
-  + "Snapshot, act on the refs, then snapshot again. Never enter passwords or one-time codes; ask the user.";
+/** Legacy entry and restricted sandboxes never default to shared Chrome. */
+export const AGENT_BROWSER_INPUT_SCHEMA = BROWSER_INPUT_SCHEMA.extend({ browser: z.literal("isolated") }).strict();
+const DESCRIPTION = "Use Browser whenever it helps complete the requested task without asking first. Respect instructions and action approvals. "
+  + "Pick one offered mode for this response and specify it every time. Never switch or replay on failure. Snapshot and act on fresh refs. "
+  + "Never request, enter or capture passwords or one-time codes. Hand off sign-in and human verification.";
 
 /** Facts the turn shows the model: what may start on first use, or why not. */
 type Fact = { readonly available: boolean; readonly reason: string };
@@ -36,9 +30,9 @@ const DESKTOP_DENIALS = ["*", `mcp__${COMPUTER_USE_SERVER_NAME}__*`, `mcp__${COM
 
 /**
  * Agent-started access for one armed web owner request. Nothing starts here:
- * the isolated Browser and the built-in desktop server are declared, and the
+ * the Browser and the built-in desktop server are declared, and the
  * first call asks the owning console, then prepares, then confirms before
- * acting. No Chrome grant, tab, shared mode or shell environment is involved.
+ * acting. Only the typed driver can receive a Chrome grant; never the shell.
  */
 export function createAgentEntryRuntimeExtension(options: {
   readonly sourceId: string;
@@ -55,6 +49,7 @@ export function createAgentEntryRuntimeExtension(options: {
   readonly workspace?: string;
   /** Test seam: the Browser tool's process options. */
   readonly browserCli?: Partial<BrowserCliOptions>;
+  readonly createClient?: typeof createWebSharedBrowserClient;
   readonly onUnavailable?: (reason: string) => void;
 }): (input: ConversationHarnessRuntimeOptionsInput, overlay?: ConversationHarnessRuntimeOptionsExtension) => Promise<ConversationHarnessRuntimeOptionsExtension> {
   return async (input, overlay) => {
@@ -89,11 +84,13 @@ export function createAgentEntryRuntimeExtension(options: {
       const policy = { ...options.policy, disallowedTools: denied };
       const sandboxPolicy = mergeSandboxPolicies(options.sandboxPolicy, runtime?.sandboxPolicy as SandboxPolicy | undefined);
       const sandboxEngine = (runtime?.sandboxEngine as SandboxEngine | undefined) ?? options.sandboxEngine;
+      const isolated = sandboxPolicy?.mode !== "native" || !["none", "localhost"].includes(sandboxPolicy.network.mode);
+      const chrome = handle.scope.version === 2 && networkPolicyAllowsUrl(sandboxPolicy, "http://127.0.0.1/");
       const reason = !isBrowserToolOffered(policy) ? "tool_policy" : process.platform === "win32" ? "unsupported_platform"
-        : sandboxPolicy?.mode === "native" && (!sandboxEngine || ["none", "localhost"].includes(sandboxPolicy.network.mode)) ? "sandbox" : undefined;
+        : (sandboxPolicy?.mode === "native" && !sandboxEngine) || (!isolated && !chrome) ? "sandbox" : undefined;
       if (reason !== undefined) factFor("browser", { available: false, reason });
       else {
-        const browser = isolatedBrowser(input, handle, { ...options, sandboxPolicy, sandboxEngine });
+        const browser = lazyBrowser(input, handle, { ...options, policy, sandboxPolicy, sandboxEngine, isolated, chrome });
         try {
           const bound = await browser.extension(input);
           if (!(bound.runtimeOptions?.mcpServers as Record<string, unknown> | undefined)?.[SHARED_BROWSER_MCP_SERVER_NAME]) {
@@ -103,6 +100,7 @@ export function createAgentEntryRuntimeExtension(options: {
             runtimeOptions.mcpServers = bound.runtimeOptions?.mcpServers;
             cleanups.push(async () => { try { await bound.cleanup?.(); } finally { await browser.close(); } });
             factFor("browser", { available: true, reason: "starts_on_first_use" });
+            for (const helper of browser.helpers) facts[helper] = { available: true, reason: "starts_on_first_use" };
           }
         } catch {
           await browser.close();
@@ -147,26 +145,31 @@ export function createAgentEntryRuntimeExtension(options: {
   }
 }
 
-/**
- * The request's isolated Browser: declared now, started on first call. A
- * failed action is an ordinary tool error; only availability failures (the
- * console refused, the CLI is missing or incompatible) end access.
- */
-function isolatedBrowser(input: ConversationHarnessRuntimeOptionsInput, handle: AgentEntryHandle, options: {
+/** One mode and a single serial gate → action queue, including Chrome helpers. */
+function lazyBrowser(input: ConversationHarnessRuntimeOptionsInput, handle: AgentEntryHandle, options: {
+  readonly chrome: boolean; readonly isolated: boolean; readonly policy: Policy; readonly createClient?: typeof createWebSharedBrowserClient;
   readonly sandboxPolicy?: SandboxPolicy | undefined; readonly sandboxEngine?: SandboxEngine | undefined; readonly browserCommand?: string | undefined;
   readonly workspace?: string | undefined; readonly browserCli?: Partial<BrowserCliOptions> | undefined; readonly onUnavailable?: ((reason: string) => void) | undefined;
 }) {
   const { request } = input;
   let tool: ReturnType<typeof createBrowserTool> | undefined;
-  /** The one start; concurrent first calls share it. */
-  let started: Promise<void> | undefined;
+  const helpers = (["BrowserStatus", "BrowserHandoff"] as const).filter(name => options.chrome && isSharedBrowserToolAllowed(name, options.policy));
+  let connected: Extract<WebSharedBrowserConnection, { status: "connected" }> | undefined;
+  let mode: BrowserKind | undefined;
+  let queue: Promise<unknown> = Promise.resolve();
   let ended = false;
   const text = (value: unknown) => ({ isError: true as const, content: [{ type: "text" as const, text: JSON.stringify(value) }] });
-  const close = async () => { ended = true; const current = tool; tool = undefined; await current?.close(); };
+  const close = async () => {
+    ended = true;
+    const current = tool, grant = connected;
+    connected = undefined;
+    tool = undefined;
+    try { await grant?.revoke(); } finally { await current?.close(); }
+  };
 
-  const start = async (signal: AbortSignal) => {
+  const start = async (choice: BrowserKind, signal: AbortSignal) => {
     try {
-      await handle.enter("browser", signal);
+      await handle.enter("browser", signal, handle.scope.version === 2 ? choice : undefined);
       const cli = await resolveBrowserCommand({
         ...browserCommandSelection(options.browserCommand), workspace: options.workspace ?? process.cwd(), ...options.browserCli,
         ...(options.sandboxPolicy === undefined ? {} : { sandboxPolicy: options.sandboxPolicy }),
@@ -175,13 +178,49 @@ function isolatedBrowser(input: ConversationHarnessRuntimeOptionsInput, handle: 
       if (!cli || (await BrowserCliSession.checkVersion(cli, AbortSignal.any([signal, AbortSignal.timeout(5_000)]))).state !== "compatible") {
         throw new Error("browser_cli_unavailable");
       }
-      tool = createBrowserTool({ mode: "isolated", shared: undefined, turnSignal: request.abortSignal, cli });
+      if (choice === "shared") {
+        const entry = handle.scope;
+        if (entry.version !== 2 || ended || signal.aborted) throw new AgentEntryEnded("browser");
+        const result = await (options.createClient ?? createWebSharedBrowserClient)({
+          sourceId: entry.sourceId, threadId: entry.threadId, turnId: entry.turnId, entry, client: "tool",
+        });
+        if (result.status !== "connected") throw new Error("browser_unavailable");
+        connected = result;
+        if (!networkPolicyAllowsUrl(options.sandboxPolicy, result.endpoint.replace(/^ws:/u, "http:"))) throw new Error("sandbox");
+      }
+      if (!await cli.unchanged?.() || ended || signal.aborted) throw new AgentEntryEnded("browser");
+      tool = createBrowserTool({ mode: choice, shared: connected, turnSignal: request.abortSignal, cli });
       await handle.bind("browser", signal);
     } catch (error) {
-      handle.abandon("browser");
-      await close();
-      try { options.onUnavailable?.(error instanceof Error ? error.message : "browser_unavailable"); } catch { /* diagnostics only */ }
+      try { options.onUnavailable?.("browser_unavailable"); } catch { /* diagnostics only */ }
       throw error;
+    }
+  };
+
+  const invoke = async (name: "Browser" | typeof helpers[number], args: Record<string, unknown>, extra: unknown) => {
+    const callSignal = (extra as { signal?: AbortSignal } | undefined)?.signal;
+    const signal = callSignal ? AbortSignal.any([request.abortSignal, callSignal]) : request.abortSignal;
+    const expired = () => text({ error: "browser_access_ended", message: new AgentEntryEnded("browser").message });
+    if (ended || signal.aborted) return expired();
+    const choice = name === "Browser" ? (args.browser as BrowserKind) : "shared";
+    if (mode && mode !== choice) return text({ error: "browser_mode_mismatch" });
+    if (name === "Browser") {
+      try { validateBrowserInput(args as BrowserInput); } catch { return text({ error: "invalid_browser_action" }); }
+    }
+    try {
+      if (!mode) {
+        mode = choice;
+        await start(choice, signal);
+      }
+      await handle.gate("browser", signal);
+      if (ended || signal.aborted || !tool) return expired();
+      const result = name === "Browser" ? await tool.call(args as BrowserInput, signal)
+        : await chromeHelper(connected!, name, args, extra, request.abortSignal);
+      return ended || signal.aborted ? expired() : result;
+    } catch (error) {
+      handle.abandon("browser");
+      await close().catch(() => undefined);
+      return error instanceof AgentEntryEnded ? expired() : text({ error: "browser_unavailable", message: "Browser unavailable for the rest of this response." });
     }
   };
 
@@ -191,34 +230,24 @@ function isolatedBrowser(input: ConversationHarnessRuntimeOptionsInput, handle: 
     privateCapability: true,
     createServer: () => {
       const server = new McpServer({ name: SHARED_BROWSER_MCP_SERVER_NAME, version: "1.0.0" });
-      server.registerTool("Browser", { description: AGENT_BROWSER_DESCRIPTION, inputSchema: AGENT_BROWSER_INPUT_SCHEMA },
-        async (args: Record<string, unknown>, extra: unknown) => {
-          const signal = AbortSignal.any([request.abortSignal, ...((extra as { signal?: AbortSignal } | undefined)?.signal ? [(extra as { signal: AbortSignal }).signal] : [])]);
-          if (ended || signal.aborted) return text({ error: "browser_access_ended" }) as never;
-          let starting = false;
-          try {
-            // The first call starts and confirms access; every call, that one
-            // included, then passes the gate before acting.
-            if (started === undefined) started = start(signal);
-            starting = true;
-            await started;
-            starting = false;
-            await handle.gate("browser", signal);
-          } catch (error) {
-            // Not an ordinary page error: access itself is refused, stopped,
-            // lost or cancelled. Final for this response; it never restarts.
-            handle.abandon("browser");
-            await close();
-            return text(starting && !(error instanceof AgentEntryEnded)
-              ? { error: "browser_unavailable", message: "The isolated browser could not start for this response." }
-              : { error: "browser_access_ended", message: new AgentEntryEnded("browser").message }) as never;
-          }
-          if (ended || signal.aborted || tool === undefined) return text({ error: "browser_access_ended" }) as never;
-          // A failed page action is an ordinary tool error; access stays.
-          return await tool.call({ ...(args as BrowserInput), browser: "isolated" }, (extra as { signal?: AbortSignal } | undefined)?.signal) as never;
+      const schema = !options.chrome ? AGENT_BROWSER_INPUT_SCHEMA : BROWSER_INPUT_SCHEMA.extend({
+        browser: options.isolated ? z.enum(["shared", "isolated"]) : z.literal("shared"),
+      }).strict();
+      const description = DESCRIPTION + (options.chrome
+        ? " Choose shared for signed-in work or a requested shared tab, only in this chat’s group. Use tab_new for new pages. Select shared pages deliberately."
+        : "") + (options.isolated ? " Use isolated for other browsing (no Chrome logins)." : "");
+      for (const name of ["Browser" as const, ...helpers]) {
+        server.registerTool(name, name === "Browser" ? { description, inputSchema: schema } : {
+          description: `Starts shared Chrome on first use and locks this response to Chrome. ${BROWSER_DESCRIPTIONS[name]}`,
+          inputSchema: BROWSER_SCHEMAS[name],
+        }, async (args: Record<string, unknown>, extra: unknown) => {
+          const next = queue.then(() => invoke(name, args, extra));
+          queue = next.catch(() => undefined);
+          return await next as never;
         });
+      }
       return server;
     },
   });
-  return { extension, close };
+  return { extension, close, helpers };
 }
