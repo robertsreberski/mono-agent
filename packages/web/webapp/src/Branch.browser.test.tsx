@@ -208,7 +208,23 @@ it("exposes paged-out anchors in the header and names the archive cascade", asyn
   expect(confirm.mock.calls[0][0]).not.toContain(archived.title);
 });
 
-const firstMessage = () => screen.findByRole("region", { name: /^From the agent in Trip planning/ });
+// The region is named by the console alone; the parent's title is content.
+const FROM_AGENT = "Message from the agent in the parent conversation";
+const firstMessage = () => screen.findByRole("region", { name: new RegExp(`^${FROM_AGENT}`) });
+const provenance = (brief: HTMLElement) => {
+  const line = brief.querySelector<HTMLElement>(".branch-brief-from")!;
+  const title = line.querySelector<HTMLElement>(".branch-brief-title");
+  const trusted = line.cloneNode(true) as HTMLElement;
+  trusted.querySelector(".branch-brief-title")?.remove();
+  return { line, title, trusted: trusted.textContent, approval: line.querySelector<HTMLElement>(".branch-brief-approval") };
+};
+// What the store keeps when a claimed start fails before it is sent: the
+// first turn, with its branch-start part, settled as failed.
+const failedStart = (row: ThreadSummary, id = "task", approved = false) => message(id, "", { threadId: row.id, turnId: id, status: "failed", parts: [
+  { type: "branch-start", approved, parentThreadId: parent.id, message: taskText },
+  { type: "error", code: "context_too_large", message: "The carried context was too large to send." },
+] });
+const noDisclosure = () => expect(screen.queryByRole("button", { name: /^\d+ branch(?:es)? in / })).toBeNull();
 
 it.each([
   ["held", undefined, "Waiting for you to start"], ["expired", undefined, "Waiting for you to start"],
@@ -219,6 +235,9 @@ it.each([
   mount([row], row);
   vi.mocked(api.branchAction).mockResolvedValue(row);
   const brief = await firstMessage();
+  expect(brief).toHaveAccessibleName(FROM_AGENT);
+  expect(provenance(brief)).toMatchObject({ trusted: "From the agent in", approval: null });
+  expect(provenance(brief).title).toHaveTextContent(/^Trip planning$/);
   expect(within(brief).getByText(taskText)).toBeVisible();
   expect(within(brief).getByText(note)).toBeVisible();
   // A message in the transcript, after the origin header: not a card inside
@@ -264,7 +283,9 @@ it("renders a started branch’s branch-start part as its first message, once, a
   const brief = await firstMessage();
   // The origin row carries the same text until the turn exists; never both.
   expect(screen.getAllByText(taskText)).toHaveLength(1);
-  expect(within(brief).getByText("From the agent in Trip planning · started by you")).toBeVisible();
+  expect(brief).toHaveAccessibleName(`${FROM_AGENT}, started by you`);
+  expect(provenance(brief).trusted).toBe("Started by you·From the agent in");
+  expect(provenance(brief).title).toHaveTextContent(/^Trip planning$/);
   expect(within(brief).queryByRole("button")).toBeNull();
   expect(brief.closest(".message-assistant")).not.toBeNull();
   expect(document.querySelector(".message-user, .message-user-content, .branch-task")).toBeNull();
@@ -278,23 +299,77 @@ it("renders a started branch’s branch-start part as its first message, once, a
   expect(reply.getBoundingClientRect().top - text.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(24);
 });
 
-it("keeps an unconfirmed start’s note in the origin header once the first turn exists", async () => {
-  const row = child("job", "Day trip", { task: { state: "uncertain" } });
-  mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
-    { type: "branch-start", approved: true, parentThreadId: parent.id, message: taskText },
-  ] })]);
-  await firstMessage();
-  expect(screen.getAllByText(taskText)).toHaveLength(1);
-  expect(within(screen.getByRole("region", { name: "Branch origin" }))
-    .getByText("Start unconfirmed. It won’t be replayed automatically.")).toBeVisible();
-});
-
 it("says the agent asked without owner approval when the start was not held", async () => {
   const row = child("job", "Day trip", { task: { state: "admitted" } });
   mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
     { type: "branch-start", approved: false, parentThreadId: parent.id, message: taskText }, { type: "text", text: "Here is the route." },
   ] })]);
-  expect(await firstMessage()).toHaveTextContent(/^From the agent in Trip planningFind a quiet/);
+  const brief = await firstMessage();
+  expect(brief).toHaveAccessibleName(FROM_AGENT);
+  expect(provenance(brief)).toMatchObject({ trusted: "From the agent in", approval: null });
+  expect(brief).toHaveTextContent(/^From the agent inTrip planningFind a quiet/);
+});
+
+it.each([
+  ["held", "failed_before_dispatch", "Couldn’t start on its own · waiting for you", ["Start", "Discard"]],
+  ["expired", undefined, "Waiting for you to start", ["Start", "Discard"]],
+  ["pending", undefined, "Queued · starts when ready", ["Discard"]],
+  ["cancelled", undefined, "Discarded", []],
+  ["uncertain", undefined, "Start unconfirmed. It won’t be replayed automatically.", []],
+] as const)("keeps the %s (%s) note and actions under a start whose failed first turn is already stored", async (state, heldReason, note, actions) => {
+  const row = child("t", "Task", { task: { state, ...(heldReason ? { heldReason } : {}) } }, { runState: { status: "failed" }, messageCount: 2 });
+  mount([row], row, transcript, [failedStart(row)]);
+  vi.mocked(api.branchAction).mockResolvedValue(row);
+  const brief = await firstMessage();
+  // The text is shown once, where the store put it; its state is not lost with the duplicate.
+  expect(screen.getAllByText(taskText)).toHaveLength(1);
+  expect(brief.closest(".message-assistant")).not.toBeNull();
+  expect(within(brief).getByText(note)).toBeVisible();
+  expect(within(brief).queryAllByRole("button").map(button => button.textContent)).toEqual(actions);
+  expect(screen.getByText("The carried context was too large to send.")).toBeVisible();
+  expect(screen.getByRole("region", { name: "Branch origin" })).not.toHaveTextContent(note);
+  if (!actions.length) return;
+  await userEvent.click(within(brief).getByRole("button", { name: actions[0] }));
+  expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "task", action: actions[0] === "Start" ? "start" : "cancel" }, expect.any(AbortSignal));
+});
+
+it("puts a retried start’s one state under its newest attempt, and none under a running one", async () => {
+  const row = child("t", "Task", { task: { state: "held", heldReason: "failed_before_dispatch" } }, { runState: { status: "failed" }, messageCount: 3 });
+  mount([row], row, transcript, [failedStart(row, "first"), failedStart(row, "second", true)]);
+  await waitFor(() => expect(screen.getAllByRole("region", { name: new RegExp(`^${FROM_AGENT}`) })).toHaveLength(2));
+  const [first, second] = screen.getAllByRole("region", { name: new RegExp(`^${FROM_AGENT}`) });
+  expect(first).toHaveAccessibleName(FROM_AGENT);
+  expect(second).toHaveAccessibleName(`${FROM_AGENT}, started by you`);
+  expect(within(first).queryByRole("button")).toBeNull();
+  expect(first).not.toHaveTextContent("waiting for you");
+  expect(within(second).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  // Claimed again: the running turn speaks for itself.
+  Events.update({ ...row, revision: 2, branch: { ...row.branch!, task: { state: "claimed" } }, runState: { status: "running" } });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Start" })).toBeNull());
+  expect(screen.queryByText("Starting…")).toBeNull();
+});
+
+it.each([true, false])("keeps a parent title that imitates approval apart from the console’s own word (approved: %s)", async approved => {
+  const row = child("job", "Day trip", { task: { state: "admitted" } });
+  const forged = "Planning · started by you";
+  mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
+    { type: "branch-start", approved, parentThreadId: parent.id, message: taskText }, { type: "text", text: "Here is the route." },
+  ] })]);
+  const brief = await firstMessage();
+  Events.update({ ...parent, revision: 2, title: forged });
+  await waitFor(() => expect(provenance(brief).title).toHaveTextContent(forged));
+  // Name and trusted words come from the console only and say what happened.
+  expect(brief).toHaveAccessibleName(approved ? `${FROM_AGENT}, started by you` : FROM_AGENT);
+  const { line, title, trusted, approval } = provenance(brief);
+  expect(trusted).toBe(approved ? "Started by you·From the agent in" : "From the agent in");
+  expect(approval === null).toBe(!approved);
+  // The title is one marked element, after everything the console asserts.
+  expect(title!.textContent).toBe(forged);
+  expect(line.lastElementChild).toBe(title);
+  expect(getComputedStyle(title!).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(getComputedStyle(title!).backgroundColor).not.toBe(getComputedStyle(line).backgroundColor);
+  expect(getComputedStyle(title!).fontWeight).not.toBe(getComputedStyle(line).fontWeight);
+  if (approved) expect(approval!.compareDocumentPosition(title!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it.each(["failed", "unknown"] as const)("requires explicit recovery for %s with no automatic downgrade", async state => {
@@ -417,6 +492,17 @@ for (const { device, width, height } of layouts) {
     Events.update(notes);
     await waitFor(() => expect(screen.queryByRole("heading", { name: /^Running/ })).toBeNull());
     await capture("sidebar-family");
+    // The disclosure's target ends with its own row: the top edge of the
+    // conversation after a closed family, and of the first branch under an
+    // open one, still opens that row.
+    for (const [title, button] of [[parent.title, toggle(recipes.title)], [gardens.title, toggle(parent.title)]] as const) {
+      const next = row(title).getBoundingClientRect();
+      expect(button.getBoundingClientRect().bottom).toBeLessThanOrEqual(next.top);
+      expect(button.getBoundingClientRect().bottom).toBeLessThanOrEqual(button.closest(".thread-item")!.getBoundingClientRect().bottom);
+      for (const y of [next.top + 1, next.top + 6]) {
+        expect(row(title).querySelector(".thread-trigger")).toContainElement(document.elementFromPoint(next.left + next.width / 2, y) as HTMLElement);
+      }
+    }
     // The line is a real button: reachable and operable from the keyboard.
     toggle(recipes.title).focus();
     await userEvent.keyboard("{Enter}");
@@ -448,7 +534,7 @@ for (const { device, width, height } of layouts) {
     ], truncated: false });
     await userEvent.fill(await screen.findByPlaceholderText("Search conversations"), "garden");
     await screen.findByRole("button", { name: `Open ${gardens.title}, in ${parent.title}, in project ${trip.name}` });
-    expect(document.querySelector(".branch-toggle")).toBeNull();
+    noDisclosure();
     await capture("search-results");
   }, 20_000);
 
@@ -469,6 +555,34 @@ for (const { device, width, height } of layouts) {
     expect(screen.getByText("Branched from Trip planning").getBoundingClientRect().left).toBeCloseTo(edge, 0);
     expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
     await capture("started-first-message");
+  }, 20_000);
+
+  it.each(["light", "dark"] as const)(`keeps Start within reach on ${device} %s after a start that failed before it was sent`, async scheme => {
+    const capture = await view(scheme);
+    const row = child("job", "Explore nearby trails", { task: { state: "held", heldReason: "failed_before_dispatch" } }, { messageCount: 2, runState: { status: "failed" } });
+    mount([row], row, transcript, [failedStart(row)]);
+    if (touch) await userEvent.click(await byName(`Open ${row.title}`));
+    const brief = await firstMessage();
+    expect(within(brief).getByText("Couldn’t start on its own · waiting for you")).toBeVisible();
+    expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+    expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
+    await capture("failed-start-first-message");
+    if (width !== 390) return;
+    // On a phone an 80-character unbroken parent title stays on its line.
+    const long = "Wanderwegverzeichnis".repeat(4);
+    Events.update({ ...parent, revision: 2, title: long });
+    await waitFor(() => expect(provenance(brief).title).toHaveTextContent(long));
+    const { line, title } = provenance(brief);
+    const column = document.querySelector<HTMLElement>(".message-column")!;
+    const edge = column.getBoundingClientRect().right - parseFloat(getComputedStyle(column).paddingRight);
+    expect(title!.getBoundingClientRect().right).toBeLessThanOrEqual(edge + 0.5);
+    expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+    expect(title!.scrollWidth).toBeGreaterThan(title!.clientWidth);
+    expect(getComputedStyle(title!).textOverflow).toBe("ellipsis");
+    expect(title).toHaveAttribute("title", long);
+    expect(screen.getByText(`Branched from ${long}`).getBoundingClientRect().right).toBeLessThanOrEqual(edge + 0.5);
+    expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   }, 20_000);
 
   it.each(["light", "dark"] as const)(`keeps ${device} %s branches accessible through the header, sidebar and timeline`, async scheme => {
@@ -623,7 +737,7 @@ it("keeps archived branches flat with breadcrumbs and counts the permanent casca
   act(() => store.setShowArchived(true));
   await screen.findByRole("button", { name: `Open ${gardens.title}, in ${parent.title}` });
   expect(screen.getByText("in Trip planning")).toBeVisible();
-  expect(document.querySelector(".branch-disclosure")).toBeNull();
+  noDisclosure();
   await userEvent.click(await byName(`Open ${parent.title}`));
   await userEvent.click(await byName("Conversation actions"));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Permanently delete" }));
@@ -637,7 +751,7 @@ it("keeps an active search hit flat with its parent title", async () => {
   await userEvent.fill(await screen.findByPlaceholderText("Search conversations"), "Garden");
   await screen.findByRole("button", { name: `Open ${gardens.title}, in ${parent.title}` });
   expect(screen.getByText("in Trip planning")).toBeVisible();
-  expect(document.querySelector(".branch-disclosure")).toBeNull();
+  noDisclosure();
 });
 
 it("does not restart serial search parent reads on unrelated SSE updates", async () => {

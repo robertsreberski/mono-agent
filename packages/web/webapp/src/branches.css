@@ -98,14 +98,23 @@
 /* The agent's opening message reads as a message: the transcript's own type,
    on the assistant's side of the column, under one line saying whose it is. */
 .branch-brief { min-width: 0; margin: 0 0 28px; }
-.branch-brief-from { margin: 0 0 6px; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
+.branch-brief-from {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; min-width: 0; margin: 0 0 6px;
+  color: var(--text-muted); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere;
+}
+/* The parent's title is the agent's own wording. A marked box keeps it apart
+   from what the console says around it, and one line however long it is. */
+.branch-brief-title {
+  min-width: 0; max-width: 100%; padding: 0 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--text-soft); background: var(--surface-hover); border-radius: 5px; font-weight: 500;
+}
 .branch-brief-text { white-space: pre-wrap; }
 
 /* Sidebar. A parent is an ordinary row; its family hangs from one line under
    it, on the title's edge, and the branches sit one step in from there. */
 .thread-item.has-branches { flex-wrap: wrap; }
 .branch-toggle {
-  position: relative; flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: 5px;
+  flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: 5px;
   margin-top: -11px; padding: 0 8px 9px 48px; min-height: 24px;
   color: var(--text-muted); background: transparent; font-size: 10px; line-height: 1.35; text-align: left;
   border-radius: 0 0 9px 9px; cursor: pointer; transition: color 130ms ease;
@@ -142,7 +151,9 @@
   .branch-actions button::after { content: ""; position: absolute; inset: -7px 0; }
   .branch-origin a, .branch-context-toggle { position: relative; padding-block: 14px; margin-block: -14px; }
   .branch-origin { gap: 8px; }
-  .branch-toggle { z-index: 1; min-height: 44px; margin-block: -13px -12px; padding-block: 3px 22px; }
+  /* The disclosure's 44px is its own: it borrows the blank band under its
+     parent's preview and nothing from the row or branch that follows. */
+  .branch-toggle { min-height: 44px; margin-top: -13px; padding-block: 0; }
 }
 @media (max-width: 560px) {
   /* No room for an elbow: the family hangs from a quote rule instead. */
