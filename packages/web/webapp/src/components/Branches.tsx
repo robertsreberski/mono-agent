@@ -29,12 +29,12 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
   const inRuntime = useAuiState(state => !!target?.messageId && state.thread.messages.some(message => message.id === target.messageId));
   const loading = useRef<string | null>(null);
   // Ignore initialization and geometry changes while locating the anchor.
-  // Once there, sending, starting a run or returning to the tail ends the jump.
+  // Once there, follow only a local send or a return to the tail. The runtime
+  // also emits thread.runStart for remote turns mirrored through SSE.
   const resumeFollow = useCallback(() => {
     setTarget(current => current?.messageId ? current : null);
   }, []);
   useAuiEvent("composer.send", resumeFollow);
-  useAuiEvent("thread.runStart", resumeFollow);
   useEffect(() => {
     if (!target) return;
     if (target.threadId !== selectedThreadId || selectionError) {
@@ -87,7 +87,8 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
   const { threads, detail, branchAction, selectedThread } = useConsoleStore();
   const id = selectedThread?.id;
   const branches = useMemo(() => id ? threads.filter(row => row.parentThreadId === id)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)) : [], [threads, id]);
+    .sort((a, b) => Number(!!a.archivedAt) - Number(!!b.archivedAt)
+      || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)) : [], [threads, id]);
   const disabled = useMemo(() => {
     const blocked = new Set<string>();
     let compacted = false;
@@ -146,11 +147,14 @@ export function InitialBranches() {
 function BranchGroup({ rows, initial }: { rows: readonly ThreadSummary[]; initial?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   if (!rows.length) return null;
+  const hidden = rows.slice(3);
+  const archived = hidden.filter(row => row.archivedAt).length;
+  const more = `+${hidden.length} more${archived ? ` (${archived} archived)` : ""}`;
   return <section className={initial ? "initial-branches branch-list" : "fork-branches"}
     aria-label={initial ? "Branches before the first completed turn" : "Branches from this message"}>
     <Cards rows={expanded ? rows : rows.slice(0, 3)} />
-    {rows.length > 3 && <button className="branch-more" type="button" aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer" : `+${rows.length - 3} more`}</button>}
+    {hidden.length > 0 && <button className="branch-more" type="button" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer" : more}</button>}
   </section>;
 }
 

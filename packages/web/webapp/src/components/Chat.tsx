@@ -764,6 +764,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
               className="thread-viewport"
               autoScroll={!readingFork}
               scrollToBottomOnInitialize={!readingFork}
+              scrollToBottomOnRunStart={!readingFork}
               scrollToBottomOnThreadSwitch={!readingFork}
             >
               <div ref={contentRef} className="message-column">

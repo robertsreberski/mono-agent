@@ -6558,34 +6558,44 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
     return missing;
   }, [threads, selectedAgentId, selectedThread]);
-  const familyReads = useRef(new Map<string, { kind: "parent" | "children"; retry?: number }>());
+  type FamilyRead = { kind: "parent" | "children"; controller: AbortController; retry?: number };
+  const familyReads = useRef(new Map<string, FamilyRead>());
   const familyQueue = useRef(Promise.resolve());
   useEffect(() => {
     const reads = familyReads.current;
     return () => {
-      for (const read of reads.values()) clearTimeout(read.retry);
+      for (const read of reads.values()) {
+        clearTimeout(read.retry);
+        read.controller.abort();
+      }
       reads.clear();
     };
   }, []);
   useEffect(() => {
     const reads = familyReads.current;
+    // A dropped stream can leave the browser online. Cancel both queued and
+    // in-flight work, including exhausted slots, so a live stream gets a fresh
+    // attempt for any family still split across pages after resync.
     for (const [id, read] of reads) {
-      if (connection !== "offline" && missingFamilies.get(id) === read.kind) continue;
+      if (connection === "live" && missingFamilies.get(id) === read.kind) continue;
       clearTimeout(read.retry);
+      read.controller.abort();
       reads.delete(id);
     }
-    if (connection === "offline") return;
+    if (connection !== "live") return;
     for (const [id, kind] of missingFamilies) {
       if (reads.has(id)) continue;
-      const read: { kind: typeof kind; retry?: number } = { kind };
+      const read: FamilyRead = { kind, controller: new AbortController() };
       reads.set(id, read);
       // A parent lookup returns a transcript page as well as a summary. Don't
       // fan those reads out across an entire bucket or retain the messages.
       const load = async () => {
         if (reads.get(id) !== read) return;
         const issuedAt = removedThreadsRef.current.epoch();
-        const rows = await boundedRequest(async signal => kind === "parent" ? [(await api.thread(id, signal)).thread]
-          : (await api.branches(id, signal)).threads, THREAD_READ_TIMEOUT_MS);
+        const rows = await boundedRequest(async deadline => {
+          const signal = anySignal(read.controller.signal, deadline);
+          return kind === "parent" ? [(await api.thread(id, signal)).thread] : (await api.branches(id, signal)).threads;
+        }, THREAD_READ_TIMEOUT_MS);
         if (reads.get(id) !== read) return;
         const admitted = admitThreads(removedThreadsRef.current, rows, issuedAt)
           .filter(row => !threadsRef.current.some(held => held.id === row.id && held.revision >= row.revision));
@@ -6598,13 +6608,20 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       const enqueue = (attempt: number) => {
         familyQueue.current = familyQueue.current.then(load).catch(() => {
           if (reads.get(id) !== read) return;
-          if (attempt < 2) read.retry = window.setTimeout(() => enqueue(attempt + 1), 500 * 4 ** attempt);
-          else if (selectedThreadRef.current === id) setActionError("Some branches could not be loaded. Reconnect to refresh them.");
+          if (attempt < 2) {
+            read.retry = window.setTimeout(() => enqueue(attempt + 1), 500 * 4 ** attempt);
+            return;
+          }
+          const selectedId = selectedThreadRef.current;
+          const selected = threadsRef.current.find(row => row.id === selectedId) ?? detailThreadRef.current;
+          if (selectedId === id || (kind === "parent" && selected?.id === selectedId && selected.parentThreadId === id)) {
+            setActionError("Some branches could not be loaded. Reconnect to refresh them.");
+          }
         });
       };
       enqueue(0);
     }
-  }, [connection, missingFamilies, syncProjectMember]);
+  }, [connection, missingFamilies, setActionError, syncProjectMember]);
 
   const enqueueThreadWrite = useCallback(<T,>(
     threadId: string,
