@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the web conversation tag menu open so you can add and remove several
+  tags without waiting for each change to save.
 - Copy a `web:<threadId>` reference beside a web conversation’s title or from
   its actions menu. Open conversations the console already knows by their
   title chips in messages and drafts; copying or sending keeps the raw text.

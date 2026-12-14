@@ -78,6 +78,7 @@ import { threadPresentation } from "./thread-presentation";
 import { forgetAgentAccess } from "./agent-access";
 import { NotificationsProvider } from "./notifications";
 import { Chat } from "./components/Chat";
+import { ConversationTags } from "./components/tag/ConversationTags";
 import { Composer } from "./components/Composer";
 import { AssistantMessage, SystemMessage, UserMessage } from "./components/Messages";
 import { ProcessJobStack } from "./components/ProcessJobStack";
@@ -10827,13 +10828,69 @@ describe("ConsoleStoreProvider integration", () => {
       await act(async () => { await store.current.loadTags("alpha"); });
       expect(store.current.tagsByAgent.alpha).toEqual([updated]);
       vi.mocked(api.patchThread).mockResolvedValue({ ...member, tagIds: [tag.id], revision: 2 });
-      await act(async () => { await store.current.setThreadTags(member.id, [tag.id]); });
+      await act(async () => { await store.current.setThreadTag(member.id, tag.id, true); });
       expect(api.patchThread).toHaveBeenCalledWith(member.id, { tagIds: [tag.id] }, expect.any(AbortSignal));
       expect(store.current.threads.find((item) => item.id === member.id)?.tagIds).toEqual([tag.id]);
       act(() => FakeEventSource.latest?.emit("tags.changed", { version: 1, type: "tags.changed", at: "2026-09-12", payload: { tagId: tag.id, removed: true } }));
       await waitFor(() => expect(store.current.tagsByAgent.alpha).toEqual([]));
       await act(async () => { await store.current.loadTags("alpha"); });
       expect(store.current.tagsByAgent.alpha).toEqual([]);
+    });
+
+    it("adds then removes in one open menu while the first save is pending", async () => {
+      const old = { ...tag, id: "old", name: "draft" };
+      const member = thread("member", "alpha", { tagIds: [old.id, "other"] });
+      const tags = [old, tag];
+      vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([agent("alpha")], [member], member.id), tags });
+      vi.mocked(api.thread).mockResolvedValue(detail(member));
+      vi.mocked(api.listTags).mockResolvedValue(tags);
+      let finish!: (thread: ThreadSummary) => void;
+      vi.mocked(api.patchThread)
+        .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+        .mockResolvedValueOnce({ ...member, tagIds: ["other", tag.id], revision: 3 });
+      render(<ConsoleStoreProvider><ConversationTags /></ConsoleStoreProvider>);
+      fireEvent.click(await screen.findByRole("button", { name: "Conversation tags" }));
+      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: tag.name, checked: false }));
+      await waitFor(() => expect(api.patchThread).toHaveBeenCalledWith(member.id, { tagIds: [old.id, "other", tag.id] }, expect.any(AbortSignal)));
+      fireEvent.click(screen.getByRole("menuitemcheckbox", { name: old.name, checked: true }));
+      expect(api.patchThread).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("menuitemcheckbox", { name: tag.name, checked: true })).toBeVisible();
+      expect(screen.getByRole("menuitemcheckbox", { name: old.name, checked: false })).toBeVisible();
+      await act(async () => { finish({ ...member, tagIds: [old.id, "other", tag.id], revision: 2 }); });
+      expect(api.patchThread).toHaveBeenLastCalledWith(member.id, { tagIds: ["other", tag.id] }, expect.any(AbortSignal));
+      expect(screen.getByRole("menuitemcheckbox", { name: tag.name, checked: true })).toBeVisible();
+      expect(screen.getByRole("menuitemcheckbox", { name: old.name, checked: false })).toBeVisible();
+    });
+
+    it("drops a failed add from the next write and keeps pending choices local to their conversation", async () => {
+      const member = thread("member", "alpha", { tagIds: ["old"] });
+      const other = thread("other", "alpha", { tagIds: ["separate"] });
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([agent("alpha")], [member, other], member.id));
+      vi.mocked(api.thread).mockImplementation(async (id) => detail(id === member.id ? member : other));
+      let fail!: (error: Error) => void;
+      vi.mocked(api.patchThread)
+        .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+        .mockResolvedValueOnce({ ...member, tagIds: [], revision: 2 });
+      const store = await renderStore();
+      let add!: Promise<void>;
+      let remove!: Promise<void>;
+      act(() => {
+        add = store.current.setThreadTag(member.id, tag.id, true);
+        remove = store.current.setThreadTag(member.id, "old", false);
+      });
+      expect(store.current.selectedThread?.tagIds).toEqual([tag.id]);
+      act(() => store.current.selectThread(other.id));
+      await waitFor(() => expect(store.current.selectedThread?.tagIds).toEqual(["separate"]));
+      await act(async () => {
+        fail(new Error("Tag limit reached"));
+        await expect(add).rejects.toThrow("Tag limit reached");
+        await remove;
+      });
+      expect(api.patchThread).toHaveBeenLastCalledWith(member.id, { tagIds: [] }, expect.any(AbortSignal));
+      expect(store.current.actionError).toBe("Tag limit reached");
+      expect(store.current.selectedThread?.tagIds).toEqual(["separate"]);
+      act(() => store.current.selectThread(member.id));
+      await waitFor(() => expect(store.current.selectedThread?.tagIds).toEqual([]));
     });
 
     it("retains an event-created tag across an older in-flight listing", async () => {

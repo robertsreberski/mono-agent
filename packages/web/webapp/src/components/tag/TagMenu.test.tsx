@@ -10,26 +10,26 @@ import { TagMenu } from "./TagMenu";
 import { ConversationTags } from "./ConversationTags";
 
 const tag: TagSummary = { id: "planning", sourceId: "alpha", name: "planning", color: "green", createdAt: "2026-09-12", updatedAt: "2026-09-12", revision: 1 };
-beforeEach(() => { mock.current = { tagsByAgent: { alpha: [tag] }, loadTags: vi.fn().mockResolvedValue([tag]), setThreadTags: vi.fn().mockResolvedValue(undefined) }; });
+beforeEach(() => { mock.current = { tagsByAgent: { alpha: [tag] }, loadTags: vi.fn().mockResolvedValue([tag]), setThreadTag: vi.fn().mockResolvedValue(undefined) }; });
 afterEach(cleanup);
 
-it("loads the agent tags and toggles membership using the existing closing menu item", async () => {
-  const target = thread("chat", "alpha", { tagIds: [tag.id] });
-  render(<TagMenu thread={target} />);
+it("loads tags and keeps membership toggles open until Escape", async () => {
+  const target = thread("chat", "alpha");
+  const { rerender } = render(<TagMenu thread={target} />);
   fireEvent.click(screen.getByRole("button", { name: "Conversation tags" }));
-  const remove = await screen.findByRole("menuitem", { name: "Remove planning" });
+  const item = await screen.findByRole("menuitemcheckbox", { name: "planning", checked: false });
   expect(mock.current.loadTags).toHaveBeenCalledWith("alpha");
-  fireEvent.click(remove);
-  expect(mock.current.setThreadTags).toHaveBeenCalledWith("chat", []);
+  fireEvent.click(item);
+  expect(mock.current.setThreadTag).toHaveBeenCalledWith("chat", tag.id, true);
+  rerender(<TagMenu thread={{ ...target, tagIds: [tag.id] }} />);
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "planning", checked: true }));
+  expect(mock.current.setThreadTag).toHaveBeenLastCalledWith("chat", tag.id, false);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 });
 
-it("adds a tag without dropping existing ids and opens create/edit settings", async () => {
-  render(<TagMenu thread={thread("chat", "alpha", { tagIds: ["other"] })} />);
-  fireEvent.click(screen.getByRole("button", { name: "Conversation tags" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Add planning" }));
-  expect(mock.current.setThreadTags).toHaveBeenCalledWith("chat", ["other", "planning"]);
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+it("closes the menu when opening create/edit settings", async () => {
+  render(<TagMenu thread={thread("chat", "alpha")} />);
   const received: unknown[] = [];
   const handler = (event: Event) => { received.push((event as CustomEvent<unknown>).detail); };
   window.addEventListener("mono-agent:tag-settings", handler);
@@ -42,6 +42,7 @@ it("adds a tag without dropping existing ids and opens create/edit settings", as
     fireEvent.click(await screen.findByRole("menuitem", { name: /Edit tags/u }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "planning" }));
     expect(received.at(-1)).toEqual({ mode: "edit", tagId: "planning" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   } finally { window.removeEventListener("mono-agent:tag-settings", handler); }
 });
 
