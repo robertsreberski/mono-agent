@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { CHROME_EXTENSION_ID } from "../../src/browser-extension.js";
+import { typeComposerLine } from "./composer-browser";
 
 /** Playwright half of app's opt-in browser-send-smoke. Use the actual built
  * panel document in a tab (opening Chrome's native panel requires a gesture). */
@@ -42,7 +43,7 @@ export async function sendFromPanel(base: string, threadId: string, page: string
     await panel.bringToFront();
     await stopSharing.waitFor({ state: "hidden" });
     const send = async (prompt: string, shared: boolean) => {
-      await frame.getByRole("combobox", { name: "Message" }).fill(prompt);
+      await typeComposerLine(frame.getByRole("combobox", { name: "Message" }), prompt);
       const [submitted] = await Promise.all([
         panel.waitForResponse(item => item.url() === `${base}/api/v1/threads/${threadId}/composer-submissions`),
         frame.getByRole("button", { name: "Send message" }).click(),

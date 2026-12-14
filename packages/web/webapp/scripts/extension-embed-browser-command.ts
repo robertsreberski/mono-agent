@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import type { BrowserCommand } from "vitest/node";
+import { readComposerLine, typeComposerLine } from "./composer-browser";
 import {
   CHROME_EXTENSION_ID,
   CHROME_EXTENSION_MANIFEST_KEY,
@@ -256,10 +257,10 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     const send = frame.getByRole("button", { name: "Send message" });
     await withPendingPanelStatus(panel, base, panelUrl, async () => {
       const input = frame.getByRole("combobox", { name: "Message" });
-      await input.fill("Review this page");
+      await typeComposerLine(input, "Review this page");
       // A slow status read must never gate Send.
       assert.equal(await send.isEnabled(), true);
-      assert.equal(await input.inputValue(), "Review this page");
+      assert.equal(await readComposerLine(input), "Review this page");
       assert.equal(turns.length, 0);
     });
     const consoleFrame = await (await panel.locator("#console").elementHandle())?.contentFrame();
@@ -275,7 +276,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await frame.locator('.composer-attachments .attachment-chip[aria-label="image attachment"]').waitFor();
     await frame.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]').waitFor();
     const embeddedAttachments = await chips.locator(".attachment-name").allInnerTexts();
-    await frame.getByRole("combobox", { name: "Message" }).fill("The save button overlaps the footer on narrow screens.");
+    await typeComposerLine(frame.getByRole("combobox", { name: "Message" }), "The save button overlaps the footer on narrow screens.");
     if (shots) await panel.screenshot({ path: join(shots, "sidepanel-400x800-picked-element.png"), animations: "disabled" });
     const embeddedAfterRoute = await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel"') === true;
     // The MCP App proxy is framed by the console, which is framed by the extension.
