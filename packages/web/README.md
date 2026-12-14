@@ -2043,7 +2043,8 @@ id discovery no longer reports, are left alone.
 | [`browser-extension.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension.ts) and [`webapp/src/extension-bridge.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/extension-bridge.ts) | Pinned "mono-agent for Chrome" id and the extension origins allowed to frame the console; the embedded console's validated `postMessage` contract and pick-to-attachment conversion. |
 | [`browser-extension-package.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-package.ts) | The built extension the console offers: id check, description and a deterministic zip of `extension/dist`. |
 | [`browser-extension-build.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-build.ts) | The extension build fingerprint: canonical file set, placeholder stamping at declared sites, and verification. |
-| [`browser-extension-publisher.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-publisher.ts) | Dormant, not called yet: publication of the stable Chrome folder (`b/<build>/` copies and one atomic `manifest.json` pointer) under a private ownership record, with crash recovery and a retention bound that stops instead of deleting. It takes the caller's already verified files (or, for tests and tools, reads a directory once) and asks the caller's authority before every change. |
+| [`browser-extension-publisher.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-publisher.ts) | Private to this package: publication of the stable Chrome folder (`b/<build>/` copies and one atomic `manifest.json` pointer) under a private ownership record, with crash recovery and a retention bound that stops instead of deleting. It takes the caller's already verified files (or, for tests and tools, reads a directory once) and asks the caller's authority before every change. |
+| [`browser-extension-stable-folder.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/browser-extension-stable-folder.ts) | One console start's stable-folder publication: the managed host's narrow adapter (`stableExtension`), run once after listen and ingress outside requests, bracketed by the console's own liveness, drained on stop, and the `stableFolder` status in the extension-package description. |
 | [`extension/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/extension) | "mono-agent for Chrome": service worker (`host.ts`, `connection.ts`, `takeover.ts`, `listeners.ts`), content script overlay and pick (`content.ts`, `pick-dom.ts`), side panel and options pages, and the deterministic `build.mjs`. |
 | [`browser-relay/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/src/browser-relay) | Shared Chrome relay: the versioned extension protocol (`protocol.ts`), one `Target.*`-adapting session per conversation with the take-over pause and shared-tab rule (`conversation-session.ts`), turn-bound capabilities and status (`relay.ts`), and the admission-checked WebSocket upgrades (`upgrade.ts`). |
 | [`webapp/`](https://github.com/robertsreberski/mono-agent/tree/main/packages/web/webapp) | Isolated assistant-ui PWA, including the loaded conversation-level process-job stack and live tails, atomic `AskUser` forms, tests, and its own dependency lockfile. |
@@ -2227,6 +2228,8 @@ WebAttachment
 WebBootstrap
 WebBootstrapScope
 WebBrowserExtensionPackage
+WebBrowserExtensionStableFolder
+WebBrowserExtensionStableFolderReason
 WebBrowserFocusResult
 WebBrowserGroupStatus
 WebBrowserHandoff
@@ -2313,6 +2316,9 @@ WebSkillAvailability
 WebSkillInfo
 WebSkillRegistry
 WebSkillUnavailableReason
+WebStableExtensionConsole
+WebStableExtensionHost
+WebStableExtensionPreparation
 WebStateFileSizes
 WebStatePathOptions
 WebStatePaths

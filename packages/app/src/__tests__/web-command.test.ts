@@ -425,6 +425,35 @@ describe("runWebCommand", () => {
     expect(startServer.mock.calls[0]?.[0]).toMatchObject({ hostUpdate: adapter });
   });
 
+  it("hands the stable Chrome folder's host to the managed macOS console only", async () => {
+    const home = await testHome();
+    const registryDir = join(home, "registry");
+    await mkdir(registryDir, { mode: 0o700 });
+    const stableHost = { prepare: vi.fn() };
+    const createStableExtensionHost = vi.fn(() => stableHost);
+    const run = async (platform: NodeJS.Platform, managed: boolean) => {
+      const startServer = vi.fn(async (_options: unknown) => ({ url: "http://127.0.0.1:5050/", host: "127.0.0.1", port: 5050, stop: vi.fn(async () => undefined) }));
+      expect(await runWebCommand(
+        { positionals: ["run"], host: "127.0.0.1", env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir, ...(managed ? { MONO_AGENT_MANAGED_WEB_WORKER: "1" } : {}) } },
+        {
+          platform, homeDir: home, prepareState, startServer, createStableExtensionHost, createHostUpdate: () => undefined,
+          readLinuxSelfCgroup: async () => (managed ? "0::/user.slice/user-1000.slice/user@1000.service/app.slice/mono-agent-web.service" : "0::/session-3.scope"),
+          startManagedLogMonitor: () => ({ stop: vi.fn() }), waitForShutdown: async () => undefined,
+          discoverNetworkAddresses: () => [], stdout: { write: () => undefined },
+        },
+      )).toBe(0);
+      return startServer.mock.calls[0]?.[0] as Record<string, unknown>;
+    };
+    expect((await run("darwin", true)).stableExtension).toBe(stableHost);
+    // A foreground or development console, or Linux (managed or not), never gets one.
+    expect(await run("darwin", false)).not.toHaveProperty("stableExtension");
+    expect(await run("linux", true)).not.toHaveProperty("stableExtension");
+    expect(await run("linux", false)).not.toHaveProperty("stableExtension");
+    // Handing it over does nothing yet: the console asks it once it listens.
+    expect(createStableExtensionHost).toHaveBeenCalledOnce();
+    expect(stableHost.prepare).not.toHaveBeenCalled();
+  });
+
   it("runs foreground on the LAN default without adding authentication", async () => {
     const home = await testHome();
     const registryDir = join(home, "registry");

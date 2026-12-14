@@ -225,6 +225,8 @@ describe("serving the build (D1)", () => {
       local: true, consoleUrl: `http://localhost:${String(handle.port)}`, defaultConsoleUrl: "http://localhost:5050",
       hostPlatform: process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : process.platform === "linux" ? "linux" : null,
       features: ["focus", "probe", "share"], build,
+      // Not the managed macOS console: no stable folder, the build is offered as before.
+      stableFolder: { status: "unsupported", build: null, reason: null, path: null },
     });
     // Another device (here: a proxy on this computer serving another host name) never sees a local path; the fingerprint is not one.
     const remote = JSON.parse(await rawGet(handle.port, "/api/v1/browser/extension-package", "console.example")) as Record<string, unknown>;

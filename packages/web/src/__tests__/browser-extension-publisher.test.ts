@@ -17,7 +17,7 @@ import {
 import { temporaryRoot } from "./helpers.js";
 
 /**
- * The dormant publisher of the stable Chrome folder, in disposable fixture
+ * The private publisher of the stable Chrome folder, in disposable fixture
  * homes only (never the account home): every path is under a temporary root
  * this file creates and removes. Builds are fictional and tiny except where a
  * test needs the real one or the byte bound.

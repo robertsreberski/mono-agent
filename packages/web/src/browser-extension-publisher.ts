@@ -9,10 +9,11 @@ import { CHROME_EXTENSION_ID, chromeExtensionIdFromManifestKey } from "./browser
 import { verifyExtensionBuild, type ExtensionBuildFile } from "./browser-extension-build.js";
 
 /**
- * Publication of the stable "mono-agent for Chrome" folder (dormant: nothing
- * calls it yet). Chrome loads `~/.mono-agent/extensions/chrome/` once, by
- * hand; after that each console build is published into it and the user
- * presses ↻ (Reload) on the extension's card.
+ * Publication of the stable "mono-agent for Chrome" folder, private to this
+ * package: only `browser-extension-stable-folder.ts` runs it, once per
+ * managed console start. Chrome loads `~/.mono-agent/extensions/chrome/`
+ * once, by hand; after that each console build is published into it and the
+ * user presses ↻ (Reload) on the extension's card.
  *
  *     <home>/.mono-agent/extensions/
  *       chrome/                      the folder Chrome loads; created, never removed or replaced
@@ -758,8 +759,9 @@ async function recordUnchanged(run: Run): Promise<void> {
 
 /**
  * Publish the build in `options.source` into the stable folder under the
- * authority's home, and point the folder's `manifest.json` at it. Dormant:
- * only the managed console may call it, after a successful bind.
+ * authority's home, and point the folder's `manifest.json` at it. Only the
+ * managed console's stable-folder publication calls it, after the console
+ * listens and its ingress is up.
  */
 export async function publishStableExtension(options: PublishStableExtensionOptions): Promise<PublicationOutcome> {
   let run: Run | undefined;

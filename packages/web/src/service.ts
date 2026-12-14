@@ -3484,6 +3484,11 @@ export class WebService {
     return this.refreshPromise;
   }
 
+  /** Whether this service still holds its state lease and is not stopping: read from the lock itself, never cached. */
+  leaseHeld(): boolean {
+    return !this.stopped && this.lease.held();
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;

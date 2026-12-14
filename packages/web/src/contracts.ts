@@ -1371,6 +1371,70 @@ export interface WebBrowserExtensionPackage {
    * build or it does not verify; absent from older consoles. Metadata only.
    */
   readonly build?: string | null;
+  /**
+   * The stable folder the managed console keeps in step with its build, so
+   * Chrome's ↻ on the extension's card picks up each update. Separate from
+   * `build` (what this console offers) and from the connected extension's
+   * build (the browser status). Absent from older consoles.
+   */
+  readonly stableFolder?: WebBrowserExtensionStableFolder;
+}
+
+/** Why this console start left the stable folder as it was: a fixed, path-free code. */
+export type WebBrowserExtensionStableFolderReason =
+  | "unsupported_platform"
+  | "fixture_scope"
+  | "unsafe_home"
+  | "lease_not_held"
+  | "runtime_unverified"
+  | "not_serving_console"
+  | "source_unverified"
+  | "unsafe_path"
+  | "invalid_source"
+  | "unsupported_manifest"
+  | "authority_lost"
+  | "busy"
+  | "record_invalid"
+  | "record_changed"
+  | "foreign_root"
+  | "foreign_entry"
+  | "foreign_build"
+  | "root_missing"
+  | "root_replaced"
+  | "build_modified"
+  | "pointer_missing"
+  | "pointer_modified"
+  | "staging_mismatch"
+  | "retention_full"
+  | "io_error"
+  | "internal_error";
+
+/**
+ * The stable folder (`~/.mono-agent/extensions/chrome`) as this console start
+ * left it. Only `verified` says which build the folder names; nothing here
+ * says what Chrome runs.
+ */
+export interface WebBrowserExtensionStableFolder {
+  /**
+   * - `unsupported`: this console does not keep one (only the managed macOS
+   *   console does); install from `directory` or the download, as before.
+   * - `pending`: this console start has not finished with it yet.
+   * - `verified`: read back after the console's last check, the folder names
+   *   exactly this console's build (`build`).
+   * - `refused`: this console start left the folder as it was (`reason`).
+   * - `uncertain`: the folder may have changed; whether it names this build
+   *   is unknown until the next console start reads it back.
+   */
+  readonly status: "unsupported" | "pending" | "verified" | "refused" | "uncertain";
+  /** For `verified` only: the build fingerprint (64 hex) the folder names. */
+  readonly build: string | null;
+  /** For `refused` only. */
+  readonly reason: WebBrowserExtensionStableFolderReason | null;
+  /**
+   * For `verified` and a viewer on this computer only: the folder for
+   * Chrome's "Load unpacked". Another device never sees a path.
+   */
+  readonly path: string | null;
 }
 
 /** The operating system the connected Chrome runs on. */

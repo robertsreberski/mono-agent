@@ -4,6 +4,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import type { WebStableExtensionHost } from "@mono-agent/web";
+
 import { accountHomeDirectory } from "../../host/account-home.js";
 import { activeFixtureAccountScope } from "../../host/fixture-account-home.js";
 import { verifyRuntimeProvenance, type RuntimeMarker } from "../../provenance/runtime-provenance.js";
@@ -13,10 +15,12 @@ import { readWebRecordBinding } from "../update/host-update.js";
 import { createLaunchctlPrinter, servingConsoleMatchesRecord, type LaunchctlPrinter, type WebRecordBinding } from "../update/inventory.js";
 
 /**
- * Who may publish the stable "mono-agent for Chrome" folder, and what
- * (dormant: nothing calls it yet; the managed console will, once, after a
- * successful bind and readiness). macOS only: Linux keeps the manual
- * download until a systemd equivalent of every check below exists.
+ * Who may publish the stable "mono-agent for Chrome" folder, and what. The
+ * managed macOS console hands `@mono-agent/web` this host
+ * ({@link managedChromeExtensionHost}); the console asks it once, after it
+ * listens and its ingress is up, with its own liveness as the lease. macOS
+ * only: Linux keeps the manual download until a systemd equivalent of every
+ * check below exists.
  *
  * Prepared once, it pins the running managed runtime: this very app package
  * is a verified managed closure (`verifyRuntimeProvenance`), the process runs
@@ -69,7 +73,7 @@ export interface ManagedChromeExtensionDeps {
   readonly appPackageRoot: string;
   /** The `@mono-agent/web` entry module the running app resolves (asked once, while preparing). */
   readonly webEntry: () => string;
-  /** The web service's state lease, held for the console's lifetime. */
+  /** The console's own liveness from `@mono-agent/web`: its state lease held, listening, not stopping. */
   readonly lease: { held(): boolean };
   readonly launchctl: LaunchctlPrinter;
   readonly readRecord: (home: string) => Promise<WebRecordBinding | undefined>;
@@ -96,6 +100,17 @@ export function managedChromeExtensionDeps(lease: { held(): boolean }): ManagedC
     readRecord: readWebRecordBinding,
     serving: servingConsoleMatchesRecord,
     provenance: async (appPackageRoot) => await verifyRuntimeProvenance(appPackageRoot),
+  };
+}
+
+/**
+ * The managed macOS console's stable-folder host for `@mono-agent/web`: each
+ * console start prepares once, with the console's own liveness (its lease
+ * held, listening, not stopping) as the lease. Constructing it does no I/O.
+ */
+export function managedChromeExtensionHost(): WebStableExtensionHost {
+  return {
+    prepare: async (console) => await prepareManagedChromeExtensionPublication(managedChromeExtensionDeps(console)),
   };
 }
 
