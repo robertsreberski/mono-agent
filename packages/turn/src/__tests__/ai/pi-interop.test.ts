@@ -308,7 +308,7 @@ describe("Pi interoperability facade", () => {
   });
 
   describe("pi catalog reads", () => {
-    it("lists upstream rows snapshot-cloned for providers without supplements", () => {
+    it("lists upstream rows snapshot-cloned", () => {
       piMocks.getBuiltinModels.mockReturnValue([rawModel]);
 
       const listed = listPiBuiltinModels("provider-1");

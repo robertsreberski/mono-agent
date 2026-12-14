@@ -33,7 +33,7 @@ describe("supported wizard model catalog", () => {
       expect(row?.supportedEfforts).toEqual(sibling?.supportedEfforts);
     }
   });
-  it("lists the backfilled GPT-6.3 Astra routes with GPT-6.2 Astra efforts in guided init", async () => {
+  it("lists native GPT-6.3 Astra routes with GPT-6.2 Astra efforts in guided init", async () => {
     const result = await discoverWizardModelCandidates({
       inspectPiAuthStore: missingAuthStore,
       execFile: async () => { throw new Error("fictional unavailable CLI"); },
@@ -180,11 +180,11 @@ describe("supported wizard model catalog", () => {
     expect(pi.some((candidate) => candidate.value.startsWith("openai:"))).toBe(true);
     expect(pi.every((candidate) => candidate.availability === "catalog_available")).toBe(true);
     expect(pi.some((candidate) => candidate.supportedEfforts?.includes("minimal"))).toBe(true);
-    expect(pi.find((candidate) => candidate.value === "github-copilot:gemini-3.8-flash")).toMatchObject({
+    expect(pi.find((candidate) => candidate.value === "github-copilot:gemini-4-hydrogen")).toMatchObject({
       authState: "auth_required",
       setupRequired: true,
     });
-    expect(pi.find((candidate) => candidate.value === "github-copilot:grok-4.6")).toMatchObject({
+    expect(pi.find((candidate) => candidate.value === "github-copilot:grok-4.7")).toMatchObject({
       authState: "auth_required",
       setupRequired: true,
     });

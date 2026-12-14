@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Use Pi 1.10.0's native GPT-6.3 Astra on `openai` and `openai-codex` and
+  remove the temporary mono-agent backfill. Model refs, effort levels, the
+  272K window with `context1M`, and pricing are unchanged; Pi also lists
+  `azure:gpt-6.3-astra`. Pi 1.10.0 retires GitHub Copilot's
+  `claude-fable-5`, `gemini-3.8-flash`, `gemini-4-argon`, `kimi-k3` and
+  `grok-4.6`, OpenCode's `flint-40b-free` and `tinsel-alpha-free`, and
+  older models on OpenRouter, Hugging Face, Radius and Vercel AI Gateway;
+  `doctor` reports a route still using one, so choose a listed model.
+  `opencode-go:step-5` now offers `low` through `max` effort instead of
+  `none` through `high`; replace `none` or `minimal` with `low`.
 - Keep the web conversation tag menu open so you can add and remove several
   tags without waiting for each change to save.
 - Show an agent restart in progress with the segmented panel that **Save &
