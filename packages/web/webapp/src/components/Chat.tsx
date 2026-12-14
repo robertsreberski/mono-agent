@@ -1,10 +1,12 @@
+import { BranchList, BranchScope, confirmCascade, useBranches } from "./Branches";
+import { BranchOrigin } from "./BranchOrigin";
 import { PdfExportNotice, usePdfExport } from "./PdfExport";
 import { ConsoleVoiceScope } from "./ConsoleVoiceScope";
 import { ConversationTags } from "./tag/ConversationTags";
 import { ProjectBadge } from "./project/ProjectIdentity";
 import { ThreadPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { type ConnectionState, useConsoleStore } from "../console-store";
 import { copyTextWithFallback } from "../clipboard";
 import { findComposerInput } from "../composer-input";
@@ -125,7 +127,8 @@ function useConversationBottomFollow(selectedThreadId: string | null) {
     };
   }, [selectedThreadId]);
 
-  return { viewportRef, contentRef };
+  const stopFollow = useCallback(() => { shouldStickToBottomRef.current = false; }, []);
+  return { viewportRef, contentRef, stopFollow };
 }
 
 export function ConnectionBanner({ connection }: { readonly connection: ConnectionState }) {
@@ -418,6 +421,7 @@ function ConversationActions({ reference, openRef }: {
     setThreadProject,
   } = useConsoleStore();
   const selectedThreadId = selectedThread?.id ?? null;
+  const scope = useBranches();
   const pdfExport = usePdfExport(selectedThreadId);
   useEffect(() => {
     if (panel && panel.thread !== selectedThreadId) setPanel(undefined);
@@ -492,9 +496,10 @@ function ConversationActions({ reference, openRef }: {
             <Menu.Separator className="tag-menu-separator" />
             {projectActions}
           </Menu.Popup> : <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions" finalFocus={returnFocusRef}>
-            {/* The drawer's menu: one "project" row with where the chat is now
-                as its hint, the list beneath it, and a new project made from
-                this chat. */}
+            {scope?.create && <Menu.Item className="conversation-menu-item" disabled={scope.creating || !selectedThread.messageCount}
+              onClick={() => scope.create?.()}><Icon name="branch" size={16} /><span>Branch conversation</span></Menu.Item>}
+            {/* A branch follows its parent’s project, never a separate pick. */}
+            {!selectedThread.parentThreadId && <>
             <Menu.SubmenuRoot>
               <Menu.SubmenuTrigger className="conversation-menu-item">
                 <Icon name="folder" size={16} />
@@ -513,6 +518,7 @@ function ConversationActions({ reference, openRef }: {
               </Menu.Portal>
             </Menu.SubmenuRoot>
             {projectActions}
+            </>}
             {selectedThread.trigger === undefined && <Menu.Item className="conversation-menu-item is-wake"
               onClick={() => open("schedule")}>
               <Icon name="clock" size={16} />
@@ -539,10 +545,9 @@ function ConversationActions({ reference, openRef }: {
                   void unarchiveThread(selectedThread.id).catch(() => undefined);
                   return;
                 }
-                const confirmed = window.confirm(
-                  "Archive this conversation? Empty conversations will be permanently removed. Conversations with messages remain available in Archived.",
-                );
-                if (confirmed) void archiveThread(selectedThread.id).catch(() => undefined);
+                void confirmCascade(selectedThread, false, scope?.branches ?? []).then(confirmed => {
+                  if (confirmed) void archiveThread(selectedThread.id).catch(() => undefined);
+                });
               }}
             >
               <Icon name={archived ? "restore" : "archive"} size={16} />
@@ -552,8 +557,9 @@ function ConversationActions({ reference, openRef }: {
               <Menu.Item
                 className="conversation-menu-item is-danger"
                 onClick={() => {
-                  if (!window.confirm("Permanently delete this conversation and its attachments? This cannot be undone.")) return;
-                  void deleteThread(selectedThread.id).catch(() => undefined);
+                  void confirmCascade(selectedThread, true, scope?.branches ?? []).then(confirmed => {
+                    if (confirmed) void deleteThread(selectedThread.id).catch(() => undefined);
+                  });
                 }}
               >
                 <Icon name="trash" size={16} />
@@ -660,7 +666,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
   // into the shorter target transcript with invalid part indices.
   const runtimeThreadId = useAuiState((state) =>
     (state.thread.extras as { selectedThreadId?: string | null } | undefined)?.selectedThreadId ?? null);
-  const { viewportRef, contentRef } = useConversationBottomFollow(runtimeThreadId);
+  const { viewportRef, contentRef, stopFollow } = useConversationBottomFollow(runtimeThreadId);
   const renameRef = useRef<() => void>(null);
   const openRef = useRef<(panel: ConversationPanel) => void>(null);
   const reference = useCopyReference(selectionLoading || creatingThread || selectionError !== null
@@ -693,6 +699,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
     status === "Ready" ? "ready" : status === "Working" ? "working" : status.toLowerCase();
 
   return (
+    <BranchScope content={contentRef} runtimeThreadId={runtimeThreadId} stopFollow={stopFollow}>
     <main className="chat-panel">
       <header className="chat-header">
         {/* On a phone this conversation is a screen pushed over the Dashboard,
@@ -720,6 +727,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           </div>
         </div>
         <div className="chat-header-actions">
+          <BranchList key={selectedThreadId} />
           <ConversationActions reference={reference} openRef={openRef} />
         </div>
       </header>
@@ -757,6 +765,8 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
             >
               <div ref={contentRef} className="message-column">
                 <EmptyConversation />
+                {selectedThread?.branch && detail?.thread.id === selectedThreadId && detail.messagesNextCursor &&
+                  !detail.messages.some(row => row.parts.some(part => part.type === "branch-origin")) && <BranchOrigin key={selectedThreadId} />}
                 {hasOlderMessages && (
                   <button
                     type="button"
@@ -808,6 +818,9 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                       Restore to continue
                     </button>
                   </div>
+                ) : selectedThread?.branch && selectedThread.branch.state !== "ready" ? (
+                  <div className="cron-readonly-footer">{selectedThread.branch.state === "failed" || selectedThread.branch.state === "unknown"
+                    ? "Choose how to prepare this branch before sending." : "You can send a message once the context is ready."}</div>
                 ) : selectedThread?.trigger?.kind === "cron" ? (
                   <div className="cron-readonly-footer" role="status">
                     Cron channels are read-only. Use Reply on a finished run to start a separate conversation.
@@ -842,5 +855,6 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
         </ConsoleVoiceScope>
       </RenderErrorBoundary>
     </main>
+    </BranchScope>
   );
 }

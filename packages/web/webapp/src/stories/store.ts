@@ -26,7 +26,7 @@ export const storyStore = {
   detail: null, hasRunOverride: false, modelOptions: ["atlas/standard"], effortOptions: ["low", "medium"],
   skillRegistry: { status: "ready", items: [], total: 0 },
   attachments: [], runSettings: atlas.runSettings,
-  cancelTurn: asyncNoop, sendMessage: asyncNoop,
+  cancelTurn: asyncNoop, branchAction: asyncNoop, sendMessage: asyncNoop,
   setModel: noop, setEffort: noop, resetRunOverride: noop,
   resolveThreadReference: (id: string) => [planning, running].find(thread => thread.id === id),
   selectAgent: noop, selectThread: noop, selectCronJob: noop, setShowOfflineAgents: noop,

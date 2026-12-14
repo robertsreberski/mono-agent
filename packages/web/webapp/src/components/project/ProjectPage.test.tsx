@@ -84,6 +84,23 @@ describe("ProjectPage", () => {
     expect(screen.getByRole("button", { name: "Open Second" })).toBeVisible();
   });
 
+  it("remembers a project branch disclosure on this device and expands it for a selected child", () => {
+    const child = { ...second, parentThreadId: first.id };
+    storeMock.current = createStore({ projectMembers: [first, child] });
+    const firstVisit = render(<ProjectPage project={web} />);
+    expect(screen.queryByRole("button", { name: "Open Second" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand 1 branch in First" }));
+    firstVisit.unmount();
+    const nextVisit = render(<ProjectPage project={web} />);
+    expect(screen.getByRole("button", { name: "Open Second" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse 1 branch in First" }));
+    expect(screen.queryByRole("button", { name: "Open Second" })).toBeNull();
+    storeMock.current = createStore({ projectMembers: [first, child], selectedThreadId: child.id });
+    nextVisit.rerender(<ProjectPage project={web} />);
+    expect(screen.getByRole("button", { name: "Open Second" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse 1 branch in First" }));
+  });
+
   it("omits the cost segment and its basis without a cost observation", () => {
     render(<ProjectPage project={{ ...web, monthUsd: undefined }} />);
     expect(screen.getByText("2 conversations · 1 running")).toBeVisible();

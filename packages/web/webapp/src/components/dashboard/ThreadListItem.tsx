@@ -1,3 +1,5 @@
+import { branchStatus } from "../../branches";
+import type { Disclosure } from "./branch-tree";
 import {
   ThreadListItemPrimitive,
   useAuiState,
@@ -18,6 +20,23 @@ import {
   dashboardThreadKind,
 } from "./dashboard-model";
 
+function BranchDisclosure({ title, group }: { title: string; group: Disclosure }) {
+  const { expanded, rows, toggle, unread } = group;
+  const running = rows.some(row => row.runState.status === "running");
+  const attention = rows.some(row => branchStatus(row).tone === "attention" || branchStatus(row).tone === "error");
+  const status = [running && "running", attention && "needs input", unread && "unread"].filter(Boolean).join(", ");
+  const count = `${rows.length} ${rows.length === 1 ? "branch" : "branches"}`;
+  return <button type="button" className="branch-disclosure" aria-expanded={expanded}
+    aria-label={`${expanded ? "Collapse" : "Expand"} ${count} in ${title}${status ? `, ${status}` : ""}`} onClick={toggle}>
+    <span><Icon name={expanded ? "chevron-down" : "chevron"} size={14} />{!expanded && rows.length}</span>
+    {!expanded && status && <span>
+      {running && <i className="thread-running" />}
+      {attention && <i className="branch-attention" />}
+      {unread && <i className="thread-unread" />}
+    </span>}
+  </button>;
+}
+
 /**
  * One conversation row, shared by Recent and the Project page.
  *
@@ -26,6 +45,8 @@ import {
  * where the conversation is on screen (see `highlightSelected`).
  */
 export function ThreadListItem({
+  group,
+  parentTitle,
   tags = [],
   thread,
   agent,
@@ -35,6 +56,8 @@ export function ThreadListItem({
   onNavigate,
   highlightSelected,
 }: {
+  readonly group?: Disclosure;
+  readonly parentTitle?: string;
   readonly tags?: readonly TagSummary[];
   readonly thread: ThreadSummary;
   /** The thread's OWN agent match; null when discovery no longer lists it. */
@@ -64,7 +87,8 @@ export function ThreadListItem({
   // A settled success leaves the status slot empty; the row spends it on the
   // newest reply instead. Anything the status line still says keeps its place,
   // so the excerpt below is either the status text or the excerpt, never both.
-  const previewText = presentation.text === ""
+  const branch = thread.branch && !thread.archivedAt ? branchStatus(thread) : undefined;
+  const previewText = branch && branch.tone !== "quiet" ? branch.label : presentation.text === ""
     ? threadRowExcerpt(thread) ?? ""
     : presentation.text;
   const kind = dashboardThreadKind(thread);
@@ -80,16 +104,17 @@ export function ThreadListItem({
     : dashboardKindLabel(kind);
   return (
     <ThreadListItemPrimitive.Root
-      className={`thread-item is-conversation${isActive ? " is-active" : ""}${awaitingInput ? " is-awaiting-input" : ""}`}
+      className={`thread-item is-conversation${thread.parentThreadId && !thread.archivedAt ? " is-branch" : ""}${isActive ? " is-active" : ""}${awaitingInput ? " is-awaiting-input" : ""}`}
     >
+      {group && <BranchDisclosure title={thread.title} group={group} />}
       <ThreadListItemPrimitive.Trigger
         className="thread-trigger"
-        aria-label={`Open ${thread.title}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
+        aria-label={`Open ${thread.title}${parentTitle ? `, in ${parentTitle}` : ""}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
         onClick={onNavigate}
       >
-        <span className={`thread-kind is-${kind}`} role="img" aria-label={kindName} title={kindName}>
-          <Icon name={dashboardKindIcon(kind)} size={16} />
-        </span>
+        {!group && <span className={`thread-kind is-${kind}`} role="img" aria-label={kindName} title={kindName}>
+          <Icon name={thread.parentThreadId ? "branch" : dashboardKindIcon(kind)} size={16} />
+        </span>}
         <span className="thread-copy">
           <span className="thread-title-line">
             <span className="thread-title">
@@ -100,6 +125,7 @@ export function ThreadListItem({
               aria-label="Active scheduled wake-up" title={`Scheduled wake-up: ${wakeStatusText(thread.wakeSchedule)}`}><Icon name="clock" size={14} /></span>}
             <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt)}</time>
           </span>
+          {parentTitle && <span className="branch-breadcrumb">in {parentTitle}</span>}
           <span className="thread-preview">
             {presentation.active && !awaitingInput && <i className="thread-running" role="img" aria-label={presentation.text} />}
             {project !== undefined && <ProjectTag name={project.name} color={project.color} />}

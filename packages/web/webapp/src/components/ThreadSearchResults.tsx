@@ -1,4 +1,5 @@
-import { Fragment, useMemo } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { api } from "../api";
 import { useConsoleStore } from "../console-store";
 import {
   highlightSegments,
@@ -32,6 +33,7 @@ function SearchHit({
   agent,
   catalogModels,
   currentThread,
+  parentTitle,
   projectsByAgent,
   onSelect,
   highlightSelected,
@@ -39,6 +41,7 @@ function SearchHit({
   readonly hit: ThreadSearchHit;
   readonly query: string;
   readonly currentThread?: ThreadSummary;
+  readonly parentTitle?: string;
   /** The hit's OWN agent match; null when discovery no longer lists it. */
   readonly agent: AgentSummary | null;
   readonly catalogModels: Readonly<Record<string, readonly CatalogModel[]>> | undefined;
@@ -48,6 +51,7 @@ function SearchHit({
 }) {
   const { selectThread, selectedThreadId } = useConsoleStore();
   const { thread } = hit;
+  const parent = thread.parentThreadId ? parentTitle ?? "parent conversation" : undefined;
   const active = highlightSelected && thread.id === selectedThreadId;
   // Search replaces the list, so its hits carry the same current-settings
   // badge the rows they stand in for draw.
@@ -59,9 +63,7 @@ function SearchHit({
     <button
       type="button"
       className={`thread-search-hit${active ? " is-active" : ""}`}
-      aria-label={project === undefined
-        ? `Open ${thread.title}`
-        : `Open ${thread.title}, in project ${project.name}`}
+      aria-label={`Open ${thread.title}${parent ? `, in ${parent}` : ""}${project ? `, in project ${project.name}` : ""}`}
       onClick={() => {
         selectThread(thread.id);
         onSelect?.();
@@ -76,6 +78,7 @@ function SearchHit({
         )}
         <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt)}</time>
       </span>
+      {parent && <span className="branch-breadcrumb">in {parent}</span>}
       <span className="thread-preview">
         {project !== undefined && <ProjectTag name={project.name} color={project.color} />}
         <span className="thread-preview-text">
@@ -125,6 +128,23 @@ export function ThreadSearchResults({
 }) {
   const { agents, threads, catalogByProvider, projectsByAgent, selectedAgentId } = useConsoleStore();
   const currentById = useMemo(() => new Map(threads.map((thread) => [thread.id, thread])), [threads]);
+  // A search spans unloaded pages. Resolve each missing title only once per
+  // hit set, serially, discarding the transcript and aborting on query change.
+  const [titles, setTitles] = useState(new Map<string, string>());
+  useEffect(() => {
+    const request = new AbortController();
+    const missing = new Set(search.hits.flatMap(({ thread }) => thread.parentThreadId && !currentById.has(thread.parentThreadId)
+      ? [thread.parentThreadId] : []));
+    void (async () => {
+      for (const id of missing) {
+        const result = await api.thread(id, request.signal).catch(() => undefined);
+        if (request.signal.aborted) return;
+        if (result) setTitles(current => new Map(current).set(id, result.thread.title));
+      }
+    })();
+    return () => request.abort();
+  }, [currentById, search.hits]);
+  const parentTitle = (id?: string) => id ? currentById.get(id)?.title ?? titles.get(id) : undefined;
   const agentBySourceId = useMemo(
     () => new Map(agents.map((agent) => [agent.sourceId, agent])),
     [agents],
@@ -166,6 +186,7 @@ export function ThreadSearchResults({
               query={query}
               agent={agentBySourceId.get(hit.thread.sourceId) ?? null}
               currentThread={currentById.get(hit.thread.id)}
+              parentTitle={parentTitle(hit.thread.parentThreadId)}
               catalogModels={hit.thread.sourceId === selectedAgentId ? catalogModels : undefined}
               projectsByAgent={projectsByAgent}
               onSelect={onSelect}
@@ -184,6 +205,7 @@ export function ThreadSearchResults({
               query={query}
               agent={agentBySourceId.get(hit.thread.sourceId) ?? null}
               currentThread={currentById.get(hit.thread.id)}
+              parentTitle={parentTitle(hit.thread.parentThreadId)}
               catalogModels={hit.thread.sourceId === selectedAgentId ? catalogModels : undefined}
               projectsByAgent={projectsByAgent}
               onSelect={onSelect}

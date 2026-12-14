@@ -33,6 +33,9 @@
   Select a chip, then choose **Open** to visit a known conversation. Copying
   and sending still use the original reference. Cmd/Ctrl+Shift+Enter now
   respects the same restrictions as the Send button.
+- Let you branch a web conversation from a completed turn, follow branches
+  on the timeline and in the sidebar, inspect carried context, and review
+  tasks from the agent. A branch has its own activity and unread state.
 - Keep the web conversation tag menu open so you can add and remove several
   tags without waiting for each change to save.
 - Show an agent restart in progress with the segmented panel that **Save &

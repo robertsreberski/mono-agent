@@ -1,3 +1,4 @@
+import { useBranchTree } from "../dashboard/branch-tree";
 import { ThreadListPrimitive } from "@assistant-ui/react";
 import { useMemo } from "react";
 import { useConsoleStore } from "../../console-store";
@@ -91,6 +92,7 @@ export function ProjectPage({
     projectMembersError,
     projectMembersLoading,
     selectedAgentId,
+    selectedThreadId,
     selectionError,
     selectionLoading,
     unreadThreadIds,
@@ -104,6 +106,7 @@ export function ProjectPage({
     () => project.sourceId === selectedAgentId ? flattenCatalogModels(catalogByProvider) : undefined,
     [catalogByProvider, project.sourceId, selectedAgentId],
   );
+  const tree = useBranchTree(projectMembers, selectedThreadId, unreadThreadIds);
   const memberById = useMemo(
     () => new Map(projectMembers.map((thread) => [thread.id, thread])),
     [projectMembers],
@@ -205,10 +208,11 @@ export function ProjectPage({
           <ThreadListPrimitive.Items archived={false}>
             {({ threadListItem }) => {
               const thread = memberById.get(threadListItem.id);
-              return thread === undefined ? null : (
+              return thread === undefined || tree.hidden(thread) ? null : (
                 <ThreadListItem
                   thread={thread}
-                    tags={(tagsByAgent?.[thread.sourceId] ?? []).filter((tag) => thread.tagIds?.includes(tag.id))}
+                  group={tree.disclosure(thread.id)}
+                  tags={(tagsByAgent?.[thread.sourceId] ?? []).filter((tag) => thread.tagIds?.includes(tag.id))}
                   agent={projectAgent}
                   catalogModels={catalogModels}
                   unread={unreadThreadIds.has(thread.id)}
