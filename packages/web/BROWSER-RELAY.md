@@ -386,10 +386,11 @@ builds silently (`extension/src/generation.ts`):
     refused, even when the new page answers.
   - Silence is never remembered. The worker retries while that page loads
     and refuses after 10 s.
-  - A page without an http(s) address, shown or on the way (a new blank
-    tab), may be navigated without protection, but nothing else runs there.
-    Such a navigation is then bound to that blank page: if a web page
-    replaces it first, it is refused.
+  - A new blank tab (`about:blank`, nothing on the way) may be navigated
+    without protection, but nothing else runs there. Nothing else without an
+    http(s) address is navigated or driven at all (a `data:`, `file:` or
+    error page may hold the user's content), and a navigation is never
+    carried over to a page that replaced the blank one, blank or not.
   - A dialog blocks its page's script, so the worker never answers a dialog;
     the user does.
   - A page of another build is not driven at all, not even setup.
@@ -401,9 +402,9 @@ builds silently (`extension/src/generation.ts`):
     since it arrived, even if they handed it back since;
   - the worker's own build is still on disk;
   - the page is still the one the command was sent for;
-  - for input, navigation, dialogs, file choosers and DOM or CSS edits,
-    focus and scrolling, the user is not driving it. Reads and page script
-    still run while the user drives, as the relay allows.
+  - for anything but setup and reads, the user is not driving it. Page
+    script counts: it cannot be told apart from an edit, so it waits like
+    input until the user hands the tab back.
 
   A debugger that attached for a connection that ended meanwhile is detached
   at once, and nothing is replayed into it. An answer is sent only over the

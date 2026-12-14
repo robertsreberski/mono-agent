@@ -294,11 +294,15 @@ describe("pages of another build", () => {
     expect(socket.frames("handoff.resolve")).toEqual([]);
     expect(host.overlayFor(tabId).handoff?.handoffId).toBe("handoff-1");
 
-    // The page loads again with this build's live content script: it is driven again.
+    // The page loads again with this build's live content script. The user's
+    // take-over still stands (only setup and reads run) until they hand back
+    // from this build's page: then it is driven again.
     fake.navigate(tabId, `${SITE}?step=2`);
     fake.content.delete(tabId);
-    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error).toBeUndefined();
     expect((await cdp("Page.enable", {}, session))?.error).toBeUndefined();
+    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error?.message).toContain("The user is interacting with this tab");
+    await host.onContentMessage({ type: "content.takeover", active: false, build: TEST_BUILD }, sender(tabId));
+    expect((await cdp("Runtime.evaluate", { expression: "1" }, session))?.error).toBeUndefined();
   });
 });
 
@@ -386,26 +390,39 @@ describe("positive protection for commands that act on a page", () => {
     expect(evaluated()).toEqual([]);
   });
 
-  it("binds a navigation from a blank page to the blank page it finds, but never to a web page that replaced it", async () => {
+  it("navigates only the blank tab a navigation was sent for: never a page that replaced it, web or blank", async () => {
     await boot();
     const { tabId, session } = await agentTab("about:blank");
-    const get = fake.chrome.tabs.get;
-    // The new tab's own late events (another blank document) do not refuse the agent's first navigation.
-    vi.spyOn(fake.chrome.tabs, "get").mockImplementationOnce(async (id: number) => {
-      fake.navigate(tabId, "about:blank");
-      return await get(id);
-    });
+    const navigations = () => fake.calls.filter((call) => call.method === "Page.navigate");
+    // A new blank tab: its first navigation needs no protection.
     expect((await cdp("Page.navigate", { url: SITE }, session))?.error).toBeUndefined();
-    expect(fake.calls.filter((call) => call.method === "Page.navigate")).toHaveLength(1);
-    // The user opened a web page in the blank tab meanwhile: the navigation meant for the blank page does not replace it.
-    fake.navigate(tabId, "about:blank");
-    vi.spyOn(fake.chrome.tabs, "get").mockImplementationOnce(async (id: number) => {
-      fake.navigate(tabId, "https://bank.example/");
-      return await get(id);
-    });
-    expect((await cdp("Page.navigate", { url: SITE }, session))?.error?.message).toBe(PAGE_CHANGED);
-    expect(fake.calls.filter((call) => call.method === "Page.navigate")).toHaveLength(1);
+    expect(navigations()).toHaveLength(1);
+    const get = fake.chrome.tabs.get;
+    for (const replacement of ["https://bank.example/", "about:blank"]) {
+      // The tab loaded another page while the navigation waited: it is not carried over to that page.
+      fake.navigate(tabId, "about:blank");
+      vi.spyOn(fake.chrome.tabs, "get").mockImplementationOnce(async (id: number) => {
+        fake.navigate(tabId, replacement);
+        return await get(id);
+      });
+      expect((await cdp("Page.navigate", { url: SITE }, session))?.error?.message, replacement).toBe(PAGE_CHANGED);
+      expect(navigations()).toHaveLength(1);
+    }
+    // Sent again for the tab as it is now, it runs.
+    expect((await cdp("Page.navigate", { url: SITE }, session))?.error).toBeUndefined();
+    expect(navigations()).toHaveLength(2);
   });
+
+  it.each(["data:text/html,<p>notes</p>", "file:///fixtures/notes.html", "chrome-error://chromewebdata/"])(
+    "neither navigates nor drives a page that may hold the user's content without being a web page (%s)", async (url) => {
+      await boot();
+      const { tabId, session } = await agentTab(url);
+      fake.tabs.get(tabId)!.url = url;
+      for (const [method, params] of [["Page.navigate", { url: SITE }], ["Page.reload", {}], ["Runtime.evaluate", { expression: "1" }]] as const) {
+        expect((await cdp(method, params, session))?.error?.message, method).toBe(NOT_A_WEB_PAGE);
+      }
+      expect(fake.calls.filter((call) => call.method !== "Target.setAutoAttach")).toEqual([]);
+    });
 
   it("navigates a blank tab without protection, but never runs page script, input or dialogs there", async () => {
     await boot();
@@ -536,6 +553,7 @@ describe("the user's own input while an agent command waits", () => {
     ["DOM.setFileInputFiles", { files: ["/fixtures/example.txt"], nodeId: 1 }],
     ["Page.handleJavaScriptDialog", { accept: false }],
     ["Input.dispatchKeyEvent", { type: "keyDown", key: "Enter" }],
+    ["Runtime.evaluate", { expression: "document.title" }],
   ] as const)("refuses %s while the user drives the tab, whether they took over before or after it arrived", async (method, params) => {
     await boot();
     const { tabId, session } = await agentTab();
@@ -549,17 +567,26 @@ describe("the user's own input while an agent command waits", () => {
     expect(sent(method)).toEqual([]);
   });
 
-  it("still reads a page the user drives, as the relay allows, but changes nothing in it", async () => {
+  it("only sets up and reads a page the user drives: page script waits like input, and runs again after the hand-back", async () => {
     await boot();
     const { tabId, session } = await agentTab();
     await takeOver(tabId, true);
-    for (const [method, params] of [["Runtime.evaluate", { expression: "document.title" }], ["DOM.getDocument", {}], ["Page.captureScreenshot", {}]] as const) {
+    for (const [method, params] of [["Page.enable", {}], ["DOM.getDocument", {}], ["Accessibility.getFullAXTree", {}], ["Page.captureScreenshot", {}]] as const) {
       expect((await cdp(method, params, session))?.error, method).toBeUndefined();
     }
-    for (const [method, params] of [["DOM.setAttributeValue", { nodeId: 1, name: "value", value: "x" }], ["DOM.focus", { nodeId: 1 }], ["DOM.scrollIntoViewIfNeeded", { nodeId: 1 }]] as const) {
+    const refused = [
+      ["Runtime.evaluate", { expression: "document.title" }],
+      ["Runtime.callFunctionOn", { functionDeclaration: "function () { return this.value; }", objectId: "1" }],
+      ["DOM.setAttributeValue", { nodeId: 1, name: "value", value: "x" }],
+      ["DOM.focus", { nodeId: 1 }],
+      ["Emulation.setScriptExecutionDisabled", { value: true }],
+    ] as const;
+    for (const [method, params] of refused) {
       expect((await cdp(method, params, session))?.error?.message, method).toContain("The user is interacting with this tab");
       expect(sent(method)).toEqual([]);
     }
+    await takeOver(tabId, false);
+    for (const [method, params] of refused) expect((await cdp(method, params, session))?.error, method).toBeUndefined();
   });
 
   it("never answers a dialog that blocks the page: its script cannot answer, so the user does", async () => {

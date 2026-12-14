@@ -120,9 +120,11 @@ export const TAB_GENERATION = "This tab runs another build of mono-agent for Chr
   + "Ask the user to press ↻ (Reload) on the mono-agent for Chrome card in chrome://extensions, then reload the tab.";
 /** Told to the agent when a web page's protection did not answer in time. */
 export const UNPROTECTED_PAGE = "mono-agent for Chrome could not confirm its take-over protection in this tab: the page's script did not answer. "
-  + "Retry once the page has loaded. If it keeps failing, ask the user to reload the tab (Chrome may not let extensions run on this page).";
+  + "Retry once the page has loaded. If a dialog is open in the tab, ask the user to answer it. "
+  + "If it keeps failing, open the page in a new tab or ask the user to reload this one (Chrome may not let extensions run on this page).";
 /** Told to the agent for a command that acts on a page with no web page to protect (blank, error, file). */
-export const NOT_A_WEB_PAGE = "This tab shows no web page that mono-agent for Chrome can protect. Navigate it to an http or https page first.";
+export const NOT_A_WEB_PAGE = "This tab shows no web page that mono-agent for Chrome can protect. "
+  + "Navigate a new blank tab instead, or ask the user to open an http or https page in this one.";
 /** Told to the agent when the tab loaded another page while its command waited. */
 export const PAGE_CHANGED = "The page in this tab changed while the command waited. Retry it on the new page.";
 const USER_INTERACTING = "The user is interacting with this tab. Retry after they finish.";
@@ -132,19 +134,13 @@ export const USER_TOOK_OVER = "The user took over this tab while the command wai
 export const RELAY_CHANGED = "mono-agent for Chrome's connection to the console ended while the command waited.";
 const NOT_IN_GROUP = "That tab is no longer in this conversation's group.";
 /**
- * Commands that act where the user is working, beyond input and navigation:
- * the relay holds dialogs and file choosers for a tab the user drives, and
- * DOM edits, focus and scrolling change what they are looking at. None runs
- * while the user drives the tab.
+ * A tab that shows nothing yet: the empty document of a new tab, with no
+ * page on the way. Only this may be navigated without protection; a data:,
+ * file:, error or other non-web page may hold the user's content.
  */
-const USER_DRIVE_METHODS = new Set([
-  "Page.handleJavaScriptDialog", "DOM.setFileInputFiles", "DOM.focus", "DOM.scrollIntoViewIfNeeded",
-  "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.removeAttribute", "DOM.setNodeValue", "DOM.setNodeName", "DOM.setOuterHTML",
-  "DOM.removeNode", "DOM.moveTo", "DOM.copyTo", "DOM.undo", "DOM.redo",
-  "CSS.setStyleTexts", "CSS.setStyleSheetText", "CSS.setRuleSelector", "CSS.setMediaText", "CSS.addRule",
-]);
-const drivesPage = (method: string, need: CommandNeed): boolean =>
-  need === "navigation" || method.startsWith("Input.") || USER_DRIVE_METHODS.has(method);
+const isBlankTab = (tab: chrome.tabs.Tab): boolean =>
+  (tab.url === "about:blank" || tab.url === "" || tab.url === undefined)
+  && (tab.pendingUrl === undefined || tab.pendingUrl === "" || tab.pendingUrl === "about:blank");
 
 /**
  * What an agent command was accepted under, frozen before anything
@@ -485,9 +481,9 @@ export class ExtensionHost {
    * for. Asked for every such command, never cached, retried while that page
    * loads and bounded by {@link HostOptions.protectionWaitMs}. If the tab
    * loads another page meanwhile, the command is refused, never carried over,
-   * even when the new page answers. Leaving a blank or error page (no web
-   * page shown or on the way) needs none; anything else there has none and is
-   * refused at once.
+   * even when the new page answers or is blank. Navigating the blank tab it
+   * was sent for needs none; anything else on a page without an http(s)
+   * address has none and is refused at once.
    */
   private async protection(admission: Admission): Promise<void> {
     const { tab } = admission;
@@ -496,13 +492,9 @@ export class ExtensionHost {
       const current = await chrome.tabs.get(tab.tabId).catch(() => undefined);
       if (current === undefined) throw cdpFailure(NOT_IN_GROUP);
       this.live(admission);
-      const epoch = this.navEpochs.get(tab.tabId) ?? 0;
-      if (admission.need === "navigation" && !isWebUrl(current.url) && !isWebUrl(current.pendingUrl)) {
-        // Nothing of the user's is shown: the navigation is bound to this blank page from now on.
-        admission.epoch = epoch;
-        return;
-      }
-      if (epoch !== admission.epoch) throw cdpFailure(PAGE_CHANGED);
+      // Meant for the page shown when it arrived, whatever is shown now.
+      if ((this.navEpochs.get(tab.tabId) ?? 0) !== admission.epoch) throw cdpFailure(PAGE_CHANGED);
+      if (admission.need === "navigation" && isBlankTab(current)) return;
       if (!isWebUrl(current.url) && !isWebUrl(current.pendingUrl)) throw cdpFailure(NOT_A_WEB_PAGE);
       const answer = await this.ping(tab.tabId);
       this.live(admission);
@@ -552,7 +544,8 @@ export class ExtensionHost {
    * The last check, right before Chrome runs the command: everything
    * {@link live} checks, the worker's own build is still on disk, the page is
    * the one the command was meant for, and the user is not driving it or
-   * marking in it.
+   * marking in it. While the user drives a tab, only setup and reads run:
+   * page script cannot be told apart from an edit, so it waits like input.
    */
   private dispatchable(admission: Admission): void {
     const { tab, method, need } = admission;
@@ -560,7 +553,7 @@ export class ExtensionHost {
     if (this.intact !== true) throw cdpFailure(RELOAD_REQUIRED);
     if (this.knownMismatch(tab.tabId)) throw cdpFailure(TAB_GENERATION);
     if (need !== "bootstrap" && (this.navEpochs.get(tab.tabId) ?? 0) !== admission.epoch) throw cdpFailure(PAGE_CHANGED);
-    if (drivesPage(method, need) && this.takeover.isUserDriving(tab.tabId)) throw cdpFailure(USER_INTERACTING);
+    if (need !== "bootstrap" && this.takeover.isUserDriving(tab.tabId)) throw cdpFailure(USER_INTERACTING);
     if (method.startsWith("Input.") && this.inputBlocked(tab.tabId)) throw cdpFailure(USER_INTERACTING);
   }
 
@@ -848,6 +841,7 @@ export class ExtensionHost {
       tab, method, need, relay, epoch: this.navEpochs.get(tab.tabId) ?? 0, user: this.takeover.userEpoch(tab.tabId),
     };
     this.live(admission);
+    if (need !== "bootstrap" && this.takeover.isUserDriving(tab.tabId)) throw cdpFailure(USER_INTERACTING);
     if (input && this.inputBlocked(tab.tabId)) throw cdpFailure(USER_INTERACTING);
     tab.inFlight += 1;
     tab.lastCommand = this.now();
