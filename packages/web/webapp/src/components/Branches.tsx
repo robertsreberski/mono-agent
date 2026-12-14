@@ -126,8 +126,8 @@ export function BranchFromHere() {
 }
 
 function Cards({ rows, close }: { rows: readonly ThreadSummary[]; close?: () => void }) {
-  const { selectedAgent, unreadThreadIds, selectThread } = useConsoleStore();
-  return <>{rows.map(row => <BranchCard key={row.id} thread={row} agent={selectedAgent}
+  const { unreadThreadIds, selectThread } = useConsoleStore();
+  return <>{rows.map(row => <BranchCard key={row.id} thread={row}
     unread={unreadThreadIds.has(row.id)} onOpen={id => { close?.(); selectThread(id); }} />)}</>;
 }
 

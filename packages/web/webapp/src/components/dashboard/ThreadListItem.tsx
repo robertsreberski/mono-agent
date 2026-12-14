@@ -22,7 +22,7 @@ import {
 
 function branchSummary(group: Disclosure) {
   const { expanded, rows, toggle, unread } = group;
-  const running = rows.some(row => row.runState.status === "running");
+  const running = rows.filter(row => row.runState.status === "running").length;
   const attention = rows.some(row => branchStatus(row).tone === "attention" || branchStatus(row).tone === "error");
   const status = [running && "running", attention && "needs input", unread && "unread"].filter(Boolean).join(", ");
   const count = `${rows.length} ${rows.length === 1 ? "branch" : "branches"}`;
@@ -130,7 +130,7 @@ export function ThreadListItem({
             <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt)}</time>
           </span>
           {parentTitle && <span className="branch-breadcrumb">in {parentTitle}</span>}
-          <span className="thread-preview">
+          <span className="thread-preview" data-branch-tone={branch?.tone}>
             {presentation.active && !awaitingInput && <i className="thread-running" role="img" aria-label={presentation.text} />}
             {project !== undefined && <ProjectTag name={project.name} color={project.color} />}
             <span className="thread-preview-text" title={previewText}>
@@ -156,10 +156,8 @@ export function ThreadListItem({
             />
           </span>
           {summary && !summary.expanded && <span className="branch-summary" aria-hidden="true">
-            <span>{summary.count}</span>
-            {summary.running && <span title="Agent running"><Icon name="activity" size={13} /></span>}
-            {summary.attention && <span className="branch-attention" title="Needs input"><Icon name="alert" size={13} /></span>}
-            {summary.unread && <span title="Unread">Unread</span>}
+            <span>{summary.count}{summary.running > 0 && ` · ${summary.running} running`}{summary.attention && " · needs input"}</span>
+            {summary.unread && <i className="thread-unread" title="Unread" />}
           </span>}
         </span>
       </ThreadListItemPrimitive.Trigger>

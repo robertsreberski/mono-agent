@@ -1,13 +1,13 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { Branch } from "../../branches";
 import { BranchCard } from "../../components/BranchCard";
-import { agent, thread } from "../../test/fixtures";
+import { thread } from "../../test/fixtures";
 import type { ThreadSummary } from "../../types";
 
 export default { title: "Chat & Messages/BranchCard", component: BranchCard, tags: ["autodocs"] } satisfies Meta<typeof BranchCard>;
 const card = (branch: Partial<Branch>, row: Partial<ThreadSummary> = {}): StoryObj<typeof BranchCard> => ({
   args: {
-    agent: agent("sage"), unread: !!row.messageCount, onOpen: () => undefined,
+    unread: !!row.messageCount, onOpen: () => undefined,
     thread: thread("gardens", "sage", {
       title: "Garden walking route", parentThreadId: "trip", updatedAt: new Date().toISOString(),
       branch: { origin: "agent", mode: "summary", anchorMessageId: "answer", anchorTurnId: "first", state: "ready",

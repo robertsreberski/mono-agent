@@ -38,7 +38,7 @@ function AgentTask({ parentId, message, note, children }: {
   const { resolveThreadReference } = useConsoleStore();
   const parent = resolveThreadReference(parentId)?.title ?? "the parent conversation";
   return <section className="branch-task" aria-label="Agent task">
-    <strong><Icon name="agent" size={17} /> Task from the agent in “{parent}”.</strong>
+    <strong><Icon name="agent" size={15} /> Task from the agent in “{parent}”.</strong>
     <p>{message}</p>
     <small>{note}</small>
     {children}
@@ -75,7 +75,7 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
   };
   return <section className="branch-origin" aria-label="Branch origin">
     <div className="branch-origin-head">
-      <Icon name="branch" size={20} />
+      <Icon name="branch" size={16} />
       <div><strong>Branched from {parent}</strong>
         <small><time dateTime={branch.forkedAt}>{shortDateTime(branch.forkedAt)}</time> · by {branch.origin === "user" ? "you" : "agent"}</small>
       </div>
@@ -92,7 +92,7 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
         : branch.mode === "transcript" ? "Retry with the recent transcript or continue without context."
         : "Retry with the same context, use a recent transcript, or continue without context."}</p>
       {!archivedAt && <div className="branch-actions">
-        <button disabled={busy} onClick={() => act({ kind: "retry", mode: branch.mode })}>Retry</button>
+        <button className="branch-primary" disabled={busy} onClick={() => act({ kind: "retry", mode: branch.mode })}>Retry</button>
         {branch.state !== "unknown" && <>
           {branch.mode !== "transcript" && <button disabled={busy} onClick={() => act({ kind: "retry", mode: "transcript" })}>Use recent transcript</button>}
           <button disabled={busy} onClick={() => act({ kind: "retry", mode: "empty" })}>Start empty</button>
@@ -105,7 +105,7 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
       <AgentTask parentId={parentThreadId} message={origin.initialMessage}
         note={taskNote}>
         {!archivedAt && task !== "cancelled" && <div className="branch-actions">
-          {held && branch.state === "ready" && <button disabled={busy} onClick={() => act({ kind: "task", action: "start" })}>Start task</button>}
+          {held && branch.state === "ready" && <button className="branch-primary" disabled={busy} onClick={() => act({ kind: "task", action: "start" })}>Start task</button>}
           <button disabled={busy} onClick={() => act({ kind: "task", action: "cancel" })}>Discard</button>
         </div>}
       </AgentTask>}

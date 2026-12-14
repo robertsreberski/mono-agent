@@ -127,7 +127,9 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   expect(links.at(-1)).toHaveClass("is-archived");
   expect(links[0]).toHaveAccessibleName(/by You, Idle, 6 messages/);
   expect(links[1]).toHaveAccessibleName(/by Agent/);
-  expect(links[1].querySelector(".branch-agent")).not.toBeNull();
+  expect(links[0].querySelector(".branch-meta")).toHaveTextContent(/by you · .* · 6 messages/);
+  expect(links[1].querySelector(".branch-meta")).toHaveTextContent(/by agent · .* · 1 message/);
+  expect(fork.querySelector(".route-badge")).toBeNull();
   expect(fork.querySelector("[aria-live]")).toBeNull();
   expect(disclosure()).toHaveAttribute("aria-expanded", "true");
   await userEvent.click(disclosure());
@@ -137,10 +139,8 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   await waitFor(() => expect(disclosure()).toHaveAccessibleName(/running, needs input, unread/));
   const summary = disclosure().closest(".thread-item")!;
   expect(summary.querySelector(".thread-kind")).toBeVisible();
-  expect(summary.querySelector(".branch-summary")).toHaveTextContent("9 branches");
-  for (const label of ["Agent running", "Needs input", "Unread"]) {
-    expect(summary.querySelector(`[title="${label}"]`)).toBeVisible();
-  }
+  expect(summary.querySelector(".branch-summary")).toHaveTextContent("9 branches · 2 running · needs input");
+  expect(summary.querySelector('.branch-summary .thread-unread[title="Unread"]')).toBeVisible();
   expect(await byName("Show branches (9)")).toBeVisible();
   expect(store.unreadThreadIds.has(parent.id)).toBe(false);
   expect(store.visibleThreads.filter(row => !row.parentThreadId).map(row => row.id)).toEqual([other.id, parent.id]);
@@ -242,6 +242,25 @@ it("offers only one transcript retry when the transcript itself failed", async (
   expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "retry", mode: "transcript" }, expect.any(AbortSignal));
 });
 
+function expectPreviewLine(preview: Element) {
+  const style = getComputedStyle(preview);
+  expect(style.whiteSpace).toBe("nowrap");
+  expect(style.textOverflow).toBe("ellipsis");
+  expect(preview.getBoundingClientRect().height).toBeCloseTo(parseFloat(style.lineHeight), 1);
+}
+
+it("scrolls a long branch list instead of squeezing its previews below a full line", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...gardens, id: `route-${i}`, title: `Route ${i}` }));
+  mount(rows);
+  await userEvent.click(await byName("Show branches (12)"));
+  const list = await screen.findByRole("dialog", { name: "Branches (12)" });
+  const body = list.querySelector(".branch-list")!;
+  expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+  const previews = body.querySelectorAll(".branch-preview");
+  expect(previews).toHaveLength(rows.length);
+  previews.forEach(expectPreviewLine);
+});
+
 const shots = import.meta.env.VITE_BRANCH_SHOTS as string | undefined;
 const touch = matchMedia("(pointer: coarse)").matches;
 const layouts = touch ? [{ device: "ipad", width: 744, height: 1133 }, { device: "mobile", width: 390, height: 844 }]
@@ -272,18 +291,25 @@ for (const { device, width, height } of layouts) {
     expect(link.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     const group = link.closest(".fork-branches")!;
     expect(getComputedStyle(group, "::before").display === "none").toBe(width === 390);
-    expect(getComputedStyle(link.querySelector(".branch-preview")!).webkitLineClamp).toBe(width === 390 ? "1" : "2");
+    const preview = link.querySelector<HTMLElement>(".branch-preview")!;
+    expectPreviewLine(preview);
+    if (width === 390) expect(preview.scrollWidth).toBeGreaterThan(preview.clientWidth);
+    expect(group.querySelector(".branch-track")!.getBoundingClientRect().height).toBe(1);
     expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
     expect(await byName("+3 more (1 archived)")).toBeVisible();
     await capture("timeline");
     await commands.emulateReducedMotion("reduce");
     expect(getComputedStyle(group.querySelector(".branch-track")!, "::after").animationName).toBe("none");
+    expect(getComputedStyle(group.querySelector(".branch-status.is-running")!, "::before").animationName).toBe("none");
     await capture("preparing-reduced-motion");
     await commands.emulateReducedMotion(null);
     const header = await byName("Show branches (5)");
     if (touch) expect(header.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     await userEvent.click(header);
     const list = await screen.findByRole("dialog", { name: "Branches (5)" });
+    const previews = list.querySelectorAll(".branch-preview");
+    expect(previews).toHaveLength(2);
+    previews.forEach(expectPreviewLine);
     await capture("header-list");
     await userEvent.click(within(list).getByRole("link", { name: /Garden walking route/ }));
     await userEvent.click(await screen.findByText(/Carried context/));

@@ -1,9 +1,6 @@
 import { branchStatus, type Branch } from "../branches";
-import type { AgentSummary, ThreadSummary } from "../types";
-import { AgentMark } from "./dashboard/AgentMark";
+import type { ThreadSummary } from "../types";
 import { Icon } from "./Icon";
-import { RouteBadge } from "./RouteBadge";
-import { resolveThreadRoute } from "./route-label";
 import { relativeTime, shortDateTime } from "./time";
 
 export function BranchProgress({ progress }: Pick<Branch, "progress">) {
@@ -16,9 +13,8 @@ export function BranchProgress({ progress }: Pick<Branch, "progress">) {
   </span>;
 }
 
-export function BranchCard({ thread, agent, unread, onOpen }: {
+export function BranchCard({ thread, unread, onOpen }: {
   readonly thread: ThreadSummary;
-  readonly agent: AgentSummary | null;
   readonly unread: boolean;
   readonly onOpen: (id: string) => void;
 }) {
@@ -26,7 +22,6 @@ export function BranchCard({ thread, agent, unread, onOpen }: {
   const origin = thread.branch?.origin === "agent" ? "Agent" : "You";
   const preview = thread.lastMessagePreview?.replace(/\s+/gu, " ").trim();
   const count = `${thread.messageCount} message${thread.messageCount === 1 ? "" : "s"}`;
-  const route = resolveThreadRoute(thread, agent, undefined);
   const activity = relativeTime(thread.updatedAt);
   return <a className={`branch-card${thread.archivedAt ? " is-archived" : ""}`} href={`?thread=${encodeURIComponent(thread.id)}`}
     aria-label={`Open branch ${thread.title}, by ${origin}, ${label}, ${count}, ${activity}${unread ? ", unread" : ""}`}
@@ -36,23 +31,15 @@ export function BranchCard({ thread, agent, unread, onOpen }: {
       onOpen(thread.id);
     }}>
     <span className="branch-card-head">
-      <Icon name="branch" size={17} />
+      <Icon name="branch" size={14} />
       <strong>{thread.title}</strong>
       {unread && <i className="thread-unread" />}
-      <span className={`branch-status is-${tone}`}>
-        {tone === "running" && <i className="thread-running" />}{label}
-      </span>
-      <Icon name="chevron" size={14} />
+      <span className={`branch-status is-${tone}`}>{label}</span>
     </span>
     {tone === "preparing" && <BranchProgress progress={thread.branch?.progress} />}
     {preview && <span className="branch-preview">{preview}</span>}
     <span className="branch-meta">
-      <span className="branch-by">{origin === "Agent" && (agent
-        ? <AgentMark className="branch-agent" label={agent.label} url={agent.logoUrl} />
-        : <Icon name="agent" size={14} />)}{origin}</span>
-      <span>{count}</span><span>·</span>
-      <time dateTime={thread.updatedAt} title={shortDateTime(thread.updatedAt)}>{activity}</time>
-      <RouteBadge {...route} compact />
+      by {origin.toLowerCase()} · <time dateTime={thread.updatedAt} title={shortDateTime(thread.updatedAt)}>{activity}</time> · {count}
     </span>
   </a>;
 }
