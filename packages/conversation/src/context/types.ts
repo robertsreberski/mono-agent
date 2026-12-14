@@ -27,8 +27,6 @@ export interface HistoryMessage {
   readonly runId?: string;
   /** Host-only identity for idempotent history-only delivery commits. */
   readonly idempotencyKey?: string;
-  /** Host-only: retention discarded messages following this pinned fork provenance. */
-  readonly forkRetentionGap?: true;
 }
 
 export interface SkillIndexEntry {

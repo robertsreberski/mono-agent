@@ -24,13 +24,18 @@ interface ProviderSessionState {
 
 export type CanonicalHistoryFile = TurnHistoryV3 | NativeTurnHistory;
 
+/** Stored only in canonical history, never in the public HistoryMessage projection. */
+export interface CanonicalHistoryMessage extends HistoryMessage {
+  readonly forkRetentionGap?: true;
+}
+
 export interface LoadedHistoryRecord {
   readonly lastCommit?: DurableTurnReceipt;
   readonly sourceVersion: 0 | typeof LEGACY_STORE_VERSION | typeof PROVIDER_STORE_VERSION | typeof STORE_VERSION;
   readonly native?: NativeTurnHistory["native"];
   readonly lastSwitch?: NonNullable<NativeTurnHistory["lastSwitch"]>;
   readonly conversationId: string;
-  readonly messages: readonly HistoryMessage[];
+  readonly messages: readonly CanonicalHistoryMessage[];
   readonly providerSession?: ProviderSessionState;
 }
 

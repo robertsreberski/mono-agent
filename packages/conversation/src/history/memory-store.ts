@@ -1,3 +1,4 @@
+import { projectHistoryMessage } from "./project-message.js";
 import { belongsToLogicalConversation } from "./conversation-id.js";
 import type { HistoryMessage } from "../context/index.js";
 
@@ -16,7 +17,7 @@ class InMemoryConversationHistoryStore implements ConversationHistoryStore {
   }
 
   async load(conversationId: string): Promise<readonly HistoryMessage[]> {
-    return [...(this.conversations.get(normalizeConversationId(conversationId)) ?? [])];
+    return (this.conversations.get(normalizeConversationId(conversationId)) ?? []).map(projectHistoryMessage);
   }
 
   async append(conversationId: string, messages: readonly HistoryMessage[]): Promise<void> {

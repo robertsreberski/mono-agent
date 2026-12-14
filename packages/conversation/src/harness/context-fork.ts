@@ -24,7 +24,7 @@ function forkKey(parent: string, { idempotencyKey, boundary, extra }: AgentConte
   return `fork:v1:${digest}`;
 }
 
-function prefix(messages: readonly HistoryMessage[], boundary: AgentContextForkRequest["boundary"], forkRetentionGap: boolean) {
+function prefix(messages: readonly HistoryMessage[], boundary: AgentContextForkRequest["boundary"], truncatedAfterPin: boolean) {
   if (boundary.kind === "all") return messages;
   const cutoff = Date.parse(boundary.at);
   const runStart = (index: number) => {
@@ -46,7 +46,7 @@ function prefix(messages: readonly HistoryMessage[], boundary: AgentContextForkR
     if (last.role !== "user" && !(last.role === "tool" && last.runId === undefined)) break;
     end = runStart(end - 1);
   }
-  if ((end === 0 && messages.length > 0) || (forkRetentionGap && end <= 2)) return undefined;
+  if ((end === 0 && messages.length > 0) || (truncatedAfterPin && end <= 2)) return undefined;
   return messages.slice(0, end);
 }
 
@@ -77,7 +77,7 @@ export async function forkHarnessContext(options: ConversationHarnessOptions, re
       return { status: "failed", reason: "conflict_not_empty" };
     }
     const source = await support.read(parent);
-    const history = prefix(source.messages, boundary, source.forkRetentionGap);
+    const history = prefix(source.messages, boundary, source.truncatedAfterPin);
     if (!history) return { status: "failed", reason: "anchor_compacted" };
     if (!history.length) return { status: "failed", reason: "nothing_to_fork" };
     phase = "summary_failed";

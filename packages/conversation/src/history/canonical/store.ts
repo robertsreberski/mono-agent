@@ -23,8 +23,9 @@ import { ACTIVE_MARKER_PATTERN, HistoryClaims, HistoryOwnerBusyError, LOCKS_DIRE
 import { TruncatedHistoryRecordError, cloneMessage, historyRecordVersion, isRecord, lastCommitBinding, modelBinding, nativeExtension, parseDirtyFence, parseHistoryFile, preserveNativeHistory, serializeDirtyFence, serializeHistoryFile, validateAndCloneMessage, validateAppendMessages } from "./codec.js";
 import { ConcurrentHistoryMutationError, assertDirectoryIdentity, assertSameIdentity, assertSecureHistoryDirectory, assertSecureHistoryFile, createAndVerifyRoot, entryAbsentOrThrowOperational, fsyncDirectory, isErrno, noFollowFlag, type DirectoryIdentity } from "./files.js";
 import { currentJournal, deriveProviderSessionId, digestRunId, historyKey, logicalConversationIdForFence, normalizeConversationId, normalizeRunId, requiresExactConversationClaim } from "./identity.js";
-import { DEFAULT_MAX_MESSAGES, DIRTY_FENCE_PATTERN, DIRTY_FENCE_TEMP_PATTERN, MAX_DIRTY_FENCE_BYTES, MAX_MESSAGE_ENVELOPE_BYTES, MAX_STORE_FILE_BYTES, STORE_VERSION, type CanonicalHistoryFile, type DirtyFence, type LoadedHistoryRecord } from "./record-contracts.js";
+import { DEFAULT_MAX_MESSAGES, DIRTY_FENCE_PATTERN, DIRTY_FENCE_TEMP_PATTERN, MAX_DIRTY_FENCE_BYTES, MAX_MESSAGE_ENVELOPE_BYTES, MAX_STORE_FILE_BYTES, STORE_VERSION, type CanonicalHistoryFile, type CanonicalHistoryMessage, type DirtyFence, type LoadedHistoryRecord } from "./record-contracts.js";
 import type { ConversationHistoryContextImport, ConversationHistoryExclusiveTurn, ConversationHistoryProviderSessionTurn, ConversationHistoryStore, ConversationHistoryTurnDrainOptions, ConversationHistoryTurnDrainResult, ConversationHistoryTurnInspector, ConversationHistoryTurnRecovery, CurrentJournalPresence, ManagedModelSwitchStorageLease, ManagedProviderSessionPreparation, ModelSwitchStorageSource, ModelSwitchStorageSupport, NativeHistoryAuthorityLease, PreparedHistoryAppend, ProviderSessionTurnBinding, ProviderSessionTurnCommitOptions } from "../contracts.js";
+import { projectHistoryMessage } from "../project-message.js";
 import { belongsToLogicalConversation } from "../conversation-id.js";
 import type { ModelSwitchStorageOwner } from "../model-switch/payloads.js";
 import { ModelSwitchPayloadStore } from "../model-switch/payloads.js";
@@ -286,7 +287,8 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
           read: async (conversationId) => {
             const record = await this.readRecord(normalizeConversationId(conversationId), await this.ensureRoot(), true);
             const messages = retainHistoryMessages(record.messages, this.maxMessages);
-            return { messages, forkRetentionGap: messages[0]?.forkRetentionGap === true, ...modelBinding(record.providerSession?.modelKey) };
+            return { messages: messages.map(projectHistoryMessage), truncatedAfterPin: messages[0]?.forkRetentionGap === true,
+              ...modelBinding(record.providerSession?.modelKey) };
           },
           prepare: (parent, child, request) => this.prepareContextImport(child, request, normalizeConversationId(parent)),
         } } : {}),
@@ -868,7 +870,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
     const rootIdentity = await this.ensureRoot();
     const record = await this.readRecord(normalizedId, rootIdentity);
     const retained = retainHistoryMessages(record.messages, this.maxMessages);
-    return retained.map(cloneMessage);
+    return retained.map(projectHistoryMessage);
   }
 
   async readProviderSessionBinding(conversationId: string): Promise<{ readonly modelKey?: string; readonly revision: number; readonly native?: true } | undefined> {
@@ -1228,7 +1230,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
           prepareCompaction: async (checkpoint: RuntimeDurableCompactionCheckpoint) => await serialize(async () => await this.recordCheckpoint(normalizedId, heldLogical.rootIdentity, assertCheckpointOwner, `exclusive:${historyVersion}`, "prepare", checkpoint)),
           recordCompaction: async (record: MonoRuntimeCompactionRecord) => await serialize(async () => { if (record.checkpoint) await this.recordCheckpoint(normalizedId, heldLogical.rootIdentity, assertCheckpointOwner, `exclusive:${historyVersion}`, "committed", record.checkpoint); }),
         } : {}),
-        history: existing.messages.map(cloneMessage),
+        history: existing.messages.map(projectHistoryMessage),
         historyVersion,
         prepareCommit: async (messages) => await serialize(async () => {
           if (settled) throw new Error("Exclusive history turn is already settled.");
@@ -1376,7 +1378,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
           const record = await this.readRecord(id, held.rootIdentity);
           const pending = (await this.modelSwitchPayloads(held.rootIdentity).inventory(id)).pending.filter((entry) => entry.state.identity.historyBucket === id);
           if (pending.length > 1) throw new Error("Conflicting pending model switches");
-          return structuredClone({ ...(pending[0] ? { pending: pending[0].state } : {}), history: record.messages, source: await this.modelSwitchStorageSource(id),
+          return structuredClone({ ...(pending[0] ? { pending: pending[0].state } : {}), history: record.messages.map(projectHistoryMessage), source: await this.modelSwitchStorageSource(id),
             ...(record.native ? { native: record.native } : {}), ...(record.lastSwitch ? { lastSwitch: record.lastSwitch } : {}) });
         }),
         captureNativeEvidence: (legacyProvenance) => owned(async () => {
@@ -1397,7 +1399,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
           const current = presence.status === "missing" ? null : await native.freeze(coordinates);
           if (current && `${current.provenance.provider}:${current.provenance.model}` !== source.fromModelKey) throw new Error("Captured source model disagrees with canonical binding");
           const view = await native.captureEvidence(current, { ownerKey: source.ownerKey, historyBucket: id, prior,
-            ...(current ? {} : { gaps: [{ reference: `canonical:${historyKey(id)}`, reason: "journal_missing", afterJournalId: null, messages: structuredClone(record.messages) }] }),
+            ...(current ? {} : { gaps: [{ reference: `canonical:${historyKey(id)}`, reason: "journal_missing", afterJournalId: null, messages: record.messages.map(projectHistoryMessage) }] }),
             ...(record.native ? { hostAuthority: record.native.authority } : {}), assertOwned });
           await assertOwned(); return { source: structuredClone(current), view };
         }),
@@ -2143,12 +2145,15 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
     await this.continuityPhase(phase === "prepare" ? "summary_prepared" : "summary_committed");
   }
 
-  private continuityState(record: LoadedHistoryRecord | CanonicalHistoryFile): CanonicalContinuityState {
+  private continuityState(record: LoadedHistoryRecord | CanonicalHistoryFile, messages?: readonly HistoryMessage[]): CanonicalContinuityState {
     // The decoder canonicalizes message key order (imports need not be authored
     // in that order). Bind targets to exactly the validated state that reopening
     // will observe, rather than to incidental in-memory object property order.
     const validated = "sourceVersion" in record ? record : parseHistoryFile(serializeHistoryFile(record), this.recordPath(record.conversationId));
-    return { digest: validated.sourceVersion === 0 ? null : historyRecordVersion(validated), messages: validated.messages,
+    const projected = (messages ?? validated.messages).map(projectHistoryMessage);
+    // In-flight owner quotations are process-local stamps, not serialized fields.
+    messages?.forEach((message, index) => copyContinuityQuotation(message, projected[index]!));
+    return { digest: validated.sourceVersion === 0 ? null : historyRecordVersion(validated), messages: projected,
       ...(validated.lastCommit === undefined ? {} : { settlement: { turnId: validated.lastCommit.turnId, outcome: validated.lastCommit.outcome } }),
       ...(validated.providerSession === undefined ? {} : { epoch: validated.providerSession.epoch, revision: validated.providerSession.revision ?? 0 }) };
   }
@@ -2182,7 +2187,7 @@ export class DurableConversationHistoryStore implements ConversationHistoryStore
     if (action === "reset" || action === "delete") await this.journalContinuityPurge("physical", id, rootIdentity, assertOwned);
     await this.reconcileContinuity(id, rootIdentity, assertOwned);
     const before = this.continuityState(await this.readRecord(id, rootIdentity));
-    const after = record === null ? { digest: null, messages: [] } : { ...this.continuityState(record), ...(messages === undefined ? {} : { messages }) };
+    const after = record === null ? { digest: null, messages: [] } : this.continuityState(record, messages);
     const publication = await this.continuityAvailable(async () => await this.continuity!.prepare({ conversationId: id, assertOwned, action, before, after }));
     await assertOwned();
     await this.continuityPhase("continuity_prepared");
@@ -3587,7 +3592,7 @@ function findContextImportPair(
   return undefined;
 }
 
-function retainHistoryMessages(messages: readonly HistoryMessage[], maxMessages: number): readonly HistoryMessage[] {
+function retainHistoryMessages(messages: readonly HistoryMessage[], maxMessages: number): readonly CanonicalHistoryMessage[] {
   if (maxMessages === 0 || messages.length === 0) return [];
   const units: Array<readonly HistoryMessage[]> = [];
   let pinned: readonly HistoryMessage[] = [];
@@ -3610,7 +3615,7 @@ function retainHistoryMessages(messages: readonly HistoryMessage[], maxMessages:
       units.push([first]);
     }
   }
-  const retained: HistoryMessage[][] = [];
+  const retained: CanonicalHistoryMessage[][] = [];
   let remaining = maxMessages - pinned.length;
   for (let index = units.length - 1; index >= 0; index -= 1) {
     const unit = units[index]!;

@@ -3,9 +3,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE } from "@mono-agent/contracts";
+import { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, AGENT_CONTINUATION_ORIGIN_CONTEXT_MAX_MESSAGES, assertAgentContinuationOriginContext } from "@mono-agent/contracts";
 import type { MonoRuntimeLike, RuntimeRunOptions } from "@mono-agent/turn/host/types";
 import { createConversationHarness, createConversationResponder, createDurableHistoryStore } from "../index.js";
+import { buildContinuationOriginContext } from "../harness/mcp-context.js";
 import { historyKey } from "../history/canonical/identity.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -98,7 +99,8 @@ it("preserves the fork pair through retention, manual compaction and cold replay
   run.mockImplementationOnce(async (_prompt, opts: RuntimeRunOptions) => ({ providerSessionId: opts.sessionId as string,
     manualCompaction: { status: "succeeded", trigger: "manual", operationId: "compact" } }));
   expect((await harness.compactConversation!(child)).status).toBe("succeeded");
-  expect((await store.load(child)).slice(0, 2)).toEqual([{ ...pair[0], forkRetentionGap: true }, pair[1]]);
+  expect((await store.load(child)).slice(0, 2)).toEqual(pair);
+  expect((await store.contextImport!.fork!.read(child)).truncatedAfterPin).toBe(true);
   await harness.dispose!();
   const cold = createConversationHarness(options);
   cleanups.push(() => cold.dispose!());
@@ -107,6 +109,38 @@ it("preserves the fork pair through retention, manual compaction and cold replay
   expect(replay).toContain(AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE);
   expect(replay).toContain(text);
   expect((await cold.forkContext!(parent, request)).status).toBe("duplicate");
+});
+
+it("keeps retention metadata private and continuation summaries paired with their provenance", async () => {
+  const { harness, store, root } = await fixture();
+  await store.append(parent, [{ role: "user", content: "Example" }]);
+  expect((await harness.forkContext!(parent, request)).status).toBe("committed");
+  const pair = await store.load(child);
+  const capturedAt = "2026-03-01T00:00:00.000Z";
+  const completedTurn = [
+    { role: "user", content: "Question", timestamp: capturedAt, runId: "origin" },
+    { role: "assistant", content: "Answer", timestamp: capturedAt, runId: "origin" },
+  ] as const;
+  await store.append(child, [{ role: "user", content: "evicted" }, ...completedTurn]);
+  const stored = JSON.parse(await readFile(join(root, `${historyKey(child)}.history.json`), "utf8"));
+  expect(stored.messages[0].forkRetentionGap).toBe(true);
+  const expected = [...pair, ...completedTurn];
+  expect(await store.load(child)).toEqual(expected);
+  expect(await store.contextImport!.fork!.read(child)).toEqual({ messages: expected, truncatedAfterPin: true });
+  const exclusive = await store.contextImport!.beginExclusiveTurn(child);
+  try { expect(exclusive.history).toEqual(expected); } finally { await exclusive.abort(); }
+  const preparation = await store.beginProviderSessionPreparation(child, "next");
+  try { expect((await preparation.read()).history).toEqual(expected); } finally { await preparation.abort(); }
+
+  // Even when supplied unprojected rows, the MCP boundary must not drop just the marker.
+  const origin = { conversationId: child, runId: "origin", capturedAt, completedTurn };
+  const snapshot = buildContinuationOriginContext({ ...origin, priorHistory: stored.messages.slice(0, 2) });
+  assertAgentContinuationOriginContext(snapshot);
+  expect(snapshot.messages).toEqual(expected);
+  // With only one slot remaining, omit the pair as a unit rather than orphaning the summary.
+  const filler = Array.from({ length: AGENT_CONTINUATION_ORIGIN_CONTEXT_MAX_MESSAGES - 3 }, () => ({ role: "system" as const, content: "prior" }));
+  const bounded = buildContinuationOriginContext({ ...origin, priorHistory: [...pair, ...filler] });
+  expect(bounded.messages).toEqual([...filler, ...completedTurn]);
 });
 
 it("distinguishes a real pair-only prefix from a retention gap when forking a fork", async () => {

@@ -134,7 +134,7 @@ export interface ConversationHistoryContextImport {
     read(conversationId: string): Promise<{
       readonly messages: readonly HistoryMessage[];
       readonly modelKey?: string;
-      readonly forkRetentionGap: boolean;
+      readonly truncatedAfterPin: boolean;
     }>;
     prepare(parentConversationId: string, childConversationId: string, request: AgentContextImportRequest & { readonly timestamp: string }): Promise<{
       readonly result: AgentContextImportResult;
