@@ -122,19 +122,12 @@ export function declaredInternalPackageClosure(targetName, packedManifestsByName
   return [...reachable].sort((a, b) => a.localeCompare(b));
 }
 
-/**
- * The npm arguments of one packed consumer. Every consumer that smokes the
- * app states how the app's optional agent-browser copy was installed: the
- * combined consumer installs it as any user would; the isolated app consumer
- * is the realistic omission, npm's own `--omit=optional`.
- */
+/** Public imports and type checks always need the full install, including native optional dependencies. */
 export function packedConsumerCommands({ target, packageNames }) {
-  const smokesApp = packageNames.includes(APP_PACKAGE);
-  const omitsOptional = target === APP_PACKAGE;
-  const agentBrowser = smokesApp ? (omitsOptional ? "omitted" : "installed") : null;
+  const agentBrowser = packageNames.includes(APP_PACKAGE) ? "installed" : null;
   const smokeArgs = [...(target === null ? [] : ["--target", target]), ...(agentBrowser === null ? [] : ["--agent-browser", agentBrowser])];
   return {
-    install: ["install", "--no-audit", "--no-fund", "--package-lock=false", ...(omitsOptional ? ["--omit=optional"] : [])],
+    install: ["install", "--no-audit", "--no-fund", "--package-lock=false"],
     smoke: ["run", "smoke", ...(smokeArgs.length === 0 ? [] : ["--", ...smokeArgs])],
     agentBrowser,
   };
@@ -243,12 +236,13 @@ export function runPackedConsumerVerification(options = {}) {
   }
 }
 
-function runIsolatedPackedConsumers({
+export function runIsolatedPackedConsumers({
   packedPackages,
   publishablePackages,
   combinedConsumerDir,
   temporaryRoot,
   spawn,
+  browserOptions,
 }) {
   const template = JSON.parse(fs.readFileSync(path.join(CONSUMER_FIXTURE, "package.json"), "utf8"));
   const allPackageNames = packedPackages.map((pkg) => pkg.name);
@@ -274,10 +268,27 @@ function runIsolatedPackedConsumers({
     const isolated = packedConsumerCommands({ target: pkg.name, packageNames: [pkg.name] });
     run("npm", isolated.install, isolatedDir, spawn);
     assertIsolatedInstallLayout(isolatedDir, pkg.name, reachableNames, allPackageNames);
-    if (isolated.agentBrowser !== null) assertPackedAgentBrowserInstall(isolatedDir, { expect: isolated.agentBrowser });
+    if (isolated.agentBrowser !== null) assertPackedAgentBrowserInstall(isolatedDir, { ...browserOptions, expect: isolated.agentBrowser });
     if (reachableNames.includes("@mono-agent/turn")) verifyPackedHostTypes(isolatedDir, spawn);
     if (reachableNames.includes("@mono-agent/channel-telegram")) verifyPackedTelegramTypes(isolatedDir, spawn);
     run("npm", isolated.smoke, isolatedDir, spawn);
+    if (pkg.name === APP_PACKAGE) {
+      // Only after the full isolated app smoke succeeds, simulate the absence
+      // of this one optional package. Omitting all optionals also breaks sharp.
+      // Reverify the sole npm placement before moving it, never following a
+      // linked parent into another install. Both paths die with this fixture.
+      const { executable } = assertPackedAgentBrowserInstall(isolatedDir, { ...browserOptions, expect: "installed" });
+      if (executable !== undefined) {
+        const packageDir = path.dirname(path.dirname(executable));
+        if (!packageDir.startsWith(`${isolatedDir}${path.sep}`) || fs.realpathSync(packageDir) !== packageDir) {
+          throw new Error("Packed browser package must be inside the disposable isolated app consumer.");
+        }
+        const aside = fs.mkdtempSync(path.join(isolatedDir, ".omitted-"));
+        fs.renameSync(packageDir, path.join(aside, "package"));
+      }
+      assertPackedAgentBrowserInstall(isolatedDir, { ...browserOptions, expect: "omitted" });
+      run(process.execPath, ["missing-agent-browser.mjs"], isolatedDir, spawn);
+    }
     fs.rmSync(isolatedDir, { recursive: true, force: true });
   }
 }

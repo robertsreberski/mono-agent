@@ -17,6 +17,7 @@ import {
   declaredInternalPackageNames,
   packedConsumerCommands,
   parsePackedConsumerArgs,
+  runIsolatedPackedConsumers,
   runPackedConsumerVerification,
   verifyPackedHostTypes,
 } from "../verify-packed-consumer.mjs";
@@ -506,7 +507,7 @@ describe("packed agent-browser install", () => {
     expect(() => expectedPackedAgentBrowser(bare.app, bare.consumerDir, HOST_PACKAGE)).toThrow(/exactly one/u);
     expect(check(bare.consumerDir, "installed", { platform: "win32", arch: "x64", glibc: () => false }))
       .toEqual({ packageName: undefined, executable: undefined });
-    // --omit=optional leaves no copy at all.
+    // The missing-copy check requires both npm placements to be empty.
     expect(check(bare.consumerDir, "omitted")).toEqual({ packageName: undefined, executable: undefined });
     expect(() => check(bare.consumerDir, "installed")).toThrow(/must be \["@agent-browser\/cli-linux-x64-gnu"\] \(installed\); found \[\]/u);
     expect(() => check(consumer().consumerDir, "omitted")).toThrow(/must be \[\] \(omitted\); found \["@agent-browser\/cli-linux-x64-gnu"\]/u);
@@ -600,7 +601,7 @@ describe("packed agent-browser install", () => {
       ...tree({ ...base, "/home": directory(0, 0o775), [`${home}/tmp`]: directory(uid, 0o700) }) })).toThrow(/needs a temporary or home directory/u);
   });
 
-  test("states how every app-smoking consumer installed the copy, omitting it only in the isolated app consumer", () => {
+  test("uses a full install for both combined and isolated public smoke", () => {
     const base = ["install", "--no-audit", "--no-fund", "--package-lock=false"];
     expect(packedConsumerCommands({ target: null, packageNames: ["@mono-agent/app", "@mono-agent/turn"] })).toEqual({
       install: base, smoke: ["run", "smoke", "--", "--agent-browser", "installed"], agentBrowser: "installed",
@@ -609,12 +610,74 @@ describe("packed agent-browser install", () => {
       install: base, smoke: ["run", "smoke"], agentBrowser: null,
     });
     expect(packedConsumerCommands({ target: "@mono-agent/app", packageNames: ["@mono-agent/app"] })).toEqual({
-      install: [...base, "--omit=optional"], smoke: ["run", "smoke", "--", "--target", "@mono-agent/app", "--agent-browser", "omitted"],
-      agentBrowser: "omitted",
+      install: base, smoke: ["run", "smoke", "--", "--target", "@mono-agent/app", "--agent-browser", "installed"],
+      agentBrowser: "installed",
     });
     expect(packedConsumerCommands({ target: "create-mono-agent", packageNames: ["create-mono-agent"] })).toEqual({
       install: base, smoke: ["run", "smoke", "--", "--target", "create-mono-agent"], agentBrowser: null,
     });
+  });
+
+  // Simulate npm and the child processes, but exercise the actual isolated
+  // runner, including the layout checks and filesystem changes.
+  function isolatedApp(placement, failAt) {
+    const combined = consumer({ placement });
+    const temporaryRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "packed-smoke-"));
+    temporaryDirectories.push(temporaryRoot);
+    const packages = [{ name: "@mono-agent/app", tarballPath: path.join(temporaryRoot, "app.tgz") }];
+    const steps = [];
+    function spawn(command, args, { cwd }) {
+      const modules = path.join(cwd, "node_modules");
+      const native = path.join(modules, "@fixture", "native", "package.json");
+      if (command === "npm" && args[0] === "install") {
+        expect(args).toEqual(["install", "--no-audit", "--no-fund", "--package-lock=false"]);
+        fs.cpSync(path.join(combined.consumerDir, "node_modules"), modules, { recursive: true });
+        fs.mkdirSync(path.dirname(native), { recursive: true });
+        writeJson(native, { name: "@fixture/native" });
+        steps.push("install");
+      } else if (command === "npm") {
+        expect(args).toEqual(["run", "smoke", "--", "--target", "@mono-agent/app", "--agent-browser", "installed"]);
+        expect(check(cwd, "installed").packageName).toBe(HOST_PACKAGE);
+        steps.push("full");
+        if (failAt === "linked") {
+          fs.renameSync(modules, path.join(cwd, "original"));
+          fs.symlinkSync(path.join(combined.consumerDir, "node_modules"), modules, "dir");
+        }
+      } else {
+        expect(command).toBe(process.execPath);
+        expect(args).toEqual(["missing-agent-browser.mjs"]);
+        expect(fs.existsSync(path.join(cwd, args[0]))).toBe(true);
+        expect(check(cwd, "omitted").packageName).toBeUndefined();
+        expect(JSON.parse(fs.readFileSync(native, "utf8")).name).toBe("@fixture/native");
+        expect(fs.readFileSync(path.join(modules, "@mono-agent/app/package.json")))
+          .toEqual(fs.readFileSync(path.join(combined.app, "package.json")));
+        steps.push("missing");
+      }
+      return { status: failAt === steps.at(-1) ? 17 : 0 };
+    }
+    const verify = () => runIsolatedPackedConsumers({ packedPackages: packages, publishablePackages: packages,
+      combinedConsumerDir: combined.consumerDir, temporaryRoot, spawn, browserOptions: { host: linuxGlibc, pinned } });
+    return { verify, steps, combined };
+  }
+
+  test.each(["beside", "inside"])("runs a separate missing-copy check only after full app smoke (%s)", (placement) => {
+    const { verify, steps, combined } = isolatedApp(placement);
+    verify();
+    expect(steps).toEqual(["install", "full", "missing"]);
+    expect(check(combined.consumerDir, "installed").executable).toBe(combined.executable);
+  });
+
+  test.each(["full", "missing"])("propagates %s smoke failure without continuing", (failAt) => {
+    const { verify, steps } = isolatedApp("beside", failAt);
+    expect(verify).toThrow(expect.objectContaining({ exitCode: 17 }));
+    expect(steps).toEqual(failAt === "full" ? ["install", "full"] : ["install", "full", "missing"]);
+  });
+
+  test("never moves the browser package through a linked consumer directory", () => {
+    const { verify, steps, combined } = isolatedApp("beside", "linked");
+    expect(verify).toThrow(/inside the disposable isolated app consumer/u);
+    expect(steps).toEqual(["install", "full"]);
+    expect(check(combined.consumerDir, "installed").executable).toBe(combined.executable);
   });
 });
 

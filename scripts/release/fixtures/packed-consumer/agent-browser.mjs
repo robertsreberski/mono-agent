@@ -24,7 +24,7 @@ export function expectedPackedAgentBrowser(appDir, consumerDir, packageName) {
  * an unset PATH never falls through to the copy.
  *
  * `installed`: this host's pinned copy (when the host has one) is selected by
- * absolute path and rechecked. `omitted` (`--omit=optional`): it is missing.
+ * absolute path and rechecked. `omitted`: the platform package alone is missing.
  */
 export async function verifyPackedAgentBrowserSelection({ appDir, consumerDir, expect }) {
   if (expect !== "installed" && expect !== "omitted") throw new Error(`Unknown agent-browser expectation ${expect}.`);

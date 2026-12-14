@@ -63,13 +63,13 @@ function installedPlatformEntries(consumerDir, appDir) {
 }
 
 /**
- * The packed app's agent-browser install, as npm left it:
+ * The packed app's agent-browser install:
  * - `expect: "installed"`: exactly this host's pinned package (none on a host
  *   without one), a real npm package directory carrying no script, bin or
  *   dependency, whose `bin/agent-browser` is a single-link, owner-owned,
  *   executable file that is not group- or world-writable, with the pinned size
  *   and SHA-256;
- * - `expect: "omitted"` (`--omit=optional`): no platform package at all.
+ * - `expect: "omitted"`: no platform package in either npm placement.
  * Either way: no `agent-browser` wrapper or `.bin` shim, and the app ships its
  * third-party notices naming every pinned package.
  */
