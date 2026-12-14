@@ -380,12 +380,12 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
     expect(forecast.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(explanation.getBoundingClientRect().bottom);
     expect(followingHeading.getBoundingClientRect().top).toBeGreaterThanOrEqual(forecast.getBoundingClientRect().bottom);
     const title = dialog.getByRole("heading", { name: "Review 4 changes" });
-    expect(title).toHaveFocus();
+    await waitFor(() => expect(title).toHaveFocus());
     expect(getComputedStyle(title).outlineStyle).toBe("solid");
     await take("05-review-tall-844");
   } else {
     const title = dialog.getByRole("heading", { name: "Review 3 changes" });
-    expect(title).toHaveFocus();
+    await waitFor(() => expect(title).toHaveFocus());
     expect(getComputedStyle(title).outlineStyle).toBe("none");
     await regular("05-review");
   }
