@@ -11,6 +11,9 @@
   Filter from **+ → Commands**, keep Undo available while hovering or
   focusing it, and find other conversations by recent activity. Keep Open
   clear of staged content and announce when a reference was copied.
+- Keep an unmatched single argument to a known slash command from being
+  sent as chat until dismissed. Open setting lists on the current choice,
+  return focus after Undo and remove an unused tools-menu slash on Escape.
 - Use Pi 1.10.0's native GPT-6.3 Astra on `openai` and `openai-codex` and
   remove the temporary mono-agent backfill. Model refs, effort levels, the
   272K window with `context1M`, and pricing are unchanged; Pi also lists

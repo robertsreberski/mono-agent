@@ -1094,8 +1094,10 @@ Type `/` at the start of a line or choose **Add files and tools → Commands**
 for a `/` at the caret, then type to filter.
 Use the arrows to move, Enter, Tab or a tap to choose, and Escape or a tap
 outside the composer to close. Backspace over the argument separator to
-return to commands. A pending slash choice blocks **Send**; dismiss it to
-send a literal command. Confirming a command removes only its query,
+return to commands. A pending slash choice blocks **Send**, including a
+recognised command with one unmatched argument. Escape makes it literal,
+or removes an empty `/` inserted by the tools menu. Unfiltered model,
+effort and window lists start on the current choice. Confirming a command
 keeps the surrounding draft and never sends it.
 
 - Type `/model son` or `/effort hi` and press Enter or tap a result to change

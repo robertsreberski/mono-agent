@@ -122,6 +122,8 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "true"));
   expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
   await capture("list-reduced-height");
+  list.scrollTop = list.scrollHeight;
+  await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
   surround.style.minHeight = "100dvh";
   surround.style.removeProperty("--app-viewport-height");
   await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
@@ -165,6 +167,7 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   }
   await userEvent.click(undo);
   expect(store.restoreRunOverride).toHaveBeenCalledWith(previous);
+  expect(input).toHaveFocus();
   await fill("See @plant");
   expect(await screen.findByRole("option", { name: /Planting calendar.*GARDEN/u })).toBeVisible();
   await capture("reference");
@@ -204,7 +207,7 @@ it("keeps the active model through a catalog refresh and backs out before mobile
 it("does not substitute unsupported reasoning and uses the selected model’s exact ladder", async () => {
   const { store, fill } = mount();
   await fill("/effort maximum");
-  expect(await screen.findByText("Not supported by this model")).toBeVisible();
+  expect(await screen.findByText("No effort level matches “maximum”")).toBeVisible();
   await userEvent.keyboard("{Enter}");
   expect(store.setEffort).not.toHaveBeenCalled();
   await fill("/effort hi");
@@ -394,7 +397,7 @@ it("requires a deliberate pick for weak @ and slash matches", async () => {
   expect(screen.queryByRole("listbox")).toBeNull();
 });
 
-it.each(["/effort is all you need", "/model zzzzz"])("does not block a literal %s", async text => {
+it.each(["/effort is all you need", "/model zzzzz is prose"])("does not block a literal %s", async text => {
   const { input, fill, store } = mount();
   await fill(text);
   expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
@@ -412,7 +415,7 @@ it("keeps dismissal through typing until the slash is removed, including outside
   await fill("/model son");
   expect(screen.getByRole("listbox")).toBeVisible();
   if (touch) await commands.tapOutsideComposer();
-  else input.blur();
+  else fireEvent.pointerDown(screen.getByTestId("composer-surround"));
   await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   input.focus();
   composerEditor(input).setSelection({ start: 10, end: 10 });
@@ -553,7 +556,7 @@ it("distinguishes no matches, supported choices, skills and running commands", a
   expect(screen.getByText("Current")).toBeVisible();
   await capture("effort");
   await fill("/effort xyz");
-  expect(screen.getByText("Not supported by this model")).toBeVisible();
+  expect(screen.getByText("No effort level matches “xyz”")).toBeVisible();
   await capture("effort-unsupported");
   await fill("/window ");
   expect(screen.getByRole("listbox")).toHaveAccessibleName("Context window");
@@ -565,7 +568,7 @@ it("distinguishes no matches, supported choices, skills and running commands", a
   expect(screen.getByText("No matching conversations")).toBeVisible();
   await capture("no-conversation");
   await fill("/model zzz");
-  expect(screen.getByText("No matching models")).toBeVisible();
+  expect(screen.getByText("No model matches “zzz”")).toBeVisible();
   await capture("no-model");
   await fill("$");
   expect(screen.getByRole("listbox")).toHaveAccessibleName("Skills");
@@ -574,10 +577,12 @@ it("distinguishes no matches, supported choices, skills and running commands", a
   await fill("/");
   const list = screen.getByRole("listbox");
   expect(screen.getByRole("option", { name: /Stop response/u })).toHaveAttribute("aria-disabled", "false");
-  expect(list).toHaveAttribute("data-overflow-end", "true");
+  expect(screen.getAllByRole("option")).toHaveLength(10);
+  expect(screen.getByText("Available after this response")).toHaveClass("composer-trigger-notice");
+  expect(list.scrollHeight).toBeLessThanOrEqual(list.clientHeight);
+  expect(list).toHaveAttribute("data-overflow-end", "false");
+  expect(document.querySelector(".composer-actions .model-selector__model-name")!.clientWidth).toBeGreaterThanOrEqual(28);
   await capture("list-running");
-  list.scrollTop = list.scrollHeight;
-  await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
 });
 
 it("renders a loading catalog with an unavailable choice and wraps a long confirmation", async () => {
@@ -633,4 +638,128 @@ it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("truncates a long 
   expect(input.scrollWidth).toBeLessThanOrEqual(input.clientWidth);
   expect(within(input).getByText("Conversation dddddddd")).toBeVisible();
   await capture("wrap");
+});
+
+it.each(["/model zzzzz", "/effort xyz", "/window other", "/reference zzz"])("keeps unmatched %s pending until explicitly dismissed", async text => {
+  const { fill, input, store } = mount();
+  await fill(text);
+  const send = screen.getByRole("button", { name: "Send message" });
+  expect(send).toBeDisabled();
+  await userEvent.keyboard("{Enter}{Control>}{Enter}{/Control}");
+  expect(composerValue(input)).toBe(text);
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(store.setEffort).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  expect(send).toBeEnabled();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(store.sendSubmission).toHaveBeenCalledWith(expect.objectContaining({ text }), expect.any(Function)));
+});
+
+it.each(["model", "effort", "window"])("opens /%s on Current without changing settings on a second Enter", async command => {
+  const { input, fill, store } = mount();
+  await fill(`/${command}`);
+  await userEvent.keyboard("{Enter}");
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Current");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("");
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(store.setEffort).not.toHaveBeenCalled();
+  expect(store.setContext1M).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("does not mark a command literal on an app switch or keyboard Done blur", async () => {
+  const { input, fill } = mount();
+  await fill("/model son");
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  try {
+    fireEvent.focusOut(input, { relatedTarget: null });
+    expect(screen.getByRole("listbox")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    focus.mockReturnValue(true);
+    input.blur();
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  } finally { focus.mockRestore(); }
+  input.focus();
+  composerEditor(input).setSelection({ start: 10, end: 10 });
+  await userEvent.keyboard("net");
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Sonnet");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+});
+
+it.each(["Escape", "outside"])("removes only the empty tools slash on %s", async gesture => {
+  const { input, fill } = mount();
+  await fill("North bed");
+  composerEditor(input).setSelection({ start: 5, end: 5 });
+  await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Commands" }));
+  await screen.findByRole("listbox");
+  await waitFor(() => expect(input).toHaveFocus());
+  await waitFor(() => expect(document.querySelector(".attachment-menu")).toBeNull());
+  expect(composerValue(input)).toBe("North/ bed");
+  if (gesture === "Escape") await userEvent.keyboard("{Escape}");
+  else if (touch) await commands.tapOutsideComposer();
+  else fireEvent.pointerDown(screen.getByTestId("composer-surround"));
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  expect(composerValue(input)).toBe("North bed");
+});
+
+it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("tracks the actual tools slash after a chip and removes any generated separator", async () => {
+  const { input, fill, store } = mount();
+  const raw = `web:${reference.id}`;
+  await fill(`${raw} `);
+  await userEvent.keyboard("{Backspace}");
+  await waitFor(() => expect(composerValue(input)).toBe(raw));
+  for (const keys of ["{Escape}", "effort hi{Enter}"]) {
+    await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Commands" }));
+    await screen.findByRole("listbox", { name: "Commands" });
+    await waitFor(() => expect(input).toHaveFocus());
+    await waitFor(() => expect(document.querySelector(".attachment-menu")).toBeNull());
+    expect(composerValue(input)).toBe(`${raw} /`);
+    await userEvent.keyboard(keys);
+    expect(composerValue(input)).toBe(raw);
+    expect(input.querySelector(".composer-reference")).toHaveTextContent(reference.title);
+  }
+  expect(store.setEffort).toHaveBeenCalledExactlyOnceWith("high");
+});
+
+it("tracks a dismissed slash through edits to an earlier line", async () => {
+  const { input, fill } = mount();
+  await fill("Plan\n/model son");
+  await userEvent.keyboard("{Escape}");
+  const editor = composerEditor(input);
+  editor.setSelection({ start: 4, end: 4 });
+  await userEvent.keyboard(" beds");
+  editor.setSelection({ start: editor.text.length, end: editor.text.length });
+  await userEvent.keyboard("net");
+  expect(composerValue(input)).toBe("Plan beds\n/model sonnet");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+});
+
+it("rearms a freshly typed slash replacing a dismissed selection at the same offset", async () => {
+  const { input, fill } = mount();
+  await fill("/model son");
+  await userEvent.keyboard("{Escape}");
+  composerEditor(input).setSelection({ start: 0, end: 10 });
+  await userEvent.keyboard("/model atlas");
+  expect(screen.getByRole("listbox")).toHaveAccessibleName("Models");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+});
+
+it("restores keyboard focus to the composer after Undo", async () => {
+  const { input, fill, store } = mount();
+  await fill("Plan\n/effort high");
+  await userEvent.keyboard("{Enter}");
+  // WebKit can skip buttons in Tab order depending on platform settings.
+  const undo = screen.getByRole("button", { name: "Undo" });
+  act(() => undo.focus());
+  expect(undo).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(store.restoreRunOverride).toHaveBeenCalledWith(previous);
+  expect(input).toHaveFocus();
+  await userEvent.keyboard(" beds");
+  expect(composerValue(input)).toBe("Plan beds");
 });

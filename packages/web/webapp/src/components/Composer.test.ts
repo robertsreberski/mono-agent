@@ -27,9 +27,9 @@ describe("composer registry", () => {
     expect(show("/model son").rows.map(row => row.label)).toEqual(["Són", "Sonnet", "Other Sonnet", "Reason"]);
     expect(show("/model son").rows[0]?.argument?.reset).toBe("Resets effort and context window");
     expect(show("/model vendor").rows.map(row => row.label)).toEqual(models.map(row => row.name));
-    expect(show("/model xxx").rows).toEqual([]);
+    expect(show("/model xxx")).toMatchObject({ rows: [], notice: "No model matches “xxx”" });
     expect(show("/effort hi").rows.map(row => row.label)).toEqual(["High", "Extra high"]);
-    expect(show("/effort unknown")).toMatchObject({ notice: "Not supported by this model", rows: expect.any(Array) });
+    expect(show("/effort unknown")).toMatchObject({ notice: "No effort level matches “unknown”", rows: expect.any(Array) });
     expect(show("/effort hi", { model: "vendor:1" }).rows[0]?.disabled).toBe("Not supported by this model");
     expect(show("/window 1M", { model: "vendor:1" })).toMatchObject({ rows: [], notice: "This model doesn’t support a 1M context window" });
     expect(show("/model son", { hasSettings: false }).notice).toBe("Model settings aren’t available for this agent");
@@ -54,7 +54,9 @@ describe("composer registry", () => {
   });
   it("guards the composer independently of palette availability", () => {
     expect(commands.filter(row => row.surfaces.includes("palette")).map(row => row.id)).toEqual(["new"]);
-    const running = show("/", { running: true }).rows;
+    const { rows: running, notice } = show("/", { running: true });
+    expect(notice).toBe("Available after this response");
+    expect(show("/model", { running: true }).notice).toBeUndefined();
     for (const id of ["model", "effort", "new", "window", "reset", "compact"]) {
       expect(running.find(row => row.id === id)?.disabled).toBe("Available after this response");
     }

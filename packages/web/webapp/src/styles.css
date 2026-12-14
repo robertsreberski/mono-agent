@@ -692,6 +692,7 @@ html[data-embed="sidepanel"] .app-shell { height: 100%; }
 .copy-reference[data-feedback="Copy failed"] { color: var(--danger); }
 @media (hover: none), (pointer: coarse) {
   .icon-button.copy-reference { width: 44px; height: 44px; margin: -4px -3px -4px -7px; }
+  .icon-button.copy-reference::before { inset: 7px; }
 }
 .trigger-badge { flex: none; padding: 2px 5px; color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 5px; font-size: 8px; font-weight: 760; line-height: 1.1; text-transform: uppercase; letter-spacing: 0.07em; }
 .trigger-badge-header { padding: 3px 6px; font-size: 8.5px; }
@@ -1475,9 +1476,12 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-actions .model-controls { min-width: 0; flex: 1 1 0; gap: 3px; }
 .composer-actions .context-display-trigger { flex: none; }
 .composer-actions .model-selector__trigger { min-width: 0; flex: 1 1 0; height: 32px; padding-inline: 7px 5px; background: transparent; border-color: transparent; }
-.composer-trigger-popover { position: absolute; left: 9px; bottom: calc(100% + 9px); width: min(390px, calc(100% - 18px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow-lg); clip-path: inset(-120px -120px -9px -120px); z-index: 12; }
-.composer-trigger-list { max-height: min(446px, var(--composer-room, 446px), calc(var(--app-viewport-height, 100dvh) * .6)); overflow-y: auto; overscroll-behavior: contain; }
-.composer-trigger-list[data-overflow-end="true"] { mask-image: linear-gradient(#000 calc(100% - 16px), transparent); }
+.composer-trigger-popover { position: absolute; left: 9px; bottom: calc(100% + 9px); width: min(390px, calc(100% - 18px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 -18px 48px -12px rgba(13,19,15,.2), 0 2px 6px rgba(13,19,15,.08); z-index: 12; }
+@media (prefers-color-scheme: dark) {
+  .composer-trigger-popover { box-shadow: 0 -18px 48px -12px rgba(0,0,0,.55), 0 2px 6px rgba(0,0,0,.3); }
+}
+.composer-trigger-list { max-height: min(495px, var(--composer-room, 495px), calc(var(--app-viewport-height, 100dvh) * .62)); overflow-y: auto; overscroll-behavior: contain; }
+.composer-trigger-list[data-overflow-end="true"] { mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
 .composer-trigger-item { width: 100%; min-height: 49px; display: flex; align-items: center; gap: 10px; padding: 6px 8px; color: var(--text-soft); background: transparent; border-radius: 9px; cursor: pointer; outline: 0; text-align: left; }
 .composer-trigger-item[aria-selected="true"] { color: var(--text); background: var(--surface-hover); }
 @media (hover: hover) {
@@ -1487,7 +1491,8 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-trigger-item-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 2px; }
 .composer-trigger-item-copy strong { font-size: 11.5px; font-weight: 680; overflow-wrap: anywhere; }
 .composer-trigger-item-copy small { overflow: hidden; color: var(--text-muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
-/* Allow a second line for longer command hints without hiding the ninth row. */
+/* Reserve room for a shared notice above ten commands while running. */
+.composer-trigger-notice ~ .composer-trigger-item:has(kbd) { min-height: 46px; }
 .composer-trigger-item:has(kbd) { padding-block: 4px; }
 .composer-trigger-item:has(kbd) small { white-space: normal; }
 .composer-trigger-item[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
@@ -1495,7 +1500,9 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-trigger-item-copy .composer-reset-note { color: var(--warning); font-weight: 600; }
 .composer-route-feedback { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 10px 0 16px; min-height: 28px; font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
 .composer-route-feedback button { flex: none; color: var(--accent); background: transparent; cursor: pointer; min-height: 28px; padding: 0 8px; border-radius: 6px; font-weight: 600; }
+.composer-route-feedback button:focus-visible { outline-offset: -2px; }
 .composer-route-feedback button:hover { background: var(--surface-hover); }
+.composer-trigger-notice, .composer-trigger-empty { overflow-wrap: anywhere; }
 .composer-trigger-notice { padding: 8px 10px 4px; color: var(--text-muted); font-size: 10.5px; }
 .composer-trigger-empty { padding: 20px 12px; color: var(--text-muted); text-align: center; font-size: 11px; }
 .skill-result { gap: 8px; }
@@ -1506,7 +1513,15 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
   .composer-trigger-item-copy strong { font-size: 13px; }
   .composer-trigger-item-copy small { font-size: 11px; }
   .composer-trigger-item .skill-status { font-size: 10px; }
-  .composer-route-feedback button { min-width: 44px; min-height: 44px; }
+  .composer-route-feedback button { min-width: 44px; min-height: 44px; margin-block: -8px; }
+  .composer-route-feedback button::before { inset: 8px 0; }
+  /* Keep the touch hit areas generous without painting over the title or composer border. */
+  :is(.icon-button.copy-reference, .composer-route-feedback button) { position: relative; isolation: isolate; }
+  :is(.icon-button.copy-reference, .composer-route-feedback button)::before { content: ""; position: absolute; z-index: -1; border-radius: inherit; }
+  :is(.icon-button.copy-reference, .composer-route-feedback button):hover { background: transparent; }
+  :is(.icon-button.copy-reference, .composer-route-feedback button):hover::before { background: var(--surface-hover); }
+  :is(.icon-button.copy-reference, .composer-route-feedback button):focus-visible { outline: none; }
+  :is(.icon-button.copy-reference, .composer-route-feedback button):focus-visible::before { outline: 2px solid var(--accent); outline-offset: -2px; }
   .composer-reference-open { min-height: 44px; }
 }
 .skill-browser-backdrop { position: fixed; inset: 0; background: rgba(7, 10, 8, 0.42); backdrop-filter: blur(6px); z-index: 100; }
@@ -2198,6 +2213,8 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .activity-root .reasoning-text { max-height: none; overflow-y: visible; }
   .thread-footer { padding: 24px max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
   .composer-root { border-radius: 14px; }
+  .composer-route-feedback { margin-left: 13px; }
+  .composer-actions:has(.composer-stop) .model-selector__effort-value ~ .model-selector__badge.is-context { display: none; }
   .composer-dropzone { padding: 8px 8px 6px; }
   .composer-field { font-size: 16px; }
   .dashboard-section + .dashboard-section { margin-top: 23px; }

@@ -7,30 +7,34 @@ function markOverflow(list: HTMLElement) {
   if (list.dataset.overflowEnd !== overflow) list.dataset.overflowEnd = overflow;
 }
 
-export function ComposerTriggerPopover({ id, query, rows, notice, active, confirm, dismiss }: Suggestions & {
+export function ComposerTriggerPopover({ id, query, rows, notice, active, confirm, dismiss, hide }: Suggestions & {
   readonly id: string;
   readonly query: ComposerQuery;
   readonly active: number;
   readonly confirm: (id: string) => void;
   readonly dismiss?: () => void;
+  readonly hide?: () => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = list.current?.closest<HTMLElement>(".composer-root");
     if (!root || !dismiss) return;
-    const outside = (event: MouseEvent) => {
+    const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !root.contains(event.target)) dismiss();
     };
     const leave = (event: FocusEvent) => {
-      if (!(event.relatedTarget instanceof Node) || !root.contains(event.relatedTarget)) dismiss();
+      // Switching apps and closing a software keyboard are not requests
+      // to send a literal command. Only an explicit outside press is.
+      if (!document.hasFocus()) return;
+      if (!(event.relatedTarget instanceof Node) || !root.contains(event.relatedTarget)) hide?.();
     };
     root.addEventListener("focusout", leave);
-    document.addEventListener("click", outside, true);
+    document.addEventListener("pointerdown", outside, true);
     return () => {
       root.removeEventListener("focusout", leave);
-      document.removeEventListener("click", outside, true);
+      document.removeEventListener("pointerdown", outside, true);
     };
-  }, [dismiss]);
+  }, [dismiss, hide]);
   useLayoutEffect(() => {
     const element = list.current;
     const row = element?.querySelector<HTMLElement>('[aria-selected="true"]');
@@ -81,9 +85,9 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
           <span className="composer-trigger-item-icon" data-command-icon={command.icon}><Icon name={command.icon} size={16} /></span>
           <span className="composer-trigger-item-copy">
             <strong>{label}</strong>
-            <small title={command.id === "reference" && argument ? `web:${argument.value}` : detail}>
+            {(detail || (disabled && disabled !== notice)) && <small title={command.id === "reference" && argument ? `web:${argument.value}` : detail}>
               {disabled && disabled !== notice ? disabled : detail}
-            </small>
+            </small>}
             {!disabled && argument?.reset && <small className="composer-reset-note">{argument.reset}</small>}
           </span>
           {!argument && <kbd>/{command.id}</kbd>}

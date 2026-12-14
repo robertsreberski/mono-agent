@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { findComposerInput } from "../composer-input";
 import type { CommandActions, CommandContext } from "../composer-commands";
 import type { StoredRunPreference, useConsoleStore } from "../console-store";
 import type { useRunControls } from "./run-controls";
@@ -83,9 +84,11 @@ export function useComposerRoutes(store: ReturnType<typeof useConsoleStore>, con
       onPointerLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
       <span role="status" aria-live="polite">{current && last.label}</span>
-      {available && last && <button type="button" onClick={() => {
+      {available && last && <button type="button" onClick={event => {
+        const input = findComposerInput(event.currentTarget.form);
         if (canUndoRoute(context, last, store.runOverrideRevision)) store.restoreRunOverride(last.previous);
         setLast(undefined);
+        input?.focus({ preventScroll: true });
       }}>Undo</button>}
     </div>
   ) };

@@ -108,8 +108,9 @@ function effortArguments(ctx: CommandContext, query: string): CommandArgument[] 
   const model = selected(ctx);
   if (!model) return [];
   // The suffix of “Default · …” is explanatory, not an alias for an explicit grade.
-  return ranked(model.efforts, query, row => [row.id ? row.name : "Default", row.id]).map(row => ({
-    value: row.id, label: row.name, detail: model.name, current: row.id === ctx.effort,
+  const choices = ranked(model.efforts, query, row => [row.id ? row.name : "Default", row.id]);
+  return choices.map(row => ({
+    value: row.id, label: row.name, detail: !row.id || choices.length === 1 ? model.name : "", current: row.id === ctx.effort,
   }));
 }
 function referenceIdPrefix(query: string) {
@@ -147,9 +148,9 @@ export const commands: readonly Definition[] = [
   { ...slash, id: "window", label: "Context window", icon: "desktop", syntax: "Choose Standard or 1M",
     availability: ctx => !selected(ctx)?.supportsContext1M ? "hidden" : idle(ctx),
     arguments: (ctx, query) => ranked(["Standard", "1M"], query, label => [label]).map(label => ({
-      label, value: label, detail: selected(ctx)?.name ?? "", current: !!ctx.context1M === (label === "1M"),
+      label, value: label, detail: "", current: !!ctx.context1M === (label === "1M"),
     })), execute: (actions, arg) => actions.route("window", arg) },
-  { ...slash, id: "reset", label: "Reset to agent default", icon: "restore", syntax: "Clear this conversation's model, effort and context window",
+  { ...slash, id: "reset", label: "Reset to agent default", icon: "restore", syntax: "Back to the agent's own settings",
     availability: ctx => ctx.hasOverride ? idle(ctx) : "hidden", execute: actions => actions.route("reset") },
   { ...slash, id: "compact", label: "Compact context", icon: "refresh", syntax: "Summarize earlier turns",
     availability: ctx => ctx.canCompact ? idle(ctx) : "hidden", execute: actions => actions.compact() },
@@ -222,8 +223,9 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
         disabled: state === "enabled" ? undefined : state.disabled }];
     });
     const first = rows.find(row => !row.disabled);
+    const notice = rows.find((row, i) => row.disabled && rows.some((other, j) => i !== j && other.disabled === row.disabled))?.disabled;
     // Contains and subsequence hits can still be picked with arrows or a tap.
-    return { rows, requirePick: !!first && !fields(first.command).some(field => score(field, normalize(input.query)) <= 2) };
+    return { rows, notice, requirePick: !!first && !fields(first.command).some(field => score(field, normalize(input.query)) <= 2) };
   }
   const command = commands.find(cmd => cmd.id === input.command && cmd.triggers.includes(input.trigger));
   if (!command) return { rows: [] };
@@ -244,8 +246,9 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
   if (!notice && command.id === "model") {
     if (ctx.catalogStates.includes("loading")) notice = "Loading models…";
     else if (ctx.catalogStates.includes("error")) notice = "Some provider models couldn’t be loaded";
+    else if (!rows.length && input.query.trim()) notice = `No model matches “${input.query.trim()}”`;
   }
-  if (unsupportedEffort) notice = "Not supported by this model";
+  if (unsupportedEffort) notice = `No effort level matches “${input.query.trim()}”`;
   // Short prefixes like “@me” are common prose even if “Meeting notes”
   // is loaded. Accept exact matches or a meaningful title/ID prefix only.
   if (input.trigger === "@" && args[0]) {
