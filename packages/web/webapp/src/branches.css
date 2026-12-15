@@ -151,9 +151,9 @@
   .branch-actions button::after { content: ""; position: absolute; inset: -7px 0; }
   .branch-origin a, .branch-context-toggle { position: relative; padding-block: 14px; margin-block: -14px; }
   .branch-origin { gap: 8px; }
-  /* The disclosure's 44px is its own: it borrows the blank band under its
+  /* The disclosure's 36px is its own: it borrows the blank band under its
      parent's preview and nothing from the row or branch that follows. */
-  .branch-toggle { min-height: 44px; margin-top: -13px; padding-block: 0; }
+  .branch-toggle { min-height: 36px; margin-top: -13px; padding-block: 0; }
 }
 @media (max-width: 560px) {
   /* No room for an elbow: the family hangs from a quote rule instead. */

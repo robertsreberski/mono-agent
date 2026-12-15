@@ -473,7 +473,11 @@ for (const { device, width, height } of layouts) {
       const item = button.closest(".thread-item")!;
       expect(box(item, ".branch-summary").left).toBe(box(item, ".thread-title").left);
       expect(button.getBoundingClientRect().top).toBeGreaterThan(box(item, ".thread-preview").top);
-      expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(touch ? 44 : 24);
+      // 36px of its own on touch, 24px for a pointer. It starts in the blank
+      // band under the preview (13px, 11px), so a parent row is 81px or 71px.
+      expect(button.getBoundingClientRect().height).toBe(touch ? 36 : 24);
+      expect(ordinary.getBoundingClientRect().height).toBe(58);
+      expect(item.getBoundingClientRect().height).toBe(touch ? 81 : 71);
     }
     expect(screen.queryByRole("button", { name: `Open ${soup.title}` })).toBeNull();
     const nested = [gardens, running, held].map(branch => row(branch.title));
@@ -501,6 +505,11 @@ for (const { device, width, height } of layouts) {
       expect(button.getBoundingClientRect().bottom).toBeLessThanOrEqual(button.closest(".thread-item")!.getBoundingClientRect().bottom);
       for (const y of [next.top + 1, next.top + 6]) {
         expect(row(title).querySelector(".thread-trigger")).toContainElement(document.elementFromPoint(next.left + next.width / 2, y) as HTMLElement);
+      }
+      // And all of its own height is the disclosure's.
+      const own = button.getBoundingClientRect();
+      for (const y of [own.top + 1, own.bottom - 1]) {
+        expect(button).toContainElement(document.elementFromPoint(own.left + own.width / 2, y) as HTMLElement);
       }
     }
     // The line is a real button: reachable and operable from the keyboard.
