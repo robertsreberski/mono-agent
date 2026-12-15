@@ -98,6 +98,14 @@ const tapOutsideComposer: BrowserCommand<[]> = async (context) => {
   await context.iframe.getByTestId("composer-surround").tap({ position: { x: 8, y: 8 } });
 };
 
+const tapComposerTool: BrowserCommand<["trigger" | "commands"]> = async (context, target) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const control = target === "trigger"
+    ? context.iframe.getByRole("button", { name: "Add files and tools", exact: true })
+    : context.iframe.getByRole("menuitem", { name: "Commands", exact: true });
+  await control.tap();
+};
+
 const tapSuggestion: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   await context.iframe.getByRole("option", { selected: true }).tap();
@@ -417,7 +425,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { scrollTranscript, tapOutsideComposer, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

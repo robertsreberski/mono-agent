@@ -13,7 +13,12 @@ import { Composer } from "./Composer";
 import "../styles.css";
 
 declare module "@vitest/browser/context" {
-  interface BrowserCommands { scrollTranscript(): Promise<void>; tapSuggestion(): Promise<void>; tapOutsideComposer(): Promise<void> }
+  interface BrowserCommands {
+    scrollTranscript(): Promise<void>;
+    tapSuggestion(): Promise<void>;
+    tapOutsideComposer(): Promise<void>;
+    tapComposerTool(target: "trigger" | "commands"): Promise<void>;
+  }
 }
 const mock = vi.hoisted(() => ({ store: {} as Record<string, unknown> }));
 vi.mock("../console-store", async original => ({
@@ -1130,17 +1135,27 @@ it("keeps header commands disabled without a conversation", async () => {
 it("shows the complete command list from tools, with scrolling and running guards", async () => {
   const fixture = installVoiceFixture();
   try {
-    const { update, fill, store } = mount(permissions(), true);
-    await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+    const { update, fill, store, input } = mount(permissions(), true);
+    if (touch) await commands.tapComposerTool("trigger");
+    else await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
     const command = await screen.findByRole("menuitem", { name: "Commands" });
     await capture("tools-all");
-    await userEvent.click(command);
+    if (touch) await commands.tapComposerTool("commands");
+    else await userEvent.click(command);
+    await waitFor(() => expect(document.querySelector(".attachment-menu")).toBeNull());
+    await waitFor(() => expect(input).toHaveFocus());
     for (const running of [false, true]) {
       if (running) {
+        // A new run invalidates the old query. Remove the tools slash first:
+        // filling "/" over itself may not produce a ProseMirror document edit.
+        await userEvent.keyboard("{Escape}");
+        await waitFor(() => expect(composerValue(input)).toBe(""));
+        expect(screen.queryByRole("listbox")).toBeNull();
         update({ selectedThread: { ...selected, runState: { id: "busy", status: "running" } } });
         await fill("/");
       }
       const list = await screen.findByRole("listbox", { name: "Commands" });
+      expect(composerValue(input)).toBe("/");
       expect(within(list).getAllByRole("option")).toHaveLength(running ? 18 : 17);
       expect(list).toHaveAttribute("data-overflow-end", "true");
       expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
