@@ -8,7 +8,7 @@ import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { composerDocument, composerSchema, editorSelection, projectReferences, rawSelection } from "../composer-document";
 import { adjacentReference, beforeInput, composerKeys, copySelection, insertLineBreak, replaceText } from "../composer-editing";
-import { registerComposerInput, type ComposerEditOrigin, type ComposerInputHandle } from "../composer-input";
+import { registerComposerInput, type ComposerEditOrigin, type ComposerInputHandle, type ComposerRange } from "../composer-input";
 import { Icon } from "./Icon";
 
 interface ComposerInputProps {
@@ -85,7 +85,7 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
   }
 
   let programmatic = false;
-  let pasting = false;
+  let pasting: ComposerRange | undefined;
   let pendingEnter: KeyboardEvent | undefined;
   const view: EditorView = new EditorView({ mount: element }, {
     state: stateFor(current().value),
@@ -181,8 +181,9 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
         } else {
           const text = data.getData("text/plain");
           if (text) {
-            pasting = true;
-            try { handle.replaceRange(handle.getSelection(), text); } finally { pasting = false; }
+            const range = handle.getSelection();
+            pasting = range;
+            try { handle.replaceRange(range, text); } finally { pasting = undefined; }
           }
         }
         return true;
@@ -223,7 +224,7 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       if (changed && (!projecting || previous.doc.textContent !== next.doc.textContent)) {
         const text = next.doc.textContent;
         bridge.onChange(text, projecting || isHistoryTransaction(tr) ? "programmatic"
-          : pasting ? "paste" : programmatic ? "programmatic" : "typed");
+          : pasting ? { paste: pasting } : programmatic ? "programmatic" : "typed");
         bridge.setText(text);
       }
       if (view.composing) return;

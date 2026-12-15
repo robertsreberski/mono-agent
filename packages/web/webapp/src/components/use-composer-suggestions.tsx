@@ -58,7 +58,9 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const head = armed && anchor !== undefined ? /^\/[\p{L}\p{N}_-]+[ \t]/u.exec(text.slice(anchor)) : null;
     const argument = anchor !== undefined && head ? anchor + head[0].length : Infinity;
     const lineEnd = anchor === undefined ? -1 : text.indexOf("\n", anchor);
-    const intoArgument = origin === "paste" && selection.start >= argument && (lineEnd < 0 || selection.end <= lineEnd)
+    // Validate the editor's pre-paste range, not the last rendered selection.
+    const pasted = typeof origin === "object" ? origin.paste : undefined;
+    const intoArgument = !!pasted && pasted.start >= argument && (lineEnd < 0 || pasted.end <= lineEnd)
       && next.startsWith(text.slice(0, argument)) && !next.slice(anchor, caret).includes("\n");
     const local = !programmatic || intoArgument;
     if (!local || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);

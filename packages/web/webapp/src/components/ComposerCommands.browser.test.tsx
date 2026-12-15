@@ -544,6 +544,26 @@ it("keeps a pasted command inert through typing and undo, and a programmatic arg
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
 
+it("keeps a pasted command inert when it replaces the whole selected command at once", async () => {
+  const access = permissions();
+  const { input, fill, store } = mount(access);
+  await fill("/computer  off");
+  expect(await screen.findByRole("listbox", { name: "Desktop control" })).toBeVisible();
+  const editor = composerEditor(input);
+  const data = new DataTransfer();
+  data.setData("text/plain", "/computer on");
+  // Select and paste before React renders the new selection.
+  act(() => {
+    editor.setSelection({ start: 0, end: 14 });
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
 it.each(["/model son", "@plant"])("does not activate %s restored by redo", async text => {
   const { input, fill, store } = mount();
   await fill(text);

@@ -10,7 +10,9 @@ export interface ComposerRange {
  * `paste` may extend one that is already armed. Undo, redo, restoring a draft
  * and other programmatic replacement are never either.
  */
-export type ComposerEditOrigin = "typed" | "paste" | "programmatic";
+export type ComposerEditOrigin = "typed" | "programmatic"
+  /** The editor's own range the clipboard text replaced, read before the edit. */
+  | { readonly paste: ComposerRange };
 
 export interface ComposerInputHandle {
   /** Focus target for dialog return and containment checks. */

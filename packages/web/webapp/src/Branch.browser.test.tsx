@@ -1135,7 +1135,7 @@ it("lets the server settle a branch from unloaded history, quietly, for /fork an
   // The loaded page holds only a failed turn; older pages may or may not hold a completed one.
   const failedTail = [message("retry", "Try again?", { role: "user", turnId: "late", status: "failed" }),
     message("late", "", { turnId: "late", status: "failed" })];
-  mount([], parent, failedTail);
+  mount([], { ...parent, runState: { status: "failed", id: "late" } }, failedTail);
   const thread = vi.mocked(api.thread).getMockImplementation()!;
   vi.mocked(api.thread).mockImplementation(async (id, ...rest) => ({ ...await thread(id, ...rest), messagesNextCursor: "older" }));
   await screen.findByText("Try again?");
@@ -1181,13 +1181,20 @@ it("protects only the command and its first separator when a title replaces a se
 });
 
 // Each thread's own loaded tail, optionally with older pages behind it.
-function pages(initial: Record<string, { messages: WebMessage[]; cursor?: string }>) {
+function pages(initial: Record<string, { messages: WebMessage[]; cursor?: string; thread?: ThreadSummary }>) {
   const current = { ...initial };
   vi.mocked(api.thread).mockImplementation(async id => {
     const page = current[id]!;
-    return { thread: [parent, other].find(row => row.id === id)!, messages: page.messages, ...(page.cursor ? { messagesNextCursor: page.cursor } : {}) };
+    return { thread: page.thread ?? [parent, other].find(row => row.id === id)!, messages: page.messages, ...(page.cursor ? { messagesNextCursor: page.cursor } : {}) };
   });
   return current;
+}
+// The summary's newest run, as the server reports it independently of pagination.
+let runRevision = 10;
+function ran(row: ThreadSummary, runState: ThreadSummary["runState"]) {
+  const next = { ...row, revision: ++runRevision, runState };
+  Events.update(next);
+  return next;
 }
 const failedTail = (threadId: string, turnId = `${threadId}-late`) => [
   message(`${turnId}-ask`, "Try again?", { threadId, role: "user", turnId, status: "failed" }),
@@ -1229,9 +1236,12 @@ async function forkNow() {
 const refuse = () => vi.mocked(api.branchAction).mockRejectedValueOnce(new ApiError("Choose a settled turn to branch.", 409, "nothing_to_branch"));
 
 it("remembers a refusal per conversation across A → B → A", async () => {
-  mount([], parent, []);
-  pages({ [parent.id]: { messages: failedTail(parent.id), cursor: "older" }, [other.id]: { messages: failedTail(other.id), cursor: "older" } });
+  const a = { ...parent, runState: { status: "failed" as const, id: `${parent.id}-late` } };
+  mount([], a, []);
+  const b = { ...other, revision: 5, runState: { status: "failed" as const, id: `${other.id}-late` } };
+  pages({ [parent.id]: { messages: failedTail(parent.id), cursor: "older", thread: a }, [other.id]: { messages: failedTail(other.id), cursor: "older", thread: b } });
   await open(parent.id);
+  Events.update(b);
   refuse();
   await forkNow();
   await screen.findByText("Nothing to branch until a reply completes.");
@@ -1247,37 +1257,64 @@ it("remembers a refusal per conversation across A → B → A", async () => {
   expect(api.submit).not.toHaveBeenCalled();
 });
 
-it("forgets a refusal after a completed reply or a newer turn, even if a reload pages it out", async () => {
-  mount([], parent, []);
+it("forgets a refusal after a newer turn or a completion, even if a reload pages it out", async () => {
+  let a: ThreadSummary = { ...parent, runState: { status: "failed", id: `${parent.id}-late` } };
+  mount([], a, []);
   const tail = failedTail(parent.id);
-  const page = pages({ [parent.id]: { messages: tail, cursor: "older" }, [other.id]: { messages: failedTail(other.id) } });
+  const page = pages({ [parent.id]: { messages: tail, cursor: "older", thread: a }, [other.id]: { messages: failedTail(other.id) } });
   await open(parent.id);
   refuse();
   await forkNow();
   await screen.findByText("Nothing to branch until a reply completes.");
   await expectFork("after reply");
-  // A reply completes.
-  page[parent.id] = { messages: [...tail, message("done-ask", "One more idea?", { threadId: parent.id, role: "user", turnId: "done" }),
-    message("done", "Visit the glasshouse after lunch.", { threadId: parent.id, turnId: "done" })], cursor: "older" };
-  await open(other.id);
-  moved(parent.id);
-  await open(parent.id, "Visit the glasshouse after lunch.");
-  await expectFork("ready");
-  // A paginated reload whose tail no longer shows that reply asks the server again.
-  page[parent.id] = { messages: tail, cursor: "older" };
-  await open(other.id);
-  moved(parent.id);
-  await open(parent.id);
-  await waitFor(() => expect(screen.queryByText("Visit the glasshouse after lunch.")).toBeNull());
-  await expectFork("ready");
-  // So does a newer turn that hasn't completed, without any completion seen.
-  refuse();
-  await forkNow();
-  await expectFork("after reply");
-  page[parent.id] = { messages: [...tail, ...failedTail(parent.id, "newer")], cursor: "older" };
+  // A newer turn that hasn't completed asks the server again.
+  a = ran(a, { status: "failed", id: "newer" });
+  page[parent.id] = { messages: [...tail, ...failedTail(parent.id, "newer")], cursor: "older", thread: a };
   await open(other.id);
   moved(parent.id);
   await open(parent.id);
   await waitFor(() => expect(store.detail?.messages.some(row => row.turnId === "newer")).toBe(true));
   await expectFork("ready");
+  refuse();
+  await forkNow();
+  await expectFork("after reply");
+  // A reply completes, then a paginated reload no longer shows it.
+  a = ran(a, { status: "complete", id: "done" });
+  await expectFork("ready");
+  page[parent.id] = { messages: [...tail, message("done-ask", "One more idea?", { threadId: parent.id, role: "user", turnId: "done" }),
+    message("done", "Visit the glasshouse after lunch.", { threadId: parent.id, turnId: "done" })], cursor: "older", thread: a };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id, "Visit the glasshouse after lunch.");
+  await expectFork("ready");
+  page[parent.id] = { messages: [...tail, ...failedTail(parent.id, "newer")], cursor: "older", thread: a };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id);
+  await waitFor(() => expect(screen.queryByText("Visit the glasshouse after lunch.")).toBeNull());
+  await expectFork("ready");
+});
+
+it("judges a marker-only tail by the summary’s newest turn and never matches a missing one", async () => {
+  const markers = Array.from({ length: 3 }, (_, i) => message(`marker-${i}`, "", { role: "system", turnId: `marker-${i}`, parts: [{
+    type: "conversation-marker", kind: "compaction", status: "succeeded", trigger: "manual", at: at(10 - i), operationId: `compact-${i}`,
+  }] }));
+  let a: ThreadSummary = { ...parent, runState: { status: "failed", id: "first" } };
+  mount([], a, []);
+  pages({ [parent.id]: { messages: markers, cursor: "older", thread: a }, [other.id]: { messages: failedTail(other.id) } });
+  await waitFor(() => expect(store.detail?.messages).toHaveLength(3));
+  refuse();
+  await forkNow();
+  await screen.findByText("Nothing to branch until a reply completes.");
+  await expectFork("after reply");
+  // The same marker-only tail after a newer turn is not the same history.
+  a = ran(a, { status: "failed", id: "second" });
+  await expectFork("ready");
+  // Without a turn id there is nothing to compare: the server is asked each time.
+  a = ran(a, { status: "idle" });
+  refuse();
+  await forkNow();
+  await waitFor(() => expect(api.branchAction).toHaveBeenCalledTimes(2));
+  await expectFork("ready");
+  expect(api.submit).not.toHaveBeenCalled();
 });

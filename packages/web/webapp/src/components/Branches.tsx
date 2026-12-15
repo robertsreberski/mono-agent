@@ -90,6 +90,9 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
   };
 }
 
+interface Refusal { readonly turn: string; readonly loaded?: string }
+const MAX_REFUSALS = 20;
+
 export function BranchScope({ children, jump }: { children: ReactNode; jump: Timeline["jump"] }) {
   const { threads, detail, branchAction, selectedThread } = useConsoleStore();
   const id = selectedThread?.id;
@@ -109,17 +112,23 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
     return blocked;
   }, [detail?.messages]);
   const [creating, setCreating] = useState(false);
-  // Per thread: the newest turn when the server refused a branch for lack of
-  // a completed one. A completed reply or any newer turn makes it stale.
-  const [refusals, setRefusals] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // Per thread: the thread's newest turn (from its summary) and the newest
+  // loaded one when the server refused a branch for lack of a completed turn.
+  // A completed reply, a completed or newer run, or any newer loaded turn
+  // makes it stale. A missing turn id never matches. At most a few are kept.
+  const [refusals, setRefusals] = useState<ReadonlyMap<string, Refusal>>(() => new Map());
   const selected = useRef(id);
   selected.current = id;
   const loaded = !!id && detail?.thread.id === id;
   const messages = loaded ? detail.messages : [];
   const completed = messages.some(row => row.role === "assistant" && row.status === "complete");
-  const newest = [...messages].reverse().find(row => row.role === "user" || row.role === "assistant")?.turnId ?? "";
+  const newest = [...messages].reverse().find(row => row.role === "user" || row.role === "assistant")?.turnId;
+  const run = selectedThread?.runState;
+  const refusal = id ? refusals.get(id) : undefined;
+  const refused = !!refusal && run?.id !== undefined && refusal.turn === run.id && run.status !== "complete"
+    && (newest === undefined || refusal.loaded === undefined || newest === refusal.loaded);
   const history = !loaded ? "unknown" : completed ? "complete"
-    : !detail.messagesNextCursor || refusals.get(id) === newest ? "none" : "unknown";
+    : !detail.messagesNextCursor || refused ? "none" : "unknown";
   useEffect(() => {
     if (!id || !completed || !refusals.has(id)) return;
     setRefusals(current => { const next = new Map(current); next.delete(id); return next; });
@@ -133,7 +142,11 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
     void branchAction(selectedThread.id, noHistory ? { kind: "create", mode: "empty", ...named } : { kind: "create", anchorMessageId, ...named })
       .catch(error => {
         if (!(error instanceof ApiError) || error.code !== "nothing_to_branch") return;
-        setRefusals(current => new Map(current).set(selectedThread.id, newest));
+        const turn = selectedThread.runState.id;
+        if (turn !== undefined) setRefusals(current => {
+          const kept = [...current].filter(([key]) => key !== selectedThread.id).slice(1 - MAX_REFUSALS);
+          return new Map(kept).set(selectedThread.id, { turn, loaded: newest });
+        });
         if (selected.current !== selectedThread.id) return;
         window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: { message: "Nothing to branch until a reply completes." } }));
       }).finally(() => setCreating(false));
