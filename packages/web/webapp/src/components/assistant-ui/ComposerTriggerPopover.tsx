@@ -19,6 +19,7 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
 }) {
   const list = useRef<HTMLDivElement>(null);
   const hovering = useRef(false);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   useLayoutEffect(() => {
     const root = list.current?.closest<HTMLElement>(".composer-root");
     if (!root || !dismiss) return;
@@ -35,10 +36,15 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
       if (!document.hasFocus()) return;
       if (!(event.relatedTarget instanceof Node) || !root.contains(event.relatedTarget)) hide?.();
     };
+    // Record after option handlers, including moves outside the list. WebKit
+    // can report zero movement deltas even when client coordinates change.
+    const remember = (event: MouseEvent) => { pointer.current = { x: event.clientX, y: event.clientY }; };
+    document.addEventListener("mousemove", remember);
     root.addEventListener("focusout", leave);
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("pointerup", outside, true);
     return () => {
+      document.removeEventListener("mousemove", remember);
       root.removeEventListener("focusout", leave);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("pointerup", outside, true);
@@ -98,12 +104,16 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
       {shared < 0 && (notice || !rows.length) && message}
       {rows.map(({ id: key, command, argument, label, detail, disabled }, index) => (
         <Fragment key={key}>
-          {shared === index ? message : grouped && index > 0 && command.group !== rows[index - 1]?.command.group
+          {shared === index ? message : grouped && (shared < 0 || index < shared)
+            && index > 0 && command.group !== rows[index - 1]?.command.group
             && <div className="composer-trigger-divider" aria-hidden="true" />}
           <div role="option" id={`${id}-${index}`} aria-selected={index === active} aria-disabled={!!disabled}
             aria-describedby={notice && (disabled === notice || query.command === "computer" || query.command === "browser") ? `${id}-notice` : undefined}
             className="composer-trigger-item" data-slot={skills ? "skill-autocomplete-item" : "composer-trigger-item"}
-            onMouseMove={() => {
+            onMouseMove={event => {
+              // Scrolling a row under a parked pointer is not a new selection.
+              const last = pointer.current;
+              if (last ? event.clientX === last.x && event.clientY === last.y : !event.movementX && !event.movementY) return;
               if (!disabled && index !== active && highlight) {
                 hovering.current = true;
                 highlight(key);

@@ -817,8 +817,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                     key={composerDraftKey(selectedAgent?.sourceId ?? null, selectedThreadId) ?? "no-agent"}
                     conversation={reference ? {
                       copyReference: reference.copyFromComposer,
-                      copyFeedback: reference.fromComposer
-                        ? reference.feedback === "Copied" ? "Reference copied" : "Couldn't copy the reference" : undefined,
+                      copyFeedback: reference.fromComposer ? reference.feedback : null,
                       rename: () => renameRef.current?.(),
                       schedule: () => openRef.current?.("schedule"),
                       project: () => openRef.current?.("project"),

@@ -47,6 +47,15 @@ describe("composer registry", () => {
     for (const weak of ["me", "notes", "eet", "mtng"]) expect(pick(weak).requirePick).toBe(true);
     expect(show("@go", { references: [{ ...references[0]!, title: "Go" }] }).requirePick).toBe(false);
   });
+  it("ranks command and alias prefixes before label matches without losing registry order", () => {
+    const access = { conversation: { schedule: true }, computer: { state: "default" as const, automatic: true } };
+    const ids = (query: string) => show(query, access).rows.map(row => row.id);
+    expect(ids("/co").slice(0, 4)).toEqual(["context", "compact", "computer", "copy-ref"]);
+    expect(ids("/re").slice(0, 4)).toEqual(["reset", "reference", "rename", "effort"]);
+    expect(ids("/TH")[0]).toBe("effort");
+    expect(ids("/wa")[0]).toBe("schedule");
+    for (const prefix of ["/con", "/cont", "/conte", "/contex"]) expect(ids(prefix).slice(0, 2)).toEqual(["context", "window"]);
+  });
   it("does not implicitly pick a fuzzy slash command", () => {
     expect(show("/no").requirePick).toBe(true);
     expect(show("/new").requirePick).toBe(false);

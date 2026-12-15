@@ -1507,6 +1507,7 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-trigger-item[aria-disabled="true"] .composer-trigger-item-icon { background: var(--surface-subtle); color: var(--text-muted); }
 .composer-trigger-item-copy .composer-reset-note { color: var(--warning); font-weight: 600; }
 .composer-route-feedback { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 10px 0 16px; min-height: 28px; font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+.composer-route-feedback[data-tone="error"] { color: var(--danger); }
 .composer-route-feedback button { flex: none; color: var(--accent); background: transparent; cursor: pointer; min-height: 28px; padding: 0 8px; border-radius: 6px; font-weight: 600; }
 .composer-route-feedback button:focus-visible { outline-offset: -2px; }
 .composer-route-feedback button:hover { background: var(--surface-hover); }

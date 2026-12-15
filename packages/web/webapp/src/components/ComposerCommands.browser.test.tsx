@@ -47,6 +47,7 @@ const owner = agent("garden", {
 const selected = thread("current", owner.sourceId, { title: "Garden plan", runModel: first, runEffort: "xhigh", runContext1M: true });
 const previous = { model: first, effort: "xhigh", context1M: true };
 const shots = import.meta.env.VITE_COMMAND_SHOTS;
+const shotStates = import.meta.env.VITE_COMMAND_SHOT_STATES?.split(",");
 const touch = matchMedia("(pointer: coarse)").matches;
 const width = touch ? 390 : 1280;
 
@@ -97,7 +98,7 @@ afterEach(async () => {
 });
 
 async function capture(name: string) {
-  if (!shots) return;
+  if (!shots || (shotStates && !shotStates.includes(name))) return;
   await commands.emulateReducedMotion("reduce");
   for (const scheme of ["light", "dark"] as const) {
     await commands.emulateColorScheme(scheme);
@@ -264,7 +265,7 @@ it("opens commands from tools and routes window, reset, new and stop without a s
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
 
-it.each(["context", "compact"])("reuses the context display for /%s", async command => {
+it.each(["co", "con", "cont", "conte", "contex", "context", "compact"])("reuses the context display for /%s", async command => {
   vi.mocked(api.compactThread).mockResolvedValue({ status: "succeeded", operationId: "summary", trigger: "manual" });
   const { fill, store } = mount();
   await fill(`/${command}`);
@@ -984,7 +985,11 @@ it("reuses the header for /copy-ref feedback and /rename editing", async () => {
       copy.mockRejectedValueOnce(new Error("No clipboard"));
       await fill("/copy-ref");
       await userEvent.keyboard("{Enter}");
-      expect(await screen.findByText("Couldn't copy the reference")).toHaveClass("composer-route-feedback");
+      const error = await screen.findByText("Couldn't copy the reference");
+      expect(error).toHaveClass("composer-route-feedback");
+      expect(error).toHaveAttribute("role", "alert");
+      expect(error).toHaveAttribute("data-tone", "error");
+      expect(getComputedStyle(error).color).toBe(getComputedStyle(button).color);
       expect(button).toHaveAttribute("data-feedback", "Copy failed");
       await capture("copy-ref-failed");
     } finally { fallback.mockRestore(); }
@@ -1139,7 +1144,8 @@ it("shows the complete command list from tools, with scrolling and running guard
       expect(within(list).getAllByRole("option")).toHaveLength(running ? 18 : 17);
       expect(list).toHaveAttribute("data-overflow-end", "true");
       expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
-      expect(list.querySelectorAll(".composer-trigger-divider").length).toBeGreaterThanOrEqual(4);
+      expect(list.querySelectorAll(".composer-trigger-divider")).toHaveLength(running ? 3 : 4);
+      expect(list.querySelector(".composer-trigger-notice ~ .composer-trigger-divider")).toBeNull();
       expect(list.querySelector('[data-command-icon="pencil"]')).toBeInTheDocument();
       expect(list.querySelector('[data-command-icon="expand"]')).toBeInTheDocument();
       if (running) {
@@ -1186,7 +1192,7 @@ it("moves a single active choice only on mouse movement, then follows keyboard n
   const effort = screen.getByRole("option", { name: /Reasoning effort/u });
   fireEvent.mouseEnter(effort);
   expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Choose model");
-  fireEvent.mouseMove(effort);
+  fireEvent.mouseMove(effort, { clientX: 50, clientY: 100, movementY: 10 });
   expect(screen.getByRole("option", { selected: true })).toBe(effort);
   expect(input).toHaveAttribute("aria-activedescendant", effort.id);
   await userEvent.keyboard("{ArrowDown}");
@@ -1196,9 +1202,29 @@ it("moves a single active choice only on mouse movement, then follows keyboard n
   expect(list).toHaveAttribute("data-overflow-end", "true");
   await userEvent.keyboard("{ArrowUp>4/}");
   expect(screen.getByRole("option", { selected: true }).getBoundingClientRect().top).toBeGreaterThanOrEqual(list.getBoundingClientRect().top + 27);
-  fireEvent.mouseMove(effort);
+  fireEvent.mouseMove(effort, { clientX: 51, clientY: 100, movementX: 1 });
   await userEvent.keyboard("{Enter}");
   expect(screen.getByRole("listbox", { name: "Reasoning effort" })).toBeVisible();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("keeps the keyboard choice when a stationary mouse reports a move over desktop On", async () => {
+  const access = permissions();
+  const { fill, input, store } = mount(access);
+  await fill("/computer ");
+  const on = screen.getByRole("option", { name: /^On/u });
+  const off = screen.getByRole("option", { name: /^Off/u });
+  await commands.parkPointer();
+  let pointer: MouseEventInit | undefined;
+  on.addEventListener("mousemove", ({ clientX, clientY }) => { pointer = { clientX, clientY }; }, { once: true });
+  await userEvent.hover(on);
+  expect(pointer).toBeDefined();
+  expect(on).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{ArrowDown}");
+  fireEvent.mouseMove(on, { ...pointer, movementX: 0, movementY: 0 });
+  expect(input).toHaveAttribute("aria-activedescendant", off.id);
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).toHaveBeenCalledExactlyOnceWith(false);
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
 
@@ -1208,7 +1234,8 @@ it("filters grouped commands without dividers and shows the typed /wake alias", 
     await fill(`/${query}`);
     const list = screen.getByRole("listbox");
     expect(list.querySelector(".composer-trigger-divider")).toBeNull();
-    if (query === "wake") expect(list.querySelector("kbd")).toHaveTextContent("/wake");
+    const active = within(list).getByRole("option", { selected: true });
+    expect(active.querySelector("kbd")).toHaveTextContent(query === "co" ? "/context" : query === "re" ? "/reset" : "/wake");
     await capture(`filter-${query}`);
   }
   expect(store.sendSubmission).not.toHaveBeenCalled();

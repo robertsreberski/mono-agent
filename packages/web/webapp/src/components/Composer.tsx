@@ -287,7 +287,8 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
         {suggestions.popover}
         {routes.feedback}
         {access.feedback}
-        {conversation?.copyFeedback && <div className="composer-route-feedback" role="status">{conversation.copyFeedback}</div>}
+        {conversation?.copyFeedback === "Copied" && <div className="composer-route-feedback" role="status">Reference copied</div>}
+        {conversation?.copyFeedback === "Copy failed" && <div className="composer-route-feedback" role="alert" data-tone="error">Couldn't copy the reference</div>}
         <ComposerQuotePreview />
         {notice}
         {compacting && <p className="composer-compaction-note">Compacting context — you can send when it finishes.</p>}

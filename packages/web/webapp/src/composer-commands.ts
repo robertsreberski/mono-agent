@@ -48,7 +48,7 @@ export interface CommandArgument {
   readonly availability?: SkillInfo["availability"];
 }
 export interface ConversationActions {
-  readonly copyFeedback?: string;
+  readonly copyFeedback?: "Copied" | "Copy failed" | null;
   copyReference(): void;
   rename(): void;
   schedule(): void;
@@ -175,7 +175,7 @@ function computerArguments({ computer }: CommandContext, query: string): Command
     { value: "off", label: "Off", current: state === "off", detail: "Blocks desktop control for new messages. Doesn't stop the current response." },
   ];
   if (automatic) items.unshift({ value: "auto", label: "Auto", current: state === "default", disabled: problem,
-    detail: "The agent can start desktop control when it's needed." });
+    detail: "The agent can start desktop control when needed." });
   return items.filter(row => row.value.startsWith(normalize(query)));
 }
 
@@ -227,7 +227,7 @@ export const commands: readonly Definition[] = [
   { ...slash, group: "access", id: "browser", label: "Browser access", icon: "globe", syntax: "Choose Auto or Off for this chat",
     availability: ctx => ctx.browser ? "enabled" : "hidden", arguments: browserArguments,
     execute: (actions, arg) => { if (arg?.value === "auto" || arg?.value === "off") actions.browser(arg.value); } },
-  { ...slash, group: "access", id: "computer", label: "Desktop control", icon: "desktop", syntax: "Choose On, Auto or Off for new messages",
+  { ...slash, group: "access", id: "computer", label: "Desktop control", icon: "desktop", syntax: "On, Auto or Off for new messages",
     availability: ctx => ctx.computer ? "enabled" : "hidden", arguments: computerArguments,
     execute: (actions, arg) => { if (arg?.value === "on" || arg?.value === "off" || arg?.value === "auto") actions.computer(arg.value); } },
 
@@ -237,7 +237,7 @@ export const commands: readonly Definition[] = [
     availability: conversation, execute: actions => actions.conversation?.project() },
   { ...slash, group: "conversation", id: "schedule", aliases: ["wake"], label: "Wake-up schedule", icon: "clock", syntax: "Set when this conversation wakes up",
     availability: ctx => ctx.conversation?.schedule === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.schedule() },
-  { ...slash, group: "conversation", id: "copy-ref", label: "Copy reference", icon: "copy", syntax: "Copy a reference to paste into another conversation",
+  { ...slash, group: "conversation", id: "copy-ref", label: "Copy reference", icon: "copy", syntax: "Copy a reference to paste elsewhere",
     availability: conversation, execute: actions => actions.conversation?.copyReference() },
 ];
 
@@ -298,6 +298,12 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
       return [{ command, id: command.id, label: command.label, detail: command.syntax,
         disabled: state === "enabled" ? undefined : state.disabled }];
     });
+    // A typed command prefix takes precedence over a label prefix, regardless
+    // of the visual group order (e.g. /con means /context, not /window).
+    if (!exact && input.query) {
+      const tokenMatch = (cmd: Definition) => cmd.id.startsWith(input.query) || cmd.aliases.some(alias => alias.startsWith(input.query));
+      rows.sort((a, b) => Number(tokenMatch(b.command)) - Number(tokenMatch(a.command)));
+    }
     const notice = rows.find((row, i) => row.disabled && rows.some((other, j) => i !== j && other.disabled === row.disabled))?.disabled;
     // Keep a shared reason next to the rows it describes, not above unrelated actions.
     if (notice) rows.sort((a, b) => Number(a.disabled === notice) - Number(b.disabled === notice));
