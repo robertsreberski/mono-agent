@@ -104,17 +104,49 @@ it.each([true, false])("stages real live identities before handoff and captures 
   } finally { await harness.dispose?.(); }
 }, 30_000);
 
-it.each(["backoff", "replacement request"])("delivers a follow-up offered during %s only to the new attempt", async timing => {
+async function liveInputFixture(retry: boolean) {
   const f = await fixture(), identityPath = join(f.root, "IDENTITY.md");
   await writeFile(identityPath, "Fictional fixture.");
   const model = parseMonoRuntimeModelReference("faux:fictional");
-  const runtime = createMonoRuntime({ workspace: f.root, fallbackChain: [{ model, attempts: 2 }],
-    retry: { backoffMs: 0, maxBackoffMs: 0 } });
+  const runtime = createMonoRuntime({ workspace: f.root, ...(retry ? { fallbackChain: [{ model, attempts: 2 }],
+    retry: { backoffMs: 0, maxBackoffMs: 0 } } : {}) });
   const faux = fauxProvider({ models: [{ id: "fictional" }], tokensPerSecond: 1_000_000 });
   const models = createModels(); models.setProvider(faux.provider);
   const harness = createConversationHarness({ identityPath, cwd: f.root, runtime, model, historyStore: f.store, createRunId: () => runId,
     toolHistory: { writer: f.writer, reader: f.reader, logicalConversationId: value => value, continuityEnabled: true },
     runtimeOptions: { piResolvedModel: faux.getModel(), piResolvedModels: models, effort: "none", piMaxRetries: 0, compaction: { enabled: false } } });
+  return { f, runtime, faux, harness };
+}
+
+it("requeues a follow-up after the successful prompt stops but before its mailbox closes", async () => {
+  const { f, runtime, faux, harness } = await liveInputFixture(false);
+  const text = "File the fictional receipts too.";
+  const input = { conversationId: id, targetRunId: runId, id: "fictional-late-send", text, ownerText: text, receivedAt: timestamp };
+  const offers: AgentLiveInputOffer[] = [];
+  faux.setResponses([fauxAssistantMessage([fauxText("Folder created.")])]);
+  try {
+    const result = await harness.run({ conversationId: id, userMessage: "Create a folder.", captureSpeakerKind: "human-turn",
+      metadata: { source: "web" }, abortSignal: new AbortController().signal,
+      onEvent(event) {
+        // Pi has stopped reading. The outer turn still owns the mailbox during finalization.
+        if (event.type === "provider_request_completed") offers.push(harness.offerLiveInput!(input));
+      } });
+    expect(result.failure).toBeUndefined();
+    expect(result.text).toBe("Folder created.");
+    expect(faux.state.callCount).toBe(1);
+    expect(offers).toHaveLength(1);
+    const [offer] = offers;
+    if (offer?.status !== "accepted") throw new Error("Expected a targeted offer before mailbox close");
+    expect(await offer.settled).toEqual({ status: "requeue", reason: "closed" });
+    expect(all(f.reader).some(record => record.inputId === input.id)).toBe(false);
+    expect((await f.store.load(id)).map(message => message.content)).toEqual(["Create a folder.", "Folder created."]);
+    expect(harness.offerLiveInput!({ ...input, id: "fictional-after-close" }))
+      .toEqual({ status: "unavailable", reason: "inactive" });
+  } finally { await harness.dispose?.(); await runtime.disposeAllSessions?.(); }
+});
+
+it.each(["backoff", "replacement request"])("delivers a follow-up offered during %s only to the new attempt", async timing => {
+  const { f, runtime, faux, harness } = await liveInputFixture(true);
   const text = "Use the fictional blue folder.", inputId = "fictional-retry-steer";
   const offers: AgentLiveInputOffer[] = [], events: string[] = [], requests: string[] = [];
   const offer = () => offers.push(harness.offerLiveInput!({ conversationId: id, id: inputId, text, ownerText: text, receivedAt: timestamp }));

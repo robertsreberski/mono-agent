@@ -4995,6 +4995,68 @@ describe("WebService", () => {
     await service.stop();
   });
 
+  it.each([
+    { timing: "before", settlement: { status: "requeue", reason: "closed" }, fallback: true },
+    { timing: "after", settlement: { status: "requeue", reason: "closed" }, fallback: true },
+    { timing: "after", settlement: { status: "unavailable", reason: "inactive" }, fallback: true },
+    { timing: "after", settlement: { status: "applied", runId: "fictional-run" }, fallback: false },
+    { timing: "after", settlement: { status: "uncertain", reason: "delivery_uncertain" }, fallback: false },
+  ])("settles a last-moment Send with $settlement.status $timing the successful finish", async ({ timing, settlement, fallback }) => {
+    const turns: Record<string, unknown>[] = [], steers: Record<string, unknown>[] = [];
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    let settle!: (value: Record<string, unknown>) => void;
+    const receipt = new Promise<Record<string, unknown>>(resolve => { settle = resolve; });
+    const service = await createService({ fetchImpl: operatorFetch({
+      supportsLiveInput: true,
+      supportsLiveInputTargeting: true,
+      turns(body) {
+        turns.push(body);
+        if (turns.length === 1) return new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+        return `${JSON.stringify({ kind: "finish", finalText: "Follow-up complete." })}\n`;
+      },
+      onLiveInput(_conversationId, body) { steers.push(body); return receipt; },
+    }) });
+    try {
+      const thread = service.createThread("agent-one");
+      const initial = await service.startTurn(thread.id, { text: "Choose a folder." });
+      const input = { submissionId: randomUUID(), text: "Use the blue folder.\nKeep both copies." };
+      const sent = service.submit(thread.id, input);
+      expect(sent).toMatchObject({ outcome: "live-input", disposition: "pending", turnId: initial.turn.id });
+      expect(service.submit(thread.id, input)).toEqual(sent);
+      await waitFor(() => steers.length === 1);
+      expect(steers[0]).toMatchObject({ text: input.text, targetTurnId: initial.turn.id });
+      const current = () => service.submission(thread.id, input.submissionId);
+      if (timing === "before") {
+        settle(settlement);
+        await waitFor(() => current().disposition === "queued");
+        expect(turns).toHaveLength(1);
+      }
+      stream.enqueue(new TextEncoder().encode(`${JSON.stringify({ kind: "finish", finalText: "Folder chosen." })}\n`));
+      stream.close();
+      const complete = () => service.store.getThread(thread.id)?.runState.status === "complete";
+      if (timing === "after") {
+        await waitFor(complete);
+        expect(current().disposition).toBe("pending");
+        settle(settlement);
+      }
+      await waitFor(() => complete() && (fallback ? turns.length === 2 : current().message?.liveInputStatus === settlement.status));
+      const final = current();
+      expect(service.submit(thread.id, input)).toEqual(final);
+      await new Promise<void>(resolve => setImmediate(resolve)); // Let any duplicate dispatch run.
+      expect(steers).toHaveLength(1);
+      expect(turns.map(body => body.text)).toEqual(fallback ? ["Choose a folder.", input.text] : ["Choose a folder."]);
+      expect(service.thread(thread.id).messages.filter(message => message.role === "user")).toHaveLength(2);
+      expect(service.store.queuedLiveInputThreadIds()).toEqual([]);
+      const followUp = current().message;
+      expect(followUp).toMatchObject({ id: sent.messageId, role: "user", parts: [{ type: "text", text: input.text }] });
+      if (fallback) {
+        expect(followUp?.liveInputStatus).toBeUndefined();
+        expect(followUp?.turnId).not.toBe(initial.turn.id);
+        expect(followUp?.turnId).toBe(service.store.getThread(thread.id)?.runState.id);
+      }
+    } finally { settle(settlement); await service.stop(); }
+  });
+
   it("rejects oversized formatted submission text before receipt, turn, or dispatch mutation", async () => {
     const turnBodies: Record<string, unknown>[] = [];
     const service = await createService({
