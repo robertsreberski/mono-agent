@@ -236,7 +236,7 @@ describe("wizard prompt builders", () => {
       "SetAgentLogo",
       "SuggestReplies",
       "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule",
-      "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "ReadConversation", "CreateConversation", "SetConversationProject",
+      "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject", "ListConversations", "SearchConversations", "ReadConversation", "CreateChildConversation", "ListChildConversations", "CreateConversation", "SetConversationProject",
       "Browser", "BrowserStatus", "BrowserHandoff",
       "MemoryJournal",
       "PeerAgent",

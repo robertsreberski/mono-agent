@@ -47,7 +47,7 @@ export const APP_TOOL_NAMES = [
   "SuggestReplies",
   "ListTags", "CreateTag", "UpdateTag", "DeleteTag", "UpdateConversationTags", "MarkConversationRead", "GetWakeSchedule", "SetWakeSchedule", "ClearWakeSchedule",
   "ListProjects", "GetProject", "CreateProject", "UpdateProject", "DeleteProject",
-  "ListConversations", "SearchConversations", "ReadConversation", "CreateConversation", "SetConversationProject",
+  "ListConversations", "SearchConversations", "ReadConversation", "CreateChildConversation", "ListChildConversations", "CreateConversation", "SetConversationProject",
   "Browser", "BrowserStatus", "BrowserHandoff",
   "MemoryJournal",
   "PeerAgent",

@@ -228,6 +228,7 @@ export {
 
 export { WebConsoleError } from "./errors.js";
 
+export { CONVERSATION_READ_NOTICE } from "./console-tools.js";
 export type { ConsoleToolScope, ConsoleToolOperation, ConsoleToolName, ExternalConsoleToolScope, WebConsoleToolScope } from "./console-tools.js";
 
 export type { WebVoiceConfig } from "./voice-config.js";

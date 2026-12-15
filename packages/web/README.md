@@ -510,25 +510,36 @@ controls project membership;
 moves respect each conversation's active-turn boundary. Child activity does not
 bump the parent. A bounded parent identity prefix travels with each child turn.
 
-- `transcript` (default) imports up to 32 KiB through the connected agent's
+- When the connected agent advertises `contextFork`, the default is `summary`.
+  The agent uses one tools-disabled summary request over committed history
+  strictly before the frozen turn finish, with the child's copied run settings.
+  It writes an untrusted historical context pair into the empty child. Jobs,
+  handles and approvals do not transfer. The console receives only a receipt,
+  not the summary or parent history. A duplicate receipt also confirms success.
+- `transcript` (default without `contextFork`) imports up to 32 KiB through the connected agent's
   context-import capability. The explicit copy includes a verified retained
   checkpoint when advertised at the boundary, plus recent completed prose.
   A checkpoint during a later turn is excluded. Each entry is JSON-quoted,
   the agent-written brief and uncommitted parent text are labelled separately,
   and omissions are marked. The copy is saved with the branch operation, not as
   searchable web message prose. The parent history is not changed. `empty`
-  deliberately imports nothing. `summary` needs an injected summary strategy;
-  it fails explicitly without one. There is no automatic mode change.
+  deliberately imports nothing. An explicit `summary` without support fails.
+  There is no automatic mode change after a failure.
 - While `thread.branch.state` is `pending` or `dispatched`, wait for
   `thread.changed`. A branch cannot send until `ready`. For `failed`, use
   `POST /api/v1/threads/:id/branch/retry {mode}` to retry, use the recent
   transcript, or start empty. An `unknown` result (including restart during
   dispatch) requires an explicit same-mode retry with the original identity:
-  the import might already have committed.
+  the import might already have committed. Retry proof is local to the child
+  history bucket: reset or daily rollover can lose it and incur a new charge.
 - `GET /api/v1/threads/:id/branch/context` reads the saved copy on demand for a
   ready, non-empty child. It returns `200 {text, mode, bytes, sha256}` with
-  `Cache-Control: no-store`. Mode is `summary` or `transcript`; the byte count
-  and SHA-256 digest cover the exact UTF-8 text. Otherwise the response is
+  `Cache-Control: no-store`. For `transcript`, `text` is the imported copy.
+  For an operator `summary`, `text` is **only a receipt** with the summary's
+  original byte count and SHA-256, labelled as historical evidence. A custom
+  strategy's text is JSON-quoted and escaped inside the evidence block.
+  The response's `bytes` and `sha256` always describe the exact UTF-8 `text`
+  returned (the receipt for an operator summary). Otherwise the response is
   `404 {error: "branch_context_unavailable"}`. The text is not part of thread
   listings, events or caches.
 - `GET /api/v1/threads/:id/branches` returns `{threads}` including archived
@@ -539,15 +550,19 @@ bump the parent. A bounded parent identity prefix travels with each child turn.
   archived parent removes all its branches and requires every member to be
   inactive. A snapshot dispatch in progress blocks deletion with `409`.
   The `204` response carries `X-Mono-Agent-Deleted-Branches`.
-- The service can also create agent-origin branches (at most three per parent
-  turn, without selecting them). An optional task of up to 4,000 characters
+- The [console tools](../../docs/tools/mcp.md#branch-a-web-conversation)
+  `CreateChildConversation` and `ListChildConversations` work only on an
+  ordinary parent. Creation does not select the child. It uses summary with
+  settled history when supported, otherwise transcript (only evidence on the
+  first turn), or refuses if neither can seed the child. At most three creates
+  per turn. An optional `initialMessage` of up to 4,000 characters
   starts after preparation on an idle child, at most three at once per agent.
   A task from a non-owner turn or a failed snapshot stays held, even after a
   successful retry. Pending work expires after 24 hours. Use
   `POST /api/v1/threads/:id/branch/task {action: "start" | "cancel"}` to start
   a held or expired task after preparation, or discard unclaimed work. Archive
-  cancels unclaimed tasks. A local failure before dispatch holds the task for
-  explicit Start. A claimed task is never replayed after restart.
+  cancels unclaimed tasks. A local failure or cancellation before dispatch
+  holds the task for explicit Start. A claimed task is never replayed after restart.
   Task turns are assistant-only, with explicit host provenance, no owner
   credentials or title writes. Carried context is historical evidence only;
   approvals must come from the user in the child conversation via AskUser.
@@ -2319,6 +2334,7 @@ AcpBridgeDiscovery
 AcpBridgeSourceDescriptor
 AcpBridgeSourceHealth
 BeginWebExternalTurnInput
+CONVERSATION_READ_NOTICE
 CompactWebStateOptions
 CompactWebStateResult
 ConsoleToolName

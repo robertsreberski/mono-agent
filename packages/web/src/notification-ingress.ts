@@ -158,7 +158,9 @@ export async function startWebNotificationIngress(
     }
     res.locals.consoleScope = capability?.scope;
     next();
-  }, express.json({ limit: 16 * 1024, strict: true }), (req, res, next) => {
+  // Allow the branch brief (up to 4 KiB, before JSON escaping) alongside
+  // 4,000 three-byte task characters. Individual tool limits still apply.
+  }, express.json({ limit: 24 * 1024, strict: true }), (req, res, next) => {
     try {
       const body = asRecord(req.body);
       if (body === undefined) throw new WebConsoleError("invalid_console_tool", "Invalid request.", 400);

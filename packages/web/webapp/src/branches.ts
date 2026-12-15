@@ -35,7 +35,9 @@ export function branchStatus(thread: ThreadSummary) {
   if (thread.runState.status === "running") return { tone: "running", label: "Working" };
   switch (branch?.task.state) {
     case "pending": return { tone: "quiet", label: "Queued" };
-    case "held": return { tone: "attention", label: branch.task.heldReason === "failed_before_dispatch"
+    case "held":
+      if (branch.task.heldReason === "cancelled_before_dispatch") return { tone: "attention", label: "Start cancelled" };
+      return { tone: "attention", label: branch.task.heldReason === "failed_before_dispatch"
       ? "Couldn’t start" : "Waiting for you" };
     case "expired": return { tone: "attention", label: "Waiting for you" };
     case "uncertain": return { tone: "attention", label: "Start unconfirmed" };

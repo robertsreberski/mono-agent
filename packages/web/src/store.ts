@@ -1,7 +1,7 @@
 import { CONSOLE_APPEARANCE_KEY, readAppearanceSetting, type StoredWebConsoleAppearance } from "./console-appearance.js";
-import { assertBranchReady, branchBoundary, branchField, branchMode, boundedBranchText, projectBranches, recentTranscript,
+import { assertBranchReady, branchBoundary, branchField, branchMode, boundedBranchText, projectBranches, recentTranscript, summarySnapshot, type BranchSummary,
   type AgentBranchInput, type BranchDispatch, type BranchMode, type CreateBranchInput } from "./branches.js";
-import { readConversation, readableConversationAnchor } from "./conversation-read.js";
+import { branchPreviews, readConversation, readableConversationAnchor } from "./conversation-read.js";
 import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
@@ -3514,6 +3514,8 @@ export class WebStore {
     return this.mapThreads(rows);
   }
 
+  branchCapabilities?: (sourceId: string) => { summary: boolean; transcript: boolean };
+
   createAgentBranch(scope: WebConsoleToolScope, input: AgentBranchInput): WebThread {
     return this.createBranch(scope.threadId, input, { scope, input });
   }
@@ -3534,18 +3536,29 @@ export class WebStore {
         if (scope.agentLogo || parent.sourceId !== scope.sourceId || parent.id !== scope.threadId || this.activeTurn(parent.id)?.id !== scope.turnId) {
           throw new WebConsoleError("console_tool_revoked", "The originating turn is no longer writable.", 403);
         }
-        if (this.database.prepare(`SELECT 1 FROM branch_operations WHERE parent_thread_id = ? AND created_by_turn_id = ? LIMIT 1 OFFSET 2`)
-          .get(parent.id, scope.turnId)) throw new WebConsoleError("branch_turn_limit", "At most three branches per turn.", 409);
+        // Deleting a child does not refund its tool call during a long turn.
+        if (this.database.prepare(`SELECT thread_id FROM branch_operations WHERE parent_thread_id = ? AND created_by_turn_id = ?
+          UNION SELECT json_extract(result_json, '$.conversationId') FROM console_tool_operations
+            WHERE thread_id = ? AND turn_id = ? AND json_extract(result_json, '$.tool') = 'CreateChildConversation'
+          LIMIT 1 OFFSET 2`).get(parent.id, scope.turnId, parent.id, scope.turnId)) throw new WebConsoleError("branch_turn_limit", "At most three branches per turn.", 409);
         branchField(agent.input.title, 80);
         evidence.brief = branchField(agent.input.brief, 4000);
         if (Buffer.byteLength(evidence.brief) > 4096) throw new WebConsoleError("invalid_branch", "Brief exceeds 4096 bytes.", 400);
         held = !this.isOwnerConsoleTurn(parent.id, scope.turnId);
-        if (!held) evidence.ownerText = boundedBranchText(this.requireTurn(scope.turnId).text, 4096);
+        if (!held) {
+          const ownerText = boundedBranchText(this.requireTurn(scope.turnId).text, 4096);
+          if (ownerText.trim()) evidence.ownerText = ownerText;
+        }
       }
       const initial = agent?.input.initialMessage;
       if (initial !== undefined) branchField(initial, 4000);
-      const mode = branchMode(input.mode ?? "transcript");
-      const boundary = branchBoundary(this.database, parent.id, agent ? undefined : input.anchorMessageId, agent !== undefined || mode === "empty");
+      const boundary = branchBoundary(this.database, parent.id, agent ? undefined : input.anchorMessageId, agent !== undefined || input.mode === "empty");
+      // Choose once with the frozen boundary, never fall back on failure.
+      const caps = this.branchCapabilities?.(parent.sourceId);
+      const mode = branchMode(input.mode ?? (caps?.summary && boundary.finishedAt ? "summary" : "transcript"));
+      if (agent?.input.toolOperationId && mode === "transcript" && !caps?.transcript) {
+        throw new WebConsoleError("branch_context_unavailable", "No usable branch context capability.", 409);
+      }
       const title = input.title === undefined ? normalizeTitle(`Branch: ${parent.title}`) : normalizeTitle(branchField(input.title, 80));
       const id = randomUUID(), now = this.now();
       this.database.prepare(`INSERT INTO threads (id, source_id, project_id, conversation_id, title, title_manual,
@@ -3619,10 +3632,10 @@ export class WebStore {
       WHERE thread_id = ? AND state = 'dispatched'`).run(text, Buffer.byteLength(text), createHash("sha256").update(text).digest("hex"), id).changes === 1;
   }
 
-  completeBranchDispatch(id: string, summary?: { text: string; accounting?: Record<string, unknown> }): void {
+  completeBranchDispatch(id: string, summary?: BranchSummary): void {
     this.transaction(() => {
       const now = this.now();
-      if (summary) this.saveBranchSnapshot(id, summary.text);
+      if (summary) this.saveBranchSnapshot(id, summarySnapshot(summary));
       if (this.database.prepare(`UPDATE branch_operations SET state = 'ready', failure_reason = NULL,
         accounting_json = ?, completed_at = ?, updated_at = ? WHERE thread_id = ? AND state = 'dispatched'
         AND (mode = 'empty' OR snapshot_text IS NOT NULL)`)
@@ -3927,6 +3940,10 @@ export class WebStore {
         || titleRows.length > limit
         || ordering.length > hits.length,
     };
+  }
+
+  childPreviews(child: WebThread) {
+    return branchPreviews(this.database, { sourceId: child.sourceId, conversationId: child.id });
   }
 
   readConsoleConversation(scope: import("./console-tools.js").WebConsoleToolScope, args: Record<string, unknown>): Record<string, unknown> {
@@ -8007,9 +8024,9 @@ export class WebStore {
     // after it, a missing admission receipt cannot rule out remote execution.
     const claimedOutcome = status === "complete" ? "admitted" : turn.dispatch_started_at === null ? "held" : "uncertain";
     this.database.prepare(`UPDATE branch_operations SET task_finished_at = ?, task_last_outcome = ?, updated_at = ?,
-      task_held_reason = CASE WHEN task_state = 'claimed' AND ? = 'held' THEN 'failed_before_dispatch' ELSE task_held_reason END,
+      task_held_reason = CASE WHEN task_state = 'claimed' AND ? = 'held' THEN ? ELSE task_held_reason END,
       task_state = CASE WHEN task_state = 'claimed' THEN ? ELSE task_state END WHERE task_turn_id = ?`)
-      .run(now, status, now, claimedOutcome, claimedOutcome, turnId);
+      .run(now, status, now, claimedOutcome, status === "cancelled" ? "cancelled_before_dispatch" : "failed_before_dispatch", claimedOutcome, turnId);
     const delta = this.writeMessageDelta(existing, parts, now, { status });
     if (status === "complete" && thread.trigger === undefined && replyProcessGeneration !== undefined
       && replyProcessGeneration.length > 0) {

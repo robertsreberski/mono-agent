@@ -30,7 +30,7 @@ function CarriedContext({ id, mode }: { id: string; mode: Exclude<Branch["mode"]
     <button type="button" className="branch-context-toggle" aria-expanded={open} aria-controls={panel} onClick={() => {
       if (open) setText(undefined);
       setOpen(!open);
-    }}>Carried a {mode === "summary" ? "summary" : "recent transcript"}<Icon name={open ? "chevron-down" : "chevron"} size={12} /></button>
+    }}>{mode === "summary" ? "Summary in branch history" : "Carried a recent transcript"}<Icon name={open ? "chevron-down" : "chevron"} size={12} /></button>
     <div id={panel} className="branch-context" hidden={!open}>
       {open && (text ? <pre className="compaction-preview-text" tabIndex={0}>{text}</pre>
         : <p>{text === undefined ? "Loading context…" : "Context unavailable. Reopen to try again."}</p>)}
@@ -72,8 +72,10 @@ function startNote(branch: Branch, turn: boolean) {
     case "pending": return "Queued · starts when ready";
     case "claimed": return turn ? undefined : "Starting…";
     case "uncertain": return "Start unconfirmed. It won’t be replayed automatically.";
-    case "held": case "expired": return branch.task.heldReason === "failed_before_dispatch"
-      ? "Couldn’t start on its own · waiting for you" : "Waiting for you to start";
+    case "held": case "expired":
+      if (branch.task.heldReason === "cancelled_before_dispatch") return "Start cancelled · waiting for you";
+      if (branch.task.heldReason === "failed_before_dispatch") return "Couldn’t start on its own · waiting for you";
+      return "Waiting for you to start";
   }
 }
 

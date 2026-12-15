@@ -142,6 +142,7 @@ export function operatorFetch(options: {
     body: Record<string, unknown>,
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   readonly onVerbatim?: (conversationId: string, body: Record<string, unknown>) => void | Promise<void>;
+  readonly onContextFork?: (parentId: string, body: Record<string, unknown>) => Response;
   readonly onContextImport?: (
     conversationId: string,
     body: Record<string, unknown>,
@@ -183,6 +184,7 @@ export function operatorFetch(options: {
             ? { agentEntry: { version: 1 }, ...(options.chromeEntry ? { chromeEntry: { version: 1 } } : {}) } : {}),
           attachments: options.supportsAttachments ?? true,
           ...(options.supportsHistoryAppend === true ? { historyAppend: true } : {}),
+          ...(options.onContextFork ? { contextFork: { version: 1, maxTextBytes: 32 * 1024 } } : {}),
           ...(options.supportsContextImport === true
             ? { contextImport: { version: 1, maxTextBytes: 32 * 1024 } }
             : {}),
@@ -316,6 +318,9 @@ export function operatorFetch(options: {
       const result = await options.onCompact?.(id, body);
       return result instanceof Response ? result
         : Response.json(result ?? { status: "succeeded", trigger: "manual", operationId: "manual-1", tokensBefore: 1000, tokensAfter: 200 });
+    }
+    if (options.onContextFork && url.endsWith("/context-forks")) {
+      return options.onContextFork(decodeURIComponent(url.split("/").at(-2)!), JSON.parse(String(init?.body)));
     }
     if (url.includes("/v1/conversations/") && url.endsWith("/context-imports")) {
       const encodedConversationId = url.slice(

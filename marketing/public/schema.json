@@ -1592,7 +1592,7 @@
       "additionalProperties": false,
       "properties": {
         "allowedTools": {
-          "description": "Configures allowedTools for the tools section.",
+          "description": "Allow tool names or * (default); disallowedTools wins. On ordinary parent web turns, CreateChildConversation can request autonomous work and ListChildConversations reads child previews independently of conversationRead.",
           "examples": [
             [
               "Read",

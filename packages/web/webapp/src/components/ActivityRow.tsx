@@ -20,9 +20,18 @@ const TOOL_VERBS: Readonly<Record<string, string>> = {
   memory_search: "Memory search",
 };
 
-export const toolVerb = (toolName: string): string =>
-  TOOL_VERBS[toolName]
-  ?? toolName.replaceAll(/[_-]+/gu, " ").replace(/^./u, (character) => character.toLocaleUpperCase());
+export function branchTool(name: unknown) {
+  if (name === "CreateChildConversation" || name === "mcp__mono-agent-console-projects__CreateChildConversation") return "create";
+  if (name === "ListChildConversations" || name === "mcp__mono-agent-console-projects__ListChildConversations") return "list";
+}
+
+export function toolVerb(toolName: string, status?: ActivityStatus): string {
+  const branch = branchTool(toolName);
+  if (branch === "create") return status === "complete" ? "Created branch" : "Create branch";
+  if (branch === "list") return status === "complete" ? "Listed branches" : "List branches";
+  return TOOL_VERBS[toolName]
+    ?? toolName.replaceAll(/[_-]+/gu, " ").replace(/^./u, (character) => character.toLocaleUpperCase());
+}
 
 /**
  * Slash-separated segments of ordinary filename characters, and nothing else.

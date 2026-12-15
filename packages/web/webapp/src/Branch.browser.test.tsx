@@ -176,6 +176,16 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   await waitFor(() => expect(document.activeElement).toHaveAttribute("data-fork-message", "fork"));
 });
 
+it("discloses a summary receipt, not a purported copy of child history", async () => {
+  const row = child("receipt", "Planning", { mode: "summary" });
+  mount([row], row);
+  vi.mocked(api.branchContext).mockResolvedValue({ text: "Receipt only: 123 bytes · SHA-256 digest", mode: "summary", bytes: 42, sha256: "digest" });
+  const button = await screen.findByRole("button", { name: "Summary in branch history" });
+  expect(api.branchContext).not.toHaveBeenCalled();
+  await userEvent.click(button);
+  expect(await screen.findByText(/Receipt only: 123 bytes/)).toBeVisible();
+});
+
 it("does not offer old anchors above a successful compaction and creates from a settled turn", async () => {
   mount([gardens], parent, [message("older", "Earlier turn", { turnId: "older" }), message("marker", "", { role: "system", parts: [{
     type: "conversation-marker", kind: "compaction", status: "succeeded", trigger: "manual", at: at(45), operationId: "compact",
@@ -235,6 +245,7 @@ const noDisclosure = () => expect(screen.queryByRole("button", { name: /^\d+ bra
 it.each([
   ["held", undefined, "Waiting for you to start"], ["expired", undefined, "Waiting for you to start"],
   ["held", "failed_before_dispatch", "Couldn’t start on its own · waiting for you"],
+  ["held", "cancelled_before_dispatch", "Start cancelled · waiting for you"],
   ["pending", undefined, "Queued · starts when ready"],
 ] as const)("shows a %s start (%s) as the agent’s first message with one quiet line of allowed actions", async (state, heldReason, note) => {
   const row = child("t", "Task", { task: { state, ...(heldReason ? { heldReason } : {}) } });
