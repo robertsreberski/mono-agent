@@ -549,12 +549,23 @@ export function startLiveInput({ harness, options, onEvent, promptEpoch, dispatc
       while (!runComplete && !options.abortSignal?.aborted) {
         const next = await Promise.race([
           Promise.resolve(iterator.next()).then((next) => {
+            // A late read can lose the stop race entirely. Release its lease
+            // here, even if the task has already exited, without joining it.
+            if (!next.done && runComplete) {
+              next.value.reject?.();
+              return { done: true as const, value: undefined };
+            }
             if (!next.done && dispatchProgress?.armed) dispatchProgress.liveInputTaken = true;
             return next;
           }),
           stopped.then(() => ({ done: true as const, value: undefined })),
         ]);
-        if (next.done || runComplete || options.abortSignal?.aborted) break;
+        if (next.done) break;
+        if (runComplete || options.abortSignal?.aborted) {
+          // The read won, but shutdown intervened before native handoff.
+          next.value.reject?.();
+          break;
+        }
         try {
           const entryId = await harness.steer(formatLiveInputGuidance(next.value.body, options.prompts),
             options.sessionTurn?.reconciliation ? { inputId: next.value.id } : undefined);
