@@ -1,12 +1,12 @@
 import { retryToolHistoryRead, retryToolHistoryReadWithinDeadline } from "../tool-history/busy-wait.js";
 import { renderToolHistoryProjection, type PreparedToolHistoryProjection } from "../tool-history/projection.js";
-import { stageContinuityInput, continuityOwnerTextCandidate, clearContinuityInput } from "../tool-history/continuity-input.js";
+import { stageContinuityInput } from "../tool-history/continuity-input.js";
 import { memoryUserText } from "./memory-persistence.js";
 import type { createContinuityPackSupplier } from "../continuity/pack.js";
 import { loadHarnessHistory, loadToolHistoryProjection, resolveHarnessContext, type prepareHarnessContext } from "./context-preparation.js";
 import { reconstructionFacts } from "./session-events.js";
-import { randomUUID } from "node:crypto";
-import { createPendingInitialInput, createPendingLiveInput, assertDetachedTurnDescriptor } from "../history/pending-turn/contract.js";
+import { withLiveInputAdmission } from "./live-input-admission.js";
+import { createPendingInitialInput, assertDetachedTurnDescriptor } from "../history/pending-turn/contract.js";
 import { sessionModelKey } from "../sessions/model-key.js";
 import type { RunRecorder, RuntimeEventLike } from "@mono-agent/observability";
 import { monoRuntimeSupportsLiveInput } from "@mono-agent/turn/host";
@@ -718,29 +718,14 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
             assertDetachedTurnDescriptor(attempt.descriptor, reconciliation!.descriptor);
             await reconciliation!.claim("detached");
           } } : {}),
-          ...(live === undefined ? {} : { liveInput: { async *[Symbol.asyncIterator]() {
-            for await (const message of live) {
-              let input: ReturnType<typeof createPendingLiveInput>;
-              try {
-                input = useManagedLiveInput && liveInputMailbox ? liveInputMailbox.durableAdmission(message, nativeOptions.prompts)
-                  : createPendingLiveInput({ id: message.id ?? `wake:${randomUUID()}`, persistText: "", receivedAt: message.receivedAt ?? new Date().toISOString() }, message.body, "wake", nativeOptions.prompts);
-              } catch (error) {
-                // Archival identity constraints must not become a new live-input
-                // contract for uncoordinated channels. They remain unknown.
-                if (reconciliation || preparation) throw error;
-                if (message.logicalOwner) clearContinuityInput(message.logicalOwner);
-                yield message; continue;
-              }
-              if (captureInputs) {
-                const ownerText = ownerRequest && request.metadata?.source === "web" && message.kind === "user"
-                  ? continuityOwnerTextCandidate(input) : undefined;
-                stageContinuityInput(input, ownerText, message.logicalOwner);
-              }
-              try { if (reconciliation) await reconciliation.admit(input); } // Before native handoff.
-              catch (error) { try { message.reject?.(); } catch { /* No native handoff occurred. */ } throw error; }
-              yield { ...message, id: input.id };
-            }
-          } } }),
+          ...(live === undefined ? {} : { liveInput: withLiveInputAdmission(live, {
+            mailbox: useManagedLiveInput ? liveInputMailbox : undefined,
+            prompts: nativeOptions.prompts,
+            captureInputs,
+            webOwner: ownerRequest && request.metadata?.source === "web",
+            // Prepared dispatch binds reconciliation only after the lease is ready.
+            admit: reconciliation || preparation ? input => reconciliation!.admit(input) : undefined,
+          }) }),
         };
       }
       const prepareCompaction = routing.prepareCompaction ?? reconciliation?.prepareCompaction ?? (preparation && options.toolHistory?.continuityEnabled ? async (checkpoint: import("@mono-agent/turn/host/types").RuntimeDurableCompactionCheckpoint) => { if (!reconciliation?.prepareCompaction) throw new Error("Owned checkpoint preparation unavailable."); await reconciliation.prepareCompaction(checkpoint); } : undefined);

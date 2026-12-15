@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix follow-ups getting lost when a response retries. A stopped attempt no
+  longer takes messages meant for the next attempt.
 - Keep `/`, `$` and `@` suggestions in web chat from shrinking to a single
   row when the phone keyboard opens or shifts.
 - Type `/fork` in web chat to branch the conversation from its latest reply

@@ -394,6 +394,30 @@ describe("pi-native live input", () => {
     }));
   });
 
+  it.each(["stop", "abort", "late"])("releases an unsteered next() result exactly once on %s", async timing => {
+    const controller = new AbortController();
+    const steer = vi.fn(), reject = vi.fn(), accepted = vi.fn();
+    const read = Promise.withResolvers<IteratorResult<{ body: string }>>();
+    const message = { body: "Fictional guidance", reject, accepted };
+    const consumer = startLiveInput({
+      harness: { steer },
+      options: { liveInput: { next: () => read.promise }, abortSignal: controller.signal },
+      onEvent: vi.fn(),
+    });
+    if (timing === "late") await consumer.stop();
+    read.resolve({ done: false, value: message });
+    if (timing === "abort") {
+      controller.abort();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(reject).toHaveBeenCalledOnce();
+    }
+    if (timing === "stop") await Promise.resolve(); // Read resolved, but steering hasn't started.
+    await consumer.stop();
+    expect(steer).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(reject).toHaveBeenCalledOnce();
+  });
+
   it("stops without waiting for a third-party iterator return that never settles", async () => {
     const iterator = {
       next: vi.fn(() => new Promise(() => {})),

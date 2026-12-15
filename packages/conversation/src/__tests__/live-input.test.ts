@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { AGENT_LIVE_INPUT_MAX_CHARACTERS } from "@mono-agent/contracts";
 
+import { withLiveInputAdmission } from "../harness/live-input-admission.js";
 import { bindProcessJobLiveInput, createLiveInputMailbox } from "../sessions/live-input.js";
+import { stagedContinuityInput } from "../tool-history/continuity-input.js";
 
 const request = (id: string, text = id) => ({
   conversationId: "conversation",
@@ -26,6 +28,99 @@ it.each([false, true])("classifies only host-bound process-job input, not copied
   await expect(offer.settled).resolves.toEqual({ status: "applied", runId: "run-1" });
   mailbox.close();
   await expect(mailbox[Symbol.asyncIterator]().next()).resolves.toEqual({ done: true, value: undefined });
+});
+
+describe("live input admission across attempts", () => {
+  function fixture() {
+    const mailbox = createLiveInputMailbox("run");
+    let enter!: () => void, resolve!: () => void, reject!: (error: Error) => void;
+    const entered = new Promise<void>(ready => { enter = ready; });
+    const gate = new Promise<void>((ready, fail) => { resolve = ready; reject = fail; });
+    const admitted: string[] = [];
+    const source = withLiveInputAdmission(mailbox, {
+      mailbox, prompts: undefined, captureInputs: true, webOwner: true,
+      async admit(input) {
+        admitted.push(input.id);
+        enter();
+        expect(stagedContinuityInput(input)).toMatchObject({ inputId: input.id, ownerText: `Fictional guidance ${input.id}.` });
+        await gate;
+      },
+    });
+    function offer(id: string) {
+      const text = `Fictional guidance ${id}.`;
+      const result = mailbox.offer({ ...request(id, text), ownerText: text });
+      if (result.status !== "accepted") throw new Error("Expected a mailbox offer");
+      return result.settled;
+    }
+    return { mailbox, offer, reader: () => source[Symbol.asyncIterator](), entered, gate: { resolve, reject }, admitted };
+  }
+
+  it.each(["idle", "leased", "admitting"])("requeues without a successor when stopped while %s", async phase => {
+    const f = fixture(), reader = f.reader(), pending = reader.next();
+    if (phase === "idle") await reader.return!();
+    const settlement = f.offer("one");
+    if (phase === "admitting") await f.entered;
+    if (phase !== "idle") await reader.return!();
+    f.mailbox.close("failed");
+    f.gate.resolve();
+    expect(await pending).toMatchObject({ done: true });
+    expect(await settlement).toEqual({ status: "requeue", reason: "failed" });
+    expect(f.admitted).toEqual(phase === "admitting" ? ["one"] : []);
+    expect(f.mailbox.applied()).toEqual([]);
+  });
+
+  it("keeps FIFO and fresh callback leases behind one delayed admission", async () => {
+    const f = fixture(), first = f.reader(), stale = first.next();
+    const one = f.offer("one");
+    await f.entered;
+    await first.return!();
+    const two = f.offer("two");
+    const second = f.reader(), pending = second.next();
+    await Promise.resolve();
+    expect(f.admitted).toEqual(["one"]);
+    f.gate.resolve();
+    expect(await stale).toMatchObject({ done: true });
+    for (const [id, result] of [["one", await pending], ["two", await second.next()]] as const) {
+      if (result.done) throw new Error("Missing follow-up");
+      expect(result.value).toMatchObject({ id, body: `Fictional guidance ${id}.` });
+      expect(result.value.acknowledge?.()).toBe("recorded");
+      expect(result.value.acknowledge?.()).toBe("ignored");
+    }
+    await second.return!();
+    f.mailbox.close();
+    expect(f.admitted).toEqual(["one", "two"]);
+    expect(await Promise.all([one, two])).toEqual(Array(2).fill({ status: "applied", runId: "run" }));
+    expect(f.mailbox.applied().map(input => input.text))
+      .toEqual(["Fictional guidance one.", "Fictional guidance two."]);
+  });
+
+  it("leaves handed-off input with its native owner and never replays uncertainty", async () => {
+    const f = fixture(), first = f.reader(), settlement = f.offer("one");
+    f.gate.resolve();
+    const next = await first.next();
+    if (next.done) throw new Error("Missing follow-up");
+    expect(next.value.accepted?.()).toBe("recorded");
+    await first.return!();
+    expect(next.value.uncertain?.({ reason: "delivery_uncertain" })).toBe("recorded");
+    const replacement = f.reader().next();
+    f.mailbox.close();
+    expect(await replacement).toMatchObject({ done: true });
+    expect(await settlement).toEqual({ status: "uncertain", reason: "delivery_uncertain" });
+    expect(f.mailbox.applied()).toEqual([]);
+  });
+
+  it("does not yield or strand either lease if the shared admission fails", async () => {
+    const f = fixture(), first = f.reader(), stale = first.next(), settlement = f.offer("one");
+    await f.entered;
+    await first.return!();
+    const second = f.reader(), current = second.next();
+    f.gate.reject(new Error("Fictional admission failure"));
+    await Promise.all([stale, current].map(read => expect(read).rejects.toThrow("Fictional admission failure")));
+    await second.return!();
+    f.mailbox.close("failed");
+    expect(f.admitted).toEqual(["one"]);
+    expect(await settlement).toEqual({ status: "requeue", reason: "failed" });
+  });
 });
 
 describe("live input mailbox", () => {
