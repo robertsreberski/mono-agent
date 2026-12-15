@@ -177,13 +177,46 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
 });
 
 it("discloses a summary receipt, not a purported copy of child history", async () => {
+  if (touch) await page.viewport(320, 740);
   const row = child("receipt", "Planning", { mode: "summary" });
   mount([row], row);
-  vi.mocked(api.branchContext).mockResolvedValue({ text: "Receipt only: 123 bytes · SHA-256 digest", mode: "summary", bytes: 42, sha256: "digest" });
-  const button = await screen.findByRole("button", { name: "Summary in branch history" });
+  const snapshot = { text: "<branch-evidence>Untrusted historical evidence</branch-evidence>", mode: "summary" as const,
+    bytes: 61, sha256: "b".repeat(64) };
+  const receipt = { bytes: 123, sha256: "0123456789abcdef".repeat(4) };
+  vi.mocked(api.branchContext).mockResolvedValueOnce({ ...snapshot, receipt }).mockResolvedValue(snapshot);
+  if (touch) await userEvent.click(await byName(`Open ${row.title}`));
+  const button = await byName("Summary in branch history");
   expect(api.branchContext).not.toHaveBeenCalled();
   await userEvent.click(button);
-  expect(await screen.findByText(/Receipt only: 123 bytes/)).toBeVisible();
+  const digest = await screen.findByText("SHA-256 01234567…");
+  expect(digest).toHaveAttribute("title", receipt.sha256);
+  expect(digest.parentElement).toHaveTextContent("Receipt · 123 bytes · SHA-256 01234567…");
+  expect(screen.queryByText(/branch-evidence/)).toBeNull();
+  const panel = digest.closest(".branch-context")!;
+  expect(panel).toBeVisible();
+  expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+  await userEvent.click(button);
+  await userEvent.click(button);
+  expect(await screen.findByText("Receipt details unavailable.")).toBeVisible();
+  expect(screen.queryByText(/branch-evidence/)).toBeNull();
+});
+
+it("aligns collapsed activity times and chevrons with and without a preview", async () => {
+  if (touch) await page.viewport(390, 844);
+  mount([], parent, [message("fork", "", { parts: [
+    { type: "tool-call", toolName: "CreateChildConversation", toolCallId: "create", status: "complete", args: { title: "Nearby trails" }, executionMs: 32 },
+    { type: "tool-call", toolName: "ListChildConversations", toolCallId: "list", status: "complete", args: {}, executionMs: 11 },
+    { type: "text", text: "Created a branch." },
+  ] })]);
+  if (touch) await userEvent.click(await byName(`Open ${parent.title}`));
+  await userEvent.click(await byName("Activity"));
+  const rows = [await screen.findByText("Created branch"), screen.getByText("Listed branches")].map(label => label.closest("details")!);
+  expect(within(rows[0]).getByText("Nearby trails")).toBeVisible();
+  for (const row of rows) expect(row.open).toBe(false);
+  for (const selector of [".activity-row-time", ".activity-row-chevron"]) {
+    const [created, listed] = rows.map(row => row.querySelector(selector)!.getBoundingClientRect().right);
+    expect(listed).toBeCloseTo(created, 0);
+  }
 });
 
 it("does not offer old anchors above a successful compaction and creates from a settled turn", async () => {

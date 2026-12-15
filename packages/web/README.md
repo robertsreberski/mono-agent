@@ -536,8 +536,10 @@ bump the parent. A bounded parent identity prefix travels with each child turn.
   ready, non-empty child. It returns `200 {text, mode, bytes, sha256}` with
   `Cache-Control: no-store`. For `transcript`, `text` is the imported copy.
   For an operator `summary`, `text` is **only a receipt** with the summary's
-  original byte count and SHA-256, labelled as historical evidence. A custom
-  strategy's text is JSON-quoted and escaped inside the evidence block.
+  original byte count and SHA-256, labelled as historical evidence. New
+  receipts also expose these two values as `receipt: {bytes, sha256}` for
+  display without parsing `text`. Older snapshots and custom text strategies
+  omit `receipt`. Custom text is JSON-quoted and escaped inside the evidence block.
   The response's `bytes` and `sha256` always describe the exact UTF-8 `text`
   returned (the receipt for an operator summary). Otherwise the response is
   `404 {error: "branch_context_unavailable"}`. The text is not part of thread

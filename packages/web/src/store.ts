@@ -3498,13 +3498,24 @@ export class WebStore {
 
   /** Only this on-demand read returns the carried body, never a thread projection. */
   branchContext(id: string): WebBranchContext | undefined {
-    return sqliteTextQuery(this.database, `SELECT CAST(b.snapshot_text AS BLOB) AS text, b.mode,
-        b.snapshot_bytes AS bytes, b.snapshot_sha256 AS sha256 FROM branch_operations b
+    const row = sqliteTextQuery(this.database, `SELECT CAST(b.snapshot_text AS BLOB) AS text, b.mode,
+        b.snapshot_bytes AS bytes, b.snapshot_sha256 AS sha256,
+        json_extract(b.accounting_json, '$.summaryReceipt.bytes') AS receiptBytes,
+        json_extract(b.accounting_json, '$.summaryReceipt.sha256') AS receiptSha256 FROM branch_operations b
       JOIN threads child ON child.id = b.thread_id AND child.source_id = b.source_id
       JOIN threads parent ON parent.id = child.parent_thread_id AND parent.source_id = b.source_id
       WHERE b.thread_id = ? AND b.parent_thread_id = parent.id AND b.state = 'ready' AND b.mode IN ('summary','transcript')
         AND b.snapshot_bytes > 0 AND b.snapshot_text IS NOT NULL AND b.snapshot_sha256 IS NOT NULL`)
-      .get(this.resolveThreadId(id)) as WebBranchContext | undefined;
+      .get(this.resolveThreadId(id)) as (WebBranchContext & { receiptBytes: number | null; receiptSha256: string | null }) | undefined;
+    if (!row) return;
+    const { receiptBytes: bytes, receiptSha256: sha256, ...snapshot } = row;
+    // Never project arbitrary strategy accounting or infer a receipt from prose.
+    if (snapshot.mode === "summary" && bytes !== null && Number.isSafeInteger(bytes) && bytes > 0
+      && typeof sha256 === "string" && /^[a-f0-9]{64}$/u.test(sha256)) {
+      const receipt = { bytes, sha256 };
+      if (summarySnapshot({ receipt }) === snapshot.text) return { ...snapshot, receipt };
+    }
+    return snapshot;
   }
 
   listBranches(parentThreadId: string): WebThread[] {
@@ -3636,10 +3647,14 @@ export class WebStore {
     this.transaction(() => {
       const now = this.now();
       if (summary) this.saveBranchSnapshot(id, summarySnapshot(summary));
+      // Keep the original byte accounting even on duplicate forks without usage.
+      const accounting = summary && "receipt" in summary
+        ? { ...summary.accounting, summaryReceipt: { bytes: summary.receipt.bytes, sha256: summary.receipt.sha256 } }
+        : summary?.accounting;
       if (this.database.prepare(`UPDATE branch_operations SET state = 'ready', failure_reason = NULL,
         accounting_json = ?, completed_at = ?, updated_at = ? WHERE thread_id = ? AND state = 'dispatched'
         AND (mode = 'empty' OR snapshot_text IS NOT NULL)`)
-        .run(JSON.stringify(summary?.accounting ?? null), now, now, id).changes) this.bumpBranch(id);
+        .run(JSON.stringify(accounting ?? null), now, now, id).changes) this.bumpBranch(id);
     });
   }
 

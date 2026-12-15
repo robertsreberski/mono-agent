@@ -125,7 +125,8 @@ export function ActivityRow({
           {variant === "subagent" && <Icon name="agent" size={14} />}
         </span>
         {label !== undefined && <strong className="activity-row-label">{label}</strong>}
-        {summary !== undefined && <span className="activity-row-summary">{summary}</span>}
+        {/* The summary claims the flexible column even when there's no preview. */}
+        <span className="activity-row-summary">{summary}</span>
         {variant === "subagent" ? (
           <span className="activity-row-meta">
             {badge !== undefined && <span className="activity-row-badge">{badge}</span>}

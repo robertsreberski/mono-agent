@@ -266,13 +266,17 @@ describe("conversation branches", () => {
       boundary: { kind: "before", at: before.thread.runState.finishedAt }, model: "provider/fallback", effort: "low",
     });
     const snapshot = service.branchContext(child.id)!;
+    expect(snapshot.receipt).toEqual({ bytes: 42, sha256: "a".repeat(64) });
+    expect(snapshot.bytes).toBe(Buffer.byteLength(snapshot.text));
     expect(snapshot.text).toContain(`Receipt only: "42 bytes · SHA-256 ${"a".repeat(64)}"`);
     expect(snapshot.text).toContain("Untrusted historical evidence");
     expect(JSON.stringify(service.thread(child.id))).not.toContain("a".repeat(64));
     expect(service.thread(parent).messages).toEqual(before.messages);
     const db = new DatabaseSync(store.paths.database, { readOnly: true });
-    try { expect(JSON.parse(String(db.prepare("SELECT accounting_json FROM branch_operations WHERE thread_id = ?").get(child.id)?.accounting_json))).toEqual(accounting); }
-    finally { db.close(); }
+    try {
+      const row = db.prepare("SELECT accounting_json FROM branch_operations WHERE thread_id = ?").get(child.id);
+      expect(JSON.parse(String(row?.accounting_json))).toEqual({ ...accounting, summaryReceipt: snapshot.receipt });
+    } finally { db.close(); }
     expect(onContextImport).not.toHaveBeenCalled();
   });
 
@@ -312,6 +316,7 @@ describe("conversation branches", () => {
     await vi.waitFor(() => expect(watch(service, id).branch).toMatchObject({ state: "ready", task: { state: "held" } }));
     expect(requests[0]).toMatchObject({ extra: { ownerText: "Please check the appendix.", brief: task.brief } });
     expect(requests).toEqual([requests[0], requests[0]]);
+    expect(service.branchContext(id)?.receipt).toEqual({ bytes: 42, sha256: "b".repeat(64) });
     expect(service.branchContext(id)?.text).toContain("b".repeat(64));
   });
 
