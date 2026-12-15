@@ -8,6 +8,7 @@ import { WebRuntimeProvider } from "../runtime";
 import { composerEditor, composerValue } from "../test/composer-input";
 import { agent, attachment, project, thread, uploadLimits } from "../test/fixtures";
 import { installVoiceFixture } from "../test/voice-fixtures";
+import { installVisualViewport } from "../visual-viewport";
 import { Chat, ModelChangeNotice, RunSettings } from "./Chat";
 import { Composer } from "./Composer";
 import "../styles.css";
@@ -77,7 +78,7 @@ function mount(overrides: Record<string, unknown> = {}, chat = false) {
   mock.store = store;
   const view = () => <WebRuntimeProvider>
     <RuntimeProbe />
-    {chat ? <div style={{ height: "100dvh", display: "flex", flexDirection: "column" }}><Chat onBack={() => undefined} /></div>
+    {chat ? <div className="app-shell" style={{ display: "flex", flexDirection: "column" }}><Chat onBack={() => undefined} /></div>
       : <div data-testid="composer-surround" style={{ minHeight: "100dvh", padding: 12, display: "flex", alignItems: "end" }}>
       <Composer runSettings={RunSettings} notice={<ModelChangeNotice />} />
     </div>}
@@ -112,6 +113,48 @@ async function capture(name: string) {
     await page.screenshot({ path: `${shots}/commands-${width}-${name}-${scheme}.png` });
   }
 }
+
+it.skipIf(!touch)("keeps several commands visible when the keyboard pans before the shell moves", async () => {
+  const viewport = Object.assign(new EventTarget(), { height: 420, offsetTop: 0, scale: 1 });
+  vi.stubGlobal("visualViewport", viewport);
+  const dispose = installVisualViewport();
+  // Allow the shell's animation frame and the resulting ResizeObserver delivery.
+  const settled = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  try {
+    const { input, fill } = mount({}, true);
+    const shell = input.closest(".app-shell")!;
+    await settled();
+    expect(shell.getBoundingClientRect().height).toBe(420);
+    await fill("/");
+    const list = await screen.findByRole("listbox", { name: "Commands" });
+    await settled();
+    // The composer moves without resizing. No second resize follows the pan.
+    viewport.offsetTop = 320;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(shell.getBoundingClientRect().top).toBe(0);
+    await settled();
+    expect(shell.getBoundingClientRect().top).toBe(320);
+    const bounds = list.getBoundingClientRect();
+    expect(bounds.height).toBeGreaterThanOrEqual(3 * 49);
+    expect(bounds.top).toBeGreaterThan(input.closest(".thread-viewport")!.getBoundingClientRect().top);
+    expect(within(list).getAllByRole("option").filter(row => {
+      const box = row.getBoundingClientRect();
+      return box.top >= bounds.top && box.bottom <= bounds.bottom;
+    }).length).toBeGreaterThanOrEqual(3);
+    viewport.offsetTop = 0;
+    viewport.dispatchEvent(new Event("scroll"));
+    await settled();
+    expect(shell.getBoundingClientRect().top).toBe(0);
+    expect(list.getBoundingClientRect().height).toBeCloseTo(bounds.height);
+    await capture("keyboard");
+    viewport.height = 500;
+    viewport.dispatchEvent(new Event("resize"));
+    await waitFor(() => expect(list.getBoundingClientRect().height).toBeGreaterThan(bounds.height));
+  } finally {
+    dispose();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("selects a route inline with Enter or a real tap, retains the prompt, and offers exact Undo", async () => {
   const { input, store, fill, update } = mount();

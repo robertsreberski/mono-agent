@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep `/`, `$` and `@` suggestions in web chat from shrinking to a single
+  row when the phone keyboard opens or shifts.
 - Add `/voice`, `/attach`, `/browser`, `/computer`, `/copy-ref`, `/rename`,
   `/schedule` (also `/wake`) and `/project` to web chat. Change access for
   this conversation without starting a browser or sharing a tab. Show when
