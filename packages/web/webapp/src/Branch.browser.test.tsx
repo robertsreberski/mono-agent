@@ -8,6 +8,7 @@ import { WebRuntimeProvider } from "./runtime";
 import { agent, bootstrap, project, thread } from "./test/fixtures";
 import { createThreadPersistence } from "./thread-persistence";
 import { composerEditor, composerValue } from "./test/composer-input";
+import { resetComposerDraft } from "./composer-draft";
 import type { Branch } from "./branches";
 import type { ProjectSummary, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
@@ -80,6 +81,9 @@ function mount(children: ThreadSummary[], selected = parent, messages = transcri
   render(<ConsoleStoreProvider><WebRuntimeProvider><Probe /><App /></WebRuntimeProvider></ConsoleStoreProvider>);
 }
 beforeEach(async () => {
+  // Drafts live in module memory as well as storage: a draft typed in one
+  // test must not be restored, inert, into the next test's conversation.
+  resetComposerDraft();
   await persistence.clearAll();
   vi.resetAllMocks();
   localStorage.clear();
@@ -991,6 +995,7 @@ it("selects /fork from the command list by keyboard and keeps a failed branch on
 it("holds /fork and an over-long title without sending until a turn completes and while a branch is created", async () => {
   mount([], { ...parent, messageCount: 1 }, [transcript[0]!]);
   await screen.findByText(/Can we fit in a garden walk/);
+  expect(composerValue(composer())).toBe("");
   await userEvent.fill(composer(), "/fork");
   const early = await screen.findByRole("option", { name: /Branch conversation/ });
   expect(early).toHaveAttribute("aria-disabled", "true");
