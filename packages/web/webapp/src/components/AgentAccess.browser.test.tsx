@@ -109,6 +109,23 @@ describe.each([
     expect(screen.queryByRole("menuitemcheckbox", { name: "This computer" })).toBeNull();
   });
 
+  it("keeps an in-flight send revocable through /browser auto, /browser off and a late legacy receipt", async () => {
+    await page.viewport(width, height);
+    render(<Harness selected={configured} chat={idle} />);
+    const input = page.getByRole("combobox", { name: "Message" });
+    const inFlight = latest.browserChoice as ReturnType<typeof useBrowserChoice>;
+    expect(inFlight.neutral).toBe(true);
+    await input.fill("/browser auto");
+    await userEvent.keyboard("{Enter}");
+    expect(inFlight.revoked()).toBe(false);
+    await input.fill("/browser off");
+    await userEvent.keyboard("{Enter}");
+    expect(inFlight.revoked()).toBe(true);
+    inFlight.legacyAccepted!(idle.id, "late-receipt");
+    expect(stops).toEqual([[idle.id, "late-receipt", "browser"]]);
+    expect(latest.sendSubmission).not.toHaveBeenCalled();
+  });
+
   it("revokes the running browser immediately and only changes future desktop access", async () => {
     await page.viewport(width, height);
     render(<Harness selected={configured} chat={working(active)} />);
@@ -128,7 +145,7 @@ describe.each([
     expect(screen.getByRole("button", { name: /Use Computer — turn off/u })).toBeVisible();
     await choose("/computer off");
     expect(latest.computerChoice).toMatchObject({ state: "off" });
-    expect(screen.getByText("Desktop control: Off")).toBeVisible();
+    expect(screen.getByText("Desktop control: Off for new messages")).toBeVisible();
     await choose("/computer auto");
     expect(latest.computerChoice).toMatchObject({ state: "default" });
     expect(screen.getByRole("button", { name: "Stop the agent’s desktop control for this response" })).toBeVisible();

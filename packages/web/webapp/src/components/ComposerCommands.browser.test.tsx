@@ -799,19 +799,29 @@ it("confirms /browser off and auto through Agent access, even during a response"
   const { fill, input, store, update } = mount({ ...access, selectedThread: { ...selected, runState: { id: "run", status: "running" } } });
   await fill("/browser");
   await userEvent.keyboard("{Enter}");
-  expect(screen.getByRole("listbox", { name: "Browser access" })).toHaveTextContent("Stop browsing now");
+  expect(screen.getByRole("listbox", { name: "Browser access" })).toHaveTextContent("Stops the agent's browsing now");
   expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Auto");
   expect(access.browserChoice.choose).not.toHaveBeenCalled();
+  expect(screen.getByRole("listbox")).toHaveTextContent("Browser access in this chat · resets when you reload");
+  expect(screen.getByRole("listbox")).toHaveTextContent("sign‑ins");
   await capture("browser");
   await userEvent.keyboard("of{Enter}");
   expect(access.browserChoice.choose).toHaveBeenCalledExactlyOnceWith("off");
   expect(composerValue(input)).toBe("");
   update({ browserChoice: { ...access.browserChoice, neutral: false } });
+  expect(screen.getByText("Browser access: Off")).toBeVisible();
+  await capture("browser-off");
+  await fill("/browser off");
+  await userEvent.keyboard("{Enter}");
+  expect(access.browserChoice.choose).toHaveBeenCalledTimes(2);
   await fill("Plan a garden\n/browser au");
   await userEvent.keyboard("{Enter}");
   expect(composerValue(input)).toBe("Plan a garden");
   expect(access.browserChoice.allowAgent).toHaveBeenCalledOnce();
   expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  update({ browserChoice: access.browserChoice });
+  expect(screen.getByText("Browser access: Auto")).toBeVisible();
+  await capture("browser-auto");
   update({ agentEntrySupported: false });
   await fill("/browser auto");
   await userEvent.keyboard("{Enter}");
@@ -824,8 +834,9 @@ it("previews /computer scope and readiness, preserves blocking and separates Off
   const { input, fill, update, store } = mount(access);
   await fill("/computer ");
   const choices = screen.getByRole("listbox", { name: "Desktop control" });
-  expect(choices).toHaveTextContent("New messages in this chat");
-  expect(choices).toHaveTextContent("Desktop configured");
+  expect(choices).toHaveTextContent("Desktop control for new messages · resets when you reload");
+  expect(within(choices).getAllByRole("option").map(item => item.querySelector("strong")?.textContent))
+    .toEqual(["Auto", "On · Use Computer", "Off"]);
   expect(choices).toHaveTextContent("see and control this desktop");
   await capture("computer");
   await userEvent.keyboard("o{Enter}");
@@ -835,6 +846,7 @@ it("previews /computer scope and readiness, preserves blocking and separates Off
   expect(composerValue(input)).toBe("");
   update({ computerChoice: { ...access.computerChoice, on: true, state: "on" } });
   expect(screen.getByRole("button", { name: /Use Computer — turn off/u })).toBeVisible();
+  await capture("computer-on");
   update({ selectedAgent: { ...desktop, computerUse: { configured: false } } });
   await fill("Check the garden");
   expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
@@ -845,10 +857,19 @@ it("previews /computer scope and readiness, preserves blocking and separates Off
   await fill("/computer off");
   await userEvent.keyboard("{Enter}");
   expect(access.computerChoice.choose).toHaveBeenLastCalledWith(false);
-  update({ selectedAgent: desktop, computerChoice: { ...access.computerChoice, state: "off" } });
+  update({ selectedAgent: desktop, computerChoice: { ...access.computerChoice, state: "off" },
+    selectedThread: { ...selected, runState: { status: "running", id: "turn" } },
+    agentAccess: () => ({ turnId: "turn", computer: { state: "active", origin: "agent" } }),
+  });
+  expect(screen.getByText("Desktop control: Off for new messages")).toBeVisible();
+  expect(screen.getByText("Agent is using this computer")).toBeVisible();
+  await capture("computer-off");
   await fill("/computer au");
   await userEvent.keyboard("{Enter}");
   expect(access.computerChoice.reset).toHaveBeenCalledOnce();
+  update({ computerChoice: access.computerChoice, selectedThread: selected, agentAccess: () => undefined });
+  expect(screen.getByText("Desktop control: Auto")).toBeVisible();
+  await capture("computer-auto");
   update({ selectedAgent: { ...desktop, status: "offline" }, agentEntrySupported: false });
   await fill("/computer on");
   expect(screen.getByRole("option")).toHaveAttribute("aria-disabled", "true");
@@ -857,6 +878,26 @@ it("previews /computer scope and readiness, preserves blocking and separates Off
   await fill("/computer");
   expect(screen.queryByRole("listbox")).toBeNull();
   expect(access.browserChoice.allowAgent).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("allows /computer off despite an offline agent and keeps an unmatched value pending", async () => {
+  const access = permissions();
+  const { fill, input, store } = mount({ ...access, selectedAgent: { ...desktop, status: "offline" } });
+  await fill("/computer ");
+  expect(screen.getByText("Agent offline")).toBeVisible();
+  expect(screen.getByRole("option", { name: /^Off/u })).toHaveAttribute("aria-disabled", "false");
+  for (const option of screen.getAllByRole("option", { name: /^(On|Auto)/u })) expect(option).toHaveAttribute("aria-disabled", "true");
+  await capture("computer-offline");
+  await userEvent.keyboard("xyz");
+  expect(screen.getByText("No access option matches “xyz”")).toBeVisible();
+  await capture("computer-no-match");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("/computer xyz");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  await fill("/computer off");
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).toHaveBeenCalledExactlyOnceWith(false);
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
 
@@ -917,7 +958,7 @@ it("opens the native multiple-file picker for /attach and respects the upload gu
     expect(await screen.findByText("Beds.md")).toBeVisible();
     update({ selectedThread: { ...selected, canUpload: false } });
     await fill("/attach");
-    expect(screen.getByRole("option")).toHaveTextContent("Uploads aren’t available here");
+    expect(screen.getByRole("option")).toHaveTextContent("Uploads aren't available in this conversation");
     await capture("attach-unavailable");
     await userEvent.keyboard("{Enter}");
     expect(picker).toHaveBeenCalledOnce();
@@ -932,7 +973,21 @@ it("reuses the header for /copy-ref feedback and /rename editing", async () => {
     await fill("/copy-ref");
     await userEvent.keyboard("{Enter}");
     expect(copy).toHaveBeenCalledExactlyOnceWith(`web:${selected.id}`);
-    expect(await screen.findByText("Reference copied")).toHaveAttribute("role", "status");
+    const feedback = await screen.findByText("Reference copied");
+    expect(feedback).toHaveAttribute("role", "status");
+    expect(feedback.closest(".composer-root")).not.toBeNull();
+    const button = screen.getByRole("button", { name: "Copy conversation reference" });
+    expect(button).toHaveAttribute("data-feedback", "Copied");
+    await capture("copy-ref");
+    const fallback = vi.spyOn(document, "execCommand").mockReturnValue(false);
+    try {
+      copy.mockRejectedValueOnce(new Error("No clipboard"));
+      await fill("/copy-ref");
+      await userEvent.keyboard("{Enter}");
+      expect(await screen.findByText("Couldn't copy the reference")).toHaveClass("composer-route-feedback");
+      expect(button).toHaveAttribute("data-feedback", "Copy failed");
+      await capture("copy-ref-failed");
+    } finally { fallback.mockRestore(); }
     await fill("/rename");
     await userEvent.keyboard("{Enter}");
     const title = await screen.findByRole("textbox", { name: "Conversation title" });
@@ -940,6 +995,13 @@ it("reuses the header for /copy-ref feedback and /rename editing", async () => {
     await userEvent.fill(title, "Garden layout");
     await userEvent.keyboard("{Enter}");
     expect(store.renameThread).toHaveBeenCalledExactlyOnceWith(selected.id, "Garden layout");
+    expect(document.activeElement === input).toBe(!touch);
+    await fill("/rename");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.fill(await screen.findByRole("textbox", { name: "Conversation title" }), "Discard");
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement === input).toBe(!touch);
+    expect(store.renameThread).toHaveBeenCalledOnce();
     expect(composerValue(input)).toBe("");
     expect(store.sendSubmission).not.toHaveBeenCalled();
   } finally { copy.mockRestore(); }
@@ -976,6 +1038,58 @@ it("opens /project with the selected agent’s projects and waits for a delibera
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
 
+it.each(["schedule", "project"])("returns from /%s to the draft only on fine pointers", async command => {
+  vi.mocked(api.wakeSchedule).mockResolvedValue({ schedule: null });
+  const { input, fill, store } = mount({}, true);
+  await fill(`Plan\n/${command}`);
+  await userEvent.keyboard("{Enter}");
+  const role = command === "schedule" ? "dialog" : "menu";
+  await screen.findByRole(role);
+  await waitFor(() => expect(input).not.toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole(role)).toBeNull());
+  const target = touch ? screen.getByRole("button", { name: "Conversation actions" }) : input;
+  await waitFor(() => expect(target).toHaveFocus());
+  if (!touch) {
+    await userEvent.keyboard(" again");
+    expect(composerValue(input)).toBe("Plan again");
+  }
+  expect(store.setThreadProject).not.toHaveBeenCalled();
+  expect(api.saveWakeSchedule).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("offers project creation with no projects and removal for a member from /project", async () => {
+  const { fill, update, store } = mount({ projectsByAgent: {} }, true);
+  const create = vi.fn();
+  window.addEventListener("mono-agent:project-settings", create);
+  try {
+    await fill("/project");
+    await userEvent.keyboard("{Enter}");
+    const add = await screen.findByRole("menuitem", { name: "New project from this chat" });
+    const label = within(add).getByText("New project from this chat");
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(screen.getByText("No projects yet")).toBeVisible();
+    expect(screen.getByText("Add to project")).toHaveClass("conversation-menu-label");
+    expect(screen.queryByText("Remove from project")).toBeNull();
+    await capture("project-empty");
+    await userEvent.click(add);
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { mode: "create", sourceId: owner.sourceId, threadId: selected.id } }));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    if (shots) await commands.parkPointer();
+    update({ selectedThread: { ...selected, projectId: "spring" }, projectsByAgent: { garden: [project("spring", "garden", { name: "Spring planting" })] } });
+    await fill("/project");
+    await userEvent.keyboard("{Enter}");
+    const remove = await screen.findByRole("menuitem", { name: "Remove from project" });
+    expect(screen.getByText("Move to project")).toHaveClass("conversation-menu-label");
+    expect(screen.getByRole("separator")).toBeVisible();
+    await capture("project-member");
+    await userEvent.click(remove);
+    expect(store.setThreadProject).toHaveBeenCalledExactlyOnceWith(selected.id, null);
+    expect(store.sendSubmission).not.toHaveBeenCalled();
+  } finally { window.removeEventListener("mono-agent:project-settings", create); }
+});
+
 it("closes the project picker on a switch rather than editing another conversation", async () => {
   const { fill, update, store } = mount({}, true);
   await fill("/project");
@@ -988,10 +1102,20 @@ it("closes the project picker on a switch rather than editing another conversati
 });
 
 it("keeps header commands disabled without a conversation", async () => {
-  const { fill, input, store } = mount({ selectedThread: null, selectedThreadId: null }, true);
+  const { fill, input, store } = mount({ ...permissions(), selectedThread: null, selectedThreadId: null }, true);
+  await fill("/");
+  const list = screen.getByRole("listbox");
+  const notice = within(list).getByText("Available after the first message");
+  expect(notice.previousElementSibling).toHaveTextContent("New conversation");
+  expect(notice.nextElementSibling).toHaveTextContent("Rename conversation");
+  expect(within(list).getAllByRole("option").slice(-4).every(row => row.getAttribute("aria-describedby") === notice.id)).toBe(true);
+  await capture("all-new");
+  list.scrollTop = list.scrollHeight;
+  await waitFor(() => expect(list).toHaveAttribute("data-overflow-start", "true"));
+  await capture("all-new-end");
   for (const command of ["/copy-ref", "/rename", "/schedule", "/project"]) {
     await fill(command);
-    expect(screen.getByRole("option")).toHaveTextContent("Select a conversation first");
+    expect(screen.getByRole("option")).toHaveTextContent("Available after the first message");
     await userEvent.keyboard("{Enter}");
     expect(composerValue(input)).toBe(command);
   }
@@ -1015,12 +1139,77 @@ it("shows the complete command list from tools, with scrolling and running guard
       expect(within(list).getAllByRole("option")).toHaveLength(running ? 18 : 17);
       expect(list).toHaveAttribute("data-overflow-end", "true");
       expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
+      expect(list.querySelectorAll(".composer-trigger-divider").length).toBeGreaterThanOrEqual(4);
+      expect(list.querySelector('[data-command-icon="pencil"]')).toBeInTheDocument();
+      expect(list.querySelector('[data-command-icon="expand"]')).toBeInTheDocument();
+      if (running) {
+        expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Context usage");
+        expect(within(list).getByText("Available after this response").nextElementSibling).toHaveTextContent("Choose model");
+      }
+      // The next partial row under the fade should hint at a scroll, not a blank edge.
+      const edge = list.getBoundingClientRect().bottom;
+      expect(within(list).getAllByRole("option").some(row => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.top < edge - 10 && bounds.bottom > edge;
+      })).toBe(true);
       const name = running ? "all-running" : "all";
       await capture(name);
       list.scrollTop = list.scrollHeight;
       await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
+      expect(list).toHaveAttribute("data-overflow-start", "true");
       await capture(`${name}-end`);
     }
     expect(store.sendSubmission).not.toHaveBeenCalled();
   } finally { fixture.restore(); }
+});
+
+it("keeps pen pans armed until an outside release", async () => {
+  const { fill, store } = mount({}, true);
+  await fill("/model son");
+  const outside = document.querySelector<HTMLElement>(".thread-viewport")!;
+  const pen = { pointerType: "pen", pointerId: 9 };
+  fireEvent.pointerDown(outside, pen);
+  fireEvent.pointerCancel(outside, pen);
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Sonnet");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  fireEvent.pointerDown(outside, pen);
+  expect(screen.getByRole("listbox")).toBeVisible();
+  fireEvent.pointerUp(outside, pen);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(store.setModel).not.toHaveBeenCalled();
+});
+
+it("moves a single active choice only on mouse movement, then follows keyboard navigation", async () => {
+  const { fill, input, store } = mount(permissions(), true);
+  await fill("/");
+  const list = screen.getByRole("listbox");
+  const effort = screen.getByRole("option", { name: /Reasoning effort/u });
+  fireEvent.mouseEnter(effort);
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Choose model");
+  fireEvent.mouseMove(effort);
+  expect(screen.getByRole("option", { selected: true })).toBe(effort);
+  expect(input).toHaveAttribute("aria-activedescendant", effort.id);
+  await userEvent.keyboard("{ArrowDown}");
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Context window");
+  await userEvent.keyboard("{ArrowDown>9/}");
+  expect(list).toHaveAttribute("data-overflow-start", "true");
+  expect(list).toHaveAttribute("data-overflow-end", "true");
+  await userEvent.keyboard("{ArrowUp>4/}");
+  expect(screen.getByRole("option", { selected: true }).getBoundingClientRect().top).toBeGreaterThanOrEqual(list.getBoundingClientRect().top + 27);
+  fireEvent.mouseMove(effort);
+  await userEvent.keyboard("{Enter}");
+  expect(screen.getByRole("listbox", { name: "Reasoning effort" })).toBeVisible();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("filters grouped commands without dividers and shows the typed /wake alias", async () => {
+  const { fill, store } = mount(permissions(), true);
+  for (const query of ["co", "re", "wake"]) {
+    await fill(`/${query}`);
+    const list = screen.getByRole("listbox");
+    expect(list.querySelector(".composer-trigger-divider")).toBeNull();
+    if (query === "wake") expect(list.querySelector("kbd")).toHaveTextContent("/wake");
+    await capture(`filter-${query}`);
+  }
+  expect(store.sendSubmission).not.toHaveBeenCalled();
 });

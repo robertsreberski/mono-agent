@@ -49,7 +49,7 @@ export function useAgentEntry(settled: boolean, manual: ReturnType<typeof useCon
     setChanged(mode === "on" ? undefined : "computer"); // On has a persistent chip.
   };
   const label = changed === "browser" && browsing ? `Browser access: ${browsing.on ? "Auto" : "Off"}`
-    : changed === "computer" && manual && !manual.on ? `Desktop control: ${manual.state === "default" ? "Auto" : "Off"}` : undefined;
+    : changed === "computer" && manual && !manual.on ? `Desktop control: ${manual.state === "default" ? "Auto" : "Off for new messages"}` : undefined;
   const feedback = label && <div className="composer-route-feedback" role="status">{label}</div>;
   return { menu, chooseBrowser, chooseComputer, feedback, automatic: !!desktop,
     browser: browsing && { auto: browsing.on, chrome, queueOff } };

@@ -48,6 +48,7 @@ export interface CommandArgument {
   readonly availability?: SkillInfo["availability"];
 }
 export interface ConversationActions {
+  readonly copyFeedback?: string;
   copyReference(): void;
   rename(): void;
   schedule(): void;
@@ -67,6 +68,7 @@ export interface CommandActions {
   browse(): void;
 }
 interface Definition {
+  readonly group: "settings" | "run" | "compose" | "access" | "conversation";
   readonly id: CommandId;
   readonly label: string;
   readonly aliases: readonly string[];
@@ -147,9 +149,9 @@ function referenceArguments(ctx: CommandContext, query: string): CommandArgument
     }));
 }
 
-const upload = (ctx: CommandContext): Availability => !ctx.canUpload ? { disabled: "Uploads aren’t available here" }
+const upload = (ctx: CommandContext): Availability => !ctx.canUpload ? { disabled: "Uploads aren't available in this conversation" }
   : ctx.voiceBusy ? { disabled: "Finish recording first" } : "enabled";
-const conversation = (ctx: CommandContext): Availability => ctx.conversation ? "enabled" : { disabled: "Select a conversation first" };
+const conversation = (ctx: CommandContext): Availability => ctx.conversation ? "enabled" : { disabled: "Available after the first message" };
 
 // Access choices accept only a literal value or prefix. Fuzzy matches must
 // never turn a misspelt Off into a grant, or a disabled On into another mode.
@@ -157,11 +159,11 @@ function browserArguments({ browser }: CommandContext, query: string): CommandAr
   if (!browser) return [];
   return [
     { value: "auto", label: "Auto", current: browser.auto, detail: browser.chrome
-      ? "The agent can browse when needed. Connected Chrome can use your sign-ins."
-      : "The agent can browse when needed, without your sign-ins." },
+      ? "The agent can browse when needed. Connected Chrome can use your sign‑ins."
+      : "The agent can browse when needed, without your sign‑ins." },
     { value: "off", label: "Off", current: !browser.auto, detail: browser.queueOff
-      ? "Stop browsing now and block it for queued and future messages."
-      : "Stop browsing now and block it for future messages." },
+      ? "Stops the agent's browsing now and blocks it for queued and new messages."
+      : "Stops the agent's browsing now and blocks it for new messages." },
   ].filter(row => row.value.startsWith(normalize(query)));
 }
 function computerArguments({ computer }: CommandContext, query: string): CommandArgument[] {
@@ -169,71 +171,74 @@ function computerArguments({ computer }: CommandContext, query: string): Command
   const { state, automatic, problem } = computer;
   const items: CommandArgument[] = [
     { value: "on", label: "On · Use Computer", current: state === "on", disabled: problem,
-      detail: "Let the agent see and control this desktop. Send is blocked if it’s unavailable." },
-    { value: "off", label: "Off", current: state === "off", detail: "Block desktop control for new messages, not the current response." },
+      detail: "The agent can see and control this desktop. You can't send while it's unavailable." },
+    { value: "off", label: "Off", current: state === "off", detail: "Blocks desktop control for new messages. Doesn't stop the current response." },
   ];
-  if (automatic) items.push({ value: "auto", label: "Auto", current: state === "default", disabled: problem,
-    detail: "Let the agent start desktop control when needed." });
+  if (automatic) items.unshift({ value: "auto", label: "Auto", current: state === "default", disabled: problem,
+    detail: "The agent can start desktop control when it's needed." });
   return items.filter(row => row.value.startsWith(normalize(query)));
 }
 
 const slash = { surfaces: ["composer"], triggers: ["/"], aliases: [] } as const;
 export const newConversation: Definition = {
-  ...slash, id: "new", label: "New conversation", icon: "new", syntax: "Start a clean conversation", surfaces: ["composer", "palette"],
+  ...slash, group: "conversation", id: "new", label: "New conversation", icon: "new", syntax: "Start a clean conversation", surfaces: ["composer", "palette"],
   availability: ctx => !ctx.canCreate ? { disabled: "Send or remove attachments, quote or recording first" } : idle(ctx),
   execute: actions => actions.create(),
 };
 
 export const renameConversation: Definition = {
-  ...slash, id: "rename", label: "Rename conversation", icon: "threads", syntax: "Edit the title in the header", surfaces: ["composer", "palette"],
+  ...slash, group: "conversation", id: "rename", label: "Rename conversation", icon: "pencil", syntax: "Edit the title in the header", surfaces: ["composer", "palette"],
   availability: conversation, execute: actions => actions.conversation?.rename(),
 };
 
 export const commands: readonly Definition[] = [
-  { ...slash, id: "model", label: "Choose model", aliases: ["route"], icon: "spark", syntax: "Type a name to filter, e.g. /model sonnet",
+  { ...slash, group: "settings", id: "model", label: "Choose model", aliases: ["route"], icon: "spark", syntax: "Type a name to filter, e.g. /model sonnet",
     availability: route, arguments: modelArguments, execute: (actions, arg) => actions.route("model", arg) },
-  { ...slash, id: "effort", label: "Reasoning effort", aliases: ["thinking"], icon: "bulb", syntax: "Type a name to filter, e.g. /effort high",
+  { ...slash, group: "settings", id: "effort", label: "Reasoning effort", aliases: ["thinking"], icon: "bulb", syntax: "Type a name to filter, e.g. /effort high",
     availability: ctx => route(ctx) !== "enabled" ? route(ctx) : selected(ctx)?.efforts.length ? "enabled" : { disabled: "Not supported by this model" },
     arguments: effortArguments, execute: (actions, arg) => actions.route("effort", arg) },
-  { ...slash, id: "context", label: "Context usage", icon: "activity", syntax: "View tokens and cost",
-    availability: ctx => ctx.hasContext ? "enabled" : "hidden", execute: actions => actions.context() },
-  { ...slash, id: "window", label: "Context window", icon: "desktop", syntax: "Choose Standard or 1M",
+  { ...slash, group: "settings", id: "window", label: "Context window", icon: "expand", syntax: "Choose Standard or 1M",
     availability: ctx => !selected(ctx)?.supportsContext1M ? "hidden" : idle(ctx),
     arguments: (ctx, query) => ranked(["Standard", "1M"], query, label => [label]).map(label => ({
       label, value: label, detail: "", current: !!ctx.context1M === (label === "1M"),
     })), execute: (actions, arg) => actions.route("window", arg) },
-  { ...slash, id: "reset", label: "Reset to agent default", icon: "restore", syntax: "Back to the agent's own settings",
+  { ...slash, group: "settings", id: "reset", label: "Reset to agent default", icon: "restore", syntax: "Back to the agent's own settings",
     availability: ctx => ctx.hasOverride ? idle(ctx) : "hidden", execute: actions => actions.route("reset") },
-  { ...slash, id: "compact", label: "Compact context", icon: "refresh", syntax: "Summarize earlier turns",
+
+  { ...slash, group: "run", id: "context", label: "Context usage", icon: "activity", syntax: "View tokens and cost",
+    availability: ctx => ctx.hasContext ? "enabled" : "hidden", execute: actions => actions.context() },
+  { ...slash, group: "run", id: "compact", label: "Compact context", icon: "refresh", syntax: "Summarize earlier turns",
     availability: ctx => ctx.canCompact ? idle(ctx) : "hidden", execute: actions => actions.compact() },
-  { ...slash, id: "stop", label: "Stop response", icon: "stop", syntax: "Cancel the current agent run",
+  { ...slash, group: "run", id: "stop", label: "Stop response", icon: "stop", syntax: "Cancel the current agent run",
     availability: ctx => !ctx.running ? "hidden" : ctx.voiceBusy ? { disabled: "Finish recording first" } : "enabled",
     execute: actions => actions.stop() },
-  newConversation,
-  { ...slash, id: "voice", label: "Record audio", icon: "mic", syntax: "Start a voice note without sending",
+
+  { ...slash, group: "compose", id: "attach", label: "Upload files", icon: "file", syntax: "Choose one or more files",
+    availability: upload, execute: actions => actions.attach() },
+  { ...slash, group: "compose", id: "voice", label: "Record audio", icon: "mic", syntax: "Start a voice note without sending",
     availability: ctx => upload(ctx) !== "enabled" ? upload(ctx) : ctx.recordingBlocked ? { disabled: ctx.recordingBlocked } : "enabled",
     execute: actions => actions.voice() },
-  { ...slash, id: "attach", label: "Upload files", icon: "file", syntax: "Choose one or more files",
-    availability: upload, execute: actions => actions.attach() },
-  { ...slash, id: "browser", label: "Browser access", icon: "globe", syntax: "Choose Auto or Off for this chat",
-    availability: ctx => ctx.browser ? "enabled" : "hidden", arguments: browserArguments,
-    execute: (actions, arg) => { if (arg?.value === "auto" || arg?.value === "off") actions.browser(arg.value); } },
-  { ...slash, id: "computer", label: "Desktop control", icon: "desktop", syntax: "Choose access for new messages",
-    availability: ctx => !ctx.computer ? "hidden" : ctx.computer.problem && ctx.computer.state !== "on"
-      ? { disabled: ctx.computer.problem } : "enabled", arguments: computerArguments,
-    execute: (actions, arg) => { if (arg?.value === "on" || arg?.value === "off" || arg?.value === "auto") actions.computer(arg.value); } },
-  { ...slash, id: "skill", label: "Browse skills", icon: "book", syntax: "Or type $ and a skill name", triggers: ["/", "$"],
+  { ...slash, group: "compose", id: "skill", label: "Browse skills", icon: "book", syntax: "Or type $ and a skill name", triggers: ["/", "$"],
     availability: ctx => ctx.voiceBusy ? { disabled: "Finish recording first" } : "enabled",
     execute: actions => actions.browse() },
-  { ...slash, id: "reference", label: "Reference conversation", icon: "threads", syntax: "Or type @ and a title", triggers: ["/", "@"],
+  { ...slash, group: "compose", id: "reference", label: "Reference conversation", icon: "threads", syntax: "Or type @ and a title", triggers: ["/", "@"],
     availability: () => "enabled", arguments: referenceArguments, execute: () => { /* insertion is the action */ } },
-  { ...slash, id: "copy-ref", label: "Copy reference", icon: "copy", syntax: "Copy this chat’s reference for a draft",
-    availability: conversation, execute: actions => actions.conversation?.copyReference() },
+
+  { ...slash, group: "access", id: "browser", label: "Browser access", icon: "globe", syntax: "Choose Auto or Off for this chat",
+    availability: ctx => ctx.browser ? "enabled" : "hidden", arguments: browserArguments,
+    execute: (actions, arg) => { if (arg?.value === "auto" || arg?.value === "off") actions.browser(arg.value); } },
+  { ...slash, group: "access", id: "computer", label: "Desktop control", icon: "desktop", syntax: "Choose On, Auto or Off for new messages",
+    availability: ctx => ctx.computer ? "enabled" : "hidden", arguments: computerArguments,
+    execute: (actions, arg) => { if (arg?.value === "on" || arg?.value === "off" || arg?.value === "auto") actions.computer(arg.value); } },
+
+  newConversation,
   renameConversation,
-  { ...slash, id: "schedule", aliases: ["wake"], label: "Wake-up schedule", icon: "clock", syntax: "Open the schedule editor · /wake",
-    availability: ctx => ctx.conversation?.schedule === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.schedule() },
-  { ...slash, id: "project", label: "Choose project", icon: "folder", syntax: "Add or move this conversation",
+  { ...slash, group: "conversation", id: "project", label: "Choose project", icon: "folder", syntax: "Add or move this conversation",
     availability: conversation, execute: actions => actions.conversation?.project() },
+  { ...slash, group: "conversation", id: "schedule", aliases: ["wake"], label: "Wake-up schedule", icon: "clock", syntax: "Set when this conversation wakes up",
+    availability: ctx => ctx.conversation?.schedule === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.schedule() },
+  { ...slash, group: "conversation", id: "copy-ref", label: "Copy reference", icon: "copy", syntax: "Copy a reference to paste into another conversation",
+    availability: conversation, execute: actions => actions.conversation?.copyReference() },
 ];
 
 export interface ComposerQuery extends ComposerRange {
@@ -293,8 +298,10 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
       return [{ command, id: command.id, label: command.label, detail: command.syntax,
         disabled: state === "enabled" ? undefined : state.disabled }];
     });
-    const first = rows.find(row => !row.disabled);
     const notice = rows.find((row, i) => row.disabled && rows.some((other, j) => i !== j && other.disabled === row.disabled))?.disabled;
+    // Keep a shared reason next to the rows it describes, not above unrelated actions.
+    if (notice) rows.sort((a, b) => Number(a.disabled === notice) - Number(b.disabled === notice));
+    const first = rows.find(row => !row.disabled);
     // Contains and subsequence hits can still be picked with arrows or a tap.
     return { rows, notice, requirePick: !!first && !fields(first.command).some(field => score(field, normalize(input.query)) <= 2) };
   }
@@ -319,8 +326,8 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
   if (access) {
     if (!notice && !rows.length) notice = `No access option matches “${input.query.trim()}”`;
     if (!notice && command.id === "computer") notice = ctx.computer?.problem
-      ?? "New messages in this chat · Desktop configured";
-    if (!notice) notice = "Browser access for this chat";
+      ?? "Desktop control for new messages · resets when you reload";
+    if (!notice) notice = "Browser access in this chat · resets when you reload";
     return { rows, notice, requirePick: rows.length > 1 || !input.query.trim() };
   }
   if (!notice && command.id === "model") {

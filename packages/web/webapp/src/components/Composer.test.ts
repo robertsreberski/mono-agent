@@ -52,6 +52,19 @@ describe("composer registry", () => {
     expect(show("/new").requirePick).toBe(false);
     expect(show("/conv").requirePick).toBe(false);
   });
+  it("groups commands and moves shared unavailability reasons behind usable actions", () => {
+    expect(commands.map(command => command.id)).toEqual([
+      "model", "effort", "window", "reset", "context", "compact", "stop", "attach", "voice", "skill", "reference",
+      "browser", "computer", "new", "rename", "project", "schedule", "copy-ref",
+    ]);
+    const fresh = show("/");
+    expect(fresh.notice).toBe("Available after the first message");
+    expect(fresh.rows.slice(-4).map(row => row.id)).toEqual(["rename", "project", "schedule", "copy-ref"]);
+    const running = show("/", { running: true, conversation: { schedule: true } });
+    expect(running.rows[0]?.id).toBe("context");
+    expect(running.rows.slice(-6).map(row => row.id)).toEqual(["model", "effort", "window", "reset", "compact", "new"]);
+    expect(running.rows.slice(0, -6).every(row => !row.disabled)).toBe(true);
+  });
   it("guards the composer independently of palette availability", () => {
     expect(commands.filter(row => row.surfaces.includes("palette")).map(row => row.id)).toEqual(["new", "rename"]);
     const { rows: running, notice } = show("/", { running: true });
@@ -81,7 +94,7 @@ describe("composer registry", () => {
     expect(confirmedSuggestion(eligible, ctx.scope, input, id)?.command.id).toBe(id);
     expect(confirmedSuggestion(eligible, "another", input, id)).toBeUndefined();
     expect(confirmedSuggestion(ctx, ctx.scope, input, id)).toBeUndefined();
-    expect(suggestions(ctx, input).rows[0]?.disabled).toBe("Select a conversation first");
+    expect(suggestions(ctx, input).rows[0]?.disabled).toBe("Available after the first message");
     if (id === "schedule") expect(show(`/${name}`, { conversation: { schedule: false } }).rows).toEqual([]);
   });
   it("only offers supported access values and rechecks them before execution", () => {
@@ -100,10 +113,18 @@ describe("composer registry", () => {
     expect(show("/browser shared", access).rows).toEqual([]);
     expect(show("/computer o", access).requirePick).toBe(true);
     expect(show("/computer auto", { computer: { ...computer, automatic: false } }).rows).toEqual([]);
-    expect(show("/browser auto", access).rows[0]?.detail).toContain("sign-ins");
+    expect(show("/browser off", access).rows[0]?.detail).toBe("Stops the agent's browsing now and blocks it for queued and new messages.");
+    expect(show("/browser auto", access).rows[0]?.detail).toContain("sign‑ins");
     const problem = "Agent offline";
     const offline = { ...ctx, computer: { ...computer, problem } };
-    expect(show("/computer", offline).rows[0]?.disabled).toBe(problem);
+    expect(show("/computer", offline).rows[0]?.disabled).toBeUndefined();
+    for (const reason of [problem, "Console disconnected", "Desktop control isn’t configured"]) {
+      const unavailable = { ...access, computer: { ...computer, problem: reason } };
+      expect(show("/computer ", unavailable)).toMatchObject({ notice: reason, rows: [
+        { id: "computer:auto", disabled: reason }, { id: "computer:on", disabled: reason }, { id: "computer:off", disabled: undefined },
+      ] });
+      expect(confirmedSuggestion(unavailable, ctx.scope, detect("/computer off")!, "computer:off")).toBeDefined();
+    }
     expect(confirmedSuggestion(offline, ctx.scope, detect("/computer on")!, "computer:on")).toBeUndefined();
     expect(show("/computer off", { computer: { ...computer, state: "on", problem } }).rows[0]?.disabled).toBeUndefined();
   });

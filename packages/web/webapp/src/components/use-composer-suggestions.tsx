@@ -184,5 +184,5 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   };
   return { pending, dismiss, openMenu, localEdit, confirmEnter, onKeyDown, setComposing, aria,
     popover: visible && <ComposerTriggerPopover id={id} query={query} rows={rows} active={activeIndex} notice={notice}
-      confirm={confirm} dismiss={dismissToken} hide={() => setEditing(undefined)} /> };
+      highlight={id => setHighlight({ key, id })} confirm={confirm} dismiss={dismissToken} hide={() => setEditing(undefined)} /> };
 }

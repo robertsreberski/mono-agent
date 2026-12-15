@@ -7,6 +7,7 @@ import { Menu } from "@base-ui/react/menu";
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { type ConnectionState, useConsoleStore } from "../console-store";
 import { copyTextWithFallback } from "../clipboard";
+import { findComposerInput } from "../composer-input";
 import { composerDraftKey } from "../composer-draft";
 import { ContextDisplay } from "./assistant-ui/ContextDisplay";
 import { ManualCompactionMarker } from "./ManualCompactionMarker";
@@ -157,29 +158,37 @@ export function ConnectionBanner({ connection }: { readonly connection: Connecti
 
 type CopyReference = {
   readonly copy: () => void;
+  readonly copyFromComposer: () => void;
+  readonly fromComposer: boolean;
   readonly feedback: "Copied" | "Copy failed" | null;
 };
 
 function useCopyReference(threadId: string | null): CopyReference | null {
-  const [result, setResult] = useState<{ id: string; feedback: CopyReference["feedback"] } | null>(null);
+  const [result, setResult] = useState<{ id: string; fromComposer: boolean; feedback: CopyReference["feedback"] } | null>(null);
   useEffect(() => {
     if (!result) return;
     const timer = window.setTimeout(() => setResult(null), 2000);
     return () => window.clearTimeout(timer);
   }, [result]);
   if (!threadId) return null;
+  const copy = (fromComposer: boolean) => {
+    void copyTextWithFallback(`web:${threadId}`).then(
+      () => setResult({ id: threadId, fromComposer, feedback: "Copied" }),
+      () => setResult({ id: threadId, fromComposer, feedback: "Copy failed" }),
+    );
+  };
   return {
     feedback: result?.id === threadId ? result.feedback : null,
-    copy: () => {
-      void copyTextWithFallback(`web:${threadId}`).then(
-        () => setResult({ id: threadId, feedback: "Copied" }),
-        () => setResult({ id: threadId, feedback: "Copy failed" }),
-      );
-    },
+    fromComposer: result?.id === threadId && result.fromComposer,
+    copy: () => copy(false),
+    copyFromComposer: () => copy(true),
   };
 }
 
-function ConversationTitle({ reference, renameRef }: { readonly reference: CopyReference | null; readonly renameRef: Ref<HTMLButtonElement> }) {
+// Returning focus should not open a software keyboard on phones.
+const commandFocusTarget = () => window.matchMedia("(pointer: fine)").matches ? findComposerInput()?.element : undefined;
+
+function ConversationTitle({ reference, renameRef }: { readonly reference: CopyReference | null; readonly renameRef: Ref<() => void> }) {
   const {
     selectedThread,
     renameThread,
@@ -187,7 +196,17 @@ function ConversationTitle({ reference, renameRef }: { readonly reference: CopyR
     creatingThread,
     selectionError,
   } = useConsoleStore();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<"header" | "composer" | false>(false);
+  useImperativeHandle(renameRef, () => () => {
+    if (selectedThread && !selectionLoading) setEditing("composer");
+  });
+  const returnFocus = useRef<HTMLElement | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!editing) {
+      returnFocus.current?.focus({ preventScroll: true });
+      returnFocus.current = undefined;
+    }
+  }, [editing]);
   const [title, setTitle] = useState(selectedThread?.title ?? "New conversation");
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -227,10 +246,14 @@ function ConversationTitle({ reference, renameRef }: { readonly reference: CopyR
           className="title-input"
           value={title}
           onChange={(event) => setTitle(event.target.value)}
-          onBlur={commit}
+          onBlur={event => {
+            if (editing === "composer" && !event.relatedTarget) returnFocus.current = commandFocusTarget();
+            commit();
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
             if (event.key === "Escape") {
+              if (editing === "composer") returnFocus.current = commandFocusTarget();
               setTitle(selectedThread.title);
               setEditing(false);
             }
@@ -247,9 +270,8 @@ function ConversationTitle({ reference, renameRef }: { readonly reference: CopyR
     <div className="conversation-title-group">
       <button
         type="button"
-        ref={renameRef}
         className="conversation-title"
-        onClick={() => selectedThread && setEditing(true)}
+        onClick={() => selectedThread && setEditing("header")}
         disabled={!selectedThread || selectionLoading}
         title={selectedThread ? "Rename conversation" : undefined}
       >
@@ -384,6 +406,7 @@ function ConversationActions({ reference, openRef }: {
   // A change of selection closes the panel instead of retargeting it.
   const [panel, setPanel] = useState<{ thread: string; kind: ConversationPanel }>();
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const {
     selectedThread,
     selectedAgent,
@@ -399,13 +422,14 @@ function ConversationActions({ reference, openRef }: {
   useEffect(() => {
     if (panel && panel.thread !== selectedThreadId) setPanel(undefined);
   }, [panel, selectedThreadId]);
-  const open = (kind: ConversationPanel) => {
+  const open = (kind: ConversationPanel, fromComposer = false) => {
     if (!selectedThread) return;
     if (kind === "schedule" && selectedThread.trigger !== undefined) return;
     if (kind !== "schedule") void loadProjects(selectedThread.sourceId).catch(() => undefined);
+    returnFocusRef.current = (fromComposer && commandFocusTarget()) || actionsTriggerRef.current;
     setPanel({ thread: selectedThread.id, kind });
   };
-  useImperativeHandle(openRef, () => open);
+  useImperativeHandle(openRef, () => kind => open(kind, true));
   const active = panel?.thread === selectedThreadId ? panel.kind : undefined;
   if (selectedThread === null) return null;
   const archived = selectedThread.archivedAt !== null;
@@ -418,6 +442,30 @@ function ConversationActions({ reference, openRef }: {
     ? null
     : (projectsByAgent[selectedThread.sourceId] ?? []).find((project) => project.id === memberProjectId)?.name ?? null;
 
+  const projectActions = <>
+    <Menu.Item
+      className="conversation-menu-item is-accent"
+      onClick={() => {
+        window.dispatchEvent(new CustomEvent("mono-agent:project-settings", {
+          detail: { mode: "create", sourceId: selectedThread.sourceId, threadId: selectedThread.id },
+        }));
+      }}
+    >
+      <Icon name="new" size={16} />
+      <span>New project from this chat</span>
+    </Menu.Item>
+    {memberProjectId !== null && (
+      <Menu.Item
+        className="conversation-menu-item"
+        onClick={() => {
+          void setThreadProject(selectedThread.id, null).catch(() => undefined);
+        }}
+      >
+        <Icon name="close" size={16} />
+        <span>Remove from project</span>
+      </Menu.Item>
+    )}
+  </>;
   const projectLabel = memberProjectId === null ? "Add to project" : "Move to project";
   const projects = <ProjectPickerItems threadId={selectedThread.id} sourceId={selectedThread.sourceId} currentProjectId={memberProjectId} />;
   return (
@@ -438,10 +486,12 @@ function ConversationActions({ reference, openRef }: {
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="conversation-menu-positioner" side="bottom" align="end" sideOffset={5}>
-          {active === "project" ? <Menu.Popup className="conversation-menu-popup conversation-project-picker" aria-label={projectLabel}>
-            <div className="conversation-menu-empty">{projectLabel}</div>
+          {active === "project" ? <Menu.Popup className="conversation-menu-popup conversation-project-picker" aria-label={projectLabel} finalFocus={returnFocusRef}>
+            <div className="conversation-menu-label">{projectLabel}</div>
             {projects}
-          </Menu.Popup> : <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions">
+            <Menu.Separator className="tag-menu-separator" />
+            {projectActions}
+          </Menu.Popup> : <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions" finalFocus={returnFocusRef}>
             {/* The drawer's menu: one "project" row with where the chat is now
                 as its hint, the list beneath it, and a new project made from
                 this chat. */}
@@ -462,28 +512,7 @@ function ConversationActions({ reference, openRef }: {
                 </Menu.Positioner>
               </Menu.Portal>
             </Menu.SubmenuRoot>
-            <Menu.Item
-              className="conversation-menu-item is-accent"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent("mono-agent:project-settings", {
-                  detail: { mode: "create", sourceId: selectedThread.sourceId, threadId: selectedThread.id },
-                }));
-              }}
-            >
-              <Icon name="new" size={16} />
-              <span>New project from this chat</span>
-            </Menu.Item>
-            {memberProjectId !== null && (
-              <Menu.Item
-                className="conversation-menu-item"
-                onClick={() => {
-                  void setThreadProject(selectedThread.id, null).catch(() => undefined);
-                }}
-              >
-                <Icon name="close" size={16} />
-                <span>Remove from project</span>
-              </Menu.Item>
-            )}
+            {projectActions}
             {selectedThread.trigger === undefined && <Menu.Item className="conversation-menu-item is-wake"
               onClick={() => open("schedule")}>
               <Icon name="clock" size={16} />
@@ -537,7 +566,7 @@ function ConversationActions({ reference, openRef }: {
     </Menu.Root>
     <PdfExportNotice state={pdfExport.state} onDismiss={pdfExport.dismiss} />
     {active === "schedule" && <WakeScheduleEditor key={selectedThread.id} thread={selectedThread}
-      supportsManualCompaction={selectedAgent?.supportsManualCompaction === true} returnFocusRef={actionsTriggerRef} onClose={() => setPanel(undefined)} />}
+      supportsManualCompaction={selectedAgent?.supportsManualCompaction === true} returnFocusRef={returnFocusRef} onClose={() => setPanel(undefined)} />}
     </>
   );
 }
@@ -632,7 +661,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
   const runtimeThreadId = useAuiState((state) =>
     (state.thread.extras as { selectedThreadId?: string | null } | undefined)?.selectedThreadId ?? null);
   const { viewportRef, contentRef } = useConversationBottomFollow(runtimeThreadId);
-  const renameRef = useRef<HTMLButtonElement>(null);
+  const renameRef = useRef<() => void>(null);
   const openRef = useRef<(panel: ConversationPanel) => void>(null);
   const reference = useCopyReference(selectionLoading || creatingThread || selectionError !== null
     ? null : selectedThread?.id ?? null);
@@ -682,7 +711,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           <div className="chat-title-row">
             <ConversationTitle reference={reference} renameRef={renameRef} />
             <span className="sr-only" role="status" aria-live="polite">
-              {reference?.feedback === "Copied" ? "Reference copied" : reference?.feedback}
+              {reference?.fromComposer ? null : reference?.feedback === "Copied" ? "Reference copied" : reference?.feedback}
             </span>
             <span className={`chat-status is-${statusTone}`}>
               <i />
@@ -787,8 +816,10 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                   <Composer
                     key={composerDraftKey(selectedAgent?.sourceId ?? null, selectedThreadId) ?? "no-agent"}
                     conversation={reference ? {
-                      copyReference: reference.copy,
-                      rename: () => renameRef.current?.click(),
+                      copyReference: reference.copyFromComposer,
+                      copyFeedback: reference.fromComposer
+                        ? reference.feedback === "Copied" ? "Reference copied" : "Couldn't copy the reference" : undefined,
+                      rename: () => renameRef.current?.(),
                       schedule: () => openRef.current?.("schedule"),
                       project: () => openRef.current?.("project"),
                     } : undefined}

@@ -1125,11 +1125,14 @@ keeps the surrounding draft and never sends it.
   desktop access for new messages; use the separate **Stop** control for
   the current response. `/computer auto` restores agent-initiated access
   where supported. Ambiguous `/computer o` requires an explicit choice.
+  Browser and desktop preferences apply to this chat in this window and reset
+  on reload. Repeating Auto does not prevent a later Off from revoking a send
+  already in progress.
 - `/copy-ref` copies the current conversation’s `web:` reference, with the
   same header feedback. `/rename` edits its title. `/schedule` (or `/wake`)
   opens the wake-up editor; set the time there and choose **Save**.
-  `/project` opens the conversation’s project picker. These actions require
-  a selected conversation.
+  `/project` opens the conversation’s project picker to join, create or leave
+  a project. These actions become available after the first message.
 - Type `@` after whitespace or at the start of a line (or use `/reference`)
   to search other loaded conversations by title, most recent first. Use
   `web:` or at least eight hex digits to match an ID prefix. Enter accepts
