@@ -235,7 +235,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
     browser: access.browser,
     computer: computer.choice && { state: computer.choice.state, automatic: access.automatic, problem: computer.reason },
     conversation: conversation && selectedThread?.id === selectedThreadId && selectedThread?.sourceId === selectedAgentId
-      ? { schedule: selectedThread.trigger === undefined } : undefined,
+      ? { schedule: selectedThread.trigger === undefined, project: !selectedThread.parentThreadId } : undefined,
     canCreate: ready && !store.creatingThread && !voiceBusy && !review && !quote && !attachmentCount
       && !unattachedRecording && !incompleteRecording && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked && !adapter?.publishing(),
     hasContext: !!run?.usage, canCompact: !!run?.compactThreadId, compacting: compacting || !!display?.busy,

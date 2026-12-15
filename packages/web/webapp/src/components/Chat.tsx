@@ -430,6 +430,8 @@ function ConversationActions({ reference, openRef }: {
   const open = (kind: ConversationPanel, fromComposer = false) => {
     if (!selectedThread) return;
     if (kind === "schedule" && selectedThread.trigger !== undefined) return;
+    // A branch follows its parent's project; the server refuses a separate one.
+    if (kind === "project" && selectedThread.parentThreadId) return;
     if (kind !== "schedule") void loadProjects(selectedThread.sourceId).catch(() => undefined);
     returnFocusRef.current = (fromComposer && commandFocusTarget()) || actionsTriggerRef.current;
     setPanel({ thread: selectedThread.id, kind });

@@ -866,6 +866,23 @@ it("places first-turn branches before the timeline and offers Start after a loca
   expect(await card(row)).toBeVisible();
 });
 
+it("offers the composer’s project command in a parent and not in its branch", async () => {
+  mount([gardens], gardens);
+  await screen.findByText("Branched from Trip planning");
+  const input = () => within(document.querySelector<HTMLElement>(".thread-viewport")!).getByRole("combobox", { name: "Message" });
+  await userEvent.fill(input(), "/copy-ref");
+  expect(await screen.findByRole("option", { name: /Copy reference/ })).toBeVisible();
+  // A branch follows its parent's project, so there is nothing to choose.
+  await userEvent.fill(input(), "/project");
+  await waitFor(() => expect(screen.queryByRole("option", { name: /Copy reference/ })).toBeNull());
+  expect(screen.queryByRole("option", { name: /Choose project/ })).toBeNull();
+  await userEvent.fill(input(), "");
+  act(() => store.selectThread(parent.id));
+  await screen.findByText(/Can we fit in a garden walk/);
+  await userEvent.fill(input(), "/project");
+  expect(await screen.findByRole("option", { name: /Choose project/ })).toBeVisible();
+});
+
 it("only requests an empty first-turn branch with explicit confirmation", async () => {
   const row = child("new", "Branch: Trip planning", { anchorMessageId: undefined, anchorTurnId: undefined, mode: "empty", origin: "user" });
   mount([], { ...parent, messageCount: 0 }, []);
