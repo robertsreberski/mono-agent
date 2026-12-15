@@ -111,7 +111,7 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     if (!row) return;
     const { command, argument } = row;
     const { start, end } = query;
-    const drill = !argument && !!command.arguments;
+    const drill = !argument && !!command.arguments && !command.optionalArgument;
     let replacement = "";
     let target: number | undefined;
     if (drill) replacement = `/${command.id} `;

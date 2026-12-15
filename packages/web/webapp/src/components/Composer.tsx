@@ -36,6 +36,7 @@ import { Icon } from "./Icon";
 import { useRecordedAudio } from "../recorded-audio-context";
 import { ComposerQuotePreview } from "./assistant-ui/Quote";
 import { SkillBrowser } from "./assistant-ui/SkillPicker";
+import { useBranches } from "./Branches";
 
 export interface ComposerRunControls {
   readonly run: ReturnType<typeof useRunControls>;
@@ -60,6 +61,7 @@ function ComposerWithControls(props: ComposerProps) {
 
 function ComposerBody({ runSettings: Settings, notice, run, display, conversation }: ComposerProps & Partial<ComposerRunControls>) {
   const store = useConsoleStore();
+  const branches = useBranches();
   const {
     connection,
     selectedAgent,
@@ -235,7 +237,9 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
     browser: access.browser,
     computer: computer.choice && { state: computer.choice.state, automatic: access.automatic, problem: computer.reason },
     conversation: conversation && selectedThread?.id === selectedThreadId && selectedThread?.sourceId === selectedAgentId
-      ? { schedule: selectedThread.trigger === undefined, project: !selectedThread.parentThreadId } : undefined,
+      ? { schedule: selectedThread.trigger === undefined, project: !selectedThread.parentThreadId,
+        branch: !branches?.create || branches.threadId !== selectedThread.id ? undefined
+          : branches.creating ? "creating" : branches.history ? "ready" : "empty" } : undefined,
     canCreate: ready && !store.creatingThread && !voiceBusy && !review && !quote && !attachmentCount
       && !unattachedRecording && !incompleteRecording && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked && !adapter?.publishing(),
     hasContext: !!run?.usage, canCompact: !!run?.compactThreadId, compacting: compacting || !!display?.busy,
@@ -262,6 +266,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
     inputRef, text: composer.value, selection, context, openCatalog: run?.openCatalog,
     actions: {
       conversation,
+      fork: title => branches?.create?.(undefined, title),
       voice: () => capture?.start(),
       attach: () => picker.current?.click(),
       browser: access.chooseBrowser,

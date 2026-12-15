@@ -4,6 +4,10 @@
 
 - Keep `/`, `$` and `@` suggestions in web chat from shrinking to a single
   row when the phone keyboard opens or shifts.
+- Type `/fork` in web chat to branch the conversation from its latest reply
+  and open the branch, as **Branch conversation** in the conversation menu
+  does. Add a title after it, such as `/fork Plan B`. It waits for the first
+  reply and isn't offered in a branch or an automated conversation.
 - Add `/voice`, `/attach`, `/browser`, `/computer`, `/copy-ref`, `/rename`,
   `/schedule` (also `/wake`) and `/project` to web chat. Change access for
   this conversation without starting a browser or sharing a tab. Show when

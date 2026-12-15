@@ -108,7 +108,7 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
   const name = skills ? "Skills" : query.command === "reference" ? "Conversations"
     : query.command === "model" ? "Models" : query.command === "effort" ? "Reasoning effort"
       : query.command === "window" ? "Context window" : query.command === "browser" ? "Browser access"
-        : query.command === "computer" ? "Desktop control" : "Commands";
+        : query.command === "computer" ? "Desktop control" : query.command === "fork" ? "Branch conversation" : "Commands";
   const grouped = !query.command && !query.query;
   const shared = notice && !query.command ? rows.findIndex(row => row.disabled === notice) : -1;
   const message = <div id={`${id}-notice`} className={rows.length ? "composer-trigger-notice" : "composer-trigger-empty"}>

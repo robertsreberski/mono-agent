@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { commands, confirmedSuggestion, detectComposerQuery, suggestions, type CommandContext } from "../composer-commands";
+import { describe, expect, it, vi } from "vitest";
+import { commands, confirmedSuggestion, detectComposerQuery, suggestions, type CommandActions, type CommandContext } from "../composer-commands";
 import { canUndoRoute } from "./composer-routes";
 
 const efforts = ["Default", "Extra high", "High"].map((name, i) => ({ name, id: ["", "xhigh", "high"][i]! }));
@@ -64,11 +64,11 @@ describe("composer registry", () => {
   it("groups commands and moves shared unavailability reasons behind usable actions", () => {
     expect(commands.map(command => command.id)).toEqual([
       "model", "effort", "window", "reset", "context", "compact", "stop", "attach", "voice", "skill", "reference",
-      "browser", "computer", "new", "rename", "project", "schedule", "copy-ref",
+      "browser", "computer", "new", "fork", "rename", "project", "schedule", "copy-ref",
     ]);
     const fresh = show("/");
     expect(fresh.notice).toBe("Available after the first message");
-    expect(fresh.rows.slice(-4).map(row => row.id)).toEqual(["rename", "project", "schedule", "copy-ref"]);
+    expect(fresh.rows.slice(-5).map(row => row.id)).toEqual(["fork", "rename", "project", "schedule", "copy-ref"]);
     const running = show("/", { running: true, conversation: { schedule: true } });
     expect(running.rows[0]?.id).toBe("context");
     expect(running.rows.slice(-6).map(row => row.id)).toEqual(["model", "effort", "window", "reset", "compact", "new"]);
@@ -105,6 +105,52 @@ describe("composer registry", () => {
     expect(confirmedSuggestion(ctx, ctx.scope, input, id)).toBeUndefined();
     expect(suggestions(ctx, input).rows[0]?.disabled).toBe("Available after the first message");
     if (id === "schedule") expect(show(`/${name}`, { conversation: { schedule: false } }).rows).toEqual([]);
+  });
+  describe("/fork", () => {
+    const ready = { conversation: { schedule: true, branch: "ready" as const } };
+    const pick = (text: string, patch: Partial<CommandContext> = ready) => {
+      const input = detect(text)!;
+      const row = suggestions({ ...ctx, ...patch }, input).rows[0];
+      return row && confirmedSuggestion({ ...ctx, ...patch }, ctx.scope, input, row.id);
+    };
+    it("runs bare, or names the branch with the trimmed text typed after it", () => {
+      expect(show("/fork", ready).rows).toMatchObject([{ id: "fork", label: "Branch conversation", detail: "From the latest reply, e.g. /fork Plan B" }]);
+      expect(show("/branch", ready).rows.map(row => row.id)).toEqual(["fork"]);
+      expect(show("/fo", ready).rows[0]?.id).toBe("fork");
+      expect(commands.find(row => row.id === "fork")).toMatchObject({ optionalArgument: true, surfaces: ["composer"] });
+      expect(detect("Plan\n/fork  Plan B ")).toMatchObject({ command: "fork", query: "Plan B " });
+      expect(pick("/fork  Plan B ")).toMatchObject({ id: "fork:Plan B", label: "Branch as “Plan B”", argument: { value: "Plan B" } });
+      expect(pick("/fork ")).toMatchObject({ id: "fork:", label: "Branch conversation", argument: { value: "" } });
+      const fork = vi.fn();
+      const run = (text: string) => { const row = pick(text)!; row.command.execute({ fork } as unknown as CommandActions, row.argument); };
+      run("/fork");
+      run("/fork ");
+      run("/fork Plan B");
+      expect(fork.mock.calls).toEqual([[undefined], [undefined], ["Plan B"]]);
+    });
+    it("validates the title as the server does", () => {
+      const limit = "x".repeat(80);
+      expect(pick(`/fork ${limit}`)?.argument?.value).toBe(limit);
+      expect(pick(`/fork ${limit}y`)).toBeUndefined();
+      expect(show(`/fork ${limit}y`, ready)).toMatchObject({ requirePick: false, rows: [{ disabled: "Titles can be up to 80 characters" }] });
+      expect(show("/fork Plan \ud800", ready).rows[0]?.disabled).toBe("Remove unsupported characters");
+      expect(show("/fork 🌱 Seedlings", ready).rows[0]?.disabled).toBeUndefined();
+    });
+    it("follows the conversation menu’s availability", () => {
+      expect(show("/fork").rows[0]?.disabled).toBe("Available after the first message");
+      expect(show("/fork", { conversation: { schedule: true, branch: "empty" } }).rows[0]?.disabled).toBe("Available after the first reply");
+      expect(show("/fork", { conversation: { schedule: true, branch: "creating" } }).rows[0]?.disabled).toBe("Creating a branch…");
+      for (const conversation of [{ schedule: true, project: false }, { schedule: false }]) {
+        expect(show("/fork", { conversation }).rows).toEqual([]);
+        expect(show("/", { conversation }).rows.some(row => row.id === "fork")).toBe(false);
+        expect(show("/fork Plan B", { conversation })).toEqual({ rows: [], notice: "Branching isn’t available in this conversation" });
+        expect(pick("/fork Plan B", { conversation })).toBeUndefined();
+      }
+      // A run in progress doesn't block the menu either; a branch carries settled turns only.
+      expect(show("/fork", { ...ready, running: true }).rows[0]?.disabled).toBeUndefined();
+      expect(pick("/fork", { ...ready, settled: false })).toBeUndefined();
+      expect(confirmedSuggestion({ ...ctx, ...ready }, "stale", detect("/fork")!, "fork")).toBeUndefined();
+    });
   });
   it("only offers supported access values and rechecks them before execution", () => {
     const browser = { auto: false, chrome: true, queueOff: true };

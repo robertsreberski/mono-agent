@@ -13,7 +13,10 @@ interface Timeline {
   readonly branches: readonly ThreadSummary[];
   readonly disabled: ReadonlySet<string>;
   readonly creating: boolean;
-  readonly create?: (anchorMessageId?: string) => void;
+  /** A completed turn exists to branch from, or older history still to page in. */
+  readonly history: boolean;
+  /** One path for the menu, a message and /fork. Without an anchor: the latest completed turn. */
+  readonly create?: (anchorMessageId?: string, title?: string) => void;
   readonly jump: (threadId: string, messageId: string) => void;
 }
 const Scope = createContext<Timeline | null>(null);
@@ -102,16 +105,19 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
     return blocked;
   }, [detail?.messages]);
   const [creating, setCreating] = useState(false);
-  const create = canBranch(selectedThread) ? (anchorMessageId?: string) => {
+  const loaded = !!id && detail?.thread.id === id;
+  const history = loaded && (!!detail?.messagesNextCursor
+    || !!detail?.messages.some(row => row.role === "assistant" && row.status === "complete"));
+  const create = canBranch(selectedThread) ? (anchorMessageId?: string, title?: string) => {
     if (creating) return;
-    const noHistory = !anchorMessageId && detail?.thread.id === selectedThread.id && !detail.messagesNextCursor
-      && !detail.messages.some(row => row.role === "assistant" && row.status === "complete");
+    const noHistory = !anchorMessageId && loaded && !history;
     if (noHistory && !window.confirm("No turn has completed yet. Start an empty branch without carrying any context?")) return;
     setCreating(true);
-    void branchAction(selectedThread.id, noHistory ? { kind: "create", mode: "empty" } : { kind: "create", anchorMessageId })
+    const named = title ? { title } : {};
+    void branchAction(selectedThread.id, noHistory ? { kind: "create", mode: "empty", ...named } : { kind: "create", anchorMessageId, ...named })
       .catch(() => undefined).finally(() => setCreating(false));
   } : undefined;
-  return <Scope.Provider value={{ threadId: id, branches, disabled, create, creating, jump }}>{children}</Scope.Provider>;
+  return <Scope.Provider value={{ threadId: id, branches, disabled, create, creating, history, jump }}>{children}</Scope.Provider>;
 }
 
 export function BranchFromHere() {
