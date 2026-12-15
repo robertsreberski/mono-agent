@@ -644,9 +644,8 @@ A new chip at the end of a draft leaves the caret after a space. Type
 `#YYYY-MM-DD` there or directly beside the chip to extend it: until the date
 is complete, the suffix remains separate text. Backspace, Delete, cut and
 selection replacement still remove a chip explicitly. The editor accepts plain
-text, not HTML formatting. During the editor rollout only, building the webapp
-with `VITE_COMPOSER_INPUT=textarea` selects the previous native input instead;
-there is no runtime switch or draft migration.
+text, not HTML formatting. Existing plain-text drafts open in the same editor
+without migration.
 
 On iPhone and iPad the installed console uses an opaque system status bar
 (`apple-mobile-web-app-status-bar-style: default`) and starts the web view below
@@ -1093,8 +1092,10 @@ claim as ambiguous instead of risking a duplicate agent turn.
 Type `/` at the start of a line or choose **Add files and tools → Commands**
 for a `/` at the caret, then type to filter.
 Use the arrows to move, Enter, Tab or a tap to choose, and Escape or a tap
-outside the composer to close. Backspace over the argument separator to
-return to commands. A pending slash choice blocks **Send**, including a
+outside the composer to close. Scrolling the transcript on touch does not
+dismiss a pending command. The message field keeps focus and announces the
+result count, highlighted option and disabled reasons. Use Backspace over
+the argument separator to return to commands. A pending slash choice blocks **Send**, including a
 recognised command with one unmatched argument. Escape makes it literal,
 or removes an empty `/` inserted by the tools menu. Unfiltered model,
 effort and window lists start on the current choice. Confirming a command
@@ -1111,6 +1112,27 @@ keeps the surrounding draft and never sends it.
   the context display’s manual compaction action when available.
 - `/stop` stops a running response, not a recording. `/new` starts a clean
   conversation when idle and there is no staged work to lose.
+- `/voice` starts a voice note, subject to the same microphone, upload and
+  recording limits as **Record audio**. Use the recording controls to stop
+  or cancel. `/attach` opens the file picker for one or more files.
+- `/browser auto` lets the agent browse when needed in this chat. Compatible
+  connected Chrome can use your sign-ins. This starts nothing and does not
+  share a tab. `/browser off` requests an immediate stop and disables future
+  browsing here, just like **Agent access → Browser**.
+- `/computer on` selects **Use Computer** for new messages in this chat.
+  Review the setup and scope before confirming. The chip stays visible and
+  Send is blocked if the selection can’t apply. `/computer off` blocks
+  desktop access for new messages; use the separate **Stop** control for
+  the current response. `/computer auto` restores agent-initiated access
+  where supported. Ambiguous `/computer o` requires an explicit choice.
+  Browser and desktop preferences apply to this chat in this window and reset
+  on reload. Repeating Auto does not prevent a later Off from revoking a send
+  already in progress.
+- `/copy-ref` copies the current conversation’s `web:` reference, with the
+  same header feedback. `/rename` edits its title. `/schedule` (or `/wake`)
+  opens the wake-up editor; set the time there and choose **Save**.
+  `/project` opens the conversation’s project picker to join, create or leave
+  a project. These actions become available after the first message.
 - Type `@` after whitespace or at the start of a line (or use `/reference`)
   to search other loaded conversations by title, most recent first. Use
   `web:` or at least eight hex digits to match an ID prefix. Enter accepts

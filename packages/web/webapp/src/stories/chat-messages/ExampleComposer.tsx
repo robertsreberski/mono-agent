@@ -1,6 +1,6 @@
 import { ComposerPrimitive, unstable_useComposerInput } from "@assistant-ui/react";
 import { useRef, useState } from "react";
-import { ComposerInput } from "../../components/ComposerInput";
+import { RichComposerInput } from "../../components/RichComposerInput";
 import { useComposerSuggestions } from "../../components/use-composer-suggestions";
 import type { ComposerInputHandle, ComposerRange } from "../../composer-input";
 import type { SkillInfo } from "../../types";
@@ -13,15 +13,15 @@ function Field({ skills }: { readonly skills: readonly SkillInfo[] }) {
   const suggestions = useComposerSuggestions({
     inputRef, text: value, selection,
     context: {
-      scope: "example", settled: true, running: false, canCreate: true, voiceBusy: false, hasContext: true,
+      scope: "example", settled: true, running: false, canCreate: true, voiceBusy: false, canUpload: false, hasContext: true,
       canCompact: true, compacting: false, hasSettings: false, hasOverride: false, models: [], model: "",
       effort: "", catalogStates: [], skills, references: [],
     },
-    actions: { route() {}, context() {}, compact() {}, stop() {}, create() {}, browse() {} },
+    actions: { voice() {}, attach() {}, browser() {}, computer() {}, route() {}, context() {}, compact() {}, stop() {}, create() {}, browse() {} },
   });
   return <ComposerPrimitive.Root className="composer-root">
     {suggestions.popover}
-    <ComposerInput inputRef={inputRef} value={value} setText={setText} placeholder="Message" suggestions={suggestions}
+    <RichComposerInput inputRef={inputRef} value={value} setText={setText} placeholder="Message" suggestions={suggestions}
       canUpload={false} onChange={suggestions.localEdit} onSelectionChange={() => setSelection(inputRef.current!.getSelection())} />
   </ComposerPrimitive.Root>;
 }

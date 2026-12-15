@@ -1978,13 +1978,8 @@ describe("conversation references", () => {
     const input = screen.getByRole("combobox", { name: "Message" });
     const text = `Compare ${raw} and ${other}.`;
     changeComposer(input, text);
-    if (import.meta.env.VITE_COMPOSER_INPUT === "textarea") {
-      expect(await screen.findByRole("button", { name: "Planting plan" })).toBeVisible();
-      expect(screen.getByRole("note", { name: "Conversation ce043c84" })).toBeVisible();
-    } else {
-      expect(within(input).getByText("Planting plan")).toBeVisible();
-      expect(within(input).getByText("Conversation ce043c84")).toBeVisible();
-    }
+    expect(within(input).getByText("Planting plan")).toBeVisible();
+    expect(within(input).getByText("Conversation ce043c84")).toBeVisible();
     expect(composerValue(input)).toBe(text);
     flushComposerDrafts();
     expect(readComposerDraft("fixture-agent", "thread")).toBe(text);

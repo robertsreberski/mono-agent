@@ -46,7 +46,7 @@ describe("browser intent in this window", () => {
     const data = bootstrap([a, b], [first, second]);
     const view = (props: { source: typeof a; id: string | null }) => useBrowserChoice(props.source.sourceId, props.id, data.threads);
     const { result, rerender } = renderHook(view, { initialProps: { source: a, id: null } as Parameters<typeof view>[0] });
-    act(() => result.current.allowAgent());
+    act(() => result.current.choose("off"));
     const stale = result.current.birth(a.sourceId);
     act(() => result.current.allowAgent());
     stale(first);

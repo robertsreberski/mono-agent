@@ -77,9 +77,33 @@ const composeMessage: BrowserCommand<[text: string, commit: boolean]> = async (c
   } finally { await session.detach(); }
 };
 
+// A real touch pan hands the pointer off to Chromium (pointercancel, not
+// pointerup). A synthetic click cannot reproduce that distinction.
+const scrollTranscript: BrowserCommand<[]> = async context => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const bounds = await context.iframe.locator(".thread-viewport").boundingBox();
+  if (!bounds) throw new Error("Missing transcript");
+  const session = await context.page.context().newCDPSession(context.page);
+  try {
+    for (const offset of [60, 100, 160, 220]) {
+      await session.send("Input.dispatchTouchEvent", { type: offset === 60 ? "touchStart" : "touchMove",
+        touchPoints: [{ x: bounds.x + bounds.width / 2, y: bounds.y + offset }] });
+    }
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } finally { await session.detach(); }
+};
+
 const tapOutsideComposer: BrowserCommand<[]> = async (context) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
   await context.iframe.getByTestId("composer-surround").tap({ position: { x: 8, y: 8 } });
+};
+
+const tapComposerTool: BrowserCommand<["trigger" | "commands"]> = async (context, target) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const control = target === "trigger"
+    ? context.iframe.getByRole("button", { name: "Add files and tools", exact: true })
+    : context.iframe.getByRole("menuitem", { name: "Commands", exact: true });
+  await control.tap();
 };
 
 const tapSuggestion: BrowserCommand<[]> = async (context) => {
@@ -401,7 +425,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { tapOutsideComposer, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

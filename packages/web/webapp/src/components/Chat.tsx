@@ -4,9 +4,10 @@ import { ConversationTags } from "./tag/ConversationTags";
 import { ProjectBadge } from "./project/ProjectIdentity";
 import { ThreadPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { type ConnectionState, useConsoleStore } from "../console-store";
 import { copyTextWithFallback } from "../clipboard";
+import { findComposerInput } from "../composer-input";
 import { composerDraftKey } from "../composer-draft";
 import { ContextDisplay } from "./assistant-ui/ContextDisplay";
 import { ManualCompactionMarker } from "./ManualCompactionMarker";
@@ -157,29 +158,37 @@ export function ConnectionBanner({ connection }: { readonly connection: Connecti
 
 type CopyReference = {
   readonly copy: () => void;
+  readonly copyFromComposer: () => void;
+  readonly fromComposer: boolean;
   readonly feedback: "Copied" | "Copy failed" | null;
 };
 
 function useCopyReference(threadId: string | null): CopyReference | null {
-  const [result, setResult] = useState<{ id: string; feedback: CopyReference["feedback"] } | null>(null);
+  const [result, setResult] = useState<{ id: string; fromComposer: boolean; feedback: CopyReference["feedback"] } | null>(null);
   useEffect(() => {
     if (!result) return;
     const timer = window.setTimeout(() => setResult(null), 2000);
     return () => window.clearTimeout(timer);
   }, [result]);
   if (!threadId) return null;
+  const copy = (fromComposer: boolean) => {
+    void copyTextWithFallback(`web:${threadId}`).then(
+      () => setResult({ id: threadId, fromComposer, feedback: "Copied" }),
+      () => setResult({ id: threadId, fromComposer, feedback: "Copy failed" }),
+    );
+  };
   return {
     feedback: result?.id === threadId ? result.feedback : null,
-    copy: () => {
-      void copyTextWithFallback(`web:${threadId}`).then(
-        () => setResult({ id: threadId, feedback: "Copied" }),
-        () => setResult({ id: threadId, feedback: "Copy failed" }),
-      );
-    },
+    fromComposer: result?.id === threadId && result.fromComposer,
+    copy: () => copy(false),
+    copyFromComposer: () => copy(true),
   };
 }
 
-function ConversationTitle({ reference }: { readonly reference: CopyReference | null }) {
+// Returning focus should not open a software keyboard on phones.
+const commandFocusTarget = () => window.matchMedia("(pointer: fine)").matches ? findComposerInput()?.element : undefined;
+
+function ConversationTitle({ reference, renameRef }: { readonly reference: CopyReference | null; readonly renameRef: Ref<() => void> }) {
   const {
     selectedThread,
     renameThread,
@@ -187,7 +196,17 @@ function ConversationTitle({ reference }: { readonly reference: CopyReference | 
     creatingThread,
     selectionError,
   } = useConsoleStore();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<"header" | "composer" | false>(false);
+  useImperativeHandle(renameRef, () => () => {
+    if (selectedThread && !selectionLoading) setEditing("composer");
+  });
+  const returnFocus = useRef<HTMLElement | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!editing) {
+      returnFocus.current?.focus({ preventScroll: true });
+      returnFocus.current = undefined;
+    }
+  }, [editing]);
   const [title, setTitle] = useState(selectedThread?.title ?? "New conversation");
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -227,10 +246,14 @@ function ConversationTitle({ reference }: { readonly reference: CopyReference | 
           className="title-input"
           value={title}
           onChange={(event) => setTitle(event.target.value)}
-          onBlur={commit}
+          onBlur={event => {
+            if (editing === "composer" && !event.relatedTarget) returnFocus.current = commandFocusTarget();
+            commit();
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
             if (event.key === "Escape") {
+              if (editing === "composer") returnFocus.current = commandFocusTarget();
               setTitle(selectedThread.title);
               setEditing(false);
             }
@@ -248,7 +271,7 @@ function ConversationTitle({ reference }: { readonly reference: CopyReference | 
       <button
         type="button"
         className="conversation-title"
-        onClick={() => selectedThread && setEditing(true)}
+        onClick={() => selectedThread && setEditing("header")}
         disabled={!selectedThread || selectionLoading}
         title={selectedThread ? "Rename conversation" : undefined}
       >
@@ -375,11 +398,15 @@ function ProjectPickerItems({ threadId, sourceId, currentProjectId }: {
   );
 }
 
-function ConversationActions({ reference }: { readonly reference: CopyReference | null }) {
-  // The conversation the schedule editor was opened for. A different selected
-  // conversation closes it rather than silently retargeting the open editor.
-  const [scheduleThreadId, setScheduleThreadId] = useState<string | null>(null);
+type ConversationPanel = "schedule" | "project" | "actions";
+function ConversationActions({ reference, openRef }: {
+  readonly reference: CopyReference | null;
+  readonly openRef: Ref<(panel: ConversationPanel) => void>;
+}) {
+  // A change of selection closes the panel instead of retargeting it.
+  const [panel, setPanel] = useState<{ thread: string; kind: ConversationPanel }>();
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const {
     selectedThread,
     selectedAgent,
@@ -393,8 +420,17 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
   const selectedThreadId = selectedThread?.id ?? null;
   const pdfExport = usePdfExport(selectedThreadId);
   useEffect(() => {
-    if (scheduleThreadId !== null && scheduleThreadId !== selectedThreadId) setScheduleThreadId(null);
-  }, [scheduleThreadId, selectedThreadId]);
+    if (panel && panel.thread !== selectedThreadId) setPanel(undefined);
+  }, [panel, selectedThreadId]);
+  const open = (kind: ConversationPanel, fromComposer = false) => {
+    if (!selectedThread) return;
+    if (kind === "schedule" && selectedThread.trigger !== undefined) return;
+    if (kind !== "schedule") void loadProjects(selectedThread.sourceId).catch(() => undefined);
+    returnFocusRef.current = (fromComposer && commandFocusTarget()) || actionsTriggerRef.current;
+    setPanel({ thread: selectedThread.id, kind });
+  };
+  useImperativeHandle(openRef, () => kind => open(kind, true));
+  const active = panel?.thread === selectedThreadId ? panel.kind : undefined;
   if (selectedThread === null) return null;
   const archived = selectedThread.archivedAt !== null;
   const canDelete = archived
@@ -406,15 +442,39 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
     ? null
     : (projectsByAgent[selectedThread.sourceId] ?? []).find((project) => project.id === memberProjectId)?.name ?? null;
 
-  return (
-    <>
-    <Menu.Root
-      onOpenChange={(open) => {
-        // The picker lists this conversation's agent projects; make sure the
-        // tab holds them before it opens.
-        if (open) void loadProjects(selectedThread.sourceId).catch(() => undefined);
+  const projectActions = <>
+    <Menu.Item
+      className="conversation-menu-item is-accent"
+      onClick={() => {
+        window.dispatchEvent(new CustomEvent("mono-agent:project-settings", {
+          detail: { mode: "create", sourceId: selectedThread.sourceId, threadId: selectedThread.id },
+        }));
       }}
     >
+      <Icon name="new" size={16} />
+      <span>New project from this chat</span>
+    </Menu.Item>
+    {memberProjectId !== null && (
+      <Menu.Item
+        className="conversation-menu-item"
+        onClick={() => {
+          void setThreadProject(selectedThread.id, null).catch(() => undefined);
+        }}
+      >
+        <Icon name="close" size={16} />
+        <span>Remove from project</span>
+      </Menu.Item>
+    )}
+  </>;
+  const projectLabel = memberProjectId === null ? "Add to project" : "Move to project";
+  const projects = <ProjectPickerItems threadId={selectedThread.id} sourceId={selectedThread.sourceId} currentProjectId={memberProjectId} />;
+  return (
+    <>
+    <Menu.Root open={active === "actions" || active === "project"}
+      onOpenChange={show => {
+        if (show) open("actions");
+        else setPanel(previous => previous?.kind === "schedule" ? previous : undefined);
+      }}>
       <Menu.Trigger
         ref={actionsTriggerRef}
         type="button"
@@ -426,14 +486,19 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="conversation-menu-positioner" side="bottom" align="end" sideOffset={5}>
-          <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions">
+          {active === "project" ? <Menu.Popup className="conversation-menu-popup conversation-project-picker" aria-label={projectLabel} finalFocus={returnFocusRef}>
+            <div className="conversation-menu-label">{projectLabel}</div>
+            {projects}
+            <Menu.Separator className="tag-menu-separator" />
+            {projectActions}
+          </Menu.Popup> : <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions" finalFocus={returnFocusRef}>
             {/* The drawer's menu: one "project" row with where the chat is now
                 as its hint, the list beneath it, and a new project made from
                 this chat. */}
             <Menu.SubmenuRoot>
               <Menu.SubmenuTrigger className="conversation-menu-item">
                 <Icon name="folder" size={16} />
-                <span>{memberProjectId === null ? "Add to project" : "Move to project"}</span>
+                <span>{projectLabel}</span>
                 {memberProjectName !== null && (
                   <span className="conversation-menu-hint">{memberProjectName}</span>
                 )}
@@ -441,40 +506,15 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
               </Menu.SubmenuTrigger>
               <Menu.Portal>
                 <Menu.Positioner className="conversation-menu-positioner" side="bottom" align="end" sideOffset={4}>
-                  <Menu.Popup className="conversation-menu-popup" aria-label={memberProjectId === null ? "Add to project" : "Move to project"}>
-                    <ProjectPickerItems
-                      threadId={selectedThread.id}
-                      sourceId={selectedThread.sourceId}
-                      currentProjectId={memberProjectId}
-                    />
+                  <Menu.Popup className="conversation-menu-popup" aria-label={projectLabel}>
+                    {projects}
                   </Menu.Popup>
                 </Menu.Positioner>
               </Menu.Portal>
             </Menu.SubmenuRoot>
-            <Menu.Item
-              className="conversation-menu-item is-accent"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent("mono-agent:project-settings", {
-                  detail: { mode: "create", sourceId: selectedThread.sourceId, threadId: selectedThread.id },
-                }));
-              }}
-            >
-              <Icon name="new" size={16} />
-              <span>New project from this chat</span>
-            </Menu.Item>
-            {memberProjectId !== null && (
-              <Menu.Item
-                className="conversation-menu-item"
-                onClick={() => {
-                  void setThreadProject(selectedThread.id, null).catch(() => undefined);
-                }}
-              >
-                <Icon name="close" size={16} />
-                <span>Remove from project</span>
-              </Menu.Item>
-            )}
+            {projectActions}
             {selectedThread.trigger === undefined && <Menu.Item className="conversation-menu-item is-wake"
-              onClick={() => setScheduleThreadId(selectedThread.id)}>
+              onClick={() => open("schedule")}>
               <Icon name="clock" size={16} />
               <span className="wake-menu-copy">
                 <span>{selectedThread.wakeSchedule === undefined ? "Schedule wake-up" : "Edit wake-up schedule"}</span>
@@ -520,13 +560,13 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
                 <span>Permanently delete</span>
               </Menu.Item>
             )}
-          </Menu.Popup>
+          </Menu.Popup>}
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>
     <PdfExportNotice state={pdfExport.state} onDismiss={pdfExport.dismiss} />
-    {scheduleThreadId === selectedThread.id && <WakeScheduleEditor key={selectedThread.id} thread={selectedThread}
-      supportsManualCompaction={selectedAgent?.supportsManualCompaction === true} returnFocusRef={actionsTriggerRef} onClose={() => setScheduleThreadId(null)} />}
+    {active === "schedule" && <WakeScheduleEditor key={selectedThread.id} thread={selectedThread}
+      supportsManualCompaction={selectedAgent?.supportsManualCompaction === true} returnFocusRef={returnFocusRef} onClose={() => setPanel(undefined)} />}
     </>
   );
 }
@@ -621,6 +661,8 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
   const runtimeThreadId = useAuiState((state) =>
     (state.thread.extras as { selectedThreadId?: string | null } | undefined)?.selectedThreadId ?? null);
   const { viewportRef, contentRef } = useConversationBottomFollow(runtimeThreadId);
+  const renameRef = useRef<() => void>(null);
+  const openRef = useRef<(panel: ConversationPanel) => void>(null);
   const reference = useCopyReference(selectionLoading || creatingThread || selectionError !== null
     ? null : selectedThread?.id ?? null);
   const runStatus = selectedThread?.runState.status;
@@ -667,9 +709,9 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
             <ConversationTags />
           </div>
           <div className="chat-title-row">
-            <ConversationTitle reference={reference} />
+            <ConversationTitle reference={reference} renameRef={renameRef} />
             <span className="sr-only" role="status" aria-live="polite">
-              {reference?.feedback === "Copied" ? "Reference copied" : reference?.feedback}
+              {reference?.fromComposer ? null : reference?.feedback === "Copied" ? "Reference copied" : reference?.feedback}
             </span>
             <span className={`chat-status is-${statusTone}`}>
               <i />
@@ -678,7 +720,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           </div>
         </div>
         <div className="chat-header-actions">
-          <ConversationActions reference={reference} />
+          <ConversationActions reference={reference} openRef={openRef} />
         </div>
       </header>
       <ConnectionBanner connection={connection} />
@@ -773,6 +815,13 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                 ) : (
                   <Composer
                     key={composerDraftKey(selectedAgent?.sourceId ?? null, selectedThreadId) ?? "no-agent"}
+                    conversation={reference ? {
+                      copyReference: reference.copyFromComposer,
+                      copyFeedback: reference.fromComposer ? reference.feedback : null,
+                      rename: () => renameRef.current?.(),
+                      schedule: () => openRef.current?.("schedule"),
+                      project: () => openRef.current?.("project"),
+                    } : undefined}
                     runSettings={RunSettings}
                     notice={<ModelChangeNotice />}
                   />

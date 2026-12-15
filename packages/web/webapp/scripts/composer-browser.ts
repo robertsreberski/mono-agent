@@ -9,7 +9,5 @@ export async function typeComposerLine(input: Locator, text: string) {
 // These fixtures use single-line drafts without reference chips. Rendered text
 // is not the serialized draft for hard breaks or resolved reference titles.
 export async function readComposerLine(input: Locator) {
-  return await input.getAttribute("contenteditable") !== null
-    ? input.textContent()
-    : input.inputValue(); // Temporary textarea rollback build.
+  return input.textContent();
 }

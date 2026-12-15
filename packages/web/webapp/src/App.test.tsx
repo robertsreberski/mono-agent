@@ -883,6 +883,13 @@ describe("App command palette", () => {
     expect(screen.getByRole("option", { name: /^New conversation\b/iu })).toBeDisabled();
   });
 
+  it("offers the shared conversation actions without enabling rename for a new chat", () => {
+    render(<App />);
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(screen.getByRole("option", { name: /^New conversation/u })).toBeVisible();
+    expect(screen.getByRole("option", { name: "Rename conversation" })).toBeDisabled();
+  });
+
   it("opens browser data from the cache command without clearing anything", async () => {
     storeMock.clearCachedData.mockClear();
     render(<App />);

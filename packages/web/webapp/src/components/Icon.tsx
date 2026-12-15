@@ -21,6 +21,8 @@ export type IconName =
   | "command"
   | "copy"
   | "desktop"
+  | "expand"
+  | "pencil"
   | "eye"
   | "eye-off"
   | "file"
@@ -53,6 +55,8 @@ const paths: Record<IconName, React.ReactNode> = {
   refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M6 7a7 7 0 0 1 12-1l2 3M4 15l2 3a7 7 0 0 0 12-1" /></>,
   tag: <><path d="M3 3h7l11 11-7 7L3 10z" /><circle cx="7" cy="7" r="1" /></>,
   activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,
+  expand: <path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" />,
+  pencil: <path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4" />,
   desktop: <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>,
   globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z" /></>,
   key: <><circle cx="8" cy="14" r="4" /><path d="m11 11 9-9m-3 3 3 3m-6 0 3 3" /></>,

@@ -1,4 +1,4 @@
-import { newConversation } from "./composer-commands";
+import { newConversation, renameConversation } from "./composer-commands";
 import { findComposerInput } from "./composer-input";
 import { SettingsDiscardDialog } from "./components/agent-settings/AgentSettingsReview";
 import { useModalFocus } from "./use-modal-focus";
@@ -194,10 +194,10 @@ function OpenCommandPalette({ onClose, onOpenSettings, settingsSourceId }: { rea
         run: () => onOpenSettings("updates"),
       },
       {
-        id: "rename",
-        label: "Rename conversation",
-        icon: "threads",
-        disabled: !store.selectedThread,
+        id: renameConversation.id,
+        label: renameConversation.label,
+        icon: renameConversation.icon,
+        disabled: !renameConversation.surfaces.includes("palette") || !store.selectedThread,
         run: () => {
           if (!store.selectedThread) return;
           const title = window.prompt("Conversation title", store.selectedThread.title)?.trim();

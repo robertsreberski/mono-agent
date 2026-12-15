@@ -604,11 +604,10 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     fireEvent.keyDown(input, { key: "Enter", code: "Enter", shiftKey: true });
     expect(sendLiveInput).not.toHaveBeenCalled();
     // jsdom dispatches neither the native insertion nor beforeinput.
-    if (!(input instanceof HTMLTextAreaElement)) fireEvent(input, new InputEvent("beforeinput", {
+    fireEvent(input, new InputEvent("beforeinput", {
       inputType: "insertLineBreak", bubbles: true, cancelable: true,
     }));
-    const newline = import.meta.env.VITE_COMPOSER_INPUT === "textarea" ? "" : "\n";
-    expect(runtime.thread.composer.getState().text).toBe(`Use Enter${newline}`);
+    expect(runtime.thread.composer.getState().text).toBe("Use Enter\n");
 
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     expect(sendTurn).not.toHaveBeenCalled();
@@ -672,7 +671,7 @@ describe("WebRuntimeProvider assistant-ui submission integration", () => {
     expect(option).toHaveAttribute("aria-selected", "true");
 
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-    if (!(input instanceof HTMLTextAreaElement)) fireEvent(input, new InputEvent("beforeinput", {
+    fireEvent(input, new InputEvent("beforeinput", {
       inputType: "insertParagraph", bubbles: true, cancelable: true,
     }));
 

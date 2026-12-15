@@ -74,9 +74,12 @@ export function useBrowserChoice(source: string | null, thread: string | null, t
     if (turn) legacyStop?.(thread, turn);
   }, [entry, legacyStop, off, source, thread, threads]);
   const allowAgent = useCallback(() => {
+    // Reconfirming Auto must preserve the token captured by in-flight sends:
+    // a later Off must still revoke them, including late legacy receipts.
+    if (!entry.off) return;
     choices.current.set(id, { off: false });
     refresh(value => value + 1);
-  }, [id]);
+  }, [entry, id]);
   const forget = useCallback((item: ThreadSummary) => { choices.current.delete(key(item.sourceId, item.id)); }, []);
   const birth = useCallback((sourceId: string) => {
     const draft = key(sourceId, null);

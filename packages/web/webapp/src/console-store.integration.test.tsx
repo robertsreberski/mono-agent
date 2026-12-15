@@ -1051,6 +1051,24 @@ describe("ConsoleStoreProvider integration", () => {
     expect(api.stopAgentAccess).not.toHaveBeenCalled();
   });
 
+  it("refuses an in-flight Auto send if Auto is reconfirmed before Off", async () => {
+    const selected = thread("browser-revoked", "alpha");
+    const offering = agent("alpha", { browserIntentInstance: crypto.randomUUID(), agentEntry: { version: 1 }, chromeEntry: { version: 1 } });
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([offering], [selected], selected.id),
+      browserExtension: { ids: [], composerSubmissionVersion: 1, agentEntryVersion: 1, chromeEntryVersion: 1 } });
+    vi.mocked(api.thread).mockResolvedValue(detail(selected));
+    vi.mocked(api.browserOff).mockResolvedValueOnce({ stopped: false, thread: selected });
+    const store = await renderStore();
+    await waitFor(() => expect(store.current.agentEntrySupported).toBe(true));
+    // sendSubmission captures the browser choice before awaiting pending thread writes.
+    const pending = store.current.sendSubmission({ text: "Review this example" });
+    act(() => store.current.browserChoice.allowAgent());
+    act(() => store.current.browserChoice.choose("off"));
+    await expect(pending).rejects.toThrow("Browser access changed");
+    expect(api.submit).not.toHaveBeenCalled();
+    expect(api.browserOff).toHaveBeenCalledExactlyOnceWith(selected.id);
+  });
+
   it.each(["current", "legacy"])("does not replay thread Off for a delayed receipt after re-enabling (%s console)", async version => {
     const selected = thread("browser-off", "alpha");
     const instance = crypto.randomUUID();
@@ -1068,6 +1086,8 @@ describe("ConsoleStoreProvider integration", () => {
     else vi.mocked(api.stopAgentAccess).mockResolvedValueOnce({ stopped: true, thread: selected });
     const pending = store.current.sendSubmission({ text: "Review this example" });
     await waitFor(() => expect(api.submit).toHaveBeenCalledOnce());
+    // Repeating Auto while a send is pending must not detach its receipt from Off.
+    act(() => store.current.browserChoice.allowAgent());
     act(() => store.current.browserChoice.choose("off"));
     expect(api.browserOff).toHaveBeenCalledTimes(version === "current" ? 1 : 0);
     expect(api.stopAgentAccess).not.toHaveBeenCalled();
@@ -6582,7 +6602,7 @@ describe("ConsoleStoreProvider integration", () => {
       expect(view.container.querySelectorAll(".activity-dot")).toHaveLength(0);
       expect(screen.queryByRole("button", { name: "Stop response" })).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Message" }))
-        .toHaveAttribute(import.meta.env.VITE_COMPOSER_INPUT === "textarea" ? "placeholder" : "aria-placeholder", "Message Alpha…");
+        .toHaveAttribute("aria-placeholder", "Message Alpha…");
       changeComposer(screen.getByRole("combobox", { name: "Message" }), "next turn");
       expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
       expect(api.bootstrap).toHaveBeenCalledTimes(1);

@@ -56,9 +56,9 @@ vi.mock("./audio-waveform", async original => {
 vi.mock("./components/VoiceComposer", async original => {
   const actual = await original<typeof import("./components/VoiceComposer")>();
   // Count the composing body's own capture subscription, not its toolbar wrapper.
-  return { ...actual, useVoiceBusy: () => {
+  return { ...actual, useVoiceCapture: () => {
     visualFixture.composerRenders++;
-    return actual.useVoiceBusy();
+    return actual.useVoiceCapture();
   } };
 });
 
@@ -1222,11 +1222,14 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
   it("leaving to an inert conversation with body focus never attempts to refocus it", async () => {
     seed(created); const view = mount(); await record();
     const shell = view.container.querySelector<HTMLElement>(".voice-console-fixture")!;
+    // The menu restores focus when its closing transition finishes. Observe
+    // navigation only after the recording gesture has finished, not mid-close.
+    await waitFor(() => expect(document.querySelector(".attachment-menu")).toBeNull());
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     const navigation = render(<button type="button" onClick={() => { store.setConversationVisible(false); shell.inert = true; navigation.unmount(); }}>Leave synthetic conversation</button>);
     try {
       await userEvent.click(screen.getByRole("button", { name: "Leave synthetic conversation" }));
-      await waitFor(() => expect(shell.querySelector(".recording-draft")).toBeNull());
+      await waitFor(() => expect(shell.querySelector(".capture-pill, .recording-draft")).toBeNull());
       expect(document.activeElement).toBe(document.body);
       expect(focus.mock.contexts.filter((element) => element instanceof Node && shell.contains(element))).toHaveLength(0);
     } finally { focus.mockRestore(); }
