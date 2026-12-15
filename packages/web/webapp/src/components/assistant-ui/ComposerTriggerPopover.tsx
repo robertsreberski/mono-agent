@@ -2,6 +2,18 @@ import { Fragment, useLayoutEffect, useRef } from "react";
 import type { ComposerQuery, Suggestions } from "../../composer-commands";
 import { Icon } from "../Icon";
 
+function measureRoom(list: HTMLElement) {
+  const root = list.closest(".composer-root");
+  if (!root) return;
+  // The keyboard can pan a frame before the shell follows. On touch, measure
+  // against the transcript's clipping edge below the header: both rects move together.
+  const transcript = root.closest(".thread-viewport");
+  const top = transcript && window.matchMedia?.("(hover: none), (pointer: coarse)").matches
+    ? transcript.getBoundingClientRect().top : window.visualViewport?.offsetTop ?? 0;
+  const available = root.getBoundingClientRect().top - top - 30;
+  list.style.setProperty("--composer-room", `${Math.max(49, available)}px`);
+}
+
 function markOverflow(list: HTMLElement) {
   list.dataset.overflowStart = String(list.scrollTop > 1);
   const overflow = String(list.scrollHeight - list.scrollTop > list.clientHeight + 1);
@@ -51,6 +63,9 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
     };
   }, [dismiss, hide]);
   useLayoutEffect(() => {
+    if (list.current) measureRoom(list.current);
+  }, [rows, notice]);
+  useLayoutEffect(() => {
     // Do not pull a partially visible row out from under a moving pointer.
     if (hovering.current) { hovering.current = false; return; }
     const element = list.current;
@@ -71,20 +86,23 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
     const element = list.current;
     const root = element?.closest(".composer-root");
     if (!element || !root) return;
+    const transcript = root.closest(".thread-viewport");
     const viewport = window.visualViewport;
-    const measure = () => {
-      const available = root.getBoundingClientRect().top - (viewport?.offsetTop ?? 0) - 30;
-      element.style.setProperty("--composer-room", `${Math.max(49, available)}px`);
-    };
+    const measure = () => measureRoom(element);
     const resize = new ResizeObserver(entries => {
-      if (entries.some(entry => entry.target === root)) measure();
+      if (entries.some(entry => entry.target !== element)) measure();
       markOverflow(element);
     });
     resize.observe(root);
+    if (transcript) resize.observe(transcript);
     resize.observe(element);
     viewport?.addEventListener("resize", measure);
-    measure();
-    return () => { resize.disconnect(); viewport?.removeEventListener("resize", measure); };
+    viewport?.addEventListener("scroll", measure);
+    return () => {
+      resize.disconnect();
+      viewport?.removeEventListener("resize", measure);
+      viewport?.removeEventListener("scroll", measure);
+    };
   }, []);
   const skills = query.trigger === "$";
   const name = skills ? "Skills" : query.command === "reference" ? "Conversations"
