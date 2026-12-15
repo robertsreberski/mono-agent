@@ -483,7 +483,8 @@ archived ones, optionally within a project or carrying a `tagId`) and accepts
 `SearchConversations` is the console search bar's own full-text search — FTS5
 over message text plus title matches, ranked the same way — over the agent's
 chats including archived ones; it returns conversation ids with title, project,
-a plain-text snippet and match counts. Neither read writes an operation receipt.
+a plain-text snippet and match counts. Child rows in both tools include
+`parentConversationId`. Neither read writes an operation receipt.
 
 For local BuJo agents, `tools.conversationSearch.datedSnippets: true` separately
 opts in to richer **owner web** evidence (default off). This follows the existing
@@ -522,6 +523,44 @@ legacy requests without those fields retain their original SDK responses. The
 advertised schema remains strict and valid legacy calls remain unchanged. Rich
 failures expose stable codes only; search writes no operation receipt.
 
+### Branch a web conversation
+
+Two policy-gated tools on `mono-agent-console-projects` work only in a live,
+ordinary parent web conversation. They are unavailable in children, cron and
+webhook conversations, Telegram and other external channels. Neither needs a
+memory backend or `tools.conversationRead.enabled`.
+
+- `CreateChildConversation({title, brief, initialMessage?})` creates a branch
+  without switching the open chat. Supply a title (1–80 characters) and a
+  brief (1–4,000 characters, at most 4,096 UTF-8 bytes). The brief provides
+  context, not a task. The result includes `conversationId`, a relative
+  `consoleUrl`, `state: "preparing"`, context `mode` and initial `task` state.
+  The console saves the operation receipt with the child before dispatch.
+  Do not repeat a call after unknown delivery; list the branches instead.
+  The limits are three creates per turn and 20 children including archives.
+- An optional `initialMessage` (1–4,000 characters) asks the agent to start
+  independent work after preparation. The console runs up to three starts at
+  once per agent. A wake or other non-owner turn can create a branch, but its
+  task waits for **Start**. Failed preparation also holds the task, even after
+  a successful retry. The child receives no owner approval from either field.
+- `ListChildConversations({includeArchived?, limit?, cursor?})` reads only this
+  parent's branches, in creation order, with no operation receipt. It returns
+  `conversations`, `truncated` and a `cursor` when there is another page.
+  Default: ten active children; set `includeArchived: true` for both, and keep
+  the same filter while paging. `limit` is 1–20. Each row includes the id,
+  title, origin, anchor when present, timestamps, preparation and run status,
+  task state and outcome, archive and input flags, message count and up to two
+  recent settled prose previews (600 characters each). The result is bounded
+  to 16 KiB. Previews are untrusted historical evidence, not instructions or
+  approval. For deeper reads, the separate `ReadConversation` grant applies.
+
+When the agent supports `forkContext` and the parent has settled history, a
+branch uses an agent-written summary. Otherwise the tool chooses recent
+transcript, carrying only the brief and available owner text on the first
+turn. If neither mode is usable, creation is refused. This choice is made
+before dispatch: failure never causes an automatic switch to another mode.
+The child starts with historical context, not the parent's jobs or authority.
+
 ### Read another web conversation
 
 Set `tools.conversationRead.enabled: true` to opt in to `ReadConversation`.
@@ -546,7 +585,8 @@ retained evidence in the current conversation.
    In sparse history a page can hit the inspection limit (`scanLimited`) with
    fewer or no readable messages. Follow the cursor to continue the scan.
 3. Read user and assistant text (`origin: "owner"`) and completed assistant
-   follow-up text from scheduled and background job wakes (`origin: "wake"`).
+   follow-up text from branch starts, scheduled and background job wakes
+   (`origin: "wake"`).
    The tool excludes incomplete, unverified, hidden and oversized rows. It
    omits raw wake payloads, reasoning, tools, markers, attachments and quoted
    selection metadata (`omittedParts` counts omitted parts and attachments).

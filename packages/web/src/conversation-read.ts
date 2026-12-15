@@ -183,6 +183,27 @@ function prose(db: DatabaseSync, target: ReadTarget, key: Key): Prose {
   return row;
 }
 
+/** Same settled-prose and provenance rules as ReadConversation, without
+ * exposing its cursors or accepting a model-selected conversation. */
+export function branchPreviews(db: DatabaseSync, target: ReadTarget) {
+  const classify = classifier(db);
+  const budget = { left: 16 };
+  const previews: Array<{ role: Key["role"]; origin: EligibleKey["origin"]; text: string; truncated: boolean }> = [];
+  let boundary: Key | undefined;
+  while (previews.length < 2 && budget.left > 0) {
+    const scan = scanKeys(db, target, classify, budget, false, "older", boundary, false, 2 - previews.length);
+    if (!scan.rows.length) break;
+    for (const row of scan.rows) {
+      boundary = row;
+      const { text } = prose(db, target, row);
+      if (!text.trim()) continue;
+      const excerpt = Array.from(text.slice(0, 1200)).slice(0, 600).join("");
+      previews.push({ role: row.role, origin: row.origin, text: excerpt, truncated: excerpt.length < text.length });
+    }
+  }
+  return previews.reverse();
+}
+
 export function readableConversationAnchor(db: DatabaseSync, target: ReadTarget, messageId: string): boolean {
   if (!isId(messageId) || !isId(target.conversationId)) return false;
   const key = findKey(db, target, messageId);

@@ -1,5 +1,6 @@
 import { useAuiState } from "@assistant-ui/react";
 import { useEffect, useId, useState, type ReactNode } from "react";
+import type { WebBranchContext } from "../../../src/contracts.js";
 import { api } from "../api";
 import type { Branch } from "../branches";
 import { useConsoleStore } from "../console-store";
@@ -16,26 +17,37 @@ const Dot = ({ breaks }: { breaks?: boolean }) => <span className={`branch-dot${
 
 function CarriedContext({ id, mode }: { id: string; mode: Exclude<Branch["mode"], "empty"> }) {
   const [open, setOpen] = useState(false);
-  const [text, setText] = useState<string | null>();
+  const [context, setContext] = useState<WebBranchContext | null>();
   const panel = useId();
   useEffect(() => {
     if (!open) return;
     const request = new AbortController();
     void api.branchContext(id, request.signal).then(result => {
-      if (!request.signal.aborted) setText(result.mode === mode && typeof result.text === "string" ? result.text : null);
-    }).catch(() => { if (!request.signal.aborted) setText(null); });
+      if (!request.signal.aborted) setContext(result.mode === mode && typeof result.text === "string" ? result : null);
+    }).catch(() => { if (!request.signal.aborted) setContext(null); });
     return () => request.abort();
   }, [open, id, mode]);
   return <>
     <button type="button" className="branch-context-toggle" aria-expanded={open} aria-controls={panel} onClick={() => {
-      if (open) setText(undefined);
+      if (open) setContext(undefined);
       setOpen(!open);
-    }}>Carried a {mode === "summary" ? "summary" : "recent transcript"}<Icon name={open ? "chevron-down" : "chevron"} size={12} /></button>
+    }}>{mode === "summary" ? "Summary in branch history" : "Carried a recent transcript"}<Icon name={open ? "chevron-down" : "chevron"} size={12} /></button>
     <div id={panel} className="branch-context" hidden={!open}>
-      {open && (text ? <pre className="compaction-preview-text" tabIndex={0}>{text}</pre>
-        : <p>{text === undefined ? "Loading context…" : "Context unavailable. Reopen to try again."}</p>)}
+      {open && (context ? <ContextPreview context={context} />
+        : <p>{context === undefined ? "Loading context…" : "Context unavailable. Reopen to try again."}</p>)}
     </div>
   </>;
+}
+
+function ContextPreview({ context }: { context: WebBranchContext }) {
+  if (context.mode === "transcript") return <pre className="compaction-preview-text" tabIndex={0}>{context.text}</pre>;
+  // The snapshot itself is framed evidence, not the original summary.
+  const { receipt } = context;
+  if (!receipt || !Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || typeof receipt.sha256 !== "string"
+    || !/^[a-f0-9]{64}$/u.test(receipt.sha256)) return <p>Receipt details unavailable.</p>;
+  return <p>Receipt · {receipt.bytes} {receipt.bytes === 1 ? "byte" : "bytes"} ·{" "}
+    <span title={receipt.sha256}>SHA-256 {receipt.sha256.slice(0, 8)}…</span>
+  </p>;
 }
 
 /**
@@ -72,8 +84,10 @@ function startNote(branch: Branch, turn: boolean) {
     case "pending": return "Queued · starts when ready";
     case "claimed": return turn ? undefined : "Starting…";
     case "uncertain": return "Start unconfirmed. It won’t be replayed automatically.";
-    case "held": case "expired": return branch.task.heldReason === "failed_before_dispatch"
-      ? "Couldn’t start on its own · waiting for you" : "Waiting for you to start";
+    case "held": case "expired":
+      if (branch.task.heldReason === "cancelled_before_dispatch") return "Start cancelled · waiting for you";
+      if (branch.task.heldReason === "failed_before_dispatch") return "Couldn’t start on its own · waiting for you";
+      return "Waiting for you to start";
   }
 }
 

@@ -1296,6 +1296,13 @@ IDs on the current or named conversation without replacing other tags. Tag chang
 apply immediately and reach the next turn's context snapshot. The MCP server name
 and policy aliases remain `mono-agent-console-projects`. See [Console project tools](../../docs/tools/mcp.md#console-project-tools).
 
+On a parent web chat the same policy controls `CreateChildConversation` and
+`ListChildConversations`. Branches can start independent work via
+`initialMessage`; a host wake leaves that task waiting for the user to start.
+The parent can list its children's state and previews without the wider read
+opt-in. Neither tool is available to children or Telegram. See
+[branching a web conversation](../../docs/tools/mcp.md#branch-a-web-conversation).
+
 With `tools.conversationRead.enabled: true` and a tool-policy grant, a verified
 owner web turn can use `ReadConversation` to page another ordinary same-agent
 web chat, including an archived chat. It reads settled prose, including assistant

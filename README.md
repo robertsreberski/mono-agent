@@ -80,7 +80,7 @@ If guided setup already started the agent on macOS, skip `start`. If you don't h
 
 ### Open the console
 
-In a separate shell, run `mono-agent web run --loopback`. Leave it running and open <http://127.0.0.1:5050>. Pick your agent and send a message.
+In a separate shell, run `mono-agent web run --loopback`. Leave it running and open <http://127.0.0.1:5050>. Pick your agent and send a message. [Branch a web conversation](./docs/tools/mcp.md#branch-a-web-conversation) to explore a separate task without changing the parent history.
 
 Prefer a background console? Use `mono-agent web start`. On macOS, it can reuse an existing owned Tailscale route; `--share-tailnet` opts in to a new one. There is no application login. See [Setup security and managed runtime](./docs/reference/setup-security.md).
 

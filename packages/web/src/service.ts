@@ -22,7 +22,7 @@ import { detectLocalProvider } from "./local-provider-detection.js";
 import type { ProviderUsageId, ProviderUsageSnapshot, ProviderUsageHistoryQuery } from "@mono-agent/contracts";
 import type { WebCancelOrigin, WebExternalConversationChannel } from "./contracts.js";
 import { validateAgentLogo, type AgentLogo } from "./agent-logo.js";
-import { assertBranchReady, type AgentBranchInput, type BranchDispatch, type BranchMode, type BranchSummaryStrategy, type CreateBranchInput } from "./branches.js";
+import { assertBranchReady, operatorBranchSummary, type AgentBranchInput, type BranchDispatch, type BranchMode, type BranchSummaryStrategy, type CreateBranchInput } from "./branches.js";
 import type { WebConsoleToolScope, ConsoleToolScope, ConsoleToolOperation, ExternalConsoleToolScope } from "./console-tools.js";
 import type { ExternalConversationObservation } from "./external-conversations.js";
 import type { ExternalTurnContext } from "./store.js";
@@ -766,6 +766,10 @@ export class WebService {
   ) {
     this.transcriptions = new WebTranscriptions(voice, options.transcriptionFetchImpl);
     this.store = store;
+    store.branchCapabilities = sourceId => {
+      const info = this.connections.get(sourceId)?.info;
+      return { summary: !!info?.contextFork, transcript: !!info?.contextImport };
+    };
     store.branchWaiting = id => this.waitingBranches(id);
     store.onBranchChanged = id => this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
     store.onConversationMarker = ({ threadId, messageId, updatedAt }) => this.emit("message.changed", threadId, { messageId, updatedAt });
@@ -1320,6 +1324,7 @@ export class WebService {
     for (const id of commit.projects) this.refreshProject(id);
     for (const projectId of commit.deletedProjects) this.emitProject({ projectId, removed: true });
     if (commit.threads.length > 0 && (operation.tool === "SetWakeSchedule" || operation.tool === "ClearWakeSchedule")) this.dispatchWakes();
+    if (commit.threads.length > 0 && operation.tool === "CreateChildConversation") this.dispatchBranchOperations();
     return commit.result;
   }
 
@@ -1462,12 +1467,15 @@ export class WebService {
     try {
       let summary;
       if (op.mode === "summary") {
-        if (!this.options.branchSummaryStrategy) throw new WebConsoleError("branch_summary_unsupported", "Summary unavailable.", 409);
+        if (!op.boundary.finishedAt) throw new WebConsoleError("no_branch_prose", "No settled history to summarize.", 409);
+        const strategy = this.options.branchSummaryStrategy ?? (connection?.info.contextFork
+          ? operatorBranchSummary(connection.client, this.resolveTurnSelection(op.threadId)) : undefined);
+        if (!strategy) throw new WebConsoleError("branch_summary_unsupported", "Summary unavailable.", 409);
         sent = true;
         const current: { progress?: AgentCompactionProgress } = {};
         this.branchProgress.set(op.threadId, current);
         try {
-          const result = await this.options.branchSummaryStrategy.dispatch(op, progress => {
+          const result = await strategy.dispatch(op, progress => {
             if (this.stopped || this.branchProgress.get(op.threadId) !== current) return;
             current.progress = progress;
             this.emitStoredThread(op.threadId, ["thread.changed"]);
@@ -1504,7 +1512,7 @@ export class WebService {
       if (sent && !refusedImport) this.store.failBranchDispatch(op.threadId, "outcome_unknown", "unknown");
       else {
         const known = refusedImport || error instanceof WebConsoleError && ["branch_summary_unsupported", "anchor_compacted",
-          "summary_failed", "summary_too_large", "summary_truncated", "compaction_preview_unavailable", "agent_changed", "no_branch_prose"].includes(error.code);
+          "summary_failed", "summary_too_large", "summary_truncated", "context_import_failed", "context_import_conflict", "compaction_preview_unavailable", "agent_changed", "no_branch_prose"].includes(error.code);
         this.store.failBranchDispatch(op.threadId, known ? error.code : "snapshot_failed");
       }
     }
@@ -3843,7 +3851,7 @@ export class WebService {
             // still includes project context, tags and conversation markers.
             ...(!nonOwner && hostWakeDeliveryKey === undefined && ownerText !== undefined ? { ownerText } : {}),
             ...modelMetadata,
-            ...(consoleTools ? { consoleProjects: { schema: 1 } } : {}),
+            ...(consoleTools ? { consoleProjects: { schema: 1, ...(started.thread.parentThreadId ? { child: true } : {}) } } : {}),
             ...(this.agentLogoTurns.has(started.turnId) ? { agentLogo: { schema: 1 } } : {}),
             // A hint, never authorization. The private owner checks the dispatch separately.
             ...(browser?.fence.mode ? { sharedBrowser: { schema: 2, mode: browser.fence.mode } } : {}),

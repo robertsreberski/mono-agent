@@ -8,6 +8,12 @@ describe("toolVerb", () => {
     expect(toolVerb("read_file")).toBe("Read");
   });
 
+  it("folds only successful branch calls into completion labels", () => {
+    expect(toolVerb("CreateChildConversation", "complete")).toBe("Created branch");
+    expect(toolVerb("mcp__mono-agent-console-projects__ListChildConversations", "complete")).toBe("Listed branches");
+    expect(toolVerb("CreateChildConversation", "failed")).toBe("Create branch");
+  });
+
   it("de-underscores an unlisted tool instead of renaming it", () => {
     expect(toolVerb("inspect_workspace")).toBe("Inspect workspace");
     expect(toolVerb("Bash")).toBe("Bash");

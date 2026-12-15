@@ -13234,6 +13234,23 @@
     "WebBranchContext": {
       "type": "object",
       "properties": {
+        "receipt": {
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "type": "number"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "bytes",
+            "sha256"
+          ],
+          "additionalProperties": false,
+          "description": "Byte count and digest of the summary in branch history, not of the returned text."
+        },
         "text": {
           "type": "string"
         },

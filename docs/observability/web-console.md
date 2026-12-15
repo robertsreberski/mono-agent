@@ -1521,7 +1521,16 @@ Configured cron channels may be archived but not deleted. If a job disappears fr
 
 The service, not the browser tab, owns the upstream operator connection. A browser disconnect or reload can therefore reconnect through the event stream while the turn continues. Brief event-stream reconnects do not raise the full reconnect banner; it appears after five seconds, while a browser-offline event is shown immediately. If the web service itself restarts, any turn that was still active is marked interrupted instead of being shown as permanently running.
 
-During a turn the transcript shows streamed GitHub-Flavored Markdown, reasoning, tool calls and results, context-compaction lifecycle rows, user-facing errors, and the final outcome. Tables, task lists, strikethrough, autolinks, and footnotes render as real elements; a table wider than the transcript keeps its column alignment and scrolls horizontally inside its own keyboard-focusable region, and links to external sites open outside the console window. Raw HTML in a reply is never rendered. Other raw runtime, provider, and usage telemetry remains internal; measured token and cost data appears only through the context control. The composer exposes the selected agent's available model and effort controls. Copy, cancel, archive, unarchive, and steering a running turn are supported; edit/regenerate/branch and browser-defined client tools are deliberately not enabled.
+During a turn the transcript shows streamed GitHub-Flavored Markdown, reasoning, tool calls and results, context-compaction lifecycle rows, user-facing errors, and the final outcome. Tables, task lists, strikethrough, autolinks, and footnotes render as real elements; a table wider than the transcript keeps its column alignment and scrolls horizontally inside its own keyboard-focusable region, and links to external sites open outside the console window. Raw HTML in a reply is never rendered. Other raw runtime, provider, and usage telemetry remains internal; measured token and cost data appears only through the context control. The composer exposes the selected agent's available model and effort controls. Copy, cancel, archive, unarchive, and steering a running turn are supported; edit/regenerate and browser-defined client tools are deliberately not enabled.
+
+Use **Branch conversation** or **Branch from here** to start a separate chat
+from a completed turn. The console requests an agent-written summary when
+supported, otherwise a recent transcript. Expand **Summary in branch history**
+for the receipt, not the summary text. If preparation fails, retry, choose a
+recent transcript or start empty. If the result is unknown, retry the same
+request first to check whether the context was already saved. The agent can
+also [create a branch and check its progress](/tools/mcp/#branch-a-web-conversation)
+without opening it for you.
 
 Activity is one panel, and every entry in it is the same row: a status glyph, a
 name, a summary of what it acted on, a failure tag when there is one, a duration,

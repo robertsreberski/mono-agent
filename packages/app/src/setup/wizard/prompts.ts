@@ -137,6 +137,8 @@ const APP_TOOL_HINTS: Readonly<Record<string, string>> = {
   ListConversations: "list the originating agent's console conversations",
   SearchConversations: "search historical untrusted conversation evidence; optional BuJo owner-web dated matches when enabled",
   ReadConversation: "read bounded prose from another same-agent web conversation; requires owner-web opt-in",
+  CreateChildConversation: "branch a web conversation and optionally start autonomous work",
+  ListChildConversations: "list this web conversation's branches with task state and prose previews",
   CreateConversation: "create an idle console conversation",
   Browser: "browse when helpful in the offered mode via agent-browser (also requires Bash or Exec)",
   BrowserStatus: "start or inspect this web conversation's shared Chrome tab group",

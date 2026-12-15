@@ -55,6 +55,7 @@ import {
   ActivityRow,
   ActivityStep,
   type ActivityStatus,
+  branchTool,
   clusterSummary,
   failedLabel,
   toolVerb,
@@ -647,6 +648,7 @@ export function ToolFallback({
     );
   }
   const isRunning = status.type === "running";
+  const activity = isRunning ? "running" : isError ? "failed" : "complete";
   const history = sessionToolHistory(envelope?.history);
   const historyFailure = toolHistoryFailure(history);
   // Durable tool history knows *how* a call failed — "timeout" beats "failed" —
@@ -660,9 +662,9 @@ export function ToolFallback({
   // Activity log stays one column of identical rows however the work grouped.
   return (
     <ActivityRow
-      status={isRunning ? "running" : isError ? "failed" : "complete"}
-      label={toolVerb(toolName)}
-      summary={toolArgumentPreview(args)}
+      status={activity}
+      label={toolVerb(toolName, activity)}
+      summary={activityPreview(toolName, args)}
       failed={failure}
       duration={elapsed === undefined ? undefined : formatToolDuration(elapsed)}
     >
@@ -1001,6 +1003,14 @@ const asRecord = (value: unknown): Record<string, unknown> =>
     ? value as Record<string, unknown>
     : {};
 
+function activityPreview(name: unknown, args: unknown) {
+  switch (branchTool(name)) {
+    case "create": return toolArgumentPreview({ title: asRecord(args).title });
+    case "list": return undefined;
+    default: return toolArgumentPreview(args);
+  }
+}
+
 /**
  * A run of identical tool calls reads as one row. The header answers what ran,
  * how many times, against what, and whether anything failed; the calls stay
@@ -1016,13 +1026,13 @@ function ToolClusterPart({ data }: DataMessagePartProps) {
     ? "running"
     : payload.status === "failed" ? "failed" : "complete";
   const previews = calls.flatMap((raw) => {
-    const preview = toolArgumentPreview(asRecord(raw).args);
+    const preview = activityPreview(payload.toolName, asRecord(raw).args);
     return preview === undefined ? [] : [preview];
   });
   return (
     <ActivityRow
       status={status}
-      label={`${toolVerb(typeof payload.toolName === "string" ? payload.toolName : "Tool")} \u00d7${String(calls.length)}`}
+      label={`${toolVerb(typeof payload.toolName === "string" ? payload.toolName : "Tool", status)} \u00d7${String(calls.length)}`}
       summary={clusterSummary(previews)}
       failed={failedLabel(failed, true)}
       duration={totalMs === undefined ? undefined : formatToolDuration(totalMs)}
@@ -1038,7 +1048,7 @@ function ToolClusterPart({ data }: DataMessagePartProps) {
             <ActivityStep
               key={typeof call.toolCallId === "string" ? call.toolCallId : index}
               toolName={String(call.toolName ?? payload.toolName ?? "Tool")}
-              summary={toolArgumentPreview(call.args)}
+              summary={activityPreview(payload.toolName, call.args)}
               failed={failedLabel(isError ? 1 : 0, false)}
               duration={duration === undefined ? undefined : formatToolDuration(duration)}
             >

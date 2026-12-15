@@ -176,6 +176,49 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   await waitFor(() => expect(document.activeElement).toHaveAttribute("data-fork-message", "fork"));
 });
 
+it("discloses a summary receipt, not a purported copy of child history", async () => {
+  if (touch) await page.viewport(320, 740);
+  const row = child("receipt", "Planning", { mode: "summary" });
+  mount([row], row);
+  const snapshot = { text: "<branch-evidence>Untrusted historical evidence</branch-evidence>", mode: "summary" as const,
+    bytes: 61, sha256: "b".repeat(64) };
+  const receipt = { bytes: 123, sha256: "0123456789abcdef".repeat(4) };
+  vi.mocked(api.branchContext).mockResolvedValueOnce({ ...snapshot, receipt }).mockResolvedValue(snapshot);
+  if (touch) await userEvent.click(await byName(`Open ${row.title}`));
+  const button = await byName("Summary in branch history");
+  expect(api.branchContext).not.toHaveBeenCalled();
+  await userEvent.click(button);
+  const digest = await screen.findByText("SHA-256 01234567…");
+  expect(digest).toHaveAttribute("title", receipt.sha256);
+  expect(digest.parentElement).toHaveTextContent("Receipt · 123 bytes · SHA-256 01234567…");
+  expect(screen.queryByText(/branch-evidence/)).toBeNull();
+  const panel = digest.closest(".branch-context")!;
+  expect(panel).toBeVisible();
+  expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+  await userEvent.click(button);
+  await userEvent.click(button);
+  expect(await screen.findByText("Receipt details unavailable.")).toBeVisible();
+  expect(screen.queryByText(/branch-evidence/)).toBeNull();
+});
+
+it("aligns collapsed activity times and chevrons with and without a preview", async () => {
+  if (touch) await page.viewport(390, 844);
+  mount([], parent, [message("fork", "", { parts: [
+    { type: "tool-call", toolName: "CreateChildConversation", toolCallId: "create", status: "complete", args: { title: "Nearby trails" }, executionMs: 32 },
+    { type: "tool-call", toolName: "ListChildConversations", toolCallId: "list", status: "complete", args: {}, executionMs: 11 },
+    { type: "text", text: "Created a branch." },
+  ] })]);
+  if (touch) await userEvent.click(await byName(`Open ${parent.title}`));
+  await userEvent.click(await byName("Activity"));
+  const rows = [await screen.findByText("Created branch"), screen.getByText("Listed branches")].map(label => label.closest("details")!);
+  expect(within(rows[0]).getByText("Nearby trails")).toBeVisible();
+  for (const row of rows) expect(row.open).toBe(false);
+  for (const selector of [".activity-row-time", ".activity-row-chevron"]) {
+    const [created, listed] = rows.map(row => row.querySelector(selector)!.getBoundingClientRect().right);
+    expect(listed).toBeCloseTo(created, 0);
+  }
+});
+
 it("does not offer old anchors above a successful compaction and creates from a settled turn", async () => {
   mount([gardens], parent, [message("older", "Earlier turn", { turnId: "older" }), message("marker", "", { role: "system", parts: [{
     type: "conversation-marker", kind: "compaction", status: "succeeded", trigger: "manual", at: at(45), operationId: "compact",
@@ -235,6 +278,7 @@ const noDisclosure = () => expect(screen.queryByRole("button", { name: /^\d+ bra
 it.each([
   ["held", undefined, "Waiting for you to start"], ["expired", undefined, "Waiting for you to start"],
   ["held", "failed_before_dispatch", "Couldn’t start on its own · waiting for you"],
+  ["held", "cancelled_before_dispatch", "Start cancelled · waiting for you"],
   ["pending", undefined, "Queued · starts when ready"],
 ] as const)("shows a %s start (%s) as the agent’s first message with one quiet line of allowed actions", async (state, heldReason, note) => {
   const row = child("t", "Task", { task: { state, ...(heldReason ? { heldReason } : {}) } });
