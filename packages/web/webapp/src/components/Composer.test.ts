@@ -128,6 +128,15 @@ describe("composer registry", () => {
       run("/fork Plan B");
       expect(fork.mock.calls).toEqual([[undefined], [undefined], ["Plan B"]]);
     });
+    it("resolves aliases with an argument to the same command", () => {
+      expect(detect("/branch Plan B")).toMatchObject({ command: "fork", query: "Plan B" });
+      expect(detect("/BRANCH ")).toMatchObject({ command: "fork", query: "" });
+      expect(pick("/branch  Plan B ")).toMatchObject({ id: "fork:Plan B", argument: { value: "Plan B" } });
+      expect(detect("/thinking hi")).toMatchObject({ command: "effort", query: "hi" });
+      expect(detect("/route son")).toMatchObject({ command: "model", query: "son" });
+      // An alias of a command without arguments is still prose after a space.
+      expect(detect("/wake at nine")).toBeNull();
+    });
     it("validates the title as the server does", () => {
       const limit = "x".repeat(80);
       expect(pick(`/fork ${limit}`)?.argument?.value).toBe(limit);

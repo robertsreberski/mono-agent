@@ -6749,7 +6749,10 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         selectThread(thread.id);
       }
     } catch (error) {
-      if (selectedThreadRef.current === id) setActionError(errorMessage(error));
+      // No completed turn to branch from is an answer, not a failure: the
+      // branch scope records it and says so quietly.
+      const nothing = error instanceof ApiError && error.code === "nothing_to_branch";
+      if (selectedThreadRef.current === id && !nothing) setActionError(errorMessage(error));
       throw error;
     }
   }, [applyThreadUpdate, enqueueThreadWrite, selectThread, syncProjectMember]);

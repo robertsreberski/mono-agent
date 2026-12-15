@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { App } from "./App";
 import { ConsoleStoreProvider, SELECTED_AGENT_STORAGE_KEY, SELECTED_THREADS_STORAGE_KEY, useConsoleStore } from "./console-store";
 import { WebRuntimeProvider } from "./runtime";
@@ -995,6 +995,8 @@ it("holds /fork and an over-long title without sending until a turn completes an
   const early = await screen.findByRole("option", { name: /Branch conversation/ });
   expect(early).toHaveAttribute("aria-disabled", "true");
   expect(early).toHaveTextContent("Available after the first reply");
+  // A sole unavailable row announces why, not just a count.
+  expect(document.querySelector(".composer-trigger-popover [role=status]")).toHaveTextContent("Available after the first reply. 1 suggestion available.");
   await userEvent.keyboard("{Enter}");
   expect(composerValue(composer())).toBe("/fork");
   expect(api.branchAction).not.toHaveBeenCalled();
@@ -1064,4 +1066,94 @@ it.each([
   await userEvent.click(await byName("Conversation actions"));
   await screen.findByRole("menu");
   expect(screen.queryByRole("menuitem", { name: "Branch conversation" })).toBeNull();
+});
+
+it("treats /branch with a title exactly like /fork, including modified Enter", async () => {
+  const titled = child("titled", "Day trip B", { origin: "user" });
+  mount([gardens, titled]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  vi.mocked(api.branchAction).mockResolvedValue(titled);
+  await userEvent.fill(composer(), "/branch Day trip B");
+  expect(await screen.findByRole("option", { name: /Branch as “Day trip B”/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+  expect(composerValue(composer())).toBe("/branch Day trip B");
+  expect(api.branchAction).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(titled.id));
+  expect(api.branchAction).toHaveBeenCalledExactlyOnceWith(parent.id, { kind: "create", title: "Day trip B" }, expect.any(AbortSignal));
+  act(() => store.selectThread(parent.id));
+  await screen.findByText(/Can we fit in a garden walk/);
+  vi.mocked(api.branchAction).mockResolvedValue(gardens);
+  await userEvent.fill(composer(), "/branch ");
+  expect(await screen.findByRole("option", { name: /Branch conversation/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(gardens.id));
+  expect(api.branchAction).toHaveBeenLastCalledWith(parent.id, { kind: "create" }, expect.any(AbortSignal));
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+});
+
+it("keeps /fork armed for a title pasted after it, but never arms a pasted command", async () => {
+  const titled = child("titled", "Day trip B", { origin: "user" });
+  mount([gardens, titled]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  const paste = (text: string) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    composer().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  };
+  // A pasted command, or a command name pasted after a typed slash, stays text.
+  for (const [typed, pasted] of [["", "/fork Plan B"], ["/", "fork Plan B"], ["/fork", " Plan B"]]) {
+    await userEvent.fill(composer(), typed);
+    paste(pasted);
+    await waitFor(() => expect(composerValue(composer())).toBe(`${typed}${pasted}`));
+    expect(screen.queryByRole("listbox")).toBeNull();
+  }
+  await userEvent.fill(composer(), "/fork ");
+  await screen.findByRole("listbox", { name: "Branch conversation" });
+  paste("Day trip B");
+  await waitFor(() => expect(composerValue(composer())).toBe("/fork Day trip B"));
+  expect(await screen.findByRole("option", { name: /Branch as “Day trip B”/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+  // A paste that adds a line leaves the command behind.
+  paste(" more\nNext line");
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  await userEvent.fill(composer(), "/fork Day");
+  paste(" trip B");
+  expect(await screen.findByRole("option", { name: /Branch as “Day trip B”/ })).toBeVisible();
+  vi.mocked(api.branchAction).mockResolvedValue(titled);
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(titled.id));
+  expect(api.branchAction).toHaveBeenCalledExactlyOnceWith(parent.id, { kind: "create", title: "Day trip B" }, expect.any(AbortSignal));
+  expect(api.submit).not.toHaveBeenCalled();
+});
+
+it("lets the server settle a branch from unloaded history, quietly, for /fork and the menu alike", async () => {
+  // The loaded page holds only a failed turn; older pages may or may not hold a completed one.
+  const failedTail = [message("retry", "Try again?", { role: "user", turnId: "late", status: "failed" }),
+    message("late", "", { turnId: "late", status: "failed" })];
+  mount([], parent, failedTail);
+  const thread = vi.mocked(api.thread).getMockImplementation()!;
+  vi.mocked(api.thread).mockImplementation(async (id, ...rest) => ({ ...await thread(id, ...rest), messagesNextCursor: "older" }));
+  await screen.findByText("Try again?");
+  vi.mocked(api.branchAction).mockRejectedValue(new ApiError("Choose a settled turn to branch.", 409, "nothing_to_branch"));
+  await userEvent.fill(composer(), "/fork");
+  expect(await screen.findByRole("option", { name: /Branch conversation/ })).toHaveAttribute("aria-disabled", "false");
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByText("Nothing to branch until a reply completes.")).toBeVisible();
+  expect(screen.queryByText("Choose a settled turn to branch.")).toBeNull();
+  expect(store.selectedThreadId).toBe(parent.id);
+  // The answer is kept: /fork waits for a reply and the menu offers an empty branch.
+  await userEvent.fill(composer(), "/fork");
+  expect(await screen.findByRole("option", { name: /Branch conversation/ })).toHaveTextContent("Available after the first reply");
+  await userEvent.keyboard("{Escape}");
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  await userEvent.click(await byName("Conversation actions"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Branch conversation" }));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("empty branch"));
+  expect(api.branchAction).toHaveBeenCalledOnce();
+  expect(api.submit).not.toHaveBeenCalled();
 });

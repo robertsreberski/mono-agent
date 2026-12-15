@@ -239,7 +239,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
     conversation: conversation && selectedThread?.id === selectedThreadId && selectedThread?.sourceId === selectedAgentId
       ? { schedule: selectedThread.trigger === undefined, project: !selectedThread.parentThreadId,
         branch: !branches?.create || branches.threadId !== selectedThread.id ? undefined
-          : branches.creating ? "creating" : branches.history ? "ready" : "empty" } : undefined,
+          : branches.creating ? "creating" : branches.history === "none" ? "empty" : "ready" } : undefined,
     canCreate: ready && !store.creatingThread && !voiceBusy && !review && !quote && !attachmentCount
       && !unattachedRecording && !incompleteRecording && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked && !adapter?.publishing(),
     hasContext: !!run?.usage, canCompact: !!run?.compactThreadId, compacting: compacting || !!display?.busy,

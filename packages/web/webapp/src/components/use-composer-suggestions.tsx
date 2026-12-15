@@ -48,8 +48,18 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
       if (start < caret && start < selection.start && next.startsWith(text.slice(0, start + 1))) return [start];
       return [];
     }));
-    if (programmatic || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);
-    setEditing({ text: next, scope: context.scope, localLine: programmatic ? undefined : localLine });
+    // A paste into the argument of an armed command keeps it armed. A pasted
+    // command name or separator, or a paste across lines, never arms one.
+    const armed = editing?.scope === context.scope && editing.text === text ? editing : undefined;
+    const anchor = menu && text[menu.start] === "/" ? menu.start : armed?.localLine;
+    const head = armed && anchor !== undefined ? /^\/[\p{L}\p{N}_-]+[ \t]+/u.exec(text.slice(anchor)) : null;
+    const argument = anchor !== undefined && head ? anchor + head[0].length : Infinity;
+    const lineEnd = anchor === undefined ? -1 : text.indexOf("\n", anchor);
+    const intoArgument = programmatic && selection.start >= argument && (lineEnd < 0 || selection.end <= lineEnd)
+      && next.startsWith(text.slice(0, argument)) && !next.slice(anchor, caret).includes("\n");
+    const local = !programmatic || intoArgument;
+    if (!local || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);
+    setEditing({ text: next, scope: context.scope, localLine: !local ? undefined : intoArgument ? armed?.localLine : localLine });
   };
   const eligible = editing?.scope === context.scope && editing.text === text;
   useEffect(() => { if (!eligible && editing) dismiss(); }, [eligible, editing]);

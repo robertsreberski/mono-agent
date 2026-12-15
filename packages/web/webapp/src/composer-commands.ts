@@ -282,7 +282,7 @@ export function detectComposerQuery(text: string, range: ComposerRange, composin
     const start = end - line.length;
     if (inMarkdownLiteral(text, start)) return null;
     const name = slash[1]!.toLowerCase();
-    const match = commands.find(cmd => cmd.id === name);
+    const match = commands.find(cmd => cmd.id === name || cmd.aliases.includes(name));
     if (slash[2] !== undefined && match?.arguments) return { start, end, trigger: "/", command: match.id, query: slash[2] };
     if (slash[2] === undefined) return { start, end, trigger: "/", query: name };
   }
