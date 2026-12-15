@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { App } from "./App";
 import { ConsoleStoreProvider, SELECTED_AGENT_STORAGE_KEY, SELECTED_THREADS_STORAGE_KEY, useConsoleStore } from "./console-store";
 import { WebRuntimeProvider } from "./runtime";
 import { agent, bootstrap, project, thread } from "./test/fixtures";
 import { createThreadPersistence } from "./thread-persistence";
+import { composerEditor, composerValue } from "./test/composer-input";
+import { resetComposerDraft } from "./composer-draft";
 import type { Branch } from "./branches";
 import type { ProjectSummary, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
@@ -79,6 +81,9 @@ function mount(children: ThreadSummary[], selected = parent, messages = transcri
   render(<ConsoleStoreProvider><WebRuntimeProvider><Probe /><App /></WebRuntimeProvider></ConsoleStoreProvider>);
 }
 beforeEach(async () => {
+  // Drafts live in module memory as well as storage: a draft typed in one
+  // test must not be restored, inert, into the next test's conversation.
+  resetComposerDraft();
   await persistence.clearAll();
   vi.resetAllMocks();
   localStorage.clear();
@@ -106,6 +111,7 @@ afterEach(async () => {
   window.history.replaceState(null, "", "/");
 });
 
+const composer = () => within(document.querySelector<HTMLElement>(".thread-viewport")!).getByRole("combobox", { name: "Message" });
 const disclosure = () => screen.getByRole("button", { name: /^\d+ branch(?:es)? in Trip planning/ });
 const card = (row: ThreadSummary) => screen.findByRole("link", { name: new RegExp(`Open branch ${row.title}`) });
 const byName = (name: string) => screen.findByRole("button", { name });
@@ -654,6 +660,24 @@ for (const { device, width, height } of layouts) {
     expect(progress.querySelector(".branch-track")!.getBoundingClientRect().height).toBe(1);
     await capture("preparing-origin");
   }, 20_000);
+
+  it.each(["light", "dark"] as const)(`lists /fork with the conversation commands on ${device} %s`, async scheme => {
+    const capture = await view(scheme);
+    mount([]);
+    if (touch) await userEvent.click(await byName(`Open ${parent.title}`));
+    await screen.findByText(/Can we fit in a garden walk/);
+    await userEvent.fill(composer(), "/");
+    const list = await screen.findByRole("listbox", { name: "Commands" });
+    const option = within(list).getByRole("option", { name: /Branch conversation/ });
+    expect(option).toHaveAttribute("aria-disabled", "false");
+    expect(option.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    option.scrollIntoView({ block: "center" });
+    await capture("fork-command-list");
+    await userEvent.fill(composer(), "/fork Day trip B");
+    expect(await screen.findByRole("option", { name: /Branch as “Day trip B”/ })).toHaveAttribute("aria-selected", "true");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    await capture("fork-command-title");
+  }, 20_000);
 }
 
 it("walks earlier pages on jump and holds the fork in view instead of following the tail", async () => {
@@ -909,4 +933,393 @@ it("only requests an empty first-turn branch with explicit confirmation", async 
   expect(await screen.findByText("Started empty")).toBeVisible();
   expect(api.branchContext).not.toHaveBeenCalled();
   expect(api.branchAction).toHaveBeenCalledWith(parent.id, { kind: "create", mode: "empty" }, expect.any(AbortSignal));
+});
+
+it("branches from /fork through the menu’s request, with or without a title, and opens the branch", async () => {
+  const titled = child("titled", "Day trip B", { origin: "user" });
+  mount([gardens, titled]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  vi.mocked(api.branchAction).mockResolvedValue(gardens);
+  await userEvent.click(await byName("Conversation actions"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Branch conversation" }));
+  await screen.findByText("Branched from Trip planning");
+  const menu = vi.mocked(api.branchAction).mock.calls[0];
+  expect(menu.slice(0, 2)).toEqual([parent.id, { kind: "create" }]);
+  act(() => store.selectThread(parent.id));
+  await screen.findByText(/Can we fit in a garden walk/);
+  await userEvent.fill(composer(), "Pack light\n/fork");
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(api.branchAction).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.branchAction).mock.calls[1]).toEqual([...menu.slice(0, 2), expect.any(AbortSignal)]);
+  await screen.findByText("Branched from Trip planning");
+  expect(store.selectedThreadId).toBe(gardens.id);
+  act(() => store.selectThread(parent.id));
+  await screen.findByText(/Can we fit in a garden walk/);
+  // The command line goes; the rest of the parent's draft stays.
+  await waitFor(() => expect(composerValue(composer())).toBe("Pack light"));
+  vi.mocked(api.branchAction).mockResolvedValue(titled);
+  await userEvent.fill(composer(), "/fork   Day trip B ");
+  expect(await screen.findByRole("listbox", { name: "Branch conversation" })).toBeVisible();
+  expect(screen.getByRole("option", { name: /Branch as “Day trip B”/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(titled.id));
+  expect(api.branchAction).toHaveBeenLastCalledWith(parent.id, { kind: "create", title: "Day trip B" }, expect.any(AbortSignal));
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+});
+
+it("selects /fork from the command list by keyboard and keeps a failed branch on the parent", async () => {
+  mount([gardens]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  vi.mocked(api.branchAction).mockRejectedValueOnce(new Error("Choose a settled turn to branch."));
+  await userEvent.fill(composer(), "/");
+  const list = await screen.findByRole("listbox", { name: "Commands" });
+  for (let i = 0; i < 25 && !within(list).getByRole("option", { selected: true }).textContent?.includes("Branch conversation"); i++) {
+    await userEvent.keyboard("{ArrowDown}");
+  }
+  const option = within(list).getByRole("option", { selected: true });
+  expect(option).toHaveAccessibleName(/^Branch conversation From the latest reply, e\.g\. \/fork Plan B \/fork$/);
+  expect(composer()).toHaveAttribute("aria-activedescendant", option.id);
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Choose a settled turn to branch.");
+  expect(api.branchAction).toHaveBeenCalledExactlyOnceWith(parent.id, { kind: "create" }, expect.any(AbortSignal));
+  expect(store.selectedThreadId).toBe(parent.id);
+  expect(composerValue(composer())).toBe("");
+  // Like the menu, the command is available again once the request settles.
+  await userEvent.fill(composer(), "/fork");
+  expect(await screen.findByRole("option", { name: /Branch conversation/ })).toHaveAttribute("aria-disabled", "false");
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+});
+
+it("holds /fork and an over-long title without sending until a turn completes and while a branch is created", async () => {
+  mount([], { ...parent, messageCount: 1 }, [transcript[0]!]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  expect(composerValue(composer())).toBe("");
+  await userEvent.fill(composer(), "/fork");
+  const early = await screen.findByRole("option", { name: /Branch conversation/ });
+  expect(early).toHaveAttribute("aria-disabled", "true");
+  expect(early).toHaveTextContent("Available after the first reply");
+  // A sole unavailable row announces why, not just a count.
+  expect(document.querySelector(".composer-trigger-popover [role=status]")).toHaveTextContent("Available after the first reply. 1 suggestion available.");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(composer())).toBe("/fork");
+  expect(api.branchAction).not.toHaveBeenCalled();
+  cleanup();
+  mount([gardens]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  await userEvent.fill(composer(), `/fork ${"x".repeat(81)}`);
+  expect(await screen.findByRole("option", { name: /Branch as/ })).toHaveTextContent("Titles can be up to 80 characters");
+  await userEvent.keyboard("{Enter}");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  expect(api.branchAction).not.toHaveBeenCalled();
+  let settle!: (row: ThreadSummary) => void;
+  vi.mocked(api.branchAction).mockReturnValue(new Promise(resolve => { settle = resolve; }));
+  await userEvent.fill(composer(), "/fork");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.fill(composer(), "/fork");
+  const creating = await screen.findByRole("option", { name: /Branch conversation/ });
+  expect(creating).toHaveAttribute("aria-disabled", "true");
+  expect(creating).toHaveTextContent("Creating a branch…");
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(await byName("Conversation actions"));
+  expect(await screen.findByRole("menuitem", { name: "Branch conversation" })).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  settle(gardens);
+  await waitFor(() => expect(store.selectedThreadId).toBe(gardens.id));
+  expect(api.branchAction).toHaveBeenCalledOnce();
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a branch", gardens],
+  ["a webhook conversation", { ...parent, trigger: { kind: "webhook" as const } }],
+])("leaves /fork out of %s, as the menu does", async (_, selected) => {
+  mount(selected.id === gardens.id ? [gardens] : [], selected);
+  if (selected.id === gardens.id) await screen.findByText("Branched from Trip planning");
+  else await screen.findByText(/Can we fit in a garden walk/);
+  await userEvent.fill(composer(), "/copy-ref");
+  expect(await screen.findByRole("option", { name: /Copy reference/ })).toBeVisible();
+  await userEvent.fill(composer(), "/");
+  const list = await screen.findByRole("listbox", { name: "Commands" });
+  expect(within(list).queryByRole("option", { name: /Branch conversation/ })).toBeNull();
+  await userEvent.fill(composer(), "/fork Plan B");
+  expect(await screen.findByText("Branching isn’t available in this conversation")).toBeVisible();
+  expect(screen.queryByRole("option")).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(await byName("Conversation actions"));
+  await screen.findByRole("menuitem", { name: "Copy reference" });
+  expect(screen.queryByRole("menuitem", { name: "Branch conversation" })).toBeNull();
+  expect(api.branchAction).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["archived", { ...parent, archivedAt: at(1) }],
+  ["cron", { ...parent, trigger: { kind: "cron" as const, jobId: "daily" } }],
+])("offers neither a composer nor a branch in an %s conversation", async (_, selected) => {
+  mount([], selected);
+  if (selected.archivedAt) {
+    await waitFor(() => expect(store.loading).toBe(false));
+    act(() => store.setShowArchived(true));
+    act(() => store.selectThread(selected.id));
+    expect(await screen.findByText("This conversation is archived.")).toBeVisible();
+  }
+  await waitFor(() => expect(store.selectedThread?.id).toBe(selected.id));
+  await screen.findByText(/Can we fit in a garden walk/);
+  expect(screen.queryByRole("combobox", { name: "Message" })).toBeNull();
+  await userEvent.click(await byName("Conversation actions"));
+  await screen.findByRole("menu");
+  expect(screen.queryByRole("menuitem", { name: "Branch conversation" })).toBeNull();
+});
+
+it("treats /branch with a title exactly like /fork, including modified Enter", async () => {
+  const titled = child("titled", "Day trip B", { origin: "user" });
+  mount([gardens, titled]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  vi.mocked(api.branchAction).mockResolvedValue(titled);
+  await userEvent.fill(composer(), "/branch Day trip B");
+  expect(await screen.findByRole("option", { name: /Branch as “Day trip B”/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+  expect(composerValue(composer())).toBe("/branch Day trip B");
+  expect(api.branchAction).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(titled.id));
+  expect(api.branchAction).toHaveBeenCalledExactlyOnceWith(parent.id, { kind: "create", title: "Day trip B" }, expect.any(AbortSignal));
+  act(() => store.selectThread(parent.id));
+  await screen.findByText(/Can we fit in a garden walk/);
+  vi.mocked(api.branchAction).mockResolvedValue(gardens);
+  await userEvent.fill(composer(), "/branch ");
+  expect(await screen.findByRole("option", { name: /Branch conversation/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(gardens.id));
+  expect(api.branchAction).toHaveBeenLastCalledWith(parent.id, { kind: "create" }, expect.any(AbortSignal));
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+});
+
+it("keeps /fork armed for a title pasted after it, but never arms a pasted command", async () => {
+  const titled = child("titled", "Day trip B", { origin: "user" });
+  mount([gardens, titled]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  const paste = (text: string) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    composer().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  };
+  // A pasted command, or a command name pasted after a typed slash, stays text.
+  for (const [typed, pasted] of [["", "/fork Plan B"], ["/", "fork Plan B"], ["/fork", " Plan B"]]) {
+    await userEvent.fill(composer(), typed);
+    paste(pasted);
+    await waitFor(() => expect(composerValue(composer())).toBe(`${typed}${pasted}`));
+    expect(screen.queryByRole("listbox")).toBeNull();
+  }
+  await userEvent.fill(composer(), "/fork ");
+  await screen.findByRole("listbox", { name: "Branch conversation" });
+  paste("Day trip B");
+  await waitFor(() => expect(composerValue(composer())).toBe("/fork Day trip B"));
+  expect(await screen.findByRole("option", { name: /Branch as “Day trip B”/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+  // A paste that adds a line leaves the command behind.
+  paste(" more\nNext line");
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  await userEvent.fill(composer(), "/fork Day");
+  paste(" trip B");
+  expect(await screen.findByRole("option", { name: /Branch as “Day trip B”/ })).toBeVisible();
+  vi.mocked(api.branchAction).mockResolvedValue(titled);
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(titled.id));
+  expect(api.branchAction).toHaveBeenCalledExactlyOnceWith(parent.id, { kind: "create", title: "Day trip B" }, expect.any(AbortSignal));
+  expect(api.submit).not.toHaveBeenCalled();
+});
+
+it("lets the server settle a branch from unloaded history, quietly, for /fork and the menu alike", async () => {
+  // The loaded page holds only a failed turn; older pages may or may not hold a completed one.
+  const failedTail = [message("retry", "Try again?", { role: "user", turnId: "late", status: "failed" }),
+    message("late", "", { turnId: "late", status: "failed" })];
+  mount([], { ...parent, runState: { status: "failed", id: "late" } }, failedTail);
+  const thread = vi.mocked(api.thread).getMockImplementation()!;
+  vi.mocked(api.thread).mockImplementation(async (id, ...rest) => ({ ...await thread(id, ...rest), messagesNextCursor: "older" }));
+  await screen.findByText("Try again?");
+  vi.mocked(api.branchAction).mockRejectedValue(new ApiError("Choose a settled turn to branch.", 409, "nothing_to_branch"));
+  await userEvent.fill(composer(), "/fork");
+  expect(await screen.findByRole("option", { name: /Branch conversation/ })).toHaveAttribute("aria-disabled", "false");
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByText("Nothing to branch until a reply completes.")).toBeVisible();
+  expect(screen.queryByText("Choose a settled turn to branch.")).toBeNull();
+  expect(store.selectedThreadId).toBe(parent.id);
+  // The answer is kept: /fork waits for a reply and the menu offers an empty branch.
+  await userEvent.fill(composer(), "/fork");
+  expect(await screen.findByRole("option", { name: /Branch conversation/ })).toHaveTextContent("Available after the first reply");
+  await userEvent.keyboard("{Escape}");
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  await userEvent.click(await byName("Conversation actions"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Branch conversation" }));
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("empty branch"));
+  expect(api.branchAction).toHaveBeenCalledOnce();
+  expect(api.submit).not.toHaveBeenCalled();
+});
+
+it("protects only the command and its first separator when a title replaces a selection", async () => {
+  const titled = child("titled", "Plan B", { origin: "user" });
+  mount([titled]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  await userEvent.fill(composer(), "/fork  Old");
+  await screen.findByRole("option", { name: /Branch as “Old”/ });
+  // Select the second space and the old title, then paste over them.
+  composerEditor(composer()).setSelection({ start: 6, end: 10 });
+  const data = new DataTransfer();
+  data.setData("text/plain", "Plan B");
+  composer().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  await waitFor(() => expect(composerValue(composer())).toBe("/fork Plan B"));
+  expect(await screen.findByRole("option", { name: /Branch as “Plan B”/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+  vi.mocked(api.branchAction).mockResolvedValue(titled);
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(titled.id));
+  expect(api.branchAction).toHaveBeenCalledExactlyOnceWith(parent.id, { kind: "create", title: "Plan B" }, expect.any(AbortSignal));
+});
+
+// Each thread's own loaded tail, optionally with older pages behind it.
+function pages(initial: Record<string, { messages: WebMessage[]; cursor?: string; thread?: ThreadSummary }>) {
+  const current = { ...initial };
+  vi.mocked(api.thread).mockImplementation(async id => {
+    const page = current[id]!;
+    return { thread: page.thread ?? [parent, other].find(row => row.id === id)!, messages: page.messages, ...(page.cursor ? { messagesNextCursor: page.cursor } : {}) };
+  });
+  return current;
+}
+// The summary's newest run, as the server reports it independently of pagination.
+let runRevision = 10;
+function ran(row: ThreadSummary, runState: ThreadSummary["runState"]) {
+  const next = { ...row, revision: ++runRevision, runState };
+  Events.update(next);
+  return next;
+}
+const failedTail = (threadId: string, turnId = `${threadId}-late`) => [
+  message(`${turnId}-ask`, "Try again?", { threadId, role: "user", turnId, status: "failed" }),
+  message(`${turnId}-reply`, "", { threadId, turnId, status: "failed" }),
+];
+// The transcript moved while another conversation was open: reopening reads it again.
+function moved(threadId: string) {
+  act(() => Events.current.dispatchEvent(new MessageEvent("message.changed", { data: JSON.stringify({
+    version: 1, type: "message.changed", threadId, at: new Date().toISOString(), payload: { messageId: `${threadId}-moved` },
+  }) })));
+}
+async function open(id: string, text: string | RegExp = "Try again?") {
+  act(() => store.selectThread(id));
+  await waitFor(() => expect(store.detail?.thread.id).toBe(id));
+  await screen.findByText(text);
+}
+// A reopened conversation may still remount its composer, which restores the
+// draft inert; type the command again until the settled composer shows it.
+async function typedFork() {
+  return waitFor(async () => {
+    await userEvent.fill(composer(), "/fork");
+    return screen.findByRole("option", { name: /Branch conversation/ }, { timeout: 250 });
+  }, { timeout: 3000 });
+}
+async function expectFork(state: "ready" | "after reply") {
+  await typedFork();
+  await waitFor(() => {
+    const row = screen.getByRole("option", { name: /Branch conversation/ });
+    if (state === "ready") expect(row).toHaveAttribute("aria-disabled", "false");
+    else expect(row).toHaveTextContent("Available after the first reply");
+  });
+  await userEvent.keyboard("{Escape}");
+}
+async function forkNow() {
+  await typedFork();
+  await waitFor(() => expect(screen.getByRole("option", { name: /Branch conversation/ })).toHaveAttribute("aria-disabled", "false"));
+  await userEvent.keyboard("{Enter}");
+}
+const refuse = () => vi.mocked(api.branchAction).mockRejectedValueOnce(new ApiError("Choose a settled turn to branch.", 409, "nothing_to_branch"));
+
+it("remembers a refusal per conversation across A → B → A", async () => {
+  const a = { ...parent, runState: { status: "failed" as const, id: `${parent.id}-late` } };
+  mount([], a, []);
+  const b = { ...other, revision: 5, runState: { status: "failed" as const, id: `${other.id}-late` } };
+  pages({ [parent.id]: { messages: failedTail(parent.id), cursor: "older", thread: a }, [other.id]: { messages: failedTail(other.id), cursor: "older", thread: b } });
+  await open(parent.id);
+  Events.update(b);
+  refuse();
+  await forkNow();
+  await screen.findByText("Nothing to branch until a reply completes.");
+  await expectFork("after reply");
+  await open(other.id);
+  await expectFork("ready");
+  refuse();
+  await forkNow();
+  await waitFor(() => expect(api.branchAction).toHaveBeenCalledTimes(2));
+  await expectFork("after reply");
+  await open(parent.id);
+  await expectFork("after reply");
+  expect(api.submit).not.toHaveBeenCalled();
+});
+
+it("forgets a refusal after a newer turn or a completion, even if a reload pages it out", async () => {
+  let a: ThreadSummary = { ...parent, runState: { status: "failed", id: `${parent.id}-late` } };
+  mount([], a, []);
+  const tail = failedTail(parent.id);
+  const page = pages({ [parent.id]: { messages: tail, cursor: "older", thread: a }, [other.id]: { messages: failedTail(other.id) } });
+  await open(parent.id);
+  refuse();
+  await forkNow();
+  await screen.findByText("Nothing to branch until a reply completes.");
+  await expectFork("after reply");
+  // A newer turn that hasn't completed asks the server again.
+  a = ran(a, { status: "failed", id: "newer" });
+  page[parent.id] = { messages: [...tail, ...failedTail(parent.id, "newer")], cursor: "older", thread: a };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id);
+  await waitFor(() => expect(store.detail?.messages.some(row => row.turnId === "newer")).toBe(true));
+  await expectFork("ready");
+  refuse();
+  await forkNow();
+  await expectFork("after reply");
+  // A reply completes, then a paginated reload no longer shows it.
+  a = ran(a, { status: "complete", id: "done" });
+  await expectFork("ready");
+  page[parent.id] = { messages: [...tail, message("done-ask", "One more idea?", { threadId: parent.id, role: "user", turnId: "done" }),
+    message("done", "Visit the glasshouse after lunch.", { threadId: parent.id, turnId: "done" })], cursor: "older", thread: a };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id, "Visit the glasshouse after lunch.");
+  await expectFork("ready");
+  page[parent.id] = { messages: [...tail, ...failedTail(parent.id, "newer")], cursor: "older", thread: a };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id);
+  await waitFor(() => expect(screen.queryByText("Visit the glasshouse after lunch.")).toBeNull());
+  await expectFork("ready");
+});
+
+it("judges a marker-only tail by the summary’s newest turn and never matches a missing one", async () => {
+  const markers = Array.from({ length: 3 }, (_, i) => message(`marker-${i}`, "", { role: "system", turnId: `marker-${i}`, parts: [{
+    type: "conversation-marker", kind: "compaction", status: "succeeded", trigger: "manual", at: at(10 - i), operationId: `compact-${i}`,
+  }] }));
+  let a: ThreadSummary = { ...parent, runState: { status: "failed", id: "first" } };
+  mount([], a, []);
+  pages({ [parent.id]: { messages: markers, cursor: "older", thread: a }, [other.id]: { messages: failedTail(other.id) } });
+  await waitFor(() => expect(store.detail?.messages).toHaveLength(3));
+  refuse();
+  await forkNow();
+  await screen.findByText("Nothing to branch until a reply completes.");
+  await expectFork("after reply");
+  // The same marker-only tail after a newer turn is not the same history.
+  a = ran(a, { status: "failed", id: "second" });
+  await expectFork("ready");
+  // Without a turn id there is nothing to compare: the server is asked each time.
+  a = ran(a, { status: "idle" });
+  refuse();
+  await forkNow();
+  await waitFor(() => expect(api.branchAction).toHaveBeenCalledTimes(2));
+  await expectFork("ready");
+  expect(api.submit).not.toHaveBeenCalled();
 });

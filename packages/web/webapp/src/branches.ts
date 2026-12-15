@@ -3,12 +3,20 @@ import type { ThreadSummary } from "./types";
 
 export type Branch = NonNullable<ThreadSummary["branch"]>;
 export type BranchAction =
-  | { kind: "create"; anchorMessageId?: string; mode?: "empty" }
+  | { kind: "create"; anchorMessageId?: string; mode?: "empty"; title?: string }
   | { kind: "retry"; mode: Branch["mode"] }
   | { kind: "task"; action: "start" | "cancel" };
 
 export const canBranch = (thread: ThreadSummary | null): thread is ThreadSummary =>
   !!thread && !thread.archivedAt && !thread.trigger && !thread.parentThreadId && !thread.branch;
+
+export const BRANCH_TITLE_MAX = 80;
+/** The server's rule for a trimmed title: at most 80 UTF-16 units, no NUL or lone surrogate. */
+export function branchTitleProblem(title: string): string | undefined {
+  if (title.length > BRANCH_TITLE_MAX) return `Titles can be up to ${BRANCH_TITLE_MAX} characters`;
+  if (title.includes("\0") || /[\ud800-\udfff]/u.test(title)) return "Remove unsupported characters";
+  return undefined;
+}
 
 export const BRANCH_IDLE = "Idle";
 

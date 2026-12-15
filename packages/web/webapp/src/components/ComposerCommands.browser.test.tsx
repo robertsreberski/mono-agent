@@ -514,6 +514,56 @@ it.each(["/model son", "@plant"])("never activates %s restored by history", asyn
   expect(store.setModel).toHaveBeenCalledTimes(text.startsWith("/") ? 1 : 0);
 });
 
+it("keeps a pasted command inert through typing and undo, and a programmatic argument too", async () => {
+  const access = permissions();
+  const { input, fill, store } = mount(access);
+  input.focus();
+  const data = new DataTransfer();
+  data.setData("text/plain", "/computer on");
+  input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  // Start a new history step, then type and undo it.
+  await new Promise(resolve => setTimeout(resolve, 600));
+  await userEvent.keyboard("x");
+  expect(composerValue(input)).toBe("/computer onx");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  // Any replacement that isn't a clipboard paste leaves an armed command inert.
+  await fill("/computer ");
+  expect(await screen.findByRole("listbox", { name: "Desktop control" })).toBeVisible();
+  const editor = composerEditor(input);
+  act(() => { editor.replaceRange({ start: 10, end: 10 }, "on"); });
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("keeps a pasted command inert when it replaces the whole selected command at once", async () => {
+  const access = permissions();
+  const { input, fill, store } = mount(access);
+  await fill("/computer  off");
+  expect(await screen.findByRole("listbox", { name: "Desktop control" })).toBeVisible();
+  const editor = composerEditor(input);
+  const data = new DataTransfer();
+  data.setData("text/plain", "/computer on");
+  // Select and paste before React renders the new selection.
+  act(() => {
+    editor.setSelection({ start: 0, end: 14 });
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
 it.each(["/model son", "@plant"])("does not activate %s restored by redo", async text => {
   const { input, fill, store } = mount();
   await fill(text);
@@ -621,7 +671,7 @@ it("distinguishes no matches, supported choices, skills and running commands", a
   await fill("/");
   const list = screen.getByRole("listbox");
   expect(screen.getByRole("option", { name: /Stop response/u })).toHaveAttribute("aria-disabled", "false");
-  expect(screen.getAllByRole("option")).toHaveLength(16);
+  expect(screen.getAllByRole("option")).toHaveLength(17);
   expect(screen.getByText("Available after this response")).toHaveClass("composer-trigger-notice");
   expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
   expect(list).toHaveAttribute("data-overflow-end", "true");
@@ -1160,13 +1210,13 @@ it("keeps header commands disabled without a conversation", async () => {
   const list = screen.getByRole("listbox");
   const notice = within(list).getByText("Available after the first message");
   expect(notice.previousElementSibling).toHaveTextContent("New conversation");
-  expect(notice.nextElementSibling).toHaveTextContent("Rename conversation");
-  expect(within(list).getAllByRole("option").slice(-4).every(row => row.getAttribute("aria-describedby") === notice.id)).toBe(true);
+  expect(notice.nextElementSibling).toHaveTextContent("Branch conversation");
+  expect(within(list).getAllByRole("option").slice(-5).every(row => row.getAttribute("aria-describedby") === notice.id)).toBe(true);
   await capture("all-new");
   list.scrollTop = list.scrollHeight;
   await waitFor(() => expect(list).toHaveAttribute("data-overflow-start", "true"));
   await capture("all-new-end");
-  for (const command of ["/copy-ref", "/rename", "/schedule", "/project"]) {
+  for (const command of ["/copy-ref", "/rename", "/schedule", "/project", "/fork"]) {
     await fill(command);
     expect(screen.getByRole("option")).toHaveTextContent("Available after the first message");
     await userEvent.keyboard("{Enter}");
@@ -1199,7 +1249,7 @@ it("shows the complete command list from tools, with scrolling and running guard
       }
       const list = await screen.findByRole("listbox", { name: "Commands" });
       expect(composerValue(input)).toBe("/");
-      expect(within(list).getAllByRole("option")).toHaveLength(running ? 18 : 17);
+      expect(within(list).getAllByRole("option")).toHaveLength(running ? 19 : 18);
       expect(list).toHaveAttribute("data-overflow-end", "true");
       expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
       expect(list.querySelectorAll(".composer-trigger-divider")).toHaveLength(running ? 3 : 4);

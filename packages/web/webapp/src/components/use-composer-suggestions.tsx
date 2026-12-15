@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { confirmedSuggestion, detectComposerQuery, suggestions, type CommandActions, type CommandContext, type ComposerQuery } from "../composer-commands";
-import type { ComposerInputHandle, ComposerRange } from "../composer-input";
+import type { ComposerEditOrigin, ComposerInputHandle, ComposerRange } from "../composer-input";
 import { insertSkillReference } from "../skill-discovery";
 import { ComposerTriggerPopover } from "./assistant-ui/ComposerTriggerPopover";
 
@@ -33,7 +33,8 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   const [literals, setLiterals] = useState<readonly number[]>([]);
   useLayoutEffect(() => { setLiterals([]); setMenu(undefined); }, [context.scope]);
   const dismiss = () => { setEditing(undefined); setMenu(undefined); setHighlight(undefined); };
-  const localEdit = (next: string, programmatic = false) => {
+  const localEdit = (next: string, origin: ComposerEditOrigin = "typed") => {
+    const programmatic = origin !== "typed";
     // Only arm the edited line. Moving the caret into a restored or pasted
     // command after typing elsewhere must not turn Enter into an action.
     const caret = inputRef.current?.getSelection().end ?? next.length;
@@ -48,8 +49,22 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
       if (start < caret && start < selection.start && next.startsWith(text.slice(0, start + 1))) return [start];
       return [];
     }));
-    if (programmatic || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);
-    setEditing({ text: next, scope: context.scope, localLine: programmatic ? undefined : localLine });
+    // A clipboard paste into the argument of an armed command keeps it armed.
+    // Only the command name and its first separator are protected. A pasted
+    // command name or separator, a paste across lines, and undo, redo or any
+    // programmatic replacement never arm one.
+    const armed = editing?.scope === context.scope && editing.text === text ? editing : undefined;
+    const anchor = menu && text[menu.start] === "/" ? menu.start : armed?.localLine;
+    const head = armed && anchor !== undefined ? /^\/[\p{L}\p{N}_-]+[ \t]/u.exec(text.slice(anchor)) : null;
+    const argument = anchor !== undefined && head ? anchor + head[0].length : Infinity;
+    const lineEnd = anchor === undefined ? -1 : text.indexOf("\n", anchor);
+    // Validate the editor's pre-paste range, not the last rendered selection.
+    const pasted = typeof origin === "object" ? origin.paste : undefined;
+    const intoArgument = !!pasted && pasted.start >= argument && (lineEnd < 0 || pasted.end <= lineEnd)
+      && next.startsWith(text.slice(0, argument)) && !next.slice(anchor, caret).includes("\n");
+    const local = !programmatic || intoArgument;
+    if (!local || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);
+    setEditing({ text: next, scope: context.scope, localLine: !local ? undefined : intoArgument ? armed?.localLine : localLine });
   };
   const eligible = editing?.scope === context.scope && editing.text === text;
   useEffect(() => { if (!eligible && editing) dismiss(); }, [eligible, editing]);
@@ -111,7 +126,7 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     if (!row) return;
     const { command, argument } = row;
     const { start, end } = query;
-    const drill = !argument && !!command.arguments;
+    const drill = !argument && !!command.arguments && !command.optionalArgument;
     let replacement = "";
     let target: number | undefined;
     if (drill) replacement = `/${command.id} `;

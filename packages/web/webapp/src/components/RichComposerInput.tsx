@@ -8,7 +8,7 @@ import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { composerDocument, composerSchema, editorSelection, projectReferences, rawSelection } from "../composer-document";
 import { adjacentReference, beforeInput, composerKeys, copySelection, insertLineBreak, replaceText } from "../composer-editing";
-import { registerComposerInput, type ComposerInputHandle } from "../composer-input";
+import { registerComposerInput, type ComposerEditOrigin, type ComposerInputHandle, type ComposerRange } from "../composer-input";
 import { Icon } from "./Icon";
 
 interface ComposerInputProps {
@@ -17,7 +17,7 @@ interface ComposerInputProps {
   readonly setText: (text: string) => void;
   readonly placeholder: string;
   readonly canUpload: boolean;
-  readonly onChange: (text: string, programmatic?: boolean) => void;
+  readonly onChange: (text: string, origin: ComposerEditOrigin) => void;
   readonly onSelectionChange: () => void;
   readonly suggestions?: {
     readonly confirmEnter: () => boolean;
@@ -85,6 +85,7 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
   }
 
   let programmatic = false;
+  let pasting: ComposerRange | undefined;
   let pendingEnter: KeyboardEvent | undefined;
   const view: EditorView = new EditorView({ mount: element }, {
     state: stateFor(current().value),
@@ -179,7 +180,11 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
           files.forEach(current().attach);
         } else {
           const text = data.getData("text/plain");
-          if (text) handle.replaceRange(handle.getSelection(), text);
+          if (text) {
+            const range = handle.getSelection();
+            pasting = range;
+            try { handle.replaceRange(range, text); } finally { pasting = undefined; }
+          }
         }
         return true;
       },
@@ -218,7 +223,8 @@ function mountEditor(element: HTMLElement, current: () => Bridge) {
       const projecting = !!tr.getMeta("projectReferences");
       if (changed && (!projecting || previous.doc.textContent !== next.doc.textContent)) {
         const text = next.doc.textContent;
-        bridge.onChange(text, programmatic || projecting || isHistoryTransaction(tr));
+        bridge.onChange(text, projecting || isHistoryTransaction(tr) ? "programmatic"
+          : pasting ? { paste: pasting } : programmatic ? "programmatic" : "typed");
         bridge.setText(text);
       }
       if (view.composing) return;

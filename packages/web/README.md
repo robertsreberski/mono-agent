@@ -1133,6 +1133,10 @@ keeps the surrounding draft and never sends it.
   opens the wake-up editor; set the time there and choose **Save**.
   `/project` opens the conversation’s project picker to join, create or leave
   a project. These actions become available after the first message.
+  `/fork` (or `/branch`) branches the conversation from its latest reply, like
+  **Branch conversation** in the menu; `/fork Plan B` also names the branch.
+  It is hidden inside a branch and in automation or archived conversations,
+  and waits for the first completed reply.
 - Type `@` after whitespace or at the start of a line (or use `/reference`)
   to search other loaded conversations by title, most recent first. Use
   `web:` or at least eight hex digits to match an ID prefix. Enter accepts

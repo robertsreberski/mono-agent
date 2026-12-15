@@ -1,3 +1,4 @@
+import { branchTitleProblem } from "./branches";
 import type { ComposerRange } from "./composer-input";
 import type { IconName } from "./components/Icon";
 import type { ModelSelectorOption } from "./components/model-catalog";
@@ -7,7 +8,7 @@ import { relativeTime } from "./components/time";
 import type { SkillInfo } from "./types";
 
 export type CommandId = "model" | "effort" | "window" | "context" | "reset" | "compact" | "stop" | "new" | "skill" | "reference"
-  | "voice" | "attach" | "browser" | "computer" | "copy-ref" | "rename" | "schedule" | "project";
+  | "voice" | "attach" | "browser" | "computer" | "copy-ref" | "rename" | "schedule" | "project" | "fork";
 type Trigger = "/" | "$" | "@";
 type Availability = "enabled" | "hidden" | { readonly disabled: string };
 export interface CommandContext {
@@ -21,8 +22,12 @@ export interface CommandContext {
   readonly recordingBlocked?: string;
   readonly browser?: { readonly auto: boolean; readonly chrome: boolean; readonly queueOff: boolean };
   readonly computer?: { readonly state: "on" | "off" | "default"; readonly automatic: boolean; readonly problem?: string };
-  /** `project: false` in a branch: it follows its parent's project. */
-  readonly conversation?: { readonly schedule: boolean; readonly project?: boolean };
+  /**
+   * `project: false` in a branch: it follows its parent's project. `branch` is
+   * absent wherever the conversation menu offers no branch (a branch, an
+   * automation or an archive); `empty` means no turn has completed yet.
+   */
+  readonly conversation?: { readonly schedule: boolean; readonly project?: boolean; readonly branch?: "ready" | "empty" | "creating" };
   readonly hasContext: boolean;
   readonly canCompact: boolean;
   readonly compacting: boolean;
@@ -61,6 +66,8 @@ export interface CommandActions {
   browser(value: "auto" | "off"): void;
   computer(value: "on" | "off" | "auto"): void;
   conversation?: ConversationActions;
+  /** The conversation menu's branch action, with an optional title. */
+  fork?(title?: string): void;
   route(id: "model" | "effort" | "window" | "reset", choice?: CommandArgument): void;
   context(): void;
   compact(): void;
@@ -77,6 +84,8 @@ interface Definition {
   readonly syntax: string;
   readonly triggers: readonly Trigger[];
   readonly surfaces: readonly ("composer" | "palette")[];
+  /** The bare command runs at once; text typed after it is its argument. */
+  readonly optionalArgument?: boolean;
   availability(context: CommandContext): Availability;
   arguments?(context: CommandContext, query: string): readonly CommandArgument[];
   execute(actions: CommandActions, choice?: CommandArgument): void;
@@ -180,6 +189,19 @@ function computerArguments({ computer }: CommandContext, query: string): Command
   return items.filter(row => row.value.startsWith(normalize(query)));
 }
 
+// The argument is free text, not a filter: offer exactly what was typed.
+function forkArguments(_: CommandContext, query: string): CommandArgument[] {
+  const title = query.trim();
+  if (!title) return [{ value: "", label: "Branch conversation", detail: "From the latest reply · type a title to name it" }];
+  return [{ value: title, label: `Branch as “${title}”`, detail: "From the latest reply", disabled: branchTitleProblem(title) }];
+}
+const fork = (ctx: CommandContext): Availability => {
+  if (!ctx.conversation) return conversation(ctx);
+  const { branch } = ctx.conversation;
+  return !branch ? "hidden" : branch === "empty" ? { disabled: "Available after the first reply" }
+    : branch === "creating" ? { disabled: "Creating a branch…" } : "enabled";
+};
+
 const slash = { surfaces: ["composer"], triggers: ["/"], aliases: [] } as const;
 export const newConversation: Definition = {
   ...slash, group: "conversation", id: "new", label: "New conversation", icon: "new", syntax: "Start a clean conversation", surfaces: ["composer", "palette"],
@@ -233,6 +255,9 @@ export const commands: readonly Definition[] = [
     execute: (actions, arg) => { if (arg?.value === "on" || arg?.value === "off" || arg?.value === "auto") actions.computer(arg.value); } },
 
   newConversation,
+  { ...slash, group: "conversation", id: "fork", label: "Branch conversation", aliases: ["branch"], icon: "branch",
+    syntax: "From the latest reply, e.g. /fork Plan B", optionalArgument: true, availability: fork, arguments: forkArguments,
+    execute: (actions, arg) => actions.fork?.(arg?.value || undefined) },
   renameConversation,
   { ...slash, group: "conversation", id: "project", label: "Choose project", icon: "folder", syntax: "Add or move this conversation",
     availability: ctx => ctx.conversation?.project === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.project() },
@@ -257,7 +282,7 @@ export function detectComposerQuery(text: string, range: ComposerRange, composin
     const start = end - line.length;
     if (inMarkdownLiteral(text, start)) return null;
     const name = slash[1]!.toLowerCase();
-    const match = commands.find(cmd => cmd.id === name);
+    const match = commands.find(cmd => cmd.id === name || cmd.aliases.includes(name));
     if (slash[2] !== undefined && match?.arguments) return { start, end, trigger: "/", command: match.id, query: slash[2] };
     if (slash[2] === undefined) return { start, end, trigger: "/", query: name };
   }
@@ -317,6 +342,7 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
   const state = available(command);
   const access = command.id === "browser" || command.id === "computer";
   if (state === "hidden" && access) return { rows: [], notice: "Access settings aren’t available here" };
+  if (state === "hidden" && command.id === "fork") return { rows: [], notice: "Branching isn’t available in this conversation" };
   if (state === "hidden") return { rows: [], notice: command.id === "window"
     ? "This model doesn’t support a 1M context window" : "Model settings aren’t available for this agent" };
   if (command.id === "effort" && state !== "enabled" && !selected(ctx)?.efforts.length) {

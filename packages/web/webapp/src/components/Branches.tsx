@@ -1,7 +1,7 @@
 import { useAuiEvent, useAuiState } from "@assistant-ui/react";
 import { Dialog } from "@base-ui/react/dialog";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { canBranch } from "../branches";
 import { useConsoleStore } from "../console-store";
 import { BranchCard } from "./BranchCard";
@@ -13,7 +13,14 @@ interface Timeline {
   readonly branches: readonly ThreadSummary[];
   readonly disabled: ReadonlySet<string>;
   readonly creating: boolean;
-  readonly create?: (anchorMessageId?: string) => void;
+  /**
+   * `complete`: a loaded turn has completed. `none`: no turn has, as the whole
+   * loaded history or the server's refusal shows. `unknown`: only unloaded
+   * pages could tell, so the server decides when asked.
+   */
+  readonly history: "complete" | "none" | "unknown";
+  /** One path for the menu, a message and /fork. Without an anchor: the latest completed turn. */
+  readonly create?: (anchorMessageId?: string, title?: string) => void;
   readonly jump: (threadId: string, messageId: string) => void;
 }
 const Scope = createContext<Timeline | null>(null);
@@ -83,6 +90,9 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
   };
 }
 
+interface Refusal { readonly turn: string; readonly loaded?: string }
+const MAX_REFUSALS = 20;
+
 export function BranchScope({ children, jump }: { children: ReactNode; jump: Timeline["jump"] }) {
   const { threads, detail, branchAction, selectedThread } = useConsoleStore();
   const id = selectedThread?.id;
@@ -102,16 +112,46 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
     return blocked;
   }, [detail?.messages]);
   const [creating, setCreating] = useState(false);
-  const create = canBranch(selectedThread) ? (anchorMessageId?: string) => {
+  // Per thread: the thread's newest turn (from its summary) and the newest
+  // loaded one when the server refused a branch for lack of a completed turn.
+  // A completed reply, a completed or newer run, or any newer loaded turn
+  // makes it stale. A missing turn id never matches. At most a few are kept.
+  const [refusals, setRefusals] = useState<ReadonlyMap<string, Refusal>>(() => new Map());
+  const selected = useRef(id);
+  selected.current = id;
+  const loaded = !!id && detail?.thread.id === id;
+  const messages = loaded ? detail.messages : [];
+  const completed = messages.some(row => row.role === "assistant" && row.status === "complete");
+  const newest = [...messages].reverse().find(row => row.role === "user" || row.role === "assistant")?.turnId;
+  const run = selectedThread?.runState;
+  const refusal = id ? refusals.get(id) : undefined;
+  const refused = !!refusal && run?.id !== undefined && refusal.turn === run.id && run.status !== "complete"
+    && (newest === undefined || refusal.loaded === undefined || newest === refusal.loaded);
+  const history = !loaded ? "unknown" : completed ? "complete"
+    : !detail.messagesNextCursor || refused ? "none" : "unknown";
+  useEffect(() => {
+    if (!id || !completed || !refusals.has(id)) return;
+    setRefusals(current => { const next = new Map(current); next.delete(id); return next; });
+  }, [id, completed, refusals]);
+  const create = canBranch(selectedThread) ? (anchorMessageId?: string, title?: string) => {
     if (creating) return;
-    const noHistory = !anchorMessageId && detail?.thread.id === selectedThread.id && !detail.messagesNextCursor
-      && !detail.messages.some(row => row.role === "assistant" && row.status === "complete");
+    const noHistory = !anchorMessageId && history === "none";
     if (noHistory && !window.confirm("No turn has completed yet. Start an empty branch without carrying any context?")) return;
     setCreating(true);
-    void branchAction(selectedThread.id, noHistory ? { kind: "create", mode: "empty" } : { kind: "create", anchorMessageId })
-      .catch(() => undefined).finally(() => setCreating(false));
+    const named = title ? { title } : {};
+    void branchAction(selectedThread.id, noHistory ? { kind: "create", mode: "empty", ...named } : { kind: "create", anchorMessageId, ...named })
+      .catch(error => {
+        if (!(error instanceof ApiError) || error.code !== "nothing_to_branch") return;
+        const turn = selectedThread.runState.id;
+        if (turn !== undefined) setRefusals(current => {
+          const kept = [...current].filter(([key]) => key !== selectedThread.id).slice(1 - MAX_REFUSALS);
+          return new Map(kept).set(selectedThread.id, { turn, loaded: newest });
+        });
+        if (selected.current !== selectedThread.id) return;
+        window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: { message: "Nothing to branch until a reply completes." } }));
+      }).finally(() => setCreating(false));
   } : undefined;
-  return <Scope.Provider value={{ threadId: id, branches, disabled, create, creating, jump }}>{children}</Scope.Provider>;
+  return <Scope.Provider value={{ threadId: id, branches, disabled, create, creating, history, jump }}>{children}</Scope.Provider>;
 }
 
 export function BranchFromHere() {

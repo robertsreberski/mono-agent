@@ -108,13 +108,17 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
   const name = skills ? "Skills" : query.command === "reference" ? "Conversations"
     : query.command === "model" ? "Models" : query.command === "effort" ? "Reasoning effort"
       : query.command === "window" ? "Context window" : query.command === "browser" ? "Browser access"
-        : query.command === "computer" ? "Desktop control" : "Commands";
+        : query.command === "computer" ? "Desktop control" : query.command === "fork" ? "Branch conversation" : "Commands";
   const grouped = !query.command && !query.query;
   const shared = notice && !query.command ? rows.findIndex(row => row.disabled === notice) : -1;
   const message = <div id={`${id}-notice`} className={rows.length ? "composer-trigger-notice" : "composer-trigger-empty"}>
     {notice ?? `No matching ${name.toLowerCase()}`}
   </div>;
   const count = `${rows.length} ${skills ? "skill " : ""}suggestion${rows.length === 1 ? "" : "s"} available.`;
+  const announced = notice && shared <= 0 ? notice : undefined;
+  // With nothing to choose, say why instead of only how many rows there are.
+  const reasons = rows.some(row => !row.disabled) ? []
+    : [...new Set(rows.flatMap(row => row.disabled && row.disabled !== announced ? [row.disabled] : []))];
   return <div data-slot="composer-trigger-popover" className="composer-trigger-popover" onMouseDown={event => event.preventDefault()}>
     <div role="listbox" aria-label={name} ref={list} id={id} className="composer-trigger-list" data-command={query.command}
       onScroll={event => markOverflow(event.currentTarget)}
@@ -155,6 +159,6 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
         </Fragment>
       ))}
     </div>
-    <span className="sr-only" role="status" aria-live="polite">{notice && shared <= 0 ? `${notice}. ` : ""}{count}</span>
+    <span className="sr-only" role="status" aria-live="polite">{[announced, ...reasons].filter(Boolean).map(reason => `${reason}. `).join("")}{count}</span>
   </div>;
 }
