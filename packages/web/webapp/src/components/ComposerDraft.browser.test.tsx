@@ -135,7 +135,7 @@ describe.each([
     );
 
     await waitFor(() => expect(reopened.composerValue(composerInput())).toBe(draft));
-    if (composerInput().isContentEditable) expect(composerInput().querySelector(".composer-reference")).toHaveTextContent("Conversation b767ba48");
+    expect(composerInput().querySelector(".composer-reference")).toHaveTextContent("Conversation b767ba48");
     await capture(`restored-after-reopen-${label}`);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   });
@@ -174,11 +174,9 @@ describe.each([
     );
 
     await waitFor(() => expect(opened.composerValue(composerInput())).toBe("First conversation draft"));
-    if (composerInput().isContentEditable) {
-      composerInput().focus();
-      await userEvent.keyboard("{Control>}z{/Control}");
-      expect(opened.composerValue(composerInput())).toBe("First conversation draft");
-    }
+    composerInput().focus();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(opened.composerValue(composerInput())).toBe("First conversation draft");
     await capture(`restored-after-switch-${label}`);
   });
 });

@@ -44,7 +44,7 @@ export class VoiceRecorder {
     try {
       const mimeType = chooseRecordingType(MediaRecorder);
       if (!mimeType) throw new Error("unsupported");
-      // Called only from the explicit Record click handler.
+      // Called directly in the Record menu or command confirmation gesture.
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (this.disposed) { stream.getTracks().forEach((track) => track.stop()); return; }
       this.stream = stream;

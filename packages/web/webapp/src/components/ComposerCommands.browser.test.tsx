@@ -6,20 +6,21 @@ import { api, uploadContent } from "../api";
 import { resetComposerDraft } from "../composer-draft";
 import { WebRuntimeProvider } from "../runtime";
 import { composerEditor, composerValue } from "../test/composer-input";
-import { agent, attachment, thread, uploadLimits } from "../test/fixtures";
-import { ModelChangeNotice, RunSettings } from "./Chat";
+import { agent, attachment, project, thread, uploadLimits } from "../test/fixtures";
+import { installVoiceFixture } from "../test/voice-fixtures";
+import { Chat, ModelChangeNotice, RunSettings } from "./Chat";
 import { Composer } from "./Composer";
 import "../styles.css";
 
 declare module "@vitest/browser/context" {
-  interface BrowserCommands { tapSuggestion(): Promise<void>; tapOutsideComposer(): Promise<void> }
+  interface BrowserCommands { scrollTranscript(): Promise<void>; tapSuggestion(): Promise<void>; tapOutsideComposer(): Promise<void> }
 }
 const mock = vi.hoisted(() => ({ store: {} as Record<string, unknown> }));
 vi.mock("../console-store", async original => ({
   ...await original<typeof import("../console-store")>(), useConsoleStore: () => mock.store, useUploadLimits: () => uploadLimits,
 }));
 vi.mock("../api", async original => ({
-  ...await original<typeof import("../api")>(), api: { compactThread: vi.fn(), threadUsage: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn() },
+  ...await original<typeof import("../api")>(), api: { wakeSchedule: vi.fn(), saveWakeSchedule: vi.fn(), compactThread: vi.fn(), threadUsage: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn() },
   uploadContent: vi.fn(),
 }));
 // Exercise the selector contract's disabled state even though the ordinary
@@ -43,16 +44,19 @@ const owner = agent("garden", {
     [second]: { label: "Sonnet", reasoning: true, effortLevels: ["low", "high"] },
   },
 });
-const selected = thread("current", owner.sourceId, { runModel: first, runEffort: "xhigh", runContext1M: true });
+const selected = thread("current", owner.sourceId, { title: "Garden plan", runModel: first, runEffort: "xhigh", runContext1M: true });
 const previous = { model: first, effort: "xhigh", context1M: true };
 const shots = import.meta.env.VITE_COMMAND_SHOTS;
 const touch = matchMedia("(pointer: coarse)").matches;
 const width = touch ? 390 : 1280;
 
-function mount(overrides: Record<string, unknown> = {}) {
+function mount(overrides: Record<string, unknown> = {}, chat = false) {
   const store = {
     connection: "live", selectedAgent: owner, selectedAgentId: owner.sourceId, agents: [owner],
     selectedThread: selected, selectedThreadId: selected.id, threads: [selected, reference], visibleThreads: [selected, reference],
+    conversationVisible: true, selectionGeneration: 1, bootstrap: { voice: { enabled: true } },
+    loadProjects: vi.fn().mockResolvedValue(undefined), projectsByAgent: { garden: [project("spring", "garden", { name: "Spring planting" }), project("pond", "garden", { name: "Pond restoration" })] },
+    renameThread: vi.fn().mockResolvedValue(undefined), setThreadProject: vi.fn().mockResolvedValue(undefined),
     detail: null, selectionLoading: false, selectionError: null, actionError: null,
     ...previous, effectiveModel: first, effectiveEffort: previous.effort, hasRunOverride: true,
     runOverride: previous, runOverrideRevision: 0, modelOptions: models, effortOptions: ["low", "high", "xhigh"],
@@ -67,9 +71,10 @@ function mount(overrides: Record<string, unknown> = {}) {
   mock.store = store;
   const view = () => <WebRuntimeProvider>
     <RuntimeProbe />
-    <div data-testid="composer-surround" style={{ minHeight: "100dvh", padding: 12, display: "flex", alignItems: "end" }}>
+    {chat ? <div style={{ height: "100dvh", display: "flex", flexDirection: "column" }}><Chat onBack={() => undefined} /></div>
+      : <div data-testid="composer-surround" style={{ minHeight: "100dvh", padding: 12, display: "flex", alignItems: "end" }}>
       <Composer runSettings={RunSettings} notice={<ModelChangeNotice />} />
-    </div>
+    </div>}
   </WebRuntimeProvider>;
   const { rerender } = render(view());
   const update = (patch: Record<string, unknown>) => {
@@ -112,7 +117,7 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   expect(list.getBoundingClientRect().bottom).toBeLessThan(input.getBoundingClientRect().top);
   expect(input).toHaveAttribute("aria-controls", list.id);
   for (const row of screen.getAllByRole("option")) expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
-  expect(list.scrollHeight).toBeLessThanOrEqual(list.clientHeight);
+  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
   expect(screen.getByRole("option", { name: /Reference conversation/u })).toHaveTextContent("/reference");
   await capture("list");
   // Model the available height above a raised keyboard, not an OS keyboard.
@@ -124,9 +129,10 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   await capture("list-reduced-height");
   list.scrollTop = list.scrollHeight;
   await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
+  list.scrollTop = 0;
   surround.style.minHeight = "100dvh";
   surround.style.removeProperty("--app-viewport-height");
-  await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
+  await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "true"));
   store.ensureProviderCatalog.mockClear();
   await userEvent.keyboard("model{Enter}son");
   const option = await screen.findByRole("option", { name: /Sonnet/u });
@@ -174,7 +180,7 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   await userEvent.keyboard("{Enter}");
   expect(composerValue(input)).toBe(`See web:${reference.id} `);
   expect(composerEditor(input).getSelection().start).toBe(composerValue(input).length);
-  if (!(input instanceof HTMLTextAreaElement)) expect(input.querySelector(".composer-reference")).toHaveTextContent(reference.title);
+  expect(input.querySelector(".composer-reference")).toHaveTextContent(reference.title);
   update({ selectedThread: { ...selected, runState: { status: "running", id: "turn" } } });
   await fill("/effort hi");
   expect(await screen.findByRole("option", { name: /High/u })).toHaveAttribute("aria-disabled", "true");
@@ -297,11 +303,7 @@ it("does not execute pasted, restored or programmatic commands", async () => {
   expect(store.createThread).not.toHaveBeenCalled();
   const data = new DataTransfer();
   data.setData("text/plain", "/new");
-  if (input instanceof HTMLTextAreaElement) {
-    // A synthetic clipboard event has no native textarea insertion step.
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "/new");
-    input.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", bubbles: true }));
-  } else input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   await waitFor(() => expect(composerValue(input)).toContain("/new"));
   expect(screen.queryByRole("listbox")).toBeNull();
   await userEvent.keyboard("{Enter}");
@@ -356,8 +358,7 @@ it("handles software-keyboard Enter and skips disabled actions", async () => {
   expect(highlighted()).toHaveTextContent("Context usage");
   await userEvent.keyboard("{ArrowDown}");
   expect(highlighted()).toHaveTextContent("Stop response");
-  if (input instanceof HTMLTextAreaElement) await userEvent.keyboard("{Enter}");
-  else input.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true }));
+  input.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true }));
   expect(store.cancelTurn).toHaveBeenCalledExactlyOnceWith("user-stop");
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
@@ -451,7 +452,7 @@ it("offers commands without an unavailable-attachments warning when uploads are 
   expect(screen.queryByText("Attachments are unavailable in this conversation.")).toBeNull();
 });
 
-it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea").each(["/model son", "@plant"])("never activates %s restored by history", async text => {
+it.each(["/model son", "@plant"])("never activates %s restored by history", async text => {
   const { input, fill, store } = mount();
   await fill(text);
   await userEvent.keyboard("{Enter}");
@@ -466,14 +467,8 @@ it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea").each(["/model son"
 
 it.each(["/model son", "@plant"])("does not activate %s restored by redo", async text => {
   const { input, fill, store } = mount();
-  if (input instanceof HTMLTextAreaElement) {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
-    input.dispatchEvent(new InputEvent("input", { inputType: "historyRedo", bubbles: true }));
-    input.focus();
-  } else {
-    await fill(text);
-    await userEvent.keyboard("{Control>}z{Shift>}z{/Shift}{/Control}");
-  }
+  await fill(text);
+  await userEvent.keyboard("{Control>}z{Shift>}z{/Shift}{/Control}");
   await waitFor(() => expect(composerValue(input)).toBe(text));
   expect(screen.queryByRole("listbox")).toBeNull();
   await userEvent.keyboard("{Enter}");
@@ -483,7 +478,7 @@ it.each(["/model son", "@plant"])("does not activate %s restored by redo", async
 
 // Android readDOMChange synthesizes Enter for the extra native block even
 // when the single-block schema cannot parse it into the document.
-it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea" || !navigator.userAgent.includes("Android")).each(["notes", "/model son"])("turns a native block mutation after %s into one break, not a confirmation", async text => {
+it.skipIf(!navigator.userAgent.includes("Android")).each(["notes", "/model son"])("turns a native block mutation after %s into one break, not a confirmation", async text => {
   const { input, fill, store } = mount();
   await fill(text);
   if (text.startsWith("/")) expect(screen.getByRole("listbox")).toBeVisible();
@@ -526,7 +521,7 @@ it("lists other conversations by recency, reserving their IDs for tooltips", asy
   expect(screen.getByTitle(`web:${recent.id}`)).toBeVisible();
 });
 
-it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("pauses the remaining Undo time across hover and focus", async () => {
+it("pauses the remaining Undo time across hover and focus", async () => {
   const { fill, input } = mount();
   await fill("/effort hi");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
@@ -577,10 +572,10 @@ it("distinguishes no matches, supported choices, skills and running commands", a
   await fill("/");
   const list = screen.getByRole("listbox");
   expect(screen.getByRole("option", { name: /Stop response/u })).toHaveAttribute("aria-disabled", "false");
-  expect(screen.getAllByRole("option")).toHaveLength(10);
+  expect(screen.getAllByRole("option")).toHaveLength(16);
   expect(screen.getByText("Available after this response")).toHaveClass("composer-trigger-notice");
-  expect(list.scrollHeight).toBeLessThanOrEqual(list.clientHeight);
-  expect(list).toHaveAttribute("data-overflow-end", "false");
+  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+  expect(list).toHaveAttribute("data-overflow-end", "true");
   expect(document.querySelector(".composer-actions .model-selector__model-name")!.clientWidth).toBeGreaterThanOrEqual(28);
   await capture("list-running");
 });
@@ -606,7 +601,7 @@ it("renders a loading catalog with an unavailable choice and wraps a long confir
   await capture("confirmation-no-undo");
 });
 
-it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("anchors Open above staged content and the confirmation", async () => {
+it("anchors Open above staged content and the confirmation", async () => {
   vi.mocked(api.deleteUpload).mockResolvedValue(undefined);
   vi.mocked(api.createUpload).mockResolvedValue(attachment("garden", { name: "Beds.md", contentType: "text/markdown" }));
   vi.mocked(uploadContent).mockImplementation(async value => ({ ...value, uploaded: true }));
@@ -629,7 +624,7 @@ it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("anchors Open abov
   await capture("open-staged");
 });
 
-it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("truncates a long title and wraps a reference without widening the draft", async () => {
+it("truncates a long title and wraps a reference without widening the draft", async () => {
   const title = "Spring and summer planting plan for the northern garden and the courtyard";
   const { input, fill } = mount({ resolveThreadReference: (id: string) => id === reference.id ? { id, title } : undefined });
   await fill(`For the north bed, see web:${reference.id} and web:dddddddd-3333-4000-8000-444444444444.`);
@@ -705,7 +700,7 @@ it.each(["Escape", "outside"])("removes only the empty tools slash on %s", async
   expect(composerValue(input)).toBe("North bed");
 });
 
-it.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("tracks the actual tools slash after a chip and removes any generated separator", async () => {
+it("tracks the actual tools slash after a chip and removes any generated separator", async () => {
   const { input, fill, store } = mount();
   const raw = `web:${reference.id}`;
   await fill(`${raw} `);
@@ -762,4 +757,270 @@ it("restores keyboard focus to the composer after Undo", async () => {
   expect(input).toHaveFocus();
   await userEvent.keyboard(" beds");
   expect(composerValue(input)).toBe("Plan beds");
+});
+
+const desktop = { ...owner, browserIntentInstance: "sample", computerUse: { configured: true } };
+function permissions() {
+  return {
+    selectedAgent: desktop,
+    agentEntrySupported: true,
+    browserChoice: { neutral: false, choose: vi.fn(), allowAgent: vi.fn() },
+    computerChoice: { state: "default", on: false, choose: vi.fn(), reset: vi.fn() },
+  };
+}
+
+it("keeps a pending choice armed when a transcript touch becomes a scroll", async () => {
+  const { fill, store } = mount({}, true);
+  await fill("/model son");
+  const transcript = document.querySelector<HTMLElement>(".thread-viewport")!;
+  if (navigator.userAgent.includes("Android")) {
+    transcript.querySelector<HTMLElement>(".message-column")!.style.minHeight = "200vh";
+    await waitFor(() => expect(transcript.scrollTop).toBeGreaterThan(0));
+    const bottom = transcript.scrollTop;
+    await commands.scrollTranscript();
+    await waitFor(() => expect(transcript.scrollTop).toBeLessThan(bottom));
+  } else {
+    const pointer = { pointerType: "touch", pointerId: 7 };
+    fireEvent.pointerDown(transcript, pointer);
+    fireEvent.pointerMove(transcript, { ...pointer, clientY: 80 });
+    fireEvent.pointerCancel(transcript, pointer);
+    fireEvent.scroll(transcript);
+  }
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Sonnet");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await userEvent.keyboard("{Enter}");
+  expect(store.setModel).toHaveBeenCalledWith(second);
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("confirms /browser off and auto through Agent access, even during a response", async () => {
+  const access = permissions();
+  access.browserChoice.neutral = true;
+  const { fill, input, store, update } = mount({ ...access, selectedThread: { ...selected, runState: { id: "run", status: "running" } } });
+  await fill("/browser");
+  await userEvent.keyboard("{Enter}");
+  expect(screen.getByRole("listbox", { name: "Browser access" })).toHaveTextContent("Stop browsing now");
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Auto");
+  expect(access.browserChoice.choose).not.toHaveBeenCalled();
+  await capture("browser");
+  await userEvent.keyboard("of{Enter}");
+  expect(access.browserChoice.choose).toHaveBeenCalledExactlyOnceWith("off");
+  expect(composerValue(input)).toBe("");
+  update({ browserChoice: { ...access.browserChoice, neutral: false } });
+  await fill("Plan a garden\n/browser au");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("Plan a garden");
+  expect(access.browserChoice.allowAgent).toHaveBeenCalledOnce();
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  update({ agentEntrySupported: false });
+  await fill("/browser auto");
+  await userEvent.keyboard("{Enter}");
+  expect(access.browserChoice.allowAgent).toHaveBeenCalledOnce();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("previews /computer scope and readiness, preserves blocking and separates Off from Stop", async () => {
+  const access = permissions();
+  const { input, fill, update, store } = mount(access);
+  await fill("/computer ");
+  const choices = screen.getByRole("listbox", { name: "Desktop control" });
+  expect(choices).toHaveTextContent("New messages in this chat");
+  expect(choices).toHaveTextContent("Desktop configured");
+  expect(choices).toHaveTextContent("see and control this desktop");
+  await capture("computer");
+  await userEvent.keyboard("o{Enter}");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  await userEvent.keyboard("n{Enter}");
+  expect(access.computerChoice.choose).toHaveBeenCalledExactlyOnceWith(true);
+  expect(composerValue(input)).toBe("");
+  update({ computerChoice: { ...access.computerChoice, on: true, state: "on" } });
+  expect(screen.getByRole("button", { name: /Use Computer — turn off/u })).toBeVisible();
+  update({ selectedAgent: { ...desktop, computerUse: { configured: false } } });
+  await fill("Check the garden");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await fill("/computer on");
+  expect(screen.getByRole("option")).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).toHaveBeenCalledOnce();
+  await fill("/computer off");
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).toHaveBeenLastCalledWith(false);
+  update({ selectedAgent: desktop, computerChoice: { ...access.computerChoice, state: "off" } });
+  await fill("/computer au");
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.reset).toHaveBeenCalledOnce();
+  update({ selectedAgent: { ...desktop, status: "offline" }, agentEntrySupported: false });
+  await fill("/computer on");
+  expect(screen.getByRole("option")).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByText("Agent offline")).toBeVisible();
+  update({ selectedAgent: owner });
+  await fill("/computer");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(access.browserChoice.allowAgent).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("starts /voice in the confirming gesture and blocks another capture and picker until cancel", async () => {
+  const fixture = installVoiceFixture();
+  try {
+    const { fill, input, store, update } = mount({ bootstrap: { voice: { enabled: false } } }, true);
+    await fill("Plan a garden\n/voice");
+    expect(screen.getByRole("option")).toHaveTextContent("Audio transcription is not configured");
+    await userEvent.keyboard("{Enter}");
+    update({ bootstrap: { voice: { enabled: true } } });
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Record audio");
+    expect(fixture.getUserMedia).not.toHaveBeenCalled();
+    fixture.getUserMedia.mockImplementationOnce(async () => {
+      expect(navigator.userActivation.isActive).toBe(true);
+      expect(composerValue(input)).toBe("Plan a garden");
+      return fixture.stream;
+    });
+    await capture("voice");
+    if (touch) await commands.tapSuggestion(); else await userEvent.keyboard("{Enter}");
+    expect(fixture.getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true });
+    expect(await screen.findByRole("button", { name: "Stop recording" })).toBeVisible();
+    expect(composerValue(input)).toBe("Plan a garden");
+    await capture("recording");
+    for (const command of ["/voice", "/attach"]) {
+      await fill(command);
+      expect(screen.getByRole("option")).toHaveTextContent("Finish recording first");
+      await userEvent.keyboard("{Enter}");
+      expect(composerValue(input)).toBe(command);
+    }
+    expect(fixture.getUserMedia).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel recording" }));
+    expect(store.sendSubmission).not.toHaveBeenCalled();
+  } finally { fixture.restore(); }
+});
+
+it("opens the native multiple-file picker for /attach and respects the upload guard", async () => {
+  const { input, fill, update, store } = mount();
+  vi.mocked(api.deleteUpload).mockResolvedValue(undefined);
+  vi.mocked(api.createUpload).mockImplementation(async file => attachment(file.name, { name: file.name, contentType: file.type }));
+  vi.mocked(uploadContent).mockImplementation(async value => ({ ...value, uploaded: true }));
+  const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) {
+    expect(navigator.userActivation.isActive).toBe(true);
+    expect(this.type).toBe("file");
+    expect(this.multiple).toBe(true);
+    expect(composerValue(input)).toBe("Plan");
+    const selected = new DataTransfer();
+    for (const name of ["Seeds.md", "Beds.md"]) selected.items.add(new File(["Plan"], name, { type: "text/markdown" }));
+    this.files = selected.files;
+    this.dispatchEvent(new Event("change"));
+  });
+  try {
+    await fill("Plan\n/attach");
+    if (touch) await commands.tapSuggestion(); else await userEvent.keyboard("{Enter}");
+    expect(picker).toHaveBeenCalledOnce();
+    await waitFor(() => expect(uploadContent).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Seeds.md")).toBeVisible();
+    expect(await screen.findByText("Beds.md")).toBeVisible();
+    update({ selectedThread: { ...selected, canUpload: false } });
+    await fill("/attach");
+    expect(screen.getByRole("option")).toHaveTextContent("Uploads aren’t available here");
+    await capture("attach-unavailable");
+    await userEvent.keyboard("{Enter}");
+    expect(picker).toHaveBeenCalledOnce();
+    expect(store.sendSubmission).not.toHaveBeenCalled();
+  } finally { picker.mockRestore(); }
+});
+
+it("reuses the header for /copy-ref feedback and /rename editing", async () => {
+  const { fill, input, store } = mount({}, true);
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  try {
+    await fill("/copy-ref");
+    await userEvent.keyboard("{Enter}");
+    expect(copy).toHaveBeenCalledExactlyOnceWith(`web:${selected.id}`);
+    expect(await screen.findByText("Reference copied")).toHaveAttribute("role", "status");
+    await fill("/rename");
+    await userEvent.keyboard("{Enter}");
+    const title = await screen.findByRole("textbox", { name: "Conversation title" });
+    expect(title).toHaveFocus();
+    await userEvent.fill(title, "Garden layout");
+    await userEvent.keyboard("{Enter}");
+    expect(store.renameThread).toHaveBeenCalledExactlyOnceWith(selected.id, "Garden layout");
+    expect(composerValue(input)).toBe("");
+    expect(store.sendSubmission).not.toHaveBeenCalled();
+  } finally { copy.mockRestore(); }
+});
+
+it.each(["schedule", "wake"])("opens /%s in the thread-bound editor without saving or sending", async command => {
+  vi.mocked(api.wakeSchedule).mockResolvedValue({ schedule: null });
+  const { fill, input, store, update } = mount({}, true);
+  await fill(`Plan\n/${command}`);
+  await userEvent.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", { name: "Scheduled wake-up" });
+  await waitFor(() => expect(dialog.querySelector(".wake-body")).toHaveAttribute("aria-busy", "false"));
+  expect(api.wakeSchedule).toHaveBeenCalledExactlyOnceWith(selected.id);
+  expect(composerValue(input)).toBe("Plan");
+  if (command === "schedule") await capture("schedule");
+  update({ selectedThread: reference, selectedThreadId: reference.id });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(api.saveWakeSchedule).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("opens /project with the selected agent’s projects and waits for a deliberate membership choice", async () => {
+  const { fill, input, store } = mount({}, true);
+  await fill("Plan\n/project");
+  await userEvent.keyboard("{Enter}");
+  const item = await screen.findByRole("menuitem", { name: "Spring planting" });
+  expect(store.loadProjects).toHaveBeenCalledExactlyOnceWith(owner.sourceId);
+  expect(store.setThreadProject).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("Plan");
+  await capture("project");
+  if (touch) await userEvent.click(item);
+  else await userEvent.keyboard("{Home}{Enter}");
+  expect(store.setThreadProject).toHaveBeenCalledExactlyOnceWith(selected.id, "spring");
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("closes the project picker on a switch rather than editing another conversation", async () => {
+  const { fill, update, store } = mount({}, true);
+  await fill("/project");
+  await userEvent.keyboard("{Enter}");
+  await screen.findByRole("menuitem", { name: "Spring planting" });
+  update({ selectedThread: reference, selectedThreadId: reference.id });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(store.setThreadProject).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("keeps header commands disabled without a conversation", async () => {
+  const { fill, input, store } = mount({ selectedThread: null, selectedThreadId: null }, true);
+  for (const command of ["/copy-ref", "/rename", "/schedule", "/project"]) {
+    await fill(command);
+    expect(screen.getByRole("option")).toHaveTextContent("Select a conversation first");
+    await userEvent.keyboard("{Enter}");
+    expect(composerValue(input)).toBe(command);
+  }
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("shows the complete command list from tools, with scrolling and running guards", async () => {
+  const fixture = installVoiceFixture();
+  try {
+    const { update, fill, store } = mount(permissions(), true);
+    await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+    const command = await screen.findByRole("menuitem", { name: "Commands" });
+    await capture("tools-all");
+    await userEvent.click(command);
+    for (const running of [false, true]) {
+      if (running) {
+        update({ selectedThread: { ...selected, runState: { id: "busy", status: "running" } } });
+        await fill("/");
+      }
+      const list = await screen.findByRole("listbox", { name: "Commands" });
+      expect(within(list).getAllByRole("option")).toHaveLength(running ? 18 : 17);
+      expect(list).toHaveAttribute("data-overflow-end", "true");
+      expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
+      const name = running ? "all-running" : "all";
+      await capture(name);
+      list.scrollTop = list.scrollHeight;
+      await waitFor(() => expect(list).toHaveAttribute("data-overflow-end", "false"));
+      await capture(`${name}-end`);
+    }
+    expect(store.sendSubmission).not.toHaveBeenCalled();
+  } finally { fixture.restore(); }
 });

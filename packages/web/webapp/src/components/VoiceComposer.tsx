@@ -143,9 +143,7 @@ export function VoiceComposerScope({ children, unavailableReason }: { readonly c
   };
   return <LevelContext.Provider value={levelStore}><CaptureContext.Provider value={{ phase: phase === "attaching" && attachments.some(item => item.file === attachingFile.current) ? "idle" : phase, seconds, resumeVisualization: () => capture.current?.resumeVisualization(), error, blocked, retryAttachment: finished ? () => void retryAttachment() : undefined, start, stop: () => capture.current?.stop(), cancel }}>{children}</CaptureContext.Provider></LevelContext.Provider>;
 }
-export const useVoiceBusy = () => { const phase = useContext(CaptureContext)?.phase; return phase !== undefined && phase !== "idle"; };
-
-export const useUnattachedRecording = () => Boolean(useContext(CaptureContext)?.retryAttachment);
+export const useVoiceCapture = () => useContext(CaptureContext);
 
 export function AttachmentMenu({ canUpload, trigger, children, onCommands }: {
   canUpload: boolean; trigger: Ref<HTMLButtonElement>; children: ReactNode; onCommands?: () => HTMLElement | undefined;

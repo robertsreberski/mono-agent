@@ -36,8 +36,9 @@ try {
 
   await desktop.goto(server.url);
   await title(desktop, "Garden", "evergreen");
-  // No agent is needed for either the dashboard entry or the mobile deep link.
-  await desktop.getByRole("button", { name: "Console appearance", exact: true }).click();
+  // Console-wide palette actions must work without a selected agent or chat.
+  await desktop.keyboard.press("Control+k");
+  await desktop.getByRole("option", { name: "Settings: Appearance", exact: true }).click();
   await mobile.goto(new URL("?settings=console", server.url).href);
   await title(mobile, "Garden", "evergreen");
   await desktop.getByRole("heading", { name: "Appearance", exact: true }).waitFor();
@@ -74,7 +75,7 @@ try {
     await readyImage(page, ".appearance-preview img");
     await page.screenshot({ path: join(artifacts, file), animations: "disabled" });
   }
-  await mobile.getByRole("button", { name: "Back from appearance" }).click();
+  await mobile.getByRole("button", { name: "Back from settings" }).click();
   await mobile.getByRole("heading", { name: "Appearance", exact: true }).waitFor({ state: "hidden" });
   assert.equal(new URL(mobile.url()).searchParams.has("settings"), false);
 
@@ -140,7 +141,7 @@ try {
   }, [plain, stamped]);
   assert.ok(coverage.changed > 1000);
   assert.ok(coverage.outermost <= 0.4 * 512, `Badge leaves maskable circle: ${coverage.outermost}px`);
-  console.log(`PASS: dashboard and mobile appearance, draft/cancel/save, live cross-tab updates, uncached manifest/icon URLs; screenshots in ${artifacts}`);
+  console.log(`PASS: command palette and mobile appearance, draft/cancel/save, live cross-tab updates, uncached manifest/icon URLs; screenshots in ${artifacts}`);
 } finally {
   await browser?.close();
   await server?.stop();

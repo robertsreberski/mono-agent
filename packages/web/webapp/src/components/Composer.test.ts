@@ -7,7 +7,7 @@ const models = ["Reason", "Sonnet", "Són", "Other Sonnet", "Standard"].map((nam
   id: `vendor:${i}`, name, efforts: i ? [] : efforts, supportsContext1M: i ? undefined : true as const,
 }));
 const ctx: CommandContext = {
-  scope: "scope", settled: true, running: false, canCreate: true, voiceBusy: false, hasContext: true,
+  scope: "scope", settled: true, running: false, canCreate: true, voiceBusy: false, canUpload: true, hasContext: true,
   canCompact: true, compacting: false, hasSettings: true, hasOverride: true, models, model: "vendor:0",
   effort: "xhigh", overriddenEffort: "xhigh", overriddenWindow: false, catalogStates: [], skills: [], references: [],
 };
@@ -53,7 +53,7 @@ describe("composer registry", () => {
     expect(show("/conv").requirePick).toBe(false);
   });
   it("guards the composer independently of palette availability", () => {
-    expect(commands.filter(row => row.surfaces.includes("palette")).map(row => row.id)).toEqual(["new"]);
+    expect(commands.filter(row => row.surfaces.includes("palette")).map(row => row.id)).toEqual(["new", "rename"]);
     const { rows: running, notice } = show("/", { running: true });
     expect(notice).toBe("Available after this response");
     expect(show("/model", { running: true }).notice).toBeUndefined();
@@ -63,6 +63,49 @@ describe("composer registry", () => {
     expect(show("/stop", { running: true, voiceBusy: true }).rows[0]?.disabled).toBeTruthy();
     expect(show("/stop").rows).toEqual([]);
     expect(show("/new", { canCreate: false }).rows).toMatchObject([{ id: "new", disabled: "Send or remove attachments, quote or recording first" }]);
+  });
+  it.each(["voice", "attach"])("revalidates /%s against capture and upload eligibility", id => {
+    const token = `/${id}`;
+    expect(confirmedSuggestion(ctx, ctx.scope, detect(token)!, id)).toBeDefined();
+    for (const patch of [{ canUpload: false }, { voiceBusy: true }]) {
+      expect(show(token, patch).rows[0]?.disabled).toBeTruthy();
+      expect(confirmedSuggestion({ ...ctx, ...patch }, ctx.scope, detect(token)!, id)).toBeUndefined();
+    }
+    const blocked = { recordingBlocked: "No room for audio" };
+    expect(show(token, blocked).rows[0]?.disabled).toBe(id === "voice" ? blocked.recordingBlocked : undefined);
+  });
+  it.each(["copy-ref", "rename", "project", "schedule", "wake"])("requires an active conversation for /%s", name => {
+    const id = name === "wake" ? "schedule" : name;
+    const input = detect(`/${name}`)!;
+    const eligible = { ...ctx, conversation: { schedule: true } };
+    expect(confirmedSuggestion(eligible, ctx.scope, input, id)?.command.id).toBe(id);
+    expect(confirmedSuggestion(eligible, "another", input, id)).toBeUndefined();
+    expect(confirmedSuggestion(ctx, ctx.scope, input, id)).toBeUndefined();
+    expect(suggestions(ctx, input).rows[0]?.disabled).toBe("Select a conversation first");
+    if (id === "schedule") expect(show(`/${name}`, { conversation: { schedule: false } }).rows).toEqual([]);
+  });
+  it("only offers supported access values and rechecks them before execution", () => {
+    const browser = { auto: false, chrome: true, queueOff: true };
+    const computer = { state: "default" as const, automatic: true };
+    const access = { ...ctx, browser, computer };
+    for (const [query, id] of [["/browser of", "browser:off"], ["/browser au", "browser:auto"],
+      ["/computer au", "computer:auto"], ["/computer on", "computer:on"], ["/computer off", "computer:off"]]) {
+      const input = detect(query)!;
+      expect(confirmedSuggestion(access, ctx.scope, input, id)).toMatchObject({ id });
+      expect(confirmedSuggestion(ctx, ctx.scope, input, id)).toBeUndefined();
+      expect(confirmedSuggestion(access, "stale", input, id)).toBeUndefined();
+    }
+    expect(show("/browser").rows).toEqual([]);
+    expect(show("/computer").rows).toEqual([]);
+    expect(show("/browser shared", access).rows).toEqual([]);
+    expect(show("/computer o", access).requirePick).toBe(true);
+    expect(show("/computer auto", { computer: { ...computer, automatic: false } }).rows).toEqual([]);
+    expect(show("/browser auto", access).rows[0]?.detail).toContain("sign-ins");
+    const problem = "Agent offline";
+    const offline = { ...ctx, computer: { ...computer, problem } };
+    expect(show("/computer", offline).rows[0]?.disabled).toBe(problem);
+    expect(confirmedSuggestion(offline, ctx.scope, detect("/computer on")!, "computer:on")).toBeUndefined();
+    expect(show("/computer off", { computer: { ...computer, state: "on", problem } }).rows[0]?.disabled).toBeUndefined();
   });
   it("rejects stale selections, catalog removals, run starts and invalid undo snapshots", () => {
     const input = detect("/model son")!;

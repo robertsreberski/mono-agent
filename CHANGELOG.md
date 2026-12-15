@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `/voice`, `/attach`, `/browser`, `/computer`, `/copy-ref`, `/rename`,
+  `/schedule` (also `/wake`) and `/project` to web chat. Change access for
+  this conversation without starting a browser or sharing a tab. Keep
+  commands open while scrolling on touch and use one rich editor for all
+  plain-text drafts.
 - Type `/model son` or `/effort hi` in web chat and press Enter or tap a
   result to change the next turn without opening settings. Undo a recent
   choice, use `/` for more commands, or type `@` to reference a conversation

@@ -20,6 +20,10 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
     const root = list.current?.closest<HTMLElement>(".composer-root");
     if (!root || !dismiss) return;
     const outside = (event: PointerEvent) => {
+      // Touch scrolling cancels the pointer before release. A press alone
+      // must not turn a pending command into sendable text.
+      const gesture = event.pointerType === "touch" ? "pointerup" : "pointerdown";
+      if (event.type !== gesture) return;
       if (event.target instanceof Node && !root.contains(event.target)) dismiss();
     };
     const leave = (event: FocusEvent) => {
@@ -30,9 +34,11 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
     };
     root.addEventListener("focusout", leave);
     document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("pointerup", outside, true);
     return () => {
       root.removeEventListener("focusout", leave);
       document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("pointerup", outside, true);
     };
   }, [dismiss, hide]);
   useLayoutEffect(() => {
@@ -41,8 +47,10 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
     if (!element || !row) return;
     const bounds = element.getBoundingClientRect();
     const selected = row.getBoundingClientRect();
+    const fade = element.scrollTop + element.clientHeight < element.scrollHeight - 1
+      ? Math.min(28, Math.max(0, bounds.height - selected.height)) : 0;
     if (selected.top < bounds.top) element.scrollTop -= bounds.top - selected.top;
-    else if (selected.bottom > bounds.bottom) element.scrollTop += selected.bottom - bounds.bottom;
+    else if (selected.bottom > bounds.bottom - fade) element.scrollTop += selected.bottom - bounds.bottom + fade;
   }, [active, query]);
   useLayoutEffect(() => {
     if (list.current) markOverflow(list.current);
@@ -69,17 +77,19 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
   const skills = query.trigger === "$";
   const name = skills ? "Skills" : query.command === "reference" ? "Conversations"
     : query.command === "model" ? "Models" : query.command === "effort" ? "Reasoning effort"
-      : query.command === "window" ? "Context window" : "Commands";
+      : query.command === "window" ? "Context window" : query.command === "browser" ? "Browser access"
+        : query.command === "computer" ? "Desktop control" : "Commands";
   const count = `${rows.length} ${skills ? "skill " : ""}suggestion${rows.length === 1 ? "" : "s"} available.`;
   return <div data-slot="composer-trigger-popover" className="composer-trigger-popover" onMouseDown={event => event.preventDefault()}>
-    <div role="listbox" aria-label={name} ref={list} id={id} className="composer-trigger-list"
+    <div role="listbox" aria-label={name} ref={list} id={id} className="composer-trigger-list" data-command={query.command}
       onScroll={event => markOverflow(event.currentTarget)}
       data-slot={skills ? "skill-autocomplete-list" : "composer-trigger-list"}>
-      {(notice || !rows.length) && <div className={rows.length ? "composer-trigger-notice" : "composer-trigger-empty"}>
+      {(notice || !rows.length) && <div id={`${id}-notice`} className={rows.length ? "composer-trigger-notice" : "composer-trigger-empty"}>
         {notice ?? `No matching ${name.toLowerCase()}`}
       </div>}
       {rows.map(({ id: key, command, argument, label, detail, disabled }, index) => (
         <div key={key} role="option" id={`${id}-${index}`} aria-selected={index === active} aria-disabled={!!disabled}
+          aria-describedby={notice && (disabled === notice || query.command === "computer" || query.command === "browser") ? `${id}-notice` : undefined}
           className="composer-trigger-item" data-slot={skills ? "skill-autocomplete-item" : "composer-trigger-item"}
           onClick={() => { if (!disabled) confirm(key); }}>
           <span className="composer-trigger-item-icon" data-command-icon={command.icon}><Icon name={command.icon} size={16} /></span>

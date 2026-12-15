@@ -710,6 +710,11 @@ html[data-embed="sidepanel"] .app-shell { height: 100%; }
 .conversation-menu-popup { width: 210px; padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow-lg); outline: 0; }
 .conversation-menu-item { min-height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 10px; color: var(--text-soft); border-radius: 8px; cursor: pointer; outline: 0; font-size: 11.5px; }
 .conversation-menu-item:hover, .conversation-menu-item[data-highlighted] { color: var(--text); background: var(--surface-subtle); }
+.conversation-project-picker { max-height: min(440px, var(--available-height)); overflow-y: auto; }
+.conversation-project-picker .conversation-menu-item[data-highlighted] { background: var(--surface-hover); }
+@media (hover: none), (pointer: coarse) {
+  .conversation-project-picker .conversation-menu-item { min-height: 44px; font-size: 13px; }
+}
 .conversation-menu-item.is-danger { color: var(--danger); }
 .conversation-menu-item.is-accent { color: var(--accent); }
 .conversation-menu-item > span:first-of-type { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1438,13 +1443,10 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-quote-dismiss:hover { color: var(--text); background: var(--surface-subtle); }
 .composer-dropzone { padding: 10px 10px 8px; border-radius: 15px; }
 .composer-dropzone[data-dragging="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-/* Only the textarea mirror needs a positioned row. Open belongs to the root,
-   above any quote, attachments and route confirmation, not the editor. */
+/* Open belongs to the root, above any quote, attachments and route confirmation. */
 .composer-input-row { min-height: 37px; display: flex; }
-.composer-input-row:has(textarea) { position: relative; }
 .composer-input { position: relative; color: var(--text); }
 .composer-field { min-width: 0; width: 100%; max-height: 180px; min-height: 37px; resize: none; padding: 7px 5px; background: transparent; border: 0; outline: 0; font-size: 14px; line-height: 1.55; }
-.composer-input::placeholder { color: var(--text-muted); }
 .composer-input.ProseMirror { overflow-y: auto; white-space: pre-wrap; overflow-wrap: break-word; user-select: text; }
 .composer-input.ProseMirror[data-scrolled] { mask-image: linear-gradient(transparent, #000 12px); }
 .composer-input.ProseMirror:has(> div > br.ProseMirror-trailingBreak:only-child)::before {
@@ -1476,7 +1478,7 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-actions .model-controls { min-width: 0; flex: 1 1 0; gap: 3px; }
 .composer-actions .context-display-trigger { flex: none; }
 .composer-actions .model-selector__trigger { min-width: 0; flex: 1 1 0; height: 32px; padding-inline: 7px 5px; background: transparent; border-color: transparent; }
-.composer-trigger-popover { position: absolute; left: 9px; bottom: calc(100% + 9px); width: min(390px, calc(100% - 18px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 -18px 48px -12px rgba(13,19,15,.2), 0 2px 6px rgba(13,19,15,.08); z-index: 12; }
+.composer-trigger-popover { position: absolute; left: 9px; bottom: calc(100% + 9px); width: min(390px, calc(100% - 18px)); padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 -18px 48px -12px rgba(13,19,15,.14), 0 2px 6px rgba(13,19,15,.08); z-index: 12; }
 @media (prefers-color-scheme: dark) {
   .composer-trigger-popover { box-shadow: 0 -18px 48px -12px rgba(0,0,0,.55), 0 2px 6px rgba(0,0,0,.3); }
 }
@@ -1491,10 +1493,12 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-trigger-item-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 2px; }
 .composer-trigger-item-copy strong { font-size: 11.5px; font-weight: 680; overflow-wrap: anywhere; }
 .composer-trigger-item-copy small { overflow: hidden; color: var(--text-muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
-/* Reserve room for a shared notice above ten commands while running. */
+/* Leave a partial row under the fade when more commands are available. */
+.composer-trigger-list:has(> .composer-trigger-item:nth-of-type(11) kbd) { max-height: min(467px, var(--composer-room, 467px), calc(var(--app-viewport-height, 100dvh) * .62)); }
 .composer-trigger-notice ~ .composer-trigger-item:has(kbd) { min-height: 46px; }
 .composer-trigger-item:has(kbd) { padding-block: 4px; }
-.composer-trigger-item:has(kbd) small { white-space: normal; }
+.composer-trigger-item:has(kbd) small,
+.composer-trigger-list:is([data-command="browser"], [data-command="computer"]) small { white-space: normal; }
 .composer-trigger-item[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
 .composer-trigger-item[aria-disabled="true"] .composer-trigger-item-icon { background: var(--surface-subtle); color: var(--text-muted); }
 .composer-trigger-item-copy .composer-reset-note { color: var(--warning); font-weight: 600; }

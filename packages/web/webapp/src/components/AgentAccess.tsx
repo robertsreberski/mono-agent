@@ -1,6 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useConsoleStore } from "../console-store";
+import type { CommandActions } from "../composer-commands";
 import { Icon } from "./Icon";
 
 /**
@@ -11,21 +12,47 @@ import { Icon } from "./Icon";
  * desktop needs setup; Chrome needs a compatible connection), and nothing starts until the agent uses it. Hidden for a capability
  * the user selected manually (that choice wins).
  */
-export function useAgentEntryMenu(settled: boolean) {
+export function useAgentEntry(settled: boolean, manual: ReturnType<typeof useConsoleStore>["computerChoice"] | undefined) {
   const store = useConsoleStore();
   const browser = store.browserChoice;
   const computer = store.computerChoice;
   const agent = store.selectedAgent;
   const available = settled && store.agentEntrySupported && !!agent && !store.selectedThread?.trigger && !store.selectedThread?.archivedAt
     && !store.selectionLoading && !store.selectionError;
-  const showBrowser = available && !!browser;
-  const showComputer = available && !!computer && computer.state !== "on" && agent?.computerUse?.configured === true;
-  if (!showBrowser && !showComputer) return null;
-  return <AgentEntryMenu
-    queueOff={store.bootstrap?.browserExtension?.chromeEntryVersion === 1}
-    chrome={store.bootstrap?.browserExtension?.chromeEntryVersion === 1 && agent?.chromeEntry?.version === 1}
-    browser={showBrowser ? { on: browser.neutral, set: (on) => { if (on) browser.allowAgent(); else browser.choose("off"); } } : undefined}
-    computer={showComputer ? { on: computer!.state === "default", set: (on) => { if (on) computer!.reset(); else computer!.choose(false); } } : undefined} />;
+  const queueOff = store.bootstrap?.browserExtension?.chromeEntryVersion === 1;
+  const chrome = queueOff && agent?.chromeEntry?.version === 1;
+  const browsing: Toggle | undefined = available && browser ? {
+    on: browser.neutral, set: on => { if (on) browser.allowAgent(); else browser.choose("off"); },
+  } : undefined;
+  const desktop: Toggle | undefined = available && computer && agent?.computerUse?.configured ? {
+    on: computer.state === "default", set: on => { if (on) computer.reset(); else computer.choose(false); },
+  } : undefined;
+  const neutral = computer?.on ? undefined : desktop;
+  const menu = browsing || neutral
+    ? <AgentEntryMenu queueOff={queueOff} chrome={chrome} browser={browsing} computer={neutral} /> : null;
+  // These preferences normally live inside a closed menu. Echo the actual
+  // choice, never a claim that the agent has started or stopped anything.
+  const [changed, setChanged] = useState<"browser" | "computer">();
+  useEffect(() => {
+    if (!changed) return;
+    const timer = window.setTimeout(() => setChanged(undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [changed, browser?.neutral, computer?.state]);
+  useLayoutEffect(() => setChanged(undefined), [store.selectionGeneration]);
+  const chooseBrowser: CommandActions["browser"] = mode => {
+    browsing?.set(mode === "auto");
+    setChanged("browser");
+  };
+  const chooseComputer: CommandActions["computer"] = mode => {
+    if (mode === "auto") desktop?.set(true);
+    else manual?.choose(mode === "on");
+    setChanged(mode === "on" ? undefined : "computer"); // On has a persistent chip.
+  };
+  const label = changed === "browser" && browsing ? `Browser access: ${browsing.on ? "Auto" : "Off"}`
+    : changed === "computer" && manual && !manual.on ? `Desktop control: ${manual.state === "default" ? "Auto" : "Off"}` : undefined;
+  const feedback = label && <div className="composer-route-feedback" role="status">{label}</div>;
+  return { menu, chooseBrowser, chooseComputer, feedback, automatic: !!desktop,
+    browser: browsing && { auto: browsing.on, chrome, queueOff } };
 }
 
 type Toggle = { readonly on: boolean; readonly set: (on: boolean) => void };

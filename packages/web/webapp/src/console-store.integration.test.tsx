@@ -6582,7 +6582,7 @@ describe("ConsoleStoreProvider integration", () => {
       expect(view.container.querySelectorAll(".activity-dot")).toHaveLength(0);
       expect(screen.queryByRole("button", { name: "Stop response" })).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Message" }))
-        .toHaveAttribute(import.meta.env.VITE_COMPOSER_INPUT === "textarea" ? "placeholder" : "aria-placeholder", "Message Alpha…");
+        .toHaveAttribute("aria-placeholder", "Message Alpha…");
       changeComposer(screen.getByRole("combobox", { name: "Message" }), "next turn");
       expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
       expect(api.bootstrap).toHaveBeenCalledTimes(1);

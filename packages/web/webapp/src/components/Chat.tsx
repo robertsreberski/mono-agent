@@ -4,7 +4,7 @@ import { ConversationTags } from "./tag/ConversationTags";
 import { ProjectBadge } from "./project/ProjectIdentity";
 import { ThreadPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { type ConnectionState, useConsoleStore } from "../console-store";
 import { copyTextWithFallback } from "../clipboard";
 import { composerDraftKey } from "../composer-draft";
@@ -179,7 +179,7 @@ function useCopyReference(threadId: string | null): CopyReference | null {
   };
 }
 
-function ConversationTitle({ reference }: { readonly reference: CopyReference | null }) {
+function ConversationTitle({ reference, renameRef }: { readonly reference: CopyReference | null; readonly renameRef: Ref<HTMLButtonElement> }) {
   const {
     selectedThread,
     renameThread,
@@ -247,6 +247,7 @@ function ConversationTitle({ reference }: { readonly reference: CopyReference | 
     <div className="conversation-title-group">
       <button
         type="button"
+        ref={renameRef}
         className="conversation-title"
         onClick={() => selectedThread && setEditing(true)}
         disabled={!selectedThread || selectionLoading}
@@ -375,10 +376,13 @@ function ProjectPickerItems({ threadId, sourceId, currentProjectId }: {
   );
 }
 
-function ConversationActions({ reference }: { readonly reference: CopyReference | null }) {
-  // The conversation the schedule editor was opened for. A different selected
-  // conversation closes it rather than silently retargeting the open editor.
-  const [scheduleThreadId, setScheduleThreadId] = useState<string | null>(null);
+type ConversationPanel = "schedule" | "project" | "actions";
+function ConversationActions({ reference, openRef }: {
+  readonly reference: CopyReference | null;
+  readonly openRef: Ref<(panel: ConversationPanel) => void>;
+}) {
+  // A change of selection closes the panel instead of retargeting it.
+  const [panel, setPanel] = useState<{ thread: string; kind: ConversationPanel }>();
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
   const {
     selectedThread,
@@ -393,8 +397,16 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
   const selectedThreadId = selectedThread?.id ?? null;
   const pdfExport = usePdfExport(selectedThreadId);
   useEffect(() => {
-    if (scheduleThreadId !== null && scheduleThreadId !== selectedThreadId) setScheduleThreadId(null);
-  }, [scheduleThreadId, selectedThreadId]);
+    if (panel && panel.thread !== selectedThreadId) setPanel(undefined);
+  }, [panel, selectedThreadId]);
+  const open = (kind: ConversationPanel) => {
+    if (!selectedThread) return;
+    if (kind === "schedule" && selectedThread.trigger !== undefined) return;
+    if (kind !== "schedule") void loadProjects(selectedThread.sourceId).catch(() => undefined);
+    setPanel({ thread: selectedThread.id, kind });
+  };
+  useImperativeHandle(openRef, () => open);
+  const active = panel?.thread === selectedThreadId ? panel.kind : undefined;
   if (selectedThread === null) return null;
   const archived = selectedThread.archivedAt !== null;
   const canDelete = archived
@@ -406,15 +418,15 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
     ? null
     : (projectsByAgent[selectedThread.sourceId] ?? []).find((project) => project.id === memberProjectId)?.name ?? null;
 
+  const projectLabel = memberProjectId === null ? "Add to project" : "Move to project";
+  const projects = <ProjectPickerItems threadId={selectedThread.id} sourceId={selectedThread.sourceId} currentProjectId={memberProjectId} />;
   return (
     <>
-    <Menu.Root
-      onOpenChange={(open) => {
-        // The picker lists this conversation's agent projects; make sure the
-        // tab holds them before it opens.
-        if (open) void loadProjects(selectedThread.sourceId).catch(() => undefined);
-      }}
-    >
+    <Menu.Root open={active === "actions" || active === "project"}
+      onOpenChange={show => {
+        if (show) open("actions");
+        else setPanel(previous => previous?.kind === "schedule" ? previous : undefined);
+      }}>
       <Menu.Trigger
         ref={actionsTriggerRef}
         type="button"
@@ -426,14 +438,17 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="conversation-menu-positioner" side="bottom" align="end" sideOffset={5}>
-          <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions">
+          {active === "project" ? <Menu.Popup className="conversation-menu-popup conversation-project-picker" aria-label={projectLabel}>
+            <div className="conversation-menu-empty">{projectLabel}</div>
+            {projects}
+          </Menu.Popup> : <Menu.Popup className="conversation-menu-popup" aria-label="Conversation actions">
             {/* The drawer's menu: one "project" row with where the chat is now
                 as its hint, the list beneath it, and a new project made from
                 this chat. */}
             <Menu.SubmenuRoot>
               <Menu.SubmenuTrigger className="conversation-menu-item">
                 <Icon name="folder" size={16} />
-                <span>{memberProjectId === null ? "Add to project" : "Move to project"}</span>
+                <span>{projectLabel}</span>
                 {memberProjectName !== null && (
                   <span className="conversation-menu-hint">{memberProjectName}</span>
                 )}
@@ -441,12 +456,8 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
               </Menu.SubmenuTrigger>
               <Menu.Portal>
                 <Menu.Positioner className="conversation-menu-positioner" side="bottom" align="end" sideOffset={4}>
-                  <Menu.Popup className="conversation-menu-popup" aria-label={memberProjectId === null ? "Add to project" : "Move to project"}>
-                    <ProjectPickerItems
-                      threadId={selectedThread.id}
-                      sourceId={selectedThread.sourceId}
-                      currentProjectId={memberProjectId}
-                    />
+                  <Menu.Popup className="conversation-menu-popup" aria-label={projectLabel}>
+                    {projects}
                   </Menu.Popup>
                 </Menu.Positioner>
               </Menu.Portal>
@@ -474,7 +485,7 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
               </Menu.Item>
             )}
             {selectedThread.trigger === undefined && <Menu.Item className="conversation-menu-item is-wake"
-              onClick={() => setScheduleThreadId(selectedThread.id)}>
+              onClick={() => open("schedule")}>
               <Icon name="clock" size={16} />
               <span className="wake-menu-copy">
                 <span>{selectedThread.wakeSchedule === undefined ? "Schedule wake-up" : "Edit wake-up schedule"}</span>
@@ -520,13 +531,13 @@ function ConversationActions({ reference }: { readonly reference: CopyReference 
                 <span>Permanently delete</span>
               </Menu.Item>
             )}
-          </Menu.Popup>
+          </Menu.Popup>}
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>
     <PdfExportNotice state={pdfExport.state} onDismiss={pdfExport.dismiss} />
-    {scheduleThreadId === selectedThread.id && <WakeScheduleEditor key={selectedThread.id} thread={selectedThread}
-      supportsManualCompaction={selectedAgent?.supportsManualCompaction === true} returnFocusRef={actionsTriggerRef} onClose={() => setScheduleThreadId(null)} />}
+    {active === "schedule" && <WakeScheduleEditor key={selectedThread.id} thread={selectedThread}
+      supportsManualCompaction={selectedAgent?.supportsManualCompaction === true} returnFocusRef={actionsTriggerRef} onClose={() => setPanel(undefined)} />}
     </>
   );
 }
@@ -621,6 +632,8 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
   const runtimeThreadId = useAuiState((state) =>
     (state.thread.extras as { selectedThreadId?: string | null } | undefined)?.selectedThreadId ?? null);
   const { viewportRef, contentRef } = useConversationBottomFollow(runtimeThreadId);
+  const renameRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef<(panel: ConversationPanel) => void>(null);
   const reference = useCopyReference(selectionLoading || creatingThread || selectionError !== null
     ? null : selectedThread?.id ?? null);
   const runStatus = selectedThread?.runState.status;
@@ -667,7 +680,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
             <ConversationTags />
           </div>
           <div className="chat-title-row">
-            <ConversationTitle reference={reference} />
+            <ConversationTitle reference={reference} renameRef={renameRef} />
             <span className="sr-only" role="status" aria-live="polite">
               {reference?.feedback === "Copied" ? "Reference copied" : reference?.feedback}
             </span>
@@ -678,7 +691,7 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
           </div>
         </div>
         <div className="chat-header-actions">
-          <ConversationActions reference={reference} />
+          <ConversationActions reference={reference} openRef={openRef} />
         </div>
       </header>
       <ConnectionBanner connection={connection} />
@@ -773,6 +786,12 @@ export function Chat({ onBack, openChromeSettings }: { readonly onBack: () => vo
                 ) : (
                   <Composer
                     key={composerDraftKey(selectedAgent?.sourceId ?? null, selectedThreadId) ?? "no-agent"}
+                    conversation={reference ? {
+                      copyReference: reference.copy,
+                      rename: () => renameRef.current?.click(),
+                      schedule: () => openRef.current?.("schedule"),
+                      project: () => openRef.current?.("project"),
+                    } : undefined}
                     runSettings={RunSettings}
                     notice={<ModelChangeNotice />}
                   />

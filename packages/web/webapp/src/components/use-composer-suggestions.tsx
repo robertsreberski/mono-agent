@@ -16,11 +16,7 @@ type Options = {
 function replace(input: ComposerInputHandle, range: ComposerRange, replacement: string, target?: number) {
   const next = input.replaceRange(range, replacement);
   const caret = target ?? range.start + replacement.length;
-  // A controlled textarea can defer selection to a frame. Do not pull
-  // the caret backwards over characters already typed by then.
-  const position = { start: caret, end: caret };
-  input.setSelection(position);
-  input.restoreSelection(position, { ifFocusedWithText: next });
+  input.setSelection({ start: caret, end: caret });
   return next;
 }
 
@@ -89,7 +85,8 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   // A single unknown argument is likely a typo. Keep it pending until
   // explicitly dismissed; unmatched multi-word prose stays sendable.
   const pending = !!visible && query.trigger === "/" && (!!active || (rows.length > 0 && !requirePick)
-    || (!!query.command && /^\S+$/u.test(query.query.trim())));
+    || (!!query.command && /^\S+$/u.test(query.query.trim()))
+    || ((query.command === "computer" || query.command === "browser") && !query.query.trim()));
   // Pin even the implicit first option while additional provider pages arrive.
   useLayoutEffect(() => {
     if (query?.command === "model" && active && (highlight?.key !== key || highlight.id !== active.id)) setHighlight({ key, id: active.id });
@@ -176,12 +173,10 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const length = input.text.length;
     const next = input.replaceRange({ start: pos, end: pos }, "/");
     // The rich editor may have inserted a separator before the slash.
-    // The textarea's DOM selection, on the other hand, can still be stale.
     const start = next[pos] === "/" ? pos : input.getSelection().end - 1;
     if (next[start] !== "/") return input.element;
     const caret = { start: start + 1, end: start + 1 };
     input.setSelection(caret);
-    input.restoreSelection(caret, { ifFocusedWithText: next });
     const trailing = next.length - caret.end > length - pos;
     setMenu({ start, from: pos, trailing });
     setEditing({ text: next, scope: context.scope, localLine: start });

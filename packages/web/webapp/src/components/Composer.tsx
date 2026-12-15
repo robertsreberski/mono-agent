@@ -1,8 +1,8 @@
 import { BrowserSendContext, KeepReviewDraft } from "../browser-choice";
 import type { ComposerInputHandle, ComposerRange } from "../composer-input";
-import { ComposerInput } from "./ComposerInput";
+import { RichComposerInput } from "./RichComposerInput";
 import { useComposerComputer } from "./ComposerComputer";
-import { AgentAccessRow, useAgentEntryMenu } from "./AgentAccess";
+import { AgentAccessRow, useAgentEntry } from "./AgentAccess";
 import {
   ComposerPrimitive,
   unstable_useComposerInput,
@@ -22,7 +22,7 @@ import { useConsoleStore } from "../console-store";
 import { runningManualCompaction } from "../manual-compaction";
 import { insertSkillReference, isUsableSkill } from "../skill-discovery";
 import { isConversationId } from "../conversation-references";
-import type { CommandContext } from "../composer-commands";
+import type { CommandContext, ConversationActions } from "../composer-commands";
 import { useComposerRoutes } from "./composer-routes";
 import { useComposerSuggestions } from "./use-composer-suggestions";
 import { useRunControls } from "./run-controls";
@@ -31,7 +31,7 @@ import { AttachmentErrorListener, ComposerAttachments } from "./Attachments";
 import { bindNotesDraft } from "../design-notes";
 import { isSidePanelEmbed } from "../extension-bridge";
 import { ExtensionPickIntake } from "./ExtensionPickIntake";
-import { AttachmentMenu, RecordingCapture, RecordingDraft, useUnattachedRecording, useVoiceBusy } from "./VoiceComposer";
+import { AttachmentMenu, RecordingCapture, RecordingDraft, useVoiceCapture } from "./VoiceComposer";
 import { Icon } from "./Icon";
 import { useRecordedAudio } from "../recorded-audio-context";
 import { ComposerQuotePreview } from "./assistant-ui/Quote";
@@ -42,6 +42,7 @@ export interface ComposerRunControls {
   readonly display?: ReturnType<typeof useContextDisplayController>;
 }
 interface ComposerProps {
+  readonly conversation?: ConversationActions;
   readonly runSettings?: ComponentType<ComposerRunControls>;
   readonly notice?: ReactNode;
 }
@@ -57,7 +58,7 @@ function ComposerWithControls(props: ComposerProps) {
   return <ComposerBody {...props} run={run} display={display} />;
 }
 
-function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerProps & Partial<ComposerRunControls>) {
+function ComposerBody({ runSettings: Settings, notice, run, display, conversation }: ComposerProps & Partial<ComposerRunControls>) {
   const store = useConsoleStore();
   const {
     connection,
@@ -81,8 +82,10 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
   // Server admission rejects both a new turn and live input during compaction.
   const compacting = runningManualCompaction(selectedThread);
   const canSend = useAuiState((state) => state.composer.canSend);
-  const voiceBusy = useVoiceBusy();
-  const unattachedRecording = useUnattachedRecording();
+  const picker = useRef<HTMLButtonElement>(null);
+  const capture = useVoiceCapture();
+  const voiceBusy = !!capture && capture.phase !== "idle";
+  const unattachedRecording = !!capture?.retryAttachment;
   const recorded = useRecordedAudio();
   const incompleteRecording = useAuiState((state) => recorded?.adapter.hasIncompleteRecording(state.composer.attachments) ?? false);
   const hasRecordedDraft = useAuiState((state) => recorded?.adapter.hasRecordings(state.composer.attachments) ?? false);
@@ -133,7 +136,8 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
   const sendable = !review && canSend && !display?.busy && !compacting && !voiceBusy && !unattachedRecording && !incompleteRecording && !(isRunning && hasRecordedDraft);
   const captureSend = useContext(BrowserSendContext);
   const computer = useComposerComputer(settled, trigger);
-  const agentEntryMenu = useAgentEntryMenu(settled);
+  const access = useAgentEntry(settled, computer.choice);
+  const agentEntryMenu = access.menu;
   const aui = useAui();
   const notesComposer = useAssistantRuntime().thread.composer;
   const adapter = recorded?.adapter;
@@ -226,7 +230,12 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
     scope: JSON.stringify([draftContextKey, store.selectionGeneration, selectedAgent?.generation, selectedThread?.runState.id]),
     settled: ready,
     running: isRunning || selectedThread?.runState.status === "running",
-    voiceBusy,
+    voiceBusy, canUpload,
+    recordingBlocked: !capture ? "Recording isn’t available here" : adapter?.publishing() ? "Wait for the upload to finish" : capture.blocked,
+    browser: access.browser,
+    computer: computer.choice && { state: computer.choice.state, automatic: access.automatic, problem: computer.reason },
+    conversation: conversation && selectedThread?.id === selectedThreadId && selectedThread?.sourceId === selectedAgentId
+      ? { schedule: selectedThread.trigger === undefined } : undefined,
     canCreate: ready && !store.creatingThread && !voiceBusy && !review && !quote && !attachmentCount
       && !unattachedRecording && !incompleteRecording && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked && !adapter?.publishing(),
     hasContext: !!run?.usage, canCompact: !!run?.compactThreadId, compacting: compacting || !!display?.busy,
@@ -252,6 +261,11 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
   const suggestions = useComposerSuggestions({
     inputRef, text: composer.value, selection, context, openCatalog: run?.openCatalog,
     actions: {
+      conversation,
+      voice: () => capture?.start(),
+      attach: () => picker.current?.click(),
+      browser: access.chooseBrowser,
+      computer: access.chooseComputer,
       route: routes.route,
       context: () => display?.changeOpen(true),
       compact: () => { void display?.compact(); },
@@ -272,6 +286,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
       }}>
         {suggestions.popover}
         {routes.feedback}
+        {access.feedback}
         <ComposerQuotePreview />
         {notice}
         {compacting && <p className="composer-compaction-note">Compacting context — you can send when it finishes.</p>}
@@ -280,6 +295,9 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
           disabled={!canUpload || voiceBusy}
         >
           <AttachmentErrorListener />
+          {/* The + menu unmounts while closed. Keep its native picker primitive
+              available for a synchronous command gesture, without a second tab stop. */}
+          {canUpload && !voiceBusy && <ComposerPrimitive.AddAttachment hidden multiple ref={picker} />}
           <ExtensionPickIntake canUpload={canUpload && !voiceBusy} composerKey={pickComposerKey} runtimeThreadId={runtimeThreadId} inputRef={inputRef} />
           <AgentAccessRow />
           {computer.indicator && <div className="composer-choice-rows">{computer.indicator}</div>}
@@ -296,7 +314,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display }: ComposerP
                 <button type="button" onClick={review.close}>Close if unsent</button>
               </>}
           </div>}
-          <ComposerInput
+          <RichComposerInput
             suggestions={suggestions}
             key={draftContextKey}
             resolveThreadReference={store.resolveThreadReference}

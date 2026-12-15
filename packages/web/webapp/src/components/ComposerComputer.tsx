@@ -61,5 +61,5 @@ export function useComposerComputer(settled: boolean, trigger: RefObject<HTMLBut
     {reason && <span role="status">{reason}</span>}
   </div>;
   const feedback = visible && problem && <div className="composer-browser"><div role="alert">{problem}</div></div>;
-  return { menuItem, indicator, feedback, blocked, allows };
+  return { menuItem, indicator, feedback, blocked, allows, choice: visible ? choice : undefined, reason };
 }

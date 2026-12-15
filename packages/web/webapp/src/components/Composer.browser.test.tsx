@@ -218,7 +218,7 @@ describe.each([
       .getByRole("button", { name: "Model and reasoning effort" })
       .getBoundingClientRect();
 
-    // The banner sits above the textarea and spans the composer's width.
+    // The banner sits above the input and spans the composer's width.
     expect(noticeBox.bottom).toBeLessThanOrEqual(inputBox.top);
     expect(noticeBox.left).toBeGreaterThanOrEqual(rootBox.left);
     expect(noticeBox.right).toBeLessThanOrEqual(rootBox.right);
@@ -444,7 +444,7 @@ describe.each([
       }
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "Skills" })).not.toBeInTheDocument());
       // Base UI's final-focus cleanup runs after close; it must not steal focus
-      // back to the trigger even after the controlled textarea's caret update.
+      // back to the trigger even after the editor's caret update.
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       expect(document.activeElement).toBe(input);
       const caret = "Before $research ".length;
@@ -521,7 +521,7 @@ it("blocks both modified shortcuts during submission review", async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-describe.skipIf(import.meta.env.VITE_COMPOSER_INPUT === "textarea")("inline editor", () => {
+describe("inline editor", () => {
   const ref = "web:b767BA48-049c-4107-8a11-22058763d286";
   const dated = `${ref}#2030-04-15`;
   function mount() {

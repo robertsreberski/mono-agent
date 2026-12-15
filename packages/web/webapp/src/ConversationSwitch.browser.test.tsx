@@ -381,26 +381,18 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       }
       await userEvent.fill(input, `Use ${ref.slice(0, -1)}`);
       await userEvent.keyboard(ref.slice(-1));
-      const rich = input.isContentEditable;
-      const composerChip = async () => rich ? within(input).findByText(target.title) : within(await panel.findByRole("group", { name: "Conversation references" }))
-        .getByRole("button", { name: target.title });
+      const composerChip = () => within(input).findByText(target.title);
       expect(await composerChip()).toBeVisible();
-      expect(composerEditor(input).getSelection().start).toBe(`Use ${ref}`.length + (rich ? 1 : 0));
+      expect(composerEditor(input).getSelection().start).toBe(`Use ${ref}`.length + 1);
       expect(input).toHaveFocus();
-      await userEvent.keyboard(rich ? "for the north bed." : " for the north bed.");
+      await userEvent.keyboard("for the north bed.");
       expect(composerValue(input)).toBe(`Use ${ref} for the north bed.`);
       composerEditor(input).setSelection({ start: 4, end: 4 });
       await userEvent.keyboard("only");
-      if (rich) expect(input.querySelector(".composer-reference")).toHaveTextContent(target.title);
-      else {
-        await waitFor(() => expect(panel.queryByRole("group", { name: "Conversation references" })).toBeNull());
-        await userEvent.keyboard(" ");
-      }
-      expect(composerEditor(input).getSelection().start).toBe(rich ? 8 : 9);
+      expect(input.querySelector(".composer-reference")).toHaveTextContent(target.title);
+      expect(composerEditor(input).getSelection().start).toBe(8);
       expect(composerValue(input)).toBe(`Use only ${ref} for the north bed.`);
       expect(await composerChip()).toBeVisible();
-      if (rich) expect(root.querySelector(".composer-highlights")).toBeNull();
-      else expect(root.querySelector(".composer-highlights mark")).toHaveTextContent(ref);
       expect(document.documentElement.scrollWidth).toBe(width);
       const button = panel.getByRole("button", { name: "Copy conversation reference" });
       await captureComposer(root, "with-reference");
@@ -431,23 +423,20 @@ it.each([{ width: 1280, height: 800 }, { width: 390, height: 844 }])(
       await userEvent.fill(input, `${"Notes\n".repeat(18)}${ref}`);
       input.scrollTop = input.scrollHeight;
       expect(input.scrollTop).toBeGreaterThan(0);
-      if (!rich) await waitFor(() => expect(root.querySelector(".composer-highlights")!.scrollTop).toBe(input.scrollTop));
       expect(vi.mocked(api.thread).mock.calls.every(([id]) => id === current.id)).toBe(true);
       await userEvent.click(await composerChip());
-      if (rich) {
-        expect(vi.mocked(api.thread).mock.calls.every(([id]) => id === current.id)).toBe(true);
-        const open = await panel.findByRole("button", { name: `Open ${target.title}` });
-        await waitFor(() => expect(input).toHaveAttribute("data-scrolled"));
-        await captureComposer(root, "selected-open");
-        if (shots) {
-          await userEvent.hover(open);
-          await captureComposer(root, "open-hover");
-        }
-        await userEvent.keyboard("{Tab}");
-        expect(open).toHaveFocus();
-        await captureComposer(root, "open-focus");
-        await userEvent.keyboard("{Enter}");
+      expect(vi.mocked(api.thread).mock.calls.every(([id]) => id === current.id)).toBe(true);
+      const open = await panel.findByRole("button", { name: `Open ${target.title}` });
+      await waitFor(() => expect(input).toHaveAttribute("data-scrolled"));
+      await captureComposer(root, "selected-open");
+      if (shots) {
+        await userEvent.hover(open);
+        await captureComposer(root, "open-hover");
       }
+      await userEvent.keyboard("{Tab}");
+      expect(open).toHaveFocus();
+      await captureComposer(root, "open-focus");
+      await userEvent.keyboard("{Enter}");
       await panel.findByText("Catalog opened");
       if (shots) {
         await panel.findByRole("button", { name: "Stop response" });

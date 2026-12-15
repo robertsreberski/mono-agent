@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { findConversationReferences, type ConversationReference } from "../conversation-references";
+import { findConversationReferences } from "../conversation-references";
 import { useConsoleStore } from "../console-store";
 import { Icon } from "./Icon";
 
@@ -17,17 +17,11 @@ export function ConversationReferenceChip({ raw }: { readonly raw: string }) {
     : <span role="note" {...props}>{content}</span>;
 }
 
-/** Plain-text follow-ups use chips; the textarea backdrop needs only marks. */
-export function ReferenceText({ text, highlights }: {
-  readonly text: string;
-  readonly highlights?: readonly ConversationReference[];
-}) {
+export function ReferenceText({ text }: { readonly text: string }) {
   const parts: ReactNode[] = [];
   let from = 0;
-  for (const { raw, start } of highlights ?? findConversationReferences(text)) {
-    parts.push(text.slice(from, start), highlights
-      ? <mark key={start}>{raw}</mark>
-      : <ConversationReferenceChip key={start} raw={raw} />);
+  for (const { raw, start } of findConversationReferences(text)) {
+    parts.push(text.slice(from, start), <ConversationReferenceChip key={start} raw={raw} />);
     from = start + raw.length;
   }
   parts.push(text.slice(from));

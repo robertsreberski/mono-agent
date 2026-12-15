@@ -5,12 +5,29 @@ import {
 import { history, isHistoryTransaction } from "prosemirror-history";
 import { EditorState, TextSelection } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { composerDocument, composerSchema, editorSelection, projectReferences, rawSelection } from "../composer-document";
 import { adjacentReference, beforeInput, composerKeys, copySelection, insertLineBreak, replaceText } from "../composer-editing";
 import { registerComposerInput, type ComposerInputHandle } from "../composer-input";
 import { Icon } from "./Icon";
-import type { ComposerInputProps } from "./ComposerInput";
+
+interface ComposerInputProps {
+  readonly inputRef: RefObject<ComposerInputHandle | null>;
+  readonly value: string;
+  readonly setText: (text: string) => void;
+  readonly placeholder: string;
+  readonly canUpload: boolean;
+  readonly onChange: (text: string, programmatic?: boolean) => void;
+  readonly onSelectionChange: () => void;
+  readonly suggestions?: {
+    readonly confirmEnter: () => boolean;
+    readonly onKeyDown: (event: KeyboardEvent) => boolean;
+    readonly setComposing: (value: boolean) => void;
+    readonly aria: { "aria-expanded": boolean; "aria-controls"?: string; "aria-activedescendant"?: string };
+  };
+  readonly resolveThreadReference?: (id: string) => { id: string; title: string } | undefined;
+  readonly selectThread?: (id: string) => void;
+}
 
 type Bridge = ComposerInputProps & {
   readonly disabled: boolean;

@@ -109,6 +109,33 @@ describe.each([
     expect(screen.queryByRole("menuitemcheckbox", { name: "This computer" })).toBeNull();
   });
 
+  it("revokes the running browser immediately and only changes future desktop access", async () => {
+    await page.viewport(width, height);
+    render(<Harness selected={configured} chat={working(active)} />);
+    const input = page.getByRole("combobox", { name: "Message" });
+    const choose = async (command: string) => {
+      await input.fill(command);
+      await userEvent.keyboard("{Enter}");
+    };
+    await choose("/browser off");
+    expect(stops).toEqual([[idle.id, "turn-two", "browser"]]);
+    expect(latest.browserChoice).toMatchObject({ explicit: true, neutral: false });
+    expect(screen.getByText("Browser access: Off")).toBeVisible();
+    await choose("/browser auto");
+    expect(latest.browserChoice).toMatchObject({ explicit: false, neutral: true });
+    expect(screen.getByText("Browser access: Auto")).toBeVisible();
+    await choose("/computer on");
+    expect(screen.getByRole("button", { name: /Use Computer — turn off/u })).toBeVisible();
+    await choose("/computer off");
+    expect(latest.computerChoice).toMatchObject({ state: "off" });
+    expect(screen.getByText("Desktop control: Off")).toBeVisible();
+    await choose("/computer auto");
+    expect(latest.computerChoice).toMatchObject({ state: "default" });
+    expect(screen.getByRole("button", { name: "Stop the agent’s desktop control for this response" })).toBeVisible();
+    expect(stops).toHaveLength(1);
+    expect(latest.sendSubmission).not.toHaveBeenCalled();
+  });
+
   it("shows what the agent started with its origin and a Stop that reports failure honestly", async () => {
     await page.viewport(width, height);
     let fail = false;
