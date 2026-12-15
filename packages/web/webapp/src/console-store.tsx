@@ -1,3 +1,4 @@
+import { groupBranches } from "./branches";
 import { useSubmissionReview } from "./submission-review";
 import { agentEntrySend, browserMode, useBrowserChoice, type BrowserSend, type BrowserMode } from "./browser-choice";
 import { agentAccessFor, noteAgentAccess } from "./agent-access";
@@ -371,6 +372,7 @@ interface ConsoleStoreValue {
   readonly retrySelection: () => void;
   readonly retryThreadList: () => void;
   readonly createThread: (projectId?: string) => Promise<ThreadSummary>;
+  readonly branchAction: (id: string, action: import("./branches").BranchAction) => Promise<void>;
   readonly renameThread: (threadId: string, title: string) => Promise<void>;
   readonly archiveThread: (threadId: string) => Promise<void>;
   readonly unarchiveThread: (threadId: string) => Promise<void>;
@@ -5300,8 +5302,15 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       const held = byId.get(id) ?? projectMemberState.byId[id];
       if (held !== undefined) ordered.push(held);
     }
+    // Already loaded relatives can straddle the project's own page boundary.
+    const loaded = new Set(ordered.map(row => row.id));
+    const parents = new Set(ordered.map(row => row.parentThreadId ?? row.id));
+    for (const row of threads) {
+      if (!loaded.has(row.id) && parents.has(row.parentThreadId ?? row.id) && !row.archivedAt
+        && row.projectId === openProjectId) ordered.push(row);
+    }
     return ordered.sort(byMostRecentThenId);
-  }, [projectMemberState, threads]);
+  }, [openProjectId, projectMemberState, threads]);
   const hasMoreProjectMembers = projectMembersCursor !== null;
   const selectedAgent =
     agents.find((agent) => agent.sourceId === selectedAgentId) ?? null;
@@ -6534,6 +6543,86 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     return fetched.thread;
   }, [detail, threads]);
 
+  // A flat cursor page can split a family in either direction. Fill only
+  // those holes, without moving the cursor, opening a transcript, or treating
+  // a child event as a new revision of the parent. Parent totals are hints:
+  // deletions may leave them high until the next authoritative page read.
+  const missingFamilies = useMemo(() => {
+    const groups = groupBranches(threads);
+    const byId = new Map(threads.map(row => [row.id, row]));
+    const missing = new Map<string, "parent" | "children">();
+    for (const row of selectedThread ? [selectedThread, ...threads] : threads) {
+      if (row.sourceId !== selectedAgentId) continue;
+      if (row.parentThreadId && !byId.has(row.parentThreadId)) missing.set(row.parentThreadId, "parent");
+      if (row.branches && row.branches.total > (groups.get(row.id)?.length ?? 0)) missing.set(row.id, "children");
+    }
+    return missing;
+  }, [threads, selectedAgentId, selectedThread]);
+  type FamilyRead = { kind: "parent" | "children"; controller: AbortController; retry?: number };
+  const familyReads = useRef(new Map<string, FamilyRead>());
+  const familyQueue = useRef(Promise.resolve());
+  useEffect(() => {
+    const reads = familyReads.current;
+    return () => {
+      for (const read of reads.values()) {
+        clearTimeout(read.retry);
+        read.controller.abort();
+      }
+      reads.clear();
+    };
+  }, []);
+  useEffect(() => {
+    const reads = familyReads.current;
+    // A dropped stream can leave the browser online. Cancel both queued and
+    // in-flight work, including exhausted slots, so a live stream gets a fresh
+    // attempt for any family still split across pages after resync.
+    for (const [id, read] of reads) {
+      if (connection === "live" && missingFamilies.get(id) === read.kind) continue;
+      clearTimeout(read.retry);
+      read.controller.abort();
+      reads.delete(id);
+    }
+    if (connection !== "live") return;
+    for (const [id, kind] of missingFamilies) {
+      if (reads.has(id)) continue;
+      const read: FamilyRead = { kind, controller: new AbortController() };
+      reads.set(id, read);
+      // A parent lookup returns a transcript page as well as a summary. Don't
+      // fan those reads out across an entire bucket or retain the messages.
+      const load = async () => {
+        if (reads.get(id) !== read) return;
+        const issuedAt = removedThreadsRef.current.epoch();
+        const rows = await boundedRequest(async deadline => {
+          const signal = anySignal(read.controller.signal, deadline);
+          return kind === "parent" ? [(await api.thread(id, signal)).thread] : (await api.branches(id, signal)).threads;
+        }, THREAD_READ_TIMEOUT_MS);
+        if (reads.get(id) !== read) return;
+        const admitted = admitThreads(removedThreadsRef.current, rows, issuedAt)
+          .filter(row => !threadsRef.current.some(held => held.id === row.id && held.revision >= row.revision));
+        if (!admitted.length) return;
+        setBootstrap(current => current && { ...current, threads: mergeThreads(current.threads, admitted) });
+        for (const row of admitted) syncProjectMember(row);
+      };
+      // Keep the slot during backoff so SSE churn can't multiply retries. A
+      // successful read with a stale total is not a reason to poll again.
+      const enqueue = (attempt: number) => {
+        familyQueue.current = familyQueue.current.then(load).catch(() => {
+          if (reads.get(id) !== read) return;
+          if (attempt < 2) {
+            read.retry = window.setTimeout(() => enqueue(attempt + 1), 500 * 4 ** attempt);
+            return;
+          }
+          const selectedId = selectedThreadRef.current;
+          const selected = threadsRef.current.find(row => row.id === selectedId) ?? detailThreadRef.current;
+          if (selectedId === id || (kind === "parent" && selected?.id === selectedId && selected.parentThreadId === id)) {
+            setActionError("Some branches could not be loaded. Reconnect to refresh them.");
+          }
+        });
+      };
+      enqueue(0);
+    }
+  }, [connection, missingFamilies, setActionError, syncProjectMember]);
+
   const enqueueThreadWrite = useCallback(<T,>(
     threadId: string,
     run: (signal: AbortSignal) => Promise<T>,
@@ -6648,6 +6737,23 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     }
   }, [applyThreadUpdate, enqueueThreadWrite, fetchThreadSummary]);
 
+  const branchAction = useCallback(async (id: string, action: import("./branches").BranchAction) => {
+    const issuedAt = removedThreadsRef.current.epoch();
+    const generation = operatorSelectionRef.current;
+    try {
+      const thread = await enqueueThreadWrite(id, signal => api.branchAction(id, action, signal));
+      if (!admitThread(removedThreadsRef.current, thread, issuedAt)) return;
+      applyThreadUpdate(thread, issuedAt);
+      syncProjectMember(thread);
+      if (action.kind === "create" && generation === operatorSelectionRef.current && selectedThreadRef.current === id) {
+        selectThread(thread.id);
+      }
+    } catch (error) {
+      if (selectedThreadRef.current === id) setActionError(errorMessage(error));
+      throw error;
+    }
+  }, [applyThreadUpdate, enqueueThreadWrite, selectThread, syncProjectMember]);
+
   const archiveThread = useCallback(
     async (threadId: string) => {
       try {
@@ -6660,7 +6766,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         if (selectedThreadRef.current === target.id || selectedThreadRef.current === threadId) {
           const generation = beginOperatorSelection();
           restoredSelectionRef.current = null;
-          const replacement = visibleThreads.find((item) => item.id !== target.id);
+          const replacement = visibleThreads.find((item) => item.id !== target.id && item.parentThreadId !== target.id);
           installReplacementSelection(replacement, generation);
           persistThreadId(thread.sourceId, replacement?.id ?? null);
         } else if (readPersistedThreadIds()[thread.sourceId] === target.id) {
@@ -6760,7 +6866,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     unreadRef.current.forget([thread.id, requestedId]);
     void persistenceRef.current?.forget([thread.id, requestedId]).catch(() => undefined);
     if (selectedThreadRef.current === thread.id || selectedThreadRef.current === requestedId) {
-      const replacement = visibleThreads.find((item) => item.id !== thread.id);
+      const replacement = visibleThreads.find((item) => item.id !== thread.id && item.parentThreadId !== thread.id);
       const generation = beginOperatorSelection();
       restoredSelectionRef.current = null;
       installReplacementSelection(replacement, generation);
@@ -7808,6 +7914,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       retrySelection,
       retryThreadList,
       createThread,
+      branchAction,
       renameThread,
       archiveThread,
       unarchiveThread,
@@ -7902,6 +8009,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       runOverrideRevision,
       restoreRunOverride,
       skillRegistry,
+      branchAction,
       renameThread,
       retrySelection,
       retryThreadList,

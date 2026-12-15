@@ -530,6 +530,16 @@ export const api = {
     return { blob, filename };
   },
   transcribe: (threadId: string, audio: Blob, signal: AbortSignal) => request<{ readonly text: string }>(`/api/v1/threads/${encodeURIComponent(threadId)}/transcriptions`, { method: "POST", body: audio, signal, cache: "no-store", headers: { "Content-Type": audio.type } }),
+  branches: (id: string, signal?: AbortSignal) => request<{ threads: ThreadSummary[] }>(
+    `/api/v1/threads/${encodeURIComponent(id)}/branches`, { signal, cache: "no-store" }),
+  branchContext: (id: string, signal: AbortSignal) => request<import("../../src/contracts.js").WebBranchContext>(`/api/v1/threads/${encodeURIComponent(id)}/branch/context`, { signal, cache: "no-store" }),
+  branchAction: async (id: string, { kind, ...body }: import("./branches").BranchAction, signal: AbortSignal) => {
+    const path = kind === "create" ? "branches" : `branch/${kind}`;
+    const result = await request<{ thread: ThreadSummary }>(`/api/v1/threads/${encodeURIComponent(id)}/${path}`, {
+      method: "POST", body: JSON.stringify(body), signal, cache: "no-store",
+    });
+    return result.thread;
+  },
   threadUsage: async (threadId: string, signal?: AbortSignal): Promise<WebThreadUsage> => {
     const response = await request<{ usage: unknown }>(`/api/v1/threads/${encodeURIComponent(threadId)}/usage`, { signal });
     return parseThreadUsage(response.usage);

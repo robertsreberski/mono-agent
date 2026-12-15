@@ -10,6 +10,7 @@ export const canSendInConsole = (
   agent !== null &&
   agent.status !== "offline" &&
   !thread?.archivedAt &&
+  (!thread?.branch || thread.branch.state === "ready") &&
   (thread?.canSend ?? true);
 
 export const canUploadInConsole = (
@@ -21,4 +22,5 @@ export const canUploadInConsole = (
   agent !== null &&
   agent.status !== "offline" &&
   agent.supportsAttachments &&
+  (!thread?.branch || thread.branch.state === "ready") &&
   (thread?.canUpload ?? true);

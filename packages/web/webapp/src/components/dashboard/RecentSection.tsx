@@ -1,3 +1,4 @@
+import { useBranchTree } from "./branch-tree";
 import {
   ThreadListPrimitive,
 } from "@assistant-ui/react";
@@ -46,6 +47,7 @@ export function RecentSection({
     catalogByProvider,
     projectsByAgent,
     selectedAgentId,
+    selectedThreadId,
     threads,
     visibleThreads,
     showArchived,
@@ -74,6 +76,7 @@ export function RecentSection({
     () => new Map(threads.map((thread) => [thread.id, thread])),
     [threads],
   );
+  const tree = useBranchTree(showArchived ? [] : visibleThreads, selectedThreadId, unreadThreadIds);
   const visibleCount = visibleThreads.filter(isRecentThread).length;
 
   return (
@@ -137,7 +140,7 @@ export function RecentSection({
             <ThreadListPrimitive.Items archived={showArchived}>
               {({ threadListItem }) => {
                 const thread = threadById.get(threadListItem.id);
-                if (!thread || !isRecentThread(thread)) return null;
+                if (!thread || !isRecentThread(thread) || tree.hidden(thread)) return null;
                 // A project's conversation sits in this list like any other
                 // and says which project it belongs to; the project page is a
                 // second way into it, not the only one.
@@ -145,6 +148,9 @@ export function RecentSection({
                 return (
                   <ThreadListItem
                     thread={thread}
+                    group={tree.disclosure(thread.id)}
+                    nested={tree.nested(thread)}
+                    parentTitle={thread.parentThreadId ? threadById.get(thread.parentThreadId)?.title : undefined}
                     tags={(tagsByAgent?.[thread.sourceId] ?? []).filter((tag) => thread.tagIds?.includes(tag.id))}
                     agent={agentBySourceId.get(thread.sourceId) ?? null}
                     catalogModels={thread.sourceId === selectedAgentId ? catalogModels : undefined}

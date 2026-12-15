@@ -382,8 +382,8 @@ export default defineConfig({
         {
           browser: "chromium",
           name: "chromium-tablet",
-          include: ["src/Dashboard.browser.test.tsx"],
-          exclude: ["src/**/!(Dashboard).browser.test.tsx"],
+          include: ["src/Dashboard.browser.test.tsx", "src/Branch.browser.test.tsx"],
+          exclude: ["src/**/!(Dashboard|Branch).browser.test.tsx"],
           // Keep the runner larger than every tested viewport so screenshots
           // are captured at 1 CSS px per pixel, without iframe downscaling.
           context: { viewport: { width: 1440, height: 1200 }, hasTouch: true },

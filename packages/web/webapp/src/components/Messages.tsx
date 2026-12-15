@@ -1,3 +1,5 @@
+import { BranchOrigin, BranchStart } from "./BranchOrigin";
+import { BranchFromHere, ForkBranches } from "./Branches";
 import { findComposerInput } from "../composer-input";
 import { copyTextWithFallback } from "../clipboard";
 import { compactionPayload } from "../compaction-presentation";
@@ -132,6 +134,7 @@ function MessageActions({
       autohide="never"
     >
       <MessageCopyButton label={label} />
+      <BranchFromHere />
     </ActionBarPrimitive.Root>
   );
 }
@@ -1151,6 +1154,7 @@ const parts = {
       "reply-failure": ReplyFailurePart,
       "process-job-event": ProcessJobActivityEventPart,
       "scheduled-wake": ScheduledWakePart,
+      "branch-start": BranchStart,
     },
   },
 } as const;
@@ -1288,6 +1292,7 @@ function AssistantParts() {
             if (part.name === "restart-proposal") return <RestartProposalPart {...part} />;
             if (part.name === "reply-failure") return <ReplyFailurePart {...part} />;
             if (part.name === "process-job-event") return <ProcessJobActivityEventPart {...part} />;
+            if (part.name === "branch-start") return <BranchStart data={part.data} />;
             if (part.name === "scheduled-wake") return <ScheduledWakePart {...part} />;
             return part.dataRendererUI;
           case "indicator":
@@ -1313,9 +1318,10 @@ function UserText() {
 const userParts = { ...parts, Text: UserText };
 
 export function UserMessage() {
+  const id = useAuiState(state => state.message.id);
   return (
     <>
-    <MessagePrimitive.Root className="message message-user">
+    <MessagePrimitive.Root className="message message-user" data-fork-message={id}>
       <MessageGallery>
         <VoiceMessagePresentation><div className="message-user-content">
           <UserMessageAttachments />
@@ -1325,6 +1331,7 @@ export function UserMessage() {
       <LiveInputStatus />
       <MessageActions label="Copy message" />
     </MessagePrimitive.Root>
+    <ForkBranches />
     </>
   );
 }
@@ -1338,9 +1345,10 @@ function UpkeepMessageCost() {
 }
 
 export function AssistantMessage() {
+  const id = useAuiState(state => state.message.id);
   return (
     <>
-    <MessagePrimitive.Root className="message message-assistant">
+    <MessagePrimitive.Root className="message message-assistant" data-fork-message={id}>
       <MessageGallery>
         <div className="assistant-content">
           <AssistantParts />
@@ -1352,6 +1360,7 @@ export function AssistantMessage() {
         </div>
       </MessageGallery>
     </MessagePrimitive.Root>
+    <ForkBranches />
     </>
   );
 }
@@ -1367,6 +1376,9 @@ export function SystemMessage() {
     return isConversationMarker(part?.data) ? part.data : undefined;
   });
   const messageId = useAuiState(state => state.message.id);
+  const origin = useAuiState(state => state.message.metadata.custom?.branchOrigin as Extract<import("../types").MessagePart, { type: "branch-origin" }> | undefined);
+  const threadId = useAuiState(state => state.message.metadata.custom?.threadId as string | undefined);
+  if (origin) return <BranchOrigin origin={origin} threadId={threadId} />;
   if (marker?.kind === "compaction") return <CompactionMarkerRow marker={marker} messageId={messageId} />;
   if (marker?.kind === "model") return <ModelMarkers transitions={[marker]} />;
   if (marker?.kind === "project") return <ProjectMarkers transitions={[marker]} />;

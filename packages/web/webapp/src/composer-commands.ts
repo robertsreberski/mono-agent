@@ -21,7 +21,8 @@ export interface CommandContext {
   readonly recordingBlocked?: string;
   readonly browser?: { readonly auto: boolean; readonly chrome: boolean; readonly queueOff: boolean };
   readonly computer?: { readonly state: "on" | "off" | "default"; readonly automatic: boolean; readonly problem?: string };
-  readonly conversation?: { readonly schedule: boolean };
+  /** `project: false` in a branch: it follows its parent's project. */
+  readonly conversation?: { readonly schedule: boolean; readonly project?: boolean };
   readonly hasContext: boolean;
   readonly canCompact: boolean;
   readonly compacting: boolean;
@@ -234,7 +235,7 @@ export const commands: readonly Definition[] = [
   newConversation,
   renameConversation,
   { ...slash, group: "conversation", id: "project", label: "Choose project", icon: "folder", syntax: "Add or move this conversation",
-    availability: conversation, execute: actions => actions.conversation?.project() },
+    availability: ctx => ctx.conversation?.project === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.project() },
   { ...slash, group: "conversation", id: "schedule", aliases: ["wake"], label: "Wake-up schedule", icon: "clock", syntax: "Set when this conversation wakes up",
     availability: ctx => ctx.conversation?.schedule === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.schedule() },
   { ...slash, group: "conversation", id: "copy-ref", label: "Copy reference", icon: "copy", syntax: "Copy a reference to paste elsewhere",

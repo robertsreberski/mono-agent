@@ -1,0 +1,167 @@
+/* Imported first: where a rule here meets the shell's own rule for the same
+   element, the selector carries the extra class it needs to win. */
+
+/* Timeline: one elbow per fork, not one per destination. */
+.fork-branches, .branch-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+/* Scroll the capped dialog body instead of shrinking the rows' previews. */
+.compaction-preview-body.branch-list { grid-auto-rows: max-content; padding-block: 6px; }
+/* Rows inset their text by 8px for the hover surface; without an elbow that
+   inset is spent in the gutter, and the titles meet the message column. */
+.initial-branches { margin: 0 -8px 24px; }
+.fork-branches { position: relative; margin: -14px 0 24px 36px; }
+.fork-branches::before {
+  content: ""; position: absolute; top: -12px; left: -27px; width: 26px; height: 32px;
+  border: solid var(--line-strong); border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 10px; pointer-events: none;
+}
+.message-user + .fork-branches { margin: -14px 36px 24px 0; }
+.message-user + .fork-branches::before { left: auto; right: -27px; transform: scaleX(-1); }
+
+/* The dialog and the timeline share one row: a single link, a title, and only
+   what is worth a glance beneath it. */
+.branch-card {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: center;
+  min-width: 0; min-height: 44px; padding: 10px 8px; line-height: 1.45;
+  color: var(--text); text-decoration: none; transition: background 130ms ease;
+}
+.branch-card + .branch-card, .branch-card + .branch-more, .branch-archived { border-top: 1px solid var(--line); }
+.branch-card:hover { background: color-mix(in srgb, var(--surface-hover) 55%, transparent); }
+.branch-card.is-archived strong { color: var(--text-muted); }
+.branch-card-head, .branch-progress { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.branch-card-head strong, .branch-preview, .branch-breadcrumb, .branch-summary {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.branch-card-head strong { font-size: 13px; font-weight: 500; }
+.branch-preview { font-size: 12px; color: var(--text-muted); }
+.branch-meta, .branch-status, .branch-progress, .branch-breadcrumb { color: var(--text-muted); font-size: 11px; }
+.branch-meta { font-variant-numeric: tabular-nums; }
+
+/* Status is words first. A dot joins them only when it has something to add:
+   movement while the agent works, colour when the branch needs you. */
+.branch-status { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; font-weight: 400; white-space: nowrap; }
+.branch-status:is(.is-running, .is-error, .is-attention)::before { content: ""; width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
+.branch-status.is-running::before { opacity: .7; animation: pulse 2.2s ease-in-out infinite; }
+.branch-status.is-error, [data-branch-tone="error"] .thread-preview-text { color: var(--danger); }
+.branch-status.is-attention, .branch-summary .is-attention,
+[data-branch-tone="attention"] .thread-preview-text { color: color-mix(in srgb, var(--warning) 78%, var(--text)); }
+.branch-progress > span:first-child { flex: none; }
+/* Short enough to read as an indicator beside its label, not as a rule. */
+.branch-track { flex: 0 1 120px; height: 1px; background: var(--line-strong); overflow: hidden; }
+.branch-track::after { content: ""; display: block; width: 30%; height: 100%; background: var(--text-muted); opacity: .55; animation: branch-progress 2.5s ease-in-out infinite; }
+@keyframes branch-progress { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+
+/* Quiet controls: text until hovered, one hairline outline for the action
+   that moves the branch forward. */
+.branch-more, .branch-count, .branch-actions button {
+  min-height: 32px; padding: 4px 8px; font-size: 12px; font-weight: 500; color: var(--text-muted);
+  background: transparent; border-radius: var(--radius-sm); cursor: pointer; transition: color 130ms ease, background 130ms ease;
+}
+.branch-more { justify-self: stretch; text-align: left; border-radius: 0; }
+.branch-count { display: flex; align-items: center; gap: 5px; min-height: 36px; color: var(--text-soft); font-variant-numeric: tabular-nums; }
+.branch-count svg { color: var(--text-muted); }
+.branch-dialog-count { margin-left: 8px; color: var(--text-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.branch-archived h3 { margin: 14px 8px 2px; color: var(--text-muted); font-size: 11px; font-weight: 500; }
+/* The heading has said it. */
+.branch-archived .branch-status { display: none; }
+.branch-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.branch-actions button { position: relative; }
+.branch-actions .branch-primary { padding-inline: 12px; color: var(--text); border: 1px solid var(--line-strong); }
+.branch-count:hover, .branch-actions .branch-primary:hover { background: var(--surface-hover); color: var(--text); }
+.branch-more:hover, .branch-context-toggle:hover, .branch-toggle:hover { color: var(--text); }
+.branch-origin a:hover, .branch-actions button:not(.branch-primary):hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Inside a branch: where it came from, on the message column's own edge. */
+.branch-origin {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0;
+  padding-bottom: 18px; margin-bottom: 28px; border-bottom: 1px solid var(--line);
+  color: var(--text-soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.branch-origin-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+.branch-origin-head strong { min-width: 0; color: var(--text); font-weight: 500; }
+.branch-origin a, .branch-origin-meta, .branch-note { color: var(--text-muted); font-size: 12px; }
+.branch-origin a { flex: none; text-decoration: none; }
+.branch-origin-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; font-variant-numeric: tabular-nums; }
+.branch-context-toggle { padding: 0; background: transparent; cursor: pointer; transition: color 130ms ease; }
+.branch-context-toggle svg { margin-left: 3px; vertical-align: -2px; }
+.branch-context { flex: 0 0 100%; min-width: 0; margin-top: 10px; }
+.branch-context p { margin: 0; }
+.branch-context .compaction-preview-text {
+  overflow: auto; max-height: 40dvh; margin: 0; padding: 0 0 0 12px; color: var(--text-soft); font-size: 13px;
+  border: 0; border-left: 1px solid var(--line-strong); border-radius: 0; background: transparent;
+}
+.branch-origin-state { display: grid; justify-items: start; gap: 6px; margin-top: 12px; }
+.branch-origin-state p { margin: 0; }
+.branch-origin-state .branch-status { margin: 0; font-size: 12px; font-weight: 500; }
+.branch-origin-state .branch-progress { justify-self: stretch; font-size: 12px; }
+.branch-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 10px 0 0; line-height: 1.5; }
+
+/* The agent's opening message reads as a message: the transcript's own type,
+   on the assistant's side of the column, under one line saying whose it is. */
+.branch-brief { min-width: 0; margin: 0 0 28px; }
+.branch-brief-from {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; min-width: 0; margin: 0 0 6px;
+  color: var(--text-muted); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere;
+}
+/* The parent's title is the agent's own wording. A marked box keeps it apart
+   from what the console says around it, and one line however long it is. */
+.branch-brief-title {
+  min-width: 0; max-width: 100%; padding: 0 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--text-soft); background: var(--surface-hover); border-radius: 5px; font-weight: 500;
+}
+.branch-brief-text { white-space: pre-wrap; }
+
+/* Sidebar. A parent is an ordinary row; its family hangs from one line under
+   it, on the title's edge, and the branches sit one step in from there. */
+.thread-item.has-branches { flex-wrap: wrap; }
+.branch-toggle {
+  flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: 5px;
+  margin-top: -11px; padding: 0 8px 9px 48px; min-height: 24px;
+  color: var(--text-muted); background: transparent; font-size: 10px; line-height: 1.35; text-align: left;
+  border-radius: 0 0 9px 9px; cursor: pointer; transition: color 130ms ease;
+}
+.branch-toggle svg { flex: none; opacity: .8; }
+.thread-list .thread-item.is-branch { margin-left: 44px; }
+.thread-list .thread-item.is-branch::before { display: none; }
+.thread-item.is-branch::after { position: absolute; content: ""; left: -4px; inset-block: 0; width: 1px; background: var(--line-strong); }
+/* Room under the last branch before the next conversation's hairline. */
+.thread-list .thread-item.is-branch + .thread-item:not(.is-branch) { margin-top: 8px; }
+.thread-item.is-branch .thread-trigger { min-height: 44px; }
+.thread-item.is-branch .thread-title { font-weight: 500; }
+.thread-item.is-branch.is-awaiting-input { background: transparent; box-shadow: none; }
+.thread-item.is-branch.is-active { background: var(--surface-raised); box-shadow: none; }
+.thread-item.is-branch .thread-preview-text { font-size: 10px; font-weight: 400; }
+[data-branch-tone] .thread-running { background: var(--text-muted); box-shadow: none; }
+.branch-breadcrumb { display: block; }
+.message-action:disabled { opacity: .6; cursor: not-allowed; }
+
+:is(.branch-more, .branch-count, .branch-card, .branch-toggle, .branch-context-toggle, .branch-actions button, .branch-origin :is(a, pre), [data-fork-message]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.branch-toggle:focus-visible, .branch-card:focus-visible, .branch-more:focus-visible { outline-offset: -2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .branch-track::after, .branch-status.is-running::before, [data-branch-tone] .thread-running { animation: none; }
+  .branch-card, .branch-more, .branch-count, .branch-toggle, .branch-context-toggle, .branch-actions button { transition: none; }
+}
+/* Touch: targets grow, the page does not. Small text controls take their
+   height from padding that overlaps the empty space around them. */
+@media (max-width: 560px), (pointer: coarse), (hover: none) {
+  .branch-count, .branch-more { min-width: 44px; min-height: 44px; }
+  .branch-actions { gap: 8px; }
+  .branch-actions button { min-width: 44px; }
+  /* From the padding box: 7px clears the outlined button's own hairline. */
+  .branch-actions button::after { content: ""; position: absolute; inset: -7px 0; }
+  .branch-origin a, .branch-context-toggle { position: relative; padding-block: 14px; margin-block: -14px; }
+  .branch-origin { gap: 8px; }
+  /* The disclosure's 36px is its own: it borrows the blank band under its
+     parent's preview and nothing from the row or branch that follows. */
+  .branch-toggle { min-height: 36px; margin-top: -13px; padding-block: 0; }
+}
+@media (max-width: 560px) {
+  /* No room for an elbow: the family hangs from a quote rule instead. */
+  .fork-branches, .message-user + .fork-branches { margin-inline: 0; padding-left: 4px; border-left: 2px solid var(--line-strong); }
+  .fork-branches::before { display: none; }
+  .branch-card { padding-inline: 8px 2px; }
+  .branch-count { padding-inline: 7px; }
+  /* The disclosure takes its own line instead of wrapping mid-sentence. */
+  .branch-origin-meta > .branch-context-toggle { flex-basis: 100%; text-align: left; }
+  .branch-dot.is-break { display: none; }
+}

@@ -954,6 +954,26 @@ describe("listing requests", () => {
   });
 });
 
+describe("conversation branches", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps carried context out of caches and posts only the explicit action payload", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json({ thread: { id: "child" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const signal = new AbortController().signal;
+    await api.branchContext("a/b", signal);
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/threads/a%2Fb/branch/context", expect.objectContaining({ signal, cache: "no-store" }));
+    await api.branchAction("a/b", { kind: "create", anchorMessageId: "fork" }, signal);
+    await api.branchAction("child", { kind: "retry", mode: "transcript" }, signal);
+    await api.branchAction("child", { kind: "task", action: "cancel" }, signal);
+    expect(fetchMock.mock.calls.slice(1).map(([url, init]) => [url, init.method, JSON.parse(init.body)])).toEqual([
+      ["/api/v1/threads/a%2Fb/branches", "POST", { anchorMessageId: "fork" }],
+      ["/api/v1/threads/child/branch/retry", "POST", { mode: "transcript" }],
+      ["/api/v1/threads/child/branch/task", "POST", { action: "cancel" }],
+    ]);
+  });
+});
+
 describe("conditional conversation reads", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

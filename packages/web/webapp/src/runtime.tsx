@@ -1,3 +1,4 @@
+import { treeOrder } from "./branches";
 import { forgetSubmissionRecoveryReference } from "./submission-recovery";
 import { ApiError } from "./api";
 import { BrowserSendContext, KeepReviewDraft, browserMode } from "./browser-choice";
@@ -166,7 +167,7 @@ const convertPart = (
       return { type: "data-subagent", data: jsonObject(part) };
     case "branch-origin":
     case "branch-start":
-      return null;
+      return { type: `data-${part.type}`, data: jsonObject(part) };
     case "process-job":
       return { type: "data-process-job", data: jsonObject(part) };
     case "scheduled-wake":
@@ -319,7 +320,7 @@ const layoutSettledReply = (parts: readonly ConvertedPart[]): ConvertedPart[] =>
   const afterAnswer: ConvertedPart[] = [];
   visible.forEach((part, index) => {
     if (part.type === "text" || ACTIVITY_PART_TYPES.has(part.type)
-      || isSteerPart(part) || part.type === "data-scheduled-wake"
+      || isSteerPart(part) || part.type === "data-scheduled-wake" || part.type === "data-branch-start"
       || (part.type === "data-context-compaction" && index < answerIndex)) {
       chronological.push(part);
     } else {
@@ -475,7 +476,7 @@ export const convertWebMessage = (
     role: message.role,
     // assistant-ui restricts system content to one text part. Keep the named
     // data projection on THIS row's metadata, not on a neighbouring message.
-    content: message.role === "system" && content[0]?.type === "data-conversation-marker"
+    content: message.role === "system" && (content[0]?.type === "data-conversation-marker" || content[0]?.type === "data-branch-origin")
       ? [{ type: "text", text: "" }] : content,
     createdAt: new Date(message.createdAt),
     ...(message.role === "assistant" ? { status } : {}),
@@ -485,6 +486,8 @@ export const convertWebMessage = (
       custom: {
         ...(message.role === "system" && content[0]?.type === "data-conversation-marker"
           ? { conversationMarker: content[0] } : {}),
+        ...(message.role === "system" && content[0]?.type === "data-branch-origin"
+          ? { branchOrigin: content[0].data } : {}),
         ...(usage?.upkeep ? { upkeepUsage: sumThreadUsage([usage]) } : {}),
         turnId: message.turnId,
         threadId: message.threadId,
@@ -958,10 +961,10 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
     () => ({
       threadId: store.selectedThreadId ?? undefined,
       isLoading: store.loading || store.selectionLoading,
-      threads: store.threads
+      threads: treeOrder(store.threads
         .filter(
           (thread) => thread.sourceId === store.selectedAgentId && !thread.archivedAt,
-        )
+        ))
         .map((thread) => ({
           id: thread.id,
           remoteId: thread.id,

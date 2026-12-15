@@ -1,3 +1,5 @@
+import { BRANCH_IDLE, branchStatus } from "../../branches";
+import type { Disclosure } from "./branch-tree";
 import {
   ThreadListItemPrimitive,
   useAuiState,
@@ -18,6 +20,35 @@ import {
   dashboardThreadKind,
 } from "./dashboard-model";
 
+function branchSummary(group: Disclosure) {
+  const { expanded, rows, toggle, unread } = group;
+  const running = rows.filter(row => row.runState.status === "running").length;
+  const attention = rows.some(row => branchStatus(row).tone === "attention" || branchStatus(row).tone === "error");
+  const status = [running && `${running} working`, attention && "needs attention", unread && "unread"].filter(Boolean).join(", ");
+  const count = `${rows.length} ${rows.length === 1 ? "branch" : "branches"}`;
+  return { expanded, toggle, count, running, attention, unread, status };
+}
+
+/**
+ * The family's own line under its parent row: the count is the toggle. It sits
+ * below the row instead of beside it, so a parent keeps the icon column and
+ * title edge of every other conversation. Open, the branches speak for
+ * themselves and the line keeps only the count.
+ */
+function BranchDisclosure({ title, summary }: { title: string; summary: ReturnType<typeof branchSummary> }) {
+  const { expanded, toggle, count, running, attention, unread, status } = summary;
+  return <button type="button" className="branch-toggle" aria-expanded={expanded}
+    aria-label={`${count} in ${title}${status ? `, ${status}` : ""}`} onClick={toggle}>
+    <span className="branch-summary">
+      {count}
+      {!expanded && running > 0 && ` · ${running} working`}
+      {!expanded && attention && <> · <span className="is-attention">needs attention</span></>}
+    </span>
+    {!expanded && unread && <i className="thread-unread" title="Unread" />}
+    <Icon name={expanded ? "chevron-down" : "chevron"} size={12} />
+  </button>;
+}
+
 /**
  * One conversation row, shared by Recent and the Project page.
  *
@@ -26,6 +57,9 @@ import {
  * where the conversation is on screen (see `highlightSelected`).
  */
 export function ThreadListItem({
+  group,
+  nested,
+  parentTitle: knownParentTitle,
   tags = [],
   thread,
   agent,
@@ -35,6 +69,9 @@ export function ThreadListItem({
   onNavigate,
   highlightSelected,
 }: {
+  readonly group?: Disclosure;
+  readonly nested?: boolean;
+  readonly parentTitle?: string;
   readonly tags?: readonly TagSummary[];
   readonly thread: ThreadSummary;
   /** The thread's OWN agent match; null when discovery no longer lists it. */
@@ -59,12 +96,15 @@ export function ThreadListItem({
     (state) => state.threads.mainThreadId === state.threadListItem.id,
   );
   const isActive = selected && highlightSelected;
+  const parentTitle = !nested && thread.parentThreadId ? knownParentTitle ?? "parent conversation" : undefined;
+  const summary = group && branchSummary(group);
   const presentation = threadPresentation(thread);
   const awaitingInput = threadAwaitingInput(thread);
   // A settled success leaves the status slot empty; the row spends it on the
   // newest reply instead. Anything the status line still says keeps its place,
   // so the excerpt below is either the status text or the excerpt, never both.
-  const previewText = presentation.text === ""
+  const branch = thread.branch && !thread.archivedAt ? branchStatus(thread) : undefined;
+  const previewText = branch && branch.label !== BRANCH_IDLE ? branch.label : presentation.text === ""
     ? threadRowExcerpt(thread) ?? ""
     : presentation.text;
   const kind = dashboardThreadKind(thread);
@@ -80,16 +120,17 @@ export function ThreadListItem({
     : dashboardKindLabel(kind);
   return (
     <ThreadListItemPrimitive.Root
-      className={`thread-item is-conversation${isActive ? " is-active" : ""}${awaitingInput ? " is-awaiting-input" : ""}`}
+      className={`thread-item is-conversation${nested ? " is-branch" : ""}${summary ? " has-branches" : ""}${isActive ? " is-active" : ""}${awaitingInput ? " is-awaiting-input" : ""}`}
     >
       <ThreadListItemPrimitive.Trigger
         className="thread-trigger"
-        aria-label={`Open ${thread.title}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
+        aria-label={`Open ${thread.title}${parentTitle ? `, in ${parentTitle}` : ""}${project ? `, in project ${project.name}` : ""}${awaitingInput ? `, ${INPUT_REQUIRED}` : ""}`}
         onClick={onNavigate}
       >
-        <span className={`thread-kind is-${kind}`} role="img" aria-label={kindName} title={kindName}>
-          <Icon name={dashboardKindIcon(kind)} size={16} />
-        </span>
+        {/* Nested, the indent and its rail already say "branch". */}
+        {!nested && <span className={`thread-kind is-${kind}`} role="img" aria-label={kindName} title={kindName}>
+          <Icon name={thread.parentThreadId ? "branch" : dashboardKindIcon(kind)} size={16} />
+        </span>}
         <span className="thread-copy">
           <span className="thread-title-line">
             <span className="thread-title">
@@ -100,7 +141,8 @@ export function ThreadListItem({
               aria-label="Active scheduled wake-up" title={`Scheduled wake-up: ${wakeStatusText(thread.wakeSchedule)}`}><Icon name="clock" size={14} /></span>}
             <time dateTime={thread.updatedAt}>{relativeTime(thread.updatedAt)}</time>
           </span>
-          <span className="thread-preview">
+          {parentTitle && <span className="branch-breadcrumb">in {parentTitle}</span>}
+          <span className="thread-preview" data-branch-tone={branch?.tone}>
             {presentation.active && !awaitingInput && <i className="thread-running" role="img" aria-label={presentation.text} />}
             {project !== undefined && <ProjectTag name={project.name} color={project.color} />}
             <span className="thread-preview-text" title={previewText}>
@@ -117,16 +159,19 @@ export function ThreadListItem({
               {tags.slice(0, 3).map((tag) => <TagChip key={tag.id} tag={tag} />)}
               {tags.length > 3 && <span className="tag-overflow" aria-label={`${String(tags.length - 3)} more tags`}>+{tags.length - 3}</span>}
             </span>}
-            <RouteBadge
+            {/* A branch runs on its parent's route unless changed inside it;
+                the nested row leaves that to the parent's line. */}
+            {!nested && <RouteBadge
               modelShort={route.modelShort}
               effortShort={route.effortShort}
               effortSignal={route.effortSignal}
               label={route.label}
               title={route.title}
-            />
+            />}
           </span>
         </span>
       </ThreadListItemPrimitive.Trigger>
+      {summary && <BranchDisclosure title={thread.title} summary={summary} />}
     </ThreadListItemPrimitive.Root>
   );
 }
