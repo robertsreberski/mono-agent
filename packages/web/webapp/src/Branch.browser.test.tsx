@@ -7,7 +7,7 @@ import { ConsoleStoreProvider, SELECTED_AGENT_STORAGE_KEY, SELECTED_THREADS_STOR
 import { WebRuntimeProvider } from "./runtime";
 import { agent, bootstrap, project, thread } from "./test/fixtures";
 import { createThreadPersistence } from "./thread-persistence";
-import { composerValue } from "./test/composer-input";
+import { composerEditor, composerValue } from "./test/composer-input";
 import type { Branch } from "./branches";
 import type { ProjectSummary, ThreadSummary, WebMessage } from "./types";
 import "./styles.css";
@@ -1156,4 +1156,128 @@ it("lets the server settle a branch from unloaded history, quietly, for /fork an
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("empty branch"));
   expect(api.branchAction).toHaveBeenCalledOnce();
   expect(api.submit).not.toHaveBeenCalled();
+});
+
+it("protects only the command and its first separator when a title replaces a selection", async () => {
+  const titled = child("titled", "Plan B", { origin: "user" });
+  mount([titled]);
+  await screen.findByText(/Can we fit in a garden walk/);
+  await userEvent.fill(composer(), "/fork  Old");
+  await screen.findByRole("option", { name: /Branch as “Old”/ });
+  // Select the second space and the old title, then paste over them.
+  composerEditor(composer()).setSelection({ start: 6, end: 10 });
+  const data = new DataTransfer();
+  data.setData("text/plain", "Plan B");
+  composer().dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  await waitFor(() => expect(composerValue(composer())).toBe("/fork Plan B"));
+  expect(await screen.findByRole("option", { name: /Branch as “Plan B”/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(api.submit).not.toHaveBeenCalled();
+  expect(api.startTurn).not.toHaveBeenCalled();
+  vi.mocked(api.branchAction).mockResolvedValue(titled);
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(store.selectedThreadId).toBe(titled.id));
+  expect(api.branchAction).toHaveBeenCalledExactlyOnceWith(parent.id, { kind: "create", title: "Plan B" }, expect.any(AbortSignal));
+});
+
+// Each thread's own loaded tail, optionally with older pages behind it.
+function pages(initial: Record<string, { messages: WebMessage[]; cursor?: string }>) {
+  const current = { ...initial };
+  vi.mocked(api.thread).mockImplementation(async id => {
+    const page = current[id]!;
+    return { thread: [parent, other].find(row => row.id === id)!, messages: page.messages, ...(page.cursor ? { messagesNextCursor: page.cursor } : {}) };
+  });
+  return current;
+}
+const failedTail = (threadId: string, turnId = `${threadId}-late`) => [
+  message(`${turnId}-ask`, "Try again?", { threadId, role: "user", turnId, status: "failed" }),
+  message(`${turnId}-reply`, "", { threadId, turnId, status: "failed" }),
+];
+// The transcript moved while another conversation was open: reopening reads it again.
+function moved(threadId: string) {
+  act(() => Events.current.dispatchEvent(new MessageEvent("message.changed", { data: JSON.stringify({
+    version: 1, type: "message.changed", threadId, at: new Date().toISOString(), payload: { messageId: `${threadId}-moved` },
+  }) })));
+}
+async function open(id: string, text: string | RegExp = "Try again?") {
+  act(() => store.selectThread(id));
+  await waitFor(() => expect(store.detail?.thread.id).toBe(id));
+  await screen.findByText(text);
+}
+// A reopened conversation may still remount its composer, which restores the
+// draft inert; type the command again until the settled composer shows it.
+async function typedFork() {
+  return waitFor(async () => {
+    await userEvent.fill(composer(), "/fork");
+    return screen.findByRole("option", { name: /Branch conversation/ }, { timeout: 250 });
+  }, { timeout: 3000 });
+}
+async function expectFork(state: "ready" | "after reply") {
+  await typedFork();
+  await waitFor(() => {
+    const row = screen.getByRole("option", { name: /Branch conversation/ });
+    if (state === "ready") expect(row).toHaveAttribute("aria-disabled", "false");
+    else expect(row).toHaveTextContent("Available after the first reply");
+  });
+  await userEvent.keyboard("{Escape}");
+}
+async function forkNow() {
+  await typedFork();
+  await waitFor(() => expect(screen.getByRole("option", { name: /Branch conversation/ })).toHaveAttribute("aria-disabled", "false"));
+  await userEvent.keyboard("{Enter}");
+}
+const refuse = () => vi.mocked(api.branchAction).mockRejectedValueOnce(new ApiError("Choose a settled turn to branch.", 409, "nothing_to_branch"));
+
+it("remembers a refusal per conversation across A → B → A", async () => {
+  mount([], parent, []);
+  pages({ [parent.id]: { messages: failedTail(parent.id), cursor: "older" }, [other.id]: { messages: failedTail(other.id), cursor: "older" } });
+  await open(parent.id);
+  refuse();
+  await forkNow();
+  await screen.findByText("Nothing to branch until a reply completes.");
+  await expectFork("after reply");
+  await open(other.id);
+  await expectFork("ready");
+  refuse();
+  await forkNow();
+  await waitFor(() => expect(api.branchAction).toHaveBeenCalledTimes(2));
+  await expectFork("after reply");
+  await open(parent.id);
+  await expectFork("after reply");
+  expect(api.submit).not.toHaveBeenCalled();
+});
+
+it("forgets a refusal after a completed reply or a newer turn, even if a reload pages it out", async () => {
+  mount([], parent, []);
+  const tail = failedTail(parent.id);
+  const page = pages({ [parent.id]: { messages: tail, cursor: "older" }, [other.id]: { messages: failedTail(other.id) } });
+  await open(parent.id);
+  refuse();
+  await forkNow();
+  await screen.findByText("Nothing to branch until a reply completes.");
+  await expectFork("after reply");
+  // A reply completes.
+  page[parent.id] = { messages: [...tail, message("done-ask", "One more idea?", { threadId: parent.id, role: "user", turnId: "done" }),
+    message("done", "Visit the glasshouse after lunch.", { threadId: parent.id, turnId: "done" })], cursor: "older" };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id, "Visit the glasshouse after lunch.");
+  await expectFork("ready");
+  // A paginated reload whose tail no longer shows that reply asks the server again.
+  page[parent.id] = { messages: tail, cursor: "older" };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id);
+  await waitFor(() => expect(screen.queryByText("Visit the glasshouse after lunch.")).toBeNull());
+  await expectFork("ready");
+  // So does a newer turn that hasn't completed, without any completion seen.
+  refuse();
+  await forkNow();
+  await expectFork("after reply");
+  page[parent.id] = { messages: [...tail, ...failedTail(parent.id, "newer")], cursor: "older" };
+  await open(other.id);
+  moved(parent.id);
+  await open(parent.id);
+  await waitFor(() => expect(store.detail?.messages.some(row => row.turnId === "newer")).toBe(true));
+  await expectFork("ready");
 });

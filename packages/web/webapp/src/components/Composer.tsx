@@ -333,9 +333,9 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
               ? `Message ${selectedAgent?.label ?? "the agent"} while it works…`
               : `Message ${selectedAgent?.label ?? "an agent"}…`)}
             canUpload={canUpload}
-            onChange={(text, programmatic) => {
+            onChange={(text, origin) => {
               if (settled) writeComposerDraft(selectedAgentId, selectedThreadId, text);
-              suggestions.localEdit(text, programmatic);
+              suggestions.localEdit(text, origin);
             }}
             onSelectionChange={captureSelection}
           />

@@ -514,6 +514,36 @@ it.each(["/model son", "@plant"])("never activates %s restored by history", asyn
   expect(store.setModel).toHaveBeenCalledTimes(text.startsWith("/") ? 1 : 0);
 });
 
+it("keeps a pasted command inert through typing and undo, and a programmatic argument too", async () => {
+  const access = permissions();
+  const { input, fill, store } = mount(access);
+  input.focus();
+  const data = new DataTransfer();
+  data.setData("text/plain", "/computer on");
+  input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  // Start a new history step, then type and undo it.
+  await new Promise(resolve => setTimeout(resolve, 600));
+  await userEvent.keyboard("x");
+  expect(composerValue(input)).toBe("/computer onx");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  // Any replacement that isn't a clipboard paste leaves an armed command inert.
+  await fill("/computer ");
+  expect(await screen.findByRole("listbox", { name: "Desktop control" })).toBeVisible();
+  const editor = composerEditor(input);
+  act(() => { editor.replaceRange({ start: 10, end: 10 }, "on"); });
+  await waitFor(() => expect(composerValue(input)).toBe("/computer on"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(access.computerChoice.choose).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
 it.each(["/model son", "@plant"])("does not activate %s restored by redo", async text => {
   const { input, fill, store } = mount();
   await fill(text);

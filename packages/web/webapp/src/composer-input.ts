@@ -5,6 +5,13 @@ export interface ComposerRange {
   readonly direction?: "forward" | "backward" | "none";
 }
 
+/**
+ * Where a draft change came from. Only `typed` arms a slash command, and only
+ * `paste` may extend one that is already armed. Undo, redo, restoring a draft
+ * and other programmatic replacement are never either.
+ */
+export type ComposerEditOrigin = "typed" | "paste" | "programmatic";
+
 export interface ComposerInputHandle {
   /** Focus target for dialog return and containment checks. */
   readonly element: HTMLElement;

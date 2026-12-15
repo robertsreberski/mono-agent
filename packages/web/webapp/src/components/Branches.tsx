@@ -109,14 +109,21 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
     return blocked;
   }, [detail?.messages]);
   const [creating, setCreating] = useState(false);
-  // The thread whose server refused a branch for lack of a completed turn.
-  const [refused, setRefused] = useState<string>();
+  // Per thread: the newest turn when the server refused a branch for lack of
+  // a completed one. A completed reply or any newer turn makes it stale.
+  const [refusals, setRefusals] = useState<ReadonlyMap<string, string>>(() => new Map());
   const selected = useRef(id);
   selected.current = id;
   const loaded = !!id && detail?.thread.id === id;
-  const history = !loaded ? "unknown"
-    : detail?.messages.some(row => row.role === "assistant" && row.status === "complete") ? "complete"
-      : !detail?.messagesNextCursor || refused === id ? "none" : "unknown";
+  const messages = loaded ? detail.messages : [];
+  const completed = messages.some(row => row.role === "assistant" && row.status === "complete");
+  const newest = [...messages].reverse().find(row => row.role === "user" || row.role === "assistant")?.turnId ?? "";
+  const history = !loaded ? "unknown" : completed ? "complete"
+    : !detail.messagesNextCursor || refusals.get(id) === newest ? "none" : "unknown";
+  useEffect(() => {
+    if (!id || !completed || !refusals.has(id)) return;
+    setRefusals(current => { const next = new Map(current); next.delete(id); return next; });
+  }, [id, completed, refusals]);
   const create = canBranch(selectedThread) ? (anchorMessageId?: string, title?: string) => {
     if (creating) return;
     const noHistory = !anchorMessageId && history === "none";
@@ -126,7 +133,7 @@ export function BranchScope({ children, jump }: { children: ReactNode; jump: Tim
     void branchAction(selectedThread.id, noHistory ? { kind: "create", mode: "empty", ...named } : { kind: "create", anchorMessageId, ...named })
       .catch(error => {
         if (!(error instanceof ApiError) || error.code !== "nothing_to_branch") return;
-        setRefused(selectedThread.id);
+        setRefusals(current => new Map(current).set(selectedThread.id, newest));
         if (selected.current !== selectedThread.id) return;
         window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: { message: "Nothing to branch until a reply completes." } }));
       }).finally(() => setCreating(false));
