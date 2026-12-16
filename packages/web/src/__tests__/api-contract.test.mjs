@@ -162,7 +162,7 @@ it("pins agent settings DTOs and the exact-origin registrar", () => {
   expect(routes.map(({ method, path }) => `${method} ${path.replace("/api/v1/agents/:id/agent-settings", "")}`).sort()).toEqual([
     "GET ", "GET /eligibility", "GET /local-providers", "GET /operations", "GET /operations/:operationId", "GET /v2/:group",
     "POST /operations/:operationId/restore", "POST /operations/:operationId/restore-preview", "POST /preview", "POST /save", "POST /save-and-restart",
-    "POST /v2/operations/:operationId/restore", "POST /v2/operations/:operationId/restore-preview", "POST /v2/preview", "POST /v2/save", "POST /v2/save-and-restart",
+    "POST /v2/antigravity-models", "POST /v2/operations/:operationId/restore", "POST /v2/operations/:operationId/restore-preview", "POST /v2/preview", "POST /v2/save", "POST /v2/save-and-restart",
   ]);
   expect(validate("ApiSettingsV2SaveInput", save)).toBe(false);
   expect(validate("ApiAgentSettingsSaveInput", byName("settings-v2-save").value)).toBe(false);

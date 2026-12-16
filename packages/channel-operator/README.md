@@ -678,6 +678,7 @@ SettingsV2EffectScope
 SettingsV2EndpointProjection
 SettingsV2EndpointRow
 SettingsV2EndpointSource
+SettingsV2Envelope
 SettingsV2Field
 SettingsV2FolderBinding
 SettingsV2FolderStart
@@ -917,6 +918,7 @@ SettingsV2EffectScope
 SettingsV2EndpointProjection
 SettingsV2EndpointRow
 SettingsV2EndpointSource
+SettingsV2Envelope
 SettingsV2Field
 SettingsV2FolderBinding
 SettingsV2FolderStart

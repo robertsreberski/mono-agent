@@ -256,7 +256,7 @@ export interface SettingsV2Inventory {
   readonly mcpServers: readonly { readonly name: string; readonly transport: "stdio" | "loopback-http" | "remote" }[];
   readonly peers: readonly string[];
 }
-interface SettingsV2Envelope { readonly version: 2; readonly process: AgentSettingsProcess }
+export interface SettingsV2Envelope { readonly version: 2; readonly process: AgentSettingsProcess }
 export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Inventory {
   readonly group: SettingsV2Group;
   readonly revision: string;
