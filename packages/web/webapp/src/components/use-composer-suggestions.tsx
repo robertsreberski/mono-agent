@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { confirmedSuggestion, detectComposerQuery, suggestions, type CommandActions, type CommandContext, type ComposerQuery } from "../composer-commands";
+import { confirmedSuggestion, detectComposerQuery, suggestions, typedInlineSlash, type CommandActions, type CommandContext, type ComposerQuery } from "../composer-commands";
 import type { ComposerEditOrigin, ComposerInputHandle, ComposerRange } from "../composer-input";
+import { inMarkdownLiteral } from "../conversation-references";
 import { insertSkillReference } from "../skill-discovery";
 import { ComposerTriggerPopover } from "./assistant-ui/ComposerTriggerPopover";
 
@@ -21,14 +22,17 @@ function replace(input: ComposerInputHandle, range: ComposerRange, replacement: 
 }
 
 /** One caret and keyboard owner. Only a local edit or the tools menu can
- * activate slash commands: restoring a draft cannot turn Enter into an action. */
+ * activate slash commands: restoring a draft cannot turn Enter into an action.
+ * A slash typed mid-prose at a word boundary shares the tools menu's
+ * position-scoped token, but stays the user's text when dismissed. */
 export function useComposerSuggestions({ inputRef, text, selection, context, actions, openCatalog }: Options) {
   const id = useId();
   const [composing, setComposing] = useState(false);
   const [editing, setEditing] = useState<{ text: string; scope: string; localLine?: number }>();
   // Rich reference boundaries can add a separator on either side of the
   // inserted slash. Only remove that padding when removing the menu token.
-  const [menu, setMenu] = useState<{ start: number; from: number; trailing: boolean }>();
+  // `typed` marks a slash the user typed inline: never removed on dismissal.
+  const [menu, setMenu] = useState<{ start: number; from: number; trailing: boolean; typed?: true }>();
   const [highlight, setHighlight] = useState<{ key: string; id: string }>();
   const [literals, setLiterals] = useState<readonly number[]>([]);
   useLayoutEffect(() => { setLiterals([]); setMenu(undefined); }, [context.scope]);
@@ -63,7 +67,12 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const intoArgument = !!pasted && pasted.start >= argument && (lineEnd < 0 || pasted.end <= lineEnd)
       && next.startsWith(text.slice(0, argument)) && !next.slice(anchor, caret).includes("\n");
     const local = !programmatic || intoArgument;
-    if (!local || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);
+    // Only a typed slash arms mid-prose; paste, undo or a restore never do.
+    const inline = programmatic ? undefined : typedInlineSlash(text, next, selection, caret);
+    // An edit on another line releases a typed token, like a line-start one.
+    const released = !!menu?.typed && next.slice(menu.start, caret).includes("\n");
+    if (inline !== undefined) setMenu({ start: inline, from: inline, trailing: false, typed: true });
+    else if (!local || released || (menu && (caret <= menu.start || !next.startsWith(text.slice(0, menu.start + 1))))) setMenu(undefined);
     setEditing({ text: next, scope: context.scope, localLine: !local ? undefined : intoArgument ? armed?.localLine : localLine });
   };
   const eligible = editing?.scope === context.scope && editing.text === text;
@@ -72,17 +81,24 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     if (!eligible || composing || selection.start !== selection.end) return null;
     // A tools-menu invocation can be in the middle of prose. Scope its
     // temporary slash token to that position, not to the start of the line.
-    const offset = menu && menu.start < selection.start && text[menu.start] === "/" ? menu.start : 0;
-    const caret = selection.end - offset;
-    const match = detectComposerQuery(text.slice(offset), { start: caret, end: caret }, composing);
-    const found = match && { ...match, start: match.start + offset, end: selection.end };
+    const detect = (offset: number) => {
+      const caret = selection.end - offset;
+      const match = detectComposerQuery(text.slice(offset), { start: caret, end: caret }, composing);
+      return match && { ...match, start: match.start + offset, end: selection.end };
+    };
+    const anchored = menu && menu.start < selection.start && text[menu.start] === "/" ? menu : undefined;
+    let found = detect(anchored?.start ?? 0);
+    // A typed inline slash anchors only its own token, outside Markdown code.
+    // Anything else after it is detected exactly as without the anchor.
+    if (anchored?.typed && (found?.trigger !== "/" || found.start !== anchored.start || inMarkdownLiteral(text, anchored.start))) found = detect(0);
     if (found?.trigger === "@" && editing.localLine === undefined) return null;
     if (found?.trigger === "/" && found.start !== menu?.start && (found.start !== editing.localLine || literals.includes(found.start))) return null;
     return found;
   }, [text, selection.start, selection.end, eligible, editing, composing, menu, literals]);
   const { rows, notice, requirePick } = query ? suggestions(context, query) : { rows: [] };
   const visible = query && (rows.length > 0 || (query.trigger === "/" && !!query.command) || query.trigger === "@");
-  const menuToken = menu && query?.trigger === "/" && query.start === menu.start
+  // The user's own typed slash is never generated text to remove.
+  const menuToken = menu && !menu.typed && query?.trigger === "/" && query.start === menu.start
     ? { start: menu.from, end: menu.trailing && text[query.end] === " " ? query.end + 1 : query.end } : undefined;
   function dismissToken() {
     if (menuToken && !query?.command && !query?.query && inputRef.current?.text === text) {
