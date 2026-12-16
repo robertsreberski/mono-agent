@@ -5,10 +5,10 @@ import type { ModelSelectorOption } from "./components/model-catalog";
 import { inMarkdownLiteral } from "./conversation-references";
 import { detectSkillQuery, rankSkills } from "./skill-discovery";
 import { relativeTime } from "./components/time";
-import type { SkillInfo } from "./types";
+import type { SkillInfo, TagColor, TagSummary } from "./types";
 
 export type CommandId = "model" | "effort" | "window" | "context" | "reset" | "compact" | "stop" | "new" | "skill" | "reference"
-  | "voice" | "attach" | "browser" | "computer" | "copy-ref" | "rename" | "schedule" | "project" | "fork";
+  | "voice" | "attach" | "browser" | "computer" | "copy-ref" | "rename" | "schedule" | "project" | "tag" | "fork";
 type Trigger = "/" | "$" | "@";
 type Availability = "enabled" | "hidden" | { readonly disabled: string };
 export interface CommandContext {
@@ -26,8 +26,11 @@ export interface CommandContext {
    * `project: false` in a branch: it follows its parent's project. `branch` is
    * absent wherever the conversation menu offers no branch (a branch, an
    * automation or an archive); `empty` means no turn has completed yet.
+   * `tags` mirrors the header tag control: offered for a persisted conversation.
    */
-  readonly conversation?: { readonly schedule: boolean; readonly project?: boolean; readonly branch?: "ready" | "empty" | "creating" };
+  readonly conversation?: { readonly schedule: boolean; readonly project?: boolean; readonly tags?: boolean; readonly branch?: "ready" | "empty" | "creating" };
+  /** The agent's tags and whether each is applied to this conversation. */
+  readonly tags?: { readonly items: readonly TagChoice[]; readonly loading: boolean };
   readonly hasContext: boolean;
   readonly canCompact: boolean;
   readonly compacting: boolean;
@@ -44,11 +47,16 @@ export interface CommandContext {
   readonly references: readonly { readonly id: string; readonly title: string; readonly agent: string; readonly updatedAt?: string }[];
 }
 
+type TagChoice = Pick<TagSummary, "id" | "name" | "color"> & { readonly applied: boolean };
 export interface CommandArgument {
   readonly value: string;
   readonly label: string;
   readonly detail: string;
   readonly current?: boolean;
+  /** A checklist choice: whether it is on. Picking it toggles it. */
+  readonly checked?: boolean;
+  readonly color?: TagColor;
+  readonly icon?: IconName;
   readonly disabled?: string;
   readonly reset?: string;
   readonly availability?: SkillInfo["availability"];
@@ -60,12 +68,19 @@ export interface ConversationActions {
   schedule(): void;
   project(): void;
 }
+interface TagActions {
+  /** Apply or remove a tag on the current conversation. */
+  toggle(tagId: string, checked: boolean): void;
+  /** Open the tag creation sheet for the current conversation. */
+  create(): void;
+}
 export interface CommandActions {
   voice(): void;
   attach(): void;
   browser(value: "auto" | "off"): void;
   computer(value: "on" | "off" | "auto"): void;
   conversation?: ConversationActions;
+  tags?: TagActions;
   /** The conversation menu's branch action, with an optional title. */
   fork?(title?: string): void;
   route(id: "model" | "effort" | "window" | "reset", choice?: CommandArgument): void;
@@ -86,6 +101,8 @@ interface Definition {
   readonly surfaces: readonly ("composer" | "palette")[];
   /** The bare command runs at once; text typed after it is its argument. */
   readonly optionalArgument?: boolean;
+  /** A checklist: toggling a choice keeps the argument list open for more. */
+  readonly multiple?: boolean;
   availability(context: CommandContext): Availability;
   arguments?(context: CommandContext, query: string): readonly CommandArgument[];
   execute(actions: CommandActions, choice?: CommandArgument): void;
@@ -195,6 +212,15 @@ function forkArguments(_: CommandContext, query: string): CommandArgument[] {
   if (!title) return [{ value: "", label: "Branch conversation", detail: "From the latest reply · type a title to name it" }];
   return [{ value: title, label: `Branch as “${title}”`, detail: "From the latest reply", disabled: branchTitleProblem(title) }];
 }
+// Tags filter by name and toggle in place. The final row creates a new tag.
+function tagArguments(ctx: CommandContext, query: string): CommandArgument[] {
+  const tags = ranked(ctx.tags?.items ?? [], query, tag => [tag.name]);
+  return [
+    ...tags.map(tag => ({ value: tag.id, label: tag.name, detail: "", checked: tag.applied, color: tag.color })),
+    { value: "", label: "New tag…", detail: "Create a tag and add it to this conversation", icon: "new" as const },
+  ];
+}
+
 const fork = (ctx: CommandContext): Availability => {
   if (!ctx.conversation) return conversation(ctx);
   const { branch } = ctx.conversation;
@@ -261,6 +287,13 @@ export const commands: readonly Definition[] = [
   renameConversation,
   { ...slash, group: "conversation", id: "project", label: "Choose project", icon: "folder", syntax: "Add or move this conversation",
     availability: ctx => ctx.conversation?.project === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.project() },
+  { ...slash, group: "conversation", id: "tag", label: "Tags", aliases: ["tags"], icon: "tag", syntax: "Add or remove tags, e.g. /tag errands",
+    multiple: true, availability: ctx => ctx.conversation?.tags ? "enabled" : "hidden", arguments: tagArguments,
+    execute: (actions, arg) => {
+      if (!arg || !actions.tags) return;
+      if (arg.checked === undefined) actions.tags.create();
+      else actions.tags.toggle(arg.value, !arg.checked);
+    } },
   { ...slash, group: "conversation", id: "schedule", aliases: ["wake"], label: "Wake-up schedule", icon: "clock", syntax: "Set when this conversation wakes up",
     availability: ctx => ctx.conversation?.schedule === false ? "hidden" : conversation(ctx), execute: actions => actions.conversation?.schedule() },
   { ...slash, group: "conversation", id: "copy-ref", label: "Copy reference", icon: "copy", syntax: "Copy a reference to paste elsewhere",
@@ -370,6 +403,8 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
   const access = command.id === "browser" || command.id === "computer";
   if (state === "hidden" && access) return { rows: [], notice: "Access settings aren’t available here" };
   if (state === "hidden" && command.id === "fork") return { rows: [], notice: "Branching isn’t available in this conversation" };
+  if (state === "hidden" && command.id === "tag") return { rows: [], notice: ctx.conversation
+    ? "Tags aren’t available in this conversation" : "Available after the first message" };
   if (state === "hidden") return { rows: [], notice: command.id === "window"
     ? "This model doesn’t support a 1M context window" : "Model settings aren’t available for this agent" };
   if (command.id === "effort" && state !== "enabled" && !selected(ctx)?.efforts.length) {
@@ -396,6 +431,13 @@ export function suggestions(ctx: CommandContext, input: ComposerQuery): Suggesti
     else if (!rows.length && input.query.trim()) notice = `No model matches “${input.query.trim()}”`;
   }
   if (unsupportedEffort) notice = `No effort level matches “${input.query.trim()}”`;
+  if (command.id === "tag") {
+    const matched = rows.length > 1;
+    if (!notice && !ctx.tags?.items.length) notice = ctx.tags?.loading ? "Loading tags…" : "No tags yet";
+    else if (!notice && !matched) notice = `No tag matches “${input.query.trim()}”`;
+    // Unmatched words after a space read as prose: leave Enter to the editor.
+    return { rows, notice, requirePick: !matched && /\s/u.test(input.query.trim()) };
+  }
   // Short prefixes like “@me” are common prose even if “Meeting notes”
   // is loaded. Accept exact matches or a meaningful title/ID prefix only.
   if (input.trigger === "@" && args[0]) {

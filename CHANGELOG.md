@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Type `/tag` (or `/tags`) in web chat to add or remove the conversation's
+  tags, as the header tag menu does. Type to filter, then pick tags one after
+  another; the list stays open with each tag's checked state. Escape, a tap
+  outside, or Space on an empty filter closes it and removes the `/tag`
+  command. **New tag…** opens tag creation. Offered once a conversation has
+  started.
 - Let `/` open web chat commands mid-sentence, as in
   `please summarise /comp`. Type it at the start of a word; slashes inside
   words, links, paths and code stay plain text. Choosing a command removes

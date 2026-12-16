@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { confirmedSuggestion, detectComposerQuery, suggestions, typedInlineSlash, type CommandActions, type CommandContext, type ComposerQuery } from "../composer-commands";
+import { commands, confirmedSuggestion, detectComposerQuery, suggestions, typedInlineSlash, type CommandActions, type CommandContext, type ComposerQuery } from "../composer-commands";
 import type { ComposerEditOrigin, ComposerInputHandle, ComposerRange } from "../composer-input";
 import { inMarkdownLiteral } from "../conversation-references";
 import { insertSkillReference } from "../skill-discovery";
@@ -12,6 +12,7 @@ type Options = {
   readonly context: CommandContext;
   readonly actions: CommandActions;
   readonly openCatalog?: () => void;
+  readonly openTags?: () => void;
 };
 
 function replace(input: ComposerInputHandle, range: ComposerRange, replacement: string, target?: number) {
@@ -21,11 +22,13 @@ function replace(input: ComposerInputHandle, range: ComposerRange, replacement: 
   return next;
 }
 
+const queryKey = (query: ComposerQuery | null) => JSON.stringify(query && [query.start, query.end, query.trigger, query.command, query.query]);
+
 /** One caret and keyboard owner. Only a local edit or the tools menu can
  * activate slash commands: restoring a draft cannot turn Enter into an action.
  * A slash typed mid-prose at a word boundary shares the tools menu's
  * position-scoped token, but stays the user's text when dismissed. */
-export function useComposerSuggestions({ inputRef, text, selection, context, actions, openCatalog }: Options) {
+export function useComposerSuggestions({ inputRef, text, selection, context, actions, openCatalog, openTags }: Options) {
   const id = useId();
   const [composing, setComposing] = useState(false);
   const [editing, setEditing] = useState<{ text: string; scope: string; localLine?: number }>();
@@ -100,15 +103,26 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   // The user's own typed slash is never generated text to remove.
   const menuToken = menu && !menu.typed && query?.trigger === "/" && query.start === menu.start
     ? { start: menu.from, end: menu.trailing && text[query.end] === " " ? query.end + 1 : query.end } : undefined;
-  function dismissToken() {
-    if (menuToken && !query?.command && !query?.query && inputRef.current?.text === text) {
+  // A checklist (/tag) is a command, not prose: leaving it removes its token.
+  const checklist = query?.trigger === "/" && !!query.command && !!commands.find(cmd => cmd.id === query.command)?.multiple;
+  /** Remove the command token, and its line when it was the whole line. */
+  function removeToken(input: ComposerInputHandle, range: ComposerRange, line = true) {
+    const token = menuToken ?? range;
+    const wholeLine = line && text[token.start - 1] === "\n" && (token.end === text.length || text[token.end] === "\n");
+    return replace(input, wholeLine ? { ...token, start: token.start - 1 } : token, "");
+  }
+  /** `continuing` keeps the caret where the token was, for prose to follow. */
+  function dismissToken(continuing = false) {
+    if (checklist && query && inputRef.current?.text === text) {
+      removeToken(inputRef.current, query, !continuing);
+    } else if (menuToken && !query?.command && !query?.query && inputRef.current?.text === text) {
       replace(inputRef.current, menuToken, "");
     } else if (query?.trigger === "/" && text[query.start] === "/" && !literals.includes(query.start)) {
       setLiterals([...literals, query.start]);
     }
     dismiss();
   }
-  const key = JSON.stringify(query);
+  const key = queryKey(query);
   const enabled = rows.filter(row => !row.disabled);
   const active = (highlight?.key === key ? enabled.find(row => row.id === highlight.id) : undefined)
     ?? (query?.command && !query.query.trim() ? enabled.find(row => row.argument?.current) : undefined)
@@ -130,6 +144,18 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     loaded.current = context.scope;
     openCatalog?.();
   }, [opening, context.scope, openCatalog]);
+  // Like the header tag menu, refresh the agent's tags as the list opens.
+  const tagging = query?.command === "tag" && !!context.conversation?.tags && context.settled;
+  const tagsLoaded = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!tagging) { tagsLoaded.current = undefined; return; }
+    if (tagsLoaded.current === context.scope) return;
+    tagsLoaded.current = context.scope;
+    openTags?.();
+  }, [tagging, context.scope, openTags]);
+  // Space on an empty checklist filter means “done”: the prose continues.
+  const finished = checklist && !query.query && /[ \t]{2}$/u.test(text.slice(query.start, query.end));
+  useLayoutEffect(() => { if (finished) dismissToken(true); }, [finished]);
 
   const latest = useRef({ context, actions });
   useLayoutEffect(() => { latest.current = { context, actions }; });
@@ -143,9 +169,11 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const { command, argument } = row;
     const { start, end } = query;
     const drill = !argument && !!command.arguments && !command.optionalArgument;
+    // Toggling a checklist choice keeps its list open with the filter cleared.
+    const toggle = !!command.multiple && argument?.checked !== undefined;
     let replacement = "";
     let target: number | undefined;
-    if (drill) replacement = `/${command.id} `;
+    if (drill || toggle) replacement = `/${command.id} `;
     if (query.trigger === "$" && argument) {
       const skill = insertSkillReference(text, start, end, argument.label);
       target = skill.selectionStart;
@@ -154,14 +182,14 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
       replacement = `web:${argument.value}${/^\s/u.test(text.slice(end)) ? "" : " "}`;
     }
     // Remove the separator only for a whole command line, never inline prose.
-    const token = !replacement && menuToken ? menuToken : { start, end };
-    const wholeLine = !replacement && text[token.start - 1] === "\n" && (token.end === text.length || text[token.end] === "\n");
-    const next = replace(input, wholeLine ? { ...token, start: token.start - 1 } : token, replacement, target);
+    const next = replacement ? replace(input, { start, end }, replacement, target) : removeToken(input, { start, end });
     dismiss();
-    if (drill) {
+    if (drill || toggle) {
       setMenu(menu);
       setEditing({ text: next, scope: context.scope, localLine: start });
-      return;
+      // Keep the toggled choice active for another toggle or arrow key.
+      if (toggle) setHighlight({ key: queryKey({ ...query, end: start + replacement.length, query: "" }), id: rowId });
+      else return;
     }
     if (query.trigger !== "$" && !(argument?.current && !query.query.trim())) command.execute(latest.current.actions, argument);
   }
