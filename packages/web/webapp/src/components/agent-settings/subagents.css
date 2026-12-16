@@ -211,3 +211,22 @@
   .sa-sheet-head > .icon-button { width: var(--settings-hit-height); height: var(--settings-hit-height); }
   .sa-sections > .cap-v2-advanced > summary { min-height: 56px; }
 }
+
+/* Antigravity CLI: approved models, discovery, per-profile choices and the high-risk mode. */
+.sa-fact.is-danger { color: var(--danger); background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface)); }
+.sa-agy-choice code { overflow: hidden; max-width: 18em; text-overflow: ellipsis; font-size: var(--settings-type-meta); }
+.sa-agy-choice input[type="text"] { min-width: 0; max-width: 16em; }
+.sa-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--settings-type-help); }
+.sa-agy-models, .sa-agy-discovered, .sa-agy-discovered ul { min-width: 0; max-width: 100%; }
+.sa-agy-models .sa-choice-actions { flex-wrap: wrap; grid-column: 1 / -1; grid-row: auto; }
+.sa-agy-models { grid-template-columns: minmax(0, 1fr); display: grid; gap: var(--settings-space-2); margin-top: var(--settings-space-3); padding-top: var(--settings-space-3); border-top: 1px solid var(--border); }
+.sa-agy-models h4 { margin: 0; font-size: var(--settings-type-body); }
+.sa-agy-discovered ul { display: grid; gap: var(--settings-space-1); margin: 0; padding: 0; list-style: none; }
+.sa-agy-discovered li { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-2); min-width: 0; }
+.sa-agy-discovered li > span:first-child, .sa-agy-choices .sa-check span { display: grid; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.sa-agy-discovered small, .sa-agy-choices small { color: var(--text-muted); font-family: var(--font-mono, monospace); font-size: var(--settings-type-meta); }
+.sa-agy-choices { display: grid; gap: var(--settings-space-1); margin-top: var(--settings-space-2); }
+.sa-modes label.is-danger.is-selected { color: var(--danger); }
+.sa-segmented.sa-modes { display: grid; grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(8.5em, 1fr)); grid-auto-rows: minmax(calc(var(--settings-control-height) - 6px), auto); }
+.sa-agy-models > *, .sa-agy-discovered > * { grid-column: 1 / -1; grid-row: auto; }
+.sa-agy-discovered { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-space-1); }

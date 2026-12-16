@@ -394,9 +394,10 @@ it.each([[1440, 1300], [390, 1700]] as const)("edits an Antigravity CLI profile 
   expect(within(dialog).queryByRole("radiogroup", { name: "MCP servers source" })).toBeNull();
   expect(within(dialog).queryByLabelText("Model turns")).toBeNull();
   expect(within(dialog).getByText(/never falls back to another model/u)).toBeVisible();
+  expect(within(dialog).getAllByRole("radio").filter((radio) => radio.getAttribute("name")?.endsWith("-agy-mode")).map((radio) => radio.parentElement?.textContent)).toEqual(["Read only", "Accept edits", "Auto", "Skip permissions"]);
   expect(within(dialog).getByText(/An estimate, not a bill/u)).toBeVisible();
   expect(within(dialog).queryByRole("alert")).toBeNull();
-  fireEvent.click(within(dialog).getByRole("radio", { name: "Plan" }));
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Read only" }));
   await shot("antigravity-sheet", width);
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -463,4 +464,45 @@ it("shows and tracks a model choice that prices an Antigravity CLI profile, and 
   await userEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
   const plain = await screen.findByRole("dialog", { name: "reviewer" });
   expect([...within(plain).getByRole("combobox", { name: "Model" }).querySelectorAll("option")].map((option) => option.value)).not.toContain("antigravity");
+});
+
+const cliModels = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } },
+  { handle: handle(92), cells: { name: "hydrogen-low", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (low)", default: true } },
+  { handle: handle(93), cells: { name: "hydrogen-medium", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen-medium" } }]);
+const cliProfiles = v([
+  { handle: handle(40), cells: { name: "gemini-builder", description: "Builds a fictional change in Antigravity CLI.", prompt: { bytes: 900, digest: "d".repeat(12) }, model: "@antigravity-cli" } },
+  { handle: handle(43), cells: { name: "quick-reader", description: "Reads fictional notes quickly.", prompt: { bytes: 400, digest: "d".repeat(12) }, model: "@antigravity-cli",
+    antigravityMode: "read-only", antigravityChoices: ["hydrogen-medium"] } },
+  { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) } } }]);
+
+it.each([[1440, 1500], [390, 2000]] as const)("approves Antigravity CLI models once, lists more only on request and lets profiles inherit or restrict them at %ipx", async (width, height) => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": cliProfiles, "subagents.models": cliModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue({ version: 2, process: { pid: 1, startedAt: "2026-01-02T03:04:05.000Z" }, status: "ok", checkedAt: "2026-01-02T03:04:05.000Z",
+    models: ["low", "medium", "high", "xhigh"].map((effort) => ({ id: `gemini-4-hydrogen-${effort}`, label: `Gemini 4 Hydrogen (${effort})` })) } as never);
+  await open(width, height);
+  expect(screen.getByRole("button", { name: /^gemini-builder/u })).toHaveTextContent("Antigravity CLI · approved models");
+  expect(screen.getByRole("button", { name: /^quick-reader/u })).toHaveTextContent("Read only · own tools");
+  const models = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("Model choices"))!;
+  models.open = true;
+  const section = within(models);
+  // Never listed on load: only the explicit action asks the agent.
+  expect(discover).not.toHaveBeenCalled();
+  expect(section.getByText("Used by gemini-builder, quick-reader")).toBeInTheDocument();
+  expect(section.getByRole("button", { name: "Remove hydrogen-medium" })).toBeDisabled();
+  await userEvent.click(section.getByRole("button", { name: "List models from Antigravity CLI" }));
+  const listed = await section.findByRole("group", { name: "Models agy lists" });
+  expect(discover).toHaveBeenCalledOnce();
+  expect(within(listed).getAllByText("Approved")).toHaveLength(2);
+  await userEvent.click(within(listed).getAllByRole("button", { name: "Add" })[0]!);
+  expect(section.getByText("gemini-4-hydrogen-high").closest("li")).toBeTruthy();
+  await shot("antigravity-models", width);
+  models.open = false;
+  await userEvent.click(screen.getByRole("button", { name: /^quick-reader/u }));
+  const dialog = await screen.findByRole("dialog", { name: "quick-reader" });
+  expect(within(dialog).getByRole("radio", { name: "Only some" })).toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: /hydrogen-medium/u })).toBeChecked();
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("");
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Skip permissions" }));
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(/High risk.*can never choose it/u);
+  await shot("antigravity-profile-choices", width);
 });

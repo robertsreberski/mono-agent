@@ -18,7 +18,15 @@ export const READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
 /** The profile `model` value that runs it in the official Antigravity CLI (mirrors @mono-agent/config). */
 export const ANTIGRAVITY_ROUTE = "@antigravity-cli";
 export const ANTIGRAVITY_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
-export const ANTIGRAVITY_MODES = [["default", "Default"], ["accept-edits", "Accept edits"], ["plan", "Plan"]] as const;
+/** Antigravity CLI modes, from least to most permissive; auto is the default and skip-permissions is high risk. */
+export const ANTIGRAVITY_MODES = [["read-only", "Read only"], ["accept-edits", "Accept edits"], ["auto", "Auto"], ["skip-permissions", "Skip permissions"]] as const;
+export const ANTIGRAVITY_MODE_LABEL: Readonly<Record<string, string>> = Object.fromEntries(ANTIGRAVITY_MODES);
+/** A model choice row that is an approved Antigravity CLI model. */
+export const isAntigravityChoice = (cells: Readonly<Record<string, unknown>>) => cells.model === ANTIGRAVITY_ROUTE;
+/** A model choice name derived from a discovered model ID: lowercase kebab-case, at most 40 characters. */
+export function antigravityChoiceName(id: string): string {
+  return id.toLowerCase().replace(/[^a-z0-9-]+/gu, "-").replace(/-+/gu, "-").replace(/^-|-$/gu, "").slice(0, 40).replace(/-$/u, "") || "model";
+}
 /** Tools Antigravity exercises itself; a block on any of them refuses the profile. */
 export const ANTIGRAVITY_CAPABLE_TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;
 /** Tools the agent itself needs for delegation; setup appends only these, only to a restrictive list. */
@@ -228,7 +236,7 @@ export interface ProfileView {
   readonly instructions: { readonly kind: "inline-saved"; readonly bytes: number } | { readonly kind: "inline-draft"; readonly bytes: number } | { readonly kind: "file"; readonly path: string } | { readonly kind: "none" };
   readonly model: { readonly value?: string; readonly source: ValueSource; readonly choice?: string };
   /** Present when the profile runs in the official Antigravity CLI. */
-  readonly antigravity?: { readonly model?: string; readonly mode: string };
+  readonly antigravity?: { readonly model?: string; readonly mode: string; readonly choices?: readonly string[]; readonly default?: string };
   readonly effort: { readonly value?: string; readonly source: ValueSource };
   readonly tools: {
     /** What the profile grants before blocks: its own list, the shared one, or the read-only set. */
@@ -316,7 +324,9 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
     model: { source: model !== undefined ? "own" : shared.model !== undefined ? "shared" : "default", ...(modelValue === undefined ? {} : { value: modelValue }),
       ...(modelValue !== undefined && modelValue !== ANTIGRAVITY_ROUTE && isChoice(modelValue) ? { choice: modelValue } : {}) },
     ...(model === ANTIGRAVITY_ROUTE ? { antigravity: { ...(typeof cells.antigravityModel === "string" ? { model: cells.antigravityModel } : {}),
-      mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "default" } } : {}),
+      mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto",
+      ...(isList(cells.antigravityChoices) ? { choices: cells.antigravityChoices } : {}),
+      ...(typeof cells.antigravityDefault === "string" ? { default: cells.antigravityDefault } : {}) } } : {}),
     effort: { source: effort !== undefined ? "own" : shared.effort !== undefined ? "shared" : "default", ...((effort ?? shared.effort) === undefined ? {} : { value: effort ?? shared.effort }) },
     // An own list replaces the shared one; an explicit empty list keeps the read-only defaults.
     tools: { ...granted, entries, usable: entries.filter((entry) => entry.usable && !entry.reason?.startsWith("persistent")).length },
@@ -328,17 +338,32 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
   };
 }
 
-/** Model choice names referenced by profiles or the shared model. */
-export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefaults): ReadonlyMap<string, readonly string[]> {
+/**
+ * Model choice names referenced by profiles, the shared model or an
+ * Antigravity CLI model's pricing. An Antigravity CLI profile without its own
+ * list or pin uses every Antigravity CLI choice.
+ */
+export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefaults, choices: readonly Readonly<Record<string, unknown>>[] = []): ReadonlyMap<string, readonly string[]> {
   const used = new Map<string, string[]>();
-  const add = (name: string, by: string) => used.set(name, [...(used.get(name) ?? []), by]);
+  const add = (name: string, by: string) => { if (!used.get(name)?.includes(by)) used.set(name, [...(used.get(name) ?? []), by]); };
+  const cli = choices.filter(isAntigravityChoice).map((cells) => String(cells.name ?? "")).filter(Boolean);
   if (shared.model !== undefined && isChoice(shared.model)) add(shared.model, "Shared profile settings");
+  for (const cells of choices) {
+    // An Antigravity CLI model may price its usage at a built-in choice: removing that choice breaks it too.
+    if (isAntigravityChoice(cells) && typeof cells.antigravityRates === "string" && isChoice(cells.antigravityRates)) add(cells.antigravityRates, `${String(cells.name ?? "new model")} (pricing)`);
+  }
   for (const profile of profiles) {
     const own = profile.cells.model;
-    if (typeof own === "string" && own !== ANTIGRAVITY_ROUTE && isChoice(own)) add(own, profile.name || "New profile");
+    const by = profile.name || "New profile";
+    if (typeof own === "string" && own !== ANTIGRAVITY_ROUTE && isChoice(own)) add(own, by);
+    if (own !== ANTIGRAVITY_ROUTE) continue;
     // An Antigravity CLI profile may price its usage at a model choice: removing that choice breaks it too.
     const rates = profile.cells.antigravityRates;
-    if (own === ANTIGRAVITY_ROUTE && typeof rates === "string" && isChoice(rates)) add(rates, `${profile.name || "New profile"} (pricing)`);
+    if (typeof rates === "string" && isChoice(rates)) add(rates, `${by} (pricing)`);
+    if (typeof profile.cells.antigravityModel === "string") continue;
+    const listed: readonly unknown[] = Array.isArray(profile.cells.antigravityChoices) ? profile.cells.antigravityChoices : cli;
+    for (const name of listed) if (typeof name === "string") add(name, by);
+    if (typeof profile.cells.antigravityDefault === "string") add(profile.cells.antigravityDefault, by);
   }
   return used;
 }
