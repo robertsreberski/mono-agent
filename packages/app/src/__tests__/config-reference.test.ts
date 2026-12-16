@@ -333,6 +333,14 @@ describe("config reference", () => {
     );
   });
 
+  it("checks both subagent definition forms for unknown keys", () => {
+    const profile = { name: "reviewer", description: "Reviews.", prompt: "Review." };
+    expect(findUnknownAppConfigPaths({ subagents: { definitions: [{ ...profile, typo: 1 }] } })).toEqual(["subagents.definitions[0].typo"]);
+    expect(findUnknownAppConfigPaths({ subagents: { definitions: { defaults: { model: "fable", typo: 1 }, profiles: [{ ...profile, typo: 2 }], extra: true } } }))
+      .toEqual(["subagents.definitions.defaults.typo", "subagents.definitions.extra", "subagents.definitions.profiles[0].typo"]);
+    expect(findUnknownAppConfigPaths({ subagents: { definitions: { defaults: { model: "fable", allowedTools: ["Read"] }, profiles: [profile] } } })).toEqual([]);
+  });
+
   it("keeps only explicitly plugin-owned and extensible maps open", () => {
     expect(findUnknownAppConfigPaths({
       runtime: { model: "openai-codex:gpt-5.5" },
@@ -843,7 +851,9 @@ it("accepts four-hour subagent timeouts and rejects one millisecond more", () =>
   const schema = JSON.parse(readFileSync(join(root, "packages/app/schema/mono-agent.config.schema.json"), "utf8")) as SchemaNode;
   const subagents = schemaNode(schema, "subagents");
   expect(subagents.properties?.timeoutMs?.maximum).toBe(14_400_000);
-  expect(subagents.properties?.definitions?.items?.properties?.timeoutMs?.maximum).toBe(14_400_000);
+  const [arrayForm, objectForm] = (subagents.properties?.definitions as SchemaNode & { readonly oneOf: readonly SchemaNode[] }).oneOf;
+  expect(arrayForm?.items?.properties?.timeoutMs?.maximum).toBe(14_400_000);
+  expect(objectForm?.properties?.profiles?.items?.properties?.timeoutMs?.maximum).toBe(14_400_000);
   const load = (payload: unknown) => resolveJsonMonoAgentConfig({ cwd: process.cwd(), json: {
     runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" }, subagents: payload as never,
   } });
@@ -861,7 +871,9 @@ it("keeps the subagent maxTurns loader ceilings aligned with the generated schem
   ) as SchemaNode;
   const subagents = schemaNode(schema, "subagents");
   const topMaximum = subagents.properties?.maxTurns?.maximum;
-  const definitionMaximum = subagents.properties?.definitions?.items?.properties?.maxTurns?.maximum;
+  const definitionForms = (subagents.properties?.definitions as SchemaNode & { readonly oneOf: readonly SchemaNode[] }).oneOf;
+  const definitionMaximum = definitionForms[0]?.items?.properties?.maxTurns?.maximum;
+  expect(definitionForms[1]?.properties?.profiles?.items?.properties?.maxTurns?.maximum).toBe(definitionMaximum);
   const instancesMaximum = subagents.properties?.instances?.properties?.maxTurns?.maximum;
   if (typeof topMaximum !== "number") {
     throw new Error("missing schema maximum for subagents.maxTurns");

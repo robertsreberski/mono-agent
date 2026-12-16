@@ -1058,7 +1058,13 @@ export function assertKnownAppConfigKeys(json: object): void {
 }
 
 function unknownPathsForSchema(value: unknown, schema: JsonSchema, path: string): ReadonlySet<string> {
-  const alternatives = Array.isArray(schema.oneOf) ? schema.oneOf.filter(isPlainObject) : [];
+  let alternatives = Array.isArray(schema.oneOf) ? schema.oneOf.filter(isPlainObject) : [];
+  // An array-or-object union (`subagents.definitions`) is checked against the
+  // alternative of the value's own shape, so neither form hides unknown keys.
+  if (alternatives.some((candidate) => candidate.type === "array") && alternatives.some((candidate) => candidate.type === "object")
+    && (Array.isArray(value) || isPlainObject(value))) {
+    alternatives = alternatives.filter((candidate) => candidate.type === (Array.isArray(value) ? "array" : "object"));
+  }
   if (alternatives.length > 0) {
     const results = alternatives.map((candidate) => unknownPathsForSchema(value, candidate, path));
     if (results.length === 0) {
@@ -1151,6 +1157,27 @@ function isSchemaObject(value: unknown): value is JsonSchema & { properties: Rec
   return isPlainObject(value) && isPlainObject(value.properties);
 }
 
+function subagentDefinitionSchema(): JsonSchema {
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: ["name", "description"],
+    properties: {
+      name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$" },
+      description: { type: "string", minLength: 1 },
+      prompt: { type: "string", minLength: 1 },
+      promptPath: { type: "string", minLength: 1 },
+      model: { ...modelSelectionSchema(), description: "A model reference, a { model, context1M } pin, or (string only) a subagents.models choice name." },
+      effort: { type: "string", enum: EFFORT_LEVELS },
+      allowedTools: { type: "array", items: { type: "string", minLength: 1 } },
+      disallowedTools: { type: "array", items: { type: "string", minLength: 1 } },
+      mcpServers: { type: "array", items: { type: "string", minLength: 1 } },
+      maxTurns: { type: "integer", minimum: 1, maximum: 400 },
+      timeoutMs: { type: "integer", minimum: 1_000, maximum: 14_400_000, description: "Override the global child turn budget for this profile." },
+    },
+  };
+}
+
 function modelSelectionSchema(): JsonSchema {
   return { type: ["string", "object"], anyOf: [
     { type: "string", minLength: 1 },
@@ -1234,25 +1261,20 @@ export function schemaForField(field: ConfigReferenceField): JsonSchema {
             ] },
           },
           definitions: {
-            type: "array",
-            items: {
-              type: "object",
-              additionalProperties: false,
-              required: ["name", "description"],
-              properties: {
-                name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$" },
-                description: { type: "string", minLength: 1 },
-                prompt: { type: "string", minLength: 1 },
-                promptPath: { type: "string", minLength: 1 },
-                model: modelSelectionSchema(),
-                effort: { type: "string", enum: EFFORT_LEVELS },
-                allowedTools: { type: "array", items: { type: "string", minLength: 1 } },
-                disallowedTools: { type: "array", items: { type: "string", minLength: 1 } },
-                mcpServers: { type: "array", items: { type: "string", minLength: 1 } },
-                maxTurns: { type: "integer", minimum: 1, maximum: 400 },
-                timeoutMs: { type: "integer", minimum: 1_000, maximum: 14_400_000, description: "Override the global child turn budget for this profile." },
-              },
-            },
+            description: "Saved profiles: an array, or the opt-in object form { defaults, profiles } whose defaults apply to every profile. Earlier versions refuse the object form.",
+            oneOf: [
+              { type: "array", items: subagentDefinitionSchema() },
+              { type: "object", additionalProperties: false, required: ["profiles"], properties: {
+                defaults: { type: "object", additionalProperties: false, description: "Shared values for saved profiles only. A profile's own model, effort, allowedTools and mcpServers replace them; disallowedTools add up.", properties: {
+                  model: { type: "string", minLength: 1, description: "A model reference or a subagents.models choice name." },
+                  effort: { type: "string", enum: EFFORT_LEVELS },
+                  allowedTools: { type: "array", items: { type: "string", minLength: 1 } },
+                  disallowedTools: { type: "array", items: { type: "string", minLength: 1 } },
+                  mcpServers: { type: "array", items: { type: "string", minLength: 1 } },
+                } },
+                profiles: { type: "array", items: subagentDefinitionSchema() },
+              } },
+            ],
           },
           inline: {
             type: "object",
@@ -1893,7 +1915,7 @@ function descriptionFor(id: string): string {
     return "Canonical ordered fallback routes. Omitted per-route effort means that provider's default.";
   }
   if (id === "subagents") {
-    return "Subagent profiles the Agent tool can deploy, plus its caps. Init --subagents configures one-off Agent calls only; --background-subagents also enables persistent children, AgentManage, and ProcessJobs for detached runs. providerRetryBudgetMs (integer 0–180000 ms, default 120000) gives child assistant requests an outage recovery window; 0 restores legacy retries. piNative.piMaxRetries:0 disables both retry kinds. Parent outage recovery is configured independently by providers.piNative.requestRetryBudgetMs. Bedrock retains AWS retry ownership. instances enables conversation-scoped persistent children when subagents are enabled and effective tool policy allows both Agent and AgentManage: root defaults to <artifacts.dir>/../subagents, maxPerConversation is 1–32 (default 8), idleTtlMs is 60000–604800000 (default 86400000), and maxTurns is 1–500 (default 60). Agent persist:true creates a child; AgentManage resumes or closes it. Persistent children automatically receive AskParent unless global/profile policy denies it; it durably saves a question and returns successful awaiting_reply. Answer through ordinary AgentManage in the same session. Disabling instances preserves stateless Agent. Native Agent and AgentManage turns default to a four-hour budget. definitions[].timeoutMs overrides subagents.timeoutMs; both accept 1000–14400000 ms. If processJobs.maxRuntimeMs is omitted, detached native jobs get their bounded requested turn budget plus settlement. A detached child's actual timer is clamped to remaining job runtime less a settlement margin (10% for short jobs, at most 15 s). Setup can shorten it, and an explicit hard job cap still wins. commandTimeoutMs (positive integer milliseconds, default 1800000) is the foreground Bash/Exec ceiling for all children: detached children clamp it to their process job's remaining runtime, and foreground children clamp it to their remaining turn time minus a settlement reserve (10% for short turns, at most 15 s). Child timers and parent aborts still stop commands sooner; interactive parent turns keep the 120 s default. models is an operator allow-list of model reference strings or {name?, model} objects; an omitted name uses the canonical reference. Explicit names must be lowercase kebab-case (1-40 characters), unique, and distinct from profile names and general-purpose; duplicate models are rejected. Agent accepts model from that list and effort on every call shape. Each value resolves as call-time override, profile pin, parent effective value, then base/runtime default. Disabled unless enabled is true, in which case Agent must also appear in tools.allowedTools. Each definition needs exactly one of prompt or promptPath; omitted allowedTools means a read-only default set, and the \"*\" wildcard is rejected. The agent may also author a specialized subagent at call time unless inline.enabled is false; inline.allowedTools caps what an authored subagent may request, defaulting to the parent agent's own built-ins. maxConcurrent is a ceiling, not a scheduling guarantee: Agent and read-only calls can overlap even when stateful tools are offered, but an invoked stateful, MCP, or unknown call is an exclusive FIFO barrier. Background jobs and detached children release admission on their started receipt.";
+    return "Subagent profiles the Agent tool can deploy, plus its caps. Init --subagents configures one-off Agent calls only; --background-subagents also enables persistent children, AgentManage, and ProcessJobs for detached runs. providerRetryBudgetMs (integer 0–180000 ms, default 120000) gives child assistant requests an outage recovery window; 0 restores legacy retries. piNative.piMaxRetries:0 disables both retry kinds. Parent outage recovery is configured independently by providers.piNative.requestRetryBudgetMs. Bedrock retains AWS retry ownership. instances enables conversation-scoped persistent children when subagents are enabled and effective tool policy allows both Agent and AgentManage: root defaults to <artifacts.dir>/../subagents, maxPerConversation is 1–32 (default 8), idleTtlMs is 60000–604800000 (default 86400000), and maxTurns is 1–500 (default 60). Agent persist:true creates a child; AgentManage resumes or closes it. Persistent children automatically receive AskParent unless global/profile policy denies it; it durably saves a question and returns successful awaiting_reply. Answer through ordinary AgentManage in the same session. Disabling instances preserves stateless Agent. Native Agent and AgentManage turns default to a four-hour budget. definitions[].timeoutMs overrides subagents.timeoutMs; both accept 1000–14400000 ms. If processJobs.maxRuntimeMs is omitted, detached native jobs get their bounded requested turn budget plus settlement. A detached child's actual timer is clamped to remaining job runtime less a settlement margin (10% for short jobs, at most 15 s). Setup can shorten it, and an explicit hard job cap still wins. commandTimeoutMs (positive integer milliseconds, default 1800000) is the foreground Bash/Exec ceiling for all children: detached children clamp it to their process job's remaining runtime, and foreground children clamp it to their remaining turn time minus a settlement reserve (10% for short turns, at most 15 s). Child timers and parent aborts still stop commands sooner; interactive parent turns keep the 120 s default. models is an operator allow-list of model reference strings or {name?, model} objects; an omitted name uses the canonical reference. Explicit names must be lowercase kebab-case (1-40 characters), unique, and distinct from profile names and general-purpose; duplicate models are rejected. Agent accepts model from that list and effort on every call shape. Each value resolves as call-time override, profile pin, parent effective value, then base/runtime default. Disabled unless enabled is true, in which case Agent must also appear in tools.allowedTools. Each definition needs exactly one of prompt or promptPath; omitted allowedTools means a read-only default set, and the \"*\" wildcard is rejected. definitions may instead be the object { defaults, profiles }: defaults (model, effort, allowedTools, disallowedTools, mcpServers) apply to saved profiles only, never to authored or general-purpose helpers; a profile's own model, effort, allowedTools and mcpServers replace them, disallowedTools add up, and an explicit empty profile allowedTools keeps the read-only default set. Versions before this form refuse it. A string profile or defaults model may name a models choice; listing a choice also authorizes call-time Agent overrides and AgentManage retargets, while a direct reference pins one profile without adding a choice. The agent may also author a specialized subagent at call time unless inline.enabled is false; inline.allowedTools caps what an authored subagent may request, defaulting to the parent agent's own built-ins. maxConcurrent is a ceiling, not a scheduling guarantee: Agent and read-only calls can overlap even when stateful tools are offered, but an invoked stateful, MCP, or unknown call is an exclusive FIFO barrier. Background jobs and detached children release admission on their started receipt.";
   }
   if (id === "runtime.retry.primaryAttempts") {
     return "Total attempts on runtime.model including the first, before the chain advances. Retries fire only for transient provider failures (overloaded, rate-limited, timeout, network, 5xx); context overflow and bad credentials advance immediately. Set 1 to disable.";

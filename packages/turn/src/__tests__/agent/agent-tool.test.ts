@@ -321,6 +321,27 @@ describe("detached child deadline admission", () => {
     expect(JSON.parse(completion.output).resultReference).toBe("[full result not saved: artifact persistence unavailable]");
   });
 
+  // Characterization only: detached children started by one parent run share
+  // that run's maxConcurrent slots inside their already-launched jobs.
+  it("bounds detached children of one parent run by maxConcurrent", async () => {
+    const releases: (() => void)[] = [];
+    const run = vi.fn(() => new Promise((resolve: any) => { releases.push(() => resolve({ text: "done", events: [] })); }));
+    const children: Promise<unknown>[] = [];
+    const background = { startInternal: async (options: any) => {
+      children.push(options.run(new AbortController().signal, () => {}, () => {}, { deadlineAt: Date.now() + 600_000 }));
+      return { jobId: `job-${children.length}`, state: "running", startedAt: new Date().toISOString() };
+    } };
+    const tool = createAgentTool(subagentOptions({ run, maxConcurrent: 2, timeoutMs: 60_000, instances: instances(), backgroundSubagentController: background }));
+    for (const call of ["a", "b", "c"]) await tool.execute(call, { persist: true, background: true, prompt: "work" });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(run).toHaveBeenCalledTimes(2);
+    releases.shift()!();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+    for (const release of releases) release();
+    await Promise.all(children);
+  });
+
   it("fires the child's timer ahead of an equal job deadline", async () => {
     vi.useFakeTimers();
     try {

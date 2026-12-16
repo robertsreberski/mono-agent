@@ -388,7 +388,12 @@ export function collectContext1MDeclarations(json: MonoAgentConfigJson, provider
   };
   objectDeclaration(json.runtime?.model, "runtime.model");
   json.runtime?.fallbacks?.forEach((route, index) => declarations.push({ model: route.model, value: route.context1M, path: `runtime.fallbacks[${index}].context1M` }));
-  json.subagents?.definitions?.forEach((definition, index) => objectDeclaration(definition.model, `subagents.definitions[${index}].model`));
+  const definitions = json.subagents?.definitions;
+  const arrayForm = Array.isArray(definitions);
+  const profiles: unknown = arrayForm ? definitions : (definitions as { readonly profiles?: unknown } | undefined)?.profiles;
+  const profilePath = arrayForm ? "subagents.definitions" : "subagents.definitions.profiles";
+  // Defaults models are strings only, so they declare no context1M.
+  if (Array.isArray(profiles)) profiles.forEach((definition: unknown, index) => objectDeclaration((definition as { readonly model?: unknown } | null)?.model, `${profilePath}[${index}].model`));
   json.subagents?.models?.forEach((choice, index) => { if (typeof choice !== "string") declarations.push({ model: choice.model, value: choice.context1M, path: `subagents.models[${index}].context1M` }); });
   const result: Record<string, boolean> = {};
   const paths: Record<string, string> = {};

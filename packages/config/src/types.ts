@@ -183,7 +183,7 @@ export interface MonoAgentSubagentConfig {
   readonly prompt?: string;
   /** File holding the system prompt, resolved against the config directory. */
   readonly promptPath?: string;
-  /** Absent inherits the parent's configured route and its fallback chain. */
+  /** Absent uses `definitions.defaults.model`, else the parent's configured route and its fallback chain. */
   readonly model?: RuntimeModelReference;
   readonly effort?: EffortLevel;
   /** Absent uses the safe read-only default set. `"*"` is rejected. */
@@ -213,7 +213,26 @@ export interface MonoAgentInlineSubagentsConfig {
   readonly allowedTools?: readonly string[];
 }
 
-/** One model the parent may pick per `Agent` call (`subagents.models`). */
+/**
+ * Shared values for saved profiles (`subagents.definitions.defaults`). Never
+ * applied to authored or general-purpose helpers. Already merged into every
+ * resolved definition; kept here only for inspection.
+ */
+export interface MonoAgentSubagentDefinitionDefaults {
+  readonly model?: RuntimeModelReference;
+  readonly effort?: EffortLevel;
+  /** Replaced by a profile's own list; an explicit empty profile list keeps the read-only default set. */
+  readonly allowedTools?: readonly string[];
+  /** Added to every profile's own blocked tools. */
+  readonly disallowedTools?: readonly string[];
+  readonly mcpServers?: readonly string[];
+}
+
+/**
+ * One model the parent may pick per `Agent` call (`subagents.models`). A named
+ * choice can also be referenced by name from a profile's string `model`; being
+ * listed here is what authorizes call-time overrides and continuation retargets.
+ */
 export interface MonoAgentSubagentModelChoice {
   /** Optional short name; otherwise the canonical model reference is used. */
   readonly name?: string;
@@ -247,13 +266,16 @@ export interface MonoAgentSubagentsConfig {
   readonly maxConcurrent?: number;
   /** Total `Agent` calls per parent turn — the runaway guard. Default 20. */
   readonly maxPerTurn?: number;
-  /** Default per-subagent wall clock in ms. Default 300000. */
+  /** Default per-subagent turn budget in ms: 1000–14400000, default 14400000 (four hours). */
   readonly timeoutMs?: number;
   /** Detached child foreground Bash/Exec ceiling in ms. Default 1800000; bounded by its job deadline. */
   readonly commandTimeoutMs?: number;
   /** Default per-subagent turn cap. Default 100. */
   readonly maxTurns?: number;
+  /** Resolved saved profiles: aliases and `definitions.defaults` already applied. */
   readonly definitions?: readonly MonoAgentSubagentConfig[];
+  /** Present only when the file uses the `{ defaults, profiles }` form with defaults. */
+  readonly definitionDefaults?: MonoAgentSubagentDefinitionDefaults;
   readonly inline?: MonoAgentInlineSubagentsConfig;
 }
 
