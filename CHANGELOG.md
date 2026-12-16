@@ -8,10 +8,6 @@
   outside, or Space on an empty filter closes it and removes the `/tag`
   command. **New tag…** opens tag creation. Offered once a conversation has
   started.
-- Show the agent's first message in a web branch as Markdown, as written:
-  raw HTML stays text, images are not loaded and line breaks are kept.
-  Markdown that would draw nothing, such as an unused link definition, stays
-  visible. A message too deeply nested to draw is shown as plain text.
 - Show the agent's first message in a web branch as Markdown with every word
   left on screen. Raw HTML stays text, link titles and code-fence labels are
   shown, and images, footnotes and reference-style links appear as their
