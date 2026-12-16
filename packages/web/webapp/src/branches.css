@@ -84,7 +84,17 @@
 .branch-context-toggle { padding: 0; background: transparent; cursor: pointer; transition: color 130ms ease; }
 .branch-context-toggle svg { margin-left: 3px; vertical-align: -2px; }
 .branch-context { flex: 0 0 100%; min-width: 0; margin-top: 10px; }
-.branch-context p { margin: 0; }
+.branch-context > p { margin: 0; }
+.branch-context .branch-summary-label { margin-bottom: 6px; color: var(--text-soft); font-weight: 500; }
+.branch-summary-body {
+  max-height: min(40dvh, 22rem); overflow: auto; padding: 0 8px 14px 12px;
+  border-left: 2px solid var(--line-strong); font-variant-numeric: normal;
+  mask-image: linear-gradient(black calc(100% - 14px), transparent);
+}
+.branch-summary-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.branch-summary-body .markdown a { padding-block: 0; margin-block: 0; font-size: inherit; text-decoration: underline; }
+.branch-summary-body .markdown pre code { color: inherit; }
+.branch-context .branch-receipt { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
 .branch-context .compaction-preview-text {
   overflow: auto; max-height: 40dvh; margin: 0; padding: 0 0 0 12px; color: var(--text-soft); font-size: 13px;
   border: 0; border-left: 1px solid var(--line-strong); border-radius: 0; background: transparent;

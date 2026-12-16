@@ -18,10 +18,11 @@
   does. Add a title after it, such as `/fork Plan B` or `/branch Plan B`. It
   waits for the first reply and isn't offered in a branch or an automated
   conversation. `/route` and `/thinking` now also take a choice after them.
-- Use an agent-written summary by default for web branches when supported.
-  Show its size and short digest without copying the summary into the
-  console. Keep failed requests available for explicit retry, recent
-  transcript or an empty start.
+- Let owners expand **Summary in branch history** to read the agent-written
+  summary for new web branches alongside its size and short digest. Summary
+  mode is the default when supported. Older branches keep their receipts.
+  Failed requests can be retried or replaced with a recent transcript or
+  an empty start.
 - Align durations and disclosure arrows in web Activity rows even when a
   tool has no preview.
 - Add `CreateChildConversation` and `ListChildConversations` to parent web

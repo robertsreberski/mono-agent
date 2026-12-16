@@ -1468,8 +1468,14 @@ export class WebService {
       let summary;
       if (op.mode === "summary") {
         if (!op.boundary.finishedAt) throw new WebConsoleError("no_branch_prose", "No settled history to summarize.", 409);
+        const preview = !this.options.branchSummaryStrategy && connection?.preview && await this.currentPreviewOwner(op.sourceId, connection)
+          ? connection.preview : undefined;
+        if (this.stopped) return;
+        if (this.connections.get(op.sourceId)?.generation !== connection?.generation) {
+          throw new WebConsoleError("agent_changed", "Agent changed during preparation.", 409);
+        }
         const strategy = this.options.branchSummaryStrategy ?? (connection?.info.contextFork
-          ? operatorBranchSummary(connection.client, this.resolveTurnSelection(op.threadId)) : undefined);
+          ? operatorBranchSummary(preview?.client ?? connection.client, this.resolveTurnSelection(op.threadId)) : undefined);
         if (!strategy) throw new WebConsoleError("branch_summary_unsupported", "Summary unavailable.", 409);
         sent = true;
         const current: { progress?: AgentCompactionProgress } = {};
@@ -1484,7 +1490,11 @@ export class WebService {
             sent = false;
             throw new WebConsoleError(result.failure, "Branch summary was refused.", 409);
           }
-          summary = result;
+          // A revoked preview owner can still settle the fork by receipt.
+          if (preview && connection && result.text !== undefined && "receipt" in result && !await this.currentPreviewOwner(op.sourceId, connection)) {
+            const { text: _text, ...receipt } = result;
+            summary = receipt;
+          } else summary = result;
         } finally { this.branchProgress.delete(op.threadId); }
       } else if (op.mode === "transcript") {
         if (!connection || connection.info.contextImport?.version !== 1
@@ -3157,6 +3167,15 @@ export class WebService {
     return this.compactIdleThread(threadId, connection);
   }
 
+  private async currentPreviewOwner(sourceId: string, connection: AgentConnection): Promise<boolean> {
+    const authority = connection.preview;
+    if (!authority || (authority.owner.isCurrent && !await authority.owner.isCurrent().catch(() => false))) return false;
+    const current = this.connections.get(sourceId);
+    return !this.stopped && current?.generation === connection.generation
+      && current.preview?.uiGeneration === authority.uiGeneration
+      && samePreviewOwner(authority.owner, current.preview.owner);
+  }
+
   async getCompactionPreview(threadId: string, markerId: string): Promise<WebCompactionPreview> {
     const unavailable = () => new WebConsoleError("compaction_preview_unavailable", "Saved summary is unavailable.", 404);
     const thread = this.store.getThread(threadId);
@@ -3165,18 +3184,11 @@ export class WebService {
     const marker = this.store.compactionPreviewMarker(thread.id, markerId);
     if (!connection?.preview || !marker) throw unavailable();
     const authority = connection.preview;
-    const currentAuthority = async () => {
-      if (authority.owner.isCurrent && !await authority.owner.isCurrent().catch(() => false)) return false;
-      const current = this.connections.get(thread.sourceId);
-      return !this.stopped && current?.generation === connection.generation
-        && current.preview?.uiGeneration === authority.uiGeneration
-        && samePreviewOwner(authority.owner, current.preview.owner);
-    };
-    if (!await currentAuthority()) throw unavailable();
+    if (!await this.currentPreviewOwner(thread.sourceId, connection)) throw unavailable();
     const preview = await authority.client.getCompactionPreview(this.conversationIdForThread(thread.id), marker.operationId)
       .catch(() => undefined);
     // Revocation, ownership changes and replaced endpoints discard an in-flight read.
-    if (!preview || !await currentAuthority() || this.store.getThread(thread.id)?.sourceId !== thread.sourceId
+    if (!preview || !await this.currentPreviewOwner(thread.sourceId, connection) || this.store.getThread(thread.id)?.sourceId !== thread.sourceId
       || this.store.compactionPreviewMarker(thread.id, markerId)?.operationId !== marker.operationId) throw unavailable();
     return { ...preview,
       ...(marker.tokensBefore === undefined ? {} : { tokensBefore: marker.tokensBefore }),

@@ -1526,10 +1526,13 @@ During a turn the transcript shows streamed GitHub-Flavored Markdown, reasoning,
 Use **Branch conversation** or **Branch from here** to start a separate chat
 from a completed turn. The console requests an agent-written summary when
 supported, otherwise a recent transcript. Expand **Summary in branch history**
-for the receipt, not the summary text. If preparation fails, retry, choose a
-recent transcript or start empty. If the result is unknown, retry the same
-request first to check whether the context was already saved. The agent can
-also [create a branch and check its progress](/tools/mcp/#branch-a-web-conversation)
+to read the agent’s summary and see its size and short digest. This copy is
+for you; it isn’t sent to the agent a second time. Older branches and agents
+without private summary access show the receipt when available. If preparation
+fails, retry, choose a recent transcript or start empty. If the result is
+unknown, retry the same request first to check whether the context was
+already saved. The agent can also
+[create a branch and check its progress](/tools/mcp/#branch-a-web-conversation)
 without opening it for you.
 
 Activity is one panel, and every entry in it is the same row: a status glyph, a

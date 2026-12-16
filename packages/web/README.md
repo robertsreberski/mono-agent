@@ -514,8 +514,11 @@ bump the parent. A bounded parent identity prefix travels with each child turn.
   The agent uses one tools-disabled summary request over committed history
   strictly before the frozen turn finish, with the child's copied run settings.
   It writes an untrusted historical context pair into the empty child. Jobs,
-  handles and approvals do not transfer. The console receives only a receipt,
-  not the summary or parent history. A duplicate receipt also confirms success.
+  handles and approvals do not transfer. The console saves the receipt and,
+  with the private preview credential, the agent-written summary (up to
+  32 KiB) in the branch operation, not in searchable messages. A duplicate
+  confirms success and can recover the same summary. The console never
+  imports it again or receives the parent history.
 - `transcript` (default without `contextFork`) imports up to 32 KiB through the connected agent's
   context-import capability. The explicit copy includes a verified retained
   checkpoint when advertised at the boundary, plus recent completed prose.
@@ -535,15 +538,14 @@ bump the parent. A bounded parent identity prefix travels with each child turn.
 - `GET /api/v1/threads/:id/branch/context` reads the saved copy on demand for a
   ready, non-empty child. It returns `200 {text, mode, bytes, sha256}` with
   `Cache-Control: no-store`. For `transcript`, `text` is the imported copy.
-  For an operator `summary`, `text` is **only a receipt** with the summary's
-  original byte count and SHA-256, labelled as historical evidence. New
-  receipts also expose these two values as `receipt: {bytes, sha256}` for
-  display without parsing `text`. Older snapshots and custom text strategies
-  omit `receipt`. Custom text is JSON-quoted and escaped inside the evidence block.
-  The response's `bytes` and `sha256` always describe the exact UTF-8 `text`
-  returned (the receipt for an operator summary). Otherwise the response is
-  `404 {error: "branch_context_unavailable"}`. The text is not part of thread
-  listings, events or caches.
+  For `summary`, `text` frames the JSON-quoted summary or its receipt as
+  untrusted historical evidence. The response's `bytes` and `sha256` describe
+  that exact UTF-8 `text`, including the framing. When available, `summaryText`
+  is the unframed Markdown and `receipt: {bytes, sha256}` describes the original
+  summary. Expand **Summary in branch history** to read it. Older branches and
+  operators without private summary access retain only their existing receipt
+  details. Missing context returns `404 {error: "branch_context_unavailable"}`.
+  The body is not part of thread listings, events, notifications or tool results.
 - `GET /api/v1/threads/:id/branches` returns `{threads}` including archived
   children. `GET /api/v1/threads` stays flat by default; `tree=1` selects roots
   with total, running, awaiting-input and archived counts. Archive a parent to

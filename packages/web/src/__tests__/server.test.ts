@@ -240,9 +240,11 @@ describe("branch HTTP", () => {
       const response = await get(id);
       expect(response.headers.get("Cache-Control")).toBe("no-store");
       expect(await json(response)).toEqual({ text, mode, bytes: Buffer.byteLength(text),
-        sha256: createHash("sha256").update(text).digest("hex"), ...(id === closed ? { receipt } : {}) });
+        sha256: createHash("sha256").update(text).digest("hex"), ...(id === closed ? { receipt } : id === condensed ? { summaryText: summary } : {}) });
       for (const path of [`/${id}`, `/${parent}/branches`, "?sourceId=agent-one&archived=false"]) {
-        expect(await (await fetch(url + path)).text()).not.toContain(JSON.stringify(text));
+        const projection = await (await fetch(url + path)).text();
+        expect(projection).not.toContain(JSON.stringify(text));
+        expect(projection).not.toContain(summary);
       }
     }
   });

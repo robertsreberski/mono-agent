@@ -51,7 +51,7 @@ function prefix(messages: readonly HistoryMessage[], boundary: AgentContextForkR
 }
 
 function receipt(status: "committed" | "duplicate", text: string, accounting: AgentContextForkAccounting | null): AgentContextForkResult {
-  return { status, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex"), accounting };
+  return { status, text, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex"), accounting };
 }
 
 export async function forkHarnessContext(options: ConversationHarnessOptions, resolveRuntime: SessionRuntimeResolver,
@@ -106,7 +106,7 @@ export async function forkHarnessContext(options: ConversationHarnessOptions, re
     const text = summary.text;
     if (Buffer.byteLength(text) > AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES) return { status: "failed", reason: "over_budget", accounting };
     const committed = receipt("committed", text, accounting);
-    if (!text.trim() || !isAgentContextForkResult(committed)) return { status: "failed", reason: "summary_failed" };
+    if (!isAgentContextForkResult(committed)) return { status: "failed", reason: "summary_failed" };
     signal.throwIfAborted();
     phase = "storage_failed";
     // Recheck emptiness under the child's durable claim, after the provider request.

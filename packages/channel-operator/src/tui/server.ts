@@ -1010,6 +1010,25 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
         const status = result.status !== "failed" ? 200 : result.reason === "unsupported" ? 501
           : result.reason === "invalid_request" ? 400 : result.reason === "conflict_not_empty" ? 409
           : result.reason === "storage_failed" || result.reason === "summary_failed" ? 500 : 422;
+        // A fork mutation is keyless, but reading retained web history is not.
+        // Only the private preview client opts in; older clients require the
+        // original closed receipt. Never attach credentials to the fork body.
+        if (result.status !== "failed" && result.text !== undefined) {
+          const { text: _text, ...receipt } = result;
+          const challenge = req.header(COMPACTION_PREVIEW_CHALLENGE_HEADER);
+          const bearer = readAuthorizationBearer(req.header("authorization"));
+          const child = req.body.childConversationId;
+          if (!previewOnLoopback || stopping || !compactionPreviewBearer || !bearer || !bearerTokensEqual(bearer, compactionPreviewBearer)
+            || !isCompactionOperationId(challenge) || ![parent, child].every(id => id.startsWith("web:") && id.length > 4 && !id.includes("#"))) {
+            res.status(200).json(receipt);
+            return;
+          }
+          const body = JSON.stringify(result);
+          if (compactionPreviewProof) res.setHeader(COMPACTION_PREVIEW_RECEIPT_HEADER,
+            compactionPreviewReceipt(compactionPreviewProof.receiptKey, compactionPreviewProof.instance, challenge, parent, `fork:${child}`, body));
+          res.status(200).type("application/json").end(body);
+          return;
+        }
         res.status(status).json(result);
       } catch (error) {
         // Admission wrappers may reject before the harness can return a receipt.

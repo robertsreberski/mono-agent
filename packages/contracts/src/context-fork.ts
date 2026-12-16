@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   AGENT_CONTEXT_IMPORT_MAX_CONVERSATION_ID_BYTES,
   AGENT_CONTEXT_IMPORT_MAX_IDEMPOTENCY_KEY_BYTES,
@@ -32,6 +33,8 @@ const failures = ["unsupported", "invalid_request", "conflict_not_empty", "ancho
   "summary_failed", "nothing_to_fork", "storage_failed", "cancelled"] as const;
 export type AgentContextForkResult =
   | { readonly status: "committed" | "duplicate"; readonly bytes: number; readonly sha256: string;
+      /** Exact committed assistant text for owner display. Absent on receipt-only transports. */
+      readonly text?: string;
       /** This invocation only; null when no summary request was made. */
       readonly accounting: AgentContextForkAccounting | null }
   | { readonly status: "failed"; readonly reason: typeof failures[number]; readonly accounting?: AgentContextForkAccounting };
@@ -69,14 +72,17 @@ function accounting(value: unknown): value is AgentContextForkAccounting {
   });
 }
 
-/** A closed receipt; neither provider text nor diagnostics may cross this boundary. */
+/** Closed failures carry no content. Success may include only the bounded summary matching the receipt. */
 export function isAgentContextForkResult(value: unknown): value is AgentContextForkResult {
   if (fields(value, ["status", "reason", "accounting"]) && value.status === "failed") {
     return failures.some(reason => value.reason === reason) && (value.accounting === undefined || accounting(value.accounting));
   }
-  return fields(value, ["status", "bytes", "sha256", "accounting"])
+  return fields(value, ["status", "bytes", "sha256", "accounting", "text"])
     && (value.status === "committed" || value.status === "duplicate")
     && typeof value.bytes === "number" && Number.isSafeInteger(value.bytes) && value.bytes > 0 && value.bytes <= AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES
     && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/u.test(value.sha256)
+    && (!("text" in value) || typeof value.text === "string" && !!value.text.trim()
+      && Buffer.byteLength(value.text) === value.bytes && !/[\ud800-\udfff]/u.test(value.text)
+      && createHash("sha256").update(value.text).digest("hex") === value.sha256)
     && (value.status === "duplicate" && value.accounting === null || accounting(value.accounting));
 }
