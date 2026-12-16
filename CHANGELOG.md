@@ -5,6 +5,22 @@
 - Let web chat send files with any extension or none, up to 200 MiB per file
   and per message (10 files maximum), to updated local agents. Older agents
   keep their existing file types and limits.
+- Add **Settings → Subagents** to the web console, after Providers. See at a
+  glance how many helpers run at once and what limits that, how long each run
+  may take, and the protection helpers inherit. Search, add, edit and remove
+  profiles in a panel that opens full screen on a phone. Set up background
+  helpers by choosing how many and for how long: only the needed changes are
+  drafted, and Review lists every shared effect first. Capabilities now links
+  here.
+- Share a model, effort, tools, blocked tools and MCP servers across saved
+  subagent profiles with the opt-in `subagents.definitions: { defaults,
+  profiles }` form. A profile's own values replace shared ones and blocked
+  tools add up. Name a `subagents.models` choice, such as `"fable"`, as a
+  profile's model. Existing profile lists keep working unchanged.
+- Change whether background work is on, and its per-conversation and
+  agent-wide limits, from the web console. Review says when job storage
+  starts needing native protection. The trusted-host setting stays in the
+  agent folder.
 - Type `/tag` (or `/tags`) in web chat to add or remove the conversation's
   tags, as the header tag menu does. Type to filter, then pick tags one after
   another; the list stays open with each tag's checked state. Escape, a tap

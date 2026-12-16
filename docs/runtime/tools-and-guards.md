@@ -31,8 +31,8 @@ rejects invalid/sensitive forms, and a peer request is not owner approval. See
 independently and reports back. It exists only on the pi runtime, and only when
 `subagents.enabled` is true **and** `Agent` appears in `tools.allowedTools` —
 `mono-agent validate` warns when one half is configured without the other. The
-console Capabilities screen offers the same two halves as one **Enable
-subagents…** action on its **Subagents** card: it sets `subagents.enabled` and,
+console offers the same two halves as one **Turn on delegation…** action in
+**Settings → Subagents** (older agents: **Enable subagents…** in Capabilities): it sets `subagents.enabled` and,
 only for a restrictive explicit allowlist, appends `Agent`, while omitted or
 allow-all policy, deny rules and profiles stay untouched. It refuses when the
 policy denies `Agent` or when no `subagents` block is configured.
@@ -72,6 +72,63 @@ current turn, including per-conversation model choices and effort overrides.
 Both options work with configured profiles, authored helpers, and general-purpose,
 even when authoring is disabled. The parent's fallback chain does not implicitly
 add choices to `subagents.models`.
+
+**Shared profile settings and model choice names.** The array above stays
+valid and is never rewritten. To give every saved profile the same model,
+effort, tools, blocked tools or MCP servers, opt into the object form instead:
+
+```json
+{
+  "subagents": {
+    "enabled": true,
+    "models": [{ "name": "fable", "model": "anthropic:claude-fable-5-1" }],
+    "definitions": {
+      "defaults": { "model": "fable", "allowedTools": ["Read", "Glob", "Grep", "WebFetch"], "disallowedTools": ["Bash"] },
+      "profiles": [
+        { "name": "researcher", "description": "Answers factual questions with citations.", "promptPath": "prompts/researcher.md" },
+        { "name": "editor", "description": "Tightens wording.", "prompt": "Edit for clarity. Keep the author's voice.", "allowedTools": ["Read"] }
+      ]
+    }
+  }
+}
+```
+
+`defaults` applies to saved profiles only; helpers the agent describes itself
+and the general-purpose helper never use it. A profile's own `model`, `effort`,
+`allowedTools` and `mcpServers` replace the shared value, and its
+`disallowedTools` add to the shared ones. An explicit empty `allowedTools: []`
+keeps the read-only set (`Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`)
+instead of the shared list. `defaults.allowedTools` can't list `*`, `Agent` or
+`AgentManage`. A profile or `defaults` model written without a provider prefix,
+such as `"fable"`, names a `subagents.models` choice; full references and
+`{ "model": …, "context1M": … }` pins work as before. Naming a model directly
+in a profile does not add it to `subagents.models`, but every listed choice is
+also one the agent may pick for any helper at call time, or for a kept helper
+through `AgentManage`. Agent versions before this layout refuse the object form
+and choice names with a validation error rather than ignoring them.
+
+**How many run at once.** Helpers started from one reply share
+`subagents.maxConcurrent` (default 5, at most 10) and `subagents.maxPerTurn`
+starts (default 20), in the background or not. Background helpers in one
+conversation are also bounded by `processJobs.maxActivePerConversation`
+(default 4, at most 8), kept helpers per conversation
+(`subagents.instances.maxPerConversation`, default 8; idle ones count until
+closed, and a full set refuses a new kept helper instead of queueing it), and
+free agent-wide slots under `processJobs.maxConcurrent` (default 8, at most 32),
+which background commands and every other conversation share. Extra background
+work waits in a queue of 8 for up to 5 minutes, then fails. Each run ends at its
+time limit (`subagents.timeoutMs` or a profile's `timeoutMs`, default and at most
+4 hours), after `maxTurns` model turns (default 100), or shortly before an
+explicit `processJobs.maxRuntimeMs`, whichever comes first. For eight
+background helpers of up to four hours on a fresh agent, set
+`subagents.maxConcurrent: 8`, `processJobs.enabled: true` and
+`processJobs.maxActivePerConversation: 8`. Background work requires native
+protection for its storage; see
+[Background process jobs](../tools/background-process-jobs.md).
+
+In the web console, **Settings → Subagents** edits all of this, including a
+background setup that drafts only the changes a chosen count and run time
+need; see [Web console](../observability/web-console.md).
 
 For example, `Agent({name: "researcher", prompt: "Find the relevant callers",
 model: "fable", effort: "high"})` keeps the researcher's prompt and tool policy

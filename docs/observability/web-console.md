@@ -27,6 +27,33 @@ identity, separate from managed agents and foreground Node. For an existing
 managed console, use `mono-agent web restart` to migrate. Prior `node` privacy
 grants do not transfer. See [macOS privacy identities](/reference/setup-security/#macos-privacy-identity-for-managed-services).
 
+## Subagents
+
+**Settings → Agent → Subagents**, after Providers, is where helpers are set up.
+It opens with a short summary: whether delegation is on, how many helpers can
+run at once in one conversation and which limit decides that, how long each run
+may take, and the protection helpers inherit, as saved. Below it, search the
+saved profiles or start a **New profile**. Each profile opens in a panel (a
+full page on a phone, where Back closes it first) for its description,
+instructions written here or kept in a file, model choice or a specific model,
+effort, tools and MCP servers (shared or its own), and time and turn limits.
+Saved instructions are never shown; the panel and Review give only their size.
+Removing a profile can be undone until you save.
+
+Further detail stays folded: **Background and limits** sets up background
+helpers for a chosen count and time per run and drafts only the settings that
+must change, naming anything else that still limits (a low starts-per-reply
+budget, kept helpers turned off, a profile's own time, a job runtime cap in the
+agent folder). It never removes a blocked tool or turns an explicit Off back
+on. **Shared profile settings**, **Model choices** and **What helpers inherit**
+follow, along with what is still set in the agent folder. Saved values, what
+the running agent loaded at start, and unsaved edits are shown apart, and
+nothing claims a free slot or a working sandbox. Edits join the same draft as
+Capabilities and use its Review, Save and Undo. An agent version without
+shared settings and background work shows them read-only, and if they can't be
+read, profile edits pause rather than guess. Capabilities summarizes
+**Subagents**, **Kept helpers** and **Background shell jobs** and links here.
+
 ## Reviewing delegation, tools, and sandbox settings
 
 In **Settings → Agent → Advanced → Capabilities**, expand the capability to
@@ -37,10 +64,9 @@ when the Console can verify managed restart and recovery. Changed MCP or
 prompt file bindings and newly activated or changed browser bindings require
 Save only.
 
-- **Delegation:** named profiles use either an inline prompt or a trusted
-  existing prompt file. Inline replacement text isn't echoed in Review. Model
-  choices show their saved order. Removing or renaming a peer alias leaves
-  existing peer threads under their old alias.
+- **Delegation:** profiles, model choices and limits are edited in
+  **Subagents** (above). Peers stay here. Removing or renaming a peer alias
+  leaves existing peer threads under their old alias.
 - **Tools:** Default is distinct from an explicitly empty list. Deny rules
   take precedence for built-ins. Unrecognized existing tokens remain in the
   file until removed. Bind a trusted MCP file and edit the supported selectors

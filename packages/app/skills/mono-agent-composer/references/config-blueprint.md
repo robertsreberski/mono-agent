@@ -204,6 +204,11 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
     "enabled": true,
     "definitions": [{ "name": "researcher", "description": "Research", "prompt": "Read and summarize evidence." }]
   },
+  // Optional object form: shared settings for saved profiles only. Own values
+  // replace them; blocked tools add up. A colon-free model names a
+  // subagents.models choice. Older agent versions refuse this form.
+  // "subagents": { "enabled": true, "models": [{ "name": "fable", "model": "anthropic:claude-fable-5-1" }],
+  //   "definitions": { "defaults": { "model": "fable", "allowedTools": ["Read", "Grep"] }, "profiles": [ ... ] } },
 
   // Human-in-the-loop bridge: structured blocking AskUser plus
   // run-scoped project-MCP progress. It auto-starts when either ask tool is
