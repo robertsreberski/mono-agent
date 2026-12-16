@@ -1,11 +1,9 @@
 import { isAutodiscoverableProviderId } from "@mono-agent/turn/host/config";
 import { describeMonoRuntimeSupport } from "@mono-agent/turn/host";
 import type { RuntimeModelReference } from "@mono-agent/turn/host/types";
-import {
-  EFFORT_LEVELS,
-} from "@mono-agent/config";
+import { EFFORT_LEVELS, resolveConfiguredProviders } from "@mono-agent/config";
 import type { MonoAgentConfig } from "@mono-agent/config";
-import { getPiBuiltinModel, listPiBuiltinProviders } from "@mono-agent/turn/ai";
+import { getPiBuiltinModel, listPiBuiltinModels, listPiBuiltinProviders } from "@mono-agent/turn/ai";
 import { runtimeProvenanceDetail } from "../provenance/runtime-provenance.js";
 import { resolveAdvertisedModelEffort } from "../providers/model-effort-capabilities.js";
 import type { ValidationSection, ValidationStatus } from "./doctor-types.js";
@@ -21,8 +19,8 @@ export async function runtimeProvenanceSection(verifiedDetail?: string): Promise
 }
 
 export function runtimeSection(config: MonoAgentConfig, hasDiscoveredRuntimeRoute?: (model: RuntimeModelReference) => boolean): ValidationSection {
-  const details: string[] = [];
-  let status: ValidationStatus = "ok";
+  const details = builtinAllowlistWarnings(config);
+  let status: ValidationStatus = details.length === 0 ? "ok" : "waiting";
   const routes = configuredRuntimeRouteChecks(config);
   for (const route of routes) {
     try {
@@ -54,6 +52,28 @@ export function runtimeSection(config: MonoAgentConfig, hasDiscoveredRuntimeRout
   }
 
   return { id: "runtime", label: "Runtime", status, details };
+}
+
+function builtinAllowlistWarnings(config: MonoAgentConfig): string[] {
+  const warnings: string[] = [];
+  for (const provider of resolveConfiguredProviders(config).entries) {
+    if (provider.models === undefined || provider.baseUrl !== undefined
+      || isAutodiscoverableProviderId(provider.id) || !isPiBuiltinProvider(provider.id)
+      || config.providers?.local?.some((local) => local.id === provider.id)) continue;
+
+    // Like the picker, use exact names from the bundled facade, never aliases.
+    const bundledNames = new Set(listPiBuiltinModels(provider.id).map((model) => model.id));
+    const warned = new Set<string>();
+    for (const [index, model] of provider.models.entries()) {
+      if (bundledNames.has(model.name) || warned.has(model.name)) continue;
+      warned.add(model.name);
+      warnings.push(
+        `[WARN] providers.${displayText(provider.id)}.models[${index}] (${displayText(model.name)}): `
+        + "not in the bundled catalog; it will not appear in the model picker.",
+      );
+    }
+  }
+  return warnings;
 }
 
 interface ConfiguredRuntimeRouteCheck {

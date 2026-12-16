@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Warn during `mono-agent validate` when a built-in provider's `models` list
+  names a model missing from the bundled catalog and therefore absent from the
+  model picker. The allowlist warning alone does not fail validation.
 - Let web chat send files with any extension or none, up to 200 MiB per file
   and per message (10 files maximum), to updated local agents. Older agents
   keep their existing file types and limits.
