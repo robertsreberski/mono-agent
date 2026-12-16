@@ -89,7 +89,7 @@ function apply(next: WebConsoleTimeTracking): void {
   refreshRetryAt = 0;
   status = { ...status, tracking: next, failed: false };
   const epoch = next.state === "on" ? next.epoch ?? null : null;
-  if (epoch !== recorder.epoch) { failures = 0; retryAt = 0; }
+  if (epoch !== recorder.epoch) { retryBatch = null; failures = 0; retryAt = 0; }
   recorder.setEpoch(epoch);
   syncDevice(next);
   notify();
@@ -263,6 +263,7 @@ export async function flushConsoleTime(options: { readonly keepalive?: boolean }
         // Only the epoch this tab still records under is affected; an answer
         // about an older epoch must not wipe time captured after a change.
         if (sent.epoch === recorder.epoch) {
+          retryBatch = null;
           recorder.setEpoch(null);
           stale = true;
           await refreshConsoleTimeTracking(true);
@@ -298,7 +299,7 @@ export async function drainConsoleTime(deadlineMs = DRAIN_DEADLINE_MS): Promise<
   const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, deadlineMs); });
   const work = (async () => {
     if (inflight !== null) await inflight;
-    if (recorder.hasActivity) await flushConsoleTime();
+    if (retryBatch !== null || recorder.hasActivity) await flushConsoleTime();
   })();
   try { await Promise.race([work, deadline]); } finally { clearTimeout(timer); }
 }
@@ -401,8 +402,8 @@ export function useConsoleTimeRecorder(threadId: string | null, connected: boole
       const now = clock.mono();
       // A 409 or failed read left this tab out of step: keep asking, with backoff.
       if (stale && now >= refreshRetryAt) { void refreshConsoleTimeTracking(true); return; }
-      // The open stretch counts too, so an uninterrupted session reaches the service every minute.
-      if (recorder.hasActivity && now - lastFlush >= FLUSH_INTERVAL_MS && now >= retryAt) void flushConsoleTime();
+      // A failed final send can be the only pending time once the user goes idle.
+      if ((retryBatch !== null || recorder.hasActivity) && now - lastFlush >= FLUSH_INTERVAL_MS && now >= retryAt) void flushConsoleTime();
     }, TICK_MS);
     return () => {
       window.clearInterval(timer);

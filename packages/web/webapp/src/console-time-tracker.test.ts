@@ -108,6 +108,22 @@ describe("console time tracker", () => {
     expect(consoleTimeRecorderForTest().pendingCount).toBe(0);
   });
 
+  it("retries a failed final stretch even if the browser receives no further input", async () => {
+    captureTicks();
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    const record = vi.spyOn(api, "recordConsoleTime").mockRejectedValueOnce(new TypeError("network")).mockResolvedValue(on());
+    const { unmount } = renderHook(() => useConsoleTimeRecorder("garden", true));
+    await waitFor(() => expect(consoleTimeRecorderForTest().epoch).toBe(EPOCH));
+    activeMinute("garden");
+    consoleTimeRecorderForTest().setAttention(false);
+    await act(async () => { await flushConsoleTime(); });
+    expect(consoleTimeRecorderForTest().hasActivity).toBe(false);
+    for (let step = 0; step < 12; step += 1) await tick();
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(record.mock.calls[1]![0]).toEqual(record.mock.calls[0]![0]);
+    unmount();
+  });
+
   it("sends buffered time before pausing", async () => {
     vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
     await refreshConsoleTimeTracking(true);
