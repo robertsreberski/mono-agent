@@ -1,6 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useId, useRef, useState } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_PROMPT_BYTES, type SettingsV2Issue, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Scalar } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { antigravityModelVariant } from "../../../../../contracts/src/antigravity.js";
 import { Icon } from "../Icon";
 import { RoutePicker, type SettingsCatalog } from "./AgentSettingsField";
 import { Duration, Select, Text, Tokens, expandedIssueContent } from "./ExpandedSettings";
@@ -25,7 +26,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   /** The agent offers Antigravity CLI profiles to this console. */
   readonly antigravityOffered: boolean;
   /** Approved Antigravity CLI models from Model choices (draft-aware): name, exact ID, shared default. */
-  readonly cliChoices?: readonly { readonly name: string; readonly id: string; readonly label?: string; readonly isDefault: boolean }[];
+  readonly cliChoices?: readonly { readonly name: string; readonly id: string; readonly label?: string; readonly efforts?: Readonly<Record<string, string>>; readonly isDefault: boolean }[];
   readonly persist: (rows: readonly SettingsV2RowEdit[]) => void; readonly onClose: (announcement?: string) => void;
 }) {
   const id = useId();
@@ -45,7 +46,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   // Switching between the built-in runtime and Antigravity CLI sets aside what the other can't use and
   // brings it back on the way back, so a round trip before saving loses nothing.
   const BUILTIN_ONLY = ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"] as const;
-  const AGY_ONLY = ["antigravityModel", "antigravityMode", "antigravityRates", "antigravityChoices", "antigravityDefault"] as const;
+  const AGY_ONLY = ["antigravityModel", "antigravityMode", "antigravityChoices", "antigravityDefault"] as const;
   const setAside = useRef<{ builtin?: Record<string, SettingsV2Scalar | null>; antigravity?: Record<string, SettingsV2Scalar | null> }>({});
   const current = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, (cells[key] ?? null) as SettingsV2Scalar | null]));
   const cleared = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, null]));
@@ -75,8 +76,17 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   // The model this profile runs when none is named: only one it may actually use.
   const resolvedDefault = allowedChoices.find((choice) => choice.name === ownDefault)
     ?? (sharedDefault !== undefined && allowedChoices.includes(sharedDefault) ? sharedDefault : allowedChoices.length === 1 ? allowedChoices[0] : undefined);
-  const agyRates = typeof cells.antigravityRates === "string" ? cells.antigravityRates : undefined;
-  const [ratesMode, setRatesMode] = useState<"catalog" | "choice" | "model">(agyRates === undefined ? "catalog" : agyRates.includes(":") ? "model" : "choice");
+  // The profile owns its default effort, among what its default model supports: a model agy lists at several
+  // efforts offers those, an ID naming its effort only that one, any other ID every effort agy takes.
+  const pinId = typeof cells.antigravityModel === "string" ? cells.antigravityModel : undefined;
+  const defaultId = pinned ? pinId : resolvedDefault?.id;
+  const supported: readonly string[] = !pinned && resolvedDefault?.efforts !== undefined ? Object.keys(resolvedDefault.efforts)
+    : defaultId !== undefined && antigravityModelVariant(defaultId) !== undefined ? [antigravityModelVariant(defaultId)!.effort] : ANTIGRAVITY_EFFORTS;
+  const ownEffort = typeof cells.effort === "string" ? cells.effort : undefined;
+  // Pinning a model listed at several efforts pins the exact ID of this profile's effort (else its lowest).
+  const pinTarget = resolvedDefault === undefined ? undefined : resolvedDefault.efforts === undefined ? resolvedDefault.id
+    : resolvedDefault.efforts[ownEffort ?? ""] ?? resolvedDefault.efforts[Object.keys(resolvedDefault.efforts)[0]!];
+  const effortUnsupported = antigravity && ownEffort !== undefined && !supported.includes(ownEffort);
   const agyConflicts = antigravity ? profile.blocked.filter((entry) => entry.source !== "own" && (ANTIGRAVITY_CAPABLE_TOOLS as readonly string[]).includes(entry.name)) : [];
   const ownTools = Array.isArray(cells.allowedTools) ? cells.allowedTools as readonly string[] : undefined;
   const [toolsMode, setToolsMode] = useState<"shared" | "own">(ownTools === undefined ? "shared" : "own");
@@ -119,8 +129,6 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     setPromptMode(typeof savedCells.promptPath === "string" ? "promptPath" : "prompt");
     setToolsMode(Array.isArray(savedCells.allowedTools) ? "own" : "shared");
     setServersMode(Array.isArray(savedCells.mcpServers) ? "own" : "shared");
-    const savedRates = savedCells.antigravityRates;
-    setRatesMode(typeof savedRates !== "string" ? "catalog" : savedRates.includes(":") ? "model" : "choice");
     setAside.current = {};
     setAgyPin(typeof savedCells.antigravityModel === "string"); setPinDraft(undefined); lastSubset.current = undefined;
     persist(rows.map((item, i) => i === index ? { ...item, cells: {} } : item));
@@ -181,8 +189,13 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
               {modelMode === "model" && <RoutePicker catalog={catalog} used={new Map()} label="Specific model" disabled={locked} empty="Pick a model" route={ownModel?.includes(":") ? { model: ownModel } : undefined} onModel={(model) => set("model", model)} />}
               <p className="settings-row-note">{antigravity ? "Runs in the official Antigravity CLI (agy) installed on this agent’s computer, signed in with your Google account, instead of the built-in runtime." : modelMode === "choice" ? "A model choice can be changed in one place for every profile using it." : modelMode === "model" ? "A specific model is pinned here; it doesn’t add a model choice." : shared.model === undefined ? `Uses ${label}’s model.` : "Follows the shared profile setting."}</p></div></div>
             <div className="sa-sheet-field"><label htmlFor={`${id}-effort`}>Effort</label><div>
-              <Select id={`${id}-effort`} disabled={locked} value={typeof cells.effort === "string" ? cells.effort : ""} onChange={(event) => set("effort", event.currentTarget.value || null)}>
-                <option value="">{antigravity ? "Antigravity’s default" : shared.effort === undefined ? "Model default" : `Shared · ${shared.effort}`}</option>{(antigravity ? ANTIGRAVITY_EFFORTS : efforts).map((effort) => <option key={effort} value={effort}>{effort}</option>)}</Select></div></div>
+              <Select id={`${id}-effort`} disabled={locked} value={ownEffort ?? ""} aria-invalid={effortUnsupported || undefined} aria-describedby={antigravity ? `${id}-effort-note` : undefined} onChange={(event) => set("effort", event.currentTarget.value || null)}>
+                <option value="">{antigravity ? supported === ANTIGRAVITY_EFFORTS ? "Antigravity’s default" : `Lowest supported · ${supported[0]}` : shared.effort === undefined ? "Model default" : `Shared · ${shared.effort}`}</option>
+                {(antigravity ? supported : efforts).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+                {effortUnsupported && <option value={ownEffort}>{ownEffort} (not supported)</option>}</Select>
+              {antigravity && <p id={`${id}-effort-note`} className={`settings-row-note${effortUnsupported ? " cap-error" : ""}`}>{effortUnsupported
+                ? `${defaultId ?? "Its default model"} doesn’t support effort ${ownEffort}; choose one it supports.`
+                : `This profile’s default effort${supported === ANTIGRAVITY_EFFORTS ? "" : `, from what ${resolvedDefault?.label ?? defaultId} supports`}. ${label} may pick another supported effort per call.`}</p>}</div></div>
             {antigravity && <>
               {pinned ? <div className="sa-sheet-field"><label htmlFor={`${id}-agy-model`}>Antigravity model</label><div>
                 <Text id={`${id}-agy-model`} maxLength={128} disabled={locked} placeholder={cliChoices.length > 0 ? "exact model ID" : "Antigravity’s default"} aria-describedby={`${id}-agy-model-note`}
@@ -196,7 +209,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 <p id={`${id}-agy-model-note`} className={`settings-row-note${pinDraft !== undefined ? " cap-error" : ""}`}>{pinDraft !== undefined
                   ? `Enter one exact model ID (letters, digits, “.”, “_” and “-”). Until then this profile keeps ${typeof cells.antigravityModel === "string" ? cells.antigravityModel : "its current model"}.`
                   : <>One exact ID from <code>agy models</code>, pinned for every run. An unknown ID fails the run; it never falls back to another model.</>}</p>
-                {cliChoices.length > 0 && <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => { setAgyPin(false); setPinDraft(undefined); setRatesMode("catalog"); setCells({ antigravityModel: null, antigravityRates: null }); }}>Use approved models instead</button>}
+                {cliChoices.length > 0 && <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => { setAgyPin(false); setPinDraft(undefined); setCells({ antigravityModel: null }); }}>Use approved models instead</button>}
               </div></div>
               : <>
                 <div className="sa-sheet-field"><span id={`${id}-agy-which`}>Models</span><div>
@@ -230,10 +243,10 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                     <option value="">{sharedDefault === undefined ? "Shared default (none set)" : allowedChoices.includes(sharedDefault) ? `Shared default · ${sharedDefault.name}`
                       : allowedChoices.length === 1 ? `Its only model · ${allowedChoices[0]!.name}` : `Shared default ${sharedDefault.name} isn’t in this list: choose one`}</option>
                     {allowedChoices.map((choice) => <option key={choice.name} value={choice.name}>{choice.name} · {choice.id}</option>)}</Select>
-                  <p className="settings-row-note">Used when {label} names no model. Each model is priced at its own rates from Model choices.</p>
+                  <p className="settings-row-note">Used when {label} names no model. Usage is priced automatically from the exact model each turn runs, or shown as unknown.</p>
                   <button type="button" className="settings-button is-ghost" disabled={locked || resolvedDefault === undefined} title={resolvedDefault === undefined ? "Choose a default model first." : undefined}
-                    onClick={() => { if (!resolvedDefault) return; setAgyPin(true); setPinDraft(undefined); setCells({ antigravityChoices: null, antigravityDefault: null, antigravityModel: resolvedDefault.id }); }}>
-                    {resolvedDefault === undefined ? "Pin one model ID instead" : `Pin ${resolvedDefault.id} instead`}</button></div></div>
+                    onClick={() => { if (!resolvedDefault) return; setAgyPin(true); setPinDraft(undefined); setCells({ antigravityChoices: null, antigravityDefault: null, antigravityModel: pinTarget! }); }}>
+                    {pinTarget === undefined ? "Pin one model ID instead" : `Pin ${pinTarget} instead`}</button></div></div>
               </>}
               <div className="sa-sheet-field"><span id={`${id}-agy-mode-label`}>Mode</span><div>
                 <div className="sa-segmented sa-modes" role="radiogroup" aria-labelledby={`${id}-agy-mode-label`}>
@@ -245,18 +258,6 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                   : <p className="settings-row-note">{agyMode === "read-only" ? "Antigravity deny rules turn down writes, commands, MCP tools and web access; it can still read its working folder. A permission rule boundary, not OS isolation."
                     : agyMode === "accept-edits" ? "Edits in its working folder are approved; commands, web pages and MCP tools still need approval, which a headless run declines."
                     : "Antigravity decides: safe commands may run without asking, and Antigravity documents that auto may approve work outside the working folder. This agent’s sandbox, when it is on, still limits it. Auto needs a personal Google account and Antigravity’s terminal sandbox; without them Antigravity keeps asking, which is more limited."} {label} can’t change the mode per call.</p>}</div></div>
-              {pinned && <div className="sa-sheet-field"><label htmlFor={`${id}-agy-rates`}>Price at</label><div>
-                <Select id={`${id}-agy-rates`} disabled={locked} value={ratesMode === "choice" ? `choice:${agyRates ?? ""}` : ratesMode} onChange={(event) => {
-                  const next = event.currentTarget.value;
-                  if (next === "catalog") { setRatesMode("catalog"); set("antigravityRates", null); }
-                  else if (next === "model") { setRatesMode("model"); if (agyRates !== undefined && !agyRates.includes(":")) set("antigravityRates", null); }
-                  else { setRatesMode("choice"); set("antigravityRates", next.slice(7)); }
-                }}><option value="catalog">Known model match, else unknown</option>
-                  {choices.map((choice) => <option key={choice} value={`choice:${choice}`}>Choice · {choice}</option>)}
-                  {ratesMode === "choice" && agyRates !== undefined && !choices.includes(agyRates) && <option value={`choice:${agyRates}`}>Choice · {agyRates} (not listed)</option>}
-                  <option value="model">Specific model</option></Select>
-                {ratesMode === "model" && <RoutePicker catalog={catalog} used={new Map()} label="Price at" disabled={locked} empty="Pick a model" route={agyRates?.includes(":") ? { model: agyRates } : undefined} onModel={(model) => set("antigravityRates", model)} />}
-                <p className="settings-row-note">Antigravity CLI reports tokens, not prices. Usage is priced at this model’s published rates and counted in totals, like other subscription use; without a rate it shows as unknown. An estimate, not a bill.</p></div></div>}
             </>}
           </section>
           {antigravity && <section className="sa-sheet-group" aria-labelledby={`${id}-agy-tools`}><h3 id={`${id}-agy-tools`}>Tools and permissions</h3>

@@ -18,17 +18,19 @@
   once or as a persistent subagent that continues its exact Antigravity
   conversation. Its Antigravity mode (auto by default, accept edits, read
   only, or skip permissions as an explicit high-risk choice) is set only by
-  you. Approve Antigravity models once in **Model choices** (optionally
-  listing them from your own `agy`) and let each profile use all of them or
-  some, with its own default; the agent can pick an approved model and effort
-  per call, and a persistent subagent can switch them between turns in the
-  same conversation. It runs with a minimal environment inside this agent's
+  you. Approve Antigravity models once in the same **Model choices** list as
+  native ones (optionally listing them from your own `agy`, each model once
+  even when agy lists it at several efforts) and let each profile use all of
+  them or some, with its own default model and effort; the agent can pick an
+  approved model and, separately, a supported effort per call, and a
+  persistent subagent can switch them between turns in the same conversation. It runs with a minimal environment inside this agent's
   sandbox, in project folders you allow and never in the agent's own state,
   and blocked tools it can't honor refuse the profile. The task is sent only
   after `agy` reports the selected model, the mode's permission level and the
   expected conversation. Background runs appear in the existing job cards
   labeled **Antigravity CLI**, and their reported tokens and estimated spend,
-  priced at the model that ran, count in the usual totals. Install and sign
+  priced automatically at the exact model that ran (or unknown), count in the
+  usual totals. Install and sign
   in to `agy` yourself.
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the

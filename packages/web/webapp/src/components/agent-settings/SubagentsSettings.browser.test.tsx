@@ -375,7 +375,7 @@ const antigravityRows = v([
     model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "accept-edits", effort: "high" } },
   { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) } } },
 ]);
-it.each([[1440, 1300], [390, 1700]] as const)("edits an Antigravity CLI profile in the same sheet with its own mode, model, effort and rates at %ipx", async (width, height) => {
+it.each([[1440, 1300], [390, 1700]] as const)("edits an Antigravity CLI profile in the same sheet with its own mode, model and effort, and no price field, at %ipx", async (width, height) => {
   mock(async (group) => fixture(group, background(), { "subagents.definitions": antigravityRows, "subagents.definitions.defaults.disallowedTools": { state: "unset" } }));
   await open(width, height);
   const row = screen.getByRole("button", { name: /^gemini-builder/u });
@@ -395,7 +395,7 @@ it.each([[1440, 1300], [390, 1700]] as const)("edits an Antigravity CLI profile 
   expect(within(dialog).queryByLabelText("Model turns")).toBeNull();
   expect(within(dialog).getByText(/never falls back to another model/u)).toBeVisible();
   expect(within(dialog).getAllByRole("radio").filter((radio) => radio.getAttribute("name")?.endsWith("-agy-mode")).map((radio) => radio.parentElement?.textContent)).toEqual(["Read only", "Accept edits", "Auto", "Skip permissions"]);
-  expect(within(dialog).getByText(/An estimate, not a bill/u)).toBeVisible();
+  expect(within(dialog).queryByRole("combobox", { name: "Price at" })).toBeNull();
   expect(within(dialog).queryByRole("alert")).toBeNull();
   fireEvent.click(within(dialog).getByRole("radio", { name: "Read only" }));
   await shot("antigravity-sheet", width);
@@ -446,16 +446,16 @@ it("brings back what a built-in profile had after a round trip through Antigravi
   expect(within(dialog).getByLabelText("Model turns")).toHaveValue(30);
 });
 
-it("shows and tracks a model choice that prices an Antigravity CLI profile, and offers the route only when the agent does", async () => {
+it("prices Antigravity CLI automatically, so no model choice is used for pricing, and offers the route only when the agent does", async () => {
   const rows = v([{ handle: handle(40), cells: { name: "gemini-builder", description: "Builds a fictional change in Antigravity CLI.", prompt: { bytes: 900, digest: "d".repeat(12) },
-    model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityRates: "sprint" } },
+    model: "@antigravity-cli", antigravityModel: "example-model-1" } },
   { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) } } }]);
   mock(async (group) => fixture(group, background(), { "subagents.definitions": rows, "subagents.definitions.defaults.disallowedTools": { state: "unset" } }));
   await open(1440, 1300);
-  expect(screen.getByText(/Used by gemini-builder \(pricing\)/u)).toBeInTheDocument();
+  expect(screen.queryByText(/\(pricing\)/u)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: /^gemini-builder/u }));
   const dialog = await screen.findByRole("dialog", { name: "gemini-builder" });
-  expect(within(dialog).getByRole("combobox", { name: "Price at" })).toHaveValue("choice:sprint");
+  expect(within(dialog).queryByRole("combobox", { name: "Price at" })).toBeNull();
   await userEvent.keyboard("{Escape}");
   cleanup();
   // An agent from before Antigravity CLI never sends the marker: the route isn't offered.
@@ -475,113 +475,139 @@ const cliProfiles = v([
     antigravityMode: "read-only", antigravityChoices: ["hydrogen-medium"] } },
   { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) } } }]);
 
-it.each([[1440, 1500], [390, 2000]] as const)("approves Antigravity CLI models once, lists more only on request and lets profiles inherit or restrict them at %ipx", async (width, height) => {
-  mock(async (group) => fixture(group, background(), { "subagents.definitions": cliProfiles, "subagents.models": cliModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
-  const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue({ version: 2, process: { pid: 1, startedAt: "2026-01-02T03:04:05.000Z" }, status: "ok", checkedAt: "2026-01-02T03:04:05.000Z",
-    models: ["low", "medium", "high", "xhigh"].map((effort) => ({ id: `gemini-4-hydrogen-${effort}`, label: `Gemini 4 Hydrogen (${effort})` })) } as never);
+const hydrogenEfforts = ["low", "medium", "high", "xhigh"].map((effort) => `${effort}=gemini-4-hydrogen-${effort}`);
+const mixedModels = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } },
+  { handle: handle(92), cells: { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: hydrogenEfforts, label: "Gemini 4 Hydrogen", default: true } },
+  { handle: handle(93), cells: { name: "sprint", model: "morgan:fast-mini" } },
+  { handle: handle(94), cells: { name: "example", model: "@antigravity-cli", antigravityModel: "example-model-1" } }]);
+const sharingProfiles = v([
+  { handle: handle(40), cells: { name: "gemini-builder", description: "Builds a fictional change in Antigravity CLI.", prompt: { bytes: 900, digest: "d".repeat(12) }, model: "@antigravity-cli", effort: "high" } },
+  { handle: handle(43), cells: { name: "quick-reader", description: "Reads fictional notes quickly.", prompt: { bytes: 400, digest: "d".repeat(12) }, model: "@antigravity-cli",
+    antigravityMode: "read-only", antigravityChoices: ["hydrogen"], effort: "low" } },
+  { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) }, model: "sprint" } }]);
+const listing = { version: 2, process: { pid: 1, startedAt: "2026-01-02T03:04:05.000Z" }, status: "ok", checkedAt: "2026-01-02T03:04:05.000Z",
+  models: [...["low", "medium", "high", "xhigh"].map((effort) => ({ id: `gemini-4-hydrogen-${effort}` })), { id: "example-model-1" },
+    { id: "example-nova-low", label: "Example Nova (low)" }, { id: "example-nova-high", label: "Example Nova (high)" }] };
+
+it.each([[1440, 1600], [390, 2000]] as const)("keeps native and Antigravity CLI choices in one list: Source, Model, Alias, no effort or price, at %ipx", async (width, height) => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  let reviewed: ReturnType<typeof parseSettingsV2PreviewInput> | undefined;
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    reviewed = parseSettingsV2PreviewInput(raw);
+    return { version: 2, process: reviewed.process, revision: reviewed.revision, kind: "blocked", intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] };
+  });
+  const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
   await open(width, height);
-  expect(screen.getByRole("button", { name: /^gemini-builder/u })).toHaveTextContent("Antigravity CLI · approved models");
-  expect(screen.getByRole("button", { name: /^quick-reader/u })).toHaveTextContent("Read only · own tools");
-  const models = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("Model choices"))!;
-  models.open = true;
-  const section = within(models);
-  // Never listed on load: only the explicit action asks the agent.
+  const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("Model choices"))!;
+  details.open = true;
+  const section = within(details);
+  // One list in the file's order; an Antigravity CLI row shows its source and what its model supports, never an effort or price control.
+  const list = details.querySelector<HTMLOListElement>(".sa-model-list")!;
+  expect(details.querySelectorAll(".sa-model-list")).toHaveLength(1);
+  expect([...list.querySelectorAll(".sa-choice-name")].map((node) => node.textContent)).toEqual(["fable", "hydrogen", "sprint", "example"]);
+  const hydrogen = list.children[1] as HTMLElement;
+  expect(hydrogen).toHaveTextContent("Antigravity CLI");
+  expect(hydrogen).toHaveTextContent("Gemini 4 Hydrogen");
+  expect(hydrogen).toHaveTextContent("Supports effort low, medium, high, xhigh");
+  expect(within(list).queryByRole("combobox", { name: /effort/iu })).toBeNull();
+  expect(within(list).queryByText(/Price/u)).toBeNull();
+  expect(within(list).queryByRole("radiogroup", { name: /Source/u })).toBeNull();
+  // Shared order, as for native choices.
+  expect(section.getByRole("button", { name: "Move hydrogen up" })).toBeEnabled();
   expect(discover).not.toHaveBeenCalled();
-  expect(section.getByText("Used by gemini-builder, quick-reader")).toBeInTheDocument();
-  expect(section.getByRole("button", { name: "Remove hydrogen-medium" })).toBeDisabled();
-  // Built-in and Antigravity CLI models are separate groups: neither offers the other's routes.
-  const native = section.getByRole("region", { name: "Built-in models" });
-  const cli = section.getByRole("region", { name: "Antigravity CLI models" });
-  expect(within(native).queryByText("hydrogen-low")).toBeNull();
-  expect(within(cli).queryByText("fable")).toBeNull();
-  expect(within(cli).getByRole("radio", { name: "Default: hydrogen-low" })).toBeChecked();
-  expect(within(cli).getByText("gemini-4-hydrogen-medium")).toHaveClass("sa-agy-id");
-  await userEvent.click(section.getByRole("button", { name: "List models from Antigravity CLI" }));
-  const listed = await section.findByRole("group", { name: "Models agy lists" });
+  // One add flow: Source, then that source's model picker, then the alias.
+  await userEvent.click(section.getByRole("button", { name: "Add model choice" }));
+  const source = section.getByRole("radiogroup", { name: "Source for new choice" });
+  expect(within(source).getByRole("radio", { name: "Native" })).toBeChecked();
+  expect(section.getByRole("button", { name: "Model for new choice" })).toBeInTheDocument();
+  await userEvent.click(within(source).getByRole("radio", { name: "Antigravity CLI (agy)" }));
+  expect(section.queryByRole("button", { name: "Model for new choice" })).toBeNull();
+  await userEvent.click(section.getByRole("button", { name: "List models from agy" }));
+  const picker = await section.findByRole("combobox", { name: "Antigravity model for new choice" });
   expect(discover).toHaveBeenCalledOnce();
-  expect(within(listed).getAllByText("Approved")).toHaveLength(2);
-  await userEvent.click(within(listed).getByRole("button", { name: "Add gemini-4-hydrogen-high" }));
-  // Added in the draft is not approved yet: it says so, and can't be added twice.
-  expect(within(listed).getAllByText("Approved")).toHaveLength(2);
-  const high = within(listed).getByText("gemini-4-hydrogen-high").closest("li")!;
-  expect(high).toHaveTextContent("Added · not saved");
-  expect(within(high).queryByRole("button")).toBeNull();
-  expect(within(listed).getByRole("button", { name: "Add gemini-4-hydrogen-xhigh" })).toBeEnabled();
-  expect(within(cli).getByRole("radio", { name: "Default: gemini-4-hydrogen-high" })).not.toBeChecked();
-  section.getByRole("heading", { name: "Antigravity CLI models" }).scrollIntoView({ block: "start" });
+  // Each listed model once; models already a choice can't be added twice.
+  expect([...picker.querySelectorAll("option")].map((option) => [option.textContent, option.disabled])).toEqual([
+    ["Choose a model…", false], ["gemini-4-hydrogen · already a choice", true], ["example-model-1 · already a choice", true],
+    ["Example Nova · example-nova", false], ["Enter an exact ID…", false]]);
+  fireEvent.change(picker, { target: { value: "example-nova" } });
+  const added = list.lastElementChild as HTMLElement;
+  expect(within(added).getByRole("textbox", { name: /^Alias for/u })).toHaveValue("example-nova");
+  expect(added).toHaveTextContent("Supports effort low, high");
+  expect(added).toHaveTextContent("not saved");
+  section.getByRole("radiogroup", { name: /^Source for/u }).scrollIntoView({ block: "center" });
   await shot("antigravity-models", width);
   await commands.emulateColorScheme("dark");
   await shot("antigravity-models-dark", width);
   await commands.emulateColorScheme("light");
-  models.open = false;
-  await userEvent.click(screen.getByRole("button", { name: /^quick-reader/u }));
-  const dialog = await screen.findByRole("dialog", { name: "quick-reader" });
-  expect(within(dialog).getByRole("radio", { name: "Only some" })).toBeChecked();
-  const medium = within(dialog).getByRole("checkbox", { name: /hydrogen-medium/u });
-  // The last model can't be cleared: deselecting never widens to every approved model.
-  expect(medium).toBeChecked();
-  expect(medium).toBeDisabled();
-  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("");
-  // Pinning takes the model this profile may use, never the shared default it excludes.
-  expect(within(dialog).getByRole("button", { name: "Pin gemini-4-hydrogen-medium instead" })).toBeEnabled();
-  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Hydrogen \(low\)/u }));
-  expect(medium).toBeEnabled();
-  expect(within(dialog).getByRole("group", { name: "Approved models this profile may use" }).querySelectorAll("input:checked")).toHaveLength(2);
-  fireEvent.click(within(dialog).getByRole("radio", { name: "Skip permissions" }));
-  expect(within(dialog).getByRole("alert")).toHaveTextContent(/High risk.*aren’t a guarantee.*can never choose it/u);
-  within(dialog).getByRole("group", { name: "Approved models this profile may use" }).scrollIntoView({ block: "center" });
-  await shot("antigravity-profile-choices", width);
-  await commands.emulateColorScheme("dark");
-  await shot("antigravity-profile-choices-dark", width);
+  // Switching the new row back to Native drops its Antigravity fields.
+  await userEvent.click(within(section.getByRole("radiogroup", { name: /^Source for/u })).getByRole("radio", { name: "Native" }));
+  expect(within(added).queryByText(/Supports effort/u)).toBeNull();
+  expect(within(added).getByRole("button", { name: /^Model for/u })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(reviewed).toBeDefined());
+  const rows = (reviewed!.intent as unknown as { edits: { field: string; rows: { cells: Record<string, unknown> }[] }[] }).edits.find((edit) => edit.field === "subagents.models")!.rows;
+  expect(rows.at(-1)!.cells).toEqual({ name: "example-nova" });
+  details.open = false;
+  // Two profiles share the one saved model with their own default effort, picked from what it supports.
+  await userEvent.keyboard("{Escape}");
+  for (const [name, effort] of [["gemini-builder", "high"], ["quick-reader", "low"]] as const) {
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+    const dialog = await screen.findByRole("dialog", { name });
+    const select = within(dialog).getByRole("combobox", { name: "Effort" });
+    expect(select).toHaveValue(effort);
+    expect([...select.querySelectorAll("option")].map((option) => option.value)).toEqual(["", "low", "medium", "high", "xhigh"]);
+    expect(within(dialog).getByText(/This profile’s default effort, from what Gemini 4 Hydrogen supports/u)).toBeInTheDocument();
+    if (name === "quick-reader") {
+      within(dialog).getByRole("combobox", { name: "Effort" }).scrollIntoView({ block: "start" });
+      await shot("antigravity-profile-choices", width);
+      await commands.emulateColorScheme("dark");
+      await shot("antigravity-profile-choices-dark", width);
+      await commands.emulateColorScheme("light");
+    }
+    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  }
 });
 
-it("shows a saved model removed in the draft as still approved until Review", async () => {
-  const models = v([...(cliModels.state === "value" ? cliModels.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
-    { handle: handle(94), cells: { name: "hydrogen-xhigh", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen-xhigh" } }]);
-  const profiles = v([{ handle: handle(43), cells: { name: "quick-reader", description: "Reads fictional notes quickly.", prompt: { bytes: 400, digest: "d".repeat(12) }, model: "@antigravity-cli",
-    antigravityMode: "read-only", antigravityChoices: ["hydrogen-medium"] } }]);
-  mock(async (group) => fixture(group, background(), { "subagents.definitions": profiles, "subagents.models": models, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
-  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue({ version: 2, process: { pid: 1, startedAt: "2026-01-02T03:04:05.000Z" }, status: "ok", checkedAt: "2026-01-02T03:04:05.000Z",
-    models: ["low", "medium", "xhigh"].map((effort) => ({ id: `gemini-4-hydrogen-${effort}` })) } as never);
+it("lets a profile's default effort follow its model, flags an unsupported one, and pins the exact ID of its effort", async () => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
   await open(1440, 1400);
-  const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("Model choices"))!;
-  details.open = true;
-  const section = within(details);
-  await userEvent.click(section.getByRole("button", { name: "Remove hydrogen-xhigh" }));
-  await userEvent.click(section.getByRole("button", { name: "List models from Antigravity CLI" }));
-  const listed = await section.findByRole("group", { name: "Models agy lists" });
-  const row = (id: string) => within(listed).getAllByText(id)[0]!.closest("li")!;
-  expect(row("gemini-4-hydrogen-xhigh")).toHaveTextContent("Removing · not saved");
-  expect(within(row("gemini-4-hydrogen-xhigh")).queryByRole("button")).toBeNull();
-  expect(row("gemini-4-hydrogen-low")).toHaveTextContent("Approved");
-  expect(section.getByText(/under the same sandbox as its own commands, or none when that sandbox is off/u)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /^gemini-builder/u }));
+  const dialog = await screen.findByRole("dialog", { name: "gemini-builder" });
+  expect(within(dialog).getByRole("button", { name: "Pin gemini-4-hydrogen-high instead" })).toBeEnabled();
+  // Default to the exact model, which supports no listed efforts: every effort agy takes is offered.
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Default model" }), { target: { value: "example" } });
+  const effort = within(dialog).getByRole("combobox", { name: "Effort" });
+  expect([...effort.querySelectorAll("option")].map((option) => option.value)).toEqual(["", "none", "low", "medium", "high", "xhigh", "max"]);
+  fireEvent.change(effort, { target: { value: "max" } });
+  // Back to the shared model: max isn't one of its efforts, so the profile says so.
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Default model" }), { target: { value: "" } });
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveAttribute("aria-invalid", "true");
+  expect(within(dialog).getByText(/doesn’t support effort max/u)).toBeInTheDocument();
 });
 
 it("keeps a profile's explicit Antigravity CLI constraints while editing, and Revert brings back the saved ones", async () => {
   const rows = v([...(cliProfiles.state === "value" ? cliProfiles.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
     { handle: handle(44), cells: { name: "pinned-reader", description: "Reads with one fictional model.", prompt: { bytes: 300, digest: "d".repeat(12) }, model: "@antigravity-cli",
-      antigravityModel: "example-model-1", antigravityRates: "fable" } }]);
+      antigravityModel: "example-model-1" } }]);
   mock(async (group) => fixture(group, background(), { "subagents.definitions": rows, "subagents.models": cliModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
   await open(1440, 1400);
   await userEvent.click(screen.getByRole("button", { name: /^pinned-reader/u }));
   let dialog = await screen.findByRole("dialog", { name: "pinned-reader" });
   const pin = within(dialog).getByRole("textbox", { name: "Antigravity model" });
-  // Clearing the pin to retype it stays a pin: no switch to every approved model, and its rates stay in view.
+  // Clearing the pin to retype it stays a pin: no switch to every approved model.
   await userEvent.clear(pin);
   expect(pin).toHaveValue("");
   expect(pin).toHaveAttribute("aria-invalid", "true");
   expect(within(dialog).getByText(/Until then this profile keeps example-model-1/u)).toBeInTheDocument();
   expect(within(dialog).queryByRole("radio", { name: /All approved/u })).toBeNull();
-  expect(within(dialog).getByRole("combobox", { name: "Price at" })).toHaveValue("choice:fable");
   await userEvent.type(pin, "example-model-2");
   expect(pin).not.toHaveAttribute("aria-invalid", "true");
-  // Using approved models instead clears the pin and its rates together.
+  // Using approved models instead clears the pin.
   await userEvent.click(within(dialog).getByRole("button", { name: "Use approved models instead" }));
-  expect(within(dialog).queryByRole("combobox", { name: "Price at" })).toBeNull();
   expect(within(dialog).getByRole("radio", { name: /All approved/u })).toBeChecked();
   await userEvent.click(within(dialog).getByRole("button", { name: "Revert" }));
   expect(within(dialog).getByRole("textbox", { name: "Antigravity model" })).toHaveValue("example-model-1");
-  expect(within(dialog).getByRole("combobox", { name: "Price at" })).toHaveValue("choice:fable");
   await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
   // A subset survives a trip through "All approved", and Revert restores the saved one.
   await userEvent.click(screen.getByRole("button", { name: /^quick-reader/u }));

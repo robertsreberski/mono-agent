@@ -76,17 +76,23 @@ A profile's **Model** can also be **Antigravity CLI**: the profile then runs in
 the official, separately installed Antigravity CLI instead of the built-in
 runtime. Its panel sets the mode (**Read only**, **Accept edits**, **Auto**,
 the default, or **Skip permissions**, which shows a high-risk notice and is
-flagged in Review), effort, and which approved Antigravity models it may use:
-all of them or only some, with its default, or one pinned model ID with
-**Price at**, the rates that price its reported tokens. Approved models live
-in **Model choices**, in their own **Antigravity CLI models** group below the
-built-in choices (neither can use the other's): each shows its name, exact ID,
-an optional label and the rates that price it, and one is marked the default.
-A profile that uses only some lists them as rows to tick; its last model
-can't be cleared, so only **All approved** allows every model, and pinning
-takes the profile's own default. **List models from
-Antigravity CLI** asks the agent to run its own `agy models` only when you
-choose it; listed models are suggestions until you add one and save. Tools and
+flagged in Review), which approved Antigravity models it may use (all of them
+or only some, with its default, or one pinned model ID), and its default
+**Effort**, offered only from the efforts its default model supports. Usage is
+priced automatically from the exact model each turn runs, or shown as unknown;
+there is no price setting. Antigravity models live in the one **Model
+choices** list beside native ones, in the file's order: each row is Source,
+Model and Alias. A saved Antigravity row shows an **Antigravity CLI** badge,
+its model, which efforts it supports and the **Default** mark, and no effort
+or price control; a native profile can't use it, nor an Antigravity profile a
+native one. **Add model choice** starts a row whose source is **Native** or
+**Antigravity CLI (agy)**; for agy, **List models from agy** asks the agent to
+run its own `agy models` only when you choose it, and the picker shows each
+listed model once (a model listed at several efforts is one entry), with
+models that are already choices unavailable. A saved row keeps its source. A
+profile that uses only some lists them as rows to tick; its last model can't
+be cleared, so only **All approved** allows every model, and pinning takes the
+exact ID of the profile's own default and effort. Tools and
 MCP servers give way to a plain account of what Antigravity decides and what
 the agent still fixes, and an agent-wide or shared block Antigravity can't
 honor is named in the panel. The profile list shows **Antigravity CLI**, its
@@ -99,7 +105,7 @@ step names Antigravity reports (never their parameters or output), the real
 job status, the model and effort each turn ran on, and their cost marked as
 estimated from reported tokens at the named rates. A steer reports
 `unsupported`; Antigravity children never ask questions. Usage analytics lists
-their spend under **Antigravity CLI** and the model ID each turn ran on.
+their spend under **Antigravity CLI** and the model each turn ran on (its effort apart).
 
 ## Reviewing delegation, tools, and sandbox settings
 

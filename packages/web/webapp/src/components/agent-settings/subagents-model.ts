@@ -25,6 +25,14 @@ export const ANTIGRAVITY_MODES = [["read-only", "Read only"], ["accept-edits", "
 export const ANTIGRAVITY_MODE_LABEL: Readonly<Record<string, string>> = Object.fromEntries(ANTIGRAVITY_MODES);
 /** A model choice row that is an approved Antigravity CLI model. */
 export const isAntigravityChoice = (cells: Readonly<Record<string, unknown>>) => cells.model === ANTIGRAVITY_ROUTE;
+/** The efforts an Antigravity choice row lists (`effort=exact-id` cells), lowest first; undefined for an exact ID. */
+export function antigravityRowEfforts(cells: Readonly<Record<string, unknown>>): Readonly<Record<string, string>> | undefined {
+  if (!Array.isArray(cells.antigravityEfforts)) return undefined;
+  const pairs = (cells.antigravityEfforts as unknown[]).flatMap((entry) => typeof entry === "string" && /^[a-z]+=.+$/u.test(entry) ? [entry.split("=") as [string, string]] : []);
+  return Object.fromEntries(ANTIGRAVITY_EFFORTS.flatMap((effort) => { const found = pairs.find(([key]) => key === effort); return found ? [[effort, found[1]]] : []; }));
+}
+/** A listed model's efforts as the `effort=exact-id` cells a choice row stores. */
+export const antigravityEffortCells = (efforts: Readonly<Record<string, string>>) => ANTIGRAVITY_EFFORTS.flatMap((effort) => efforts[effort] === undefined ? [] : [`${effort}=${efforts[effort]}`]);
 /** A model choice name derived from a discovered model ID: lowercase kebab-case, at most 40 characters. */
 export function antigravityChoiceName(id: string): string {
   return id.toLowerCase().replace(/[^a-z0-9-]+/gu, "-").replace(/-+/gu, "-").replace(/^-|-$/gu, "").slice(0, 40).replace(/-$/u, "") || "model";
@@ -342,7 +350,7 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
 
 /**
  * Model choice names referenced by profiles, the shared model or an
- * Antigravity CLI model's pricing. An Antigravity CLI profile without its own
+ * An Antigravity CLI profile without its own
  * list or pin uses every Antigravity CLI choice.
  */
 export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefaults, choices: readonly Readonly<Record<string, unknown>>[] = []): ReadonlyMap<string, readonly string[]> {
@@ -350,18 +358,11 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
   const add = (name: string, by: string) => { if (!used.get(name)?.includes(by)) used.set(name, [...(used.get(name) ?? []), by]); };
   const cli = choices.filter(isAntigravityChoice).map((cells) => String(cells.name ?? "")).filter(Boolean);
   if (shared.model !== undefined && isChoice(shared.model)) add(shared.model, "Shared profile settings");
-  for (const cells of choices) {
-    // An Antigravity CLI model may price its usage at a built-in choice: removing that choice breaks it too.
-    if (isAntigravityChoice(cells) && typeof cells.antigravityRates === "string" && isChoice(cells.antigravityRates)) add(cells.antigravityRates, `${String(cells.name ?? "new model")} (pricing)`);
-  }
   for (const profile of profiles) {
     const own = profile.cells.model;
     const by = profile.name || "New profile";
     if (typeof own === "string" && own !== ANTIGRAVITY_ROUTE && isChoice(own)) add(own, by);
     if (own !== ANTIGRAVITY_ROUTE) continue;
-    // An Antigravity CLI profile may price its usage at a model choice: removing that choice breaks it too.
-    const rates = profile.cells.antigravityRates;
-    if (typeof rates === "string" && isChoice(rates)) add(rates, `${by} (pricing)`);
     if (typeof profile.cells.antigravityModel === "string") continue;
     const listed: readonly unknown[] = Array.isArray(profile.cells.antigravityChoices) ? profile.cells.antigravityChoices : cli;
     for (const name of listed) if (typeof name === "string") add(name, by);

@@ -53,6 +53,7 @@
         "../../channel-operator/src/agent-settings-v2.ts",
         "../../contracts/src/compaction-progress.ts",
         "../../contracts/src/provider-usage.ts",
+        "../../contracts/src/antigravity.ts",
         "../../contracts/src/subagent-tools.ts",
         "../../contracts/src/upkeep-accounting.ts"
       ],

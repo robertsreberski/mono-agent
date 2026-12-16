@@ -417,15 +417,23 @@ each launch. `mono-agent doctor` reports the command source, rates and any
 skipped-permissions profile without running `agy`.
 
 **Approved models.** A `subagents.models` row with model `"@antigravity-cli"`
-approves one Antigravity model: a `name`, the exact `antigravityModel` ID, an
-optional `label` and `antigravityRates`, and at most one row marked
-`"default": true`; at most 32 such rows. They share the name space of built-in model choices but are
-never built-in routes, and a built-in profile can't use them. A profile uses
-all of them, or `antigravityChoices` names a subset, and `antigravityDefault`
-picks its default (else the shared default). A profile can instead pin one
-`antigravityModel` (optionally with `antigravityRates`); without either it
-runs Antigravity's own default model. In Settings → Subagents → Model choices,
-**List models from Antigravity CLI** asks the agent to run its own `agy` with
+approves one Antigravity model: a `name`, an `antigravityModel`, an optional
+`label`, and at most one row marked `"default": true`; at most 32 such rows.
+`antigravityModel` is an exact `agy` model ID, used exactly as written, or,
+with `antigravityEfforts`, a model `agy models` lists at several efforts, each
+mapped to the exact ID that runs it, for example
+`{ "low": "gemini-4-hydrogen-low", "high": "gemini-4-hydrogen-high" }`. That
+mapping is what the model supports, not a setting: the shared choice has no
+effort. They share the name space of built-in model choices but are never
+built-in routes, and a built-in profile can't use them. A profile uses all of
+them, or `antigravityChoices` names a subset, and `antigravityDefault` picks
+its default (else the shared default). Its own `effort` is its default effort,
+among those its default model supports (else that model's lowest), so two
+profiles can share one model at different efforts. A profile can instead pin
+one exact `antigravityModel`; without either it runs Antigravity's own default
+model. The earlier `antigravityRates` key is refused: pricing is automatic. In
+Settings → Subagents → Model choices, a new choice's source can be
+**Antigravity CLI (agy)**, and **List models from agy** asks the agent to run its own `agy` with
 the single fixed argument `models` (minimal environment, an empty private
 folder, at most 15 seconds and 64 KiB) inside the running agent's effective
 sandbox, including the protection it keeps for earlier background jobs; when
@@ -458,14 +466,17 @@ honors agent-wide or shared blocks on `Write`, `Edit`, `Bash`, `Exec`,
 Antigravity runs itself refuses the profile.
 
 **Model and effort per call.** `Agent` and an `AgentManage` message may name
-an approved model (by choice name) and an effort (`none`, `low`, `medium`,
-`high`, `xhigh`, `max`), independently or together, foreground or detached.
-Omitted on a new subagent they are the profile's default model and effort;
-omitted on a follow-up they are the instance's last model and effort. A model
-whose ID names its effort (verified: `gemini-4-hydrogen-low`, `-medium`,
-`-high`, `-xhigh`) runs at exactly that effort, so changing only the effort
-selects its approved sibling; a new model never carries the previous effort.
-An unapproved choice, a built-in choice, a conflicting effort or a sibling
+an approved model (by choice name) and, as a separate field, an effort
+(`none`, `low`, `medium`, `high`, `xhigh`, `max`), independently or together,
+foreground or detached. Omitted on a new subagent they are the profile's
+default model and effort; omitted on a follow-up they are the instance's last
+model and effort. A model listed at several efforts runs as the exact ID of the
+chosen effort, and only efforts it supports are accepted. An exact ID that
+names its effort (verified: `gemini-4-hydrogen-low`, `-medium`, `-high`,
+`-xhigh`) runs at exactly that effort, so changing only its effort selects an
+approved sibling. Another model starts at the profile's default effort when it
+supports it, else its lowest, never the previous model's effort.
+An unapproved choice, a built-in choice, an unsupported effort or a sibling
 that isn't approved fails before anything runs, and a follow-up stays in the
 same conversation on its new model. A follow-up chooses only among the models
 it started with that the current configuration still approves under the same
@@ -537,9 +548,9 @@ run. Cached input is reported apart from `input_tokens` and thinking inside
 `output_tokens` (`total_tokens` = input + output): cached tokens are never
 subtracted and thinking never added twice, and a total the counters don't
 explain keeps the tokens but makes the price unknown. Antigravity reports no
-price, so each turn is priced like a subscription request at the rates of the
-model that ran, never another model's: its choice's `antigravityRates` (or a
-pin's), the catalog model of a verified Antigravity model ID
+price, so each turn is priced automatically, like a subscription request, at
+the rates of the exact model that ran and never another model's: the catalog
+model of a verified Antigravity model ID
 (`gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh` price as
 `google:gemini-4-hydrogen`), or the catalog model whose ID exactly and
 unambiguously matches the ID, counted once in the normal foreground, background,

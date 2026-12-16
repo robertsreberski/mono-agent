@@ -101,9 +101,9 @@ skip permissions), is its own Review effect: Google's agent works with its own
 tools and your Antigravity permission rules in its working folder and
 receives the profile's instructions and tasks under your Google account.
 Choosing skip permissions is a separate, high-risk Review effect. Changing a
-profile's Antigravity models, its default or pricing, or the approved
+profile's Antigravity models or its default, or the approved
 Antigravity models in Model choices is reviewed as a model change; a model a
-profile uses can't be removed. **List models from Antigravity CLI** runs only
+profile uses can't be removed. **List models from agy** runs only
 when you choose it: the agent runs its own `agy models` and shows the rows as
 untrusted suggestions, and nothing is approved until you add a model and save. The `agy` executable and
 the folders its children may work in (`subagents.antigravity`) are never
