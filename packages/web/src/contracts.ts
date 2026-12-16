@@ -93,6 +93,7 @@ export const WEB_MAX_ACTIVE_ATTACHMENT_TURN_BYTES = 64 * 1024 * 1024;
 export const WEB_MAX_QUEUED_ATTACHMENT_TURNS = 32;
 export const WEB_MAX_TURN_TEXT_CHARACTERS = 200_000;
 export const WEB_MAX_LIVE_INPUTS_PER_THREAD = AGENT_LIVE_INPUT_MAX_MESSAGES;
+export { WEB_MAX_RUN_PRESETS } from "./run-presets.js";
 /** Canonical upper bound on a project name, counted in characters. */
 export const WEB_MAX_PROJECT_NAME_CHARACTERS = 120;
 /** Canonical upper bound on a project's free-text context, counted in characters. */
@@ -150,6 +151,20 @@ export interface WebAgentRunSettings {
     readonly effortSource: WebRunSettingSource;
     readonly context1MSource?: WebRunSettingSource;
   };
+}
+
+/**
+ * One starred run preset: a concrete model, its reasoning grade and the
+ * context-window choice, saved per agent by this console.
+ *
+ * `effort: null` means "no explicit grade" (the model's inherited default),
+ * which is different from `"none"`, an actual grade. `context1M: false` means
+ * Standard, including on models that never offer a 1M window.
+ */
+export interface WebRunPreset {
+  readonly model: string;
+  readonly effort: string | null;
+  readonly context1M: boolean;
 }
 
 export interface WebAgentRestartSupport {
@@ -251,6 +266,14 @@ export interface WebAgentSummary {
   readonly modelOptions?: Readonly<Record<string, WebModelOption>>;
   /** Web-console-owned defaults copied into conversations created after they are saved. */
   readonly runSettings: WebAgentRunSettings;
+  /**
+   * Starred run presets in the order they were starred, at most
+   * {@link WEB_MAX_RUN_PRESETS}. Console-owned and shared by every device on
+   * this console. A server that supports presets always sends the field, `[]`
+   * included; absence means the server predates presets, not an empty list.
+   * A saved preset is not proof the agent still advertises its model.
+   */
+  readonly runPresets?: readonly WebRunPreset[];
   /**
    * Providers this agent supports. `models`/`modelOptions` stay the configured
    * shortlist; this is what the selector groups and filters by, and what tells
@@ -1784,6 +1807,15 @@ export interface PutWebAgentRunSettingsInput {
 
 export interface PatchWebAgentInput {
   readonly pinned: boolean;
+}
+
+/**
+ * Star or unstar one exact preset tuple. Both are idempotent: starring an
+ * existing tuple and unstarring an absent one change nothing.
+ */
+export interface PatchWebAgentRunPresetsInput {
+  readonly action: "star" | "unstar";
+  readonly preset: WebRunPreset;
 }
 
 export interface PatchWebThreadInput {

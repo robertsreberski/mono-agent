@@ -4887,7 +4887,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7884-7916-src_api-contract.ts-7858-7917-src_api-contract.ts-7843-7917-src_api-contract.ts-7841-7919-src_api-contract.ts-7809-7920-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7947-7979-src_api-contract.ts-7921-7980-src_api-contract.ts-7906-7980-src_api-contract.ts-7904-7982-src_api-contract.ts-7872-7983-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
         }
       },
       "required": [
@@ -5128,7 +5128,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6204-6234-src_api-contract.ts-6179-6235-src_api-contract.ts-6147-6236-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5152,7 +5152,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6108-6145-src_api-contract.ts-6083-6146-src_api-contract.ts-6054-6147-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5475,7 +5475,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8076-8105-src_api-contract.ts-8050-8106-src_api-contract.ts-8035-8106-src_api-contract.ts-8033-8108-src_api-contract.ts-8005-8109-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8139-8168-src_api-contract.ts-8113-8169-src_api-contract.ts-8098-8169-src_api-contract.ts-8096-8171-src_api-contract.ts-8068-8172-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
         }
       },
       "required": [
@@ -5581,6 +5581,9 @@
     },
     "ApiPatchProject": {
       "$ref": "#/definitions/PatchWebProjectInput"
+    },
+    "ApiPatchRunPresets": {
+      "$ref": "#/definitions/PatchWebAgentRunPresetsInput"
     },
     "ApiPatchTag": {
       "$ref": "#/definitions/PatchWebTagInput"
@@ -6062,7 +6065,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7372-7416-src_api-contract.ts-7346-7417-src_api-contract.ts-7331-7417-src_api-contract.ts-7329-7419-src_api-contract.ts-7305-7420-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7435-7479-src_api-contract.ts-7409-7480-src_api-contract.ts-7394-7480-src_api-contract.ts-7392-7482-src_api-contract.ts-7368-7483-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
         }
       },
       "required": [
@@ -7450,7 +7453,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7372-7416-src_api-contract.ts-7346-7417-src_api-contract.ts-7331-7417-src_api-contract.ts-7329-7419-src_api-contract.ts-7305-7420-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7435-7479-src_api-contract.ts-7409-7480-src_api-contract.ts-7394-7480-src_api-contract.ts-7392-7482-src_api-contract.ts-7368-7483-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
       "anyOf": [
         {
           "type": "object",
@@ -7605,7 +7608,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7884-7916-src_api-contract.ts-7858-7917-src_api-contract.ts-7843-7917-src_api-contract.ts-7841-7919-src_api-contract.ts-7809-7920-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7947-7979-src_api-contract.ts-7921-7980-src_api-contract.ts-7906-7980-src_api-contract.ts-7904-7982-src_api-contract.ts-7872-7983-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7653,7 +7656,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8076-8105-src_api-contract.ts-8050-8106-src_api-contract.ts-8035-8106-src_api-contract.ts-8033-8108-src_api-contract.ts-8005-8109-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8139-8168-src_api-contract.ts-8113-8169-src_api-contract.ts-8098-8169-src_api-contract.ts-8096-8171-src_api-contract.ts-8068-8172-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7955,6 +7958,27 @@
         "pinned"
       ],
       "additionalProperties": false
+    },
+    "PatchWebAgentRunPresetsInput": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "star",
+            "unstar"
+          ]
+        },
+        "preset": {
+          "$ref": "#/definitions/WebRunPreset"
+        }
+      },
+      "required": [
+        "action",
+        "preset"
+      ],
+      "additionalProperties": false,
+      "description": "Star or unstar one exact preset tuple. Both are idempotent: starring an existing tuple and unstarring an absent one change nothing."
     },
     "PatchWebConsoleAppearance": {
       "type": "object",
@@ -12989,6 +13013,13 @@
           "$ref": "#/definitions/WebAgentRunSettings",
           "description": "Web-console-owned defaults copied into conversations created after they are saved."
         },
+        "runPresets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebRunPreset"
+          },
+          "description": "Starred run presets in the order they were starred, at most  {@link  WEB_MAX_RUN_PRESETS  } . Console-owned and shared by every device on this console. A server that supports presets always sends the field, `[]` included; absence means the server predates presets, not an empty list. A saved preset is not proof the agent still advertises its model."
+        },
         "providers": {
           "type": "array",
           "items": {
@@ -14412,7 +14443,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6045-6082-src_api-contract.ts-6020-6083-src_api-contract.ts-5991-6084-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6108-6145-src_api-contract.ts-6083-6146-src_api-contract.ts-6054-6147-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
       "anyOf": [
         {
           "type": "object",
@@ -14463,7 +14494,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6141-6171-src_api-contract.ts-6116-6172-src_api-contract.ts-6084-6173-src_api-contract.ts-495-12539-src_api-contract.ts-0-12540>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6204-6234-src_api-contract.ts-6179-6235-src_api-contract.ts-6147-6236-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
       "anyOf": [
         {
           "type": "object",
@@ -17844,6 +17875,30 @@
         }
       },
       "additionalProperties": false
+    },
+    "WebRunPreset": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context1M": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model",
+        "effort",
+        "context1M"
+      ],
+      "additionalProperties": false,
+      "description": "One starred run preset: a concrete model, its reasoning grade and the context-window choice, saved per agent by this console.\n\n`effort: null` means \"no explicit grade\" (the model's inherited default), which is different from `\"none\"`, an actual grade. `context1M: false` means Standard, including on models that never offer a 1M window."
     },
     "WebRunRetry": {
       "type": "object",

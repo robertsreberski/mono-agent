@@ -5,7 +5,8 @@ import { branchPreviews, readConversation, readableConversationAnchor } from "./
 import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
-import type { WebCancelOrigin } from "./contracts.js";
+import type { WebCancelOrigin, WebRunPreset } from "./contracts.js";
+import { decodeRunPresets, sameRunPreset, WEB_MAX_RUN_PRESETS } from "./run-presets.js";
 import { agentLogoUrl, type AgentLogo } from "./agent-logo.js";
 import { CONSOLE_READ_TOOL_NAMES, executeConsoleTool, type ConsoleToolScope, type ConsoleToolOperation,
   type ConsoleToolCommit, type WebConsoleToolScope } from "./console-tools.js";
@@ -158,6 +159,7 @@ interface AgentRow {
   override_model: string | null;
   override_effort: string | null;
   override_context_1m: number | null;
+  run_presets_json: string | null;
   updated_at: string;
 }
 
@@ -1669,10 +1671,11 @@ export class WebStore {
     const differs = (agent: WebAgentSummary, ignoreHeartbeat: boolean): boolean => {
       const prior = currentById.get(agent.sourceId);
       if (prior === undefined) return true;
-      // `pinned` is store-owned and never arrives from discovery; normalizing it
-      // keeps a locally pinned agent from looking like an incoming change.
+      // `pinned` and `runPresets` are store-owned and never arrive from
+      // discovery; normalizing them keeps a locally pinned or starred agent
+      // from looking like an incoming change.
       const { logoUrl: _ignored, ...discovered } = agent;
-      const next = { ...discovered, pinned: prior.pinned, runSettings: prior.runSettings,
+      const next = { ...discovered, pinned: prior.pinned, runSettings: prior.runSettings, runPresets: prior.runPresets,
         ...(prior.logoUrl === undefined ? {} : { logoUrl: prior.logoUrl }) };
       if (!ignoreHeartbeat) return !isDeepStrictEqual(prior, next);
       return !isDeepStrictEqual({ ...prior, updatedAt: "" }, { ...next, updatedAt: "" });
@@ -1871,6 +1874,54 @@ export class WebStore {
     const agent = this.getAgent(sourceId);
     if (agent === undefined) throw new WebConsoleError("agent_not_found", "The selected agent is no longer available.", 404);
     return agent;
+  }
+
+  /**
+   * Star or unstar one exact preset tuple for a discovered agent.
+   *
+   * The read, the decision and the write are one `BEGIN IMMEDIATE`, so two
+   * devices editing different tuples compose instead of one stale list
+   * replacing the other. Starring an existing tuple and unstarring an absent
+   * one are no-ops (`changed: false`), which keeps retries at the cap safe.
+   * `admitNew` runs only for a tuple that would actually be added, inside the
+   * transaction and before anything is written, so its rejection writes
+   * nothing. An emptied list deletes its setting.
+   */
+  updateAgentRunPresets(
+    sourceId: string,
+    action: "star" | "unstar",
+    preset: WebRunPreset,
+    admitNew?: (agent: WebAgentSummary) => void,
+  ): { readonly agent: WebAgentSummary; readonly changed: boolean } {
+    return this.transaction(() => {
+      const agent = this.getAgent(sourceId);
+      if (agent === undefined) {
+        throw new WebConsoleError("agent_not_found", "The selected agent is no longer available.", 404);
+      }
+      const key = agentRunPresetsSettingKey(sourceId);
+      const row = this.database.prepare("SELECT value FROM settings WHERE key = ?").get(key) as unknown as
+        { value: string } | undefined;
+      const current = decodeRunPresets(row?.value);
+      const present = current.some((entry) => sameRunPreset(entry, preset));
+      if (action === "star" ? present : !present) return { agent, changed: false };
+      let next: WebRunPreset[];
+      if (action === "star") {
+        admitNew?.(agent);
+        if (current.length >= WEB_MAX_RUN_PRESETS) {
+          throw new WebConsoleError(
+            "run_preset_limit",
+            `An agent can have at most ${WEB_MAX_RUN_PRESETS} starred presets. Remove one first.`,
+            409,
+          );
+        }
+        next = [...current, { model: preset.model, effort: preset.effort, context1M: preset.context1M }];
+      } else {
+        next = current.filter((entry) => !sameRunPreset(entry, preset));
+      }
+      if (next.length === 0) this.database.prepare("DELETE FROM settings WHERE key = ?").run(key);
+      else this.setSetting(key, JSON.stringify(next));
+      return { agent: this.getAgent(sourceId)!, changed: true };
+    });
   }
 
   setAgentRunOverride(
@@ -9068,7 +9119,8 @@ function agentSelectSql(suffix: string): string {
            CASE WHEN EXISTS (
              SELECT 1 FROM settings s
              WHERE s.key = 'agent_pin:' || a.source_id AND s.value = '1'
-           ) THEN 1 ELSE 0 END AS pinned
+           ) THEN 1 ELSE 0 END AS pinned,
+           (SELECT p.value FROM settings p WHERE p.key = 'agent_run_presets:' || a.source_id) AS run_presets_json
     FROM agents a
     LEFT JOIN agent_run_overrides o ON o.source_id = a.source_id
     LEFT JOIN agent_logos l ON l.source_id = a.source_id
@@ -9078,6 +9130,10 @@ function agentSelectSql(suffix: string): string {
 
 function agentPinSettingKey(sourceId: string): string {
   return `agent_pin:${sourceId}`;
+}
+
+function agentRunPresetsSettingKey(sourceId: string): string {
+  return `agent_run_presets:${sourceId}`;
 }
 
 function notificationThreadId(sourceId: string, deliveryKey: string): string {
@@ -9560,6 +9616,7 @@ function mapAgent(row: AgentRow): WebAgentSummary {
     ...(efforts === undefined ? {} : { efforts }),
     ...(modelOptions === undefined ? {} : { modelOptions }),
     runSettings,
+    runPresets: decodeRunPresets(row.run_presets_json),
     ...(providers === undefined ? {} : { providers }),
     ...(row.cron_read === 1
       ? { cron: { read: true, actions: row.cron_actions === 1 } }

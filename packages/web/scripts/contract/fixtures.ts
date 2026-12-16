@@ -127,6 +127,12 @@ function fixture<K extends keyof WebApiDtos>(name: string, type: K, value: WebAp
 export const FIXTURES = [
   fixture("agent-with-logo", "ApiAgent", { agent: { ...logoAgent, logoUrl: `/api/v1/agents/${logoAgent.sourceId}/logo/${"d".repeat(64)}` } }),
   fixture("agent-without-logo", "ApiAgent", { agent: logoAgent }),
+  fixture("agent-run-presets", "ApiAgent", { agent: { ...logoAgent, runPresets: [
+    { model: "fictional:swift", effort: "high", context1M: true },
+    { model: "fictional:steady", effort: null, context1M: false },
+  ] } }),
+  fixture("agent-run-presets-star", "ApiPatchRunPresets", { action: "star", preset: { model: "fictional:swift", effort: "high", context1M: true } }),
+  fixture("agent-run-presets-unstar", "ApiPatchRunPresets", { action: "unstar", preset: { model: "fictional:steady", effort: null, context1M: false } }),
   fixture("console-appearance-patch", "ApiPatchConsoleAppearance", { name: null, monogram: "G" }),
   fixture("console-appearance-input", "ApiConsoleAppearance", { name: "Garden", theme: "ocean", monogram: "G" }),
   fixture("console-appearance-read", "ApiConsoleIdentity", { hostName: "fictional", displayName: "Garden", theme: "ocean",

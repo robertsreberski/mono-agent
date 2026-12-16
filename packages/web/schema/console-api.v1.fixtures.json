@@ -45,6 +45,63 @@
       }
     },
     {
+      "name": "agent-run-presets",
+      "type": "ApiAgent",
+      "value": {
+        "agent": {
+          "sourceId": "agent-example",
+          "label": "Example agent",
+          "status": "offline",
+          "supportsAttachments": false,
+          "runSettings": {
+            "config": {},
+            "override": null,
+            "effective": {
+              "modelSource": "config",
+              "effortSource": "config"
+            }
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "runPresets": [
+            {
+              "model": "fictional:swift",
+              "effort": "high",
+              "context1M": true
+            },
+            {
+              "model": "fictional:steady",
+              "effort": null,
+              "context1M": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "agent-run-presets-star",
+      "type": "ApiPatchRunPresets",
+      "value": {
+        "action": "star",
+        "preset": {
+          "model": "fictional:swift",
+          "effort": "high",
+          "context1M": true
+        }
+      }
+    },
+    {
+      "name": "agent-run-presets-unstar",
+      "type": "ApiPatchRunPresets",
+      "value": {
+        "action": "unstar",
+        "preset": {
+          "model": "fictional:steady",
+          "effort": null,
+          "context1M": false
+        }
+      }
+    },
+    {
       "name": "console-appearance-patch",
       "type": "ApiPatchConsoleAppearance",
       "value": {

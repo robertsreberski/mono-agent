@@ -1209,6 +1209,70 @@ describe("WebService", () => {
     await service.stop();
   });
 
+  it("stars run presets with strict admission, unstars offline and emits only on change", async () => {
+    const ref = "openai-codex:gpt-6.1-sol";
+    const spark = "openai-codex:gpt-5.3-codex-spark";
+    const upstream = operatorFetch({ modelsPage: { models: [{
+      id: "catalog:model", name: "Catalog Model", provider: "provider", providerLabel: "Provider",
+      reasoning: true, effortLevels: ["low", "high"],
+    }], truncated: false } });
+    const service = await createService({ fetchImpl: async (input, init) => {
+      const response = await upstream(input, init);
+      if (!String(input).endsWith("/v1/info")) return response;
+      const info = await response.json() as Record<string, unknown>;
+      return new Response(JSON.stringify({ ...info, model: ref, models: [ref, spark], modelOptions: {
+        [ref]: { supportsContext1M: true, context1M: false, effortLevels: ["low", "high"], reasoning: true }, [spark]: {},
+      } }), { headers: { "content-type": "application/json" } });
+    } });
+    const events: string[] = [];
+    const unsubscribe = service.subscribe((event) => { events.push(event.type); });
+    try {
+      await service.bootstrap();
+      expect((await service.bootstrap()).agents[0]?.runPresets).toEqual([]);
+      events.length = 0;
+      const oneM = { model: ref, effort: "high", context1M: true };
+      // Standard is valid on a model that never offers 1M.
+      const standard = { model: spark, effort: null, context1M: false };
+      expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: oneM }).runPresets).toEqual([oneM]);
+      expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: standard }).runPresets).toEqual([oneM, standard]);
+      expect(events.filter((type) => type === "agents.changed")).toHaveLength(2);
+      // A duplicate star is a no-op and stays silent.
+      expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: oneM }).runPresets).toEqual([oneM, standard]);
+      expect(events.filter((type) => type === "agents.changed")).toHaveLength(2);
+      expect((await service.bootstrap()).agents[0]?.runPresets).toEqual([oneM, standard]);
+
+      const rejects = (preset: { model: string; effort: string | null; context1M: boolean }, code: string) =>
+        expect(() => service.patchAgentRunPresets("agent-one", { action: "star", preset }))
+          .toThrowError(expect.objectContaining({ code }));
+      // Strict admission: not the syntactic `<provider>:<model>` floor.
+      rejects({ model: "fictional:never-advertised", effort: null, context1M: false }, "invalid_model");
+      // The catalog admits a model only once this process advertised it.
+      rejects({ model: "provider:catalog:model", effort: "low", context1M: false }, "invalid_model");
+      await service.agentModels("agent-one", { provider: "provider", limit: 50 });
+      const catalog = { model: "provider:catalog:model", effort: "low", context1M: false };
+      expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: catalog }).runPresets).toContainEqual(catalog);
+      rejects({ model: ref, effort: "ultra", context1M: false }, "invalid_effort");
+      rejects({ model: spark, effort: null, context1M: true }, "invalid_context_1m");
+      expect(events.filter((type) => type === "agents.changed")).toHaveLength(3);
+      expect(() => service.patchAgentRunPresets("agent-missing", { action: "unstar", preset: oneM }))
+        .toThrowError(expect.objectContaining({ code: "agent_not_found" }));
+
+      // Offline: a new star is refused, an existing one can still be removed.
+      service.store.markDiscoveredAgentsOffline();
+      rejects({ model: ref, effort: "low", context1M: false }, "agent_offline");
+      expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: oneM }).runPresets).toContainEqual(oneM);
+      expect(service.patchAgentRunPresets("agent-one", { action: "unstar", preset: oneM }).runPresets).toEqual([standard, catalog]);
+      expect(events.filter((type) => type === "agents.changed")).toHaveLength(4);
+      service.patchAgentRunPresets("agent-one", { action: "unstar", preset: oneM });
+      expect(events.filter((type) => type === "agents.changed")).toHaveLength(4);
+      // Presets never touch the agent's defaults.
+      expect(service.store.getAgent("agent-one")?.runSettings.override).toBeNull();
+    } finally {
+      unsubscribe();
+      await service.stop();
+    }
+  });
+
   it("pages within the exact provider to restore a persisted catalog default after restart", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

@@ -80,6 +80,7 @@ import {
   type PatchWebProjectInput,
   type PatchWebThreadInput,
   type PutWebAgentRunSettingsInput,
+  type PatchWebAgentRunPresetsInput,
   type StartWebTurnInput,
   type StartWebSubmissionInput,
   type StartWebComposerSubmissionInput,
@@ -2332,6 +2333,29 @@ export class WebService {
     const updated = this.store.setAgentRunOverride(sourceId, this.supportsContext1M(sourceId, agent, input.model ?? undefined) ? input : { ...input, context1M: null });
     this.emit("agents.changed");
     return this.decorateProjectedCapabilities(updated);
+  }
+
+  /**
+   * Star or unstar one run preset. A NEW star needs a reachable agent and the
+   * same strict admission run defaults use -- the configured shortlist or this
+   * process's current catalog, never the syntactic floor -- plus the shared
+   * effort and 1M checks. Unstarring needs only a discovered agent, so a
+   * preset whose model went away can still be removed while it is offline.
+   * `agents.changed` follows the commit, and only a real change.
+   */
+  patchAgentRunPresets(sourceId: string, input: PatchWebAgentRunPresetsInput): WebAgentSummary {
+    const { preset } = input;
+    const { agent, changed } = this.store.updateAgentRunPresets(sourceId, input.action, preset, (current) => {
+      if (this.connections.get(sourceId) === undefined || current.status === "offline") {
+        throw new WebConsoleError("agent_offline", "This agent is offline. Reconnect it before starring a preset.", 409);
+      }
+      this.validateModelAndEffort(sourceId, current, preset.model, preset.effort ?? undefined, true);
+      // Standard is the only window a model without 1M support has, so only a
+      // 1M request needs the model's advertisement.
+      this.validateContext1M(sourceId, current, preset.model, preset.context1M ? true : null);
+    });
+    if (changed) this.emit("agents.changed");
+    return this.decorateProjectedCapabilities(agent);
   }
 
   clearAgentRunDefaults(sourceId: string): WebAgentSummary {
