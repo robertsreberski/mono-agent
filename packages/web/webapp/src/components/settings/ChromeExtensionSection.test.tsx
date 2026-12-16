@@ -429,6 +429,27 @@ describe("answers that arrive late, fail, or belong to another connection", () =
     expect(statusRead).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a test started as soon as its button appears", async () => {
+    const { test } = mockConsole(localPackage(), connected());
+    test.mockResolvedValue(testResult());
+    // Click on the first DOM commit that offers the test, before passive effects run.
+    const observer = new MutationObserver(() => {
+      const button = screen.queryByRole("button", { name: "Test connection" });
+      if (button === null) return;
+      observer.disconnect();
+      button.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      await open();
+    } finally {
+      observer.disconnect();
+    }
+    expect(test).toHaveBeenCalledTimes(1);
+    expect(test.mock.calls[0]![0]?.aborted).toBe(false);
+    expect(await screen.findByRole("list", { name: "Connection test" })).toBeInTheDocument();
+  });
+
   it("drops a connection test's result when the connection changes, from the first render with the new one, even within the same millisecond", async () => {
     const { test } = mockConsole(localPackage(), connected());
     test.mockResolvedValue(testResult());
@@ -447,6 +468,23 @@ describe("answers that arrive late, fail, or belong to another connection", () =
     expect(await screen.findByRole("list", { name: "Connection test" })).toBeInTheDocument();
     push(connected({ build: OTHER }, { replacedAt: ["2030-01-02T10:02:00.000Z", "2030-01-02T10:02:00.000Z"] }));
     await waitFor(() => expect(screen.queryByRole("list", { name: "Connection test" })).toBeNull());
+  });
+
+  it("aborts a pending connection test on replacement and ignores its late answer", async () => {
+    const { test } = mockConsole(localPackage(), connected());
+    let answer!: (result: TestResult) => void;
+    test.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await open();
+    await act(async () => { screen.getByRole("button", { name: "Test connection" }).click(); });
+    const signal = test.mock.calls[0]![0];
+    expect(signal?.aborted).toBe(false);
+    push(connected({}, { replacedAt: ["2030-01-02T10:02:00.000Z"] }));
+    expect(signal?.aborted).toBe(true);
+    // Wait until the replacement can show a result before delivering the old one.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test connection" })).toBeEnabled());
+    await act(async () => { answer(testResult()); });
+    expect(screen.queryByRole("list", { name: "Connection test" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("sets aside a test answered by another copy with the same connection time", async () => {
