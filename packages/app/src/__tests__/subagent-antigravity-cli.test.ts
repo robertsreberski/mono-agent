@@ -642,3 +642,23 @@ describe("Antigravity CLI model discovery", () => {
     expect(parseAntigravityModelList("dup\nx\ndup\n")).toBeUndefined();
   });
 });
+
+describe("Antigravity CLI instance routes in the registry", () => {
+  it("persists only an approved model and its own effort, never a built-in route, and survives a reopen", async () => {
+    const root = await mkdtemp(resolve(process.cwd(), "node_modules/.antigravity-routes-")); roots.push(root);
+    const choices = [{ name: "hydrogen-low", model: "gemini-4-hydrogen-low" }, { name: "hydrogen-medium", model: "gemini-4-hydrogen-medium" }, { name: "example", model: "example-model-1" }];
+    const definition = { name: "builder", description: "Fictional.", systemPrompt: "Build.", effort: "low", antigravity: { mode: "auto", model: "gemini-4-hydrogen-low", choices } };
+    const open = () => createSubagentInstanceRegistry({ root, retireSession: async () => {} }).open("web:fictional-thread");
+    const handle = await open();
+    await handle.create({ id: "routed", name: "builder", systemPrompt: "Build.", definition } as never);
+    await handle.begin("routed", undefined, undefined, undefined, { antigravityModel: "gemini-4-hydrogen-medium", effort: "medium" });
+    await handle.finish("routed", { status: "ok" } as never);
+    const reopened = await open();
+    expect((await reopened.get("routed"))?.definition).toMatchObject({ effort: "medium", antigravity: { model: "gemini-4-hydrogen-medium", mode: "auto", choices } });
+    for (const route of [{ antigravityModel: "gemini-4-hydrogen-high" }, { antigravityModel: "example-model-1", effort: "ultra" },
+      { antigravityModel: "gemini-4-hydrogen-low", effort: "high" }, { model: { provider: "google", model: "gemini-2.5-pro", reference: "google:gemini-2.5-pro" } }]) {
+      await expect(reopened.begin("routed", undefined, undefined, undefined, route as never)).rejects.toThrow();
+    }
+    expect((await reopened.get("routed"))?.definition.antigravity?.model).toBe("gemini-4-hydrogen-medium");
+  });
+});
