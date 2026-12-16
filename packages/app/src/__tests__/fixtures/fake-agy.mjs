@@ -27,6 +27,12 @@ const totals = existsSync(totalsPath) ? JSON.parse(readFileSync(totalsPath, "utf
 
 const argv = process.argv.slice(2);
 appendFileSync(join(dir, "starts.jsonl"), `${JSON.stringify({ call, argv, cwd: process.cwd(), envKeys: Object.keys(process.env).sort() })}\n`);
+// `agy models`: tab-separated ID and display label rows, nothing read from stdin.
+if (argv.length === 1 && argv[0] === "models") {
+  if (scenario.modelsExit) process.exit(scenario.modelsExit);
+  process.stdout.write(scenario.modelsOutput ?? ["low", "medium", "high", "xhigh"].map((effort) => `gemini-4-hydrogen-${effort}\tGemini 4 Hydrogen (${effort})\n`).join(""));
+  process.exit(0);
+}
 if (scenario.ignoreTerm) process.on("SIGTERM", () => {});
 const at = argv.indexOf("--conversation");
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : "example-default";

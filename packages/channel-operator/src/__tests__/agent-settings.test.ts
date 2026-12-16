@@ -549,7 +549,9 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }), { antigravity: true });
   expect(settingsV2AntigravityNegotiated("1")).toBe(true);
   expect(settingsV2AntigravityNegotiated("2")).toBe(false);
-  // The snapshot marker is Delegation-only and exactly true.
+  // Model discovery is an explicit, negotiated POST only.
+  expect(handlers.get("/v2/agent-settings/antigravity-models")).toBeDefined();
+
   const delegation = await read("delegation");
   expect(parseSettingsV2Snapshot({ ...delegation, antigravity: true }).antigravity).toBe(true);
   expect(() => parseSettingsV2Snapshot({ ...delegation, antigravity: false })).toThrow();

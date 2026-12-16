@@ -10,7 +10,7 @@ import type { OwnedForegroundProcesses, ProcessJobProcessHandle, ProcessJobProce
 import { startPreparedProcess } from "@mono-agent/turn/tools";
 
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
-import { antigravityModelVariant } from "@mono-agent/contracts";
+import { ANTIGRAVITY_MODEL_ID as ANTIGRAVITY_MODEL_ID_RE, antigravityModelVariant } from "@mono-agent/contracts";
 
 import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJsonAtomic } from "../durable-state/private-files.js";
 
@@ -788,4 +788,72 @@ async function writeBinding(request: AntigravityRunRequest, next: Omit<Binding, 
   }
   await ensureOwnerOnlyDirectory(instance.sessionsRoot);
   await writeJsonAtomic(path, value, true, BINDING_MAX_BYTES);
+}
+
+const DISCOVERY_TIMEOUT_MS = 15_000;
+const DISCOVERY_STDOUT_BYTES = 64 * 1024;
+const DISCOVERY_MAX_MODELS = 64;
+
+export type AntigravityModelDiscovery =
+  | { readonly status: "ok"; readonly models: readonly { readonly id: string; readonly label?: string }[]; readonly checkedAt: string }
+  | { readonly status: "unavailable"; readonly reason: "not-found" | "failed" | "timeout" | "invalid-output" | "sandbox"; readonly models: readonly []; readonly checkedAt: string };
+
+/**
+ * List the models the agent's own trusted `agy` offers: only on the
+ * operator's explicit request, never on reads or config parsing. Runs the
+ * configured (or PATH) executable with the single fixed argument `models`,
+ * a minimal environment, an empty private working folder and this agent's
+ * sandbox when it is on; bounded in time and output, stderr discarded. Every
+ * row is untrusted display data: discovery approves nothing.
+ */
+export async function discoverAntigravityModels(config: MonoAgentConfig, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): Promise<AntigravityModelDiscovery> {
+  const checkedAt = () => now().toISOString();
+  const unavailable = (reason: Extract<AntigravityModelDiscovery, { status: "unavailable" }>["reason"]): AntigravityModelDiscovery => ({ status: "unavailable", reason, models: [], checkedAt: checkedAt() });
+  let executable;
+  try { executable = await resolveExecutable(config.subagents?.antigravity?.command, env); } catch { return unavailable("not-found"); }
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const scratch = await mkdtemp(join(await realpath(tmpdir()), "mono-agent-agy-models-"));
+  try {
+    const policy = config.sandbox?.mode === "native" ? config.sandbox : undefined;
+    let prepared;
+    try {
+      prepared = await prepareSandboxedCommand({ ...(policy === undefined ? {} : { policy }), command: { command: executable.path, args: ["models"], cwd: scratch, env: minimalEnvironment(env) } });
+    } catch { return unavailable("sandbox"); }
+    if ((policy !== undefined && !prepared.sandboxed) || prepared.separateProcessGroup === true) { await prepared.cleanup?.(); return unavailable("sandbox"); }
+    let stdout = "";
+    let bytes = 0;
+    let oversized = false;
+    const handle = startPreparedProcess({ command: prepared.command, args: [...prepared.args], cwd: prepared.cwd,
+      env: Object.fromEntries(Object.entries(prepared.env ?? minimalEnvironment(env)).filter((entry): entry is [string, string] => typeof entry[1] === "string")) },
+    { timeoutMs: DISCOVERY_TIMEOUT_MS, outputMode: "stream", waitForProcessGroup: true, exactEnvironment: true,
+      onStdout: (chunk) => { bytes += chunk.length; if (bytes > DISCOVERY_STDOUT_BYTES) { oversized = true; handle.cancel(); } else stdout += chunk.toString("utf8"); },
+      onStderr: () => undefined });
+    await handle.release().catch(() => handle.cancel());
+    const outcome = await handle.completion;
+    if (outcome.groupExitConfirmed !== false) await prepared.cleanup?.();
+    if (outcome.timedOut) return unavailable("timeout");
+    if (oversized) return unavailable("invalid-output");
+    if (outcome.spawnError || outcome.code !== 0) return unavailable("failed");
+    const models = parseAntigravityModelList(stdout);
+    return models === undefined ? unavailable("invalid-output") : { status: "ok", models, checkedAt: checkedAt() };
+  } finally {
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** `agy models` rows: an exact model ID, a tab, a display label. Anything else makes the whole list untrusted. */
+export function parseAntigravityModelList(stdout: string): { readonly id: string; readonly label?: string }[] | undefined {
+  const rows = stdout.split("\n").map((line) => line.replace(/\r$/u, "")).filter((line) => line.trim().length > 0);
+  if (rows.length > DISCOVERY_MAX_MODELS) return undefined;
+  const seen = new Set<string>();
+  const models: { id: string; label?: string }[] = [];
+  for (const row of rows) {
+    const [id, ...rest] = row.split("\t");
+    if (id === undefined || !ANTIGRAVITY_MODEL_ID_RE.test(id) || seen.has(id)) return undefined;
+    seen.add(id);
+    const label = rest.join(" ").replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/gu, " ").trim().slice(0, 80);
+    models.push({ id, ...(label.length === 0 ? {} : { label }) });
+  }
+  return models;
 }

@@ -618,3 +618,27 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     expect(JSON.stringify(f.events)).not.toContain("secret-path");
   });
 });
+
+describe("Antigravity CLI model discovery", () => {
+  it("lists the agent's own agy models only through the fixed command, as untrusted rows, and reports failures as unavailable", async () => {
+    const { discoverAntigravityModels, parseAntigravityModelList } = await import("../subagents/antigravity-cli.js");
+    const f = await setup();
+    const found = await discoverAntigravityModels(f.config, f.env);
+    expect(found).toMatchObject({ status: "ok", models: [{ id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (low)" }, { id: "gemini-4-hydrogen-medium" }, { id: "gemini-4-hydrogen-high" }, { id: "gemini-4-hydrogen-xhigh" }] });
+    const [start] = await f.starts();
+    expect(start.argv).toEqual(["models"]);
+    expect(start.envKeys.filter((key: string) => !key.startsWith("__CF_"))).toEqual(["HOME", "NO_COLOR", "PATH", "TERM"]);
+    // An empty private folder, removed afterwards; never the workspace.
+    expect(start.cwd).toMatch(/mono-agent-agy-models-/u);
+    await expect(readFile(resolve(start.cwd, "x")).catch((error) => error.code)).resolves.toBe("ENOENT");
+    await f.scenario({ modelsOutput: "--model evil\tInjected\n" });
+    expect(await discoverAntigravityModels(f.config, f.env)).toMatchObject({ status: "unavailable", reason: "invalid-output", models: [] });
+    await f.scenario({ modelsExit: 3 });
+    expect(await discoverAntigravityModels(f.config, f.env)).toMatchObject({ status: "unavailable", reason: "failed" });
+    const missing = resolveJsonMonoAgentConfig({ cwd: f.root, json: { runtime: { model: "openai-codex:gpt-5.5", workspace: f.work }, context: { identityPath: "IDENTITY.md" },
+      subagents: { enabled: true, antigravity: { command: "/nonexistent/fictional/agy" } } } as never });
+    expect(await discoverAntigravityModels(missing, f.env)).toMatchObject({ status: "unavailable", reason: "not-found" });
+    expect(parseAntigravityModelList("a-model\tLabel \u0007 with  space\n\nb.model\n")).toEqual([{ id: "a-model", label: "Label with space" }, { id: "b.model" }]);
+    expect(parseAntigravityModelList("dup\nx\ndup\n")).toBeUndefined();
+  });
+});

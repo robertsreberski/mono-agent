@@ -348,6 +348,11 @@ it("saves shared Antigravity CLI model choices once, discloses skipped permissio
   const text = await f.text();
   expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: saved.models[0]!.handle, cells: {} }] }])).toMatchObject({ kind: "blocked" });
   expect(await f.text()).toBe(text);
+  // Discovery is an explicit action bound to this process; with no agy here it says so and changes nothing.
+  const { process: identity } = await f.service.v2.read("delegation");
+  expect(await f.service.v2.antigravityModels!({ version: 2, process: identity })).toMatchObject({ version: 2, status: "unavailable", reason: "not-found", models: [] });
+  await expect(f.service.v2.antigravityModels!({ version: 2, process: { ...identity, pid: identity.pid + 1 } })).rejects.toThrow();
+  expect(await f.text()).toBe(text);
   // An earlier console sees the shared choices as opaque too.
   expect(parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true })).fields.find((field) => field.id === "subagents.models"))
     .toMatchObject({ unavailable: { code: "opaque-value" } });

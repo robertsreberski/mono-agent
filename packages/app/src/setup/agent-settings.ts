@@ -31,7 +31,7 @@ import {
   type MutableJson,
 } from "./agent-settings-registry.js";
 import { saveAndRestartManagedSettings, type ManagedSettingsRestartWorker } from "./managed-settings-restart.js";
-import { SETTINGS_V2_CREDENTIAL_CHANNELS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_GROUPS, SETTINGS_V2_RESPONSE_BYTES, isSettingsV2Listener, parseSettingsV2PreviewInput,
+import { SETTINGS_V2_CREDENTIAL_CHANNELS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_GROUPS, SETTINGS_V2_RESPONSE_BYTES, isSettingsV2Listener, parseSettingsV2PreviewInput, parseSettingsV2AntigravityModelsInput,
   parseSettingsV2SaveInput, parseSettingsV2RestartInput, type SettingsV2Edit, type SettingsV2Effect, type SettingsV2Group, type SettingsV2ReadOptions,
   type SettingsV2Intent, type SettingsV2Issue, type SettingsV2Preview, type SettingsV2Sandbox, type SettingsV2Service, type SettingsV2Listener, type SettingsV2ListenerProjection,
 } from "@mono-agent/channel-operator";
@@ -40,6 +40,7 @@ import { evaluateSettingsInverse, evaluateSettingsPolicy, parseSettingsDocument,
 import { canonicalProviderRows } from "./settings-provider-rows.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
 import type { ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
+import { discoverAntigravityModels } from "../subagents/antigravity-cli.js";
 import { antigravityEditRefused, helpersBackgroundProjection, helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "./settings-helpers.js";
 import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settings-channel-policy.js";
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
@@ -110,6 +111,8 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
     readonly toolNames?: () => readonly string[] | undefined;
   };
   readonly managedRestart?: { readonly worker: ManagedSettingsRestartWorker; readonly sourceId: string };
+  /** Tests only: stands in for the agent's own `agy models`. */
+  readonly discoverAntigravityModels?: typeof discoverAntigravityModels;
 }
 
 interface ReviewedV2 extends Omit<Reviewed, "intent"> {
@@ -834,6 +837,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         return result;
       } finally { busy = false; }
     }),
+    // The operator's explicit refresh only: runs this agent's own trusted agy with the fixed argument `models`.
+    antigravityModels: async (raw: unknown) => {
+      const request = parseSettingsV2AntigravityModelsInput(raw);
+      identity(request);
+      return { ...v2Envelope, ...await (input.discoverAntigravityModels ?? discoverAntigravityModels)(input.loaded, input.env) };
+    },
     save: (raw) => sanitized("save", async () => {
       const request = parseSettingsV2SaveInput(raw);
       identity(request);

@@ -2712,6 +2712,18 @@ export class WebService {
     return result;
   }
 
+  /** Explicit operator refresh of the Antigravity CLI models the agent's own agy lists; same identity fences as settings. */
+  async antigravityModelsV2(sourceId: string, input: import("@mono-agent/channel-operator/client").SettingsV2AntigravityModelsInput) {
+    const agent = this.store.getAgent(sourceId), connection = this.connections.get(sourceId);
+    const error = (code: keyof typeof AGENT_SETTINGS_ERRORS): never => { const [status, message] = AGENT_SETTINGS_ERRORS[code]; throw new WebConsoleError(code, message, status); };
+    if (agent === undefined) return error("agent_settings_unavailable");
+    if (agent.status !== "online" || connection === undefined || !(connection.info.agentSettingsV2Groups ?? []).includes("delegation")) return error("agent_settings_conflict");
+    if (agent.generation !== connection.processGeneration || connection.pid === undefined || input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt) return error("agent_settings_conflict");
+    const result = await connection.client.antigravityModelsV2(input);
+    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt) return error("agent_settings_conflict");
+    return result;
+  }
+
   async settingsV2(sourceId: string, ...call: SettingsV2Call) {
     const [operation, input, folders, helpers, antigravity] = call;
     const agent = this.store.getAgent(sourceId), connection = this.connections.get(sourceId);

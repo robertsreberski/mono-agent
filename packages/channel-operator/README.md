@@ -630,6 +630,7 @@ RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
 SETTINGS_V2_ANTIGRAVITY_HEADER
 SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE
+SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
@@ -652,6 +653,8 @@ SETTINGS_V2_RESPONSE_BYTES
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
+SettingsV2AntigravityModels
+SettingsV2AntigravityModelsInput
 SettingsV2BackgroundLimits
 SettingsV2BackgroundProjection
 SettingsV2Capability
@@ -757,6 +760,8 @@ parseCredentialRequest
 parseCredentialSaveRequest
 parseCredentialSaved
 parseCredentialSnapshot
+parseSettingsV2AntigravityModels
+parseSettingsV2AntigravityModelsInput
 parseSettingsV2Edit
 parseSettingsV2Effects
 parseSettingsV2Group
@@ -864,6 +869,7 @@ MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
 SETTINGS_V2_ANTIGRAVITY_HEADER
 SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE
+SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
@@ -886,6 +892,8 @@ SETTINGS_V2_RESPONSE_BYTES
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
+SettingsV2AntigravityModels
+SettingsV2AntigravityModelsInput
 SettingsV2BackgroundLimits
 SettingsV2BackgroundProjection
 SettingsV2Capability
@@ -968,6 +976,8 @@ parseCredentialRequest
 parseCredentialSaveRequest
 parseCredentialSaved
 parseCredentialSnapshot
+parseSettingsV2AntigravityModels
+parseSettingsV2AntigravityModelsInput
 parseSettingsV2Edit
 parseSettingsV2Effects
 parseSettingsV2Group

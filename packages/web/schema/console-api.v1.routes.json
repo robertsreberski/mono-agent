@@ -419,6 +419,17 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/agents/:id/agent-settings/v2/antigravity-models",
+      "requestType": "ApiSettingsV2AntigravityModelsInput",
+      "responseType": "ApiSettingsV2AntigravityModels",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/agents/:id/agent-settings/v2/save-and-restart",
       "requestType": "ApiManagedSettingsV2Save",
       "responseType": "ApiManagedSettingsStatus",

@@ -340,6 +340,7 @@ AGENT_MESSAGE_SENDER_LABEL_MAX_CHARS
 AGENT_PRECEDING_MESSAGES_MAX_COUNT
 AGENT_PRECEDING_MESSAGES_MAX_TOTAL_BYTES
 AGENT_PRECEDING_MESSAGE_MAX_TEXT_BYTES
+ANTIGRAVITY_MODEL_ID
 AgentAttachment
 AgentCompactionAccounting
 AgentCompactionPreview
@@ -557,6 +558,8 @@ SettingsJsonValue
 USAGE_HISTORY_RETENTION_DAYS
 UsageHistoryRange
 agentAttachmentKindFromMimeType
+antigravityModelVariant
+antigravityVariantId
 appendReplyPartFallback
 assertAgentContinuationOriginContext
 assertMatchingReplyAttachment

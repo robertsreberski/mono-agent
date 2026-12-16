@@ -2622,6 +2622,36 @@
       }
     },
     {
+      "name": "settings-v2-antigravity-models-input",
+      "type": "ApiSettingsV2AntigravityModelsInput",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "settings-v2-antigravity-models",
+      "type": "ApiSettingsV2AntigravityModels",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "status": "ok",
+        "models": [
+          {
+            "id": "example-model-1",
+            "label": "Example model"
+          }
+        ],
+        "checkedAt": "2026-01-02T03:04:05.000Z"
+      }
+    },
+    {
       "name": "settings-v2-save-and-restart",
       "type": "ApiManagedSettingsV2Save",
       "value": {

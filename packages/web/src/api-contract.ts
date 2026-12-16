@@ -1,4 +1,4 @@
-import type { SettingsV2EndpointProjection, SettingsV2EndpointRow, SettingsV2CronControl, SettingsV2CronDestination, SettingsV2CronProjection, SettingsV2CronRoute, SettingsV2CronRow, SettingsV2CronSchedule, SettingsV2CronTarget, SettingsV2ListenerEffect, SettingsV2ListenerIntent, SettingsV2ListenerProjection } from "@mono-agent/channel-operator/client";
+import type { SettingsV2AntigravityModels, SettingsV2AntigravityModelsInput, SettingsV2EndpointProjection, SettingsV2EndpointRow, SettingsV2CronControl, SettingsV2CronDestination, SettingsV2CronProjection, SettingsV2CronRoute, SettingsV2CronRow, SettingsV2CronSchedule, SettingsV2CronTarget, SettingsV2ListenerEffect, SettingsV2ListenerIntent, SettingsV2ListenerProjection } from "@mono-agent/channel-operator/client";
 import type * as C from "@mono-agent/contracts";
 import type * as M from "./managed-settings.js";
 import type * as W from "./contracts.js";
@@ -50,6 +50,8 @@ export interface WebApiDtos {
   readonly ApiSettingsV2Preview: W.SettingsV2Preview;
   readonly ApiSettingsV2SaveInput: W.SettingsV2SaveInput;
   readonly ApiSettingsV2Saved: W.SettingsV2Saved;
+  readonly ApiSettingsV2AntigravityModelsInput: SettingsV2AntigravityModelsInput;
+  readonly ApiSettingsV2AntigravityModels: SettingsV2AntigravityModels;
   readonly ApiManagedSettingsV2Save: M.SettingsV2SaveRequest;
   readonly ApiManagedSettingsV2RestoreInput: { readonly confirmed: true; readonly receipt: string; readonly groups?: readonly W.SettingsV2Group[] };
   readonly ApiManagedSettingsV2RestorePreviewInput: { readonly groups?: readonly W.SettingsV2Group[] };

@@ -4887,7 +4887,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7947-7979-src_api-contract.ts-7921-7980-src_api-contract.ts-7906-7980-src_api-contract.ts-7904-7982-src_api-contract.ts-7872-7983-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8164-8196-src_api-contract.ts-8138-8197-src_api-contract.ts-8123-8197-src_api-contract.ts-8121-8199-src_api-contract.ts-8089-8200-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
         }
       },
       "required": [
@@ -5128,7 +5128,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6204-6234-src_api-contract.ts-6179-6235-src_api-contract.ts-6147-6236-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6421-6451-src_api-contract.ts-6396-6452-src_api-contract.ts-6364-6453-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5152,7 +5152,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6108-6145-src_api-contract.ts-6083-6146-src_api-contract.ts-6054-6147-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6325-6362-src_api-contract.ts-6300-6363-src_api-contract.ts-6271-6364-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5475,7 +5475,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8139-8168-src_api-contract.ts-8113-8169-src_api-contract.ts-8098-8169-src_api-contract.ts-8096-8171-src_api-contract.ts-8068-8172-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8356-8385-src_api-contract.ts-8330-8386-src_api-contract.ts-8315-8386-src_api-contract.ts-8313-8388-src_api-contract.ts-8285-8389-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
         }
       },
       "required": [
@@ -5878,6 +5878,12 @@
       ],
       "additionalProperties": false
     },
+    "ApiSettingsV2AntigravityModels": {
+      "$ref": "#/definitions/SettingsV2AntigravityModels"
+    },
+    "ApiSettingsV2AntigravityModelsInput": {
+      "$ref": "#/definitions/SettingsV2AntigravityModelsInput"
+    },
     "ApiSettingsV2Cron": {
       "$ref": "#/definitions/SettingsV2CronProjection"
     },
@@ -6065,7 +6071,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7435-7479-src_api-contract.ts-7409-7480-src_api-contract.ts-7394-7480-src_api-contract.ts-7392-7482-src_api-contract.ts-7368-7483-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7652-7696-src_api-contract.ts-7626-7697-src_api-contract.ts-7611-7697-src_api-contract.ts-7609-7699-src_api-contract.ts-7585-7700-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
         }
       },
       "required": [
@@ -7452,7 +7458,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7435-7479-src_api-contract.ts-7409-7480-src_api-contract.ts-7394-7480-src_api-contract.ts-7392-7482-src_api-contract.ts-7368-7483-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7652-7696-src_api-contract.ts-7626-7697-src_api-contract.ts-7611-7697-src_api-contract.ts-7609-7699-src_api-contract.ts-7585-7700-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
       "anyOf": [
         {
           "type": "object",
@@ -7620,7 +7626,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7947-7979-src_api-contract.ts-7921-7980-src_api-contract.ts-7906-7980-src_api-contract.ts-7904-7982-src_api-contract.ts-7872-7983-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8164-8196-src_api-contract.ts-8138-8197-src_api-contract.ts-8123-8197-src_api-contract.ts-8121-8199-src_api-contract.ts-8089-8200-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7668,7 +7674,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8139-8168-src_api-contract.ts-8113-8169-src_api-contract.ts-8098-8169-src_api-contract.ts-8096-8171-src_api-contract.ts-8068-8172-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8356-8385-src_api-contract.ts-8330-8386-src_api-contract.ts-8315-8386-src_api-contract.ts-8313-8388-src_api-contract.ts-8285-8389-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
       "type": "object",
       "properties": {
         "type": {
@@ -10012,6 +10018,69 @@
         "durable-env-unavailable"
       ]
     },
+    "SettingsV2AntigravityModels": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "not-found",
+            "failed",
+            "timeout",
+            "invalid-output",
+            "sandbox"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "checkedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "checkedAt",
+        "models",
+        "process",
+        "status",
+        "version"
+      ],
+      "additionalProperties": false,
+      "description": "What `agy models` listed, as untrusted display data: discovery is never an approval, and nothing is saved until the operator adds a model and saves."
+    },
+    "SettingsV2AntigravityModelsInput": {
+      "$ref": "#/definitions/SettingsV2Envelope",
+      "description": "An explicit, operator-only request to list the models the agent's own trusted `agy` offers."
+    },
     "SettingsV2BackgroundProjection": {
       "type": "object",
       "properties": {
@@ -10880,6 +10949,7 @@
         "delegation-expanded",
         "child-lifetime-expanded",
         "antigravity-cli",
+        "antigravity-skip-permissions",
         "tools-expanded",
         "desktop-enabled",
         "mcp-exposure",
@@ -11101,6 +11171,23 @@
         "legacy",
         "builtin"
       ]
+    },
+    "SettingsV2Envelope": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        }
+      },
+      "required": [
+        "version",
+        "process"
+      ],
+      "additionalProperties": false
     },
     "SettingsV2Field": {
       "type": "string",
@@ -14663,7 +14750,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6108-6145-src_api-contract.ts-6083-6146-src_api-contract.ts-6054-6147-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6325-6362-src_api-contract.ts-6300-6363-src_api-contract.ts-6271-6364-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
       "anyOf": [
         {
           "type": "object",
@@ -14714,7 +14801,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6204-6234-src_api-contract.ts-6179-6235-src_api-contract.ts-6147-6236-src_api-contract.ts-495-12602-src_api-contract.ts-0-12603>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6421-6451-src_api-contract.ts-6396-6452-src_api-contract.ts-6364-6453-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
       "anyOf": [
         {
           "type": "object",

@@ -4,7 +4,7 @@ import {
   AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2Groups, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
   SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2WatchdogView, type SettingsV2Group,
-  SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, SETTINGS_V2_HELPERS_HEADER, settingsV2HelpersNegotiated, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated,
+  SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, SETTINGS_V2_HELPERS_HEADER, settingsV2HelpersNegotiated, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated, parseSettingsV2AntigravityModelsInput,
   isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
 import type { WebService } from "./service.js";
@@ -159,6 +159,13 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
       : wantsHelpers(req) ? service.settingsV2(source, "preview", input, wantsFolders(req), true)
       : wantsFolders(req) ? service.settingsV2(source, "preview", input, true) : service.settingsV2(source, "preview", input));
     return "effects" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
+  }, true), parseErrorV2);
+  // An explicit operator action, never a read: lists the agent's own agy models; adding one is a separate reviewed save.
+  app.post("/api/v1/agents/:id/agent-settings/v2/antigravity-models", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
+    if (!wantsAntigravity(req)) return unsupported();
+    const input = parseSettingsV2AntigravityModelsInput(req.body);
+    req.body = undefined;
+    return await service.antigravityModelsV2(source, input);
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/save", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
     const input = parseSettingsV2SaveInput(req.body);

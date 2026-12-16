@@ -460,8 +460,44 @@ export interface SettingsV2ReadOptions {
   /** The caller negotiated Antigravity CLI profile cells. */
   readonly antigravity?: boolean;
 }
+/** An explicit, operator-only request to list the models the agent's own trusted `agy` offers. */
+export type SettingsV2AntigravityModelsInput = SettingsV2Envelope;
+export const SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS = ["not-found", "failed", "timeout", "invalid-output", "sandbox"] as const;
+/**
+ * What `agy models` listed, as untrusted display data: discovery is never an
+ * approval, and nothing is saved until the operator adds a model and saves.
+ */
+export interface SettingsV2AntigravityModels extends SettingsV2Envelope {
+  readonly status: "ok" | "unavailable";
+  readonly reason?: typeof SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS[number];
+  readonly models: readonly { readonly id: string; readonly label?: string }[];
+  readonly checkedAt: string;
+}
+export function parseSettingsV2AntigravityModelsInput(raw: unknown): SettingsV2AntigravityModelsInput {
+  const r = object(raw, ["version", "process"]);
+  if (r.version !== 2) return invalid();
+  return { version: 2, process: processOf({ ...r, version: 2, revision: "a".repeat(64) }) };
+}
+export function parseSettingsV2AntigravityModels(raw: unknown): SettingsV2AntigravityModels {
+  const r = object(raw, ["version", "process", "status", "reason", "models", "checkedAt"]);
+  if (r.version !== 2) return invalid();
+  const status = choice(r.status, ["ok", "unavailable"] as const);
+  if ((r.reason !== undefined) !== (status === "unavailable")) return invalid();
+  const models = entries(r.models, 64).map((value) => {
+    const row = object(value, ["id", "label"]);
+    if (typeof row.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(row.id)) return invalid();
+    return { id: row.id, ...(row.label === undefined ? {} : { label: text(row.label, 80) }) };
+  });
+  distinct(models.map(({ id }) => id));
+  if (status === "unavailable" && models.length > 0) return invalid();
+  if (typeof r.checkedAt !== "string" || !Number.isFinite(Date.parse(r.checkedAt))) return invalid();
+  return { version: 2, process: processOf({ ...r, revision: "a".repeat(64) }), status, ...(r.reason === undefined ? {} : { reason: choice(r.reason, SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS) }),
+    models, checkedAt: r.checkedAt };
+}
 export interface SettingsV2Service {
   readonly groups: readonly SettingsV2Group[];
+  /** Explicit operator action only: run the agent's own `agy models`. Absent on agents without Antigravity CLI profiles support. */
+  antigravityModels?(input: SettingsV2AntigravityModelsInput): Promise<SettingsV2AntigravityModels>;
   read(group: SettingsV2Group, options?: SettingsV2ReadOptions): Promise<SettingsV2Snapshot>;
   preview(input: SettingsV2PreviewInput, options?: Pick<SettingsV2ReadOptions, "antigravity">): Promise<SettingsV2Preview>;
   save(input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
