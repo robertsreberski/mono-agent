@@ -340,6 +340,7 @@ AGENT_MESSAGE_SENDER_LABEL_MAX_CHARS
 AGENT_PRECEDING_MESSAGES_MAX_COUNT
 AGENT_PRECEDING_MESSAGES_MAX_TOTAL_BYTES
 AGENT_PRECEDING_MESSAGE_MAX_TEXT_BYTES
+ANTIGRAVITY_EFFORT_ORDER
 ANTIGRAVITY_MODEL_ID
 AgentAttachment
 AgentCompactionAccounting
@@ -395,6 +396,8 @@ AgentSurface
 AgentSurfaceMessageBudget
 AgentToolEnvironment
 AgentUpkeepAccounting
+AntigravityChoiceShape
+AntigravityListedModel
 BoundedHttpResponseWriter
 BufferedMessageStream
 BuildIdentity
@@ -558,6 +561,11 @@ SettingsJsonValue
 USAGE_HISTORY_RETENTION_DAYS
 UsageHistoryRange
 agentAttachmentKindFromMimeType
+antigravityChoiceAllows
+antigravityChoiceEfforts
+antigravityChoiceModel
+antigravityDisplayModel
+antigravityEffortOf
 antigravityModelVariant
 antigravityVariantId
 appendReplyPartFallback
@@ -582,6 +590,7 @@ formatLiveInputActivityLine
 formatProviderUsageLead
 forwardUpkeepAccounting
 generateBearerToken
+groupAntigravityModels
 hostForUrl
 isAgentCompactionAccounting
 isAgentContextForkRequest
