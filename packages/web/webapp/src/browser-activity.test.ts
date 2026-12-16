@@ -179,6 +179,16 @@ describe("browser step purpose", () => {
     expect(browserIntent("Checking shipping options", undefined)).toBeUndefined();
   });
 
+  it("withholds the purpose if a malformed escape hides a private URL word", () => {
+    const from = (url: string) => browserPrivateTokens([browser("b1", { action: "open", url })]);
+    const valid = from("https://shop.example/?q=%63art&rate=10%25");
+    expect(browserIntent("Checking cart", valid)).toBeUndefined();
+    expect(browserIntent("Checking delivery", valid)).toBe("Checking delivery");
+    const malformed = from("https://shop.example/?q=%63art&rate=10%");
+    expect(browserIntent("Checking cart", malformed)).toBeUndefined();
+    expect(malformed).toBeUndefined();
+  });
+
   it("collects tokens from every Browser call and refuses when it cannot see them all", () => {
     const others = [
       { type: "tool-call", toolCallId: "x", toolName: "Bash", args: { command: "echo unrelated" } },

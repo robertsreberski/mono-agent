@@ -53,19 +53,21 @@ const PLURALS = new Set(NOUNS.flatMap(noun => [`${noun}s`, `${noun}es`]));
 /** Invisible, control and direction-changing characters. */
 const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/gu;
 
-const tokens = (value: string): string[] => value.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(token => token.length > 0);
+const tokens = (value: string): string[] => value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(token => token.length > 0);
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
 /** An address's path, query and fragment, the parts of it a purpose has no reason to repeat. */
-function addressTail(value: string): string {
-  let tail = value;
+function addressTail(value: string): string | undefined {
   try {
     const url = new URL(value);
-    tail = `${url.pathname} ${url.search} ${url.hash}`;
-  } catch { /* not an address: every part of it counts */ }
-  try { return decodeURIComponent(tail.replace(/\+/gu, " ")); } catch { return tail; }
+    const tail = `${url.pathname} ${url.search} ${url.hash}`;
+    return decodeURIComponent(tail.replace(/\+/gu, " "));
+  } catch {
+    // One bad escape can prevent decoding a private word elsewhere in the URL.
+    return undefined;
+  }
 }
 
 type BrowserArgsPart = { readonly toolName?: unknown; readonly args?: unknown; readonly argsTruncated?: unknown };
@@ -92,7 +94,9 @@ export function browserPrivateTokens(parts: Iterable<BrowserArgsPart>): Readonly
     }
     if (args.url !== undefined) {
       if (typeof args.url !== "string") return undefined;
-      for (const token of tokens(addressTail(args.url))) found.add(token);
+      const tail = addressTail(args.url);
+      if (tail === undefined) return undefined;
+      for (const token of tokens(tail)) found.add(token);
     }
   }
   return found;
