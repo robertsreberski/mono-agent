@@ -303,12 +303,23 @@
 .cap-trigger-folder .settings-row-note > p + p { margin-top: var(--settings-space-1); }
 
 /* ---- 5. Draft bar, recovery, apply status ------------------------------- */
-/* The bar is a card docked over the page, like the composer. Its dock owns
-   everything from the card down to the edge of the page: rows scroll out of
-   sight behind it instead of showing through under the card. Above it they
-   fade, so no row is cut by a hard line. */
-.cap-savebar-dock { position: sticky; bottom: calc(-1 * var(--settings-content-end)); z-index: 3; margin: var(--settings-space-1) -8px calc(-1 * var(--settings-content-end)); padding: 0 8px max(var(--settings-space-4), env(safe-area-inset-bottom)); background: var(--panel); }
-.cap-savebar-dock::before { content: ""; position: absolute; inset: auto 0 100%; height: 24px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
+/* The bar is a card docked over the page, like the composer. Wherever it is
+   placed it stays in the flow: it takes its own height and nothing more, and
+   sticks 12px above the bottom of whatever contains it. */
+.cap-savebar-dock { position: sticky; bottom: var(--settings-space-3); z-index: 3; margin-top: var(--settings-space-1); }
+/* Only when the bar ends its page (nothing follows it, nor any block it sits
+   in, up to the page column) does its dock reach through the page's end
+   padding to the edge. Then it owns everything from the card down: rows scroll
+   out of sight behind it instead of showing through under the card, and fade
+   above it so none is cut by a hard line. A bar with more page after it
+   (Providers: Refresh usage and Check access follow the draft bar) must not
+   take that room, so the test is structural and fails safe: any following
+   element keeps the bar in the flow. */
+.cap-savebar-dock:not(:has(~ *)):not(.settings-pane :has(~ *) .cap-savebar-dock) {
+  bottom: calc(-1 * var(--settings-content-end)); margin-inline: -8px; margin-bottom: calc(-1 * var(--settings-content-end));
+  padding: 0 8px max(var(--settings-space-4), env(safe-area-inset-bottom)); background: var(--panel);
+}
+.cap-savebar-dock:not(:has(~ *)):not(.settings-pane :has(~ *) .cap-savebar-dock)::before { content: ""; position: absolute; inset: auto 0 100%; height: 24px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
 .cap-savebar { position: relative; }
 /* Which sections changed: supporting detail that takes the room left over and never pushes the count or the actions. */
 .cap-save-branches { flex: 1 1 0; min-width: 0; contain: inline-size; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

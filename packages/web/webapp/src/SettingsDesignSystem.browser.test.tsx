@@ -350,10 +350,35 @@ describe("subagents: overview, setup, profile sheet and review", () => {
     const shortcut = screen.getByRole("button", { name: "Set up background…" });
     expect(shortcut.getBoundingClientRect().height).toBe(controlHeight());
     expect(shortcut.scrollWidth).toBeLessThanOrEqual(shortcut.clientWidth + 1);
+    // In a pane as narrow as a phone the summary is four short rows, so the profiles start within the first screen.
+    const summary = document.querySelector<HTMLElement>(".sa-summary")!;
+    const tiles = Array.from(summary.querySelectorAll<HTMLElement>(":scope > .sa-tile"));
+    const turnOff = screen.getByRole("button", { name: "Turn off" });
+    if (document.querySelector(".settings-screen")!.clientWidth <= 440) {
+      expect(new Set(tiles.map((tile) => Math.round(tile.getBoundingClientRect().left))).size).toBe(1);
+      // Turn off sits at the trailing edge of the Delegation row, beside its text and inside the row: no band of its own.
+      const row = tiles[0]!.getBoundingClientRect(), action = turnOff.getBoundingClientRect(), value = tiles[0]!.querySelector(".sa-tile-value")!.getBoundingClientRect();
+      expect(action.right).toBeGreaterThan(row.right - 20);
+      expect(action.top).toBeGreaterThanOrEqual(row.top);
+      expect(action.bottom).toBeLessThanOrEqual(row.bottom);
+      expect(action.top).toBeLessThan(value.bottom);
+      for (const text of tiles[0]!.querySelectorAll(".sa-tile-label, .sa-tile-value, .sa-tile-note")) expect(text.getBoundingClientRect().right, text.textContent ?? "").toBeLessThanOrEqual(action.left);
+      expect(row.height).toBeLessThanOrEqual(coarse() ? 96 : 80);
+      // A facts list: every label starts the row and every value starts in the same column, on the label's line.
+      const labels = tiles.map((tile) => tile.querySelector(".sa-tile-label")!.getBoundingClientRect()), values = tiles.map((tile) => tile.querySelector(".sa-tile-value")!.getBoundingClientRect());
+      expect(new Set(values.map((value) => Math.round(value.left))).size).toBe(1);
+      labels.forEach((label, index) => { expect(label.right).toBeLessThanOrEqual(values[index]!.left); expect(label.top).toBeLessThan(values[index]!.bottom); expect(label.bottom).toBeGreaterThan(values[index]!.top); });
+      // On a 390 × 844 phone the heading and the first profile are in view without scrolling.
+      if (width === 390) {
+        const port = document.querySelector(".settings-content")!.getBoundingClientRect();
+        expect(screen.getByRole("heading", { name: "Profiles" }).getBoundingClientRect().top - port.top, "Profiles heading below the top of the page").toBeLessThanOrEqual(coarse() ? 460 : 420);
+        expect(document.querySelector(".sa-profile")!.getBoundingClientRect().bottom).toBeLessThanOrEqual(844);
+      }
+    } else expect(turnOff.getBoundingClientRect().top).toBeGreaterThanOrEqual(tiles[0]!.querySelector(".sa-tile-note")!.getBoundingClientRect().bottom);
     await commands.emulateColorScheme("dark");
-    await shot("subagents-overview", width, "dark");
+    await shot("subagents-overview", width, "dark", true);
     await commands.emulateColorScheme("light");
-    await shot("subagents-overview", width, "light");
+    await shot("subagents-overview", width, "light", true);
     // Setup: the background disclosure, opened from the summary.
     await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
     const setup = document.getElementById("subagents-background")!.closest("details")!;
@@ -444,6 +469,12 @@ describe("subagents: overview, setup, profile sheet and review", () => {
     await shot("subagents-profile-sheet-edited", width, "dark", true);
     await commands.emulateColorScheme("light");
     await shot("subagents-profile-sheet-edited", width, "light", true);
+    // Back on the page, the edit's unsaved bar ends the page: it docks to the edge as it does in Capabilities.
+    await userEvent.click(within(foot).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "researcher" })).not.toBeInTheDocument());
+    const bar = await screen.findByRole("region", { name: "Unsaved changes" });
+    document.querySelector<HTMLElement>(".settings-content")!.scrollTop = 0;
+    expectSaveBar(bar, /^1 unsaved change/u);
   });
 });
 

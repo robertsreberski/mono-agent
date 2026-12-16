@@ -1,6 +1,6 @@
 import { fixtureSettings } from "../../test/agent-settings-fixture";
 import { parseSettingsV2PreviewInput, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { agent } from "../../test/fixtures";
@@ -280,6 +280,80 @@ it.runIf(touch)("dismisses the picker on an outside tap without activating the u
   expect(navigate).not.toHaveBeenCalled();
   await commands.tapAboutAgentRow();
   expect(navigate).toHaveBeenCalledExactlyOnceWith("agent-about");
+});
+
+// The provider draft bar is not the end of its page: Refresh usage and Check
+// access follow it. It must sit in the flow like any other row and leave both
+// actions whole, where the page starts and wherever it is scrolled to.
+it.each([844, 520])("keeps a pending provider draft bar clear of Refresh usage and Check access (viewport height %i)", async (height) => {
+  const width = touch ? 390 : 1200;
+  await commands.prepareCapabilityScreenshots(true);
+  await commands.emulateReducedMotion("reduce");
+  await page.viewport(width, height);
+  const snapshot = { ...fixtureSettings(), eligibleProviders: ["openai-codex"] };
+  const { revision, process } = snapshot;
+  const saved: readonly SettingsV2Row[] = [{ handle: "1".repeat(64), cells: { id: "harbor" }, credentialBound: true, opaque: true }];
+  store.selectedAgent = { ...store.selectedAgent!, generation: "first", agentSettingsVersion: 1, agentSettingsV2Groups: ["providers"] };
+  mocks.agentSettings.mockResolvedValue(snapshot);
+  mocks.agentSettingsV2.mockImplementation(async () => ({ version: 2, group: "providers", revision, process, fields: [{ id: "providers", saved: { state: "value", value: saved } }] }));
+  mocks.detectLocalProviders.mockResolvedValue({ revision, process, ollama: "detected", lmstudio: "empty" });
+  render(<AgentSettingsScreen section="providers" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+  fireEvent.click(await screen.findByRole("button", { name: /GitHub Copilot GitHub device code/ }));
+  const bar = await screen.findByRole("region", { name: "Unsaved changes" });
+  const dock = bar.closest<HTMLElement>(".cap-savebar-dock")!;
+  const scroller = dock.closest<HTMLElement>(".settings-content")!;
+  const actions = [await screen.findByRole("button", { name: "Refresh usage" }), screen.getByRole("button", { name: "Check access" })];
+  for (const action of actions) expect(action).toBeEnabled();
+  // The bar is followed by more of the page, so it is laid out before it.
+  expect(dock.compareDocumentPosition(actions[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  const check = (where: string) => {
+    const frame = dock.getBoundingClientRect(), card = bar.getBoundingClientRect(), port = scroller.getBoundingClientRect();
+    for (const action of actions) {
+      const name = `${action.getAttribute("aria-label")} ${where}`;
+      // Its touch slot on a phone, its drawn box with a mouse.
+      const target = (touch ? action.closest<HTMLElement>(".settings-hit")! : action).getBoundingClientRect();
+      if (touch) expect(target.height, name).toBeGreaterThanOrEqual(44);
+      expect(overlaps(frame, target), `${name}: dock ${Math.round(frame.top)}–${Math.round(frame.bottom)} over ${Math.round(target.top)}–${Math.round(target.bottom)}`).toBe(false);
+      expect(overlaps(card, target), `${name} under the bar`).toBe(false);
+      // Every part of the action that is in view answers to the action.
+      const box = action.getBoundingClientRect();
+      const band = touch ? (44 - box.height) / 2 : 0;
+      for (const x of [box.left + 2, box.left + box.width / 2, box.right - 2]) for (const y of [box.top - band + 1.5, box.top + box.height / 2, box.bottom + band - 1.5]) {
+        if (y <= port.top || y >= Math.min(port.bottom, innerHeight)) continue;
+        const hit = document.elementFromPoint(x, y);
+        expect(hit !== null && (action.contains(hit) || hit === action), `${name} at ${Math.round(x - box.left)},${Math.round(y - box.top)} → ${hit?.className}`).toBe(true);
+      }
+    }
+    // The bar itself stays whole and usable.
+    for (const button of within(bar).getAllByRole("button")) {
+      const box = button.getBoundingClientRect();
+      if (box.top < port.top || box.bottom > Math.min(port.bottom, innerHeight)) continue;
+      expect(button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)), `${button.textContent} ${where}`).toBe(true);
+    }
+    return { frame, card, port };
+  };
+  scroller.scrollTop = 0;
+  const start = check("at the top");
+  // With room for both, both actions are fully in view under the bar.
+  if (height === 844) for (const action of actions) expect(action.getBoundingClientRect().bottom).toBeLessThan(Math.min(start.port.bottom, innerHeight));
+  // In the flow: nothing of the dock hangs below its card towards the actions.
+  expect(start.frame.bottom - start.card.bottom).toBeLessThanOrEqual(0.5);
+  const first = (touch ? actions[0]!.closest<HTMLElement>(".settings-hit")! : actions[0]!).getBoundingClientRect();
+  expect(first.top - start.card.bottom, "space between the bar and the actions").toBeGreaterThanOrEqual(12);
+  const screenshots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS;
+  if (screenshots && height === 844) {
+    await commands.parkPointer();
+    for (const scheme of ["dark", "light"] as const) { await commands.emulateColorScheme(scheme); await page.screenshot({ path: `${screenshots}/provider-draft-actions-${width}-${scheme}.png` }); }
+    await commands.emulateColorScheme(null);
+  }
+  // Scrolled: with the actions at the top of the page, in the middle, and at the end.
+  for (const [where, top] of [["with the actions at the top", first.top - start.port.top - 4], ["with the bar at the top", start.card.top - start.port.top - 4], ["at the end", scroller.scrollHeight]] as const) {
+    scroller.scrollTop = Math.max(0, top);
+    check(where);
+  }
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
 });
 
 it.each(["Save only", "Save & restart"])("adds cloud and detected presets using %s and offers sign-in after restart", async (action) => {

@@ -3095,9 +3095,18 @@ Decisions the system makes:
   beside Discard and Review changes when the whole sentence fits, and takes
   its own line above them when it does not. In a pane of 560px or less it
   always has its own line and Review changes takes the width beside Discard.
-  The list of changed sections is supporting detail and may shorten. The dock
-  under the card is opaque to the edge of the page, so rows scroll out of
-  sight behind it rather than showing through under the bar.
+  The list of changed sections is supporting detail and may shorten. Where
+  the bar ends its page (Capabilities, Subagents) the dock under the card is
+  opaque to the edge of the page, so rows scroll out of sight behind it
+  rather than showing through under the bar. Where more of the page follows
+  (Providers: Refresh usage and Check access come after the draft bar) the
+  bar stays in the flow and takes only its own height. The stylesheet decides
+  this from the structure (`:has(~ *)`), and any following element keeps the
+  bar in the flow.
+- **A phone summary is a facts list.** In a pane of 440px or less the
+  Subagents summary puts each label and value on one line with the note
+  under them, and a lone text action (Turn off, Revert) at the trailing edge
+  of its row, so the profiles start within the first screen.
 - **A selected segment is a raised key on a recessed track.** In the dark
   palette `--surface-raised` is darker than `--surface-subtle`, so the system
   has its own `--settings-segment-track`, `-fill` and `-ring` tokens there.

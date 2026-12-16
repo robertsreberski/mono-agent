@@ -178,6 +178,17 @@
 @container settings (max-width: 440px) {
   .sa-summary { grid-template-columns: minmax(0, 1fr); }
   .sa-summary .sa-tile-actions > .settings-button:not(.is-ghost) { flex: none; }
+  /* The summary is context for the profiles under it, so each fact is a short
+     row of a facts list: its label and value share a line (labels in one
+     column), the note runs under them, and a lone text action (Turn off,
+     Revert) sits at the trailing edge of the row rather than on a band of its own. */
+  .sa-summary > .sa-tile { grid-template-columns: 92px minmax(0, 1fr) auto; align-items: baseline; gap: var(--settings-space-1) var(--settings-space-3); padding: 10px 14px var(--settings-space-3); }
+  .sa-summary > .sa-tile > .sa-tile-label { grid-column: 1; }
+  .sa-summary > .sa-tile > .sa-tile-value { grid-column: 2; }
+  .sa-summary > .sa-tile > :is(.sa-tile-note, .sa-tile-actions) { grid-column: 1 / -1; }
+  .sa-summary > .sa-tile:has(> .sa-tile-actions > .is-ghost:only-child) > .sa-tile-note { grid-column: 1 / 3; }
+  .sa-summary > .sa-tile > .sa-tile-actions:has(> .is-ghost:only-child) { grid-column: 3; grid-row: 1 / span 2; align-self: center; margin-top: 0; }
+  .sa-summary > .sa-tile > .sa-tile-actions:has(> .is-ghost:only-child) > .settings-button { margin-inline: 0 calc(-1 * var(--settings-space-3)); }
 }
 @media (max-width: 560px) {
   .sa-sheet-head, .sa-sheet-foot { padding-inline: 17px; }

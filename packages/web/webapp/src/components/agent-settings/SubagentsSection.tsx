@@ -305,8 +305,8 @@ function BackgroundSetup({ r, editor, label, helpersOffered, locked, blind, prof
   const draft = (edits: readonly SettingsV2Edit[]) => { for (const edit of edits) editor.changeExpanded(edit.field, edit); };
   return <div className="sa-setup">
     <div className="sa-setup-head"><h3>Set up background subagents</h3>
-      <p className="settings-row-note">Background subagents are persistent subagents that keep working after {label} replies, then report back to the conversation that started them. Choose how many you want room for in one conversation and how long each run may take; only the settings that need to change are drafted.</p>
-      <p className="settings-row-note">Room for is a target, not a cap: setup raises lower limits to reach it and never lowers a higher one. Time per run is set as chosen.</p></div>
+      <p className="settings-row-note">Background (persistent) subagents keep working after {label} replies, then report back to the conversation that started them. Only the settings that need to change are drafted.</p>
+      <p className="settings-row-note">Room for is a target, not a cap, for one conversation: setup raises lower limits to reach it and never lowers a higher one. Time per run is set as chosen.</p></div>
     <div className="sa-setup-controls">
       <label htmlFor={SETUP_COUNT_ID}>Room for<Select id={SETUP_COUNT_ID} value={atOnce} disabled={locked} onChange={(event) => { setAtOnce(Number(event.currentTarget.value)); setDrafted(false); }}>
         {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => <option key={n} value={n}>{n} at once</option>)}</Select></label>
