@@ -14,7 +14,7 @@ import { performance } from "node:perf_hooks";
 
 import { parseProcessJobProjection, processJobPublicError, type ProcessJobProjection } from "@mono-agent/contracts";
 import type { ProcessJobProcessHandle, ProcessJobProcessResult, ProcessJobStartRequest } from "@mono-agent/turn/host/types";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ChannelId, RunningChannel } from "../channels/types.js";
 import type { ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
@@ -2199,20 +2199,10 @@ describe("process job service", () => {
     );
   });
 
-  it("keeps a newly admitted live job visible at the saturated fallback boundary after completion storage fails", async () => {
-    const fixture = await createFixture({
-      maxConcurrent: PROCESS_JOBS_CAPS.maxConcurrent,
-      maxQueued: PROCESS_JOBS_CAPS.maxQueued,
-      retention: {
-        ...PROCESS_JOBS_DEFAULTS.retention,
-        maxRecords: PROCESS_JOBS_CAPS.retention.maxRecords,
-        maxAgeMs: PROCESS_JOBS_CAPS.retention.maxAgeMs,
-      },
-    });
-    const recordCeiling = PROCESS_JOBS_CAPS.retention.maxRecords
-      + PROCESS_JOBS_CAPS.maxQueued
-      + PROCESS_JOBS_CAPS.maxConcurrent;
-    await seedRetainedProcessJobStore(fixture, recordCeiling - 1, { pendingWakes: true });
+  const recordCeiling = PROCESS_JOBS_CAPS.retention.maxRecords
+    + PROCESS_JOBS_CAPS.maxQueued
+    + PROCESS_JOBS_CAPS.maxConcurrent;
+  itWithRetainedStore("keeps a newly admitted live job visible at the saturated fallback boundary after completion storage fails", async (fixture) => {
     const baseStore = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir);
     let failNextMutation = false;
     let poisonReads = false;
@@ -2239,7 +2229,10 @@ describe("process job service", () => {
       },
     };
     const completion = deferred<ProcessJobProcessResult>();
-    const surfaceUpdate = vi.fn(async (_projection: ProcessJobProjection) => undefined);
+    const failed = deferred<ProcessJobProjection>();
+    const surfaceUpdate = vi.fn(async (projection: ProcessJobProjection) => {
+      if (projection.state === "failed") failed.resolve(projection);
+    });
     const healthChanges: ProcessJobsHealth[] = [];
     const service = await startService(fixture, {
       store,
@@ -2267,10 +2260,14 @@ describe("process job service", () => {
 
       failNextMutation = true;
       completion.resolve(processResult({ stdout: "saturated completion\n" }));
-      await waitFor(() => surfaceUpdate.mock.calls.some(([projection]) =>
-        projection.jobId === started.jobId
-        && projection.state === "failed"
-        && projection.lastError?.code === "process_job_store_error"));
+      const guard = setTimeout(() => failed.reject(new Error(
+        `Timed out waiting for the failed surface projection for ${started.jobId} after complete.persist failed at saturation`,
+      )), 15_000);
+      try {
+        expect(await failed.promise).toMatchObject({
+          jobId: started.jobId, state: "failed", lastError: { code: "process_job_store_error" },
+        });
+      } finally { clearTimeout(guard); }
 
       expect(healthChanges).toContainEqual(expect.objectContaining({
         state: "degraded",
@@ -2301,23 +2298,14 @@ describe("process job service", () => {
     } finally {
       completion.resolve(processResult());
       await service.stop();
-      await rm(fixture.cwd, { recursive: true, force: true });
     }
-  }, 120_000);
+  }, { count: recordCeiling - 1, pendingWakes: true });
 
-  it.each([1_000, 10_000])(
-    "keeps production service mutation work proportional with %i retained records",
-    async (retainedRecords) => {
-      const fixture = await createFixture({
-        retention: {
-          ...PROCESS_JOBS_DEFAULTS.retention,
-          maxRecords: PROCESS_JOBS_CAPS.retention.maxRecords,
-          maxAgeMs: PROCESS_JOBS_CAPS.retention.maxAgeMs,
-        },
-      });
-      await seedRetainedProcessJobStore(fixture, retainedRecords);
+  for (const retainedRecords of [1_000, 10_000]) {
+    itWithRetainedStore(`keeps production service mutation work proportional with ${retainedRecords} retained records`, async (fixture) => {
       const workCounter = emptyStoreWorkCounter();
       const store = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir, { workCounter });
+      expect(workCounter.recordEntriesExaminedAtOpen).toBe(retainedRecords);
       const service = await startService(fixture, {
         store,
         now: () => new Date("2026-08-15T00:00:00.000Z"),
@@ -2368,35 +2356,17 @@ describe("process job service", () => {
       }
 
       await service.stop();
-      await rm(fixture.cwd, { recursive: true, force: true });
-    },
-    120_000,
-  );
+    }, { count: retainedRecords });
+  }
 
   it("reconciles committed touched records and deletions without leaking rollback or whole-map overlays", async () => {
     const fixture = await createFixture();
+    ownershipRoots.push(fixture.cwd);
+    // These are pre-existing records, not the commits under test. Avoid 32
+    // separate journal/record/manifest syncs before the first assertion.
+    await seedRetainedProcessJobStore(fixture, 32);
     const baseStore = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir);
-    const records = Array.from({ length: 32 }, (_, index) => {
-      const jobId = processJobScaleId(index);
-      return durableRecord(jobId, {
-        state: "succeeded",
-        completedAt: new Date(Date.parse("2026-08-14T10:00:03.000Z") + index).toISOString(),
-        exitCode: 0,
-        durationMs: 2_000,
-        stdoutRef: null,
-        stderrRef: null,
-        wake: {
-          state: "delivered",
-          attempts: 1,
-          deliveryKey: `process-job:${jobId}`,
-          lastAttemptAt: "2026-08-14T10:00:04.000Z",
-          destinationUnavailableAttempts: 0,
-        },
-      });
-    });
-    await baseStore.mutate((draft) => {
-      for (const record of records) draft.set(record.jobId, record);
-    });
+    expect(await baseStore.list()).toHaveLength(32);
     let failStoreCommit = false;
     const store: ProcessJobStore = {
       ...baseStore,
@@ -2419,7 +2389,7 @@ describe("process job service", () => {
       completionOverlays: Map<string, ProcessJobProjection>;
     };
 
-    const rollbackId = records[0]!.jobId;
+    const rollbackId = processJobScaleId(0);
     await expect(mutationPort.storeMutate("test.rollback", (draft) => {
       draft.get(rollbackId)!.preview = "must roll back";
       throw new Error("abort service mutation");
@@ -2428,7 +2398,7 @@ describe("process job service", () => {
     expect(await baseStore.get(rollbackId)).toMatchObject({ preview: "" });
     expect(mutationPort.recordSnapshot.get(rollbackId)).toMatchObject({ preview: "" });
 
-    const deletedId = records[1]!.jobId;
+    const deletedId = processJobScaleId(1);
     await mutationPort.storeMutate("test.delete", (draft) => draft.delete(deletedId));
     expect(await baseStore.get(deletedId)).toBeUndefined();
     expect(mutationPort.recordSnapshot.has(deletedId)).toBe(false);
@@ -2456,7 +2426,7 @@ describe("process job service", () => {
     expect([...mutationPort.terminalSnapshotIds]).toEqual(terminalIdsBeforeFailedAdmission);
     expect(mutationPort.completionOverlays.has(failedAdmissionId)).toBe(false);
 
-    const overlayId = records[2]!.jobId;
+    const overlayId = processJobScaleId(2);
     await expect(mutationPort.storeMutate("test.failed_commit", (draft) => {
       draft.get(overlayId)!.preview = "touched terminal overlay";
     })).rejects.toThrow("simulated store commit failure");
@@ -3530,16 +3500,44 @@ async function createFixture(overrides: Partial<ProcessJobsSettings> = {}): Prom
   return { cwd, settings };
 }
 
+// Creating, cold-opening and removing ten thousand private files are separate
+// I/O phases. Keep the real cold open and service operations inside the test;
+// don't charge them for building or deleting the fixture tree under load.
+function itWithRetainedStore(
+  name: string,
+  run: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
+  { count, pendingWakes = false }: { count: number; pendingWakes?: boolean },
+): void {
+  describe(`${count} retained ${pendingWakes ? "pending" : "delivered"} records`, () => {
+    let fixture: Awaited<ReturnType<typeof createFixture>>;
+    beforeAll(async () => {
+      fixture = await createFixture({
+        ...(pendingWakes ? { maxConcurrent: PROCESS_JOBS_CAPS.maxConcurrent, maxQueued: PROCESS_JOBS_CAPS.maxQueued } : {}),
+        retention: {
+          ...PROCESS_JOBS_DEFAULTS.retention,
+          maxRecords: PROCESS_JOBS_CAPS.retention.maxRecords,
+          maxAgeMs: PROCESS_JOBS_CAPS.retention.maxAgeMs,
+        },
+      });
+      await seedRetainedProcessJobStore(fixture, count, { pendingWakes });
+    }, 60_000);
+    afterAll(async () => {
+      if (fixture) await rm(fixture.cwd, { recursive: true, force: true });
+    }, 60_000);
+    it(name, async () => await run(fixture), 120_000);
+  });
+}
+
 async function seedRetainedProcessJobStore(
   fixture: { readonly cwd: string; readonly settings: ProcessJobsSettings },
   count: number,
   options: { readonly pendingWakes?: boolean } = {},
 ): Promise<void> {
   const initialized = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir);
-  const records = Array.from({ length: count }, (_, index) => {
+  const writeRecord = async (index: number) => {
     const jobId = processJobScaleId(index);
     const admittedAt = new Date(Date.parse("2026-08-14T10:00:00.000Z") + index).toISOString();
-    return durableRecord(jobId, {
+    const record = durableRecord(jobId, {
       state: "succeeded",
       admittedAt,
       completedAt: new Date(Date.parse(admittedAt) + 1).toISOString(),
@@ -3564,16 +3562,14 @@ async function seedRetainedProcessJobStore(
             destinationUnavailableAttempts: 0,
           },
     });
-  });
-  const batchSize = 256;
-  for (let offset = 0; offset < records.length; offset += batchSize) {
-    await Promise.all(records.slice(offset, offset + batchSize).map(async (record) => {
-      await writeFile(
-        join(initialized.recordsDir, `${record.jobId}.json`),
-        `${JSON.stringify(record)}\n`,
-        { mode: 0o600 },
-      );
-    }));
+    await writeFile(join(initialized.recordsDir, `${jobId}.json`), `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  };
+  // Bound both the in-memory fixture and concurrent file opens when other
+  // workers are staging stores on the same host.
+  const batchSize = 32;
+  for (let offset = 0; offset < count; offset += batchSize) {
+    const length = Math.min(count - offset, batchSize);
+    await Promise.all(Array.from({ length }, (_, index) => writeRecord(offset + index)));
   }
   await writeFile(join(initialized.stateDir, PROCESS_JOB_MANIFEST_FILE), `${JSON.stringify({
     schemaVersion: 1,
@@ -3971,15 +3967,56 @@ it("external and internal jobs share the same durable admission and queue", asyn
 describe("accepted restart drain", () => {
   it("lets a child settle inside the remaining shutdown budget without cancelling it", async () => {
     const fixture = await createFixture();
+    ownershipRoots.push(fixture.cwd);
     const completion = deferred<ProcessJobProcessResult>();
     const handle = handleOf(completion);
-    const service = await startService(fixture);
+    const store = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir);
+    const artifactWritten = deferred<void>();
+    const release = deferred<void>();
+    const service = await startService(fixture, {
+      store: {
+        ...store,
+        async writeArtifact(...args) {
+          await store.writeArtifact(...args);
+          artifactWritten.resolve();
+          await release.promise;
+        },
+      },
+    });
     const started = await service.controller(ORIGIN, 0).start(requestOf(handle));
+    // The 3 s shutdown reserve leaves 500 ms for settlement, including the
+    // artifact writes before complete.persist. Control only the drain clock;
+    // node:perf_hooks and the guard on shutdown itself stay on real time.
     const beforeStop = performance.now();
-    const stopping = service.stop(beforeStop + 3_500);
-    setTimeout(() => completion.resolve(processResult()), 30);
-    await stopping;
-    expect(performance.now() - beforeStop).toBeLessThan(3_500);
+    const expired = deferred<never>();
+    const guard = setTimeout(() => expired.reject(new Error("Shutdown exceeded the shared window")), 3_500);
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const schedule = vi.spyOn(globalThis, "setTimeout");
+    try {
+      let stopped = false;
+      const stopping = service.stop(globalThis.performance.now() + 3_500).then(() => { stopped = true; });
+      // A zero interval keeps waitFor from advancing the virtual clock while
+      // stop fences prior wakes and arms this specific drain timer.
+      await Promise.race([
+        vi.waitFor(() => expect(schedule).toHaveBeenCalledWith(expect.any(Function), 500), { interval: 0, timeout: 3_500 }),
+        expired.promise,
+      ]);
+      await vi.advanceTimersByTimeAsync(30);
+      completion.resolve(processResult());
+      await Promise.race([artifactWritten.promise, stopping, expired.promise]);
+      await vi.advanceTimersByTimeAsync(469); // t=499: still inside the drain.
+      expect(stopped).toBe(false);
+      expect(await store.get(started.jobId)).toMatchObject({ state: "running" });
+      release.resolve();
+      await Promise.race([stopping, expired.promise]);
+      expect(performance.now() - beforeStop).toBeLessThan(3_500);
+    } finally {
+      completion.resolve(processResult());
+      release.resolve();
+      schedule.mockRestore();
+      vi.useRealTimers();
+      clearTimeout(guard);
+    }
     expect(handle.cancel).not.toHaveBeenCalled();
     expect(await service.get(started.jobId)).toMatchObject({ state: "succeeded", wake: { state: "pending" } });
     // Shutdown closes wake delivery; the next owner delivers the ordinary
