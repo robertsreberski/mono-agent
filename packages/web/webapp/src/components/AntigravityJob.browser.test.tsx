@@ -1,3 +1,4 @@
+import type { ComponentProps } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { commands, page } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +41,7 @@ function antigravityJob(finished: boolean, state?: ProcessJobProjection["state"]
   const startedAt = new Date(Date.now() - 12 * 60_000).toISOString();
   return { ...job, ...(state === undefined ? {} : { state }), summary: "Fictional Antigravity build",
     ...(finished ? {} : { timestamps: { ...job.timestamps, admittedAt: startedAt, startedAt } }),
-    subagentProgress: { ...progress, profile: "gemini-builder", runner: "antigravity-cli",
+    subagentProgress: { ...progress, profile: "gemini-builder", runner: "antigravity-cli" as const,
       route: { requested: { model: "example-model-1", effort: "high" }, ...(finished ? { disposition: "unknown" as const } : {}) },
       recent: progress.recent.slice(0, 4).map((call, index) => ({ id: call.id, toolName: ["view_file", "run_command", "write_to_file", "view_file"][index]!, status: call.status === "failed" ? "failed" as const : finished ? "complete" as const : call.status })),
       toolCalls: 4, failedCalls: 0,
@@ -80,7 +81,7 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
   it("keeps the real terminal statuses and never claims zero tools for unnamed steps", () => {
     for (const state of ["failed", "cancelled", "interrupted"] as const) {
       cleanup();
-      const view = render(dock({ ...antigravityJob(true, state), subagentProgress: { ...(antigravityJob(true) as Extract<ProcessJobProjection, { kind: "internal" }>).subagentProgress!, toolCalls: 0, failedCalls: 0, recent: [] } } as ProcessJobProjection));
+      const view = render(dock({ ...antigravityJob(true, state), subagentProgress: { ...(antigravityJob(true) as Extract<ProcessJobProjection, { kind: "internal" }>).subagentProgress!, toolCalls: 0, failedCalls: 0, recent: [] } } as unknown as ProcessJobProjection));
       expect(screen.getByRole("group", { name: new RegExp(`background job ${state}`, "u") })).toBeInTheDocument();
       expect(view.container.querySelector(".process-job-live-meta")?.textContent ?? "").not.toMatch(/0 tools/u);
     }
@@ -90,7 +91,7 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     await page.viewport(1_440, 900);
     const view = render(<SubagentPart {...({ data: { type: "subagent", toolCallId: "call-1", name: "gemini-builder", label: "Fictional summary", status: "complete", runner: "antigravity-cli",
       pricedAs: "google:gemini-2.5-flash", costUsd: 0.0021, usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 },
-      attribution: { requested: { model: "example-model-1", effort: "high" }, disposition: "unknown", transitions: [], retries: [] }, calls: [] } } as never)} />);
+      attribution: { requested: { model: "example-model-1", effort: "high" }, disposition: "unknown", transitions: [], retries: [] }, calls: [] } } as unknown as ComponentProps<typeof SubagentPart>)} />);
     expect(view.container.querySelector(".process-job-runner")).toHaveTextContent("Antigravity CLI");
     expect(view.container.querySelector("[title^='Estimated from reported tokens']")).not.toBeNull();
     await capture("antigravity-foreground-desktop", view.container);
