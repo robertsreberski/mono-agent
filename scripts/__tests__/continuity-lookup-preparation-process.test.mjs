@@ -37,7 +37,17 @@ async function run(fault) {
   const allEvidence = await Promise.all((await fs.readdir(witnessRoot)).map(async file => JSON.parse(await fs.readFile(join(witnessRoot, file)))));
   const evidence = allEvidence.filter(e => e.isMainThread);
   for (const row of allEvidence) { expect(row.credentialDenied).toBe(1); expect(row.unexpected).toBe(0); expect(row.denied).toBe(2); expect(row.ci).toBe(Object.hasOwn(process.env, "CI")); }
-  if (!["listener-error", "verifier-close"].includes(fault)) expect(result.failed, stderr).toBeUndefined(); return { ...result, evidence, options, driver: child.pid };
+  if (!["listener-error", "verifier-close"].includes(fault)) {
+    expect(result.failed, stderr).toBeUndefined();
+    // A failed prepare returns a journal, but never launches the verifier.
+    // Distinguish that stop from a missing verifier reply without dumping state.
+    if (!["crash", "hang", "prepare-failure"].includes(fault)) {
+      const prep = evidence.find(row => row.preparing);
+      expect(result.reply, JSON.stringify({ stop: result.state?.stop, phase: prep?.phase,
+        received: prep?.lastReceived, sent: prep?.lastSent, exit: prep?.exitCode })).toBeDefined();
+    }
+  }
+  return { ...result, evidence, options, driver: child.pid };
 }
 it("journals an exited preparation before a fresh verifier restores; only preparation builds", async () => {
   const r = await run(), p = r.state.slots[0].preparation;

@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
-import { pilotSuite, loadPilot, runOptions } from "./fixtures/lookup-pilot-process.mjs";
+import { pilotSuite, loadPilot, runOptions, slotProofClock } from "./fixtures/lookup-pilot-process.mjs";
 import { fixtureGit } from "./fixtures/holdout-synthetic.mjs";
 import { sourceState, assertSource } from "../lib/memory-e2e-build.mjs";
 import { groupAlive } from "../lib/continuity-holdout-controller.mjs";
@@ -19,7 +19,8 @@ async function run(scenarios, timeoutMs, capUSD, extraEnv = {}) {
 // Sequential cases: parallelism is supplied by Vitest files, never by a queue.
 
 it.each(["disconnect", "die", "hang", "descendant"])("contains a real %s worker without admitting a replacement", async scenario => {
-  const { result, options } = await run([scenario], scenario === "hang" ? 1000 : 5000);
+  const clock = scenario === "descendant" ? await slotProofClock(suite.fixture, scenario) : {};
+  const { result, options } = await run([scenario], scenario === "hang" ? 1000 : 5000, undefined, clock);
   expect(result.failed).toBeUndefined(); expect(result.result.stop).not.toBe("completed");
   expect(result.result.schedule.visited).toBe(1); expect(result.result.counts.invalid).toBe(0);
   if (scenario === "descendant") {
@@ -27,6 +28,7 @@ it.each(["disconnect", "die", "hang", "descendant"])("contains a real %s worker 
     expect(slot.members.length).toBeGreaterThan(0); expect(slot.members.every(m => m.pgid === slot.worker.pid && m.startIdentity)).toBe(true);
     const child = JSON.parse(await fs.readFile(join(suite.fixture.base, "witnesses", `${slot.worker.pid}.json`))); expect(child.descendantNoDelay).toBe(true);
     const driver = JSON.parse(await fs.readFile(join(suite.fixture.base, "witnesses", `${state.controller.pid}.json`)));
+    expect(driver.pausedSlotWatchdogs).toEqual([options.authorization.timeoutMs]);
     expect(driver.signals).toContain("SIGTERM"); expect(driver.stopAtSignals).toEqual(driver.signals.map(() => "lookup_worker_lost")); expect(groupAlive(slot.worker.pid)).toBe(false);
   }
 });

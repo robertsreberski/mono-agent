@@ -1,6 +1,6 @@
 import { codexWireTools } from "./fixtures/codex-wire-tools.mjs";
 // Fictional, isolated control-arm evidence; no provider or operator artifacts.
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,19 +25,25 @@ import { verifyE2NativeLineage } from "../lib/continuity-e2-lineage.mjs";
 import { parseE2Args, main } from "../continuity-e2.mjs";
 import { assertE2BaselineRequest as assertE2BaselineContext } from "../lib/continuity-e2-lineage.mjs";
 import { baselineToolSource } from "./fixtures/e2-baseline-tools.mjs";
-import { e2NativeFixture, E2_NATIVE_TEST_TIMEOUT_MS } from "./fixtures/e2-native-registration.mjs";
+import { replayWatchdog, REPLAY_HOOK_MS } from "./fixtures/continuity-replay-watchdog.mjs";
+import { e2NativeFixture, E2_COLD_PHASE_DEADLINES, E2_NATIVE_TEST_TIMEOUT_MS, E2_PAIRED_TEST_TIMEOUT_MS } from "./fixtures/e2-native-registration.mjs";
 const build = vi.hoisted(() => ({ state: vi.fn(() => ({ head: "b".repeat(40), dirty: false })), verify: vi.fn(async () => {}) }));
 vi.mock("../lib/memory-e2e-build.mjs", () => ({ BUILD_POLICY: "fresh-clean-head-agent-app-closure-v1", sourceState: build.state, verifyRealBuild: build.verify }));
 const roots = [], servers = [];
-afterEach(async () => {
-  for (const s of servers.splice(0)) { s.closeAllConnections(); await new Promise(resolve => s.close(resolve)); }
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
-  vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
-});
-async function fixture(summary = "faux-short", observe = false, recordedTools = false) {
+const replay = replayWatchdog(E2_NATIVE_TEST_TIMEOUT_MS);
+beforeEach(context => replay.begin(context));
+afterEach(context => replay.finish(context, {
+  reset() { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); },
+  async cleanup() {
+    for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+    for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  },
+}), REPLAY_HOOK_MS);
+async function fixture({ check }, summary = "faux-short", { observe = false, recordedTools = false, deadlines } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "e2-baseline-"))); roots.push(root);
-  const f = await e2NativeFixture(root), r = f.pilot.registration;
+  const f = await e2NativeFixture(root, { deadlines }), r = f.pilot.registration;
   if (recordedTools) f.trace.source = await baselineToolSource(root);
+  check();
   for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]) vi.stubEnv(key, f.home);
   f.trace.protocol.probeLookupRounds = 3;
   for (const branch of f.trace.protocol.branches) branch.exclusions.coverage = f.trace.source.coverage.flatMap((gap, i) => gap.tier === "replay" ? [i] : []);
@@ -52,8 +58,10 @@ async function fixture(summary = "faux-short", observe = false, recordedTools = 
       const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value;
     } });
   } } };
+  check();
   const record = await runE2Sizing({ ...f.trace, output: join(root, "baseline-sizing"), replayArm: "baseline", summary,
     ...(observe ? { modules: wrapped } : {}), onContext: value => contexts.push(value) });
+  check();
   expect(JSON.stringify(f.trace.protocol)).toBe(frozen);
   const bind = async (binding, value) => { const raw = JSON.stringify(value); await writeFile(binding.path, raw, { mode: 0o600 }); binding.sha256 = hash(raw); };
   const questions = { schema: "continuity-recorded-questions-v1", questions: [{ id: "fictional-baseline-item", checkpoint: "B1", prompt: "State the fictional recorded response." }] };
@@ -66,8 +74,8 @@ async function fixture(summary = "faux-short", observe = false, recordedTools = 
   await f.persist();
   return { ...f, record, contexts, configs, routes, questions, keys, bind };
 }
-it.each(["faux-short", "faux-max"])("sizes the baseline offline with %s, config/tool/pack absence and replay-only funding", async summary => {
-  const f = await fixture(summary, true), r = f.pilot.registration;
+it.each(["faux-short", "faux-max"])("sizes the baseline offline with %s, config/tool/pack absence and replay-only funding", summary => replay.run("baseline sizing", async stage => {
+  const f = await fixture(stage, summary, { observe: true }), r = f.pilot.registration;
   expect(f.record).toMatchObject({ replayArm: "baseline", qualification: false, semanticQualification: false });
   expect(f.record.branches.flatMap(b => b.checkpoints.flatMap(c => c.probes))).toHaveLength(8);
   expect(f.record.branches.flatMap(b => b.checkpoints.flatMap(c => c.probes)).every(p => p.requests === 1)).toBe(true);
@@ -88,23 +96,26 @@ it.each(["faux-short", "faux-max"])("sizes the baseline offline with %s, config/
   expect(estimate.fundedSchedule.totals.requests).toBe(2); expect(estimate).toMatchObject({ replayArm: "baseline", qualification: false, proofArms: 0 });
   expect(() => normalizeE2Sizing(f.trace.protocol, { ...f.record, qualification: true }, 0, "baseline")).toThrow("E2_ESTIMATE_INVALID");
   const cliOutput = join(f.root, "cli-sizing"), stdout = [], stderr = [];
+  stage.next("CLI sizing");
   expect(await main(["size", "--source", f.root, "--protocol", r.protocol.path, "--output", cliOutput, "--summary", summary, "--replay-arm", "baseline"], { stdout: v => stdout.push(v), stderr: v => stderr.push(v) })).toBe(0);
   expect(stderr).toEqual([]); expect(JSON.parse(stdout[0])).toMatchObject({ branches: 2, checkpoints: 4, summaryRequests: 0 });
   const cliSizing = JSON.parse(await readFile(join(cliOutput, "sizing.json")));
   expect(cliSizing).toMatchObject({ replayArm: "baseline", qualification: false, historySurface: "unified" });
   const limitsPath = join(f.root, "estimate-limits.json"), estimateOutput = join(f.root, "cli-estimate");
   await writeFile(limitsPath, JSON.stringify({ schema: "continuity-e2-estimate-limits-v1", roles: r.roles, probeCounts: r.probeCounts }));
+  stage.check();
   expect(await main(["--estimate", "--protocol", r.protocol.path, "--limits", limitsPath, "--sizing", join(cliOutput, "sizing.json"), "--output", estimateOutput, "--replay-arm", "baseline"], { stdout: v => stdout.push(v), stderr: v => stderr.push(v) })).toBe(0);
   expect(stderr).toEqual([]);
   expect(JSON.parse(await readFile(join(estimateOutput, "estimate.json")))).toMatchObject({ replayArm: "baseline", qualification: false, fundedSchedule: { totals: { requests: 2 } } });
+  stage.check();
   vi.stubEnv("CI", undefined);
   await expect(guardedAuthorization("e2-validation").validate(f.args)).resolves.toBeDefined();
   expect(() => normalizeE2Sizing(f.trace.protocol, f.record)).toThrow("E2_ESTIMATE_INVALID");
   expect(() => validateE2ReplayLimits(f.trace.protocol, [f.record])).toThrow("e2_registration_invalid");
   const proof = JSON.parse(await readFile(new URL("./fixtures/continuity-e2-cap-sizing.json", import.meta.url))).sizing;
   expect(() => e2PhaseSchedule(f.trace.protocol, [f.record, proof], r.probeCounts, "baseline")).toThrow("e2_registration_invalid");
-}, E2_NATIVE_TEST_TIMEOUT_MS);
-it("keeps closed arm defaults and refuses tools/packs and a second admitted probe request", async () => {
+}), E2_PAIRED_TEST_TIMEOUT_MS);
+it("keeps closed arm defaults and refuses tools/packs and a second admitted probe request", () => replay.run("baseline sizing", async stage => {
   expect(e2ReplayArm()).toBe("continuity"); expect(e2ProbeRequestCount({ probeLookupRounds: 3 })).toBe(4);
   expect(e2ProbeRequestCount({ probeLookupRounds: 3 }, "baseline")).toBe(1);
   expect(() => e2ProbeRequestCount({ probeLookupRounds: 0 }, "baseline")).toThrow("E2_PROBE_LOOKUP_ROUNDS_INVALID");
@@ -115,7 +126,7 @@ it("keeps closed arm defaults and refuses tools/packs and a second admitted prob
   expect(() => assertE2BaselineContext({ tools: [{ name: "History" }] })).toThrow("E2_PROBE_TOOLS_REFUSED");
   expect(() => assertE2BaselineContext({ messages: [{ toolsAdded: [{ name: "History" }] }] })).toThrow("E2_PROBE_TOOLS_REFUSED");
   expect(() => assertE2BaselineContext({ messages: [{ role: "user", content: "### Conversation continuity pack (historical evidence)\nFictional" }, { role: "user", content: "Fictional current prompt" }] })).toThrow("e2_payload_forbidden");
-  const f = await fixture(), r = f.pilot.registration, planned = r.schedule[0], model = SOL, catalog = r.catalog.find(c => c.model === model), role = r.roles.find(c => c.role === "probe" && c.model === model);
+  const f = await fixture(stage), r = f.pilot.registration, planned = r.schedule[0], model = SOL, catalog = r.catalog.find(c => c.model === model), role = r.roles.find(c => c.role === "probe" && c.model === model);
   const p = { requestId: "fictional-request", slotId: planned.slotId, round: 1, payloadDigest: "a".repeat(64), reservationUnits: e2RequestPrice(catalog, { inputTokens: 10, maxOutputTokens: role.maxOutputTokens }).reservationUnits, inputTokens: 10, model, paidRole: "probe", checkpoint: 0 };
   const admitted = e2ExecutionPolicy.admission(f.pilot, planned, { holds: [] }, p);
   expect(admitted.metadata).toMatchObject({ replayArm: "baseline", probeRequest: 1, tools: [] });
@@ -125,9 +136,11 @@ it("keeps closed arm defaults and refuses tools/packs and a second admitted prob
   expect(() => e2ExecutionPolicy.assertBody(Buffer.from(JSON.stringify({ ...body, instructions: "Explain the heading ### Conversation continuity pack (historical evidence)" })), admitted.metadata)).not.toThrow();
   expect(() => e2ExecutionPolicy.assertBody(Buffer.from(JSON.stringify({ ...body, tools: [{ type: "function", name: "History" }] })), { ...admitted.metadata })).toThrow("e2_tools_forbidden");
   expect(() => e2ExecutionPolicy.assertBody(Buffer.from(JSON.stringify({ ...body, input: [{ role: "user", content: "### Conversation continuity pack (historical evidence)\nFictional" }, { role: "user", content: "Fictional current prompt" }] })), admitted.metadata)).toThrow("e2_payload_forbidden");
-}, E2_NATIVE_TEST_TIMEOUT_MS);
-it("binds registration, authorization and report arms and rejects relabelling", async () => {
-  const f = await fixture(); vi.stubEnv("CI", undefined);
+}), E2_NATIVE_TEST_TIMEOUT_MS);
+it("binds registration, authorization and report arms and rejects relabelling", () => replay.run("baseline sizing", async stage => {
+  const f = await fixture(stage);
+  stage.check();
+  vi.stubEnv("CI", undefined);
   const auth = guardedAuthorization("e2-validation");
   const handle = await auth.validate(f.args); expect(auth.bindsRegistration(handle, f.pilot)).toBe(true);
   expect(f.artifact.bindings.replayArm).toBe("baseline");
@@ -140,17 +153,20 @@ it("binds registration, authorization and report arms and rejects relabelling", 
   f.artifact.bindings.replayArm = "continuity"; await writeFile(f.args.authorizationPath, JSON.stringify(f.artifact), { mode: 0o600 });
   await expect(auth.validate(f.args)).rejects.toMatchObject({ code: "e2_authorization_binding_mismatch" });
   const output = [], errors = [];
+  stage.check();
   expect(await main(["run", "--summary", "real", "--registration", f.args.registrationPath, "--sha256", f.args.registrationSha256, "--authorization", f.args.authorizationPath, "--credentials", f.args.credentialPath, "--output", f.args.outputRoot], { stdout: v => output.push(v), stderr: v => errors.push(v) })).toBe(1);
   expect(errors).toEqual(["e2_authorization_binding_mismatch\n"]); expect(output).toEqual([]);
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+}), E2_NATIVE_TEST_TIMEOUT_MS);
 it("allows no-lineage absence but still refuses an unverified summary claim", async () => {
   const state = { slots: [{ lineages: {} }], schedule: [{ kind: "replay" }] }, assignment = { index: 0, outputRoot: "/fictional" }, hold = { lineageScope: 0 };
   const read = () => { throw Error("unexpected archive read"); };
   await expect(verifyE2NativeLineage(Buffer.from(JSON.stringify({ input: [] })), hold, state, assignment, read)).resolves.toEqual({ native: 0, branch: 0, pack: 0, none: true });
   await expect(verifyE2NativeLineage(Buffer.from(JSON.stringify({ input: [{ role: "user", content: "<previous-summary>\nUnverified fictional summary\n</previous-summary>" }] })), hold, state, assignment, read)).rejects.toThrow("e2_summary_receipt_invalid");
 });
-it("executes a faux end-to-end baseline through the shipping SDK/controller/scorer with one tool-free request per repeat", async () => {
-  const f = await fixture(), received = []; let listenerError;
+it("executes a faux end-to-end baseline through the shipping SDK/controller/scorer with one tool-free request per repeat", () => replay.run("baseline sizing", async stage => {
+  const f = await fixture(stage, "faux-short", { deadlines: E2_COLD_PHASE_DEADLINES });
+  stage.next("baseline SDK");
+  const received = []; let listenerError;
   const server = http.createServer(async (request, response) => {
     try {
       const chunks = []; for await (const chunk of request) chunks.push(chunk);
@@ -169,6 +185,7 @@ it("executes a faux end-to-end baseline through the shipping SDK/controller/scor
     endpoint: `http://127.0.0.1:${server.address().port}/codex/responses`, result: join(f.root, "result.json") };
   const profilePath = join(f.root, "profile.json"); await writeFile(profilePath, JSON.stringify(profile), { mode: 0o600 });
   await writeFile(preload, `import{installE2NativeRealm}from ${JSON.stringify(pathToFileURL(join(ROOT, "scripts/__tests__/fixtures/e2-native-realm.mjs")).href)};await installE2NativeRealm(${JSON.stringify(profile)});`, { mode: 0o600 });
+  stage.check();
   const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, join(ROOT, "scripts/__tests__/fixtures/e2-native-supervisor.mjs"), profilePath], { cwd: ROOT, env: { HOME: f.home, PATH: "/usr/bin:/bin", LANG: "C", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = ""; child.stderr.on("data", data => { stderr += data; }); const [code] = await once(child, "close");
   const result = JSON.parse(await readFile(profile.result)); expect({ code, stderr, error: result.error }).toEqual({ code: 0, stderr: "", error: undefined });
@@ -178,12 +195,13 @@ it("executes a faux end-to-end baseline through the shipping SDK/controller/scor
   expect(result.report.phases[0].summaryPresence).toMatchObject({ checked: 2, none: 2, pack: 0 });
   const score = JSON.parse(await readFile(join(f.args.outputRoot, "work/replay/score.json")));
   expect(score.report).toMatchObject({ normalization: "e2-answer-normalization-v1", qualification: false, complete: true });
-  const replay = JSON.parse(await readFile(join(f.args.outputRoot, "work/replay/replay.json")));
-  expect(replay).toMatchObject({ replayArm: "baseline", qualification: false, historySurface: "unified" });
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+  const report = JSON.parse(await readFile(join(f.args.outputRoot, "work/replay/replay.json")));
+  expect(report).toMatchObject({ replayArm: "baseline", qualification: false, historySurface: "unified" });
+}), E2_PAIRED_TEST_TIMEOUT_MS);
 
-it.each(["faux-short", "faux-max"])("sizes recorded source tools in the baseline with %s, unchanged from continuity", async summary => {
-  const f = await fixture(summary, true, true), continuity = [];
+it.each(["faux-short", "faux-max"])("sizes recorded source tools in the baseline with %s, unchanged from continuity", summary => replay.run("baseline sizing", async stage => {
+  const f = await fixture(stage, summary, { observe: true, recordedTools: true });
+  const continuity = [];
   expect(f.trace.source.tools.map(t => t.name)).toEqual(["Read"]);
   expect(f.contexts.filter(c => c.probe).every(c => [...(c.context.tools ?? []), ...c.context.messages.flatMap(m => m.toolsAdded ?? [])].length === 0)).toBe(true);
   const baselineSource = f.contexts.filter(c => !c.probe).map(c => c.context);
@@ -193,6 +211,7 @@ it.each(["faux-short", "faux-max"])("sizes recorded source tools in the baseline
     expect((context.tools ?? context.messages.flatMap(m => m.toolsAdded ?? [])).map(t => t.name)).toEqual(["Read"]);
   }
   expect(f.contexts.some(c => c.context.messages.some(m => m.role === "toolResult" && m.toolName === "Read"))).toBe(true);
+  stage.next("continuity tool sizing");
   await runE2Sizing({ ...f.trace, output: join(f.root, "continuity-tool-sizing"), summary,
     onContext: c => { if (!c.probe) continuity.push(c.context); } });
   expect(baselineSource.map(c => c.tools)).toEqual(continuity.map(c => c.tools));
@@ -202,7 +221,7 @@ it.each(["faux-short", "faux-max"])("sizes recorded source tools in the baseline
     expect(options.mcpServers).not.toHaveProperty("mono-agent-history");
     expect(Object.keys(options.mcpServers)).toEqual(Object.keys(options.mcpServers).length ? ["continuity-recorded"] : []);
   }
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+}), E2_PAIRED_TEST_TIMEOUT_MS);
 it("scopes tool absence to probes/summaries and detects packs by injected role and position", () => {
   const heading = "### Conversation continuity pack (historical evidence)\nFictional historical evidence";
   const current = { role: "user", content: "Fictional current prompt" };

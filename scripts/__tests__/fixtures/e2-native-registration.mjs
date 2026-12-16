@@ -17,10 +17,18 @@ import { runE2Sizing } from "../../lib/continuity-e2-replay.mjs";
 import { registrationTrace } from "./continuity-e2-registration.mjs";
 const save = (path, value) => writeFile(path, JSON.stringify(value), { mode: 0o600 });
 // Measured Linux quarter-core runs need 16–17s to reach the first send and
-// 22s for a completed phase. Keep a finite 30s phase watchdog; the 90s test
-// budget also covers C1's pre-controller sizing (62s end-to-end when throttled).
+// 22s for a completed phase. Keep the 30s phase watchdog for ordinary
+// transport tests and the deliberate containment fault.
 export const E2_NATIVE_TEST_TIMEOUT_MS = 90_000;
 export const E2_NATIVE_DEADLINES = Object.freeze({ requestDeadlineMs: 30_000, phaseDeadlineMs: 30_000, childWatchdogMs: 30_000, runDeadlineMs: 60_000 });
+// The full cold replay/proof (startup, multiple sends and durable receipts)
+// can exceed one request window. Use the existing cold-start proof's two
+// windows without changing the request timer. Leave room inside the 90s
+// stage for run setup, then supervisor launch, reconciliation and close.
+export const E2_COLD_PHASE_DEADLINES = Object.freeze({ ...E2_NATIVE_DEADLINES,
+  phaseDeadlineMs: 60_000, childWatchdogMs: 60_000, runDeadlineMs: 75_000 });
+// A real sizing run followed by another replay has two independent stages.
+export const E2_PAIRED_TEST_TIMEOUT_MS = 2 * E2_NATIVE_TEST_TIMEOUT_MS;
 export async function e2NativeFixture(root, { arm = "pressure", capUnits = "1000000000000", rows = null, replay = false, probeLookupRounds = 1, deadlines = E2_NATIVE_DEADLINES, historySurface } = {}) {
   const home = join(root, "home"); await mkdir(home, { mode: 0o700 });
   const snapshots = join(root, "snapshots"); await mkdir(snapshots, { mode: 0o700 });
