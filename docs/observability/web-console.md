@@ -45,13 +45,23 @@ undone until you save.
 
 Further detail stays folded. **Background and limits** sets up background
 subagents for a chosen count and time per run and drafts only the settings that
-must change. Background subagents are persistent subagents, so they need
-delegation, the `Agent` and `AgentManage` tools for the agent, persistent
-subagents and background work. Setup never removes a blocked tool and never
-turns persistent subagents back on by itself: it says what stops it and offers
-**Turn on persistent subagents** as a separate choice. It also names what still
-limits (a low starts-per-reply budget, a profile's own time, a job runtime cap
-in the agent folder). **Shared profile settings**, **Model choices** (with
+must change. The count is room to aim for in one conversation, not a cap:
+setup raises lower limits and never lowers a higher one, and if a setting it
+leaves alone (such as a low starts-per-reply budget or a job runtime cap) still
+limits, it says what you'd actually get instead of reporting success.
+Background subagents are persistent subagents, so they need delegation, the
+`Agent` and `AgentManage` tools for the agent, persistent subagents and usable
+background work. Without `Agent` the summary shows that no subagent can start;
+without `AgentManage`, only one-off subagents run while the reply waits. If the
+agent's tool lists can't be read, the page makes no claim either way. Setup
+never removes a blocked tool and never turns persistent subagents back on by
+itself: it says what stops it and offers **Turn on persistent subagents** as a
+separate choice. It also names profiles that keep their own time per run, and
+stops if background job storage can't be used. Background work protects its
+storage with the native sandbox; the trusted-host exception is never set from
+the console (see
+[Unsafe trusted-host posture](../tools/background-process-jobs.md#unsafe-trusted-host-posture)).
+**Shared profile settings**, **Model choices** (with
 context and order) and **What subagents inherit** follow, along with what is
 still set in the agent folder. Saved values, what the running agent loaded at
 start, and unsaved edits are shown apart, and nothing claims a free slot or a
@@ -559,7 +569,9 @@ Inspecting a memory tier doesn't select it for the agent.
 
 On supporting agents, eligible rows still offer **Enable Memory Lite…** and
 **Enable cron controls…**. **Turn on delegation…** reviews Subagents and any
-required `Agent` allow entry before saving. **Configuration recovery**, below
+required `Agent` allow entry before saving; on agents that offer the
+**Subagents** settings page it sits in that page's summary, and Capabilities
+links there. **Configuration recovery**, below
 the groups, offers **Undo last console save…** while the save fence holds.
 The tree doesn't accept arbitrary config patches. Older agents with read-only
 discovery retain manual guidance; versions that don't report capabilities show
@@ -862,8 +874,10 @@ delegation sets `subagents.enabled: true` and appends `Agent` only to a
 restrictive explicit `tools.allowedTools` list; an omitted or `"*"` policy is
 left alone, and deny rules and profiles are never removed. It refuses when the
 policy denies Agent or when no `subagents` block is configured; zero definitions
-still allow general-purpose delegation. The **Subagents** row in **Delegation & background** hosts the action, separate
-from **Tools & web**. Tools, webhook and other rows remain read-only except for
+still allow general-purpose delegation. On agents that offer **Settings →
+Subagents**, the action is in that page's summary and the **Subagents** row in
+**Delegation & background** links there. On earlier agents, that row hosts the
+action, separate from **Tools & web**. Tools, webhook and other rows remain read-only except for
 the credential fields described above.
 
 **Saved** is not **Active**. Managed agents reuse the existing Restart confirmation

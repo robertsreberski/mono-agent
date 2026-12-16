@@ -119,14 +119,23 @@ which background commands and every other conversation share. Extra background
 work waits in a queue of 8 for up to 5 minutes, then fails. Each run ends at its
 time limit (`subagents.timeoutMs` or a profile's `timeoutMs`, default and at most
 4 hours), after `maxTurns` model turns (default 100), or shortly before an
-explicit `processJobs.maxRuntimeMs`, whichever comes first. For eight
-background helpers of up to four hours on a fresh agent, set
-`subagents.maxConcurrent: 8`, `processJobs.enabled: true` and
-`processJobs.maxActivePerConversation: 8`. Background subagents are persistent:
-they also need `subagents.instances.enabled` left on and both `Agent` and
-`AgentManage` allowed for the agent. Background work requires native
-protection for its storage; see
-[Background process jobs](../tools/background-process-jobs.md).
+explicit `processJobs.maxRuntimeMs`, whichever comes first. For room for
+eight background subagents of up to four hours each on a fresh agent, set
+`subagents.enabled: true`, `subagents.maxConcurrent: 8`,
+`processJobs.enabled: true` and `processJobs.maxActivePerConversation: 8`.
+These are a target for one conversation, not a guarantee: agent-wide slots
+are shared, and a lower `subagents.maxPerTurn` or `processJobs.maxRuntimeMs`
+still limits. Background subagents are persistent: they also need
+`subagents.instances.enabled` left on and both `Agent` and `AgentManage`
+allowed for the agent. Without `Agent` no subagent starts; without
+`AgentManage` only one-off subagents run, while the reply waits.
+
+Background work protects its job storage with the native sandbox. When no
+working sandbox is available, background commands and turns are refused. The
+one exception is the JSON-only trusted-host setting
+`processJobs.unsafeAllowUnprotectedState`, which you must set yourself in the
+agent folder; nothing turns it on for you. See
+[Unsafe trusted-host posture](../tools/background-process-jobs.md#unsafe-trusted-host-posture).
 
 In the web console, **Settings → Subagents** edits all of this, including a
 background setup that drafts only the changes a chosen count and run time

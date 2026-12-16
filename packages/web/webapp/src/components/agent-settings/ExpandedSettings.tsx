@@ -300,7 +300,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
   const List = type.ordered ? "ol" : "ul";
   const cancelled = stored.filter((row) => !rows.some(({ handle }) => row.handle === handle));
   return <section className={`cap-list${flatTopic ? " cap-topic-list" : ""}`} aria-label={expandedLabels[field.id]} aria-describedby={describe}>
-    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{channelRow?.note ?? (profile ? `Named helpers ${label} can start.` : `Shown in this order when ${label} delegates.`)}</span></header>}
+    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{channelRow?.note ?? (profile ? `Named subagents ${label} can start.` : `Shown in this order when ${label} delegates.`)}</span></header>}
     <List>
       {rows.map((row, index) => {
         const key = rowKey(row, index);
@@ -1512,7 +1512,7 @@ const effectCopy = (label: string) => ({
   "delegation-expanded": ["Subagents can do more.", "They can run more at once, for longer, or with more tools."],
   "child-lifetime-expanded": [`${label} can keep more persistent subagents,`, "or keep them going for more turns."],
   "desktop-enabled": [`${label} can control this computer’s screen,`, "with the permissions the driver already has."],
-  "mcp-exposure": ["More outside tool servers can offer tools", `to ${label} or its helpers.`],
+  "mcp-exposure": ["More outside tool servers can offer tools", `to ${label} or its subagents.`],
   "history-access": [`${label} can read more of your earlier conversations`, "in owner web conversations."],
   "file-access-expanded": ["File tools can reach more folders."],
   "sandbox-defaults": ["This turns the sandbox on.", "Unless you change them, commands get no network and stop if the sandbox can’t start."],
@@ -1523,7 +1523,7 @@ const effectCopy = (label: string) => ({
   "peer-alias-retained": ["Earlier peer conversations stay where they are.", "Removing or renaming a peer does not move or delete them."],
   "mcp-context": ["More tool servers receive request details", "or can report follow-up work."],
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
-  "delegation-model-changed": ["Helpers may use a different model.", "Usage and cost can change with it."],
+  "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
   "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
   "search-audience": ["Search queries reach a different destination or order."],

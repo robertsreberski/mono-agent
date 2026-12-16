@@ -1150,8 +1150,8 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
 }
 
 export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, string>> = {
-  "delegation-expanded": "Helpers can do more work or use more tools after this change.",
-  "child-lifetime-expanded": "The agent can keep more persistent helpers or continue them for more turns.",
+  "delegation-expanded": "Subagents can do more work or use more tools after this change.",
+  "child-lifetime-expanded": "The agent can keep more persistent subagents or continue them for more turns.",
   "tools-expanded": "More built-in tools are allowed by the agent’s policy.",
   "desktop-enabled": "The desktop driver can operate the local screen with the permissions it already has.",
   "mcp-exposure": "External MCP servers can supply tools to the agent or its helpers.",
@@ -1207,9 +1207,9 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "folder-jobs-removed": "Jobs stop loading from the jobs folder.",
   "folder-endpoints-stopped": "Webhook endpoints stop accepting requests.",
   "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
-  "background-enabled": "Helpers, background commands and background peer calls can keep running after a reply and wake the conversation that started them. Limits are shared by every conversation.",
-  "background-disabled": "Background helpers and background commands are no longer offered after restart. Storage kept from earlier background work stays as it is.",
-  "background-capacity-expanded": "More background work can run at once. The limits are shared by helpers and background commands in every conversation.",
+  "background-enabled": "Subagents, background commands and background peer calls can keep running after a reply and wake the conversation that started them. Limits are shared by every conversation.",
+  "background-disabled": "Background subagents and background commands are no longer offered after restart. Storage kept from earlier background work stays as it is.",
+  "background-capacity-expanded": "More background work can run at once. The limits are shared by subagents and background commands in every conversation.",
   "background-protection-required": "Commands and turns need native protection so job storage stays private. Without a working sandbox, commands and turns are refused instead of running unprotected.",
   "background-protection-removed": "Job storage is no longer protected by native sandboxing; the model and its tools can read job state.",
   "background-unprotected-state": "UNSAFE trusted-host setting: job state and the operator secret are readable by the model and its tools. Change it only in the agent folder.",

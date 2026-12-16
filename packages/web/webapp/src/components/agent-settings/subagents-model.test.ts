@@ -29,11 +29,40 @@ describe("availability and capacity", () => {
   });
   it("keeps per-reply caps, not background capacity, when persistent subagents are explicitly off", () => {
     const { r, background: jobs, available } = sources({ ...on, "subagents.instances.enabled": v(false) }, {}, jobsOn);
-    expect(available).toMatchObject({ persistent: false, backgroundSubagents: false });
+    expect(available).toMatchObject({ persistentSet: false, persistent: "off", inline: "on", backgroundSubagents: false });
     expect(available.reasons).toContain("Persistent subagents are off. Background subagents are persistent.");
     const cap = capacity(r, jobs, available);
     expect(cap).toMatchObject({ mode: "reply", atOnce: 5 });
     expect(cap.limits.map(({ id }) => id)).toEqual(["per-reply", "per-turn"]);
+  });
+  it("starts nothing without Agent, runs only one-off subagents without AgentManage, and claims nothing it can't read", () => {
+    const noAgent = sources(on, { "tools.allowedTools": v(["Read", "AgentManage"]) }, jobsOn);
+    expect(noAgent.available).toMatchObject({ agentTool: "missing", starts: "blocked", inline: "blocked", persistent: "blocked", backgroundSubagents: false });
+    expect(noAgent.available.reasons[0]).toBe("Atlas’s tool list doesn’t allow Agent, so no subagent can start.");
+    expect(capacity(noAgent.r, noAgent.background, noAgent.available)).toMatchObject({ mode: "off", atOnce: 0, binding: [] });
+    const agentDenied = sources(on, { "tools.disallowedTools": v(["Agent"]) }, jobsOn);
+    expect(agentDenied.available).toMatchObject({ agentTool: "denied", starts: "blocked", inline: "blocked" });
+    expect(capacity(agentDenied.r, agentDenied.background, agentDenied.available).mode).toBe("off");
+    const noManage = sources(on, { "tools.allowedTools": v(["Read", "Agent"]) }, jobsOn);
+    expect(noManage.available).toMatchObject({ agentTool: "allowed", manageTool: "missing", starts: "on", inline: "on", persistent: "blocked", backgroundSubagents: false });
+    expect(noManage.available.reasons[0]).toMatch(/doesn’t allow AgentManage, so only one-off subagents run/u);
+    expect(capacity(noManage.r, noManage.background, noManage.available)).toMatchObject({ mode: "reply", atOnce: 5 });
+    // An oversized or opaque block list is not an empty one: nothing is claimed.
+    const opaqueDeny = sources(on, { "tools.disallowedTools": { state: "oversized", count: 300 } }, jobsOn);
+    expect(opaqueDeny.available).toMatchObject({ deniedKnown: false, agentTool: "unknown", starts: "unknown", tools: "unknown", backgroundSubagents: false });
+    expect(capacity(opaqueDeny.r, opaqueDeny.background, opaqueDeny.available)).toMatchObject({ mode: "unknown", atOnce: 0 });
+    const invalidAllow = sources(on, { "tools.allowedTools": { state: "invalid" } }, jobsOn);
+    expect(invalidAllow.available).toMatchObject({ agentTool: "unknown", manageTool: "unknown", starts: "unknown" });
+    // A readable deny is still definite when the allow list isn't.
+    expect(sources(on, { "tools.allowedTools": { state: "invalid" }, "tools.disallowedTools": v(["Agent"]) }, jobsOn).available).toMatchObject({ agentTool: "denied", starts: "blocked" });
+  });
+  it("never offers background capacity when job storage is unusable", () => {
+    const blocked = { ...background({ enabled: true }), protection: { required: true, retainedRoots: 1, blocked: true as const } };
+    const { r, available } = sources(on, {}, blocked);
+    expect(available).toMatchObject({ background: "blocked", backgroundSubagents: false });
+    expect(available.reasons.join(" ")).toMatch(/job storage can’t be used/u);
+    expect(capacity(r, blocked, available).mode).toBe("reply");
+    expect(planSetup(r, blocked, { atOnce: 8, runMs: 14_400_000 }, context)).toMatchObject({ edits: [], blockers: [{ text: expect.stringMatching(/job storage can’t be used/u) }] });
   });
   it("needs Agent and AgentManage on the agent's own list, and a readable policy", () => {
     expect(sources(on, { "tools.allowedTools": v(["Read", "Agent"]) }, jobsOn).available).toMatchObject({ tools: "needs-tools", missingTools: ["AgentManage"], backgroundSubagents: false });
@@ -79,8 +108,29 @@ describe("planSetup", () => {
     expect(plan.edits).toContainEqual({ kind: "unset", field: "subagents.timeoutMs" });
     expect(plan.edits.map(({ field }) => field)).not.toContain("subagents.maxPerTurn");
     expect(plan.edits.map(({ field }) => field)).not.toContain("tools.disallowedTools");
-    expect(plan.notes.join(" ")).toMatch(/Starts per reply is 2/u);
-    expect(plan.notes.join(" ")).toMatch(/processJobs\.maxRuntimeMs is 30 minutes/u);
+    expect(plan.reach.limits.join(" ")).toMatch(/Starts per reply is 2/u);
+    expect(plan.reach.limits.join(" ")).toMatch(/processJobs\.maxRuntimeMs is 30 minutes/u);
+    expect(plan.reach).toMatchObject({ atOnce: 2, runMs: 1_785_000 });
+  });
+  it("reports what saved settings reach, not success, when a setting setup leaves alone still limits", () => {
+    const ready = { ...on, "subagents.maxConcurrent": v(8) };
+    const helpersOn = { "processJobs.enabled": v(true), "processJobs.maxActivePerConversation": v(8) };
+    const jobs8 = background({ enabled: true, maxActivePerConversation: 8 });
+    const full = sources(ready, {}, jobs8, {}, helpersOn);
+    expect(planSetup(full.r, full.background, { atOnce: 8, runMs: 14_400_000 }, context)).toMatchObject({ lines: [], reach: { atOnce: 8, runMs: 14_400_000, limits: [] }, source: "saved" });
+    const lowStarts = sources({ ...ready, "subagents.maxPerTurn": v(2) }, {}, jobs8, {}, helpersOn);
+    expect(planSetup(lowStarts.r, lowStarts.background, { atOnce: 8, runMs: 14_400_000 }, context)).toMatchObject({ lines: [], reach: { atOnce: 2, runMs: 14_400_000 }, source: "saved" });
+    const shortCap = sources(ready, {}, background({ enabled: true, maxActivePerConversation: 8, maxRuntimeMs: 1_800_000 }), {}, helpersOn);
+    expect(planSetup(shortCap.r, shortCap.background, { atOnce: 8, runMs: 14_400_000 }, context)).toMatchObject({ lines: [], reach: { atOnce: 8, runMs: 1_785_000 } });
+    // Values that only the unsaved draft supplies are named as the draft's.
+    const drafted = sources(on, {}, background(), { "subagents.maxConcurrent": { kind: "set", field: "subagents.maxConcurrent", value: 8 },
+      "processJobs.enabled": { kind: "set", field: "processJobs.enabled", value: true }, "processJobs.maxActivePerConversation": { kind: "set", field: "processJobs.maxActivePerConversation", value: 8 } });
+    expect(planSetup(drafted.r, drafted.background, { atOnce: 8, runMs: 14_400_000 }, context)).toMatchObject({ lines: [], source: "draft", reach: { atOnce: 8 } });
+  });
+  it("only raises counts: a higher limit is left alone", () => {
+    const high = sources({ ...on, "subagents.maxConcurrent": v(10) }, {}, background({ enabled: true, maxActivePerConversation: 8, maxConcurrent: 32 }), {},
+      { "processJobs.enabled": v(true), "processJobs.maxActivePerConversation": v(8), "processJobs.maxConcurrent": v(32) });
+    expect(planSetup(high.r, high.background, { atOnce: 4, runMs: 14_400_000 }, context)).toMatchObject({ edits: [], lines: [], reach: { atOnce: 4 } });
   });
   it("never overrides persistent subagents turned off: it blocks and offers a separate, deliberate fix", () => {
     const { r, background: jobs } = sources({ ...on, "subagents.instances.enabled": v(false) });
@@ -126,7 +176,7 @@ describe("profiles", () => {
     expect(choiceUsage([view], shared).get("fable")).toEqual(["reviewer"]);
   });
   it("treats an empty shared or own list as the read-only set, and never shows a hard-denied tool as usable, in either spelling", () => {
-    const empty = profileView({ cells: { name: "scout" } }, 0, [], { allowedTools: [] }, [], false);
+    const empty = profileView({ cells: { name: "scout" } }, 0, [], { allowedTools: [] }, [], "off");
     expect(empty.tools).toMatchObject({ value: ["Read", "Glob", "Grep", "WebFetch", "WebSearch"], source: "read-only", usable: 5 });
     expect(empty.tools.entries.some(({ name }) => name === "AskParent")).toBe(false);
     const listed = profileView({ cells: { name: "courier", allowedTools: ["Read", "AskUser", "telegram_send_message", "TelegramSendFile"] } }, 0, [], {}, ["read_skill"]);
@@ -134,6 +184,10 @@ describe("profiles", () => {
       { name: "AskUser", usable: false, reason: "never" }, { name: "TelegramSendMessage", usable: false, reason: "never" }, { name: "TelegramSendFile", usable: false, reason: "never" }]);
     expect(listed.blocked).toContainEqual({ name: "ReadSkill", source: "agent" });
     expect(listed.tools.usable).toBe(1);
+    // Configured for persistent subagents, which can't run: AskParent is shown, not usable.
+    const unavailable = profileView({ cells: { name: "scout" } }, 0, [], {}, [], "blocked");
+    expect(unavailable.tools.entries).toContainEqual({ name: "AskParent", usable: false, reason: "persistent-unavailable" });
+    expect(unavailable.tools.usable).toBe(5);
   });
   it("never deletes saved instructions when the box is cleared, and switching to a file clears them explicitly", () => {
     const row = { handle: stored[0]!.handle, cells: {} };

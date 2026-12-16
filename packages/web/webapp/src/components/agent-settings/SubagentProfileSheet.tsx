@@ -126,11 +126,11 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
           <section className="sa-sheet-group" aria-labelledby={`${id}-tools`}><h3 id={`${id}-tools`}>Tools</h3>
             <div className="sa-segmented" role="radiogroup" aria-label="Tools source">
               {([["shared", shared.allowedTools ? `Shared (${shared.allowedTools.length})` : "Read-only set"], ["own", "Own list"]] as const).map(([mode, text]) => <label key={mode} className={toolsMode === mode ? "is-selected" : undefined}>
-                <input type="radio" name={`${id}-tools-mode`} checked={toolsMode === mode} disabled={locked} onChange={() => { setToolsMode(mode); set("allowedTools", mode === "shared" ? null : profile.tools.entries.filter((entry) => entry.reason !== "persistent" && entry.reason !== "never").map(({ name }) => name)); }} />{text}</label>)}
+                <input type="radio" name={`${id}-tools-mode`} checked={toolsMode === mode} disabled={locked} onChange={() => { setToolsMode(mode); set("allowedTools", mode === "shared" ? null : profile.tools.entries.filter((entry) => !entry.reason?.startsWith("persistent") && entry.reason !== "never").map(({ name }) => name)); }} />{text}</label>)}
             </div>
             {toolsMode === "own" && <Tokens value={ownTools ?? []} options={helperTools} ineffective={neverForProfiles} noun="tool" disabled={locked} set={(list) => set("allowedTools", list)} />}
             <div className="sa-effective" aria-label={toolsMode === "own" ? "Blocked or added for this subagent" : "Tools this subagent can use"}>{(toolsMode === "own" ? profile.tools.entries.filter((entry) => !entry.usable || entry.reason === "persistent") : profile.tools.entries).map((entry) => {
-              const why = entry.reason === "never" ? "never for subagents" : entry.reason === "agent" ? `blocked for ${label}` : entry.reason === "persistent" ? "persistent subagents only"
+              const why = entry.reason === "never" ? "never for subagents" : entry.reason === "agent" ? `blocked for ${label}` : entry.reason === "persistent" ? "persistent subagents only" : entry.reason === "persistent-unavailable" ? "persistent subagents can’t run now"
                 : entry.reason ? `blocked · ${entry.reason}` : profile.tools.source === "read-only" ? "read-only set" : profile.tools.source;
               return <span key={entry.name} className={`sa-chip${entry.usable ? "" : " is-blocked"}`}>{entry.usable ? entry.name : <s>{entry.name}</s>}<small>{why}</small></span>;
             })}</div>

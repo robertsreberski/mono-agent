@@ -181,8 +181,9 @@ it.each([[1440, 1500], [390, 1700]] as const)("sets up eight background subagent
   const disclosure = document.getElementById("subagents-background")!.closest("details")!;
   expect(disclosure.open).toBe(true);
   const setup = within(disclosure);
-  await waitFor(() => expect(setup.getByRole("combobox", { name: "At once" })).toHaveFocus());
-  expect(setup.getByRole("combobox", { name: "At once" })).toHaveValue("8");
+  await waitFor(() => expect(setup.getByRole("combobox", { name: "Room for" })).toHaveFocus());
+  expect(setup.getByRole("combobox", { name: "Room for" })).toHaveValue("8");
+  expect(setup.getByText(/Room for is a target, not a cap/u)).toBeVisible();
   expect(setup.getByRole("combobox", { name: "Each run up to" })).toHaveValue("14400000");
   const lines = setup.getByRole("list", { name: "Changes setup drafts" });
   expect(within(lines).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
@@ -268,6 +269,74 @@ it("guides rather than overwrites persistent subagents turned off, and lets dele
   expect(within(summary).getByText("Draft")).toBeVisible();
   await userEvent.click(within(summary).getByRole("button", { name: "Revert" }));
   expect(within(summary).queryByText("Draft")).toBeNull();
+});
+
+it("tells no Agent (nothing starts) from no AgentManage (one-off subagents only), and claims nothing from an unreadable block list", async () => {
+  const openInherit = () => { const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("What subagents inherit"))!; details.open = true; return within(details); };
+  mock(async (group) => fixture(group, background(), { "tools.disallowedTools": v(["AgentManage"]) }));
+  await open(1440, 1100);
+  let summary = within(screen.getByRole("region", { name: "At a glance" }));
+  expect(summary.getByText("Up to 5 per reply")).toBeVisible();
+  expect(summary.getByText(/Inline subagents on · persistent blocked \(AgentManage is blocked: only one-off subagents run, while the reply waits\)/u)).toBeVisible();
+  expect(openInherit().getByText(/Configured, but not offered now: persistent subagents can’t run/u)).toBeVisible();
+  // The profile sheet shows AskParent as configured but not usable.
+  await userEvent.click(screen.getByRole("button", { name: /reviewer/u }));
+  const sheet = await screen.findByRole("dialog", { name: "reviewer" });
+  expect(within(sheet).getByText("persistent subagents can’t run now")).toBeVisible();
+  cleanup();
+  mock(async (group) => fixture(group, background(), { "tools.allowedTools": v(["Read", "AgentManage"]) }));
+  await open(1440, 1100);
+  summary = within(screen.getByRole("region", { name: "At a glance" }));
+  expect(summary.getByText("None")).toBeVisible();
+  expect(summary.getByText("Can’t start")).toBeVisible();
+  expect(summary.getByText("Turned on, but no subagent can start: Agent isn’t on the tool list for Atlas.")).toBeVisible();
+  expect(summary.getByText("Atlas’s tool list doesn’t allow Agent, so no subagent can start.")).toBeVisible();
+  expect(document.getElementById("subagents-background")).toHaveTextContent("No subagent can start");
+  cleanup();
+  mock(async (group) => fixture(group, background(), { "tools.disallowedTools": { state: "oversized", count: 300 } }));
+  await open(1440, 1100);
+  summary = within(screen.getByRole("region", { name: "At a glance" }));
+  expect(summary.getByText("Not known")).toBeVisible();
+  expect(summary.queryByText(/per reply|in the background/u)).toBeNull();
+  expect(openInherit().getByText(/Couldn’t be read here, so nothing is assumed/u)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
+  const setup = within(document.getElementById("subagents-background")!.closest("details")!);
+  expect(setup.getByRole("list", { name: "What stops setup" })).toHaveTextContent("tool policy couldn’t be read");
+  expect(setup.queryByRole("button", { name: /^Draft/u })).toBeNull();
+});
+
+it("names what still limits setup instead of claiming success, and tells saved from drafted values", async () => {
+  const ready = { "subagents.maxConcurrent": v(8), "processJobs.enabled": v(true), "processJobs.maxActivePerConversation": v(8) };
+  const jobs = background({ saved: { enabled: true, maxActivePerConversation: 8, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 } });
+  const setupOf = async () => { await userEvent.click(screen.getByRole("button", { name: "Set up background…" })); return within(document.getElementById("subagents-background")!.closest("details")!); };
+  mock(async (group) => fixture(group, jobs, ready));
+  await open(1440, 1100);
+  let setup = await setupOf();
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent("Saved settings already allow room for 8 at once, 4 hours per run.");
+  cleanup();
+  mock(async (group) => fixture(group, jobs, { ...ready, "subagents.maxPerTurn": v(2) }));
+  await open(1440, 1100);
+  setup = await setupOf();
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent("Saved settings allow up to 2 at once, not 8 for 4 hours.");
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent(/Starts per reply is 2/u);
+  expect(setup.queryByText(/already allow/u)).toBeNull();
+  cleanup();
+  mock(async (group) => fixture(group, background({ saved: { ...jobs.saved!, maxRuntimeMs: 1_800_000 } }), ready));
+  await open(1440, 1100);
+  setup = await setupOf();
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent(/Saved settings allow up to 8 at once, about .+ per run, not 8 for 4 hours\./u);
+  cleanup();
+  // Values only the draft supplies are never called saved.
+  mock();
+  await open(1440, 1100);
+  expect(document.getElementById("subagents-background")).toHaveTextContent("Background off");
+  setup = await setupOf();
+  for (const field of ["subagents.maxConcurrent", "processJobs.maxActivePerConversation"]) {
+    const input = document.getElementById(`subagent-setting-${field}-input`) as HTMLInputElement;
+    await userEvent.clear(input); await userEvent.type(input, "8");
+  }
+  await userEvent.click(setup.getByRole("checkbox", { name: "Background work" }));
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent("Your unsaved changes already allow room for 8 at once, 4 hours per run. Save them for this to apply.");
 });
 
 it("keeps model choice context, order and picker keyboard control, and reviews them", async () => {

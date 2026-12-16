@@ -66,49 +66,86 @@ export const strings = (raw: unknown): readonly string[] => Array.isArray(raw) ?
 export const settleMs = (capMs: number) => Math.min(SUBAGENT_DEFAULTS.settleMaxMs, Math.max(1, Math.floor(capMs / 10)));
 
 export type ToolPolicy = "allowed" | "needs-tools" | "denied" | "unknown";
+/** One of the agent's own tools: allowed, absent from an explicit list, always blocked, or not readable here. */
+export type ToolState = "allowed" | "missing" | "denied" | "unknown";
+/** Configured off; on and usable; configured on but blocked by the agent's tools; or not knowable here. */
+export type FeatureState = "on" | "off" | "blocked" | "unknown";
 export interface Availability {
+  /** `subagents.enabled`, as drafted or saved. */
   readonly delegation: boolean;
-  /** Subagents the agent describes itself at call time (`subagents.inline`). */
-  readonly inline: boolean;
-  /** Subagents that keep their own conversation (`subagents.instances`); background ones are persistent. */
-  readonly persistent: boolean;
-  /** The agent's own policy for Agent and AgentManage. */
+  /** Settings as configured (`subagents.inline.enabled`, `subagents.instances.enabled`); not whether they can run. */
+  readonly inlineSet: boolean;
+  readonly persistentSet: boolean;
+  /** Without Agent nothing starts; without AgentManage only foreground one-off subagents run. */
+  readonly agentTool: ToolState;
+  readonly manageTool: ToolState;
+  /** Whether any subagent can start: delegation on and Agent usable. */
+  readonly starts: FeatureState;
+  /** Subagents the agent describes itself at call time, effective. */
+  readonly inline: FeatureState;
+  /** Subagents that keep their own conversation, effective; background ones are persistent. */
+  readonly persistent: FeatureState;
+  /** Agent and AgentManage together, for setup. */
   readonly tools: ToolPolicy;
   readonly deniedTools: readonly string[];
   readonly missingTools: readonly string[];
-  /** Background work as drafted or saved; unknown when this agent doesn't report it. */
-  readonly background: "on" | "off" | "unknown" | "unsupported";
+  /** The agent's own block list could be read (an opaque or oversized list is not empty). */
+  readonly deniedKnown: boolean;
+  readonly denied: readonly string[];
+  /** Background work as drafted or saved; unknown when this agent doesn't report it; blocked when its storage is unusable. */
+  readonly background: "on" | "off" | "unknown" | "unsupported" | "blocked";
   /** Every requirement for background subagents holds in the draft. */
   readonly backgroundSubagents: boolean;
-  /** Why background subagents aren't available, most actionable first. */
+  /** Why background subagents aren't available, most fundamental first. */
   readonly reasons: readonly string[];
+}
+
+/** A list field is known when drafted, or saved as unset or a readable value. */
+function listKnown(r: Reader, field: SettingsV2Field): boolean {
+  if (r.dirty(field)) return true;
+  const projection = r.projection(field);
+  return projection !== undefined && projection.unavailable === undefined && (projection.saved.state === "unset" || projection.saved.state === "value");
 }
 
 export function availability(r: Reader, background: SettingsV2BackgroundProjection | undefined, label: string): Availability {
   const delegation = r.value("subagents.enabled") === true;
-  const inline = r.value("subagents.inline.enabled") !== false;
-  const persistent = r.value("subagents.instances.enabled") !== false;
-  const toolsKnown = r.group("tools") !== undefined && r.projection("tools.allowedTools")?.unavailable === undefined
-    && ["unset", "value"].includes(r.projection("tools.allowedTools")?.saved.state ?? "invalid");
+  const inlineSet = r.value("subagents.inline.enabled") !== false;
+  const persistentSet = r.value("subagents.instances.enabled") !== false;
+  const toolsGroup = r.group("tools") !== undefined;
+  const allowKnown = toolsGroup && listKnown(r, "tools.allowedTools");
+  const deniedKnown = toolsGroup && listKnown(r, "tools.disallowedTools");
   const allow = r.value("tools.allowedTools");
-  const denied = strings(r.value("tools.disallowedTools")).map(canonicalTool);
-  const deniedTools = PARENT_DELEGATION_TOOLS.filter((tool) => denied.includes(tool));
+  const denied = deniedKnown ? strings(r.value("tools.disallowedTools")).map(canonicalTool) : [];
   const list = Array.isArray(allow) ? strings(allow).map(canonicalTool) : undefined;
-  const missingTools = list === undefined || list.includes("*") ? [] : PARENT_DELEGATION_TOOLS.filter((tool) => !list.includes(tool));
-  const tools: ToolPolicy = !toolsKnown ? "unknown" : deniedTools.length ? "denied" : missingTools.length ? "needs-tools" : "allowed";
+  const toolState = (tool: string): ToolState => denied.includes(tool) ? "denied"
+    : allowKnown && list !== undefined && !list.includes("*") && !list.includes(tool) ? "missing"
+    : allowKnown && deniedKnown ? "allowed" : "unknown";
+  const agentTool = toolState("Agent"), manageTool = toolState("AgentManage");
+  const deniedTools = PARENT_DELEGATION_TOOLS.filter((tool) => toolState(tool) === "denied");
+  const missingTools = PARENT_DELEGATION_TOOLS.filter((tool) => toolState(tool) === "missing");
+  const tools: ToolPolicy = deniedTools.length ? "denied" : agentTool === "unknown" || manageTool === "unknown" ? "unknown" : missingTools.length ? "needs-tools" : "allowed";
+  const effective = (state: ToolState): FeatureState => state === "allowed" ? "on" : state === "unknown" ? "unknown" : "blocked";
+  const starts: FeatureState = !delegation ? "off" : effective(agentTool);
+  const inline: FeatureState = !inlineSet || starts === "off" ? "off" : starts;
+  const persistent: FeatureState = !persistentSet || starts === "off" ? "off" : starts !== "on" ? starts : effective(manageTool);
   const supported = background?.support;
   const jobs = background === undefined || supported === "invalid" ? "unknown" as const : supported !== "supported" ? "unsupported" as const
+    : background.protection?.blocked ? "blocked" as const
     : (r.dirty("processJobs.enabled") ? r.value("processJobs.enabled") === true : background.saved?.enabled === true) ? "on" as const : "off" as const;
+  const blockedText = (tool: string, state: ToolState) => state === "denied" ? `${tool} is always blocked for ${label}` : `${label}’s tool list doesn’t allow ${tool}`;
   const reasons = [
     ...(!delegation ? ["Delegation is off."] : []),
-    ...(tools === "denied" ? [`${deniedTools.join(" and ")} ${deniedTools.length === 1 ? "is" : "are"} always blocked for ${label}.`]
-      : tools === "needs-tools" ? [`${label}’s tool list doesn’t allow ${missingTools.join(" and ")}.`] : tools === "unknown" ? [`${label}’s tool policy couldn’t be read here.`] : []),
-    ...(!persistent ? ["Persistent subagents are off. Background subagents are persistent."] : []),
+    ...(agentTool === "denied" || agentTool === "missing" ? [`${blockedText("Agent", agentTool)}, so no subagent can start.`]
+      : agentTool === "unknown" ? [`${label}’s tool policy couldn’t be read here, so whether subagents can start isn’t known.`]
+      : manageTool === "denied" || manageTool === "missing" ? [`${blockedText("AgentManage", manageTool)}, so only one-off subagents run, while the reply waits.`]
+      : manageTool === "unknown" ? [`${label}’s tool policy couldn’t be read here, so whether persistent subagents can run isn’t known.`] : []),
+    ...(!persistentSet ? ["Persistent subagents are off. Background subagents are persistent."] : []),
     ...(jobs === "off" ? ["Background work is off."] : jobs === "unknown" ? ["Background work isn’t reported by this agent."]
+      : jobs === "blocked" ? ["Background job storage can’t be used, so background commands and turns are refused. Run mono-agent doctor in the agent folder."]
       : jobs === "unsupported" ? [supported === "platform-unsupported" ? "Background work isn’t available on Windows." : `Background work needs ${label}’s model routes to run on the built-in runtime.`] : []),
   ];
-  return { delegation, inline, persistent, tools, deniedTools, missingTools, background: jobs,
-    backgroundSubagents: delegation && persistent && tools === "allowed" && jobs === "on", reasons };
+  return { delegation, inlineSet, persistentSet, agentTool, manageTool, starts, inline, persistent, tools, deniedTools, missingTools, deniedKnown, denied, background: jobs,
+    backgroundSubagents: delegation && persistent === "on" && jobs === "on", reasons };
 }
 
 export type LimitId = "per-reply" | "per-turn" | "jobs-per-conversation" | "kept" | "jobs-agent-wide";
@@ -121,8 +158,8 @@ export interface Limit {
   readonly note: string;
 }
 export interface Capacity {
-  /** Off: no subagents; reply: while one reply waits; background: background subagents in one conversation. */
-  readonly mode: "off" | "reply" | "background";
+  /** Off: none can start; unknown: not knowable here; reply: while one reply waits; background: background subagents in one conversation. */
+  readonly mode: "off" | "unknown" | "reply" | "background";
   /** The configured ceiling, never a promise of free slots. */
   readonly atOnce: number;
   readonly binding: readonly Limit[];
@@ -137,7 +174,8 @@ export function capacity(r: Reader, background: SettingsV2BackgroundProjection |
     const value = num(r.value(field));
     return { id, label, field, value: value ?? fallback, set: value !== undefined, note, ...(shared ? { shared } : {}) };
   };
-  const mode = !available.delegation ? "off" as const : available.backgroundSubagents ? "background" as const : "reply" as const;
+  const mode = available.starts === "off" || available.starts === "blocked" ? "off" as const : available.starts === "unknown" ? "unknown" as const
+    : available.backgroundSubagents ? "background" as const : "reply" as const;
   const limits = [
     limit("per-reply", "Subagents at once per reply", "subagents.maxConcurrent", SUBAGENT_DEFAULTS.perReply, "Background subagents started in one reply share these slots."),
     limit("per-turn", "Starts per reply", "subagents.maxPerTurn", SUBAGENT_DEFAULTS.perTurn, "Every start counts, in the background or not."),
@@ -147,15 +185,15 @@ export function capacity(r: Reader, background: SettingsV2BackgroundProjection |
       limit("jobs-agent-wide", "Background work across the agent", "processJobs.maxConcurrent", background?.defaults.maxConcurrent ?? SUBAGENT_DEFAULTS.jobsAgentWide, "Shared with background commands and every other conversation. Some may already be in use.", true),
     ] : []),
   ];
-  const atOnce = mode === "off" ? 0 : Math.min(...limits.map(({ value }) => value));
+  const atOnce = mode === "off" || mode === "unknown" ? 0 : Math.min(...limits.map(({ value }) => value));
   const timeout = num(r.value("subagents.timeoutMs")) ?? SUBAGENT_DEFAULTS.timeoutMs;
   const cap = background?.saved?.maxRuntimeMs;
   const capped = mode === "background" && cap !== undefined && cap - settleMs(cap) < timeout;
   return {
-    mode, atOnce, limits, binding: mode === "off" ? [] : limits.filter(({ value }) => value === atOnce),
+    mode, atOnce, limits, binding: mode === "off" || mode === "unknown" ? [] : limits.filter(({ value }) => value === atOnce),
     run: { ms: capped ? Math.max(0, cap - settleMs(cap)) : timeout, turns: num(r.value("subagents.maxTurns")) ?? SUBAGENT_DEFAULTS.maxTurns,
       limitedBy: capped ? "job-runtime-cap" : "time-per-run", ...(cap === undefined ? {} : { capMs: cap }) },
-    kept: { enabled: available.persistent, perConversation: num(r.value("subagents.instances.maxPerConversation")) ?? SUBAGENT_DEFAULTS.instances,
+    kept: { enabled: available.persistent === "on", perConversation: num(r.value("subagents.instances.maxPerConversation")) ?? SUBAGENT_DEFAULTS.instances,
       idleMs: num(r.value("subagents.instances.idleTtlMs")) ?? SUBAGENT_DEFAULTS.idleTtlMs },
     ...(mode === "background" && background?.saved ? { queue: { max: background.saved.maxQueued, ageMs: background.saved.maxQueueAgeMs } } : {}),
   };
@@ -200,8 +238,9 @@ export interface ProfileView {
 export interface ToolEntry {
   readonly name: string;
   readonly usable: boolean;
-  /** own/shared/agent: blocked there; never: no subagent gets it; persistent: added for persistent subagents. */
-  readonly reason?: "own" | "shared" | "agent" | "never" | "persistent";
+  /** own/shared/agent: blocked there; never: no subagent gets it; persistent: added for persistent subagents;
+   * persistent-unavailable: configured for persistent subagents, which can't run (or can't be confirmed) now. */
+  readonly reason?: "own" | "shared" | "agent" | "never" | "persistent" | "persistent-unavailable";
 }
 export interface SharedDefaults { readonly model?: string; readonly effort?: string; readonly allowedTools?: readonly string[]; readonly disallowedTools?: readonly string[]; readonly mcpServers?: readonly string[] }
 export const DEFAULT_FIELDS = {
@@ -234,7 +273,7 @@ export function mergedCells(row: SettingsV2RowEdit, stored: readonly SettingsV2R
   return result;
 }
 const isChoice = (model: string) => !model.includes(":");
-export function profileView(row: SettingsV2RowEdit, index: number, stored: readonly SettingsV2Row[], shared: SharedDefaults, agentDenied: readonly string[], persistent = true): ProfileView {
+export function profileView(row: SettingsV2RowEdit, index: number, stored: readonly SettingsV2Row[], shared: SharedDefaults, agentDenied: readonly string[], persistent: FeatureState = "on"): ProfileView {
   const cells = mergedCells(row, stored);
   const own = <T>(key: string, guard: (value: unknown) => value is T): T | undefined => guard(cells[key]) ? cells[key] as T : undefined;
   const isString = (value: unknown): value is string => typeof value === "string";
@@ -259,7 +298,9 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
     const hit = blockedList.find((item) => item.name === name);
     return hit ? { name, usable: false, reason: hit.source } : { name, usable: true };
   });
-  if (persistent && !blockedList.some((item) => item.name === "AskParent") && !entries.some((entry) => entry.name === "AskParent")) entries.push({ name: "AskParent", usable: true, reason: "persistent" });
+  if (persistent !== "off" && !blockedList.some((item) => item.name === "AskParent") && !entries.some((entry) => entry.name === "AskParent")) {
+    entries.push(persistent === "on" ? { name: "AskParent", usable: true, reason: "persistent" } : { name: "AskParent", usable: false, reason: "persistent-unavailable" });
+  }
   return {
     key: row.handle ?? `new-${index}`, ...(row.handle === undefined ? {} : { handle: row.handle }),
     name: isString(cells.name) ? cells.name : "", description: isString(cells.description) ? cells.description : "",
@@ -268,7 +309,7 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
       ...(modelValue !== undefined && isChoice(modelValue) ? { choice: modelValue } : {}) },
     effort: { source: effort !== undefined ? "own" : shared.effort !== undefined ? "shared" : "default", ...((effort ?? shared.effort) === undefined ? {} : { value: effort ?? shared.effort }) },
     // An own list replaces the shared one; an explicit empty list keeps the read-only defaults.
-    tools: { ...granted, entries, usable: entries.filter((entry) => entry.usable && entry.reason !== "persistent").length },
+    tools: { ...granted, entries, usable: entries.filter((entry) => entry.usable && !entry.reason?.startsWith("persistent")).length },
     blocked: blockedList,
     servers: servers !== undefined ? { value: servers, source: "own" } : shared.mcpServers !== undefined ? { value: shared.mcpServers, source: "shared" } : { value: [], source: "default" },
     ...(typeof cells.timeoutMs === "number" ? { timeoutMs: cells.timeoutMs } : {}),
@@ -333,7 +374,19 @@ export interface SetupPlan {
   readonly blockers: readonly SetupBlocker[];
   /** Settings setup leaves alone, and what they still limit. */
   readonly notes: readonly string[];
+  /**
+   * What the settings allow once these edits apply (or already, without any):
+   * a configured target for one conversation, never a promise of free slots.
+   * `limits` names each setting that keeps it below the target.
+   */
+  readonly reach: { readonly atOnce: number; readonly runMs: number; readonly limits: readonly string[] };
+  /** Whether the values setup builds on include unsaved edits. */
+  readonly source: "saved" | "draft";
 }
+/** Fields whose saved or drafted values setup reads. */
+const SETUP_INPUTS: readonly SettingsV2Field[] = ["subagents.enabled", "subagents.maxConcurrent", "subagents.maxPerTurn", "subagents.timeoutMs", "subagents.maxTurns",
+  "subagents.instances.enabled", "subagents.instances.maxPerConversation", "processJobs.enabled", "processJobs.maxActivePerConversation", "processJobs.maxConcurrent",
+  "tools.allowedTools", "tools.disallowedTools"];
 export const SETUP_RUN_CHOICES = [1_800_000, 3_600_000, 7_200_000, 14_400_000] as const;
 
 export function planSetup(r: Reader, background: SettingsV2BackgroundProjection | undefined, target: SetupTarget, context: {
@@ -352,10 +405,11 @@ export function planSetup(r: Reader, background: SettingsV2BackgroundProjection 
   else if (background.support === "routes-not-pi-native") blockers.push({ text: `Background work needs ${label}’s model routes to run on the built-in runtime. Check Capabilities → Model routes.` });
   else if (background.support === "invalid") blockers.push({ text: "The saved background settings can’t be read. Run mono-agent validate in the agent folder." });
   // The agent's own tools: only an explicit restrictive list is appended to; a block is never removed.
+  if (background?.protection?.blocked) blockers.push({ text: "Background job storage can’t be used, so background commands and turns are refused. Run mono-agent doctor in the agent folder, then refresh." });
   if (available.tools === "unknown") blockers.push({ text: `${label}’s tool policy couldn’t be read, so setup can’t check that Agent and AgentManage are allowed. Refresh, or check Capabilities → Built-in tools.` });
   else if (available.tools === "denied") blockers.push({ text: `${available.deniedTools.join(" and ")} ${available.deniedTools.length === 1 ? "is" : "are"} always blocked for ${label}. Remove ${available.deniedTools.length === 1 ? "it" : "them"} from Always blocked in Capabilities first; setup never removes a block.` });
   // Background subagents are persistent. An explicit Off is the user's choice: offer, never apply.
-  if (!available.persistent) blockers.push({ text: "Persistent subagents are off, as set. Background subagents are persistent, so none could start in the background.",
+  if (!available.persistentSet) blockers.push({ text: "Persistent subagents are off, as set. Background subagents are persistent, so none could start in the background.",
     action: { label: "Turn on persistent subagents", edits: [{ kind: "set", field: "subagents.instances.enabled", value: true }] } });
   if (r.value("subagents.enabled") !== true) set("subagents.enabled", true, "Delegation", "Off", "On");
   if (available.tools === "needs-tools") {
@@ -364,10 +418,15 @@ export function planSetup(r: Reader, background: SettingsV2BackgroundProjection 
   }
   const perReply = num(r.value("subagents.maxConcurrent")) ?? SUBAGENT_DEFAULTS.perReply;
   if (perReply < target.atOnce) set("subagents.maxConcurrent", target.atOnce, "Subagents at once per reply", String(perReply), String(target.atOnce));
+  const limits: string[] = [];
+  let reachAtOnce = target.atOnce, reachRunMs = target.runMs;
   const perTurn = num(r.value("subagents.maxPerTurn")) ?? SUBAGENT_DEFAULTS.perTurn;
-  if (perTurn < target.atOnce) notes.push(`Starts per reply is ${perTurn}, so one reply can start only ${perTurn}. Raise it under One reply if you want ${target.atOnce}.`);
+  if (perTurn < target.atOnce) {
+    reachAtOnce = Math.min(reachAtOnce, perTurn);
+    limits.push(`Starts per reply is ${perTurn}, so one reply can start only ${perTurn}. Setup doesn’t change it; raise it under One reply if you want ${target.atOnce}.`);
+  }
   const kept = num(r.value("subagents.instances.maxPerConversation"));
-  if (available.persistent && kept !== undefined && kept < target.atOnce) set("subagents.instances.maxPerConversation", target.atOnce, "Persistent subagents per conversation", String(kept), String(target.atOnce));
+  if (available.persistentSet && kept !== undefined && kept < target.atOnce) set("subagents.instances.maxPerConversation", target.atOnce, "Persistent subagents per conversation", String(kept), String(target.atOnce));
   const timeout = num(r.value("subagents.timeoutMs"));
   const effective = timeout ?? SUBAGENT_DEFAULTS.timeoutMs;
   if (effective !== target.runMs) {
@@ -377,17 +436,22 @@ export function planSetup(r: Reader, background: SettingsV2BackgroundProjection 
   for (const profile of context.profiles) if (profile.timeoutMs !== undefined && profile.timeoutMs !== target.runMs) notes.push(`${profile.name || "A new profile"} keeps its own ${humanDuration(profile.timeoutMs)} per run.`);
   notes.push(`Each run also ends after ${num(r.value("subagents.maxTurns")) ?? SUBAGENT_DEFAULTS.maxTurns} model turns.`);
   if (context.helpers && background?.support === "supported") {
-    if (available.background !== "on") set("processJobs.enabled", true, "Background work", "Off", "On");
+    if (available.background !== "on" && available.background !== "blocked") {
+      set("processJobs.enabled", true, "Background work", "Off", "On");
+      if (!background.protection?.required && !background.saved?.unprotectedState && r.saved("sandbox.mode") !== "native") notes.push(`Background work protects its job storage with the native sandbox. Without a working one, ${label}’s commands and turns are refused; Review shows this before saving.`);
+    }
     const perConversation = num(r.value("processJobs.maxActivePerConversation")) ?? background.defaults.maxActivePerConversation;
     if (perConversation < target.atOnce) set("processJobs.maxActivePerConversation", target.atOnce, "Background work per conversation", String(perConversation), String(target.atOnce));
     const agentWide = num(r.value("processJobs.maxConcurrent")) ?? background.defaults.maxConcurrent;
     if (agentWide < target.atOnce) set("processJobs.maxConcurrent", target.atOnce, "Background work across the agent", String(agentWide), String(target.atOnce));
     const cap = background.saved?.maxRuntimeMs;
     if (cap !== undefined && cap - settleMs(cap) < target.runMs) {
-      notes.push(`processJobs.maxRuntimeMs is ${humanDuration(cap)} in the agent folder, so background runs stop after about ${humanDuration(Math.max(0, cap - settleMs(cap)))}. Raise it to at least ${humanDuration(target.runMs + SUBAGENT_DEFAULTS.settleMaxMs)} there; the console doesn’t change it.`);
+      reachRunMs = Math.max(0, cap - settleMs(cap));
+      limits.push(`processJobs.maxRuntimeMs is ${humanDuration(cap)} in the agent folder, so background runs stop after about ${humanDuration(reachRunMs)}. Raise it to at least ${humanDuration(target.runMs + SUBAGENT_DEFAULTS.settleMaxMs)} there; the console doesn’t change it.`);
     }
   }
-  return { edits: blockers.length ? [] : edits, lines: blockers.length ? [] : lines, blockers, notes };
+  return { edits: blockers.length ? [] : edits, lines: blockers.length ? [] : lines, blockers, notes,
+    reach: { atOnce: reachAtOnce, runMs: reachRunMs, limits }, source: SETUP_INPUTS.some((field) => r.dirty(field)) ? "draft" : "saved" };
 }
 
 /** Fields this page owns in the shared draft; anything else is reviewed in Capabilities. */

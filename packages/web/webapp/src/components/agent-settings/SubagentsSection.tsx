@@ -10,7 +10,7 @@ import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { SubagentProfileSheet } from "./SubagentProfileSheet";
 import {
   DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, availability, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
-  profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type ProfileView, type Reader,
+  profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type FeatureState, type ProfileView, type Reader, type SetupPlan,
 } from "./subagents-model";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
 import "./subagents.css";
@@ -52,10 +52,10 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
     : helpersOffered && helpers === undefined ? "Shared profile settings couldn’t be read, so profiles, model choices and activation are locked until they are. Refresh to try again." : undefined;
   const profilesLocked = locked || blind !== undefined;
   const shared = sharedDefaults(r);
-  const denied = strings(r.value("tools.disallowedTools"));
   const available = availability(r, background, label);
+  const denied = available.deniedKnown ? strings(r.value("tools.disallowedTools")) : undefined;
   const { rows, stored, removed } = profileRows(r, editor.expanded);
-  const profiles = rows.map((row, i) => profileView(row, i, stored, shared, denied, available.persistent));
+  const profiles = rows.map((row, i) => profileView(row, i, stored, shared, available.denied, available.persistent));
   const cap = capacity(r, background, available);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<string>();
@@ -108,7 +108,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       {blind && profilesReadable && <p className="settings-notice">{blind}</p>}
       <div id="subagent-setting-subagents.definitions">{editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions").map((issue, i) => <p key={i} className="settings-notice cap-error" role="alert">{expandedIssueContent(issue)}</p>)}</div>
       {!profilesReadable ? <p className="settings-notice">{definitions?.saved.state === "oversized" ? `${definitions.saved.count} saved profiles exceed what the console edits.` : "The saved profiles can’t be shown safely here."} They stay intact, and shared settings, model choices and activation are locked with them. Run <code>mono-agent validate</code>, then edit them in the agent folder.</p>
-        : profiles.length === 0 && removed.length === 0 ? <div className="sa-empty"><strong>No profiles yet.</strong><p className="settings-row-note">{available.inline ? `${label} can still start inline subagents it describes itself. ` : ""}A profile gives a subagent a name, instructions, a model and tools you choose.</p></div>
+        : profiles.length === 0 && removed.length === 0 ? <div className="sa-empty"><strong>No profiles yet.</strong><p className="settings-row-note">{available.inline === "on" ? `${label} can still start inline subagents it describes itself. ` : ""}A profile gives a subagent a name, instructions, a model and tools you choose.</p></div>
         : <ul className="sa-profile-list" aria-label="Profiles">
           {visible.map((profile) => <li key={profile.key}><ProfileRow profile={profile} catalog={catalog} label={label} onOpen={() => setOpen(profile.key)} /></li>)}
           {query && visible.length === 0 && <li className="settings-row-note sa-no-match">No profile matches “{query}”.</li>}
@@ -121,7 +121,8 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
         </ul>}
     </section>
     <div className="sa-sections">
-    <More title="Background and limits" count={cap.mode === "background" ? `${cap.atOnce} at once · ${shortDuration(cap.run.ms)} per run` : cap.mode === "off" ? "Delegation off" : "Background unavailable"} summaryId={SETUP_ID}>
+    <More title="Background and limits" count={cap.mode === "background" ? `${cap.atOnce} at once · ${shortDuration(cap.run.ms)} per run` : !available.delegation ? "Delegation off"
+      : cap.mode === "off" ? "No subagent can start" : cap.mode === "unknown" ? "Tool policy not read" : backgroundStatus(available)} summaryId={SETUP_ID}>
       <BackgroundSetup r={r} editor={editor} label={label} helpersOffered={helpersOffered} locked={locked} blind={blind} profiles={profiles} />
       <LimitFields r={r} editor={editor} locked={locked} helpersOffered={helpersOffered && helpers !== undefined} background={background} />
     </More>
@@ -179,8 +180,9 @@ function Summary({ cap, available, label, r, background, editor, locked, activat
   return <section className="sa-summary" aria-label="At a glance">
     <div className="sa-tile">
       <span className="sa-tile-label">Delegation</span>
-      <strong className="sa-tile-value">{available.delegation ? "On" : "Off"}{delegationDraft && <span className="settings-chip is-warning">Draft</span>}</strong>
-      <span className="sa-tile-note">{available.delegation ? <>Inline subagents {available.inline ? "on" : "off"} · persistent {available.persistent ? "on" : "off"}.</> : `${label} doesn’t start subagents.`}</span>
+      <strong className="sa-tile-value">{available.delegation ? "On" : "Off"}{delegationDraft && <span className="settings-chip is-warning">Draft</span>}
+        {available.starts === "blocked" && <span className="settings-chip is-warning">Can’t start</span>}</strong>
+      <span className="sa-tile-note">{delegationNote(available, label)}</span>
       <span className="sa-tile-actions">
         {delegationDraft ? <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => editor.changeExpanded("subagents.enabled")}>Revert</button>
           : savedOn ? <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => editor.changeExpanded("subagents.enabled", { kind: "set", field: "subagents.enabled", value: false })}>Turn off</button>
@@ -190,11 +192,11 @@ function Summary({ cap, available, label, r, background, editor, locked, activat
     </div>
     <div className="sa-tile">
       <span className="sa-tile-label">At once</span>
-      <strong className="sa-tile-value">{cap.mode === "off" ? "None" : cap.mode === "background" ? `Up to ${cap.atOnce} in the background` : `Up to ${cap.atOnce} per reply`}</strong>
-      <span className="sa-tile-note">{cap.mode === "off" ? "Delegation is off." : cap.mode === "background"
+      <strong className="sa-tile-value">{cap.mode === "off" ? "None" : cap.mode === "unknown" ? "Not known" : cap.mode === "background" ? `Up to ${cap.atOnce} in the background` : `Up to ${cap.atOnce} per reply`}</strong>
+      <span className="sa-tile-note">{cap.mode === "off" || cap.mode === "unknown" ? available.reasons[0] : cap.mode === "background"
         ? <>In one conversation. Limited by {binding!.label.toLowerCase()} ({binding!.value}).</>
         : <>While the reply waits. No background subagents: {available.reasons[0]?.replace(/\.$/u, "").toLowerCase()}.</>}{" "}
-        {cap.mode !== "off" && <button type="button" className="sa-link" aria-expanded={why} onClick={() => setWhy(!why)}>Why?</button>}</span>
+        {(cap.mode === "reply" || cap.mode === "background") && <button type="button" className="sa-link" aria-expanded={why} onClick={() => setWhy(!why)}>Why?</button>}</span>
       <span className="sa-tile-actions"><button type="button" className="settings-button is-accent sa-setup-shortcut" onClick={openSetup}>Set up background…</button></span>
     </div>
     <div className="sa-tile">
@@ -207,14 +209,32 @@ function Summary({ cap, available, label, r, background, editor, locked, activat
       <strong className="sa-tile-value">{protection.title}</strong>
       <span className="sa-tile-note">{protection.note}</span>
     </div>
-    {why && cap.mode !== "off" && <div className="sa-why" role="region" aria-label="What limits subagents at once">
+    {why && (cap.mode === "reply" || cap.mode === "background") && <div className="sa-why" role="region" aria-label="What limits subagents at once">
       <p className="settings-row-note">The smallest of these applies. It is a configured ceiling, not a promise of free slots right now.</p>
       <dl>{cap.limits.map((limit) => <div key={limit.id} className={cap.binding.includes(limit) ? "is-binding" : undefined}><dt>{limit.label}{limit.shared && <span className="settings-chip">Shared</span>}</dt>
         <dd><strong>{limit.value}</strong>{limit.set ? "" : " · default"}{cap.binding.includes(limit) && <span className="settings-chip is-warning">Limits now</span>}<small>{limit.note}</small></dd></div>)}</dl>
-      {cap.mode === "reply" && <p className="settings-row-note">Background subagents need all of these: {["delegation on", `Agent and AgentManage allowed for ${label}`, "persistent subagents on", "background work on"].join(", ")}. Missing now: {available.reasons.join(" ")}</p>}
+      {cap.mode === "reply" && <p className="settings-row-note">Background subagents need all of these: {["delegation on", `Agent and AgentManage allowed for ${label}`, "persistent subagents on", "background work on and usable"].join(", ")}. Missing now: {available.reasons.join(" ")}</p>}
       {cap.queue && <p className="settings-row-note">More background work waits in a queue of {cap.queue.max} for up to {humanDuration(cap.queue.ageMs)}, then fails. A full queue refuses at once. A restart stops all background work.</p>}
     </div>}
   </section>;
+}
+
+const featureText = (state: FeatureState) => state === "on" ? "on" : state === "off" ? "off" : state === "blocked" ? "blocked" : "not known";
+
+/** Configured settings next to what can actually run, given the agent's own tools. */
+function delegationNote(available: Availability, label: string): string {
+  if (!available.delegation) return `${label} doesn’t start subagents.`;
+  if (available.starts === "blocked") return `Turned on, but no subagent can start: ${available.agentTool === "denied" ? "Agent is always blocked" : "Agent isn’t on the tool list"} for ${label}.`;
+  if (available.starts === "unknown") return `Turned on. ${label}’s tool policy couldn’t be read here, so nothing is claimed about what can start.`;
+  const persistentWhy = available.persistent === "blocked" ? ` (${available.manageTool === "denied" ? "AgentManage is blocked" : "AgentManage isn’t allowed"}: only one-off subagents run, while the reply waits)`
+    : available.persistent === "unknown" ? " (AgentManage couldn’t be checked)" : "";
+  return `Inline subagents ${featureText(available.inline)} · persistent ${featureText(available.persistent)}${persistentWhy}.`;
+}
+
+/** The background state for the folded section: off is a setting, not unavailability. */
+function backgroundStatus(available: Availability): string {
+  if (available.persistent !== "on") return available.persistentSet ? "Persistent subagents can’t run" : "Persistent subagents off";
+  return available.background === "off" ? "Background off" : available.background === "blocked" ? "Background blocked" : available.background === "unknown" ? "Background not reported" : "Background unavailable";
 }
 
 /** Saved protection only; a draft is named as unsaved, and nothing unreported is assumed. */
@@ -285,18 +305,19 @@ function BackgroundSetup({ r, editor, label, helpersOffered, locked, blind, prof
   const draft = (edits: readonly SettingsV2Edit[]) => { for (const edit of edits) editor.changeExpanded(edit.field, edit); };
   return <div className="sa-setup">
     <div className="sa-setup-head"><h3>Set up background subagents</h3>
-      <p className="settings-row-note">Background subagents are persistent subagents that keep working after {label} replies, then report back to the conversation that started them. Choose how many and for how long; only the settings that need to change are drafted.</p></div>
+      <p className="settings-row-note">Background subagents are persistent subagents that keep working after {label} replies, then report back to the conversation that started them. Choose how many you want room for in one conversation and how long each run may take; only the settings that need to change are drafted.</p>
+      <p className="settings-row-note">Room for is a target, not a cap: setup raises lower limits to reach it and never lowers a higher one. Time per run is set as chosen.</p></div>
     <div className="sa-setup-controls">
-      <label htmlFor={SETUP_COUNT_ID}>At once<Select id={SETUP_COUNT_ID} value={atOnce} disabled={locked} onChange={(event) => { setAtOnce(Number(event.currentTarget.value)); setDrafted(false); }}>
-        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => <option key={n} value={n}>{n} {n === 1 ? "subagent" : "subagents"}</option>)}</Select></label>
+      <label htmlFor={SETUP_COUNT_ID}>Room for<Select id={SETUP_COUNT_ID} value={atOnce} disabled={locked} onChange={(event) => { setAtOnce(Number(event.currentTarget.value)); setDrafted(false); }}>
+        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => <option key={n} value={n}>{n} at once</option>)}</Select></label>
       <label htmlFor={`${id}-run`}>Each run up to<Select id={`${id}-run`} value={runMs} disabled={locked} onChange={(event) => { setRunMs(Number(event.currentTarget.value)); setDrafted(false); }}>
         {SETUP_RUN_CHOICES.map((ms) => <option key={ms} value={ms}>{humanDuration(ms)}</option>)}</Select></label>
     </div>
     {plan.blockers.length > 0 ? <ul className="sa-setup-blockers" aria-label="What stops setup">{plan.blockers.map((blocker) => <li key={blocker.text}>{blocker.text}
         {blocker.action && <button type="button" className="settings-button" disabled={locked} onClick={() => draft(blocker.action!.edits)}>{blocker.action.label}</button>}</li>)}</ul>
-      : plan.lines.length === 0 ? <p className="settings-row-note sa-ready" role="status"><Icon name="check" size={12} /> {drafted ? "Drafted. Review changes below to see every effect before saving." : "Saved settings already allow this."}</p>
-      : <><ul className="sa-setup-lines" aria-label="Changes setup drafts">{plan.lines.map((line) => <li key={line.field}><span>{line.label}</span><span className="cap-before">{line.from}</span><span aria-hidden="true">→</span><strong>{line.to}</strong></li>)}</ul>
+      : <>{plan.lines.length > 0 && <><ul className="sa-setup-lines" aria-label="Changes setup drafts">{plan.lines.map((line) => <li key={line.field}><span>{line.label}</span><span className="cap-before">{line.from}</span><span aria-hidden="true">→</span><strong>{line.to}</strong></li>)}</ul>
         <button type="button" className="settings-button is-primary" disabled={locked} onClick={() => { draft(plan.edits); setDrafted(true); }}>Draft {plural(plan.edits.length, "change")}</button></>}
+        <SetupStatus plan={plan} atOnce={atOnce} runMs={runMs} drafted={drafted} /></>}
     {plan.notes.length > 0 && <ul className="sa-setup-notes">{plan.notes.map((text) => <li key={text}>{text}</li>)}</ul>}
     <p className="settings-row-note">Background work is shared: subagents, background commands and background peer calls in every conversation use the same slots. Review shows what this allows before anything is saved.</p>
     {background && <dl className="sa-states" aria-label="Background work states">
@@ -307,6 +328,19 @@ function BackgroundSetup({ r, editor, label, helpersOffered, locked, blind, prof
     </dl>}
     {background && <p className="settings-row-note">Saved changes apply after restart. Loaded values say what {label} started with, not that a sandbox or slot is free now.</p>}
   </div>;
+}
+
+/** What setup reaches: never a success claim when a setting it leaves alone still limits the target. */
+function SetupStatus({ plan, atOnce, runMs, drafted }: { readonly plan: SetupPlan; readonly atOnce: number; readonly runMs: number; readonly drafted: boolean }) {
+  const short = plan.reach.atOnce < atOnce || plan.reach.runMs < runMs;
+  const reach = `up to ${plan.reach.atOnce} at once${plan.reach.runMs < runMs ? `, about ${humanDuration(plan.reach.runMs)} per run` : ""}, not ${atOnce} for ${humanDuration(runMs)}`;
+  const who = plan.source === "draft" ? "Your unsaved changes" : "Saved settings";
+  if (plan.lines.length > 0) return short ? <div className="settings-row-note sa-short" role="status" aria-label="Setup result"><strong>Even with these changes, {reach}.</strong>
+    <ul>{plan.reach.limits.map((text) => <li key={text}>{text}</li>)}</ul></div> : null;
+  if (short) return <div className="settings-row-note sa-short" role="status" aria-label="Setup result"><strong>{drafted ? "Drafted, but your settings allow" : `${who} allow`} {reach}.</strong>
+    <ul>{plan.reach.limits.map((text) => <li key={text}>{text}</li>)}</ul></div>;
+  return <p className="settings-row-note sa-ready" role="status" aria-label="Setup result"><Icon name="check" size={12} /> {drafted ? "Drafted. Review changes below to see every effect before saving."
+    : `${who} already allow room for ${atOnce} at once, ${humanDuration(runMs)} per run.`}{plan.source === "draft" && !drafted ? " Save them for this to apply." : ""}</p>;
 }
 
 function LimitFields({ r, editor, locked, helpersOffered, background }: { readonly r: Reader; readonly editor: AgentSettingsEditor; readonly locked: boolean; readonly helpersOffered: boolean; readonly background: SettingsV2BackgroundProjection | undefined }) {
@@ -438,7 +472,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason }: {
 }
 
 function Inherited({ label, r, background, denied, navigate, available }: { readonly label: string; readonly r: Reader; readonly background: SettingsV2BackgroundProjection | undefined;
-  readonly denied: readonly string[]; readonly navigate: Navigate; readonly available: Availability }) {
+  readonly denied: readonly string[] | undefined; readonly navigate: Navigate; readonly available: Availability }) {
   const protection = protectionSummary(r, background, label);
   const network = r.saved("sandbox.network.mode");
   const networkText: Record<string, string> = { none: "No network", localhost: "This machine only", allowlist: "Listed hosts", all: "Any host" };
@@ -446,9 +480,13 @@ function Inherited({ label, r, background, denied, navigate, available }: { read
     <dl>
       <div><dt>Protection</dt><dd><strong>{protection.title}.</strong> {protection.note}</dd></div>
       {typeof network === "string" && <div><dt>Network for commands</dt><dd>{networkText[network] ?? network}, as saved</dd></div>}
-      <div><dt>Blocked for {label}</dt><dd>{denied.length ? <>{denied.join(", ")}. Also blocked for every subagent.</> : "Nothing is blocked."}</dd></div>
+      <div><dt>Blocked for {label}</dt><dd>{denied === undefined ? "Couldn’t be read here, so nothing is assumed; profile tool counts don’t include these blocks. Check Capabilities → Built-in tools."
+        : denied.length ? <>{denied.join(", ")}. Also blocked for every subagent.</> : "Nothing is blocked."}</dd></div>
       <div><dt>Never for subagents</dt><dd>{SUBAGENT_HARD_DENY.join(", ")}. Subagents never start or steer other subagents.</dd></div>
-      <div><dt>AskParent</dt><dd>{available.persistent ? `Persistent subagents can ask ${label} a question with AskParent, unless a profile blocks it.` : "Not offered while persistent subagents are off."}</dd></div>
+      <div><dt>AskParent</dt><dd>{available.persistent === "on" ? `Persistent subagents can ask ${label} a question with AskParent, unless a profile blocks it.`
+        : available.persistent === "blocked" ? `Configured, but not offered now: persistent subagents can’t run. ${available.reasons.find((reason) => /Agent/u.test(reason)) ?? ""}`
+        : available.persistent === "unknown" ? `Offered only if ${label} may use Agent and AgentManage, which couldn’t be read here.`
+        : available.delegation ? "Not offered while persistent subagents are off." : "Not offered while delegation is off."}</dd></div>
       <div><dt>MCP servers</dt><dd>Only the servers a profile or the shared settings list.</dd></div>
       {background?.protection && background.protection.retainedRoots > 0 && <div><dt>Earlier job storage</dt><dd>{plural(background.protection.retainedRoots, "folder")} from earlier background work {background.protection.required ? "stay protected" : "remain"}.</dd></div>}
     </dl>

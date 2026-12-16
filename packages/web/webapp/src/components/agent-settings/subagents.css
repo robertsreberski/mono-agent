@@ -175,3 +175,5 @@
   .sa-model-list li > .sa-choice-route, .sa-model-list li > .settings-row-note { grid-column: 1 / -1; }
   .sa-choice-actions { grid-column: 2; }
 }
+.sa-short { padding: 8px 10px; border-radius: 8px; color: var(--text); background: color-mix(in srgb, var(--warning) 11%, transparent); }
+.sa-short ul { margin: 4px 0 0; padding-left: 18px; }
