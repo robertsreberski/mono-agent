@@ -5,9 +5,9 @@ import { loadHostUpdate, resetHostUpdateState } from "./host-update";
 import { type ProviderCatalogState } from "./console-store";
 import { api, ApiError } from "./api";
 import { capabilityActions, capabilitySnapshot, credentialSnapshot } from "./test/capability-fixtures";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { page, userEvent } from "@vitest/browser/context";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discardSettingsDraft, setSettingsDraft } from "./settings-drafts";
 import { agent } from "./test/fixtures";
 import { mobileHistoryEntry, routeWriteState } from "./mobile-history";
@@ -106,6 +106,18 @@ vi.mock("./api", async (original) => {
 });
 import { App } from "./App";
 const position = (): number => (window as unknown as Window & { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index;
+// Chromium keeps 50 session history entries per tab and drops the oldest, so
+// every index this file compares shifts once its own entries pass that cap.
+// Left in place, each case's pushes stack on the last, and the cases near the
+// end of the file run within a few entries of it. Return to the entry each
+// case began on, so the next case's first push discards what this one left.
+let firstEntry = 0;
+beforeEach(() => { firstEntry = position(); });
+afterEach(async () => {
+  cleanup();
+  if (position() !== firstEntry) window.history.go(firstEntry - position());
+  await waitFor(() => expect(position()).toBe(firstEntry));
+});
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
   storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true } }) as never;
