@@ -66,6 +66,59 @@ describe("doctor Pi provider catalog", () => {
     expect(piModelResolutionIssue(config, parseMonoRuntimeModelReference("opencode-go:fictional-missing-model")))
       .toContain("pi model not found");
   });
+  it("warns once for an unknown built-in allowlist name without failing validation", async () => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
+    const configPath = await writeConfig({
+      runtime: { model: "opencode-go:kimi-k3", fallbacks: [{ model: "opencode-go:minimax-m4" }] },
+      context: { identityPath: "IDENTITY.md" },
+      providers: {
+        piAuthPath: join(dir, "missing-auth.json"),
+        "opencode-go": { models: [
+          { name: "kimi-k3" },
+          { name: "glm-9.9-nonexistent", alias: "kimi-k3" },
+          { name: "minimax-m4" },
+        ] },
+        lmstudio: { models: [{ name: "fictional-discovered-model" }] },
+        openai: { type: "openai_compat", baseUrl: "http://127.0.0.1:8123", models: [{ name: "fictional-override" }] },
+        "fictional-provider": { models: [{ name: "fictional-provider-model" }] },
+      },
+    });
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
+
+    const runtime = sectionById(report, "runtime");
+    expect(runtime.status).toBe("waiting");
+    expect(runtime.details.filter((detail) => detail.startsWith("[WARN]"))).toEqual([
+      "[WARN] providers.opencode-go.models[1] (glm-9.9-nonexistent): not in the bundled catalog; it will not appear in the model picker.",
+    ]);
+    expect(report.structurallyValid).toBe(true);
+    expect(report.ok).toBe(true);
+  });
+
+  it("warns at each authored index when a missing allowlist name is repeated", async () => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
+    const configPath = await writeConfig({
+      runtime: { model: "opencode-go:kimi-k3" },
+      context: { identityPath: "IDENTITY.md" },
+      providers: {
+        piAuthPath: join(dir, "missing-auth.json"),
+        "opencode-go": { models: [
+          { name: "fictional-missing-model" },
+          { name: "kimi-k3" },
+          { name: "fictional-missing-model" },
+        ] },
+      },
+    });
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
+
+    const runtime = sectionById(report, "runtime");
+    expect(runtime.status).toBe("waiting");
+    expect(runtime.details.filter((detail) => detail.startsWith("[WARN]"))).toEqual([
+      "[WARN] providers.opencode-go.models[0] (fictional-missing-model): not in the bundled catalog; it will not appear in the model picker.",
+      "[WARN] providers.opencode-go.models[2] (fictional-missing-model): not in the bundled catalog; it will not appear in the model picker.",
+    ]);
+    expect(report.structurallyValid).toBe(true);
+  });
+
   it("validates Neon and reports Google credentials without exposing them", async () => {
     await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
     const authPath = join(dir, "auth.json");
@@ -4298,11 +4351,11 @@ describe("validateMonoAgentFolder — provider credentials section", () => {
     expect(report.ok).toBe(false);
   });
 
-  it("rejects an unknown exact model under an authenticated built-in Pi provider", async () => {
+  it("rejects an unknown exact model under an authenticated built-in Pi provider even when allowlisted", async () => {
     const authPath = await writeAuthStore({ "opencode-go": { type: "api_key", key: "sk-opencode" } });
     const configPath = await writeCredConfig({
       runtime: { model: "opencode-go:not-in-the-catalog" },
-      providers: { piAuthPath: authPath },
+      providers: { piAuthPath: authPath, "opencode-go": { models: [{ name: "not-in-the-catalog" }] } },
     });
 
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
@@ -4310,6 +4363,9 @@ describe("validateMonoAgentFolder — provider credentials section", () => {
     const runtime = sectionById(report, "runtime");
     expect(runtime.status).toBe("error");
     expect(runtime.details.join("\n")).toContain("pi model not found: opencode-go:not-in-the-catalog");
+    expect(runtime.details).toContain(
+      "[WARN] providers.opencode-go.models[0] (not-in-the-catalog): not in the bundled catalog; it will not appear in the model picker.",
+    );
     expect(sectionById(report, "credentials").status).toBe("ok");
     expect(report.ok).toBe(false);
   });
@@ -5558,13 +5614,13 @@ describe("validate diagnostics are bounded whatever the operator configured", ()
     }
   }
 
-  it("bounds primary, fallback and agent-host memory routes that Pi cannot resolve", async () => {
+  it("bounds missing Pi allowlist names and unresolved primary, fallback and memory routes", async () => {
     await writeFile(join(dir, "IDENTITY.md"), "# Identity\n");
     const authPath = join(dir, "auth.json");
     await writeFile(authPath, JSON.stringify({ "opencode-go": { type: "api_key", key: "sk-o" } }), { mode: 0o600 });
     const configPath = await writeConfig({
       context: { identityPath: "./IDENTITY.md" },
-      providers: { piAuthPath: authPath },
+      providers: { piAuthPath: authPath, "opencode-go": { models: [{ name: `p\n${HUGE}` }] } },
       runtime: {
         model: `opencode-go:p${HUGE}`,
         fallbacks: [{ model: `opencode-go:f${HUGE}` }],
@@ -5583,6 +5639,9 @@ describe("validate diagnostics are bounded whatever the operator configured", ()
     const runtime = sectionById(report, "runtime");
     expect(runtime.status).toBe("error");
     expect(runtime.details.join("\n")).toContain("pi model not found");
+    expect(runtime.details).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^\[WARN\] providers\.opencode-go\.models\[0\] \(p\\nm+…\): not in the bundled catalog;/u),
+    ]));
     expect(sectionById(report, "memory").status).toBe("error");
     // The credentials section quotes the same reference once per route.
     expect(sectionById(report, "credentials").details.length).toBeGreaterThan(0);
