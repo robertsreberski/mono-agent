@@ -14,14 +14,26 @@ import { ABSTAIN_INSTRUCTION, ORIGINAL_CATEGORIES, emptyUsage, addUsage, isAbste
 import { callKey } from "../lib/continuity-tools.mjs";
 import { main, parseArguments, observedInputTokens, resolveLookupInputRoots } from "../continuity-benchmark.mjs";
 
+import { replayWatchdog } from "./fixtures/continuity-replay-watchdog.mjs";
 import { fictionalTransitionRecords, replayLedgerSelection, selectionReplayRecords, selectionReplaySummary } from "../lib/continuity-selection-replay.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const dirs = [];
+// The two consecutive pools (checkpoint construction, then probes) share one
+// CLI invocation. Bound inactivity as well as total work; only real completions
+// count, never dispatch or an arbitrary heartbeat.
+const REPLAY_POOL_MS = 180_000;
+const offline = replayWatchdog(REPLAY_POOL_MS / 2);
 // Restart probes run outside Vitest mocks. Reject an accidental default home
 // before any real account-home filesystem access in those child processes.
 beforeEach(() => vi.stubEnv("NODE_OPTIONS", `${process.env.NODE_OPTIONS ?? ""} --import=${join(root, "scripts/__tests__/fixtures/reject-account-home.mjs")}`));
-afterEach(async () => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
+afterEach(async () => {
+  const owned = dirs.splice(0);
+  await offline.drain(async () => {
+    vi.unstubAllEnvs();
+    for (const dir of owned) await rm(dir, { recursive: true, force: true });
+  });
+});
 async function scratch() { const dir = await mkdtemp(join(await realpath(tmpdir()), "continuity-test-")); dirs.push(dir); return dir; }
 const probe = (score, extra = {}) => ({ id: "p01", category: "tool_identifier", question: "What was it?", abstainOption: true, score, ...extra });
 
@@ -334,7 +346,12 @@ describe("continuity offline contract run (production harness, scripted provider
     const output = await scratch();
     const lines = [];
     const arms = [...ORIGINAL_ARM_IDS, "restart-switch-compact", "continuity-store", "continuity-pack-cold", "continuity-ledger-cold"];
-    const code = await main(["--trace", "brightline-return", "--probe-limit", "1", "--concurrency", "5", "--arms", arms.join(","), "--output", output], { env: {}, stdout: (line) => lines.push(line) });
+    const code = await offline.run("checkpoint startup", progress => main([
+      "--trace", "brightline-return", "--probe-limit", "1", "--concurrency", "5", "--arms", arms.join(","), "--output", output,
+    ], { env: {}, stdout: line => lines.push(line), onPhase({ phase, arm, turnId }) {
+      if (["replay-turn-completion", "checkpoint-completion", "worker-completion"].includes(phase))
+        progress(`${phase} ${arm} ${turnId ?? ""}`.trim());
+    } }));
     expect(code).toBe(1); // 8 of 32 units: the other traces were not selected.
     expect((await readdir(output)).includes("upkeep-output")).toBe(false);
     const results = JSON.parse(await readFile(join(output, "results.json"), "utf8"));
@@ -416,7 +433,7 @@ describe("continuity offline contract run (production harness, scripted provider
     expect(results.summary.arms["continuity-ledger-cold"].usage.calls).toBe(4); // three extractions plus one probe, counted once.
     expect(await readFile(join(output, "summary.md"), "utf8")).toContain("NOT model quality");
     expect(await readdir(output)).not.toContain("work");
-  }, 180_000);
+  }, 2 * REPLAY_POOL_MS);
 
   it("runs the offline judge through the production Pi host runtime", async () => {
     const { productionModules, createJudge } = await import("../lib/continuity-runner.mjs");
