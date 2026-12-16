@@ -7,6 +7,7 @@ import { resetComposerDraft } from "../composer-draft";
 import { WebRuntimeProvider } from "../runtime";
 import { composerEditor, composerValue } from "../test/composer-input";
 import { agent, attachment, project, thread, uploadLimits } from "../test/fixtures";
+import type { TagColor } from "../types";
 import { installVoiceFixture } from "../test/voice-fixtures";
 import { installVisualViewport } from "../visual-viewport";
 import { Chat, ModelChangeNotice, RunSettings } from "./Chat";
@@ -1309,6 +1310,175 @@ it("closes the project picker on a switch rather than editing another conversati
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
 
+const tag = (id: string, name: string, color: TagColor) => ({
+  id, name, color, sourceId: owner.sourceId, createdAt: "2026-03-01T09:00:00.000Z", updatedAt: "2026-03-01T09:00:00.000Z", revision: 1,
+});
+const tags = [tag("garden", "Garden", "green"), tag("errands", "Errands", "amber"), tag("next-week", "Next week", "blue")];
+function mountTags(overrides: Record<string, unknown> = {}) {
+  const setThreadTag = vi.fn();
+  const loadTags = vi.fn().mockResolvedValue(tags);
+  const view = mount({ tagsByAgent: { [owner.sourceId]: tags }, loadTags, setThreadTag, ...overrides }, true);
+  // Like the store, project the change onto the selected conversation at once.
+  setThreadTag.mockImplementation((_: string, tagId: string, checked: boolean) => {
+    const current = mock.store.selectedThread as typeof selected;
+    const ids = (current.tagIds ?? []).filter(id => id !== tagId);
+    view.update({ selectedThread: { ...current, tagIds: checked ? [...ids, tagId] : ids } });
+    return Promise.resolve();
+  });
+  return { ...view, setThreadTag, loadTags };
+}
+const tagOption = (name: string) => within(screen.getByRole("listbox", { name: "Tags" })).getByRole("option", { name });
+
+it("toggles several tags from /tag, keeping the list open until Escape removes only its token", async () => {
+  const { fill, input, store, setThreadTag, loadTags } = mountTags();
+  await fill("Plan the beds\n/tag ");
+  const list = await screen.findByRole("listbox", { name: "Tags" });
+  expect(loadTags).toHaveBeenCalledExactlyOnceWith(owner.sourceId);
+  expect(within(list).getAllByRole("option").map(row => [row.textContent, row.getAttribute("aria-checked")])).toEqual([
+    ["Garden", "false"], ["Errands", "false"], ["Next week", "false"], ["New tag…Create a tag and add it to this conversation", null],
+  ]);
+  expect(list.querySelector('[data-tag-color="amber"]')).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await userEvent.keyboard("err");
+  expect(within(list).getAllByRole("option").map(row => row.textContent)).toEqual(["Errands", "New tag…Create a tag and add it to this conversation"]);
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Errands");
+  await userEvent.keyboard("{Enter}");
+  expect(setThreadTag).toHaveBeenLastCalledWith(selected.id, "errands", true);
+  // Still open on the full list, the filter cleared and the toggled row active.
+  expect(composerValue(input)).toBe("Plan the beds\n/tag ");
+  await waitFor(() => expect(tagOption("Errands")).toHaveAttribute("aria-checked", "true"));
+  expect(tagOption("Errands")).toHaveAttribute("aria-selected", "true");
+  expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(4);
+  await userEvent.click(tagOption("Garden"));
+  expect(setThreadTag).toHaveBeenLastCalledWith(selected.id, "garden", true);
+  await waitFor(() => expect(tagOption("Garden")).toHaveAttribute("aria-checked", "true"));
+  expect(tagOption("Garden").querySelector(".composer-trigger-check")).toBeInTheDocument();
+  await userEvent.click(tagOption("Errands"));
+  expect(setThreadTag).toHaveBeenLastCalledWith(selected.id, "errands", false);
+  await waitFor(() => expect(tagOption("Errands")).toHaveAttribute("aria-checked", "false"));
+  await capture("tags");
+  expect(setThreadTag).toHaveBeenCalledTimes(3);
+  expect(loadTags).toHaveBeenCalledOnce();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(composerValue(input)).toBe("Plan the beds");
+  expect(composerEditor(input).getSelection()).toMatchObject({ start: 13, end: 13 });
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("opens /tag from a slash typed mid-sentence and keeps the prose on both sides", async () => {
+  const { fill, input, setThreadTag } = mountTags();
+  await fill("Water the  today");
+  composerEditor(input).setSelection({ start: 10, end: 10 });
+  await userEvent.keyboard("/tags");
+  const command = await screen.findByRole("option", { selected: true });
+  expect(command).toHaveTextContent(/^Tags/u);
+  expect(within(command).getByText("/tags").tagName).toBe("KBD");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("Water the /tag  today");
+  await userEvent.keyboard("gar{Enter}");
+  expect(setThreadTag).toHaveBeenCalledExactlyOnceWith(selected.id, "garden", true);
+  expect(composerValue(input)).toBe("Water the /tag  today");
+  await waitFor(() => expect(tagOption("Garden")).toHaveAttribute("aria-checked", "true"));
+  // An outside press is a dismissal too: it removes the command, never the prose.
+  await userEvent.click(document.querySelector<HTMLElement>(".thread-viewport")!, { position: { x: 8, y: 8 } });
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  expect(composerValue(input)).toBe("Water the  today");
+});
+
+it("toggles tags from the tools menu's slash and keeps a failed toggle's list open", async () => {
+  const { fill, input, setThreadTag } = mountTags();
+  await fill("North bed");
+  composerEditor(input).setSelection({ start: 5, end: 5 });
+  if (touch) await commands.tapComposerTool("trigger");
+  else await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+  if (touch) await commands.tapComposerTool("commands");
+  else await userEvent.click(await screen.findByRole("menuitem", { name: "Commands" }));
+  await screen.findByRole("listbox", { name: "Commands" });
+  await userEvent.keyboard("tag{Enter}");
+  expect(composerValue(input)).toBe("North/tag  bed");
+  // The store reports the failure, as for the header menu; the list stays usable.
+  setThreadTag.mockRejectedValueOnce(new Error("Offline"));
+  await userEvent.keyboard("{Enter}");
+  expect(setThreadTag).toHaveBeenCalledExactlyOnceWith(selected.id, "garden", true);
+  expect(tagOption("Garden")).toHaveAttribute("aria-checked", "false");
+  await userEvent.keyboard("{Enter}");
+  expect(setThreadTag).toHaveBeenLastCalledWith(selected.id, "garden", true);
+  await waitFor(() => expect(tagOption("Garden")).toHaveAttribute("aria-checked", "true"));
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(composerValue(input)).toBe("North bed");
+});
+
+it("ends /tag with Space on an empty filter so prose continues in place", async () => {
+  const { fill, input, setThreadTag } = mountTags();
+  await fill("Plan\n/tag ");
+  await screen.findByRole("listbox", { name: "Tags" });
+  await userEvent.keyboard("{Enter}");
+  expect(setThreadTag).toHaveBeenCalledExactlyOnceWith(selected.id, "garden", true);
+  await userEvent.keyboard(" ");
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  expect(composerValue(input)).toBe("Plan\n");
+  await userEvent.keyboard("Weed first");
+  expect(composerValue(input)).toBe("Plan\nWeed first");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(setThreadTag).toHaveBeenCalledOnce();
+});
+
+it("opens tag creation from /tag, with or without a matching tag", async () => {
+  const { fill, input, setThreadTag, store } = mountTags();
+  const create = vi.fn();
+  window.addEventListener("mono-agent:tag-settings", create);
+  try {
+    await fill("Plan\n/tag compost");
+    const list = await screen.findByRole("listbox", { name: "Tags" });
+    expect(within(list).getByText("No tag matches “compost”")).toBeVisible();
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("New tag…");
+    await userEvent.keyboard("{Enter}");
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { mode: "create", sourceId: owner.sourceId, threadId: selected.id } }));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(composerValue(input)).toBe("Plan");
+    await fill("/tag ");
+    await userEvent.click(await screen.findByRole("option", { name: /New tag…/u }));
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(composerValue(input)).toBe("");
+    expect(setThreadTag).not.toHaveBeenCalled();
+    expect(store.sendSubmission).not.toHaveBeenCalled();
+  } finally { window.removeEventListener("mono-agent:tag-settings", create); }
+});
+
+it("loads tags lazily and explains an empty list", async () => {
+  let resolve!: (value: never[]) => void;
+  const loadTags = vi.fn(() => new Promise<never[]>(done => { resolve = done; }));
+  const { fill } = mountTags({ tagsByAgent: {}, loadTags });
+  expect(loadTags).not.toHaveBeenCalled();
+  await fill("/tag ");
+  const list = await screen.findByRole("listbox", { name: "Tags" });
+  expect(within(list).getByText("Loading tags…")).toBeVisible();
+  expect(loadTags).toHaveBeenCalledExactlyOnceWith(owner.sourceId);
+  await act(async () => resolve([]));
+  expect(await within(list).findByText("No tags yet")).toBeVisible();
+  expect(within(list).getAllByRole("option").map(row => row.textContent)).toEqual(["New tag…Create a tag and add it to this conversation"]);
+});
+
+it("hides /tag without a conversation and disables it while one loads", async () => {
+  const { fill, update } = mountTags({ selectedThread: null, selectedThreadId: null });
+  await fill("/");
+  expect(within(screen.getByRole("listbox", { name: "Commands" })).queryByRole("option", { name: /^Tags/u })).toBeNull();
+  await fill("/tag");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await fill("/tag ");
+  const list = screen.getByRole("listbox", { name: "Tags" });
+  expect(within(list).queryAllByRole("option")).toHaveLength(0);
+  expect(within(list).getByText("Available after the first message")).toBeVisible();
+  // An agent switch the composer hasn't followed yet is not settled.
+  update({ selectedThread: selected, selectedThreadId: selected.id, selectedAgentId: "orchard" });
+  await fill("/tag");
+  const row = await screen.findByRole("option", { name: /^Tags/u });
+  expect(row).toHaveAttribute("aria-disabled", "true");
+  expect(row).toHaveTextContent("Wait for the conversation to load");
+});
+
 it("keeps header commands disabled without a conversation", async () => {
   const { fill, input, store } = mount({ ...permissions(), selectedThread: null, selectedThreadId: null }, true);
   await fill("/");
@@ -1354,7 +1524,7 @@ it("shows the complete command list from tools, with scrolling and running guard
       }
       const list = await screen.findByRole("listbox", { name: "Commands" });
       expect(composerValue(input)).toBe("/");
-      expect(within(list).getAllByRole("option")).toHaveLength(running ? 19 : 18);
+      expect(within(list).getAllByRole("option")).toHaveLength(running ? 20 : 19);
       expect(list).toHaveAttribute("data-overflow-end", "true");
       expect(list.getBoundingClientRect().top).toBeGreaterThan(0);
       expect(list.querySelectorAll(".composer-trigger-divider")).toHaveLength(running ? 3 : 4);

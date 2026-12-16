@@ -37,6 +37,7 @@ import { useRecordedAudio } from "../recorded-audio-context";
 import { ComposerQuotePreview } from "./assistant-ui/Quote";
 import { SkillBrowser } from "./assistant-ui/SkillPicker";
 import { useBranches } from "./Branches";
+import type { TagSettingsState } from "./tag/TagSettingsSheet";
 
 export interface ComposerRunControls {
   readonly run: ReturnType<typeof useRunControls>;
@@ -228,6 +229,25 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
   }, [captureSelection, store.skillRegistry]);
 
   const ready = settled && !selectionUnavailable && !!selectedAgent && selectedAgent.sourceId === selectedAgentId;
+  // The header tag control's data and actions, bound to the selected conversation.
+  const tagThread = conversation && selectedThread?.id === selectedThreadId && selectedThread?.sourceId === selectedAgentId
+    ? selectedThread : undefined;
+  const [tagsLoading, setTagsLoading] = useState<string>();
+  const { loadTags, setThreadTag } = store;
+  const tagSource = tagThread?.sourceId;
+  const openTags = useCallback(() => {
+    if (!tagSource) return;
+    setTagsLoading(tagSource);
+    void loadTags(tagSource).catch(() => undefined)
+      .finally(() => setTagsLoading(current => current === tagSource ? undefined : current));
+  }, [tagSource, loadTags]);
+  const tagActions = tagThread && {
+    toggle: (tagId: string, checked: boolean) => { void setThreadTag(tagThread.id, tagId, checked).catch(() => undefined); },
+    create: () => {
+      const detail: TagSettingsState = { mode: "create", sourceId: tagThread.sourceId, threadId: tagThread.id };
+      window.dispatchEvent(new CustomEvent("mono-agent:tag-settings", { detail }));
+    },
+  };
   const context: CommandContext = {
     scope: JSON.stringify([draftContextKey, store.selectionGeneration, selectedAgent?.generation, selectedThread?.runState.id]),
     settled: ready,
@@ -237,7 +257,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
     browser: access.browser,
     computer: computer.choice && { state: computer.choice.state, automatic: access.automatic, problem: computer.reason },
     conversation: conversation && selectedThread?.id === selectedThreadId && selectedThread?.sourceId === selectedAgentId
-      ? { schedule: selectedThread.trigger === undefined, project: !selectedThread.parentThreadId,
+      ? { schedule: selectedThread.trigger === undefined, project: !selectedThread.parentThreadId, tags: true,
         branch: !branches?.create || branches.threadId !== selectedThread.id ? undefined
           : branches.creating ? "creating" : branches.history === "none" ? "empty" : "ready" } : undefined,
     canCreate: ready && !store.creatingThread && !voiceBusy && !review && !quote && !attachmentCount
@@ -249,6 +269,11 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
     overriddenWindow: store.runOverride?.context1M !== undefined || selectedThread
       ? store.runOverride?.context1M : selectedAgent?.runSettings?.effective.context1M,
     catalogStates: Object.values(run?.catalogStatusByProvider ?? {}),
+    tags: tagThread && {
+      loading: tagsLoading === tagThread.sourceId,
+      items: (store.tagsByAgent?.[tagThread.sourceId] ?? [])
+        .map(tag => ({ id: tag.id, name: tag.name, color: tag.color, applied: !!tagThread.tagIds?.includes(tag.id) })),
+    },
     skills: store.skillRegistry.status === "ready" ? store.skillRegistry.items : [],
     get references() {
       const summaries = store.listThreadReferences?.() ?? store.threads ?? [];
@@ -263,9 +288,10 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
   };
   const routes = useComposerRoutes(store, context, run);
   const suggestions = useComposerSuggestions({
-    inputRef, text: composer.value, selection, context, openCatalog: run?.openCatalog,
+    inputRef, text: composer.value, selection, context, openCatalog: run?.openCatalog, openTags,
     actions: {
       conversation,
+      tags: tagActions,
       fork: title => branches?.create?.(undefined, title),
       voice: () => capture?.start(),
       attach: () => picker.current?.click(),

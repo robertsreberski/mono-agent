@@ -105,7 +105,7 @@ describe("composer registry", () => {
   it("groups commands and moves shared unavailability reasons behind usable actions", () => {
     expect(commands.map(command => command.id)).toEqual([
       "model", "effort", "window", "reset", "context", "compact", "stop", "attach", "voice", "skill", "reference",
-      "browser", "computer", "new", "fork", "rename", "project", "schedule", "copy-ref",
+      "browser", "computer", "new", "fork", "rename", "project", "tag", "schedule", "copy-ref",
     ]);
     const fresh = show("/");
     expect(fresh.notice).toBe("Available after the first message");
@@ -200,6 +200,71 @@ describe("composer registry", () => {
       expect(show("/fork", { ...ready, running: true }).rows[0]?.disabled).toBeUndefined();
       expect(pick("/fork", { ...ready, settled: false })).toBeUndefined();
       expect(confirmedSuggestion({ ...ctx, ...ready }, "stale", detect("/fork")!, "fork")).toBeUndefined();
+    });
+  });
+  describe("/tag", () => {
+    const items = [
+      { id: "garden", name: "Garden", color: "green" as const, applied: true },
+      { id: "errands", name: "Errands", color: "amber" as const, applied: false },
+      { id: "next-week", name: "Next week", color: "blue" as const, applied: false },
+    ];
+    const tagged = { conversation: { schedule: true, tags: true }, tags: { items, loading: false } };
+    const pick = (text: string, id: string, patch: Partial<CommandContext> = tagged) =>
+      confirmedSuggestion({ ...ctx, ...patch }, ctx.scope, detect(text)!, id);
+    it("drills into the agent's tags with their applied state and a final New tag row", () => {
+      expect(show("/tag", tagged).rows).toMatchObject([{ id: "tag", label: "Tags", disabled: undefined }]);
+      expect(show("/tags", tagged).rows.map(row => row.id)).toEqual(["tag"]);
+      expect(commands.find(row => row.id === "tag")).toMatchObject({ multiple: true, group: "conversation", surfaces: ["composer"] });
+      expect(detect("/tags gar")).toMatchObject({ command: "tag", query: "gar" });
+      const list = show("/tag ", tagged);
+      expect(list.rows.map(row => [row.id, row.label, row.argument?.checked, row.argument?.color])).toEqual([
+        ["tag:garden", "Garden", true, "green"], ["tag:errands", "Errands", false, "amber"],
+        ["tag:next-week", "Next week", false, "blue"], ["tag:", "New tag…", undefined, undefined],
+      ]);
+      expect(list.rows.at(-1)?.argument?.icon).toBe("new");
+      expect(list).toMatchObject({ notice: undefined, requirePick: false });
+    });
+    it("filters by name and offers New tag when nothing matches", () => {
+      expect(show("/tag err", tagged).rows.map(row => row.id)).toEqual(["tag:errands", "tag:"]);
+      expect(show("/tag next w", tagged)).toMatchObject({ requirePick: false, rows: [{ id: "tag:next-week" }, { id: "tag:" }] });
+      expect(show("/tag compost", tagged)).toMatchObject({ notice: "No tag matches “compost”", requirePick: false, rows: [{ id: "tag:" }] });
+      // Unmatched words after a space read as prose and leave Enter to the editor.
+      expect(show("/tag water the beds", tagged)).toMatchObject({ requirePick: true, rows: [{ id: "tag:" }] });
+    });
+    it("explains an empty or loading tag list", () => {
+      expect(show("/tag ", { ...tagged, tags: { items: [], loading: false } })).toMatchObject({ notice: "No tags yet", rows: [{ id: "tag:" }] });
+      expect(show("/tag ", { ...tagged, tags: { items: [], loading: true } }).notice).toBe("Loading tags…");
+      expect(show("/tag ", { ...tagged, tags: { items, loading: true } }).notice).toBeUndefined();
+    });
+    it("toggles the picked tag or opens creation", () => {
+      const tags = { toggle: vi.fn(), create: vi.fn() };
+      const run = (text: string, id: string) => { const row = pick(text, id)!; row.command.execute({ tags } as unknown as CommandActions, row.argument); };
+      run("/tag ", "tag:garden");
+      run("/tag err", "tag:errands");
+      run("/tag compost", "tag:");
+      expect(tags.toggle.mock.calls).toEqual([["garden", false], ["errands", true]]);
+      expect(tags.create).toHaveBeenCalledOnce();
+      // Never a tag that isn't offered.
+      expect(pick("/tag ", "tag:unknown")).toBeUndefined();
+      expect(pick("/tag err", "tag:garden")).toBeUndefined();
+    });
+    it("follows the header tag control's availability", () => {
+      // No persisted conversation: hidden from the list, with a reason once drilled in.
+      expect(show("/").rows.some(row => row.id === "tag")).toBe(false);
+      expect(show("/tag")).toMatchObject({ rows: [] });
+      expect(show("/tag ")).toEqual({ rows: [], notice: "Available after the first message" });
+      expect(show("/tag ", { conversation: { schedule: true } })).toEqual({ rows: [], notice: "Tags aren’t available in this conversation" });
+      expect(pick("/tag ", "tag:garden", { conversation: { schedule: true }, tags: tagged.tags })).toBeUndefined();
+      // Listed next to the project picker; a run in progress doesn't block it.
+      const ids = show("/", tagged).rows.map(row => row.id);
+      expect(ids.slice(ids.indexOf("project"), ids.indexOf("project") + 3)).toEqual(["project", "tag", "schedule"]);
+      expect(show("/tag ", { ...tagged, running: true }).rows[0]?.disabled).toBeUndefined();
+      // Disabled while the conversation loads, and never confirmed then.
+      const loading = { ...tagged, settled: false };
+      expect(show("/tag", loading).rows[0]?.disabled).toBe("Wait for the conversation to load");
+      expect(show("/tag ", loading).rows.every(row => row.disabled === "Wait for the conversation to load")).toBe(true);
+      expect(pick("/tag ", "tag:garden", loading)).toBeUndefined();
+      expect(confirmedSuggestion({ ...ctx, ...tagged }, "stale", detect("/tag ")!, "tag:garden")).toBeUndefined();
     });
   });
   it("only offers supported access values and rechecks them before execution", () => {

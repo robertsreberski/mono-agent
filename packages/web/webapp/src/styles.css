@@ -1508,6 +1508,9 @@ html[data-embed="sidepanel"] .thread-root { container: panel-thread / size; }
 .composer-trigger-item[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
 .composer-trigger-item[aria-disabled="true"] .composer-trigger-item-icon { background: var(--surface-subtle); color: var(--text-muted); }
 .composer-trigger-item-copy .composer-reset-note { color: var(--warning); font-weight: 600; }
+/* A tag choice wears its tag colour, like the header chip's dot. */
+.composer-trigger-item-icon[data-tag-color] { color: var(--project-ink); background: var(--project-tint); }
+.composer-trigger-check { flex: none; margin-inline-end: 4px; color: var(--accent); }
 /* A quiet tinted note inside the composer card, distinct from the text field.
    The tint is translucent so it follows the card's resting and focused fills.
    Undo keeps its own hit area: negative block margins absorb the note's

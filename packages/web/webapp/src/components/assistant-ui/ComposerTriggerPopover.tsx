@@ -108,7 +108,8 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
   const name = skills ? "Skills" : query.command === "reference" ? "Conversations"
     : query.command === "model" ? "Models" : query.command === "effort" ? "Reasoning effort"
       : query.command === "window" ? "Context window" : query.command === "browser" ? "Browser access"
-        : query.command === "computer" ? "Desktop control" : query.command === "fork" ? "Branch conversation" : "Commands";
+        : query.command === "computer" ? "Desktop control" : query.command === "fork" ? "Branch conversation"
+          : query.command === "tag" ? "Tags" : "Commands";
   const grouped = !query.command && !query.query;
   const shared = notice && !query.command ? rows.findIndex(row => row.disabled === notice) : -1;
   const message = <div id={`${id}-notice`} className={rows.length ? "composer-trigger-notice" : "composer-trigger-empty"}>
@@ -129,7 +130,7 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
           {shared === index ? message : grouped && (shared < 0 || index < shared)
             && index > 0 && command.group !== rows[index - 1]?.command.group
             && <div className="composer-trigger-divider" aria-hidden="true" />}
-          <div role="option" id={`${id}-${index}`} aria-selected={index === active} aria-disabled={!!disabled}
+          <div role="option" id={`${id}-${index}`} aria-selected={index === active} aria-disabled={!!disabled} aria-checked={argument?.checked}
             aria-describedby={notice && (disabled === notice || query.command === "computer" || query.command === "browser") ? `${id}-notice` : undefined}
             className="composer-trigger-item" data-slot={skills ? "skill-autocomplete-item" : "composer-trigger-item"}
             onMouseMove={event => {
@@ -142,7 +143,9 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
               }
             }}
             onClick={() => { if (!disabled) confirm(key); }}>
-            <span className="composer-trigger-item-icon" data-command-icon={command.icon}><Icon name={command.icon} size={16} /></span>
+            <span className="composer-trigger-item-icon" data-command-icon={argument?.icon ?? command.icon} data-tag-color={argument?.color}>
+              <Icon name={argument?.icon ?? command.icon} size={16} />
+            </span>
             <span className="composer-trigger-item-copy">
               <strong>{label}</strong>
               {(detail || (disabled && disabled !== notice)) && <small title={command.id === "reference" && argument ? `web:${argument.value}` : detail}>
@@ -155,6 +158,7 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
               {argument.availability === "inlined" ? "In prompt" : "On demand"}
             </span>}
             {argument?.current && <span className="skill-status">Current</span>}
+            {argument?.checked && <Icon name="check" size={16} className="composer-trigger-check" aria-hidden="true" />}
           </div>
         </Fragment>
       ))}
