@@ -192,7 +192,7 @@ it.each([[390, 844, "stacked"], [1280, 900, "split"]] as const)(
     expect(within(dialog).getByText(/Busy agents being restarted will be interrupted/u)).toBeVisible();
     expect(within(dialog).getByText(/disconnect briefly while the console restarts/u)).toBeVisible();
     expect(within(dialog).queryByText(/10 seconds/u)).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus());
     expect(apply).not.toHaveBeenCalled();
     await capture("confirm");
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
