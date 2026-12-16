@@ -119,6 +119,125 @@
       }
     },
     {
+      "name": "console-time-tracking",
+      "type": "ApiConsoleTimeTracking",
+      "value": {
+        "tracking": {
+          "state": "on",
+          "epoch": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+          "since": "2030-01-01T08:00:00.000Z",
+          "retentionDays": 90,
+          "hasHistory": true,
+          "serverTime": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "console-time-tracking-change",
+      "type": "ApiConsoleTimeTrackingChange",
+      "value": {
+        "action": "clear",
+        "confirmed": true
+      }
+    },
+    {
+      "name": "console-time-activity",
+      "type": "ApiConsoleTimeActivity",
+      "value": {
+        "epoch": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+        "segments": [
+          {
+            "start": 1893582000000,
+            "end": 1893582060000,
+            "threadId": "thread-example"
+          },
+          {
+            "start": 1893582060000,
+            "end": 1893582090000
+          }
+        ]
+      }
+    },
+    {
+      "name": "console-time-report",
+      "type": "ApiConsoleTimeReport",
+      "value": {
+        "schema": "mono-agent.console-time.v1",
+        "computedAt": "2030-01-02T12:00:00.000Z",
+        "timeZone": "UTC",
+        "startDate": "2030-01-02",
+        "endDate": "2030-01-02",
+        "from": "2030-01-02T00:00:00.000Z",
+        "to": "2030-01-03T00:00:00.000Z",
+        "estimate": {
+          "idleCapSeconds": 120,
+          "slotSeconds": 5,
+          "attention": "visible-focused-input"
+        },
+        "tracking": {
+          "state": "on",
+          "epoch": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+          "since": "2030-01-01T08:00:00.000Z",
+          "retentionDays": 90,
+          "hasHistory": true,
+          "serverTime": "2030-01-02T12:00:00.000Z"
+        },
+        "retainedFrom": "2029-10-04T12:00:00.000Z",
+        "partialRange": false,
+        "scope": {
+          "kind": "console"
+        },
+        "totals": {
+          "seconds": 90,
+          "conversationSeconds": 60,
+          "otherSeconds": 30
+        },
+        "days": [
+          {
+            "date": "2030-01-02",
+            "start": "2030-01-02T00:00:00.000Z",
+            "end": "2030-01-03T00:00:00.000Z",
+            "seconds": 90,
+            "conversationSeconds": 60,
+            "otherSeconds": 30
+          }
+        ],
+        "agents": [
+          {
+            "sourceId": "agent-example",
+            "label": "Example agent",
+            "seconds": 60,
+            "unassignedSeconds": 60
+          }
+        ],
+        "projects": [],
+        "conversations": [
+          {
+            "threadId": "thread-example",
+            "sourceId": "agent-example",
+            "projectId": null,
+            "title": "Morgan's sample project",
+            "archived": false,
+            "seconds": 60
+          }
+        ],
+        "omitted": {
+          "agents": {
+            "count": 0,
+            "seconds": 0
+          },
+          "projects": {
+            "count": 0,
+            "seconds": 0
+          },
+          "conversations": {
+            "count": 0,
+            "seconds": 0
+          }
+        }
+      }
+    },
+    {
       "name": "console-appearance-read",
       "type": "ApiConsoleIdentity",
       "value": {

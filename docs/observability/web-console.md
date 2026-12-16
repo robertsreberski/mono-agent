@@ -528,6 +528,40 @@ cross-origin browser requests; it is **not authentication**. Anyone who can
 reach the console on an opted-in host can trigger an update and restart
 services. Use the host firewall or tailnet policy to control who can reach it.
 
+## Console time tracking
+
+**Settings → Console → Time tracking** estimates how long the console is actively
+used, overall and per conversation. It is off until you turn it on.
+
+- **What counts:** a console window is visible and focused, and you clicked,
+  typed, scrolled or touched it within the last 2 minutes; reading counts until
+  then. Agent runs, streaming replies, background tabs and notifications never
+  count, and neither do refreshes or other events the console makes itself.
+- **Where it goes:** time with a conversation on screen counts toward that
+  conversation, its agent and its current project. Everything else (dashboard,
+  projects, Settings, a phone's conversation list) is other console time. Time
+  in a conversation you later delete stays in the total as other time.
+- **Who it covers:** one record for the whole console. Every browser and device
+  that opens this console shares the setting and the history, and anyone who can
+  open the console can read it. Tabs or devices in use at the same moment count
+  once; the record cannot tell people apart.
+- **What is stored:** on the console host, in its owner-private state, for 90
+  days: which 5-second slots of each minute were active and which conversation
+  was on screen. No messages, titles, clicks, keystrokes or device identifiers.
+
+Choose **Today**, **7 days**, **30 days** or a **Custom** range of up to 90 days
+within the retained history; days follow your browser's time zone, which is
+shown with the report, including 23- and 25-hour days at daylight-saving changes.
+Select an agent, a project and then a conversation to narrow the totals and the
+daily chart; **Open conversation** goes there. **Pause** stops recording and
+keeps history; **Resume** continues. **Delete history…** deletes all recorded time
+and leaves tracking as it is; **Turn off and delete history…** does both. Both
+ask for confirmation. `mono-agent web time [--date YYYY-MM-DD] [--days 1-90]
+[--json]` prints the same report from the console host's state, read-only and
+without the service running. `mono-agent web reset --all --yes` also removes it.
+Schema 51 adds the history tables; back up stopped state before upgrading, as an
+older console refuses the upgraded database.
+
 ## Security boundary: trusted network, no login
 
 The console intentionally has no application authentication or multi-user accounts. Anyone who can reach its HTTP listener can read retained conversations, upload files, cancel turns, send instructions to every discovered agent, and operate provider-authentication flows. Treat the listener as an owner-equivalent operator surface:
@@ -2256,7 +2290,7 @@ Reset first requires both the web worker and maintenance helper stopped and both
 plist files absent, then takes their shared web lifecycle lock. It removes the
 web console's conversations, cron projection, notification ledger and stale ingress record,
 VAPID identity, push subscriptions/outbox, committed uploads, staged uploads,
-and server settings, including agent pins. It does not clear browser-local
+console time history, and server settings, including agent pins. It does not clear browser-local
 preferences such as the notification opt-in, and it does not
 remove an agent's config, durable conversation history, memory, or recorded run
 artifacts, or agent-owned `.mono-agent/cron-control-v1/` runtime overrides,

@@ -13,6 +13,11 @@ export interface WebApiDtos {
   readonly ApiConsoleIdentity: W.WebConsoleIdentity;
   readonly ApiConsoleAppearance: W.WebConsoleAppearance;
   readonly ApiPatchConsoleAppearance: W.PatchWebConsoleAppearance;
+  readonly ApiConsoleTimeTracking: W.WebConsoleTimeTrackingResponse;
+  readonly ApiConsoleTimeTrackingChange: W.WebConsoleTimeTrackingChange;
+  readonly ApiConsoleTimeActivity: W.WebConsoleTimeActivity;
+  readonly ApiConsoleTimeReport: W.WebConsoleTimeReport;
+  readonly ApiConsoleTimeQuery: W.WebConsoleTimeQuery;
   readonly ApiBootstrap: W.WebBootstrap;
   readonly ApiBootstrapQuery: W.WebBootstrapScope;
   readonly ApiAgent: { readonly agent: W.WebAgentSummary };

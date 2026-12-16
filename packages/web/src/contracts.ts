@@ -1987,6 +1987,101 @@ export interface WebUsageAnalytics extends WebUsageAnalyticsQuery {
   };
 }
 
+/**
+ * Opt-in console time tracking. Console-wide on the console host, never per
+ * person: every browser and device that reaches the console shares one state
+ * and one history. `epoch` fences buffered activity across pause, resume and
+ * clear; `serverTime` lets a browser stamp activity on the server's clock.
+ */
+export type WebConsoleTimeState = "off" | "on" | "paused";
+export interface WebConsoleTimeTracking {
+  readonly state: WebConsoleTimeState;
+  readonly epoch?: string;
+  /** When the current on/paused period began. */
+  readonly since?: string;
+  readonly retentionDays: 90;
+  readonly hasHistory: boolean;
+  readonly serverTime: string;
+}
+export interface WebConsoleTimeTrackingResponse {
+  readonly tracking: WebConsoleTimeTracking;
+}
+export type WebConsoleTimeAction = "enable" | "pause" | "resume" | "clear" | "disable";
+/** `clear` and `disable` delete history and require `confirmed: true`. */
+export interface WebConsoleTimeTrackingChange {
+  readonly action: WebConsoleTimeAction;
+  readonly confirmed?: true;
+}
+/** One active stretch, in server-clock epoch milliseconds frozen at capture. */
+export interface WebConsoleTimeSegment {
+  readonly start: number;
+  readonly end: number;
+  /** The conversation on screen; absent means other console time. */
+  readonly threadId?: string;
+}
+export interface WebConsoleTimeActivity {
+  readonly epoch: string;
+  readonly segments: readonly WebConsoleTimeSegment[];
+}
+/** Inclusive local end date, a day count and the viewer's IANA zone; at most one scope filter. */
+export interface WebConsoleTimeQuery {
+  readonly date: string;
+  readonly days?: number | string;
+  readonly timeZone: string;
+  readonly sourceId?: string;
+  readonly projectId?: string;
+  readonly threadId?: string;
+}
+export type WebConsoleTimeScope =
+  | { readonly kind: "console" }
+  | { readonly kind: "agent"; readonly sourceId: string; readonly label: string }
+  | { readonly kind: "project"; readonly projectId: string; readonly sourceId: string; readonly name: string }
+  | { readonly kind: "conversation"; readonly threadId: string; readonly sourceId: string; readonly projectId: string | null; readonly title: string; readonly archived: boolean };
+export interface WebConsoleTimeOmitted {
+  readonly count: number;
+  readonly seconds: number;
+}
+export interface WebConsoleTimeReport {
+  readonly schema: "mono-agent.console-time.v1";
+  readonly computedAt: string;
+  readonly timeZone: string;
+  /** Inclusive local calendar dates. */
+  readonly startDate: string;
+  readonly endDate: string;
+  readonly from: string;
+  readonly to: string;
+  readonly estimate: { readonly idleCapSeconds: 120; readonly slotSeconds: 5; readonly attention: "visible-focused-input" };
+  readonly tracking: WebConsoleTimeTracking;
+  /** Older activity has been removed by retention. */
+  readonly retainedFrom: string;
+  /** The range starts before `retainedFrom`, so early days can be incomplete. */
+  readonly partialRange: boolean;
+  readonly scope: WebConsoleTimeScope;
+  /** `otherSeconds` (time outside a retained conversation) is reported only for the console scope. */
+  readonly totals: { readonly seconds: number; readonly conversationSeconds: number; readonly otherSeconds?: number };
+  readonly days: readonly {
+    readonly date: string;
+    readonly start: string;
+    readonly end: string;
+    readonly seconds: number;
+    readonly conversationSeconds: number;
+    readonly otherSeconds?: number;
+  }[];
+  /** `unassignedSeconds`: this agent's conversations without a project, computed from every row. */
+  readonly agents: readonly { readonly sourceId: string; readonly label: string; readonly seconds: number; readonly unassignedSeconds: number }[];
+  readonly projects: readonly { readonly projectId: string; readonly sourceId: string; readonly name: string; readonly seconds: number }[];
+  readonly conversations: readonly {
+    readonly threadId: string;
+    readonly sourceId: string;
+    readonly projectId: string | null;
+    readonly title: string;
+    readonly archived: boolean;
+    readonly seconds: number;
+  }[];
+  /** Rows beyond the list caps, with their exact total. */
+  readonly omitted: { readonly agents: WebConsoleTimeOmitted; readonly projects: WebConsoleTimeOmitted; readonly conversations: WebConsoleTimeOmitted };
+}
+
 /*
  * Host update view (`GET /api/v1/host/update`). The console host injects an
  * adapter that maps its read-only update snapshot onto these DTOs; the web

@@ -27,6 +27,8 @@ const thread = {
   revision: 1, messageCount: 3, runState: { status: "idle" }, canSend: true,
   canUpload: true, runModel: null, runEffort: null,
 } satisfies W.WebThread;
+const consoleTimeTracking = { state: "on", epoch: "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8", since: "2030-01-01T08:00:00.000Z",
+  retentionDays: 90, hasHistory: true, serverTime: at } satisfies W.WebConsoleTimeTracking;
 const logoAgent = { sourceId: thread.sourceId, label: "Example agent", status: "offline", supportsAttachments: false,
   runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: at } satisfies W.WebAgentSummary;
 const tag = { id: "tag-example", sourceId: thread.sourceId, name: "Examples", color: "blue",
@@ -135,6 +137,21 @@ export const FIXTURES = [
   fixture("agent-run-presets-unstar", "ApiPatchRunPresets", { action: "unstar", preset: { model: "fictional:steady", effort: null, context1M: false } }),
   fixture("console-appearance-patch", "ApiPatchConsoleAppearance", { name: null, monogram: "G" }),
   fixture("console-appearance-input", "ApiConsoleAppearance", { name: "Garden", theme: "ocean", monogram: "G" }),
+  fixture("console-time-tracking", "ApiConsoleTimeTracking", { tracking: consoleTimeTracking }),
+  fixture("console-time-tracking-change", "ApiConsoleTimeTrackingChange", { action: "clear", confirmed: true }),
+  fixture("console-time-activity", "ApiConsoleTimeActivity", { epoch: consoleTimeTracking.epoch, segments: [
+    { start: Date.parse("2030-01-02T11:00:00.000Z"), end: Date.parse("2030-01-02T11:01:00.000Z"), threadId: thread.id },
+    { start: Date.parse("2030-01-02T11:01:00.000Z"), end: Date.parse("2030-01-02T11:01:30.000Z") },
+  ] }),
+  fixture("console-time-report", "ApiConsoleTimeReport", { schema: "mono-agent.console-time.v1", computedAt: at, timeZone: "UTC",
+    startDate: "2030-01-02", endDate: "2030-01-02", from: "2030-01-02T00:00:00.000Z", to: "2030-01-03T00:00:00.000Z",
+    estimate: { idleCapSeconds: 120, slotSeconds: 5, attention: "visible-focused-input" }, tracking: consoleTimeTracking,
+    retainedFrom: "2029-10-04T12:00:00.000Z", partialRange: false, scope: { kind: "console" },
+    totals: { seconds: 90, conversationSeconds: 60, otherSeconds: 30 },
+    days: [{ date: "2030-01-02", start: "2030-01-02T00:00:00.000Z", end: "2030-01-03T00:00:00.000Z", seconds: 90, conversationSeconds: 60, otherSeconds: 30 }],
+    agents: [{ sourceId: thread.sourceId, label: "Example agent", seconds: 60, unassignedSeconds: 60 }], projects: [],
+    conversations: [{ threadId: thread.id, sourceId: thread.sourceId, projectId: null, title: thread.title, archived: false, seconds: 60 }],
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } } }),
   fixture("console-appearance-read", "ApiConsoleIdentity", { hostName: "fictional", displayName: "Garden", theme: "ocean",
     iconVersion: "0123456789abcdef", appearance: { name: "Garden", theme: "ocean", monogram: "G" } }),
   fixture("credentials-extended-status", "ApiCredentials", { version: 1, process: { pid: 42, startedAt: at }, fence: "12345678-1234-1234-1234-123456789012", cards: [

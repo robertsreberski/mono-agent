@@ -244,7 +244,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "               [--theme <name>] [--name <label>] [--share-tailnet]\n" +
       "               web [stop|status [--json]|logs]\n" +
       "               web reset --all --yes\n" +
-      "               web compact [--dry-run]",
+      "               web compact [--dry-run]\n" +
+      "               web time [--date <YYYY-MM-DD>] [--days <1-90>] [--json]",
     lines: [
       "Operate the always-on assistant-ui console for persistent conversations",
       "with every discovered local agent. Bare `web` prints status and help only.",
@@ -257,6 +258,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "Themes: evergreen (default), ocean, plum, and terracotta. --name sets",
       "the PWA, tab, and rail label; --name - restores the hostname default. A managed start/restart",
       "persists both selections and status reports their effective values.",
+      "`web time` reads opt-in console time tracking read-only and offline: estimated",
+      "active use by agent, project and conversation over local days (90-day history).",
     ],
   },
   {

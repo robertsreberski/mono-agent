@@ -57,6 +57,8 @@ vi.mock("./console-store", () => ({
   useConsoleStore: () => storeMock,
 }));
 
+const timeRecorder = vi.hoisted(() => vi.fn());
+vi.mock("./console-time-tracker", () => ({ useConsoleTimeRecorder: timeRecorder }));
 vi.mock("./components/BrandMark", () => ({
   BrandMark: () => <span>mono-agent</span>,
 }));
@@ -556,6 +558,18 @@ describe("App mobile screens", () => {
     rerender(<App />);
     act(() => navigateHistory(projectState));
     expect(storeMock.openProjectById).toHaveBeenCalledWith("project-web");
+  });
+
+  it("attributes console time only to a conversation actually on screen, not a stale selection behind the dashboard", () => {
+    Object.assign(storeMock, { selectedThreadId: "thread-on-screen" });
+    timeRecorder.mockClear();
+    render(<App />);
+    expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
+    openConversation();
+    expect(timeRecorder).toHaveBeenLastCalledWith("thread-on-screen", true);
+    fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+    expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
+    Object.assign(storeMock, { selectedThreadId: null });
   });
 
   it("calls the conversation visible only while it is the screen being shown", () => {

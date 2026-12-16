@@ -9,6 +9,7 @@ import { compactWebState } from "../compact.js";
 import type { WebAgentSummary } from "../contracts.js";
 import { startWebServer, type WebServerHandle } from "../server.js";
 import { WebStore } from "../store.js";
+import { WEB_STORAGE_SCHEMA_VERSION } from "../store-migrations.js";
 import { seedV46ToolPayloads, type V46ToolPayloadFixture } from "./fixtures/storage-layouts.js";
 import { fakeDiscoveredAgent, operatorFetch, temporaryRoot } from "./helpers.js";
 
@@ -124,11 +125,11 @@ describe("v46 → v47 tool payload migration", () => {
     const { stateDir, fixture } = await v46State();
     const legacy = rows(stateDir);
 
-    // ── Open: schema 50, no row rewritten, an empty payload file.
+    // ── Open: current schema, no row rewritten, an empty payload file.
     const opened = await WebStore.open({ stateDir });
     expect(opened.toolPayloadStats()).toEqual({ bodies: 0, storedBytes: 0, references: 0 });
     opened.close();
-    expect(userVersion(stateDir)).toBe(50);
+    expect(userVersion(stateDir)).toBe(WEB_STORAGE_SCHEMA_VERSION);
     const atOpen = rows(stateDir);
     for (const [id, row] of legacy) expect(atOpen.get(id)?.parts_json).toBe(row.parts_json);
 
@@ -183,7 +184,7 @@ describe("v46 → v47 tool payload migration", () => {
     await expect(compactWebState({ stateDir, freeSpaceImpl: async () => 1024 })).rejects.toMatchObject({ code: "insufficient_space" });
     expect(rows(stateDir)).toEqual(backfilled);
     const dry = await compactWebState({ stateDir, dryRun: true });
-    expect(dry).toMatchObject({ dryRun: true, schemaVersion: 50 });
+    expect(dry).toMatchObject({ dryRun: true, schemaVersion: WEB_STORAGE_SCHEMA_VERSION });
     const compacted = await compactWebState({ stateDir });
     expect(compacted.after!.stateBytes).toBeLessThan(sizeBefore);
     expect(compacted.after!.stateBytes).toBeLessThan(compacted.before.stateBytes);

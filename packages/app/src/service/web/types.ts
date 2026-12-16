@@ -26,6 +26,10 @@ export interface RunWebCommandOptions {
   readonly yes?: boolean;
   /** `mono-agent web compact --dry-run`: report sizes and the space check only. */
   readonly dryRun?: boolean;
+  /** `mono-agent web time --date`: inclusive local end date (YYYY-MM-DD). */
+  readonly date?: string;
+  /** `mono-agent web time --days`: local days ending on the date (1-90). */
+  readonly days?: number;
 }
 export const WEB_SERVICE_SCHEMA = "mono-agent.web-service.v1";
 export const TAILSCALE_OWNERSHIP_SCHEMA = "mono-agent.web-tailscale-serve.v1";
@@ -129,6 +133,10 @@ export interface RunWebCommandDeps {
   readonly createStableExtensionHost?: () => WebStableExtensionHost;
   readonly resetState?: (options: ResetWebStateOptions) => Promise<void>;
   readonly compactState?: (options: CompactWebStateOptions) => Promise<CompactWebStateResult>;
+  /** Test seam: the read-only console time report (default: `@mono-agent/web` `inspectConsoleTime`). */
+  readonly inspectConsoleTime?: typeof import("@mono-agent/web").inspectConsoleTime;
+  /** Test seam: the viewer's IANA zone (default: this host's, honouring TZ). */
+  readonly timeZone?: string;
   readonly prepareState?: (options: PrepareWebStateOptions) => Promise<void>;
   readonly waitForShutdown?: () => Promise<void>;
   readonly healthcheck?: (url: string) => Promise<boolean>;

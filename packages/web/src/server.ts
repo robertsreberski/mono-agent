@@ -1,5 +1,6 @@
 import { verifyBrowserJson } from "./browser-admission.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
+import { parseConsoleTimeActivity } from "./console-time.js";
 import { applyConsoleAppearancePatch, parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
 import { consoleIconVersion, createConsoleIcons, ICON_TYPES, type ConsoleIcon } from "./console-icons.js";
 import { registerCredentialRoutes } from "./credential-routes.js";
@@ -61,6 +62,7 @@ import {
   type WebAgentEntryRequest,
   type WebEvent,
   type WebConsoleAppearance,
+  type WebConsoleTimeAction,
   type WebConsoleIdentity,
   type WebMessageChangedPayload,
   type WebMessageDelta,
@@ -391,6 +393,10 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     next();
   });
+  app.use("/api/v1/console/time", (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store, max-age=0");
+    next();
+  });
   // Raw audio admission precedes body middleware, including JSON parsing.
   app.post("/api/v1/threads/:id/transcriptions", (req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
@@ -488,6 +494,8 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   app.use(["/api/v1/threads/:id/composer-submissions", "/api/v1/threads/:id/agent-access/stop"], express.json({
     limit: "256kb", strict: true, inflate: false, verify: verifyBrowserJson,
   }));
+  // Console time activity is a small bounded batch; refuse anything larger before parsing.
+  app.use("/api/v1/console/time", express.json({ limit: "64kb", strict: true }));
   app.use("/api/v1", express.json({ limit: "256kb", strict: true }));
 
   app.get("/healthz", (_req, res) => {
@@ -663,6 +671,40 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   app.patch("/api/v1/console/appearance", (req, res) => {
     exactRequestOrigin(req);
     res.json(saveConsoleAppearance(applyConsoleAppearancePatch(stored.appearance, req.body)));
+  });
+
+  // Opt-in console time tracking. Console-wide personal data: every route
+  // requires the exact console origin, and nothing here is cached or broadcast.
+  app.get("/api/v1/console/time/tracking", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      res.json({ tracking: service.consoleTimeTracking() });
+    } catch (error) { next(error); }
+  });
+  app.post("/api/v1/console/time/tracking", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      const body = req.body as Record<string, unknown> | undefined;
+      if (typeof body !== "object" || body === null || Array.isArray(body)
+        || Object.keys(body).some((key) => key !== "action" && key !== "confirmed")
+        || !["enable", "pause", "resume", "clear", "disable"].includes(body.action as string)
+        || (body.confirmed !== undefined && body.confirmed !== true)) {
+        throw new WebConsoleError("invalid_time_tracking_action", "Choose enable, pause, resume, clear or disable.", 400);
+      }
+      res.json({ tracking: service.changeConsoleTimeTracking(body.action as WebConsoleTimeAction, body.confirmed === true) });
+    } catch (error) { next(error); }
+  });
+  app.post("/api/v1/console/time/activity", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      res.json({ tracking: service.recordConsoleTime(parseConsoleTimeActivity(req.body)) });
+    } catch (error) { next(error); }
+  });
+  app.get("/api/v1/console/time/report", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      res.json(service.consoleTimeReport(req.query));
+    } catch (error) { next(error); }
   });
 
   if (webManifest !== undefined) {

@@ -577,6 +577,51 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/console/time/tracking",
+      "requestType": "NoBody",
+      "responseType": "ApiConsoleTimeTracking",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/console/time/tracking",
+      "requestType": "ApiConsoleTimeTrackingChange",
+      "responseType": "ApiConsoleTimeTracking",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/console/time/activity",
+      "requestType": "ApiConsoleTimeActivity",
+      "responseType": "ApiConsoleTimeTracking",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/console/time/report",
+      "requestType": "NoBody",
+      "responseType": "ApiConsoleTimeReport",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact",
+      "queryType": "ApiConsoleTimeQuery"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/host/update",
       "requestType": "NoBody",
       "responseType": "ApiHostUpdate",

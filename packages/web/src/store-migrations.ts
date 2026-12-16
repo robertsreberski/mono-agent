@@ -34,6 +34,20 @@ const TOOL_PAYLOAD_BACKFILL_SHAPE = `(
       completed_at TEXT
     )`;
 
+/** Console time: UTC minute rows with a 12-bit mask of 5-second slots. */
+export const CONSOLE_TIME_MINUTES_SHAPE = `(
+      minute INTEGER PRIMARY KEY CHECK (minute >= 0),
+      mask INTEGER NOT NULL CHECK (mask BETWEEN 1 AND 4095)
+    ) STRICT`;
+
+/** Disjoint per-conversation slots; deleting a conversation leaves its time in the console total. */
+export const CONSOLE_TIME_THREADS_SHAPE = `(
+      minute INTEGER NOT NULL CHECK (minute >= 0),
+      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+      mask INTEGER NOT NULL CHECK (mask BETWEEN 1 AND 4095),
+      PRIMARY KEY (minute, thread_id)
+    ) STRICT, WITHOUT ROWID`;
+
 export const BRANCH_THREAD_COLUMNS = {
   parent_thread_id: "TEXT REFERENCES threads(id) ON DELETE SET NULL",
   branch_anchor_message_id: "TEXT",
@@ -479,6 +493,12 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
       CREATE INDEX IF NOT EXISTS branch_task_turn ON branch_operations(task_turn_id);
       CREATE INDEX IF NOT EXISTS branch_children ON branch_operations(parent_thread_id, created_by_turn_id);`);
   } },
+  // Opt-in console time tracking. DDL only; nothing is recorded until the owner turns it on.
+  { version: 51, name: "console-time", up: ({ database }) => {
+    database.exec(`CREATE TABLE IF NOT EXISTS console_time_minutes ${CONSOLE_TIME_MINUTES_SHAPE};
+      CREATE TABLE IF NOT EXISTS console_time_threads ${CONSOLE_TIME_THREADS_SHAPE};
+      CREATE INDEX IF NOT EXISTS console_time_threads_by_thread ON console_time_threads(thread_id, minute);`);
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -596,6 +616,10 @@ export function validateWebStorageShape(database: DatabaseSync): void {
     if (logoDdl?.sql !== `CREATE TABLE agent_logos ${AGENT_LOGOS_SHAPE}`) throw new Error("Invalid agent logo storage shape.");
     const refsDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'tool_payload_refs' AND type = 'table'").get();
     if (refsDdl?.sql !== `CREATE TABLE tool_payload_refs ${TOOL_PAYLOAD_REFS_SHAPE}`) throw new Error("Invalid tool payload reference shape.");
+    for (const [table, shape] of [["console_time_minutes", CONSOLE_TIME_MINUTES_SHAPE], ["console_time_threads", CONSOLE_TIME_THREADS_SHAPE]] as const) {
+      const ddl = database.prepare("SELECT sql FROM sqlite_master WHERE name = ? AND type = 'table'").get(table);
+      if (ddl?.sql !== `CREATE TABLE ${table} ${shape}`) throw new Error("Invalid console time storage shape.");
+    }
     const backfillDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'tool_payload_backfill' AND type = 'table'").get();
     if (backfillDdl?.sql !== `CREATE TABLE tool_payload_backfill ${TOOL_PAYLOAD_BACKFILL_SHAPE}`
       || database.prepare("SELECT 1 FROM tool_payload_backfill WHERE id = 1").get() === undefined) throw new Error("Invalid tool payload backfill cursor.");
@@ -672,6 +696,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       ["external_conversations_one_per_project", ["project_id"]],
       ["external_conversations_by_source", ["source_id", "last_seen_at"]],
       ["tool_payload_refs_by_digest", ["digest"]],
+      ["console_time_threads_by_thread", ["thread_id", "minute"]],
     ] as const) assertIndex(database, index, expected);
     const bindingIndex = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'external_conversations_one_per_project'")
       .get() as { sql: string } | undefined;
@@ -705,6 +730,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       ["external_conversations", "project_id", "projects", "SET NULL"],
       ["external_tool_operations", "source_id", "agents", "CASCADE"],
       ["tool_payload_refs", "message_id", "messages", "CASCADE"],
+      ["console_time_threads", "thread_id", "threads", "CASCADE"],
     ] as const) {
       const keys = database.prepare(`PRAGMA foreign_key_list(${table})`).all() as Array<{
         from: string; table: string; to: string; on_delete: string;

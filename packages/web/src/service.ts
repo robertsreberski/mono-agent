@@ -7,7 +7,7 @@ import { SETTINGS_V2_FIELDS, type SettingsV2Group, type SettingsV2PreviewInput }
 import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController } from "./managed-settings.js";
 import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 import type { StoredWebConsoleAppearance } from "./console-appearance.js";
-import type { WebUsageAnalyticsQuery } from "./contracts.js";
+import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeReport, WebConsoleTimeTracking, WebUsageAnalyticsQuery } from "./contracts.js";
 import { parseCredentialRequest, parseCredentialSaveRequest, type CredentialRequest, type CredentialSaveRequest } from "@mono-agent/channel-operator/client";
 import { parseCapabilityActionInput, parseCapabilityActionSaveInput, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
 import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
@@ -3739,6 +3739,22 @@ export class WebService {
     this.emit("console.appearance.changed");
   }
 
+  consoleTimeTracking(): WebConsoleTimeTracking {
+    return this.store.consoleTimeTracking();
+  }
+
+  changeConsoleTimeTracking(action: WebConsoleTimeAction, confirmed: boolean): WebConsoleTimeTracking {
+    return this.store.changeConsoleTimeTracking(action, confirmed);
+  }
+
+  recordConsoleTime(activity: WebConsoleTimeActivity): WebConsoleTimeTracking {
+    return this.store.recordConsoleTime(activity);
+  }
+
+  consoleTimeReport(query: unknown): WebConsoleTimeReport {
+    return this.store.consoleTimeReport(query);
+  }
+
   subscribe(callback: (event: WebEvent) => boolean | void): () => void {
     this.subscribers.add(callback);
     return () => this.subscribers.delete(callback);
@@ -5613,6 +5629,7 @@ export class WebService {
   private async purgeOrphansOnce(): Promise<void> {
     const before = new Date((this.options.clock?.() ?? new Date()).getTime() - WEB_STAGED_UPLOAD_TTL_MS).toISOString();
     this.store.purgeWebPushState();
+    this.store.pruneConsoleTime();
     const partialCount = await this.store.purgePartialUploadFiles(before, this.activeUploads);
     const count = await this.store.purgeStagedAttachments(before, this.activeUploads);
     const unreferencedCount = await this.store.purgeUnreferencedAttachmentFiles();

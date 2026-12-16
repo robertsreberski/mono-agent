@@ -243,6 +243,10 @@ export type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabil
 export { inspectWebConsoleAppearance, parseManagedWebAppearanceStartup } from "./console-appearance.js";
 export type { WebConsoleStartupMode } from "./console-appearance.js";
 
+export { inspectConsoleTime, type InspectConsoleTimeOptions } from "./console-time-inspect.js";
+export { formatConsoleDuration, plainConsoleLabel } from "./console-time.js";
+export type { WebConsoleTimeQuery, WebConsoleTimeReport, WebConsoleTimeScope, WebConsoleTimeState, WebConsoleTimeTracking } from "./contracts.js";
+
 export type { WebAgentSettingsSnapshot, WebAgentSettingsPreviewInput, WebAgentSettingsPreview, WebAgentSettingsSaveInput, WebAgentSettingsSaved } from "./contracts.js";
 
 export type {

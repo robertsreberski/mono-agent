@@ -153,6 +153,9 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   marker exists, the terminal row falls back beside the launch. These rows
   never poll or duplicate card output; legacy or paginated-out launch receipts
   remain stack-only.
+- Keep an opt-in, console-wide estimate of active console time per local day,
+  agent, project and conversation in owner-private state, readable offline by
+  `mono-agent web time`; see [console time tracking](#console-time-tracking-opt-in).
 ## Install / Usage
 
 ### Capabilities in Settings
@@ -278,6 +281,45 @@ Supporting agents additionally expose no-store console history GET/DELETE at
 operator; web never reads agent credentials or history files. Reads do not fetch
 vendor usage. New consoles retain local accounting with older/offline agents,
 while unsupported history is an explicit separate state.
+
+### Console time tracking (opt-in)
+
+**Settings → Console → Time tracking** is off until the owner turns it on. It then
+estimates *active* console use: a console window is visible and focused, and a
+trusted click, key, wheel or touch happened within the last 2 minutes (reading
+counts until then). Streaming output, agent runs, background tabs, notifications,
+state refreshes and synthetic events never extend it. Time with a conversation on
+screen (not merely selected: Settings, a phone's list and hidden tabs are excluded)
+is that conversation's; the rest is other console time.
+
+State and history are console-wide on the console host, not per person or device:
+every browser and device that can open the console shares them and can read the
+report. Activity is stored in `state.sqlite` as UTC minute rows with a 12-bit mask
+of 5-second slots (`console_time_minutes`) plus disjoint per-conversation slots
+(`console_time_threads`, cascading with the conversation; deleted conversations
+become other time). No titles, content, inputs or device identifiers are stored.
+Overlapping tabs and devices are a bitwise union, and the first conversation to
+report a slot keeps it, so conversations plus other time always equal the total.
+
+The browser stamps stretches on the service clock (calibrated from server
+timestamps) when it captures them, so a retried or duplicated batch maps to the
+same slots. It flushes every minute and with `keepalive` when hidden; a suspended
+or clock-jumped page closes its stretch at the last observed moment. Writes must
+name the current epoch, rotated by every turn-on, pause, resume and clear, and are
+trimmed to the current period and a 24-hour window; activity ending more than two
+minutes past the service clock is refused, never shifted. **Pause** and **Resume**
+keep history. **Delete history…** and **Turn off and delete history…** require
+confirmation (`confirmed: true`). History older than 90 days is pruned hourly.
+
+All routes need the exact console origin and are `no-store`:
+`GET`/`POST /api/v1/console/time/tracking`, `POST /api/v1/console/time/activity`
+(at most 256 segments, 15 minutes each, 6 hours per request, 64 KiB), and
+`GET /api/v1/console/time/report?date=YYYY-MM-DD&days=1..90&timeZone=<IANA>` with
+at most one `sourceId`, `projectId` or `threadId` filter. Reports use local
+midnights in the viewer's zone (23/25-hour DST days included), group minutes in
+SQLite from one read snapshot, list at most 50 agents, 50 projects and 100
+conversations with exact omitted totals, and give each agent's exact no-project
+time. `inspectConsoleTime` serves the same report read-only for the CLI.
 
 ### Conversation PDF export
 
@@ -2064,6 +2106,17 @@ before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
 
+### Console time (schema 51)
+
+Migration 51 only creates `console_time_minutes`, `console_time_threads` and
+`console_time_threads_by_thread`; nothing is recorded until the owner opts in.
+Postconditions check the exact DDL, index and cascade. An older binary refuses
+schema 51; roll back by restoring a stopped pre-upgrade backup. `web reset --all
+--yes` removes the history with `state.sqlite`. `src/console-time.ts` holds the
+shared pure rules, `src/console-time-store.ts` the SQL, and
+`src/console-time-inspect.ts` the read-only CLI reader; the browser recorder is
+`webapp/src/console-time-recorder.ts` with `console-time-tracker.ts`.
+
 ### Conversation branches (schema 50)
 
 `threads` stores the parent, anchor and archive relationship. `branch_operations`
@@ -2407,6 +2460,7 @@ DiscoverAcpBridgeAgentsOptions
 DiscoverOperatorAgentsOptions
 DiscoveredOperatorAgent
 ExternalConsoleToolScope
+InspectConsoleTimeOptions
 ManagedSettingsStatus
 OperatorClient
 OperatorClientOptions
@@ -2497,6 +2551,11 @@ WebConsoleAppearance
 WebConsoleError
 WebConsoleIdentity
 WebConsoleStartupMode
+WebConsoleTimeQuery
+WebConsoleTimeReport
+WebConsoleTimeScope
+WebConsoleTimeState
+WebConsoleTimeTracking
 WebConsoleToolScope
 WebConversationMarkerPart
 WebCronReplyContextPart
@@ -2599,11 +2658,14 @@ defaultWebStateDir
 deliverWebNotification
 discoverAcpBridgeAgents
 discoverOperatorAgents
+formatConsoleDuration
+inspectConsoleTime
 inspectWebConsoleAppearance
 isTrustedOperatorBaseUrl
 markWebExternalConversationGone
 operatorBaseUrlFromMetadata
 parseManagedWebAppearanceStartup
+plainConsoleLabel
 prepareWebState
 prepareWebStatePaths
 receiveWebUploads
@@ -2750,6 +2812,15 @@ service/worker with fictional durable history (no provider calls or owner state)
 ```bash
 pnpm --filter @mono-agent/web... run build
 pnpm --filter @mono-agent/web run smoke:pdf
+```
+
+Console time tracking has its own isolated smoke: a built service with a
+fictional agent in a disposable, fail-closed fixture account home under the
+system temporary directory, then the real `mono-agent web time` CLI offline
+against that same state (requires the `@mono-agent/app...` build):
+
+```bash
+pnpm --filter @mono-agent/web run smoke:console-time
 ```
 
 The smoke checks a real PDF response, download headers, 110 durable messages and
