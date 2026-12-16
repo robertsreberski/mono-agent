@@ -226,6 +226,9 @@ describe("console time tracking settings", () => {
     await waitFor(() => expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "fictional-garden" }), expect.anything()));
     const crumbs = screen.getByRole("navigation", { name: "Time report scope" });
     expect(within(crumbs).getAllByRole("listitem").map(item => item.textContent)).toEqual(["All activity", "Atlas", "Garden plans"]);
+    // Separators trail their crumb inside its item; no item starts with one.
+    for (const item of within(crumbs).getAllByRole("listitem").slice(0, -1)) expect(getComputedStyle(item, "::after").content).toBe('"›"');
+    expect(getComputedStyle(within(crumbs).getAllByRole("listitem").at(-1)!, "::before").content).toBe("none");
     fireEvent.click(await screen.findByRole("button", { name: /Seed order for the allotment/u }));
     expect(await screen.findByRole("button", { name: "Open conversation" })).toBeVisible();
     expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: "fictional-seed-order" }), expect.anything());
@@ -423,6 +426,30 @@ describe("this browser as a named device", () => {
     await waitFor(() => expect(typeof answer).toBe("function"));
     answer();
     await waitFor(() => expect(screen.getByLabelText("Device name")).toHaveValue("Browser 1")); // no leftover draft
+  });
+
+  it("wraps a long drill-down trail within a 390px phone without clipping or a leading separator", async () => {
+    const { reads } = await open(390, 1600);
+    const long = "A very long fictional conversation title about seed orders, garden beds and the spring planting schedule";
+    reads.mockImplementation(async (query) => {
+      const base = report(query as Record<string, string>);
+      return query.threadId ? { ...base, scope: { ...(base.scope as Extract<typeof base.scope, { kind: "conversation" }>), title: long } }
+        : { ...base, conversations: base.conversations.map((row, index) => index === 0 ? { ...row, title: long } : row) };
+    });
+    await screen.findByRole("heading", { name: "Estimated active time" });
+    fireEvent.click(within((await screen.findByText("By agent")).parentElement!).getByRole("button", { name: /Atlas/u }));
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp(long.slice(0, 20), "u") }));
+    await screen.findByRole("button", { name: "Open conversation" });
+    await settled();
+    expectWithinWidth(390);
+    const items = within(screen.getByRole("navigation", { name: "Time report scope" })).getAllByRole("listitem");
+    const ol = items[0]!.parentElement!.getBoundingClientRect();
+    const last = items.at(-1)!.getBoundingClientRect();
+    expect(last.height).toBeGreaterThan(30); // the long title wraps inside its own item
+    expect(last.left).toBeGreaterThanOrEqual(ol.left - 0.5);
+    expect(last.right).toBeLessThanOrEqual(ol.right + 0.5);
+    for (const item of items) expect(item.textContent?.startsWith("›")).toBe(false);
+    await frame("long-trail", 390);
   });
 
   it("explains a browser that cannot keep a device key and still shows its time as unnamed browsers", async () => {

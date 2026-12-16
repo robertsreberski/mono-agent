@@ -16,10 +16,13 @@
 .time-report-custom label { display: flex; flex-direction: column; gap: var(--settings-space-1); color: var(--text-soft); font-size: var(--settings-type-help); font-weight: 600; }
 .time-report-custom .settings-input { width: 11.5em; }
 .time-report-custom p { flex: 1 0 100%; }
-.time-report-crumbs ol { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-1); margin: 0; padding: 0; list-style: none; font-size: var(--settings-type-body); }
-.time-report-crumbs li { display: inline-flex; align-items: center; min-width: 0; }
-.time-report-crumbs li + li::before { content: "›"; margin-inline-end: var(--settings-space-1); color: var(--text-muted); }
-.time-report-crumbs [aria-current="page"] { color: var(--text); font-weight: 650; overflow-wrap: anywhere; }
+/* Each separator trails its crumb inside the same item, so a wrapped line never starts with "›";
+   long names wrap within their own item and the separator follows their last line. */
+.time-report-crumbs ol { display: flex; flex-wrap: wrap; align-items: last baseline; gap: 2px var(--settings-space-1); margin: 0; padding: 0; list-style: none; font-size: var(--settings-type-body); }
+.time-report-crumbs li { display: inline-flex; align-items: last baseline; gap: var(--settings-space-1); min-width: 0; max-width: 100%; }
+.time-report-crumbs li:not(:last-child)::after { content: "›"; flex: none; color: var(--text-muted); }
+.time-report-crumbs :is(.time-report-link, [aria-current="page"]) { min-width: 0; overflow-wrap: anywhere; text-align: start; }
+.time-report-crumbs [aria-current="page"] { color: var(--text); font-weight: 650; }
 .time-report-link { min-height: var(--settings-compact-height); padding: 0; color: var(--accent); background: none; border: 0; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .time-report-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: var(--settings-space-2); margin: 0; }
 .time-report-totals > div { padding: var(--settings-space-3); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--settings-control-radius); }

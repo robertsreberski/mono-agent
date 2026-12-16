@@ -68,7 +68,7 @@ const leaves = {
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },
   "agent-about": { scope: "Agent", title: "About this agent", summary: "The agent logo, running build, source and supported features." },
   console: { scope: "Console", title: "Appearance", summary: null },
-  "time-tracking": { scope: "Console", title: "Time tracking", summary: "Estimate how long this console is actively used, per conversation. Off until you turn it on." },
+  "time-tracking": { scope: "Console", title: "Time tracking", summary: "Estimated active time in this console, by day, agent, project, conversation and named browser." },
   "chrome-extension": { scope: "Console", title: "Chrome extension", summary: "Use this console from Chrome’s side panel, and let agents work in your Chrome." },
   updates: { scope: "Console", title: "Updates", summary: "Check for updates and manage the builds running on this host." },
   "console-about": { scope: "Console", title: "About this console", summary: "The build serving this console across all agents." },
