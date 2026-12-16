@@ -6,9 +6,10 @@ import type { RuntimeModelReference } from "@mono-agent/turn/host/types";
 
 import { readChoice } from "@mono-agent/contracts";
 
-import { ALLOW_ALL_TOOLS, EFFORT_LEVELS } from "../enums.js";
+import { ALLOW_ALL_TOOLS, ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_CLI_ROUTE, ANTIGRAVITY_EFFORT_LEVELS, ANTIGRAVITY_MODES, EFFORT_LEVELS } from "../enums.js";
 
 import type {
+  AntigravityMode,
   EffortLevel,
   MonoAgentInlineSubagentsConfig,
   MonoAgentSubagentConfig,
@@ -24,6 +25,8 @@ import { jsonRecord } from "./scalars.js";
 import { modelReferenceEcho, modelReferenceReason, readModelSelection } from "./model-reference.js";
 
 import { readPath } from "./paths.js";
+
+import { isAbsolute, normalize } from "node:path";
 
 const SUBAGENT_NAME_RE = /^[a-z0-9][a-z0-9-]*$/u;
 
@@ -58,7 +61,47 @@ export function readSubagentsConfig(
     ...(models === undefined ? {} : { models }),
     ...(record.inline === undefined ? {} : { inline: readInlineSubagentsConfig(record.inline) }),
     ...(record.instances === undefined ? {} : { instances: readSubagentInstancesConfig(record.instances, cwd) }),
+    ...(record.antigravity === undefined ? {} : { antigravity: readAntigravityConfig(record.antigravity) }),
   };
+}
+
+/** Agent-wide Antigravity CLI settings: an absolute executable and absolute working roots. Never probed here. */
+function readAntigravityConfig(value: unknown): NonNullable<MonoAgentSubagentsConfig["antigravity"]> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw invalidSubagents("antigravity must be an object.");
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "command" && key !== "roots") throw invalidSubagents(`antigravity contains unknown field "${key}".`);
+  }
+  const absolute = (raw: unknown, field: string): string => {
+    if (typeof raw !== "string" || raw.trim() !== raw || !isAbsolute(raw) || raw.length > 1024 || /[\0\r\n]/u.test(raw)) {
+      throw invalidSubagents(`${field} must be an absolute path.`);
+    }
+    return normalize(raw).replace(/(?<=.)\/+$/u, "");
+  };
+  if (record.roots !== undefined && (!Array.isArray(record.roots) || record.roots.length === 0 || record.roots.length > 32)) {
+    throw invalidSubagents("antigravity.roots must be a non-empty array of at most 32 absolute folders.");
+  }
+  return {
+    ...(record.command === undefined ? {} : { command: absolute(record.command, "antigravity.command") }),
+    ...(record.roots === undefined ? {} : { roots: [...new Set((record.roots as unknown[]).map((root, index) => absolute(root, `antigravity.roots[${index}]`)))] }),
+  };
+}
+
+/**
+ * Antigravity runs its own tools, so a block it cannot honor refuses the
+ * profile: the agent's own blocked tools carry down to every helper, and a
+ * profile can never drop a shared block.
+ */
+export function assertAntigravityPolicy(subagents: MonoAgentSubagentsConfig | undefined, agentDisallowedTools: readonly string[]): void {
+  const profiles = (subagents?.definitions ?? []).filter((definition) => definition.antigravity !== undefined);
+  if (profiles.length === 0) return;
+  const capable = new Set<string>(ANTIGRAVITY_CAPABLE_TOOLS);
+  const agent = agentDisallowedTools.filter((tool) => capable.has(tool));
+  const shared = (subagents?.definitionDefaults?.disallowedTools ?? []).filter((tool) => capable.has(tool));
+  if (agent.length === 0 && shared.length === 0) return;
+  const names = profiles.map((profile) => `"${profile.name}"`).join(", ");
+  const blocked = [...new Set([...agent, ...shared])].join(", ");
+  throw invalidSubagents(`Antigravity CLI profile${profiles.length === 1 ? "" : "s"} ${names} cannot honor blocked tools ${blocked}${agent.length > 0 ? " (tools.disallowedTools)" : ""}${shared.length > 0 ? " (definitions.defaults.disallowedTools)" : ""}: Antigravity uses its own tools and permission rules. Remove the block or use a built-in profile.`);
 }
 
 /**
@@ -112,7 +155,7 @@ function readSubagentModels(
   if (!Array.isArray(value)) throw invalidSubagents("models must be an array.");
   const names = new Set<string>();
   const models = new Set<string>();
-  const reserved = new Set(["general-purpose", ...(definitions ?? []).map((definition) => definition.name)]);
+  const reserved = new Set(["general-purpose", ANTIGRAVITY_CLI_ROUTE, ...(definitions ?? []).map((definition) => definition.name)]);
   return value.map((entry, index) => {
     const subject = `models[${index}]`;
     if (typeof entry !== "string" && (entry === null || typeof entry !== "object" || Array.isArray(entry))) {
@@ -170,7 +213,9 @@ function readInlineSubagentsConfig(value: unknown): MonoAgentInlineSubagentsConf
   };
 }
 
-type PendingDefinition = Omit<MonoAgentSubagentConfig, "model"> & {
+type PendingDefinition = Omit<MonoAgentSubagentConfig, "model" | "antigravity"> & {
+  /** Present when `model` is the Antigravity CLI route; resolved after `models`. */
+  readonly antigravityPending?: { readonly model?: string; readonly mode: AntigravityMode; readonly ratesText?: string };
   /** String spelling, resolved after `models` so it may name a model choice. */
   readonly modelText?: string;
   /** Object `{model, context1M}` pins are always full references, never aliases. */
@@ -215,8 +260,10 @@ function readSubagentDefinitions(
     const disallowedTools = readSubagentTools(record.disallowedTools, subject, "disallowedTools");
     const mcpServers = readSubagentTools(record.mcpServers, subject, "mcpServers");
     rejectWideningTools(allowedTools, subject);
-    const modelText = record.model === undefined ? undefined : readModelSelection(record.model, `${path}.model`);
+    const antigravityPending = readAntigravityProfile(record, subject, path);
+    const modelText = record.model === undefined || antigravityPending !== undefined ? undefined : readModelSelection(record.model, `${path}.model`);
     return {
+      ...(antigravityPending === undefined ? {} : { antigravityPending }),
       name,
       description,
       path,
@@ -246,6 +293,40 @@ function rejectWideningTools(allowedTools: readonly string[] | undefined, subjec
   }
 }
 
+/**
+ * `model: "@antigravity-cli"` selects the Antigravity CLI. Its own settings are
+ * flat keys so the console edits them as ordinary profile cells; tool, server
+ * and turn settings cannot apply to Antigravity's loop and are refused.
+ */
+function readAntigravityProfile(record: Record<string, unknown>, subject: string, path: string): PendingDefinition["antigravityPending"] {
+  const selected = record.model === ANTIGRAVITY_CLI_ROUTE;
+  const own = ["antigravityModel", "antigravityMode", "antigravityRates"].filter((key) => record[key] !== undefined);
+  if (!selected) {
+    if (own.length > 0) throw invalidSubagents(`${subject} sets ${own.join(", ")} without model "${ANTIGRAVITY_CLI_ROUTE}".`);
+    return undefined;
+  }
+  const refused = ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"].filter((key) => record[key] !== undefined);
+  if (refused.length > 0) {
+    throw invalidSubagents(`${subject} runs through Antigravity CLI, which uses its own tools and permission rules; remove ${refused.join(", ")}.`);
+  }
+  if (record.effort !== undefined && !(ANTIGRAVITY_EFFORT_LEVELS as readonly unknown[]).includes(record.effort)) {
+    throw invalidSubagents(`${subject} effort for Antigravity CLI must be one of ${ANTIGRAVITY_EFFORT_LEVELS.join(", ")}.`);
+  }
+  const model = record.antigravityModel;
+  if (model !== undefined && (typeof model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(model))) {
+    throw invalidSubagents(`${subject} antigravityModel must be an Antigravity model ID (letters, digits, ".", "_" and "-").`);
+  }
+  const mode = record.antigravityMode ?? "default";
+  if (typeof mode !== "string" || !(ANTIGRAVITY_MODES as readonly string[]).includes(mode)) {
+    throw invalidSubagents(`${subject} antigravityMode must be one of ${ANTIGRAVITY_MODES.join(", ")}.`);
+  }
+  const rates = record.antigravityRates;
+  if (rates !== undefined && (typeof rates !== "string" || rates.trim().length === 0)) {
+    throw invalidSubagents(`${path}.antigravityRates must be a model reference or a subagents.models choice name.`);
+  }
+  return { ...(model === undefined ? {} : { model: model as string }), mode: mode as AntigravityMode, ...(rates === undefined ? {} : { ratesText: rates as string }) };
+}
+
 /** Shared values for saved profiles only; authored and general-purpose helpers never read them. */
 function readDefinitionDefaults(value: unknown, aliases: ReadonlyMap<string, RuntimeModelReference>): MonoAgentSubagentDefinitionDefaults {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -260,6 +341,9 @@ function readDefinitionDefaults(value: unknown, aliases: ReadonlyMap<string, Run
   const subject = "definitions.defaults";
   if (record.model !== undefined && typeof record.model !== "string") {
     throw invalidSubagents("definitions.defaults model must be a model choice name or a model reference string.");
+  }
+  if (record.model === ANTIGRAVITY_CLI_ROUTE) {
+    throw invalidSubagents(`definitions.defaults model cannot be "${ANTIGRAVITY_CLI_ROUTE}"; choose Antigravity CLI per profile.`);
   }
   const allowedTools = readSubagentTools(record.allowedTools, subject, "allowedTools");
   const disallowedTools = readSubagentTools(record.disallowedTools, subject, "disallowedTools");
@@ -286,7 +370,20 @@ function resolveDefinition(
   aliases: ReadonlyMap<string, RuntimeModelReference>,
   defaults: MonoAgentSubagentDefinitionDefaults | undefined,
 ): MonoAgentSubagentConfig {
-  const { modelText, modelObject, path: _path, ...rest } = entry;
+  const { modelText, modelObject, path: _path, antigravityPending, ...rest } = entry;
+  if (antigravityPending !== undefined) {
+    // Shared model, effort, tools and servers belong to the built-in runtime.
+    const { ratesText, ...antigravity } = antigravityPending;
+    const { effort, timeoutMs, name, description, prompt, promptPath } = rest;
+    return {
+      name, description,
+      ...(prompt === undefined ? {} : { prompt }),
+      ...(promptPath === undefined ? {} : { promptPath }),
+      ...(effort === undefined ? {} : { effort }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      antigravity: { ...antigravity, ...(ratesText === undefined ? {} : { rates: resolveModelText(ratesText, aliases, `definition "${entry.name}" antigravityRates`, false) }) },
+    } satisfies MonoAgentSubagentConfig;
+  }
   const model = modelText === undefined ? defaults?.model : resolveModelText(modelText, aliases, `definition "${entry.name}"`, modelObject === true);
   const effort = entry.effort ?? defaults?.effort;
   const allowedTools = entry.allowedTools ?? defaults?.allowedTools;

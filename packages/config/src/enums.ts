@@ -9,6 +9,24 @@
  */
 export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 
+/**
+ * The profile `model` value that runs a saved profile through the official
+ * Antigravity CLI (`agy`) instead of the built-in runtime. The leading `@`
+ * keeps it apart from every model reference (`provider:model`) and every
+ * `subagents.models` choice name (lowercase kebab-case), and earlier readers
+ * refuse it instead of running the profile on the built-in runtime.
+ */
+export const ANTIGRAVITY_CLI_ROUTE = "@antigravity-cli";
+
+/** Antigravity execution modes a profile may pin; `auto` and skipped permissions are never offered. */
+export const ANTIGRAVITY_MODES = ["default", "accept-edits", "plan"] as const;
+
+/** Effort levels `agy --effort` accepts (agy 1.5.32 `--help`). */
+export const ANTIGRAVITY_EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+
+/** Tools Antigravity can exercise itself; a block on any of them cannot be honored by its loop. */
+export const ANTIGRAVITY_CAPABLE_TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;
+
 /** Built-in memory store implementation. */
 export const MEMORY_BACKENDS = ["bujo"] as const;
 

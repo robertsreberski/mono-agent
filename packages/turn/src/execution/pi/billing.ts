@@ -19,7 +19,8 @@
 //               without any provider telemetry). It is neither a measured $0 nor
 //               an unknown price; it contributes nothing.
 
-import { estimateCost } from "../../telemetry/cost.js";
+import { estimateCost, parseReference } from "../../telemetry/cost.js";
+import { getPiCatalogModel, listPiCatalogProviders } from "../../providers/pi/builtin-models.js";
 import type { NormalizedPricing, ParsedModelReference } from "../../telemetry/cost.js";
 
 export type RunBilling = {
@@ -161,4 +162,86 @@ export function billingUsage(billing: RunBilling): {
 export function incompleteUsage<T extends { cost: number | null | undefined; knownCostUsd?: number }>(usage: T): T {
   if (usage.cost === undefined || usage.cost === null) return usage;
   return { ...usage, cost: null, knownCostUsd: usage.cost };
+}
+
+/** One child run's aggregate usage from an external CLI that reports no per-request rows. */
+export type AggregateUsageSample = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  /** False when the source has no cache-write category at all (unknown, not zero). */
+  cacheWriteReported: boolean;
+  cacheWrite?: number;
+  /** A provider-reported price for the run, when the source reports one. */
+  reportedCostUsd?: number | null;
+};
+
+export type AggregateBillingPricing = {
+  /** Model reference whose published rates apply; absent means no applicable rates. */
+  reference?: string | undefined;
+  resolveCustomPricing?: ((parsed: ParsedModelReference) => (NormalizedPricing | null)) | undefined;
+};
+
+/** Own cost of one aggregate sample, with the rates that priced it when estimated. */
+export type AggregateBillingCost = OwnCost & { pricedAs?: string };
+
+/**
+ * Price a whole child run the way `requestBilling` prices one request: a
+ * positive reported price wins; otherwise the measured tokens are priced at
+ * the applicable model's rates (a subscription's absent price is not a $0),
+ * and a free tariff is a true zero. Aggregates only allow what per-request
+ * pricing would give the same answer for: a tariff with request-size tiers
+ * cannot be applied to a run total, and a tariff that charges cache writes
+ * cannot be completed when the source never reports them (the priced rest
+ * stays known). Anything else is explicit unknown.
+ */
+export function aggregateBilling(sample: AggregateUsageSample, pricing: AggregateBillingPricing): AggregateBillingCost {
+  const reported = validPrice(sample.reportedCostUsd);
+  if (reported !== null && reported > 0) return { cost: reported };
+  const tokens = { input: count(sample.input), output: count(sample.output), cacheRead: count(sample.cacheRead), cacheWrite: count(sample.cacheWrite) };
+  if (tokens.input === 0 && tokens.output === 0 && tokens.cacheRead === 0 && tokens.cacheWrite === 0) return { cost: 0 };
+  if (pricing.reference === undefined) return { cost: null };
+  const rates = applicableRates(pricing.reference, pricing.resolveCustomPricing);
+  if (rates === null || rates.tiered) return { cost: null };
+  const estimated = validPrice(estimateCost({
+    resolveCustomPricing: pricing.resolveCustomPricing,
+    model: pricing.reference,
+    inputTokens: tokens.input,
+    outputTokens: tokens.output,
+    cachedTokens: tokens.cacheRead,
+    cacheWriteTokens: tokens.cacheWrite,
+  }));
+  if (estimated === null) return { cost: null };
+  if (!sample.cacheWriteReported && rates.chargesCacheWrite) return { cost: null, knownCostUsd: estimated, pricedAs: pricing.reference };
+  return { cost: estimated, pricedAs: pricing.reference };
+}
+
+function applicableRates(reference: string, resolveCustomPricing: AggregateBillingPricing["resolveCustomPricing"]): { tiered: boolean; chargesCacheWrite: boolean } | null {
+  const parsed = parseReference(reference);
+  if (!parsed) return null;
+  const custom = typeof resolveCustomPricing === "function" ? resolveCustomPricing(parsed) : null;
+  if (custom) return custom.priced ? { tiered: false, chargesCacheWrite: (finiteRate(custom.cacheWrite) ?? 1) > 0 } : null;
+  const model = getPiCatalogModel(parsed.provider, parsed.model);
+  const cost = model?.cost as { cacheWrite?: unknown; tiers?: readonly unknown[] } | undefined;
+  if (!cost) return null;
+  return { tiered: Array.isArray(cost.tiers) && cost.tiers.length > 0, chargesCacheWrite: (finiteRate(cost.cacheWrite) ?? 1) > 0 };
+}
+
+function finiteRate(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/**
+ * The built-in catalog reference whose rates apply to an external model ID,
+ * only when that exact ID is listed and every listing charges the same rates.
+ * No prefix, suffix or fuzzy matching: an ambiguous or missing ID has none.
+ */
+export function exactCatalogRatesReference(modelId: string): string | undefined {
+  const matches: { reference: string; cost: string }[] = [];
+  for (const provider of listPiCatalogProviders()) {
+    const model = getPiCatalogModel(provider, modelId);
+    if (model?.id === modelId && model.cost) matches.push({ reference: `${provider}:${modelId}`, cost: JSON.stringify(model.cost) });
+  }
+  if (matches.length === 0 || new Set(matches.map((match) => match.cost)).size !== 1) return undefined;
+  return matches.sort((a, b) => a.reference < b.reference ? -1 : 1)[0]!.reference;
 }

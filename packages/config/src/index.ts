@@ -3,7 +3,7 @@ export { defaultSessionsRoot, resolveConfiguredSessionsRoot } from "./parse/sess
 export type { ConfiguredSessionsRoot } from "./parse/session-root.js";
 export { resolveJsonMonoAgentConfig } from "./config.js";
 
-export type { ArtifactRetentionConfig, EffortLevel, MemoryMode, MonoAgentConfig } from "./types.js";
+export type { AntigravityMode, ArtifactRetentionConfig, EffortLevel, MemoryMode, MonoAgentConfig, MonoAgentSubagentConfig } from "./types.js";
 export { loadMonoAgentConfig } from "./load.js";
 
 export { readMonoAgentConfigJson, writeMonoAgentConfigJson } from "./json-source.js";
@@ -16,6 +16,10 @@ export type {
 } from "./json-types.js";
 export {
   ALLOW_ALL_TOOLS,
+  ANTIGRAVITY_CAPABLE_TOOLS,
+  ANTIGRAVITY_CLI_ROUTE,
+  ANTIGRAVITY_EFFORT_LEVELS,
+  ANTIGRAVITY_MODES,
   EFFORT_LEVELS,
   MEMORY_BACKENDS,
   MEMORY_EMBEDDINGS_INSTRUCTIONS,

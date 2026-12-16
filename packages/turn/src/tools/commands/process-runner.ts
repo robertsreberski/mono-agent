@@ -104,6 +104,7 @@ input.once("end", () => {
   if (!spec || typeof spec.command !== "string" || !Array.isArray(spec.args)
     || spec.args.some((argument) => typeof argument !== "string")
     || (spec.cwd !== undefined && typeof spec.cwd !== "string")
+    || (spec.stdin !== undefined && typeof spec.stdin !== "string")
     || !spec.env || typeof spec.env !== "object" || Array.isArray(spec.env)) {
     spawnFailure("PROCESS_JOB_LAUNCH_PAYLOAD_INVALID");
     return;
@@ -113,11 +114,16 @@ input.once("end", () => {
       cwd: spec.cwd,
       detached: false,
       env: spec.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [spec.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
   } catch (error) {
     spawnFailure(error && error.code);
     return;
+  }
+  // Released input reaches only the target, through a pipe; never argv or disk.
+  if (spec.stdin !== undefined) {
+    target.stdin.on("error", () => undefined);
+    target.stdin.end(spec.stdin);
   }
   forwardOutput(target.stdout, process.stdout);
   forwardOutput(target.stderr, process.stderr);
@@ -209,6 +215,7 @@ export function startPreparedProcess(
       args: commandSpec.args || [],
       ...(commandSpec.cwd === undefined ? {} : { cwd: commandSpec.cwd }),
       env: targetEnvironment,
+      ...(input === undefined ? {} : { stdin: Buffer.isBuffer(input) ? input.toString("utf8") : input }),
     }), "utf8")
     : null;
   if (launchPayload !== null && launchPayload.byteLength > PROCESS_JOB_LAUNCH_PAYLOAD_BYTES) {

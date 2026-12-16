@@ -23,6 +23,9 @@ import { createCountingSemaphore } from "../shared/semaphore.js";
 import { publicBackgroundStartFailure } from "../commands/process-jobs.js";
 
 const GENERAL_PURPOSE_SUBAGENT = "general-purpose";
+/** Label for the operator-selected Antigravity CLI execution route. */
+const ANTIGRAVITY_LABEL = "Antigravity CLI";
+const ANTIGRAVITY_NOTE = " (runs in Antigravity CLI with its own tools and permission rules; no AskParent, steering, or call-time model or effort; optional workdir)";
 
 /**
  * Read-only by default. A profile that needs a shell or writes must say so in
@@ -91,7 +94,7 @@ function toolDescription(subagents: RuntimeSubagentsOptions, definitions: readon
   const parallel = `\n\nSeveral Agent calls in ONE message can overlap (up to ${maxConcurrent} at a time). An invoked stateful, mutating, MCP, or unknown tool in that message is an exclusive barrier: later calls wait until its result settles. For long commands, use background process jobs when available rather than holding the batch behind a foreground command.`;
   const named = definitions.length === 0
     ? ""
-    : `\n\nAvailable subagents:\n${definitions.map((d) => `- ${d.name}: ${d.description}`).join("\n")}\n- ${GENERAL_PURPOSE_SUBAGENT}: read-only researcher inheriting the main model. Used when \`name\` is omitted.`;
+    : `\n\nAvailable subagents:\n${definitions.map((d) => `- ${d.name}: ${d.description}${d.antigravity ? ANTIGRAVITY_NOTE : ""}`).join("\n")}\n- ${GENERAL_PURPOSE_SUBAGENT}: read-only researcher inheriting the main model. Used when \`name\` is omitted.`;
   // With authoring on, `name` is a free string rather than an enum, so it is
   // the model's only signal for which of the two shapes it is writing. Left
   // implicit, a caller that wants a configured profile AND a descriptive label
@@ -306,6 +309,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         persist: { type: "boolean", description: "Keep this subagent alive so you can continue it with AgentManage. Off by default; set it only when a follow-up turn is actually expected, and close the instance when that follow-up is done." },
         id: { type: "string", pattern: INLINE_NAME_RE.source, description: "Instance id; only with persist." },
       } : {}),
+      ...(definitions.some((definition: any) => definition.antigravity) ? { workdir: { type: "string", minLength: 1, maxLength: 1024,
+        description: "Antigravity CLI profiles only: absolute folder the child works in, inside the folders the operator allowed. Omit for your own working folder. A persistent child keeps the folder it started in." } } : {}),
       ...(persistentExposure ? { background: { type: "boolean", description: "Run the child detached (requires persist: true); this conversation wakes on completion or AskParent. Only for sustained work that outlives a reply — a short answer you need now stays foreground. Do not poll or replay." } } : {}),
       description: {
         type: "string",
@@ -325,7 +330,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
     // Agent is shareable in safe-parallel mode even when exclusive tools are
     // offered; the harness gate serializes those tools only when invoked.
     executionMode: undefined,
-    async execute(toolCallId: string, params: { prompt: string; name?: string; description?: string; systemPrompt?: string; tools?: ReadonlyArray<string>; effort?: string; model?: string; persist?: boolean; id?: string; background?: boolean; verification?: { workdir: string; reportPath?: string; }; }, signal?: AbortSignal) {
+    async execute(toolCallId: string, params: { prompt: string; name?: string; description?: string; systemPrompt?: string; tools?: ReadonlyArray<string>; effort?: string; model?: string; persist?: boolean; id?: string; background?: boolean; workdir?: string; verification?: { workdir: string; reportPath?: string; }; }, signal?: AbortSignal) {
       if (signal?.aborted) throw new Error("tool execution aborted");
 
       if (params.background !== undefined && typeof params.background !== "boolean") throw new Error("Error: background must be a boolean.");
@@ -359,6 +364,15 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         const available = [...names, GENERAL_PURPOSE_SUBAGENT].join(", ");
         throw new Error(`Error: unknown subagent "${params?.name}". Available: ${available}.`);
       }
+      // The operator owns an Antigravity profile's route: nothing at call time changes it.
+      const antigravity = (selectedProfile as RuntimeSubagentDefinition).antigravity;
+      if (antigravity && (params.model !== undefined || params.effort !== undefined || continuation?.route !== undefined)) {
+        throw new Error(`Error: "${selectedProfile.name}" runs in ${ANTIGRAVITY_LABEL}; its model and effort are set by the operator and cannot be changed per call.`);
+      }
+      if (params.workdir !== undefined && (typeof params.workdir !== "string" || !antigravity || continuation)) {
+        throw new Error(continuation ? "Error: workdir cannot change for a persistent instance; it keeps the folder it started in."
+          : "Error: workdir only applies to an Antigravity CLI profile.");
+      }
 
       // A retarget applies to this turn and is persisted on the instance inside
       // the same admission transaction, so the route has to be merged here:
@@ -376,7 +390,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       };
       const configuredTimeoutMs = positiveInt(profile.timeoutMs, positiveInt(subagents!.timeoutMs, DEFAULT_TIMEOUT_MS));
       let instance: RuntimeSubagentInstance | undefined;
-      const requested = {
+      const requested = antigravity ? {
+        ...(antigravity.model === undefined ? {} : { model: antigravity.model }),
+        ...(profile.effort === undefined ? {} : { effort: profile.effort }),
+      } : {
         ...(profile.model === undefined ? {} : { model: `${profile.model.provider}:${profile.model.model}` }),
         ...(profile.effort === undefined ? {} : { effort: profile.effort }),
       };
@@ -385,14 +402,15 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       // badges while running. Never recorded as an explicit request: the
       // collector keeps it beside `requested` so completion cannot misread an
       // inherited route as a fallback.
-      const inheritedModel = requested.model === undefined ? modelRouteString(context.model) : undefined;
-      const inheritedEffort = requested.effort === undefined ? boundedRouteString(context.effort, 64) : undefined;
+      // An Antigravity child never runs on the parent's route, so it inherits none.
+      const inheritedModel = requested.model === undefined && !antigravity ? modelRouteString(context.model) : undefined;
+      const inheritedEffort = requested.effort === undefined && !antigravity ? boundedRouteString(context.effort, 64) : undefined;
       const launch = {
         ...requested,
         ...(inheritedModel === undefined ? {} : { model: inheritedModel }),
         ...(inheritedEffort === undefined ? {} : { effort: inheritedEffort }),
       };
-      const routeLabel = [requested.model, requested.effort].filter(Boolean).join("/");
+      const routeLabel = [antigravity ? ANTIGRAVITY_LABEL : undefined, requested.model, requested.effort].filter(Boolean).join("/");
 
       // The concurrency cap bounds resources, not cost: a delegation loop can
       // fire calls serially across turns without ever contending the semaphore.
@@ -411,7 +429,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         const { mcpServers, ...retainedProfile } = profile;
         const spec = { ...(params.id === undefined ? {} : { id: params.id }),
           name: profile.name, systemPrompt: profile.systemPrompt,
-          definition: { ...retainedProfile, mcpServerNames: profile.mcpServerNames ?? Object.keys(mcpServers ?? {}), model: profile.model ?? context.model, effort: profile.effort ?? context.effort } };
+          definition: antigravity ? retainedProfile
+            : { ...retainedProfile, mcpServerNames: profile.mcpServerNames ?? Object.keys(mcpServers ?? {}), model: profile.model ?? context.model, effort: profile.effort ?? context.effort } };
         return params.verification ? await instances!.create({ ...spec, verification: params.verification } as Parameters<NonNullable<typeof instances>["create"]>[0], context.recoveryAccess) : await instances!.create(spec as Parameters<NonNullable<typeof instances>["create"]>[0]);
       };
       if (detached) {
@@ -558,6 +577,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         const deadline = new Promise((resolve) => { fireDeadline = () => resolve(DEADLINE); });
 
         const collector = createActivityCollector({
+          ...(antigravity ? { runner: "antigravity-cli" as const } : {}),
           requested,
           launch,
           callId: toolCallId,
@@ -608,7 +628,9 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             // this route can consume it at all. The wrap-up continuation is not
             // steerable, so it is never handed the mailbox at all.
             ...(phase === "main" && execution.managed.liveInput ? { liveInput: execution.managed.liveInput } : {}) } : {}),
-          ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot } } : {}),
+          ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot,
+            ...(instance.incarnation === undefined ? {} : { incarnation: instance.incarnation }), turns: instance.turns } } : {}),
+          ...(params.workdir === undefined ? {} : { workdir: params.workdir }),
           systemPrompt: instance?.systemPrompt ?? profile.systemPrompt,
           prompt: childPrompt,
           definition: instance?.definition ?? profile,
@@ -813,7 +835,9 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           activity: collector.entries(),
           maxBytes: Math.min(RESULT_MAX_BYTES, remaining),
           ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
-          ...(droppedTools.length === 0 ? {} : {
+          ...(droppedTools.length === 0 ? collector.pricedAs() === undefined ? {} : {
+            notice: `cost estimated from ${ANTIGRAVITY_LABEL} token counts at ${collector.pricedAs()} rates (not a bill)`,
+          } : {
             notice: `${droppedTools.join(", ")} ${droppedTools.length === 1 ? "is" : "are"} not available to a subagent you build; it ran with ${profile.allowedTools!.join(", ")}.`,
           }),
           persist: (full) => {
@@ -835,7 +859,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           content: [{ type: "text", text }],
           details: {
             tool: continuation ? "AgentManage" : "Agent",
-            subagent: { ...(recoveryUnavailable ? { recoveryUnavailable: true } : {}), ...(detached ? { childStillBusy: abandoned, usage: childReceipt(collector.usage()) } : {}), ...(instance ? { instance: { id: instance.id, turns: instance.turns, status: instance.status } } : {}), name: profile.name, callIndex, status: outcome.status, ...(outcome.question ? { question: outcome.question } : {}), toolCalls: collector.entries().length,
+            subagent: { ...(antigravity ? { runner: "antigravity-cli" } : {}), ...(collector.pricedAs() === undefined ? {} : { pricedAs: collector.pricedAs() }),
+              ...(recoveryUnavailable ? { recoveryUnavailable: true } : {}), ...(detached ? { childStillBusy: abandoned, usage: childReceipt(collector.usage()) } : {}), ...(instance ? { instance: { id: instance.id, turns: instance.turns, status: instance.status } } : {}), name: profile.name, callIndex, status: outcome.status, ...(outcome.question ? { question: outcome.question } : {}), toolCalls: collector.entries().length,
               ...(wrapUp === null ? {} : { wrapUp: {
                 budget: "maxTurns",
                 turnsUsed: wrapUp.turnsUsed ?? null,
@@ -950,6 +975,11 @@ function resolveProfile(definitions: readonly RuntimeSubagentDefinition[], name:
  * must hold on every path, not only the configured-app one.
  */
 function normalizeProfile(definition: RuntimeSubagentDefinition) {
+  // Antigravity runs its own tools; built-in grants would only misdescribe it.
+  if (definition.antigravity) {
+    const { allowedTools: _allowed, disallowedTools: _denied, mcpServers: _servers, mcpServerNames: _names, maxTurns: _turns, model: _model, ...rest } = definition;
+    return rest;
+  }
   const allowed = Array.isArray(definition.allowedTools) && definition.allowedTools.length > 0
     ? definition.allowedTools.filter((tool: any) => !SUBAGENT_HARD_DENY.includes(tool))
     : DEFAULT_SUBAGENT_TOOLS;
@@ -997,11 +1027,16 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
   if (!report) return;
   if (event.phase === "agent_started") {
     report({ type: "started", profile: event.subagent.name,
-      ...(event.subagent.label ? { label: event.subagent.label } : {}) });
+      ...(event.subagent.label ? { label: event.subagent.label } : {}),
+      ...(event.subagent.runner === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
     if (launch.model !== undefined || launch.effort !== undefined) {
       report({ type: "route", requested: launch });
     }
   } else if (event.phase === "agent_completed") {
+    if (typeof event.subagent?.pricedAs === "string" || Number.isSafeInteger(event.subagent?.usage?.reasoning)) {
+      report({ type: "pricing", ...(typeof event.subagent?.pricedAs === "string" ? { pricedAs: event.subagent.pricedAs } : {}),
+        ...(Number.isSafeInteger(event.subagent?.usage?.reasoning) ? { reasoning: event.subagent.usage.reasoning } : {}) });
+    }
     const attribution = event.subagent?.attribution;
     const routeKnown = attribution?.requested?.model !== undefined
       || attribution?.requested?.effort !== undefined
@@ -1051,7 +1086,7 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
  * answer body, so forwarding them would splice a subagent's prose into the
  * main agent's reply. Its text reaches the parent through the tool result.
  */
-function createActivityCollector({ callId, profileName, callIndex, requested = {}, launch = {}, label, emit, recordUsage }: { callId: string; profileName: string; callIndex: number; requested?: { model?: string; effort?: string; }; launch?: { model?: string; effort?: string; }; label?: string | undefined; emit?: (event: any) => void; recordUsage?: (usage: RuntimeSubagentInstance["usage"], observedCost: boolean) => void; }) {
+function createActivityCollector({ callId, profileName, callIndex, runner, requested = {}, launch = {}, label, emit, recordUsage }: { callId: string; profileName: string; callIndex: number; runner?: "antigravity-cli"; requested?: { model?: string; effort?: string; }; launch?: { model?: string; effort?: string; }; label?: string | undefined; emit?: (event: any) => void; recordUsage?: (usage: RuntimeSubagentInstance["usage"], observedCost: boolean) => void; }) {
   const open: Map<string, { name: string; args: unknown; startedAt: number; ms?: number | undefined; }> = new Map();
   const done: { name: string; args: unknown; ms?: number | undefined; isError: boolean; }[] = [];
   /**
@@ -1064,7 +1099,9 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
    */
   const phases: ChildPhase[] = [newChildPhase()];
   const currentPhase = () => phases[phases.length - 1]!;
-  const subagent = { id: callId, name: profileName, callIndex, ...(label === undefined ? {} : { label }) };
+  const subagent = { id: callId, name: profileName, callIndex, ...(label === undefined ? {} : { label }), ...(runner === undefined ? {} : { runner }) };
+  /** Pricing provenance a host reported for this child's measured usage. */
+  let pricedAs: string | undefined;
   let finalAttribution: { executed?: { model?: string | undefined; effort?: string | undefined; effectiveEffort?: string | undefined } } | undefined;
   // `requested` is the explicit route only: call-time overrides and profile
   // pins. `launch` completes it with the inherited parent route for display on
@@ -1084,6 +1121,7 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
   return {
     entries: () => done,
     attribution: () => finalAttribution,
+    pricedAs: () => pricedAs,
     /** The combined receipt every settlement path uses (budget, bookend, job, instance). */
     usage: () => combineChildPhases(phases),
     /** Settle the running phase from its provider-run result, when it returned one. */
@@ -1125,7 +1163,9 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
         recordUsage?.({ input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, costUsd: usage.costUsd === undefined ? 0 : usage.costUsd,
           ...(usage.knownCostUsd === undefined ? {} : { knownCostUsd: usage.knownCostUsd }) }, observedCost);
       }
-      const reportedExecuted = ["ok", "awaiting_reply"].includes(status) && result && typeof result === "object"
+      if (result && typeof result === "object" && typeof result.pricedAs === "string") pricedAs = boundedRouteString(result.pricedAs);
+      // Antigravity does not report the model it executed; never claim one.
+      const reportedExecuted = runner === undefined && ["ok", "awaiting_reply"].includes(status) && result && typeof result === "object"
         ? {
             ...(boundedRouteString(result.model) === undefined ? {} : { model: boundedRouteString(result.model) }),
             ...(boundedRouteString(result.effort, 64) === undefined ? {} : { effort: boundedRouteString(result.effort, 64) }),
@@ -1147,13 +1187,14 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
             requested: routeState.requested,
             ...(routeState.attempted === undefined ? {} : { attempted: routeState.attempted }),
             ...(executed === undefined ? {} : { executed }),
-            disposition: requestedModel === undefined ? "unknown" : fallback ? "fallback" : "requested",
+            disposition: requestedModel === undefined || runner !== undefined ? "unknown" : fallback ? "fallback" : "requested",
             transitions: routeState.transitions,
             retries: routeState.retries,
             ...(routeState.truncated ? { truncated: true } : {}),
           };
       finalAttribution = attribution;
-      const tokenUsage = reportedTokens(usage);
+      const counted = reportedTokens(usage);
+      const tokenUsage = counted === undefined || usage.reasoning === undefined ? counted : { ...counted, reasoning: usage.reasoning };
       publish({
         phase: "agent_completed",
         id: `agent:${callId}`,
@@ -1168,6 +1209,7 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
               ...(observedCost ? { costUsd: usage.costUsd } : {}),
               ...(usage.knownCostUsd === undefined ? {} : { knownCostUsd: usage.knownCostUsd }),
               ...(tokenUsage === undefined ? {} : { usage: tokenUsage }),
+              ...(pricedAs === undefined || !observedCost ? {} : { pricedAs }),
               ...(attribution === undefined ? {} : { attribution }),
             } }
           : {}),
@@ -1330,7 +1372,7 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
 
 type ChildTokenKey = "input" | "output" | "cacheRead" | "cacheWrite";
 /** A combined child receipt; `costUsd` is absent without any reported cost. */
-type ChildReceipt = Record<ChildTokenKey, number> & { costUsd?: number | null | undefined; knownCostUsd?: number | undefined };
+type ChildReceipt = Record<ChildTokenKey, number> & { costUsd?: number | null | undefined; knownCostUsd?: number | undefined; reasoning?: number };
 type ChildPhase = {
   /** A cost was reported for this phase (a price, zero, or explicit unknown). */
   observed: boolean;
@@ -1339,6 +1381,8 @@ type ChildPhase = {
   /** The phase's cost is a child run's provisional ("so far") receipt, not a final one. */
   provisional?: boolean;
   tokens: Record<ChildTokenKey, number>;
+  /** Reported reasoning tokens, a subset of `output`; informational only. */
+  reasoning?: number;
   settled: boolean;
 };
 
@@ -1379,6 +1423,8 @@ function settleChildPhase(phase: ChildPhase, result: unknown): void {
     const value = tokenCount(counters[key]);
     if (value !== undefined) phase.tokens[key] = value;
   }
+  const reasoning = tokenCount(usage.reasoning ?? usage.reasoning_tokens);
+  if (reasoning !== undefined && reasoning > 0 && reasoning <= phase.tokens.output) phase.reasoning = reasoning;
 }
 
 /**
@@ -1392,15 +1438,17 @@ function settleChildPhase(phase: ChildPhase, result: unknown): void {
 function combineChildPhases(phases: readonly ChildPhase[]): ChildReceipt {
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   for (const phase of phases) for (const key of Object.keys(tokens) as ChildTokenKey[]) tokens[key] += phase.tokens[key];
+  const reasoned = phases.filter((phase) => phase.reasoning !== undefined);
+  const reasoning = reasoned.length === 0 ? {} : { reasoning: reasoned.reduce((sum, phase) => sum + phase.reasoning!, 0) };
   const observed = phases.filter((phase) => phase.observed).map((phase) => phase.provisional === true && phase.costUsd !== null
     ? { ...phase, costUsd: null, knownCostUsd: phase.costUsd } : phase);
   const unpricedWork = phases.some((phase) => !phase.observed && Object.values(phase.tokens).some((value) => value > 0));
-  if (observed.length === 0) return unpricedWork ? { costUsd: null, ...tokens } : tokens;
+  if (observed.length === 0) return unpricedWork ? { costUsd: null, ...tokens, ...reasoning } : { ...tokens, ...reasoning };
   const unknown = unpricedWork || observed.some((phase) => phase.costUsd === null);
   const known = observed.reduce((sum, phase) => sum + (phase.costUsd ?? phase.knownCostUsd ?? 0), 0);
-  if (!unknown) return { costUsd: known, ...tokens };
+  if (!unknown) return { costUsd: known, ...tokens, ...reasoning };
   const hasKnown = observed.some((phase) => phase.costUsd !== null || phase.knownCostUsd !== undefined);
-  return { costUsd: null, ...(hasKnown ? { knownCostUsd: known } : {}), ...tokens };
+  return { costUsd: null, ...(hasKnown ? { knownCostUsd: known } : {}), ...tokens, ...reasoning };
 }
 
 function summarizeForWire(value: unknown) {

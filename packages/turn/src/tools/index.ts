@@ -23,4 +23,4 @@ export * from "./shared/tool-context.js";
 
 export { normalizeBackgroundBashTimeoutMs, normalizeBackgroundTimeoutMs, normalizeBashTimeoutMs, normalizeProcessTimeoutMs } from "./commands/command-timeouts.js";
 
-export { runPreparedProbe } from "./commands/process-runner.js";
+export { runPreparedProbe, startPreparedProcess } from "./commands/process-runner.js";

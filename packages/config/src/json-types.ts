@@ -207,6 +207,8 @@ export interface MonoAgentConfigJson extends SettingsJson {
      * Saved profiles: the original array, or the opt-in object form whose
      * `defaults` apply to every profile. Earlier readers refuse the object form.
      */
+    /** Antigravity CLI executable and the folders its children may work in. */
+    readonly antigravity?: { readonly command?: string; readonly roots?: readonly string[] };
     readonly definitions?: readonly MonoAgentSubagentDefinitionJson[] | {
       readonly defaults?: MonoAgentSubagentDefinitionDefaultsJson;
       readonly profiles: readonly MonoAgentSubagentDefinitionJson[];
@@ -346,6 +348,12 @@ export type MonoAgentSubagentDefinitionJson = {
   readonly mcpServers?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
+  /** With `model: "@antigravity-cli"`: the `agy --model` id. */
+  readonly antigravityModel?: string;
+  /** With `model: "@antigravity-cli"`: `default`, `accept-edits` or `plan`. */
+  readonly antigravityMode?: string;
+  /** With `model: "@antigravity-cli"`: a model reference or choice whose rates price its usage. */
+  readonly antigravityRates?: string;
 };
 
 /** Shared values for saved profiles; own values replace them, blocked tools add up. */

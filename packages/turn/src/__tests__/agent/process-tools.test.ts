@@ -438,6 +438,17 @@ describe("Exec", () => {
     }
   });
 
+  it("hands released input to a gated target through its stdin pipe, never argv", async () => {
+    if (process.platform === "win32") return;
+    const target = "let text = ''; process.stdin.on('data', (c) => { text += c; }); process.stdin.on('end', () => process.stdout.write(JSON.stringify({ text, argv: process.argv.slice(1) })));";
+    const handle = startPreparedProcess({ command: process.execPath, args: ["--eval", target] },
+      { waitForProcessGroup: true, timeoutMs: 10_000, input: "{\"event\":\"user\"}\n", exactEnvironment: true });
+    await handle.release();
+    const outcome = await handle.completion;
+    expect(outcome).toMatchObject({ code: 0, groupExitConfirmed: true });
+    expect(JSON.parse(outcome.stdout)).toEqual({ text: "{\"event\":\"user\"}\n", argv: [] });
+  });
+
   it("keeps the attestable group leader alive when its owning host pipe disappears", async () => {
     if (process.platform === "win32") return;
     const runnerUrl = new URL("../../../dist/tools/commands/process-runner.js", import.meta.url).href;

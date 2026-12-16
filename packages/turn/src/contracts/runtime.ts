@@ -407,6 +407,20 @@ export type RuntimeSubagentDefinition = {
   mcpServerNames?: ReadonlyArray<string>;
   maxTurns?: number;
   timeoutMs?: number;
+  /**
+   * Present when the operator routed this saved profile through the official
+   * Antigravity CLI. The host runs it; the child has no built-in tools, never
+   * inherits the parent's route and refuses call-time model or effort.
+   */
+  antigravity?: RuntimeAntigravityProfile;
+};
+
+export type RuntimeAntigravityProfile = {
+  /** Passed as `agy --model`; absent uses Antigravity's own default. */
+  model?: string;
+  mode: "default" | "accept-edits" | "plan";
+  /** Model reference whose published rates price the child's measured usage. */
+  rates?: RuntimeModelRef;
 };
 
 /**
@@ -424,7 +438,13 @@ export type RuntimeSubagentRunRequest = {
     id: string;
     sessionId: string;
     sessionsRoot: string;
+    /** Registry incarnation; binds host-owned continuation state to this instance only. */
+    incarnation?: string;
+    /** Completed turns before this one: 0 is the instance's first turn. */
+    turns?: number;
   };
+  /** Antigravity CLI only: the requested working folder; host-validated against operator roots. */
+  workdir?: string;
 };
 
 /**

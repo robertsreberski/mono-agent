@@ -17,6 +17,7 @@ import { clearSessionsSandboxPolicy, type ClearSessionsRuntimeBoundaryOptions } 
 import { isReadSkillDenied } from "../skills/skill-registry.js";
 import { createSubagentInstanceRegistry, persistentSubagentsEnabled, subagentInstancesRoot } from "../subagents/subagent-instances.js";
 import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
+import { retireAntigravityBinding, runAntigravityCli } from "../subagents/antigravity-cli.js";
 import type { InstanceRegistryHandle } from "../subagents/types.js";
 import { createHostWebRequestCoordinator } from "../host/web-request-coordinator.js";
 import { webFetchBrowserCommandResolver } from "../request-tools/browser-command.js";
@@ -76,7 +77,7 @@ export function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[
   return ceiling.filter((name) => !denied.has(canonicalToolName(name)));
 }
 
-type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools">;
+type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools"> & { readonly antigravity?: unknown };
 
 function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy) {
   return {
@@ -87,6 +88,8 @@ function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy)
 
 /** Operator profiles have their own grants; only the parent's denies carry down. */
 export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileToolPolicy): readonly string[] {
+  // Antigravity runs its own tools; it is reviewed as its own effect, not as built-in grants.
+  if (profile.antigravity !== undefined) return [];
   const policy = subagentToolPolicy(config, profile.allowedTools?.length === 0 ? { ...profile, allowedTools: DEFAULT_SUBAGENT_TOOLS } : profile);
   const denied = new Set(policy.disallowedTools.map(canonicalToolName));
   return [...policy.allowedTools.map(canonicalToolName), ...(persistentSubagentsEnabled(config) ? ["AskParent"] : [])].filter((name) => !denied.has(name));
@@ -101,7 +104,9 @@ interface SubagentRunRequest {
   readonly deadlineAt?: number;
   /** The child's own limits for the model; `deadlineAt` stays the command-ceiling source. */
   readonly turnBudget?: NonNullable<RuntimeRunOptions["turnBudget"]>;
-  readonly instance?: { readonly id: string; readonly sessionId: string; readonly sessionsRoot: string };
+  readonly instance?: { readonly id: string; readonly sessionId: string; readonly sessionsRoot: string; readonly incarnation?: string; readonly turns?: number };
+  readonly workdir?: string;
+  readonly callId?: string;
   readonly model?: RuntimeModelReference;
   readonly effort?: string;
   readonly systemPrompt: string;
@@ -114,6 +119,7 @@ interface SubagentRunRequest {
     readonly disallowedTools?: readonly string[];
     readonly mcpServers?: Record<string, unknown>;
     readonly mcpServerNames?: readonly string[];
+    readonly antigravity?: NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number]["antigravity"];
   };
   readonly maxTurns: number;
   readonly depth: number;
@@ -199,7 +205,15 @@ export function buildSubagentsOptions(
   const deferredBuiltin = (available: Record<string, unknown>) => parentComputerExposure !== undefined
     && config.tools.computerUse !== undefined && !Object.hasOwn(available, COMPUTER_USE_SERVER_NAME);
   const withoutName = (names: readonly string[] | undefined) => names?.filter((name) => name !== COMPUTER_USE_SERVER_NAME);
-  const definitions = (subagents.definitions ?? []).map((definition) => ({
+  const definitions = (subagents.definitions ?? []).map((definition) => definition.antigravity !== undefined ? {
+    // The operator routed this profile through Antigravity CLI: no built-in tools, servers or turns.
+    name: definition.name,
+    description: definition.description,
+    systemPrompt: resolveSubagentPrompt(definition),
+    antigravity: definition.antigravity,
+    ...(definition.effort === undefined ? {} : { effort: definition.effort }),
+    ...(definition.timeoutMs === undefined ? {} : { timeoutMs: definition.timeoutMs }),
+  } : ({
     name: definition.name,
     description: definition.description,
     systemPrompt: resolveSubagentPrompt(definition),
@@ -222,6 +236,12 @@ export function buildSubagentsOptions(
   const skillsDeniedGlobally = isReadSkillDenied(config.tools.disallowedTools);
 
   const run = async (request: SubagentRunRequest): Promise<RuntimeResult & { subagentContinuity?: { turnToken: string; state: "retained" | "unknown" | "lost" } }> => {
+    // The one branch point: an Antigravity CLI profile runs the official CLI
+    // through the same instance, job and accounting lifecycle.
+    if (request.definition.antigravity !== undefined) {
+      return await runAntigravityCli({ ...request, definition: { name: request.definition.name, ...(request.definition.effort === undefined ? {} : { effort: request.definition.effort }), antigravity: request.definition.antigravity } },
+        { config, privateRoots: [subagentInstancesRoot(config), config.artifacts.dir], ...(deps.env === undefined ? {} : { env: deps.env }) }) as unknown as RuntimeResult;
+    }
     // A profile model must go through `runtimeForModel`: the router overrides
     // `options.model` per chain entry, so handing a different model to the
     // shared router is silently ignored and the child would run on the chain
@@ -503,6 +523,8 @@ export function createConfiguredSubagentRegistry(input: {
         retireSession: async (id, root) => {
           if (!runtime.retireDurableSession) throw new Error("Runtime cannot retire durable subagent sessions.");
           await runtime.retireDurableSession(id, root);
+          // An instance may own an Antigravity conversation binding instead of a Pi session.
+          await retireAntigravityBinding(id, root);
         },
       })
     : undefined;

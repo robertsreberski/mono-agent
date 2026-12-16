@@ -145,6 +145,10 @@ export interface ProcessJobSubagentProgress {
   readonly revision: number;
   readonly profile: string;
   readonly label?: string;
+  /** Host-attested execution route when not the built-in runtime. */
+  readonly runner?: "antigravity-cli";
+  /** Model reference whose published rates priced this child's measured usage (an estimate, not a bill). */
+  readonly pricedAs?: string;
   readonly route?: ProcessJobSubagentRoute;
   readonly toolCalls: number;
   readonly failedCalls: number;
@@ -153,7 +157,9 @@ export interface ProcessJobSubagentProgress {
   /** Separately known spend, never a substitute for an unknown total. */
   readonly knownCostUsd?: number;
   /** Non-zero tokens for this detached job's child turn, not the persistent instance's cumulative usage. */
-  readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number };
+  readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number;
+    /** Reported reasoning tokens, already included in `output`; informational, never added to totals. */
+    readonly reasoning?: number };
   readonly recent: readonly {
     readonly id: string;
     readonly toolName: string;
@@ -190,20 +196,25 @@ export function isProcessJobSubagentRoute(value: unknown): value is ProcessJobSu
 
 /** Snapshot only a non-zero, safe, per-child-turn token sample for progress. */
 export function normalizeProcessJobSubagentUsage(value: unknown): ProcessJobSubagentProgress["usage"] {
-  if (!isRecord(value) || !hasExactlyKeys(value, ["input", "output", "cacheRead", "cacheWrite"])) return undefined;
-  const { input, output, cacheRead, cacheWrite } = value;
+  if (!isRecord(value) || !hasExactlyKeys(value, ["input", "output", "cacheRead", "cacheWrite", ...(Object.hasOwn(value, "reasoning") ? ["reasoning"] : [])])) return undefined;
+  const { input, output, cacheRead, cacheWrite, reasoning } = value;
   if (![input, output, cacheRead, cacheWrite].every(nonNegativeInteger)
     || ![input, output, cacheRead, cacheWrite].some((token) => Number(token) > 0)) return undefined;
-  return { input: input as number, output: output as number, cacheRead: cacheRead as number, cacheWrite: cacheWrite as number };
+  const subset = reasoning !== undefined && nonNegativeInteger(reasoning) && Number(reasoning) > 0 && Number(reasoning) <= Number(output);
+  if (reasoning !== undefined && !subset) return undefined;
+  return { input: input as number, output: output as number, cacheRead: cacheRead as number, cacheWrite: cacheWrite as number,
+    ...(subset ? { reasoning: reasoning as number } : {}) };
 }
 
 /** Shared strict validator for both durable records and operator projections. */
 export function isProcessJobSubagentProgress(value: unknown): value is ProcessJobSubagentProgress {
   if (!isRecord(value)
     || !hasExactlyKeys(value, ["revision", "profile", "toolCalls", "failedCalls", "recent",
-      ...["label", "route", "costUsd", "knownCostUsd", "usage", "answerHead", "answerTruncated"].filter((key) => Object.hasOwn(value, key))])
+      ...["label", "runner", "pricedAs", "route", "costUsd", "knownCostUsd", "usage", "answerHead", "answerTruncated"].filter((key) => Object.hasOwn(value, key))])
     || !nonNegativeInteger(value.revision) || !boundedNonEmptyString(value.profile, 128)
     || (value.label !== undefined && !boundedString(value.label, 256))
+    || (value.runner !== undefined && value.runner !== "antigravity-cli")
+    || (value.pricedAs !== undefined && (typeof value.pricedAs !== "string" || !PROCESS_JOB_SUBAGENT_MODEL.test(value.pricedAs)))
     || (value.route !== undefined && !isProcessJobSubagentRoute(value.route))
     || !nonNegativeInteger(value.toolCalls) || !nonNegativeInteger(value.failedCalls)
     || (value.costUsd !== undefined && value.costUsd !== null && (typeof value.costUsd !== "number" || !Number.isFinite(value.costUsd)

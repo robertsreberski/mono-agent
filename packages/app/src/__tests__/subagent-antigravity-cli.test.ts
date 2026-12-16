@@ -1,0 +1,266 @@
+// Antigravity CLI subagents through the real host: configured run, instance
+// registry, process jobs with owned processes, and the Agent/AgentManage tools,
+// against a deterministic fake `agy` executable. Fictional data only.
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
+import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
+
+import { buildSubagentsOptions } from "../composition/configured-subagents.js";
+import { antigravityArgs, antigravityBindingPath, decomposeAntigravityUsage } from "../subagents/antigravity-cli.js";
+import { createSubagentInstanceRegistry } from "../subagents/subagent-instances.js";
+import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
+import { openProcessJobsService, type ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
+import { PROCESS_JOBS_DEFAULTS } from "../process-jobs/process-jobs-config.js";
+import { openProcessJobStore } from "../process-jobs/process-jobs-store.js";
+
+const toolsEntry = pathToFileURL(createRequire(import.meta.url).resolve("@mono-agent/turn/tools"));
+const { createAgentTool } = await import(new URL("./delegation/agent-tool.js", toolsEntry).href) as typeof import("../../../turn/dist/tools/delegation/agent-tool.js");
+const { createAgentManageTool } = await import(new URL("./delegation/agent-manage-tool.js", toolsEntry).href) as typeof import("../../../turn/dist/tools/delegation/agent-manage-tool.js");
+
+const fake = new URL("./fixtures/fake-agy.mjs", import.meta.url);
+const origin = { conversationId: "web:fictional-thread", baseConversationId: "web:fictional-thread", bucket: null,
+  replyToConversationId: "web:fictional-thread", normalizedReplyTarget: "web:fictional-thread", runId: "parent", historyBoundary: "parent", channel: "web" };
+const roots: string[] = [];
+const services: ProcessJobsServiceHandle[] = [];
+afterEach(async () => {
+  await Promise.all(services.splice(0).map((service) => service.stop()));
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+type Scenario = Record<string, unknown>;
+const profile = { name: "builder", description: "Implements a fictional change.", prompt: "You are Morgan's fictional builder. Follow the brief.", model: "@antigravity-cli",
+  antigravityModel: "example-model-1", antigravityMode: "accept-edits", antigravityRates: "google:gemini-2.5-flash", effort: "high" };
+
+async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Record<string, unknown>; json?: Record<string, unknown>; background?: boolean; command?: string } = {}) {
+  const root = await mkdtemp(resolve(process.cwd(), "node_modules/.antigravity-cli-")); roots.push(root);
+  const bin = resolve(root, "bin"); const work = resolve(root, "work");
+  await mkdir(bin, { recursive: true }); await mkdir(work, { recursive: true });
+  const agy = resolve(bin, "agy");
+  await writeFile(agy, `#!${process.execPath}\n${(await readFile(fake, "utf8"))}`); await chmod(agy, 0o755);
+  await writeFile(resolve(bin, "scenario.json"), JSON.stringify(options.scenario ?? {}));
+  const json = { runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") },
+    subagents: { enabled: true, antigravity: { command: options.command ?? agy, roots: [work] }, definitions: [{ ...profile, ...options.profile }, { name: "native", description: "Built-in helper.", prompt: "Help." }] }, ...options.json };
+  const config = resolveJsonMonoAgentConfig({ cwd: root, json: json as never });
+  const env = { PATH: "/usr/bin:/bin", HOME: root, OPENAI_API_KEY: "sk-fictional-must-not-leak", GEMINI_API_KEY: "fictional-must-not-leak" };
+  const built = buildSubagentsOptions(config, { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> };
+  const store = await openProcessJobStore(root, resolve(root, "jobs"));
+  const service = await openProcessJobsService({ cwd: root, workspace: root, store, settings: { ...PROCESS_JOBS_DEFAULTS, configured: true, enabled: true, stateDir: resolve(root, "jobs") },
+    registration: {} as never, attestRegistration: async () => ({} as never), wake: vi.fn(async () => ({ delivered: true as const })) });
+  services.push(service); await service.activateWakes();
+  const registryRoot = resolve(root, "children");
+  const retired: string[] = [];
+  const registry = createSubagentInstanceRegistry({ root: registryRoot,
+    retireSession: async (id, sessionsRoot) => { retired.push(id); await rm(antigravityBindingPath(id, sessionsRoot), { force: true }); },
+    ...createSubagentRecoveryAccess({ service, privateRoots: async () => [resolve(root, "jobs"), registryRoot],
+      hostAccess: () => ({ workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) }) }),
+    ownerForReservation: (jobId) => ({ jobId, storeRoot: service.settings.stateDir }),
+    resolveOwner: (identity) => service.resolveSubagentOwner!(identity) });
+  service.bindManagedSubagents!({ root: registryRoot,
+    verify: async (identity) => await (await registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
+    publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
+  const instances = await registry.open(origin.conversationId);
+  const events: any[] = [];
+  const tools = (subagents = built.subagents) => {
+    const opts = { ...subagents, instances, backgroundSubagentController: service.internalController(origin as never, 0) };
+    const context = { cwd: work, model: config.runtime.model, effort: "medium", onEvent: (event: any) => events.push(event),
+      recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
+    return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
+  };
+  const calls = async () => (await readFile(resolve(bin, "calls.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const scenario = async (next: Scenario | Scenario[]) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); };
+  return { root, work, bin, agy, config, env, service, instances, events, tools, calls, scenario, retired, rebuild: (next: Record<string, unknown>) =>
+    (buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: root, json: { ...json, subagents: { ...json.subagents, ...next } } as never }), { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> }).subagents };
+}
+
+const delivered = async (service: ProcessJobsServiceHandle, id: string) => {
+  await vi.waitFor(async () => expect((await service.get(id))?.wake.state).toBe("delivered"), { timeout: 15_000 });
+  return (await service.get(id))!;
+};
+
+describe("Antigravity CLI subagents through the real host", () => {
+  it("runs a one-shot foreground child with a fixed argv, minimal env, prompt on stdin and priced usage", async () => {
+    const f = await setup({ scenario: { steps: [{ id: "s1", name: "view_file" }, { id: "s2", name: "run_command", error: true }] } });
+    const result = await f.tools().agent.execute("call-1", { name: "builder", prompt: "Summarize the fictional notes.", description: "Fictional summary" });
+    expect(result.details.subagent).toMatchObject({ name: "builder", status: "ok", runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", toolCalls: 2 });
+    expect(result.content[0].text).toContain("Fictional answer.");
+    expect(result.content[0].text).toContain("Antigravity CLI");
+    expect(result.content[0].text).toContain("cost estimated from Antigravity CLI token counts at google:gemini-2.5-flash rates (not a bill)");
+    const [call] = await f.calls();
+    expect(call.argv).toEqual(antigravityArgs({ model: "example-model-1", mode: "accept-edits" }, "high", undefined));
+    expect(call.argv.join(" ")).not.toMatch(/Summarize|dangerously|--continue|-c |remote|add-dir/u);
+    expect(call.cwd).toBe(await import("node:fs/promises").then((fs) => fs.realpath(f.work)));
+    // The OS may add its own process variables (macOS: __CF_USER_TEXT_ENCODING); nothing else passes.
+    expect(call.envKeys.filter((key: string) => !key.startsWith("__CF_"))).toEqual(["HOME", "NO_COLOR", "PATH", "TERM"]);
+    const message = JSON.parse(call.stdin.trim());
+    expect(message).toMatchObject({ event: "user", message: { content: expect.stringContaining("Summarize the fictional notes.") } });
+    expect(message.message.content).toContain("<operator-instructions>\nYou are Morgan's fictional builder.");
+    // Tool names only: parameters and outputs never reach the parent's stream.
+    expect(JSON.stringify(f.events)).not.toContain("secret-path");
+    const completed = f.events.find((event) => event.phase === "agent_completed");
+    expect(completed.subagent).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash",
+      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0, reasoning: 200 } });
+    expect(completed.subagent.costUsd).toBeCloseTo((600 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
+    expect(completed.subagent.attribution).toMatchObject({ requested: { model: "example-model-1", effort: "high" }, disposition: "unknown" });
+    expect(completed.subagent.attribution).not.toHaveProperty("executed");
+    expect(f.events.find((event) => event.phase === "agent_started").subagent).toMatchObject({ runner: "antigravity-cli" });
+  });
+
+  it("continues the exact bound conversation from the same folder and never counts follow-up usage twice", async () => {
+    const f = await setup({ scenario: [{}, { numTurns: 2, usage: { input_tokens: 2500, output_tokens: 700, cache_read_tokens: 900, total_tokens: 3200 } }] });
+    const { agent, manage } = f.tools();
+    const first = await agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "builder-1" });
+    expect(first.details.subagent.instance).toMatchObject({ id: "builder-1", turns: 1 });
+    const second = await manage.execute("c2", { id: "builder-1", message: "Continue." });
+    expect(second.details.subagent.status).toBe("ok");
+    const calls = await f.calls();
+    expect(calls[1].argv.slice(-2)).toEqual(["--conversation", "conv-0001-fictional"]);
+    expect(calls[1].cwd).toBe(calls[0].cwd);
+    expect(JSON.parse(calls[1].stdin).message.content).not.toContain("<operator-instructions>");
+    // Unverified per-turn scope: the follow-up's cost is unknown, never re-added.
+    expect(second.content[0].text).toContain("follow-up usage is not counted");
+    const completions = f.events.filter((event) => event.phase === "agent_completed");
+    expect(completions[1].subagent.costUsd).toBeNull();
+    expect(completions[1].subagent).not.toHaveProperty("usage");
+    const record = await f.instances.get("builder-1");
+    expect(record?.usage.costUsd).toBeNull();
+    expect(record?.usage.input).toBe(600);
+    expect(record?.definition).toEqual(expect.objectContaining({ antigravity: expect.objectContaining({ mode: "accept-edits" }) }));
+    expect(record?.definition).not.toHaveProperty("model");
+    // Close retires the binding; reusing the id starts a new conversation.
+    await manage.execute("c3", { id: "builder-1", close: true });
+    await f.scenario({});
+    await agent.execute("c4", { name: "builder", prompt: "Again.", persist: true, id: "builder-1" });
+    expect((await f.calls()).at(-1).argv).not.toContain("--conversation");
+  });
+
+  it("reports lost continuity when Antigravity answers in a different conversation", async () => {
+    const f = await setup({ scenario: [{}, { conversationId: "conv-9999-other" }] });
+    const { agent, manage } = f.tools();
+    await agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "lost-1" });
+    const second = await manage.execute("c2", { id: "lost-1", message: "Continue." });
+    expect(second.details.subagent.status).toBe("failed");
+    expect(second.content[0].text).toContain("session_continuity_lost");
+    expect((await f.instances.get("lost-1"))?.recovery).toMatchObject({ continuity: "lost" });
+  });
+
+  it("never claims retained continuity for an unbound first failure or interrupted work", async () => {
+    const f = await setup({ scenario: { status: "ERROR", error: "authentication required for /Users/fictional/.gemini", exitCode: 1, response: "" } });
+    const { agent, manage } = f.tools();
+    const result = await agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "first-fail" });
+    expect(result.details.subagent.status).toBe("failed");
+    expect(result.content[0].text).toContain("Antigravity CLI error: authentication required");
+    expect((await f.instances.get("first-fail"))?.recovery).toMatchObject({ continuity: "unknown" });
+    await expect(manage.execute("c2", { id: "first-fail", message: "Try again." })).rejects.toThrow(/subagent_recovery_required/u);
+    await f.scenario({ delayMs: 5_000, ignoreTerm: false });
+    const timed = await f.tools(f.rebuild({ definitions: [{ ...profile, timeoutMs: 1_000 }] })).agent.execute("c3", { name: "builder", prompt: "Slow.", persist: true, id: "slow-1" });
+    expect(timed.details.subagent.status).toBe("timeout");
+    expect((await f.instances.get("slow-1"))?.recovery).toMatchObject({ continuity: "unknown" });
+  }, 30_000);
+
+  it("refuses a continuation after the profile changed or stopped running in Antigravity, and still closes", async () => {
+    const f = await setup();
+    await f.tools().agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "drift-1" });
+    const native = f.rebuild({ definitions: [{ name: "builder", description: "Now built-in.", prompt: "Help." }] });
+    const refused = await f.tools(native).manage.execute("c2", { id: "drift-1", message: "Continue." });
+    expect(refused.details.subagent.status).toBe("failed");
+    expect(refused.content[0].text).toContain("no longer runs in Antigravity CLI");
+    expect((await f.calls())).toHaveLength(1);
+    // A changed mode is permission drift for a running conversation: refused, nothing runs.
+    await f.tools().agent.execute("c1b", { name: "builder", prompt: "Start.", persist: true, id: "drift-2" });
+    const widened = f.rebuild({ definitions: [{ ...profile, antigravityMode: "plan" }] });
+    const drifted = await f.tools(widened).manage.execute("c2b", { id: "drift-2", message: "Continue." });
+    expect(drifted.content[0].text).toContain("changed since this subagent started");
+    expect((await f.calls())).toHaveLength(2);
+    const closed = await f.tools(native).manage.execute("c3", { id: "drift-1", close: true });
+    expect(closed.content[0].text).toContain("closed");
+  });
+
+  it("keeps the working folder inside the operator's roots and outside private state", async () => {
+    const f = await setup();
+    const { agent } = f.tools();
+    const outside = await mkdtemp(resolve(process.cwd(), "node_modules/.antigravity-outside-")); roots.push(outside);
+    const escape = resolve(f.work, "escape"); await symlink(outside, escape);
+    for (const workdir of [outside, escape, "relative/folder"]) {
+      const result = await agent.execute(`w-${workdir}`, { name: "builder", prompt: "Go.", workdir });
+      expect(result.details.subagent.status).toBe("failed");
+    }
+    const inside = resolve(f.work, "project"); await mkdir(inside);
+    const ok = await agent.execute("w-ok", { name: "builder", prompt: "Go.", workdir: inside });
+    expect(ok.details.subagent.status).toBe("ok");
+    expect((await f.calls()).map((call) => call.cwd)).toHaveLength(1);
+    await expect(agent.execute("w-native", { name: "native", prompt: "Go.", workdir: inside })).rejects.toThrow(/only applies to an Antigravity CLI profile/u);
+  });
+
+  it("refuses call-time model and effort and reports a missing CLI without running anything", async () => {
+    const f = await setup({ command: "/nonexistent/fictional/agy" });
+    const { agent } = f.tools();
+    await expect(agent.execute("e1", { name: "builder", prompt: "Go.", effort: "low" })).rejects.toThrow(/set by the operator/u);
+    const missing = await agent.execute("e2", { name: "builder", prompt: "Go." });
+    expect(missing.details.subagent.status).toBe("failed");
+    expect(missing.content[0].text).toContain("was not found at subagents.antigravity.command");
+  });
+
+  it("treats malformed, oversized or resultless streams as failures with unknown continuity", async () => {
+    const f = await setup({ scenario: { raw: ["{not json"] } });
+    const { agent } = f.tools();
+    const malformed = await agent.execute("m1", { name: "builder", prompt: "Go.", persist: true, id: "bad-1" });
+    expect(malformed.content[0].text).toContain("output stream was malformed");
+    await f.scenario({ noResult: true });
+    const none = await agent.execute("m2", { name: "builder", prompt: "Go." });
+    expect(none.content[0].text).toContain("ended without a result");
+    await f.scenario({ raw: [JSON.stringify({ event: "result", conversation_id: "conv-big-fictional", status: "SUCCESS", response: "x".repeat(300 * 1024) })] });
+    const big = await agent.execute("m3", { name: "builder", prompt: "Go." });
+    expect(big.content[0].text.slice(0, 2000)).toContain("exceeded the limit");
+    await f.scenario({ status: "WAITING", response: "" });
+    const waiting = await agent.execute("m4", { name: "builder", prompt: "Go." });
+    expect(waiting.content[0].text).toContain("approval or input that a headless run cannot give");
+  });
+
+  it("runs detached in the same job lifecycle with an Antigravity CLI label, progress, usage and owned process", async () => {
+    const f = await setup({ scenario: { steps: [{ id: "a", name: "write_to_file" }] } });
+    const { agent } = f.tools();
+    const started = await agent.execute("b1", { name: "builder", prompt: "Background work.", persist: true, background: true, id: "bg-1", description: "Fictional background" });
+    const job = await delivered(f.service, started.details.jobId);
+    expect(job.state).toBe("succeeded");
+    if (job.kind !== "internal") throw new Error("expected internal job");
+    expect(job.subagentProgress).toMatchObject({ profile: "builder", runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", toolCalls: 1,
+      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0, reasoning: 200 }, route: { requested: { model: "example-model-1", effort: "high" } } });
+    expect(job.subagentProgress?.costUsd).toBeGreaterThan(0);
+    expect(job.subagentProgress?.recent[0]).toEqual(expect.objectContaining({ toolName: "write_to_file", status: "complete" }));
+    expect(job.subagentProgress?.recent[0]).not.toHaveProperty("argsSummary");
+    expect((await f.calls())[0].envKeys).not.toContain("GEMINI_API_KEY");
+  }, 30_000);
+
+  it("stops a detached Antigravity turn through the owned process group and keeps steering unsupported", async () => {
+    const f = await setup({ scenario: { delayMs: 20_000 } });
+    const { agent, manage } = f.tools();
+    const started = await agent.execute("s1", { name: "builder", prompt: "Long.", persist: true, background: true, id: "stop-1" });
+    await vi.waitFor(async () => expect(await f.calls()).toHaveLength(1), { timeout: 10_000 });
+    const steer = await manage.execute("s2", { id: "stop-1", steer: "Fictional nudge." });
+    expect(JSON.stringify(steer.details)).toMatch(/unsupported|not_applied/u);
+    await manage.execute("s3", { id: "stop-1", stop: true });
+    const job = await delivered(f.service, started.details.jobId);
+    expect(["cancelled", "failed", "interrupted"]).toContain(job.state);
+    expect((await f.instances.get("stop-1"))?.recovery?.continuity ?? "unknown").not.toBe("retained");
+  }, 40_000);
+});
+
+describe("Antigravity usage decomposition", () => {
+  it("separates cached input and keeps thinking inside output when totals prove it", () => {
+    expect(decomposeAntigravityUsage({ input: 10415, output: 657, thinking: 616, cacheRead: 8113, total: 11072 }))
+      .toEqual({ input: 2302, output: 657, cacheRead: 8113, reasoning: 616, certain: true });
+    expect(decomposeAntigravityUsage({ input: 100, output: 50, thinking: 30, cacheRead: 40, total: 180 }))
+      .toEqual({ input: 60, output: 80, cacheRead: 40, reasoning: 30, certain: true });
+    expect(decomposeAntigravityUsage({ input: 100, output: 50, cacheRead: 40, total: 190 }))
+      .toEqual({ input: 100, output: 50, cacheRead: 40, certain: true });
+  });
+  it("keeps tokens but refuses certainty when categories cannot be proven", () => {
+    expect(decomposeAntigravityUsage({ input: 100, output: 50 }).certain).toBe(false);
+    expect(decomposeAntigravityUsage({ input: 100, output: 50, cacheRead: 40, total: 999 }).certain).toBe(false);
+  });
+});

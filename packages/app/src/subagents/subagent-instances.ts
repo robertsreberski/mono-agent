@@ -67,6 +67,8 @@ function validModelReference(value: unknown): value is RuntimeModelReference {
  */
 function applyRoute(record: StoredSubagentInstance, route: InstanceRoute | undefined): void {
   if (!route || (route.model === undefined && route.effort === undefined)) return;
+  // The operator owns an Antigravity instance's route; the tool refuses earlier, this keeps the record honest.
+  if (record.definition.antigravity !== undefined) throw new Error("An Antigravity CLI instance keeps its operator route.");
   if (route.model !== undefined && !validModelReference(route.model)) throw new Error("Subagent route model must be a runtime model reference.");
   if (route.effort !== undefined && (typeof route.effort !== "string" || !(EFFORT_LEVELS as readonly string[]).includes(route.effort))) {
     throw new Error(`Subagent route effort must be one of ${EFFORT_LEVELS.join(", ")}.`);
@@ -74,6 +76,16 @@ function applyRoute(record: StoredSubagentInstance, route: InstanceRoute | undef
   record.definition = { ...record.definition,
     ...(route.model === undefined ? {} : { model: structuredClone(route.model) }),
     ...(route.effort === undefined ? {} : { effort: route.effort }) };
+}
+
+/** An Antigravity CLI definition carries only its operator route: no built-in model, tools, servers or turns. */
+function validAntigravityDefinition(d: Record<string, unknown>): boolean {
+  const a = d.antigravity;
+  if (!object(a) || !keys(a, ["model", "mode", "rates"]) || !["default", "accept-edits", "plan"].includes(String(a.mode))) return false;
+  if (a.model !== undefined && (typeof a.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(a.model))) return false;
+  if (a.rates !== undefined && !validModelReference(a.rates)) return false;
+  if (d.effort !== undefined && !["none", "low", "medium", "high", "xhigh", "max"].includes(String(d.effort))) return false;
+  return ["model", "allowedTools", "disallowedTools", "mcpServerNames", "maxTurns"].every((key) => d[key] === undefined);
 }
 
 function restoreNeverStarted(record: StoredSubagentInstance): void {
@@ -133,9 +145,10 @@ function validRecord(value: unknown, conversationId: string, sessionsRoot: strin
     || (value.lastStatus !== undefined && (typeof value.lastStatus !== "string" || !OUTCOMES.includes(value.lastStatus)))
     || (value.lastAnswerHead !== undefined && (typeof value.lastAnswerHead !== "string" || value.lastAnswerHead.length > 300))
     || !isInstanceUsage(usage)
-    || !object(d) || !keys(d, ["name", "description", "systemPrompt", "model", "effort", "allowedTools", "disallowedTools", "mcpServerNames", "maxTurns", "timeoutMs"])
+    || !object(d) || !keys(d, ["name", "description", "systemPrompt", "model", "effort", "allowedTools", "disallowedTools", "mcpServerNames", "maxTurns", "timeoutMs", "antigravity"])
     || d.name !== value.name || d.systemPrompt !== value.systemPrompt || !text(d.description)) return false;
   if (d.model !== undefined && !validModelReference(d.model)) return false;
+  if (d.antigravity !== undefined && !validAntigravityDefinition(d)) return false;
   if (d.effort !== undefined && (typeof d.effort !== "string" || !(EFFORT_LEVELS as readonly string[]).includes(d.effort))) return false;
   for (const key of ["allowedTools", "disallowedTools", "mcpServerNames"]) if (d[key] !== undefined && !strings(d[key])) return false;
   for (const key of ["allowedTools", "disallowedTools", "mcpServerNames"]) {

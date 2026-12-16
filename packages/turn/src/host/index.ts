@@ -11,3 +11,6 @@ export type { ContinuityUpkeepResult, ContinuityUpkeepReceipt } from "../executi
 
 export { createLazyMcpBinding } from "../tools/mcp/lazy-binding.js";
 export type { LazyMcpActivation, LazyMcpBinding } from "../tools/mcp/lazy-binding.js";
+
+export { aggregateBilling, exactCatalogRatesReference } from "../execution/pi/billing.js";
+export type { AggregateBillingCost, AggregateBillingPricing, AggregateUsageSample } from "../execution/pi/billing.js";

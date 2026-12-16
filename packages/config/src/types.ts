@@ -193,6 +193,23 @@ export interface MonoAgentSubagentConfig {
   readonly mcpServers?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
+  /**
+   * Present when the profile's `model` is `@antigravity-cli`: the child runs
+   * through the official Antigravity CLI. Such a profile has no `model`, tools,
+   * blocked tools, MCP servers or `maxTurns`; shared defaults do not apply.
+   */
+  readonly antigravity?: MonoAgentAntigravityProfile;
+}
+
+export type AntigravityMode = "default" | "accept-edits" | "plan";
+
+/** Operator-owned Antigravity CLI settings of one saved profile. */
+export interface MonoAgentAntigravityProfile {
+  /** Passed as `agy --model`; absent uses Antigravity's own default. */
+  readonly model?: string;
+  readonly mode: AntigravityMode;
+  /** Model whose published rates price this profile's measured usage (`antigravityRates`). */
+  readonly rates?: RuntimeModelReference;
 }
 
 /**
@@ -277,6 +294,13 @@ export interface MonoAgentSubagentsConfig {
   /** Present only when the file uses the `{ defaults, profiles }` form with defaults. */
   readonly definitionDefaults?: MonoAgentSubagentDefinitionDefaults;
   readonly inline?: MonoAgentInlineSubagentsConfig;
+  /** Agent-wide Antigravity CLI settings; JSON-only. */
+  readonly antigravity?: {
+    /** Absolute path of the `agy` executable; absent searches the service PATH at each launch. */
+    readonly command?: string;
+    /** Absolute folders an Antigravity child may work in. Default: the agent workspace. */
+    readonly roots?: readonly string[];
+  };
 }
 
 export interface ArtifactRetentionConfig {

@@ -16,6 +16,8 @@ interface InstanceDefinition {
   readonly mcpServerNames?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
+  /** Operator route through the Antigravity CLI; see `antigravity-cli.ts`. */
+  readonly antigravity?: { readonly model?: string; readonly mode: "default" | "accept-edits" | "plan"; readonly rates?: RuntimeModelReference };
 }
 
 export interface SubagentQuestion { question: string; options?: string[] }
