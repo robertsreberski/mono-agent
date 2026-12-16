@@ -35,8 +35,8 @@ describe("agent settings screen", () => {
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(screen.getAllByRole("status")).toHaveLength(1);
     const directory = screen.getByRole("navigation", { name: "Settings" });
-    expect([...directory.querySelectorAll(".settings-leaf")].slice(0, 6).map(node => node.textContent)).toEqual([
-      "New conversations", "Providers", "Usage analytics", "Capabilities", "Restart & status", "About this agent",
+    expect([...directory.querySelectorAll(".settings-leaf")].slice(0, 7).map(node => node.textContent)).toEqual([
+      "New conversations", "Providers", "Subagents", "Usage analytics", "Capabilities", "Restart & status", "About this agent",
     ]);
     expect(screen.getByRole("heading", { name: "Overview" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Pin Atlas first" })).toBeVisible();

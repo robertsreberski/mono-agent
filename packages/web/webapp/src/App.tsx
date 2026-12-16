@@ -138,6 +138,7 @@ export function CommandPalette({ open, ...props }: { readonly open: boolean; rea
 const settingsCommands = [
   { id: "defaults", leaf: "new-conversations", label: "Settings: New conversations", aliases: "model defaults reasoning effort context 1m", icon: "settings", agent: true },
   { id: "providers", leaf: "providers", label: "Settings: Providers", aliases: "sign in login authenticate credentials subscription current limits", icon: "settings", agent: true },
+  { id: "subagents", leaf: "subagents", label: "Settings: Subagents", aliases: "helpers delegation profiles background parallel agents persistent inline", icon: "settings", agent: true },
   { id: "usage", leaf: "usage", label: "Settings: Usage analytics", aliases: "quota usage history cost spend tokens", icon: "activity", agent: true },
   { id: "capabilities", leaf: "capabilities", label: "Settings: Capabilities", aliases: "advanced setup readiness enable features", icon: "settings", agent: true },
   { id: "restart", leaf: "agent", label: "Settings: Restart & status", aliases: "relaunch agent health last operation", icon: "settings", agent: true },
@@ -386,7 +387,8 @@ export function App() {
   const settingsAgent = selectedAgent?.sourceId === settingsSource ? selectedAgent : agents?.find(({ sourceId }) => sourceId === settingsSource);
   const managedSettings = useManagedSettingsOwner(settingsSource);
   const editingProviders = settings?.section === "providers" && settingsAgent?.agentSettingsV2Groups?.includes("providers") === true;
-  const settingsEditor = useAgentSettingsEditor(settingsAgent, settings?.section === "capabilities" || editingProviders, settingsSource, managedSettings);
+  const editingSubagents = settings?.section === "subagents" && settingsAgent?.agentSettingsV2Groups?.includes("delegation") === true;
+  const settingsEditor = useAgentSettingsEditor(settingsAgent, settings?.section === "capabilities" || editingProviders || editingSubagents, settingsSource, managedSettings);
   const currentEditor = useRef(settingsEditor); currentEditor.current = settingsEditor;
   const [leavingSettings, setLeavingSettings] = useState<{ run: () => void; cancel?: (() => void) | undefined } | null>(null);
   const leavingRef = useRef(false);

@@ -14,7 +14,7 @@ import { Icon } from "../Icon";
 
 export const expandedTitles: Record<SettingsV2Capability, string> = {
   telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs",
-  subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
+  subagents: "Subagents", "subagent-instances": "Kept helpers", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
   "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
   "profile-defaults": "Shared profile settings", "background-jobs": "Background work",
@@ -28,10 +28,10 @@ export const expandedNodes: Record<SettingsV2Capability, string> = {
 };
 export const expandedLabels: Record<SettingsV2Field, string> = {
   "subagents.enabled": "Delegation", "subagents.definitions": "Profiles", "subagents.models": "Model choices",
-  "subagents.maxConcurrent": "Concurrent helpers", "subagents.maxPerTurn": "Helpers per turn", "subagents.timeoutMs": "Helper timeout",
-  "subagents.commandTimeoutMs": "Command timeout", "subagents.maxTurns": "Helper turn limit", "subagents.providerRetryBudgetMs": "Retry budget",
-  "subagents.inline.enabled": "Inline helpers", "subagents.inline.allowedTools": "Inline tool ceiling", "subagents.instances.enabled": "Persistent helpers",
-  "subagents.instances.maxPerConversation": "Per conversation", "subagents.instances.idleTtlMs": "Idle time kept", "subagents.instances.maxTurns": "Turn limit",
+  "subagents.maxConcurrent": "Helpers at once per reply", "subagents.maxPerTurn": "Starts per reply", "subagents.timeoutMs": "Time per run",
+  "subagents.commandTimeoutMs": "Command time", "subagents.maxTurns": "Model turns per run", "subagents.providerRetryBudgetMs": "Provider retry budget",
+  "subagents.inline.enabled": "Helpers it describes itself", "subagents.inline.allowedTools": "Their tool ceiling", "subagents.instances.enabled": "Kept helpers",
+  "subagents.instances.maxPerConversation": "Kept per conversation", "subagents.instances.idleTtlMs": "Kept while idle", "subagents.instances.maxTurns": "Turns per kept helper",
   "subagents.definitions.defaults.model": "Shared model", "subagents.definitions.defaults.effort": "Shared effort",
   "subagents.definitions.defaults.allowedTools": "Shared tools", "subagents.definitions.defaults.disallowedTools": "Shared blocked tools",
   "subagents.definitions.defaults.mcpServers": "Shared MCP servers", "processJobs.enabled": "Background work",
@@ -110,7 +110,7 @@ const choices: Readonly<Record<string, string>> = { native: "Native sandbox", of
   any: "Every message", mention: "Mentions and replies", listen: "Mentions, replies and context", inherit: "Same as the group",
   "producing-conversation": "Only to the conversation that asked", "run-output": "Only files the run produced",
   ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible" };
-const reasons: Record<SettingsV2Unavailable["code"], string> = {
+export const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "platform-unsupported": "Background work isn’t available on Windows.",
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
   "protection-off": "Kept, but not applied while Protection is Off.", "desktop-unavailable": "Not available on this host. CuaDriver needs macOS or Windows.",
@@ -148,10 +148,10 @@ function textDraft(input: HTMLInputElement): string | number | undefined {
   return Number.isSafeInteger(input.valueAsNumber) && input.valueAsNumber >= 0 ? input.valueAsNumber : undefined;
 }
 /* B1a control metrics: one drawn height, a 44px coarse band, 16px touch type. */
-const Select = ({ className, ...props }: ComponentProps<"select">) => <SelectWrap><select {...props} className={`cap-drawn cap-select${className ? ` ${className}` : ""}`} /></SelectWrap>;
-const Text = ({ className, ...props }: ComponentProps<"input">) => <label className={`cap-tap${props.type === "number" ? "" : " cap-text-wrap"}`} onClick={activateBand}>
+export const Select = ({ className, ...props }: ComponentProps<"select">) => <SelectWrap><select {...props} className={`cap-drawn cap-select${className ? ` ${className}` : ""}`} /></SelectWrap>;
+export const Text = ({ className, ...props }: ComponentProps<"input">) => <label className={`cap-tap${props.type === "number" ? "" : " cap-text-wrap"}`} onClick={activateBand}>
   <input {...props} className={`cap-drawn cap-input${props.type === "number" ? " is-number" : ""}${className ? ` ${className}` : ""}`} /></label>;
-const More = ({ title, count, children, summaryId }: { readonly summaryId?: string; readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
+export const More = ({ title, count, children, summaryId }: { readonly summaryId?: string; readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
   <summary id={summaryId}><Icon name="chevron" size={12} className="cap-tree-chevron" />{title} <small>{count}</small></summary>{children}</details>;
 const Reason = ({ text }: { readonly text: string }) => { const cut = text.indexOf(". "); return cut < 0 ? <strong>{text}</strong> : <><strong>{text.slice(0, cut + 1)}</strong>{" "}{text.slice(cut + 2)}</>; };
 function ChannelTokenTerminalRepair({ channel, environment }: { readonly channel: "telegram" | "slack"; readonly environment: string }) {
@@ -167,7 +167,7 @@ export function ChannelTokenStartWarning({ channel, environment, canClear }: { r
 function ChannelTerminalRow({ id, label, children }: { readonly id?: string; readonly label: string; readonly children: ReactNode }) {
   return <div id={id} className="cap-v2-cell cap-channel-terminal"><strong>{label}</strong><p className="settings-row-note">{children}</p><Terminal /></div>;
 }
-function Checkbox({ id, value, disabled, describe, defaultOn = false, set, action, accessibleName }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
+export function Checkbox({ id, value, disabled, describe, defaultOn = false, set, action, accessibleName }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
   readonly describe?: string; readonly defaultOn?: boolean; readonly action?: string | undefined; readonly accessibleName?: string; readonly set: (value: boolean) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => { if (ref.current) ref.current.indeterminate = value === undefined; }, [value]);
@@ -177,7 +177,7 @@ function Checkbox({ id, value, disabled, describe, defaultOn = false, set, actio
     <span>{action ?? (value === undefined ? `Default · ${defaultOn ? "On" : "Off"}` : value ? "On" : "Off")}</span>
   </label>;
 }
-function Duration({ id, label, value, defaultMs, disabled, describe, set }: { readonly id: string; readonly label: string; readonly value?: unknown;
+export function Duration({ id, label, value, defaultMs, disabled, describe, set }: { readonly id: string; readonly label: string; readonly value?: unknown;
   readonly defaultMs?: number; readonly disabled: boolean; readonly describe?: string; readonly set: (value: number | undefined) => void }) {
   const [preferred, choose] = useState<DurationUnit>();
   const [typing, type] = useState<string>();
@@ -221,7 +221,7 @@ const pollWatchdogDisplay = (ms: number) => ms === 0 ? "Off" : durationDisplay(m
 const defaultPollWatchdogMs = 120_000;
 const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "telegram.pollWatchdogMs": defaultPollWatchdogMs, "webhook.retentionMs": 300_000, "webhook.maxRunMs": 1_200_000, "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
   "tools.mcpCallTimeoutMs": 120_000, "tools.mcpCallMaxTotalTimeoutMs": 2_700_000 };
-function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
+export function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
   readonly options?: readonly string[]; readonly accepts?: (name: string) => boolean; readonly ineffective?: (name: string) => boolean; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
   const [entry, setEntry] = useState("");
   const [announcement, announce] = useState("");

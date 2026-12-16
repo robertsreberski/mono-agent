@@ -65,7 +65,7 @@
 }
 @media (max-width: 900px) {
   /* Stacked capability controls use the same compact touch metrics as Settings. */
-  .settings-page[data-leaf="capabilities"] {
+  .settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) {
     --settings-field-height: var(--settings-hit-height);
     --settings-field-radius: 12px;
     --settings-field-type: 16px;
@@ -103,7 +103,7 @@
 .cap-field-aside { min-height: var(--cap-control-row); display: flex; align-items: center; justify-content: flex-end; color: var(--text-muted); font-size: 11px; }
 .cap-editor .cap-tap { position: relative; display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
 .cap-editor .cap-text-wrap { width: min(100%, 300px); }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"]) .cap-editor :is(.cap-drawn, .model-selector__trigger) {
+.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"], [data-leaf="subagents"]) .cap-editor :is(.cap-drawn, .model-selector__trigger) {
   box-sizing: border-box; position: relative; height: var(--cap-drawn-height); min-height: var(--cap-drawn-height); max-height: var(--cap-drawn-height);
 }
 .cap-editor :is(.cap-input, .cap-select) {
@@ -118,7 +118,7 @@
 .cap-editor input.is-number { width: 76px; font-variant-numeric: tabular-nums; }
 .cap-editor input.is-narrow { width: 48px; text-align: center; }
 .cap-editor :is(input, select):disabled { opacity: .63; }
-.settings-page[data-leaf="capabilities"] .cap-editor .model-selector__trigger:disabled { opacity: .63; }
+.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .model-selector__trigger:disabled { opacity: .63; }
 .cap-editor [aria-invalid="true"] { border-color: var(--danger); }
 .cap-checkbox { gap: 7px; min-height: var(--cap-drawn-height); color: var(--text-soft); cursor: pointer; }
 .cap-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
@@ -128,20 +128,20 @@
 .cap-editor-note:empty { display: none; }
 .cap-revert { margin-inline-start: 6px; padding: 0; min-height: 0; background: none; border: 0; font: inherit; font-weight: 650; color: var(--accent); cursor: pointer; }
 .cap-revert:disabled { opacity: .63; cursor: default; }
-.settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .model-selector__trigger { width: min(100%, 300px); }
+.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-edit-line .model-selector__trigger { width: min(100%, 300px); }
 .model-selector__effort-value.is-provider-default { color: var(--text-muted); background: transparent; padding-inline: 0; }
 .cap-editor-more > summary small { color: var(--text-muted); }
 .cap-editor-more > .cap-field:first-of-type { border-top: 0; }
 .cap-route-editor { display: grid; gap: 6px; width: 100%; container: cap-routes / inline-size; }
 .cap-routes { margin: 0; padding: 0; display: grid; gap: 6px; list-style: none; }
 .cap-route { display: grid; grid-template-columns: 12px minmax(0, 280px) max-content max-content; justify-content: start; align-items: center; gap: 6px; }
-.settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .cap-route .model-selector__trigger { width: 100%; }
+.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-edit-line .cap-route .model-selector__trigger { width: 100%; }
 .cap-route > .cap-error { grid-column: 2 / -1; }
 .cap-route-index { text-align: right; color: var(--text-muted); }
 .cap-route .cap-attempts { inline-size: 100px; gap: 6px; justify-self: start; white-space: nowrap; }
 .cap-route-actions { display: flex; gap: 2px; }
 /* Beat the Settings workspace's text-button padding regardless of import order. */
-.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"]) .cap-editor .cap-route-actions > button {
+.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"], [data-leaf="subagents"]) .cap-editor .cap-route-actions > button {
   width: var(--cap-drawn-height); padding: 0; justify-content: center;
 }
 .cap-route-actions svg { flex: none; }
@@ -155,7 +155,7 @@
   content: ""; position: absolute; inset: -22px 0 -12px; z-index: -1;
   background: linear-gradient(to bottom, transparent, var(--panel) 15px); pointer-events: none;
 }
-.settings-page[data-leaf="capabilities"] .cap-savebar { position: relative; background: var(--surface-raised); border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
+.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-savebar { position: relative; background: var(--surface-raised); border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
 .cap-savebar .settings-savebar-text { min-width: 0; }
 .cap-restart-link { font-size: 11px; color: var(--accent); font-weight: 650; }
 .cap-recovery { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 12px; }
@@ -217,7 +217,7 @@
   .cap-route-actions { grid-area: 2 / 3; }
 }
 @media (max-width: 560px) {
-  .cap-editor .cap-text-wrap, .settings-page[data-leaf="capabilities"] .cap-editor .cap-edit-line .model-selector__trigger { width: 100%; }
+  .cap-editor .cap-text-wrap, .settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-edit-line .model-selector__trigger { width: 100%; }
   .cap-save-details summary { padding-block: 13px; }
   .cap-review .cap-change { grid-template-columns: minmax(0, 1fr); }
   .cap-review-actions > button { flex: 1; min-height: 44px; }
@@ -320,7 +320,7 @@
 .cap-list li + li { border-top: 1px solid var(--line); }
 .cap-item-row { min-height: 36px; display: grid; grid-template-columns: 132px minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; color: var(--text-muted); font-size: 11px; }
 .cap-item-id { min-width: 0; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-item-title); font-weight: 650; line-height: 1.35; }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"]) .cap-editor .cap-item-id > button { min-height: var(--cap-control-row); max-width: 100%; gap: 6px; padding: 0; color: inherit; background: none; border: 0; font-size: var(--settings-item-title); font-weight: 650; text-align: left; white-space: normal; }
+.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"], [data-leaf="subagents"]) .cap-editor .cap-item-id > button { min-height: var(--cap-control-row); max-width: 100%; gap: 6px; padding: 0; color: inherit; background: none; border: 0; font-size: var(--settings-item-title); font-weight: 650; text-align: left; white-space: normal; }
 .cap-item-id small { width: 12px; flex: none; color: var(--text-muted); font-size: 11px; font-weight: 400; text-align: right; }
 .cap-item-id small:empty { display: none; }
 .cap-item-summary { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); }
@@ -448,7 +448,7 @@
 .cap-field-control:has(> .cap-web-credential) { display: block; min-height: 0; padding-block: 0; border-top: 0; }
 /* With a mouse the key field takes the tree's drawn height; touch keeps the 44px field beside its 44px buttons. */
 @media (hover: hover) and (pointer: fine) {
-  .settings-page[data-leaf="capabilities"] .cap-editor .cap-web-credential .capability-choice input { height: var(--cap-drawn-height); min-height: var(--cap-drawn-height); border-radius: var(--settings-action-radius); }
+  .settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-web-credential .capability-choice input { height: var(--cap-drawn-height); min-height: var(--cap-drawn-height); border-radius: var(--settings-action-radius); }
 }
 /* A normal state is quiet; amber is for New and After restart. */
 .cap-item-state[data-tone="quiet"] { color: var(--text-muted); }

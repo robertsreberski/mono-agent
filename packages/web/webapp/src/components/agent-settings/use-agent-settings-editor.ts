@@ -27,10 +27,10 @@ const countDraft = (draft: Draft | undefined) => Object.keys(draft?.values ?? {}
 const draftKeys = (draft: Draft | undefined) => Object.values(draft?.expanded ?? {}).filter((edit): edit is SettingsV2Edit => edit !== undefined);
 const draftMatches = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const groupSet = (groups: readonly SettingsV2Group[] | undefined) => (groups ?? []).join(",");
-/** Scheduled jobs and Webhook endpoints are advertised apart from the groups older consoles read. */
-const settingsGroups = (agent: Pick<AgentSummary, "agentSettingsV2Groups" | "agentSettingsV2Cron" | "agentSettingsV2WebhookEndpoints"> | null | undefined): SettingsV2Group[] | undefined =>
+/** Scheduled jobs, Webhook endpoints and Helpers are advertised apart from the groups older consoles read. */
+const settingsGroups = (agent: Pick<AgentSummary, "agentSettingsV2Groups" | "agentSettingsV2Cron" | "agentSettingsV2WebhookEndpoints" | "agentSettingsV2Helpers"> | null | undefined): SettingsV2Group[] | undefined =>
   agent?.agentSettingsV2Groups === undefined ? undefined : [...agent.agentSettingsV2Groups, ...(agent.agentSettingsV2Cron ? ["cron" as const] : []),
-    ...(agent.agentSettingsV2WebhookEndpoints ? ["webhook-endpoints" as const] : [])];
+    ...(agent.agentSettingsV2WebhookEndpoints ? ["webhook-endpoints" as const] : []), ...(agent.agentSettingsV2Helpers ? ["helpers" as const] : [])];
 type GroupFailure = "unavailable" | "too-large" | "changed";
 type Snapshot = Base & { readonly verifiedId?: string; readonly source: string; readonly groupFailures: Partial<Record<SettingsV2Group, GroupFailure>> };
 
@@ -101,7 +101,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
   const generation = agent?.generation;
   const advertised = settingsGroups(agent);
   const groupKey = groupSet(advertised === undefined || !agent?.agentSettingsV2Cron && !agent?.agentSettingsV2WebhookEndpoints ? advertised
-    : [...advertised, "trigger-folders"]);
+    : [...advertised.filter((group) => group !== "helpers"), "trigger-folders", ...(agent?.agentSettingsV2Helpers ? ["helpers" as const] : [])]);
   const hasBasic = agent?.agentSettingsVersion === 1;
   const canSubmit = agent?.status === "online" && (agent.agentSettingsVersion === 1 || groupKey.length > 0);
   const owner = useRef({ source, generation, canSubmit, active, groupKey, hasBasic, paused, verifiedId });

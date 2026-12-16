@@ -31,7 +31,7 @@ export function useCapabilityFragment(active: boolean, sourceId: string | undefi
 export type CapabilityAnchor = ReturnType<typeof useCapabilityFragment>;
 const emptyExpansion: CapabilityExpansion = {};
 const links: Record<CapabilityLink, string> = {
-  providers: "Providers", "new-conversations": "New conversations", console: "Console", "browser-data": "This browser", automations: "Automations",
+  providers: "Providers", "new-conversations": "New conversations", console: "Console", "browser-data": "This browser", automations: "Automations", subagents: "Open Subagents",
 };
 
 function Chevron() { return <Icon name="chevron" size={12} className="cap-tree-chevron" />; }
