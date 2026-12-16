@@ -445,7 +445,17 @@ describe("this browser as a named device", () => {
     const items = within(screen.getByRole("navigation", { name: "Time report scope" })).getAllByRole("listitem");
     const ol = items[0]!.parentElement!.getBoundingClientRect();
     const last = items.at(-1)!.getBoundingClientRect();
-    expect(last.height).toBeGreaterThan(30); // the long title wraps inside its own item
+    // A two-line title can be exactly 30px tall with the Linux fallback font.
+    // Check the text fragments themselves, not a platform-specific line height.
+    const title = document.createRange();
+    title.selectNodeContents(items.at(-1)!.querySelector('[aria-current="page"]')!);
+    const lines = [...title.getClientRects()];
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.at(-1)!.top).toBeGreaterThan(lines[0]!.top);
+    for (const line of lines) {
+      expect(line.left).toBeGreaterThanOrEqual(last.left - 0.5);
+      expect(line.right).toBeLessThanOrEqual(last.right + 0.5);
+    }
     expect(last.left).toBeGreaterThanOrEqual(ol.left - 0.5);
     expect(last.right).toBeLessThanOrEqual(ol.right + 0.5);
     for (const item of items) expect(item.textContent?.startsWith("›")).toBe(false);
