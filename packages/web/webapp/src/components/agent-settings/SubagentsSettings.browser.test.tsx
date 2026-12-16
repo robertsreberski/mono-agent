@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2PreviewInput } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { api } from "../../api";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
+import { tabInModal } from "../../test/modal-focus";
 import { background, fixture, groups, handle, mock, v } from "../../test/subagents-settings-fixture";
 import "../../styles.css";
 
@@ -85,7 +86,7 @@ it.each([[1440, 1100], [390, 844]] as const)("edits a profile in an accessible s
   fireEvent.change(within(dialog).getByLabelText("When to use"), { target: { value: "Checks a finished draft and lists each mistake with a fix." } });
   fireEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" }));
   // Keyboard stays inside the dialog.
-  for (let i = 0; i < 25; i += 1) await userEvent.tab();
+  for (let i = 0; i < 25; i += 1) await tabInModal(dialog);
   expect(dialog.contains(document.activeElement)).toBe(true);
   await shot("profile-sheet", width);
   if (width === 390) {

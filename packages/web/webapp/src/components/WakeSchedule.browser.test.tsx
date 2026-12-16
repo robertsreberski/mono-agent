@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { WebWakeSchedule } from "../../../src/contracts.js";
 import { ApiError, api } from "../api";
+import { tabInModal } from "../test/modal-focus";
 import { convertWebMessage } from "../runtime";
 import type { ThreadSummary, WebMessage } from "../types";
 import { AssistantMessage, SystemMessage, UserMessage } from "./Messages";
@@ -383,11 +384,11 @@ describe("scheduled wake UI in Chromium", () => {
     await waitFor(() => expect(dialog()).toHaveFocus());
     await waitFor(() => expect(screen.getByLabelText("Message")).toBeEnabled());
     for (let step = 0; step < 40; step += 1) {
-      await userEvent.tab();
+      await tabInModal(dialog());
       expect(dialog().contains(document.activeElement)).toBe(true);
     }
     for (let step = 0; step < 5; step += 1) {
-      await userEvent.tab({ shift: true });
+      await tabInModal(dialog(), { shift: true });
       expect(dialog().contains(document.activeElement)).toBe(true);
     }
     // What a pointer at the background button actually hits is the modal's
