@@ -18,7 +18,7 @@ type EmulatedColorScheme = "light" | "dark" | null;
 // Screenshot artifacts and pixel assertions need an unscaled test iframe.
 const prepareCapabilityScreenshots: BrowserCommand<[unscaled?: boolean]> = async (context, unscaled) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  if (unscaled || process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+  if (unscaled || process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS || process.env.VITE_SETTINGS_DESIGN_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
 };
 
 // The Settings geometry fixture uses the unlettered Evergreen icon, without a console server.
@@ -46,9 +46,9 @@ const tapSettingsInputBand: BrowserCommand<[]> = async (context) => {
   await input.evaluate((element) => (element as { scrollIntoView: (options: { block: string; inline: string }) => void }).scrollIntoView({ block: "center", inline: "center" }));
   const box = await input.boundingBox();
   if (!box) throw new Error("Settings input missing");
-  // Vitest may scale the iframe to fit the surrounding runner. Use a
-  // proportional band offset derived from the transformed drawn box.
-  await context.page.touchscreen.tap(box.x + box.width / 2, box.y - box.height * (7 / 26));
+  // A Settings field is its own 44px touch target. Tap just inside its top
+  // edge; Vitest may scale the iframe, so the offset is proportional.
+  await context.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height * (3 / 44));
 };
 
 const prepareUsageAnalyticsScreenshots: BrowserCommand<[]> = async (context) => {
@@ -419,8 +419,8 @@ export default defineConfig({
         {
           browser: "chromium",
           name: "chromium-touch",
-          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/agent-settings/SubagentsSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx"],
-          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|SubagentsSettings|Compaction).browser.test.tsx"],
+          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/agent-settings/SubagentsSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx", "src/SettingsDesignSystem.browser.test.tsx"],
+          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|SubagentsSettings|Compaction|SettingsDesignSystem).browser.test.tsx"],
           provide: { providerUsageTouch: true },
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },

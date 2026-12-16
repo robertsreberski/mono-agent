@@ -56,7 +56,7 @@ export function BrowserDataSection() {
           <AlertDialog.Trigger className="settings-button">Clear cache…</AlertDialog.Trigger>
           <AlertDialog.Portal>
             <AlertDialog.Backdrop className="browser-cache-backdrop" />
-            <AlertDialog.Popup className="browser-cache-confirm" initialFocus={cancel}>
+            <AlertDialog.Popup className="settings-surface browser-cache-confirm" initialFocus={cancel}>
               <AlertDialog.Title>Clear cached conversations?</AlertDialog.Title>
               <AlertDialog.Description>Close other console tabs first so they don’t save their copies again. The open conversation stays visible. Server history and other devices are unchanged.</AlertDialog.Description>
               {failure && <p className="settings-notice" role="alert">{failure.retryable

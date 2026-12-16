@@ -51,8 +51,8 @@ function fixture(group: SettingsV2Group): SettingsV2Snapshot {
   };
 }
 function expectTouchControls() {
-  // Probe the same expanded tree the user sees, not the inner 26px drawn
-  // controls. The label is the hit target for wrapped inputs and selects.
+  // Probe the same expanded tree the user sees. A field is drawn at the full
+  // 44px touch height (Settings design system); its label is the hit target.
   const bounds = Array.from(document.querySelectorAll<HTMLElement>(".cap-v2 :is(label.cap-tap, button, textarea, summary)"))
     .filter((element) => {
       // Chromium can measure a nested summary even when an outer disclosure
@@ -73,8 +73,8 @@ function expectTouchControls() {
       const dy = centered ? Math.max(0, (parseFloat(pseudo.height) - rect.height) / 2) : 0;
       const name = element.getAttribute("aria-label") || element.textContent?.trim() || (element as HTMLLabelElement).control?.getAttribute("aria-label") || element.className;
       if (element.matches("label.cap-tap:not(.cap-checkbox)") && element.querySelector("input,select")) {
-        if (element.closest(".cap-listener-controls, .cap-trigger-folder")) expect(element.querySelector("input,select")!.getBoundingClientRect().height, name).toBe(26);
-        else expect(rect.height, name).toBe(26);
+        expect(element.querySelector("input,select")!.getBoundingClientRect().height, name).toBe(44);
+        expect(rect.height, name).toBeGreaterThanOrEqual(44);
         expect(getComputedStyle(element.querySelector("input,select")!).fontSize, name).toBe("16px");
         const select = element.querySelector("select");
         const chevron = element.querySelector(".cap-select-chevron");
@@ -1375,7 +1375,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Webhook end
     // On its own line every file name is whole: each folder row says which file to edit.
     for (const file of list().querySelectorAll<HTMLElement>(".cap-cron-file")) expect(file.scrollWidth, file.textContent ?? "").toBeLessThanOrEqual(file.clientWidth);
   }
-  else expect(Math.abs(seedFile.getBoundingClientRect().top - seedPath.getBoundingClientRect().top)).toBeLessThan(2);
+  // Same line: the mono path and the file name differ in size, so compare their centres.
+  else expect(Math.abs((seedFile.getBoundingClientRect().top + seedFile.getBoundingClientRect().bottom) / 2 - (seedPath.getBoundingClientRect().top + seedPath.getBoundingClientRect().bottom) / 2)).toBeLessThan(2);
   // A long path gives way with an ellipsis, its full text in the title; the answer and result stay whole.
   const long = within(list()).getByText(longPath);
   expect(long).toHaveAttribute("title", longPath);
@@ -1626,7 +1627,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"], [390, "dark"]] as cons
     expect(anchor.scrollWidth).toBeLessThanOrEqual(anchor.clientWidth);
     if (width === 390 && matchMedia("(pointer: coarse)").matches) {
       const box = anchor.querySelector("input")!;
-      expect(box.getBoundingClientRect().height).toBe(26);
+      // The field is drawn at the 44px touch height; nothing is added around it.
+      expect(box.getBoundingClientRect().height).toBe(44);
       expect(box.closest(".cap-tap")!.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       expect(box.getBoundingClientRect().width).toBeCloseTo(box.closest(".cap-tap")!.parentElement!.getBoundingClientRect().width, 0);
     } else if (width === 1440 && !matchMedia("(pointer: coarse)").matches) {

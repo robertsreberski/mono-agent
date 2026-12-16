@@ -58,6 +58,9 @@ beforeEach(() => {
   })) });
 });
 afterEach(async () => { await commands.emulateColorScheme(null); });
+/** A Settings type role resolves from the design system's tokens (settings-system.css). */
+const settingsType = (element: Element, role: "page" | "title" | "body" | "help" | "meta" | "code") => getComputedStyle(element).getPropertyValue(`--settings-type-${role}`).trim();
+
 describe("compact Agent settings subscription meters", () => {
   it.each(["light", "dark"] as const)(`renders compact controls with ${touch ? "coarse touch" : "fine desktop"} input in %s`, async (theme) => {
     await commands.emulateColorScheme(theme);
@@ -79,7 +82,7 @@ describe("compact Agent settings subscription meters", () => {
     expect(accountBadge).toHaveClass("is-ok-account");
     expect(liveBadge).toHaveClass("is-ok");
     expect(getComputedStyle(accountBadge).color).toBe(getComputedStyle(liveBadge).color);
-    expect(getComputedStyle(accountBadge).fontSize).toBe("10px");
+    expect(getComputedStyle(accountBadge).fontSize).toBe(settingsType(accountBadge, "meta"));
     const codexHeading = screen.getByText("Pro 20x").closest(".settings-provider-head")!;
     expect([...codexHeading.querySelectorAll("b, .provider-usage-plan, .provider-auth-state")].map((child) => child.textContent?.trim())).toEqual(["Codex", "Pro 20x", "✓ OK"]);
     const headingItems = [...codexHeading.querySelectorAll("b, .provider-usage-plan, .provider-auth-state")];
@@ -92,8 +95,9 @@ describe("compact Agent settings subscription meters", () => {
       screen.getByRole("button", { name: "Refresh usage" }),
     ];
     for (const button of actions) {
-      expect(getComputedStyle(button).fontSize).toBe("10px");
-      expect(button.getBoundingClientRect().height).toBe(touch ? 26 : 28);
+      // Compact actions: 28px fine, 32px on touch inside a 44px slot; labelled at the help step.
+      expect(getComputedStyle(button).fontSize).toBe(settingsType(button, "help"));
+      expect(button.getBoundingClientRect().height).toBe(touch ? 32 : 28);
     }
     const headerIcons = document.querySelectorAll(".settings-header-actions .icon-button");
     expect(headerIcons).toHaveLength(touch ? 0 : 1);
@@ -162,7 +166,7 @@ describe("compact Agent settings subscription meters", () => {
     expect(screen.queryByText("Usage only")).toBeNull();
     const failed = screen.getByText(/Usage refresh failed/);
     expect(failed.closest(".settings-section-actions")).not.toBeNull();
-    expect(getComputedStyle(failed).fontSize).toBe(touch ? "11px" : "10px");
+    expect(getComputedStyle(failed).fontSize).toBe(settingsType(failed, "help"));
     if (directory) await page.screenshot({ path: `${directory}/synthetic-agent-settings-${name}-refresh-error.png` });
     // Success is one quiet line under the actions, sized like the disclosure, not a paragraph.
     mocks.refreshProviderUsage.mockResolvedValueOnce(snapshot);
@@ -170,7 +174,7 @@ describe("compact Agent settings subscription meters", () => {
     const updated = await screen.findByText(/^Updated /);
     expect(updated.tagName).toBe("SPAN");
     expect(updated.closest(".settings-section-actions")).not.toBeNull();
-    expect(getComputedStyle(updated).fontSize).toBe(touch ? "11px" : "10px");
+    expect(getComputedStyle(updated).fontSize).toBe(settingsType(updated, "help"));
     expect(updated.getAttribute("title")).toMatch(/^Fetched /);
     if (directory) await page.screenshot({ path: `${directory}/synthetic-agent-settings-${name}-refresh-done.png` });
   });

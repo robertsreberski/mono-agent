@@ -91,7 +91,7 @@ export function SettingsDiscardDialog({ count, label, leaving, cancel, discard }
   const initial = useRef<HTMLButtonElement>(null);
   return <Dialog.Root open onOpenChange={(open) => { if (!open) cancel(); }}>
     <Dialog.Portal><Dialog.Backdrop className="cap-confirm-backdrop" />
-      <Dialog.Popup className="browser-cache-confirm" role="alertdialog" initialFocus={initial}>
+      <Dialog.Popup className="settings-surface browser-cache-confirm" role="alertdialog" initialFocus={initial}>
         <Dialog.Title>Discard {count} unsaved {count === 1 ? "change" : "changes"}?</Dialog.Title>
         <Dialog.Description>{leaving ? "Leaving Capabilities discards" : "Discard"} your edits to {label}’s settings. Nothing has been saved.</Dialog.Description>
         <div className="browser-cache-actions"><button ref={initial} type="button" className="settings-button" onClick={cancel}>Keep editing</button>
@@ -158,7 +158,7 @@ export function AgentSettingsReview({ editor, label, catalog, onIssue, onExpande
   return <Dialog.Root open onOpenChange={(open) => { if (!open && !saving) back(); }} disablePointerDismissal={saving}>
     <Dialog.Portal>
       <Dialog.Backdrop className="cap-review-backdrop" />
-      <Dialog.Popup className="sheet cap-review" initialFocus={titleRef}>
+      <Dialog.Popup className="settings-surface sheet cap-review" initialFocus={titleRef}>
         <div aria-hidden="true" className="sheet-handle" />
         <header className="cap-review-head"><Dialog.Title ref={titleRef} tabIndex={-1}>{title}</Dialog.Title>
           <Dialog.Description>{result?.kind === "no-op" ? label : reconcileSetup ? `${label} · ${confirmsStored || clearsHoldOnly ? "leaves config and tokens unchanged" : "never rewrites tokens"} · no restart` : `${label} · ${undo ? "restores its config file" : "writes to its config file"}${undo ? " · applies after restart" : canRestart ? "" : " · applies on next start"}`}</Dialog.Description></header>

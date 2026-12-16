@@ -65,8 +65,9 @@ for (const width of [390, 1440]) describe(`Capabilities in console settings at $
     expect(capabilityGroup("identity-models").open).toBe(true);
     expect(capabilityGroup("tools-web").open).toBe(true);
     const summary = capabilityNode("model-routes").querySelector("summary")!;
-    expect(summary.getBoundingClientRect().height).toBeGreaterThanOrEqual(width <= 900 ? 48 : 45);
-    expect(capabilityGroup("identity-models").querySelector("summary")!.getBoundingClientRect().height).toBe(width <= 900 ? 44 : 28);
+    // Settings design system: disclosure rows follow the pointer, not the window (36px fine, 44px coarse).
+    expect(summary.getBoundingClientRect().height).toBeGreaterThanOrEqual(52);
+    expect(capabilityGroup("identity-models").querySelector("summary")!.getBoundingClientRect().height).toBe(matchMedia("(pointer: coarse)").matches ? 44 : 36);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     const telegram = await expandCapability("telegram");
     await userEvent.click(within(telegram).getByText("Manual setup"));
@@ -583,8 +584,10 @@ for (const width of [1440, 390, 901]) it(`captures tree review frames at ${width
   content.scrollTop = 0;
   await capture(width === 390 ? "07-phone-expanded" : "04-desktop-attention");
   if (width === 390) {
-    expect(within(telegram).getByLabelText("Bot credential").getBoundingClientRect().height).toBe(44);
-    expect(within(telegram).getByRole("button", { name: "Confirm Save credentials" }).getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    // A secret field is the shared Settings field: one height per pointer, the same as its submit button.
+    const control = matchMedia("(pointer: coarse)").matches ? 44 : 32;
+    expect(within(telegram).getByLabelText("Bot credential").getBoundingClientRect().height).toBe(control);
+    expect(within(telegram).getByRole("button", { name: "Confirm Save credentials" }).getBoundingClientRect().height).toBeGreaterThanOrEqual(control);
     return;
   }
   await closeGroup("channels-automation");
@@ -734,7 +737,14 @@ for (const width of [1440, 1100, 390]) it(`shows Sessions, Compaction and Runtim
   const unsetBox = within(sessions).getAllByRole("checkbox").find((box) => (box as HTMLInputElement).indeterminate)!;
   const probe = unsetBox.closest(".cap-editor")!.appendChild(document.createElement("span"));
   probe.style.color = "var(--text-muted)";
-  expect(getComputedStyle(unsetBox).accentColor).toBe(getComputedStyle(probe).color);
+  probe.style.backgroundColor = "var(--accent-strong)";
+  // The box is drawn by the Settings system: a muted outline and dash, never the accent fill.
+  expect(getComputedStyle(unsetBox).appearance).toBe("none");
+  expect(getComputedStyle(unsetBox).borderTopColor).toBe(getComputedStyle(probe).color);
+  expect(getComputedStyle(unsetBox, "::before").backgroundColor).toBe(getComputedStyle(probe).color);
+  expect(getComputedStyle(unsetBox).backgroundColor).not.toBe(getComputedStyle(probe).backgroundColor);
+  const setBox = within(sessions).getAllByRole("checkbox").find((box) => (box as HTMLInputElement).checked && !(box as HTMLInputElement).indeterminate);
+  if (setBox) expect(getComputedStyle(setBox).backgroundColor).toBe(getComputedStyle(probe).backgroundColor);
   probe.remove();
   // Budget mode selects share one width, so the fields beside them start on one edge.
   const modes = Array.from(limits.querySelectorAll<HTMLSelectElement>("select.is-mode"));

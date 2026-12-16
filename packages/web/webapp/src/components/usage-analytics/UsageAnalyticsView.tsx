@@ -102,7 +102,7 @@ function ClearQuotaHistoryDialog(props: {
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="usage-dialog-backdrop" />
-        <Dialog.Popup className="usage-confirm">
+        <Dialog.Popup className="settings-surface usage-confirm">
           <Dialog.Title>Clear quota history for {props.agentLabel}?</Dialog.Title>
           <Dialog.Description>
             Remove quota history for the activated providers on {props.agentLabel} for the configured sign-in

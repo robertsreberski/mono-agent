@@ -1,525 +1,174 @@
-.capability-report-status { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.capability-report-status p { max-width: 520px; }
-.capability-report-status strong { color: var(--text-soft); font-weight: 600; }
+/* Capabilities: the tree of groups and nodes, the field grid inside a node,
+   lists, Review and the sticky draft bar. Scale, fields, checkboxes, tokens
+   and buttons come from settings-system.css; this file only lays them out. */
+
+/* ---- 1. Status line ----------------------------------------------------- */
+.capability-report-status { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--settings-space-3); }
+.capability-report-status p { max-width: 560px; margin: 0; color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); }
+.capability-report-status strong { color: var(--text); font-weight: 600; }
 .capability-report-status button { flex: none; }
+
+/* ---- 2. Tree: groups, nodes, disclosures -------------------------------- */
 .cap-tree, .cap-nodes { display: grid; grid-template-columns: minmax(0, 1fr); }
-.cap-group ~ .cap-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.cap-group ~ .cap-group { margin-top: var(--settings-space-2); padding-top: var(--settings-space-2); border-top: 1px solid var(--line); }
 .cap-group > summary, .cap-node > summary, .cap-manual > summary, .cap-preflight > summary {
-  display: flex; gap: 6px; min-width: 0; list-style: none; cursor: pointer;
-  border-radius: 8px;
+  display: flex; gap: var(--settings-space-2); min-width: 0; list-style: none; cursor: pointer; border-radius: 8px;
 }
 :is(.cap-group, .cap-node, .cap-manual, .cap-preflight) > summary::-webkit-details-marker { display: none; }
 :is(.cap-group, .cap-node, .cap-manual, .cap-preflight) > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .cap-group > summary, .cap-node > summary { margin-inline: -8px; padding-inline: 8px; }
-.cap-group > summary { min-height: var(--settings-action-height); align-items: center; }
-.cap-group-title { margin: 0; color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: .14em; line-height: 1.3; text-transform: uppercase; }
-.cap-count { flex: none; color: var(--text-muted); font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.cap-group > summary { min-height: 36px; align-items: center; }
+.cap-group-title { margin: 0; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 700; letter-spacing: 0.08em; line-height: 1.3; text-transform: uppercase; }
+.cap-count { flex: none; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 500; font-variant-numeric: tabular-nums; }
 .cap-rollup { margin-inline-start: auto; }
 .cap-tree-chevron { flex: none; color: var(--text-muted); transition: transform 150ms ease; }
 .cap-tree details[open] > summary > .cap-tree-chevron { transform: rotate(90deg); }
-.cap-nodes { padding-block: 2px 6px; }
-.cap-node > summary { min-height: 45px; align-items: flex-start; padding-block: 6px; }
-.cap-node > summary > .cap-tree-chevron { margin-top: 2px; }
+.cap-nodes { padding-block: 2px var(--settings-space-2); }
+.cap-node > summary { min-height: 52px; align-items: flex-start; padding-block: var(--settings-space-2); }
+/* The chevron and the state word sit on the title's line. */
+.cap-node > summary > .cap-tree-chevron { margin-top: calc((var(--settings-type-title) * 1.3 - 12px) / 2); }
 .cap-node-copy { flex: 1; min-width: 0; }
-.cap-node-title, .capability-recovery h2 { display: block; margin: 0 0 2px; color: var(--text); font-size: var(--settings-item-title); font-weight: 650; line-height: 1.35; }
+.cap-node-title, .capability-recovery h2 { display: block; margin: 0 0 2px; color: var(--text); font-size: var(--settings-type-title); font-weight: 650; letter-spacing: -0.005em; line-height: 1.3; }
+.cap-node-title > .settings-chip { margin-inline-start: var(--settings-space-2); vertical-align: 1px; }
 .cap-node-copy .settings-row-note { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.cap-body > .cap-next { display: block; }
+.cap-body > .cap-next { display: block; padding-block: var(--settings-space-1) var(--settings-space-2); }
 .cap-next strong { color: var(--text); font-weight: 650; }
-.cap-tree-state { flex: none; display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; color: var(--text-muted); font-size: 10.5px; font-weight: 600; line-height: 1.35; }
+.cap-tree-state { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: calc(var(--settings-type-title) * 1.3); color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 600; line-height: 1.3; }
 .cap-tree-state i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
 .cap-tree-state.is-active { color: var(--accent); }
 .cap-tree-state:is(.is-configured, .is-checked) { color: var(--text-soft); }
 .cap-tree-state:is(.is-attention, .is-pending, .is-waiting) { color: var(--warning); }
-.cap-tree :is(.cap-group, .cap-node) > summary:hover, .cap-tree .cap-manual > summary:hover { background: var(--surface-hover); }
+@media (hover: hover) {
+  .cap-tree :is(.cap-group, .cap-node) > summary:hover, .cap-tree .cap-manual > summary:hover { background: var(--surface-hover); }
+}
 
+/* ---- 3. Field grid: label | control | aside ----------------------------- */
 /* The heading and fields use the same inset; only this hairline denotes depth. */
-.cap-body { min-width: 0; margin: 0 0 8px 5px; padding: 0 0 2px 12px; border-inline-start: 1px solid var(--line); overflow-wrap: anywhere; }
-.cap-field { min-height: 36px; display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 3px 12px; padding-block: var(--settings-row-padding); }
+.cap-body { min-width: 0; margin: 0 0 var(--settings-space-3) 5px; padding: 0 0 2px 14px; border-inline-start: 1px solid var(--line); overflow-wrap: anywhere; }
+/* A read-only fact: label and value share a first baseline. */
+.cap-field { min-height: 44px; display: grid; grid-template-columns: var(--settings-label-width) minmax(0, 1fr); align-items: baseline; align-content: center; gap: var(--settings-space-1) var(--settings-space-4); padding-block: var(--settings-row-padding); }
 .cap-field + .cap-field, .cap-manual { border-top: 1px solid var(--line); }
-.cap-field-key { color: var(--text-soft); font-size: 11px; font-weight: 650; line-height: 1.35; }
+.cap-field-key { color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 500; line-height: 1.35; }
 .cap-field-value { min-width: 0; display: grid; gap: 2px; }
-.cap-field-value code { color: var(--text-soft); font: 10px var(--font-mono); }
+.cap-field-value code { color: var(--text-muted); }
 .cap-field-control > .capability-action { grid-column: 1 / -1; min-width: 0; }
-.cap-terminal { display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); font-size: var(--settings-detail-help); font-weight: 600; line-height: 1.35; }
+.cap-terminal { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 600; line-height: 1.35; }
 .cap-terminal svg { flex: none; }
-.cap-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 4px; }
-.cap-manual > summary { min-height: var(--settings-action-height); align-items: center; color: var(--text-soft); font-size: 11px; font-weight: 650; }
-.cap-manual ol { margin: 4px 0 8px; padding-inline-start: 18px; color: var(--text-soft); font-size: var(--settings-detail-type); line-height: 1.45; }
+.cap-links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-1) var(--settings-space-4); padding-block: var(--settings-space-2); }
+.cap-links > .settings-row-note { flex-basis: 100%; margin: 0; }
+.cap-manual > summary { min-height: 40px; align-items: center; color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 600; }
+.cap-manual > summary small, .cap-editor-more > summary small { color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 500; }
+.cap-manual ol { margin: var(--settings-space-1) 0 var(--settings-space-2); padding-inline-start: 20px; color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); }
 .cap-manual li + li { margin-block-start: 6px; }
-.cap-manual pre { margin: 5px 0 0; padding: 8px 10px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 8px; font-size: 10.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cap-manual pre { margin: 6px 0 0; padding: 8px 10px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 8px; font-size: var(--settings-type-code); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cap-manual code { font-family: var(--font-mono); }
-.cap-manual .settings-row-note + .settings-row-note { margin-top: 4px; }
-.cap-guide-link { color: var(--accent); font-weight: 650; }
-.cap-preflight { color: var(--text-soft); font-size: var(--settings-detail-type); }
-.cap-preflight > summary { min-height: var(--settings-action-height); align-items: center; }
-.capability-recovery { border-top: 1px solid var(--line); padding-top: 12px; }
-.cap-tree .capability-action h4 { margin: 0; color: var(--text-soft); font-size: var(--settings-detail-type); font-weight: 650; }
-.cap-tree .capability-choice { font-size: var(--settings-detail-type); line-height: 1.45; }
-.cap-tree .capability-action, .capability-recovery .capability-action { font-size: var(--settings-detail-type); }
-.cap-tree .capability-action pre, .capability-recovery .capability-action pre { margin: 6px 0; padding: 8px 10px; font-size: 10.5px; }
+.cap-manual .settings-row-note + .settings-row-note { margin-top: var(--settings-space-1); }
+.cap-guide-link { color: var(--accent); font-weight: 600; }
+.cap-preflight { color: var(--text-soft); font-size: var(--settings-type-body); }
+.cap-preflight > summary { min-height: 40px; align-items: center; }
+.capability-recovery { border-top: 1px solid var(--line); padding-top: var(--settings-space-4); }
+.cap-tree .capability-action h4 { margin: 0; color: var(--text); font-size: var(--settings-type-body); font-weight: 650; }
+.cap-tree .capability-action, .capability-recovery .capability-action { color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); }
+.cap-tree .capability-action pre, .capability-recovery .capability-action pre { margin: 6px 0; padding: 8px 10px; }
 
-@media (hover: none), (pointer: coarse), (max-width: 900px) {
-  .cap-group > summary, .cap-guide-link { min-height: var(--settings-hit-height); }
-  .cap-node > summary { min-height: calc(var(--settings-hit-height) + 4px); }
-  .cap-guide-link { display: inline-flex; align-items: center; }
-}
-@media (max-width: 900px) {
-  /* Stacked capability controls use the same compact touch metrics as Settings. */
-  .settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) {
-    --settings-field-height: var(--settings-hit-height);
-    --settings-field-radius: 12px;
-    --settings-field-type: 16px;
-    --settings-action-height: var(--settings-hit-height);
-    --settings-action-type: 11px;
-    --settings-action-padding: 12px;
-    --settings-action-radius: 9px;
-    --settings-row-padding: 10px;
-  }
-  .capability-report-status { flex-direction: column; }
-  .cap-group ~ .cap-group { margin-top: 0; padding-top: 0; }
-  .cap-node-copy .settings-row-note { white-space: normal; }
-  .cap-tree-state { font-size: 11px; }
-  .cap-field { grid-template-columns: minmax(0, 1fr); }
-  .cap-links .settings-related-link { min-height: var(--settings-hit-height); }
-  .cap-field-key { color: var(--text-muted); font-size: 10.5px; font-weight: 600; }
-}
-@media (prefers-reduced-motion: reduce) { .cap-tree-chevron { transition: none; } }
-
-/* Authored settings use one drawn height, independently of the 44px hit area.
-   Keep this scope off legacy capability actions and the conversation picker. */
-.cap-editor {
-  --cap-drawn-height: var(--settings-compact-action-height);
-  --cap-control-row: var(--cap-drawn-height);
-  display: grid; min-width: 0; gap: 12px;
-}
+/* An authored setting. The label is centred on the first control line. */
+.cap-editor { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--settings-space-4); }
 .cap-editor .settings-section-summary, .cap-editor .settings-row-note { margin: 0; }
-.cap-node-title > .settings-chip { margin-inline-start: 6px; vertical-align: 1px; }
-.cap-node-title > .settings-chip.is-danger, .cap-error { color: var(--danger); }
-.cap-editor-field.cap-field { grid-template-columns: minmax(100px, 132px) minmax(0, 1fr) auto; align-items: start; position: relative; }
-.cap-editor-field.is-dirty::before { content: ""; position: absolute; inset-inline-start: -16px; top: calc(var(--settings-row-padding) + (var(--cap-control-row) - 7px) / 2); width: 7px; height: 7px; border-radius: 100%; background: var(--warning); box-shadow: 0 0 0 2px var(--panel); }
-.cap-editor-field .cap-field-key { min-height: var(--cap-control-row); display: flex; align-items: center; }
-.cap-edit { min-width: 0; display: grid; gap: 4px; }
-.cap-edit-line { min-width: 0; min-height: var(--cap-control-row); display: flex; flex-wrap: wrap; align-items: center; gap: 7px 8px; color: var(--text-muted); font-size: 11px; }
-.cap-field-aside { min-height: var(--cap-control-row); display: flex; align-items: center; justify-content: flex-end; color: var(--text-muted); font-size: 11px; }
+.cap-error { color: var(--danger); }
+.cap-editor-field.cap-field { grid-template-columns: var(--settings-label-width) minmax(0, 1fr) auto; align-items: start; position: relative; }
+.cap-editor-field .cap-field-key, .cap-field-aside { min-height: var(--settings-control-height); display: flex; align-items: center; }
+.cap-edit { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.cap-edit-line { min-width: 0; min-height: var(--settings-control-height); display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2); color: var(--text-muted); font-size: var(--settings-type-help); }
+.cap-field-aside { justify-content: flex-end; color: var(--text-muted); font-size: var(--settings-type-help); }
+/* Dirty: one amber dot in the gutter, at the label's line. */
+.cap-editor-field.is-dirty::before, .cap-v2-cell[data-dirty] > :is(label:not(.cap-tap), strong)::before, .cap-list li[data-dirty]::before, .cap-web-chain[data-dirty]::before {
+  content: ""; position: absolute; inset-inline-start: -18px; top: calc(var(--settings-row-padding) + (var(--settings-control-height) - 7px) / 2); width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--panel);
+}
+.cap-list li[data-dirty]::before { top: calc((max(44px, var(--settings-control-height)) - 7px) / 2); }
+.cap-web-chain[data-dirty]::before { top: calc(var(--settings-row-padding) + (28px - 7px) / 2); }
 .cap-editor .cap-tap { position: relative; display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
 .cap-editor .cap-text-wrap { width: min(100%, 300px); }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"], [data-leaf="subagents"]) .cap-editor :is(.cap-drawn, .model-selector__trigger) {
-  box-sizing: border-box; position: relative; height: var(--cap-drawn-height); min-height: var(--cap-drawn-height); max-height: var(--cap-drawn-height);
-}
-.cap-editor :is(.cap-input, .cap-select) {
-  background: var(--surface-subtle); color: var(--text); border: 1px solid var(--line-strong); min-width: 0; max-width: 100%;
-  font: inherit; font-size: var(--settings-field-type); border-radius: var(--settings-action-radius); padding-inline: 8px;
-}
-.cap-editor .cap-input { width: 100%; }
-.cap-editor .cap-select { appearance: none; padding-inline-end: 24px; min-width: 96px; }
+.cap-select-chevron { position: absolute; inset-inline-end: 8px; color: var(--text-muted); pointer-events: none; }
 /* Budget mode selects share one width so the number fields beside them line up. */
-.cap-editor .cap-select.is-mode { width: 172px; }
-.cap-select-chevron { position: absolute; inset-inline-end: 7px; color: var(--text-muted); pointer-events: none; }
-.cap-editor input.is-number { width: 76px; font-variant-numeric: tabular-nums; }
-.cap-editor input.is-narrow { width: 48px; text-align: center; }
-.cap-editor :is(input, select):disabled { opacity: .63; }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .model-selector__trigger:disabled { opacity: .63; }
-.cap-editor [aria-invalid="true"] { border-color: var(--danger); }
-.cap-checkbox { gap: 7px; min-height: var(--cap-drawn-height); color: var(--text-soft); cursor: pointer; }
-.cap-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-/* Not set is neutral; only an explicit On uses the accent. */
-.cap-checkbox input:indeterminate { accent-color: var(--text-muted); }
+.cap-editor .cap-select { min-width: 104px; }
+.cap-editor .cap-select.is-mode { width: 184px; }
 .cap-editor-note > div { margin-block: 2px; }
 .cap-editor-note:empty { display: none; }
-.cap-revert { margin-inline-start: 6px; padding: 0; min-height: 0; background: none; border: 0; font: inherit; font-weight: 650; color: var(--accent); cursor: pointer; }
-.cap-revert:disabled { opacity: .63; cursor: default; }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-edit-line .model-selector__trigger { width: min(100%, 300px); }
+.cap-editor-note b { color: var(--text-soft); font-weight: 600; }
+/* Above the next row, so its touch band is not covered by that row's box. */
+.cap-revert { position: relative; z-index: 1; margin-inline-start: 6px; padding: 0; min-height: 0; color: var(--accent); background: none; border: 0; border-radius: 4px; font: inherit; font-weight: 600; cursor: pointer; }
+.cap-revert:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
+.cap-revert:disabled { opacity: 0.6; cursor: default; }
+.cap-editor .cap-edit-line .model-selector__trigger, .cap-v2 .model-selector__trigger { width: min(100%, 300px); }
 .model-selector__effort-value.is-provider-default { color: var(--text-muted); background: transparent; padding-inline: 0; }
-.cap-editor-more > summary small { color: var(--text-muted); }
+.model-selector__model-name.is-retained { font-family: var(--font-mono); }
 .cap-editor-more > .cap-field:first-of-type { border-top: 0; }
-.cap-route-editor { display: grid; gap: 6px; width: 100%; container: cap-routes / inline-size; }
-.cap-routes { margin: 0; padding: 0; display: grid; gap: 6px; list-style: none; }
-.cap-route { display: grid; grid-template-columns: 12px minmax(0, 280px) max-content max-content; justify-content: start; align-items: center; gap: 6px; }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-edit-line .cap-route .model-selector__trigger { width: 100%; }
-.cap-route > .cap-error { grid-column: 2 / -1; }
-.cap-route-index { text-align: right; color: var(--text-muted); }
-.cap-route .cap-attempts { inline-size: 100px; gap: 6px; justify-self: start; white-space: nowrap; }
+/* Icon-only row actions are square. */
+.cap-editor .cap-route-actions > button { position: relative; width: var(--settings-control-height); padding: 0; }
 .cap-route-actions { display: flex; gap: 2px; }
-/* Beat the Settings workspace's text-button padding regardless of import order. */
-.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"], [data-leaf="subagents"]) .cap-editor .cap-route-actions > button {
-  width: var(--cap-drawn-height); padding: 0; justify-content: center;
-}
 .cap-route-actions svg { flex: none; }
 .cap-route-actions [data-move="-1"] svg { transform: rotate(180deg); }
+
+/* Fallback routes: order, model, attempts, actions. */
+.cap-route-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-space-2); width: 100%; container: cap-routes / inline-size; }
+.cap-routes { margin: 0; padding: 0; display: grid; gap: var(--settings-space-2); list-style: none; }
+.cap-route { display: grid; grid-template-columns: 12px minmax(0, 280px) max-content max-content; justify-content: start; align-items: center; gap: var(--settings-space-2); }
+.cap-editor .cap-edit-line .cap-route .model-selector__trigger { width: 100%; }
+.cap-route > .cap-error { grid-column: 2 / -1; }
+.cap-route-index { text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.cap-route .cap-attempts { gap: var(--settings-space-2); justify-self: start; white-space: nowrap; }
 /* Align the ghost button's label, not its padding box, with the pickers. */
-.cap-route-add { justify-self: start; margin-inline-start: calc(-1 * var(--settings-action-padding)); }
-.cap-removed { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
-.cap-savebar-dock { position: sticky; bottom: 12px; z-index: 3; margin-top: 4px; }
-/* Fade the scrolled content behind the card, not on top of its border or shadow. */
-.cap-savebar-dock::before {
-  content: ""; position: absolute; inset: -22px 0 -12px; z-index: -1;
-  background: linear-gradient(to bottom, transparent, var(--panel) 15px); pointer-events: none;
+.cap-route-add { justify-self: start; margin-inline-start: calc(-1 * var(--settings-space-3)); }
+.cap-removed { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-2); overflow-wrap: anywhere; }
+@container settings (min-width: 701px) {
+  /* The order number hangs in the gutter so pickers share the field's left edge. */
+  .cap-routes { margin-inline-start: -20px; }
+  .cap-removed { margin-inline-start: 20px; }
 }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-savebar { position: relative; background: var(--surface-raised); border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
-.cap-savebar .settings-savebar-text { min-width: 0; }
-.cap-restart-link { font-size: 11px; color: var(--accent); font-weight: 650; }
-.cap-recovery { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 12px; }
-.cap-recovery > :is(h2,p) { grid-column: 1; }
-.cap-recovery > button { grid-column: 2; grid-row: 1 / span 2; }
-.cap-reconcile.settings-notice { display: block; }
-.cap-reconcile strong { color: var(--text); font-weight: 650; }
-.cap-reconcile p { margin: 5px 0; color: var(--text-soft); overflow-wrap: anywhere; }
-.cap-confirm-backdrop, .cap-review-backdrop { position: fixed; inset: 0; z-index: 109; background: rgba(7, 10, 8, .42); backdrop-filter: blur(6px); }
-.cap-confirm-backdrop { z-index: 110; }
-.cap-review.sheet { position: fixed; inset: auto 0 0; z-index: 110; gap: 0; padding: 10px 0 0; overflow: hidden; max-height: calc(var(--app-viewport-height, 100dvh) * .92); }
-.cap-review > .sheet-handle { margin-bottom: 10px; }
-.cap-review-head { flex: none; padding: 0 20px 12px; border-bottom: 1px solid var(--line); }
-.cap-review-head h2 { margin: 0 0 3px; font-size: 14px; }
-.cap-review-head h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
-.cap-review-head p { margin: 0; color: var(--text-muted); font-size: 11px; }
-.cap-review-body { min-height: 0; overflow-y: auto; padding: 14px 20px 16px; font-size: 12px; line-height: 1.45; display: grid; gap: 12px; }
-.cap-review-body p { margin: 0; }
-.cap-review-group h3 { margin: 0; color: var(--text-muted); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
-.cap-change { display: grid; grid-template-columns: 116px minmax(0, 1fr); padding: 7px 0; gap: 3px 10px; overflow-wrap: anywhere; }
-.cap-change + .cap-change { border-top: 1px solid var(--line); }
-.cap-diff-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; }
-.cap-before { color: var(--text-muted); font-weight: 400; }
-.cap-change > div:first-child, .cap-undo-facts dt { color: var(--text-soft); font-size: 11px; font-weight: 650; }
-.cap-blocked ul { list-style: none; padding: 0; color: var(--text-soft); }
-.cap-blocked li + li { margin-top: 6px; }
-.cap-blocked button { text-decoration: underline; }
-.cap-review-routes { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-.cap-change .cap-review-routes + .cap-review-routes, .cap-change div + .cap-review-routes { margin-top: 6px; }
-.cap-review-routes li { display: grid; gap: 3px; padding: 8px 10px; background: var(--surface-subtle); border-radius: 8px; }
-.cap-review-routes b { color: var(--text-soft); font-size: 11px; }
-.cap-review-routes .cap-diff-line { align-items: center; }
-.cap-save-details { color: var(--text-soft); }
-.cap-save-details summary { cursor: pointer; font-weight: 600; padding-block: 8px; }
-.cap-save-details p + p { margin-top: 6px; }
-.cap-review .cap-effect { margin-top: 4px; color: var(--text-soft); font-size: 11px; }
-.cap-effect::before { content: ""; display: inline-block; vertical-align: 1px; width: 6px; height: 6px; margin-inline-end: 7px; border-radius: 50%; background: var(--warning); }
-.cap-review-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px calc(13px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
-.cap-undo-facts { margin: 0; display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 7px; }
-.cap-undo-facts dd { margin: 0; }
-@media (min-width: 901px) {
-  .cap-review.sheet { inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); padding-top: 18px; }
-  .cap-review > .sheet-handle { display: none; }
-}
-@media (width > 1050px) {
-  .cap-routes { margin-inline-start: -18px; }
-  .cap-removed { margin-inline-start: 18px; }
-}
-@media (max-width: 1050px) {
-  .cap-editor-field.cap-field { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
-  .cap-editor-field > .cap-edit { grid-column: 1 / -1; grid-row: 2; }
-  .cap-editor-field > .cap-field-aside { grid-column: 2; grid-row: 1; }
-}
-/* The route row needs about 440px of its own column, whatever the window width. */
-@container cap-routes (max-width: 440px) {
+/* The route row needs about 480px of its own column, whatever the window width. */
+@container cap-routes (max-width: 480px) {
   .cap-route { grid-template-columns: 12px minmax(0, 1fr) max-content; }
   .cap-route > .model-selector__trigger { grid-area: 1 / 2 / 2 / -1; }
   .cap-route .cap-attempts { grid-area: 2 / 2; }
   .cap-route-actions { grid-area: 2 / 3; }
 }
-@media (max-width: 560px) {
-  .cap-editor .cap-text-wrap, .settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-edit-line .model-selector__trigger { width: 100%; }
-  .cap-save-details summary { padding-block: 13px; }
-  .cap-review .cap-change { grid-template-columns: minmax(0, 1fr); }
-  .cap-review-actions > button { flex: 1; min-height: 44px; }
-  .cap-savebar .settings-savebar-text { line-height: 1.35; }
-  .cap-savebar .cap-restart-link { max-width: 100%; }
-}
-@media (hover: none), (pointer: coarse) {
-  .cap-editor { --cap-drawn-height: var(--settings-chip-height); --cap-control-row: var(--settings-hit-height); }
-  .cap-editor .cap-edit-line, .cap-editor .cap-route, .cap-editor .cap-routes { row-gap: calc(var(--cap-control-row) - var(--cap-drawn-height) + 2px); }
-  .cap-editor .cap-editor-field { row-gap: 2px; }
-  /* 16px touch type needs wider mode selects and number fields ("Adaptive"). */
-  .cap-editor .cap-select.is-mode { width: 212px; }
-  .cap-editor input.is-number { width: 96px; }
-  .cap-editor .cap-tap { min-width: var(--settings-hit-height); }
-  .cap-editor .cap-tap::after, .cap-editor :is(button.cap-drawn, .model-selector__trigger)::after { content: ""; position: absolute; inset: var(--settings-chip-hit-inset) 0; }
-  .cap-editor .cap-tap::after { inset-block: calc((var(--cap-drawn-height) - var(--cap-control-row)) / 2); }
-  .cap-editor .cap-checkbox { min-height: var(--cap-control-row); }
-  .cap-editor .cap-checkbox::after { display: none; }
-  .cap-editor :is(.cap-attempts, .cap-input.is-narrow) { min-width: var(--settings-hit-height); }
-  .cap-editor .cap-route-actions { gap: calc(var(--settings-hit-height) - var(--cap-drawn-height) + 2px); padding-inline: calc((var(--settings-hit-height) - var(--cap-drawn-height)) / 2); }
-  .cap-editor .cap-route-actions > button { min-width: var(--cap-drawn-height); }
-  /* A centered 44px box measures from the hit area, not the button's padding box. */
-  .cap-editor .cap-route-actions > button::after {
-    inset: 50% auto auto 50%; width: var(--settings-hit-height); height: var(--settings-hit-height); transform: translate(-50%, -50%);
-  }
-  .cap-editor .cap-editor-note { padding-top: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-  .cap-editor .cap-revert { position: relative; }
-  .cap-editor .cap-revert::after { content: ""; position: absolute; inset: -14px -8px; }
-  .cap-editor .cap-route-add { padding-block: 10px; }
-  .cap-editor .cap-recovery { min-height: var(--cap-control-row); }
-  .cap-editor .cap-savebar { min-height: var(--cap-control-row); }
-  .cap-restart-link { display: inline-flex; align-items: center; min-height: var(--cap-control-row); }
-}
 
-.model-selector__model-name.is-retained { font-family: var(--font-mono); }
-.cap-save-branches { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 560px) {
-  .cap-save-branches { display: none; }
-  .settings-page .cap-savebar.is-saved { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
-  .cap-savebar.is-saved .settings-savebar-text { flex-basis: 100%; }
-}
-
-.cap-restart-cost { margin: 0; padding: 10px 20px; color: var(--text-soft); font-size: 12px; line-height: 1.45; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-.cap-restart-cost > span { display: block; margin-top: 4px; text-indent: 0; }
-.cap-restart-cost.is-warning { padding-inline-start: 32px; text-indent: -12px; }
-.cap-restart-cost.is-warning strong { color: var(--text); }
-.cap-review-actions.has-restart > :first-child { margin-inline-end: auto; }
-.cap-review-actions .settings-button.is-primary:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-strong); filter: brightness(1.06); }
-.managed-settings-status dl, .managed-settings-status dd { margin: 0; }
-.managed-settings-status dl { border-top: 1px solid var(--line); }
-.managed-settings-status dl .settings-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); justify-content: normal; }
-.managed-settings-status dt { color: var(--text-soft); font-size: 11px; font-weight: 600; }
-.managed-settings-status dd { color: var(--text); font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); text-align: start; }
-.managed-settings-status dd small { color: var(--text-muted); font-size: var(--settings-detail-help, 10.5px); font-weight: 500; margin-inline-start: .4em; }
-.cap-restart-cost.is-warning::before, .managed-settings-status dd[data-state]::before { content: ""; display: inline-block; vertical-align: 2px; margin-inline-end: 6px; width: 6px; height: 6px; background: var(--warning); border-radius: 50%; }
-.managed-settings-status dd:is([data-state="not_requested"], [data-state="not_done"])::before { display: none; }
-.managed-settings-status dd:is([data-state="committed"], [data-state="accepted"], [data-state="waiting"], [data-state="verified"])::before { background: var(--accent); }
-.managed-settings-status dd[data-state="not_running"] { color: var(--danger); }
-.managed-settings-status dd[data-state="not_running"]::before { background: var(--danger); }
-.managed-settings-status dd:is([data-state="refused"], [data-state="unknown"], [data-state="not_confirmed"]) { color: var(--warning); }
-@media (max-width: 600px) {
-  .cap-review-actions.has-restart { display: grid; grid-template-columns: 1fr 1fr; }
-  .cap-review-actions.has-restart > :first-child { margin-inline-end: 0; }
-  .cap-save-restart { grid-column: 1 / -1; grid-row: 1; }
-  .managed-settings-status dl .settings-row { grid-template-columns: 1fr; gap: 2px; }
-}
-
-/* Negotiated delegation, tools and sandbox controls. Same metrics as the B1a fields above:
-   controls take .cap-drawn/.cap-input/.cap-select, so height, hit band and touch type come from .cap-editor. */
-.cap-v2 { min-width: 0; display: grid; }
+/* ---- 4. Negotiated settings: cells, lists, composed controls ------------ */
+.cap-v2 { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .cap-v2 > * + *, .cap-v2-cell + .cap-v2-cell { border-top: 1px solid var(--line); }
-.cap-v2-cell { position: relative; min-width: 0; min-height: 36px; display: grid; grid-template-columns: minmax(100px, 132px) minmax(0, 1fr) auto; align-items: start; gap: 3px 12px; padding-block: var(--settings-row-padding); color: var(--text-muted); font-size: 11px; }
-.cap-v2-cell > label:not(.cap-tap), .cap-v2-cell > strong { min-height: var(--cap-control-row); display: flex; align-items: center; color: var(--text-soft); font-size: 11px; font-weight: 650; line-height: 1.35; }
-.cap-v2-cell > div:not(.cap-tokens) { min-width: 0; display: grid; justify-items: start; gap: 4px; }
+.cap-v2-cell { position: relative; min-width: 0; min-height: 44px; display: grid; grid-template-columns: var(--settings-label-width) minmax(0, 1fr) auto; align-items: start; gap: var(--settings-space-1) var(--settings-space-4); padding-block: var(--settings-row-padding); color: var(--text-muted); font-size: var(--settings-type-help); }
+.cap-v2-cell > label:not(.cap-tap), .cap-v2-cell > strong { min-height: var(--settings-control-height); display: flex; align-items: center; color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 500; line-height: 1.35; }
+.cap-v2-cell > div:not(.cap-tokens) { min-width: 0; display: grid; justify-items: start; gap: 6px; }
 .cap-v2-cell > div > p { margin: 0; }
-.cap-v2-cell > div > .cap-tap:has(> select) { justify-self: start; }
-.cap-v2-cell > .cap-tap { justify-self: start; }
-.cap-v2-cell > :is(.cap-revert, .cap-v2-aside) { min-height: var(--cap-control-row); display: flex; align-items: center; margin: 0; font-size: 11px; }
-.cap-v2-cell[data-dirty] > :is(label:not(.cap-tap), strong)::before { content: ""; position: absolute; inset-inline-start: -16px; top: calc(var(--settings-row-padding) + (var(--cap-control-row) - 7px) / 2); width: 7px; height: 7px; border-radius: 100%; background: var(--warning); box-shadow: 0 0 0 2px var(--panel); }
-.cap-v2 textarea { box-sizing: border-box; width: 100%; min-height: 58px; padding: 6px 8px; color: var(--text); background: var(--surface-subtle); border: 1px solid var(--line-strong); border-radius: var(--settings-action-radius); font: inherit; font-size: var(--settings-field-type); line-height: 1.45; resize: vertical; }
+.cap-v2-cell > div > .cap-tap:has(> select), .cap-v2-cell > .cap-tap { justify-self: start; }
+.cap-v2-cell > :is(.cap-revert, .cap-v2-aside) { min-height: var(--settings-control-height); display: flex; align-items: center; margin: 0; font-size: var(--settings-type-help); }
+.cap-v2-cell > div.cap-v2-aside { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--settings-space-1); }
+.cap-v2-cell > div.cap-v2-aside > .cap-revert { margin: 0; }
+.cap-v2-cell > div.cap-composed-controls { display: flex; }
+.cap-v2 .settings-textarea { width: 100%; }
 .cap-v2 :is(p, small) { overflow-wrap: anywhere; }
 .cap-v2-reason strong { color: var(--text-soft); font-weight: 650; }
 .cap-v2-reason button { margin-left: 6px; }
+.cap-v2-reason > .cap-revert { margin-inline-start: 0; }
 .cap-v2 > .cap-v2-advanced { padding: 0; }
+.cap-v2 .cap-duration { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2); }
+.cap-v2 .cap-duration .cap-text-wrap { width: 7em; }
+.cap-composed-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2); }
+.cap-composed-controls .cap-text-wrap:has(.cap-clock) { width: 76px; }
+.cap-composed-controls .cap-text-wrap:has(.cap-zone) { width: 148px; }
+.cap-channel-id { font-family: var(--font-mono, monospace); }
+.cap-fixed-cell { align-self: center; }
+.cap-item-body .cap-v2-cell:has(.cap-fixed-cell) { align-items: baseline; }
+.cap-channel-terminal { align-items: baseline; }
 /* In effect */
-.cap-live { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); }
+.cap-live { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: var(--settings-type-body); font-weight: 600; }
 .cap-live i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); }
 .cap-live[data-effect="off"], .cap-live[data-effect="unsafe-host-process"] { color: var(--warning); }
 .cap-live[data-effect="blocked"] { color: var(--danger); }
 .cap-live:is([data-effect="off"], [data-effect="unsafe-host-process"], [data-effect="blocked"]) i { background: currentColor; }
 .cap-live[data-effect="unprobed"] i { background: var(--text-muted); }
-/* Row lists */
-.cap-list { min-width: 0; display: grid; padding-block: var(--settings-row-padding); }
-.cap-list > header { min-height: 24px; display: flex; align-items: center; gap: 6px; }
-.cap-list > header strong { color: var(--text-soft); font-size: 11px; font-weight: 650; }
-.cap-list > header small { margin-inline-start: 4px; color: var(--text-muted); font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.cap-list > header .settings-row-note { margin-inline-start: auto; }
-.cap-list ul, .cap-list ol, .cap-effects ul { margin: 0; padding: 0; list-style: none; }
-.cap-list li { min-width: 0; }
-.cap-list li + li { border-top: 1px solid var(--line); }
-.cap-item-row { min-height: 36px; display: grid; grid-template-columns: 132px minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; color: var(--text-muted); font-size: 11px; }
-.cap-item-id { min-width: 0; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-item-title); font-weight: 650; line-height: 1.35; }
-.settings-page:is([data-leaf="capabilities"], [data-leaf="providers"], [data-leaf="subagents"]) .cap-editor .cap-item-id > button { min-height: var(--cap-control-row); max-width: 100%; gap: 6px; padding: 0; color: inherit; background: none; border: 0; font-size: var(--settings-item-title); font-weight: 650; text-align: left; white-space: normal; }
-.cap-item-id small { width: 12px; flex: none; color: var(--text-muted); font-size: 11px; font-weight: 400; text-align: right; }
-.cap-item-id small:empty { display: none; }
-.cap-item-summary { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-value-type); font-weight: var(--settings-value-weight); }
-.cap-item-summary small { color: var(--text-muted); font-size: 11px; font-weight: 400; }
-.cap-editor .cap-item-summary :is(.cap-input, .cap-select, .model-selector__trigger) { font-weight: 400; }
-/* Flat rows carry their one or two controls in the summary; the label stays for assistive tech only. */
-.cap-item-summary .cap-v2-cell { display: contents; }
-.cap-item-summary .cap-v2-cell > label:not(.cap-tap) { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.cap-item-summary .cap-text-wrap { width: 240px; }
-.cap-item-state { color: var(--warning); font-size: 10.5px; font-weight: 600; white-space: nowrap; }
-.cap-list .cap-item-reason { margin: -2px 0 8px 144px; }
-.cap-item-actions { align-items: center; justify-content: flex-end; }
-.cap-item-body { margin: 0 0 8px 5px; padding-left: 12px; border-left: 1px solid var(--line); }
-.cap-item-row[data-open] .cap-item-id svg { rotate: 90deg; }
-.cap-item-row.is-removed { color: var(--text-muted); }
-.cap-list > .cap-add-trigger { justify-self: start; margin-inline-start: calc(-1 * var(--settings-action-padding)); }
-/* Token lists */
-.cap-tokens { max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.cap-tokens > p { flex: 1 0 100%; margin: 0; }
-.cap-token { box-sizing: border-box; height: var(--cap-drawn-height); min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 8px; color: var(--text); background: var(--surface-subtle); border: 1px solid var(--line-strong); border-radius: var(--settings-action-radius); font-size: 11px; font-weight: 600; }
-.cap-token code { min-width: 0; overflow-wrap: anywhere; font: 500 10.5px var(--font-mono); }
-.cap-token small { margin-inline-start: 4px; color: var(--text-muted); font-size: 10px; font-weight: 500; white-space: nowrap; }
-.cap-token.is-retained { background: transparent; border-style: dashed; }
-.cap-token-remove { position: relative; width: 20px; height: 20px; flex: none; display: grid; place-items: center; padding: 0; color: var(--text-muted); background: none; border: 0; border-radius: 6px; cursor: pointer; }
-.cap-token-remove:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
-.cap-editor .cap-select.is-add { width: 132px; color: var(--text-soft); background: transparent; border-style: dashed; }
-.cap-token-entry { min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
-.cap-token-entry .cap-text-wrap { width: 168px; }
-/* Review */
-.cap-effects { display: grid; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.cap-effects header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
-.cap-effects h3 { margin: 0; color: var(--text); font-size: 12px; font-weight: 650; }
-.cap-effects header span { color: var(--text-muted); font-size: 11px; }
-.cap-effect-category { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 2px 10px; }
-.cap-effect-category h4 { margin: 0; padding-top: 1px; color: var(--text-soft); font-size: 11px; font-weight: 650; line-height: 1.4; }
-.cap-effect-category ul { display: grid; gap: 6px; }
-.cap-effect-category li { position: relative; padding-left: 13px; color: var(--text-soft); font-size: 11.5px; line-height: 1.45; }
-.cap-effect-category li::before { content: ""; position: absolute; left: 0; top: .55em; width: 6px; height: 6px; background: var(--warning); border-radius: 50%; }
-.cap-effect-category li strong { color: var(--text); font-weight: 650; }
-.cap-effect-category small { color: var(--text-muted); font-size: 10.5px; white-space: nowrap; }
-/* Keep the forecast's intrinsic height when the other grid rows overflow. */
-.cap-review .cap-effective { grid-template-columns: 116px minmax(0, 1fr); gap: 3px 10px; min-height: auto; padding-block: 0 12px; border-bottom: 1px solid var(--line); }
-.cap-review .cap-effective > strong { min-height: 0; }
-.cap-change :is(ol, small) { margin: 0; overflow-wrap: anywhere; }
-.cap-change ol { padding-left: 0; list-style: none; }
-.cap-change code { font: 500 11px var(--font-mono); }
-@media (max-width: 1050px) {
-  .cap-v2-cell { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
-  .cap-v2-cell > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
-  .cap-v2-cell > :nth-child(3) { grid-column: 2; grid-row: 1; }
-  .cap-v2-cell > div:not(.cap-tokens) { justify-items: stretch; }
-  .cap-item-row { grid-template-columns: minmax(0, 1fr) auto auto; }
-  .cap-item-row > .cap-item-summary { grid-column: 1 / -1; grid-row: 2; padding-bottom: 8px; }
-  .cap-list .cap-item-reason { margin-inline-start: 0; }
-  .cap-list > header { flex-wrap: wrap; row-gap: 0; }
-  .cap-list > header .settings-row-note { flex-basis: 100%; margin-inline-start: 0; }
-}
-@media (max-width: 900px) {
-  .cap-v2-cell > label:not(.cap-tap), .cap-v2-cell > strong { color: var(--text-muted); font-size: 10.5px; font-weight: 600; }
-}
-@media (max-width: 560px) {
-  .cap-effect-category, .cap-review .cap-effective { grid-template-columns: minmax(0, 1fr); }
-  .cap-tokens { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .cap-token { height: auto; min-height: var(--settings-hit-height); justify-content: space-between; padding: 0; background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: 13px; }
-  .cap-token code { font-size: 12px; }
-  .cap-token small { margin-inline-start: auto; }
-  .cap-token-remove { width: var(--settings-hit-height); height: var(--settings-hit-height); }
-  .cap-tokens > .cap-tap, .cap-editor .cap-select.is-add, .cap-token-entry { width: 100%; }
-  .cap-token-entry .cap-text-wrap, .cap-item-summary .cap-text-wrap { flex: 1; width: auto; }
-  .cap-item-body { margin-inline-start: 0; padding-left: 10px; }
-}
-@media (hover: none), (pointer: coarse) {
-  /* Room for the 44px bands: around the add control of a token list, and between a row's actions and its controls. */
-  .cap-tokens > :is(.cap-tap, .cap-token-entry) { margin-block: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-  .cap-v2-cell > div > .cap-tap + .cap-tokens { margin-top: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-  .cap-item-row > :is(.cap-item-id, .cap-item-actions) { min-height: var(--settings-hit-height); }
-  .cap-list > .cap-add-trigger { margin-block: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-  .cap-item-row > .cap-item-summary:has(.cap-tap) { row-gap: calc(var(--cap-control-row) - var(--cap-drawn-height) + 2px); padding-block: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-}
-
-.cap-v2-cell > div.cap-v2-aside { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.cap-v2-cell > div.cap-v2-aside > .cap-revert { margin: 0; }
-.cap-v2 .cap-duration { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.cap-v2 .cap-duration .cap-text-wrap { width: 7em; }
-.cap-item-summary .cap-flat-control { display: grid; min-width: 0; }
-.cap-v2 .model-selector__trigger { width: min(100%, 300px); }
-.cap-item-summary .cap-flat-control:has(> .model-selector__trigger) { width: 240px; }
-.cap-item-summary .cap-flat-control:has(> .settings-row-note) { display: contents; }
-.cap-item-summary .settings-row-note { order: 1; flex-basis: 100%; font-weight: 400; }
-.cap-item-row:has(.cap-item-summary .settings-row-note) { align-items: start; }
-.cap-item-row:has(.cap-item-summary .settings-row-note) > .cap-item-summary { padding-block: 4px; }
-.cap-item-row:has(.cap-item-summary .settings-row-note) > :is(.cap-item-id, .cap-item-state, .cap-item-actions) { min-height: 36px; display: flex; align-items: center; }
-@media (max-width: 560px) {
-  .cap-item-summary .cap-flat-control:has(> .model-selector__trigger) { flex: 1 1 0; width: auto; }
-  .cap-v2 .model-selector__trigger { width: 100%; }
-  .cap-item-summary:has(.model-selector__trigger) .cap-text-wrap { flex-basis: 100%; }
-}
-
-.cap-list > :is(ul, ol) > li { position: relative; }
-.cap-list li[data-dirty]::before { content: ""; position: absolute; inset-inline-start: -16px; top: calc((max(36px, var(--cap-control-row)) - 7px) / 2); width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--panel); }
-.cap-row-diff small { display: block; color: var(--text-muted); }
-.cap-list-diff { margin: 0; padding: 0; list-style: none; }
-@media (hover: none), (pointer: coarse) {
-  .cap-item-row:has(.cap-item-summary .settings-row-note) > .cap-item-summary { padding-block: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-  .cap-item-row:has(.cap-item-summary .settings-row-note) > :is(.cap-item-id, .cap-item-state, .cap-item-actions) { min-height: var(--settings-hit-height); }
-  .cap-v2-cell > div:not(.cap-v2-aside) { row-gap: 12px; }
-  .cap-v2-cell > div > :is(.cap-tap:not(.cap-checkbox), .cap-duration, .model-selector__trigger, .cap-drawn) { margin-block: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-  .cap-item-summary .cap-flat-control > :is(.cap-tap, .model-selector__trigger) { margin-block: 0; }
-  .cap-v2-aside > .cap-revert, .cap-v2-reason > .cap-revert { min-height: var(--settings-hit-height); }
-  .cap-v2-cell > div.cap-v2-aside { align-items: center; }
-  .cap-v2 :is(.cap-v2-aside, .cap-v2-reason) > .cap-revert::after { display: none; }
-}
-
-.cap-field-control > .cap-web-credential { grid-column: 1 / -1; min-width: 0; }
-.cap-web-chain-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 4px; }
-:is(.cap-definitions, .cap-web-chain) .cap-item-actions { grid-column: -2 / -1; }
-.cap-definitions .cap-item-body > .cap-model-list { margin-top: 8px; }
-.cap-definitions .cap-item-id > button > svg { flex: none; }
-@media (hover: none), (pointer: coarse) {
-  .cap-web-chain-actions { gap: calc(var(--settings-hit-height) - var(--cap-drawn-height) + 8px); padding-block: 12px; }
-}
-
-/* Web and provider detail rows. */
-/* Key disclosures are plain disclosure rows: no field padding or second rule around them. */
-.cap-field-control:has(> .cap-web-credential) { display: block; min-height: 0; padding-block: 0; border-top: 0; }
-/* With a mouse the key field takes the tree's drawn height; touch keeps the 44px field beside its 44px buttons. */
-@media (hover: hover) and (pointer: fine) {
-  .settings-page:is([data-leaf="capabilities"], [data-leaf="subagents"]) .cap-editor .cap-web-credential .capability-choice input { height: var(--cap-drawn-height); min-height: var(--cap-drawn-height); border-radius: var(--settings-action-radius); }
-}
-/* A normal state is quiet; amber is for New and After restart. */
-.cap-item-state[data-tone="quiet"] { color: var(--text-muted); }
-/* A changed chain carries the dirty dot of every other changed field. */
-.cap-web-chain { position: relative; }
-.cap-web-chain[data-dirty]::before { content: ""; position: absolute; inset-inline-start: -16px; top: calc(var(--settings-row-padding) + (24px - 7px) / 2); width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--panel); }
-/* A removed provider or model is drawn like a removed profile: quiet name, outlined Restore at the row's end. */
-.cap-definitions .cap-item-row.is-removed > button { grid-column: -2 / -1; }
-/* Not from B2b: the bar's filled button keeps its fill on hover, as the Review footer already does (line 261). */
-.cap-savebar .settings-button.is-primary:hover:not(:disabled) { color: var(--on-accent); background: var(--accent-strong); filter: brightness(1.06); }
-/* Add and Revert share the line under a definition list. */
-.cap-list-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.cap-list-foot > .cap-add-trigger { margin-inline-start: calc(-1 * var(--settings-action-padding)); }
-.cap-list-foot > .cap-revert, .cap-web-chain-actions > .cap-revert { margin-inline-start: auto; font-size: 11px; }
-@media (min-width: 561px) {
-  /* "Add a reasoning level…" is not cut off. */
-  .cap-editor .cap-select.is-add { width: auto; min-width: 132px; }
-}
-@media (max-width: 560px) {
-  .cap-web-chain-actions > .cap-tap { flex: 1 1 100%; }
-  .cap-web-chain-actions > .cap-tap > .cap-select { width: 100%; }
-}
-@media (hover: none), (pointer: coarse) {
-  .cap-list-foot > .cap-add-trigger { margin-block: calc((var(--cap-control-row) - var(--cap-drawn-height)) / 2); }
-  /* Room for Restore's band, so it can't reach the row above or the line below. */
-  .cap-item-row.is-removed { min-height: calc(var(--settings-hit-height) + 2px); }
-  .cap-list-foot > .cap-revert, .cap-web-chain-actions > .cap-revert { min-height: var(--settings-hit-height); }
-  .cap-editor :is(.cap-list-foot, .cap-web-chain-actions) > .cap-revert::after { display: none; }
-}
-
-.cap-audience-kept .cap-token { border: 1px dashed var(--text-muted); color: var(--text-muted); background: transparent; }
-.cap-audience-kept .cap-token code { color: inherit; }
-.cap-web-credential summary small[data-warning] { color: var(--warning); }
-.cap-v2-reason > .cap-revert { margin-inline-start: 0; }
-.cap-token-setup { padding-block: 4px 8px; padding-inline-start: 144px; }
-.cap-token-setup .settings-row-actions { margin-top: 6px; }
-.cap-channel-terminal { align-items: baseline; border-top: 1px solid var(--border-subtle); }
-.cap-fixed-cell { align-self: center; }
-.cap-item-body .cap-v2-cell:has(.cap-fixed-cell) { align-items: baseline; }
-.cap-topic-list .cap-item-summary { flex-wrap: nowrap; }
-.cap-topic-list .cap-item-summary .cap-v2-cell { display: block; min-width: 0; }
-.cap-topic-list [data-cell="chatId"] { width: 150px; }
-.cap-topic-list [data-cell="topicId"] { width: 64px; }
-.cap-topic-list [data-cell="groupMode"] select { max-width: 100%; }
-.cap-topic-list .cap-item-summary :is(.cap-text-wrap, .cap-input, .cap-select) { width: 100%; min-width: 0; }
-.cap-composed-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.cap-composed-controls .cap-text-wrap:has(.cap-clock) { width: 64px; }
-.cap-composed-controls .cap-text-wrap:has(.cap-zone) { width: 132px; }
-.cap-channel-id { font-family: var(--font-mono, monospace); }
-@media (max-width: 1050px) { .cap-token-setup { padding-inline-start: 0; } }
-@media (max-width: 700px) {
-  .cap-topic-list .cap-item-summary .cap-v2-cell { border: 0; padding-block: 0; }
-  .cap-topic-list .cap-item-summary .cap-v2-cell > label:not(.cap-tap) {
-    position: static; width: auto; height: auto; clip-path: none; white-space: normal;
-  }
-  .cap-topic-list [data-cell="chatId"] { width: 108px; }
-  .cap-topic-list [data-cell="topicId"] { width: 56px; }
-  .cap-topic-list [data-cell="groupMode"] { flex: 1 1 0; }
-}
-
-.cap-v2-cell > .cap-composed-controls { display: flex; }
-@media (pointer: coarse) {
-  .cap-composed-controls { row-gap: calc(var(--settings-hit-height) - var(--cap-drawn-height) + 2px); }
-  .cap-topic-list .cap-item-summary { row-gap: calc(var(--settings-hit-height) - var(--cap-drawn-height) + 2px); }
-}
-
-@media (max-width: 700px) and (pointer: coarse) {
-  .cap-v2-cell:has(#telegram-quiet-mode) > :nth-child(2) { padding-top: 10px; }
-}
-
-.cap-listener-controls { display: flex; width: 100%; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+/* Listener: address, port and what is listening now. */
+.cap-listener-controls { display: flex; width: 100%; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2); min-width: 0; }
 .cap-listener-controls > .cap-text-wrap { width: min(100%, 12rem); }
 .cap-listener-controls > .cap-text-wrap:has(input[inputmode="numeric"]) { width: 7em; }
 .cap-listener-state { color: var(--text); overflow-wrap: anywhere; }
@@ -527,23 +176,84 @@
 .cap-listener-state[data-state="listening"]::before { background: var(--accent); }
 .cap-listener-state[data-state="refused"], .cap-listener-state[data-state="refused"]::before { color: var(--danger); }
 .cap-listener-state[data-state="refused"]::before { background: currentColor; }
-@media (max-width: 560px), (pointer: coarse) {
-  .cap-listener-controls { min-height: 44px; row-gap: 16px; }
-  .cap-listener-controls > .cap-tap { min-height: 44px; margin-block: 0; }
-  .cap-editor .cap-listener-controls > .cap-tap::after { display: none; }
-  .cap-listener-effect + .cap-v2-cell label.cap-checkbox { min-height: 44px; }
-}
 
-@media (max-width: 560px) {
-  .cap-listener-controls > .cap-text-wrap:has(input[aria-label="Numeric address"]) { flex: 1 1 100%; width: 100%; }
-  .cap-listener-controls > .cap-text-wrap:has(input[aria-label="Numeric address"]) > input { width: 100%; }
-}
+/* Row lists: a header, one line per item, an optional body under it. */
+.cap-list { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); padding-block: var(--settings-row-padding); }
+.cap-list > header { min-height: 28px; display: flex; align-items: center; gap: var(--settings-space-2); }
+.cap-list > header strong { color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 500; }
+.cap-list > header small { margin-inline-start: var(--settings-space-1); color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 500; font-variant-numeric: tabular-nums; }
+.cap-list > header .settings-row-note { margin-inline-start: auto; }
+.cap-list ul, .cap-list ol, .cap-effects ul { margin: 0; padding: 0; list-style: none; }
+.cap-list li { min-width: 0; }
+.cap-list > :is(ul, ol) > li { position: relative; }
+.cap-list li + li { border-top: 1px solid var(--line); }
+.cap-item-row { min-height: 44px; display: grid; grid-template-columns: var(--settings-label-width) minmax(0, 1fr) auto auto; align-items: center; gap: var(--settings-space-1) var(--settings-space-4); color: var(--text-muted); font-size: var(--settings-type-help); }
+.cap-item-id { min-width: 0; display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-type-body); font-weight: 600; line-height: 1.35; }
+.cap-editor .cap-item-id > button { min-height: var(--settings-control-height); max-width: 100%; gap: 6px; margin: 0; padding: 0; color: inherit; background: none; border: 0; font-size: var(--settings-type-body); font-weight: 600; text-align: left; white-space: normal; }
+.cap-item-id small { width: 12px; flex: none; color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 400; text-align: right; }
+.cap-item-id small:empty { display: none; }
+.cap-item-summary { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-1) var(--settings-space-2); overflow-wrap: anywhere; color: var(--text); font-size: var(--settings-type-body); font-weight: 500; }
+.cap-item-summary small { color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 400; }
+/* Flat rows carry their one or two controls in the summary; the label stays for assistive tech only. */
+.cap-item-summary .cap-v2-cell { display: contents; }
+.cap-item-summary .cap-v2-cell > label:not(.cap-tap) { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.cap-item-summary .cap-text-wrap { width: 240px; }
+.cap-item-summary .cap-flat-control { display: grid; min-width: 0; }
+.cap-item-summary .cap-flat-control:has(> .model-selector__trigger) { width: 240px; }
+.cap-item-summary .cap-flat-control:has(> .settings-row-note) { display: contents; }
+.cap-item-summary .settings-row-note { order: 1; flex-basis: 100%; font-weight: 400; }
+.cap-item-row:has(.cap-item-summary .settings-row-note) { align-items: start; }
+.cap-item-row:has(.cap-item-summary .settings-row-note) > .cap-item-summary { padding-block: 6px; }
+.cap-item-row:has(.cap-item-summary .settings-row-note) > :is(.cap-item-id, .cap-item-state, .cap-item-actions) { min-height: 44px; display: flex; align-items: center; }
+.cap-item-state { color: var(--warning); font-size: var(--settings-type-help); font-weight: 600; white-space: nowrap; }
+/* A normal state is quiet; amber is for New and After restart. */
+.cap-item-state[data-tone="quiet"] { color: var(--text-muted); }
+.cap-list .cap-item-reason { margin: -2px 0 var(--settings-space-2) calc(var(--settings-label-width) + var(--settings-space-4)); }
+.cap-item-actions { align-items: center; justify-content: flex-end; }
+.cap-item-body { margin: 0 0 var(--settings-space-2) 5px; padding-left: 14px; border-left: 1px solid var(--line); }
+.cap-item-row[data-open] .cap-item-id svg { rotate: 90deg; }
+.cap-item-row.is-removed { color: var(--text-muted); }
+.cap-list > .cap-add-trigger, .cap-list-foot > .cap-add-trigger { justify-self: start; margin-inline-start: calc(-1 * var(--settings-space-3)); }
+/* Add and Revert share the line under a definition list. */
+.cap-list-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-3); }
+.cap-list-foot > .cap-revert, .cap-web-chain-actions > .cap-revert { margin-inline-start: auto; font-size: var(--settings-type-help); }
+:is(.cap-definitions, .cap-web-chain) .cap-item-actions { grid-column: -2 / -1; }
+.cap-definitions .cap-item-body > .cap-model-list { margin-top: var(--settings-space-2); }
+.cap-definitions .cap-item-id > button > svg { flex: none; }
+/* A removed provider or model is drawn like a removed profile: quiet name, outlined Restore at the row's end. */
+.cap-definitions .cap-item-row.is-removed > button { grid-column: -2 / -1; }
+.cap-row-diff small { display: block; color: var(--text-muted); }
+.cap-list-diff { margin: 0; padding: 0; list-style: none; }
+
+/* Token lists: the add control follows the tokens. */
+.cap-editor .cap-select.is-add { width: auto; min-width: 148px; color: var(--text-soft); background: transparent; border-style: dashed; }
+.cap-token-entry .cap-text-wrap { width: 184px; }
+.cap-audience-kept .cap-token { border: 1px dashed var(--text-muted); color: var(--text-muted); background: transparent; }
+.cap-audience-kept .cap-token code { color: inherit; }
+.cap-token-setup { padding-block: var(--settings-space-1) var(--settings-space-2); padding-inline-start: calc(var(--settings-label-width) + var(--settings-space-4)); }
+.cap-token-setup .settings-row-actions { margin-top: 6px; }
+
+/* Web and provider detail rows. */
+.cap-field-control > .cap-web-credential { grid-column: 1 / -1; min-width: 0; }
+/* Key disclosures are plain disclosure rows: no field padding or second rule around them. */
+.cap-field-control:has(> .cap-web-credential) { display: block; min-height: 0; padding-block: 0; border-top: 0; }
+.cap-web-credential summary small[data-warning] { color: var(--warning); }
+.cap-web-chain { position: relative; }
+.cap-web-chain-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2); padding-block: var(--settings-space-1); }
+
+/* Telegram topics: three controls on one line. */
+.cap-topic-list .cap-item-summary { flex-wrap: nowrap; }
+.cap-topic-list .cap-item-summary .cap-v2-cell { display: block; min-width: 0; }
+.cap-topic-list [data-cell="chatId"] { width: 156px; }
+.cap-topic-list [data-cell="topicId"] { width: 72px; }
+.cap-topic-list [data-cell="groupMode"] select { max-width: 100%; }
+.cap-topic-list .cap-item-summary :is(.cap-text-wrap, .cap-input, .cap-select) { width: 100%; min-width: 0; }
 
 /* Scheduled jobs: every row says where it comes from; the source is a fact, never a warning. */
-.cap-source-chip { display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 5px; background: var(--surface-subtle); color: var(--text-muted);
-  font-size: 10px; font-weight: 700; letter-spacing: 0.04em; line-height: 1.4; }
+.cap-source-chip { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 5px; background: var(--surface-subtle); color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 700; letter-spacing: 0.04em; line-height: 1.5; }
 /* Row facts are quieter than the job name; only the schedule keeps body colour. */
-.cap-cron-list .cap-item-summary { color: var(--text-muted); font-weight: 400; }
+/* The chip sits on the first line of its facts, also when they wrap. */
+.cap-cron-list .cap-item-summary { align-items: baseline; color: var(--text-muted); font-weight: 400; }
 .cap-cron-list .cap-item-summary code { font-family: var(--font-mono, monospace); color: var(--text); }
 .cap-cron-list .cap-cron-file { color: var(--text-muted); }
 /* A locked row stays one line tall: a long file path ends in an ellipsis, its full path in the title. */
@@ -553,13 +263,19 @@
 .cap-cron-facts > .cap-cron-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cap-cron-facts > .cap-cron-sep { flex: none; white-space: pre; }
 .cap-cron-facts > .cap-cron-when { flex: none; }
-.cap-cron-list .cap-locked-name { color: var(--text-soft, var(--text-muted)); font-size: var(--settings-value-type); font-weight: 600; overflow-wrap: anywhere; }
+.cap-cron-list .cap-locked-name { color: var(--text-soft, var(--text-muted)); font-size: var(--settings-type-body); font-weight: 600; overflow-wrap: anywhere; }
 .cap-cron-list .cap-item-row.is-locked > .cap-item-actions { display: flex; }
 .cap-cron-list .cap-item-row.is-unused, .cap-cron-list .cap-item-row.is-unused .cap-item-summary code { color: var(--text-muted); }
 .cap-cron-list li[data-source="folder"] .cap-item-summary code { color: var(--text-muted); }
+/* A bold lead inside a note reads one step stronger than its sentence. */
+.cap-cron-list .settings-row-note > strong, .cap-cron-list .cap-v2-reason > strong { color: var(--text-soft, var(--text)); }
+.cap-v2-cell > .cap-cron-model > button.cap-drawn { justify-self: start; }
+.cap-cron-list .cap-item-state[data-tone="warning"] { color: var(--warning); }
+.cap-cron-list > .cap-add-trigger { margin-top: var(--settings-space-1); }
+.cap-cron-schedule > .cap-text-wrap:has(.cap-zone) { width: min(100%, 10rem); }
 /* Webhook endpoints: facts stay beside the chip while about 12rem is left, otherwise take the full line.
    The path gives way first (ellipsis, full path in its title); the answer and result stay whole and wrap
-   only when nothing is left to give; the file follows the path, and below 1050px takes its own line. */
+   only when nothing is left to give; the file follows the path, and in a narrow page takes its own line. */
 .cap-endpoint-list .cap-item-row > .cap-item-summary, .cap-endpoint-list .cap-item-row.is-locked > .cap-item-summary { flex-wrap: wrap; overflow-wrap: normal; }
 .cap-endpoint-list .cap-source-chip { flex: none; }
 .cap-endpoint-facts { flex: 1 1 0; min-width: min(100%, 12rem); display: flex; align-items: baseline; }
@@ -571,7 +287,119 @@
 .cap-endpoint-file > .cap-cron-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cap-endpoint-list .cap-endpoint-note { margin-inline-start: 0; }
 .cap-diff-after { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; }
-@media (max-width: 1050px) {
+/* Trigger folder: a path that may be overridden for this run. */
+.cap-trigger-folder { border-top: 1px solid var(--line); }
+.cap-trigger-folder input[data-overridden] { text-decoration: line-through; }
+.cap-trigger-folder :is(p, .settings-row-note, .cap-error) { overflow-wrap: anywhere; }
+.cap-trigger-folder .settings-row-note > p { margin: 0; }
+.cap-trigger-folder .settings-row-note > p + p { margin-top: var(--settings-space-1); }
+
+/* ---- 5. Draft bar, recovery, apply status ------------------------------- */
+.cap-savebar-dock { position: sticky; bottom: 12px; z-index: 3; margin-top: var(--settings-space-1); }
+/* Fade the scrolled content behind the card, not on top of its border or shadow. */
+.cap-savebar-dock::before {
+  content: ""; position: absolute; inset: -22px 0 -12px; z-index: -1;
+  background: linear-gradient(to bottom, transparent, var(--panel) 15px); pointer-events: none;
+}
+.cap-savebar { position: relative; }
+.cap-savebar .settings-savebar-text { min-width: 0; }
+.cap-save-branches { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cap-restart-link { font-size: var(--settings-type-help); color: var(--accent); font-weight: 600; }
+.cap-recovery { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--settings-space-1) var(--settings-space-3); }
+.cap-recovery > :is(h2, p) { grid-column: 1; }
+.cap-recovery > button { grid-column: 2; grid-row: 1 / span 2; }
+.cap-reconcile.settings-notice { display: block; }
+.cap-reconcile strong { color: var(--text); font-weight: 650; }
+.cap-reconcile p { margin: 6px 0; color: var(--text-soft); overflow-wrap: anywhere; }
+.managed-settings-status dl, .managed-settings-status dd { margin: 0; }
+.managed-settings-status dl { border-top: 1px solid var(--line); }
+.managed-settings-status dl .settings-row { display: grid; grid-template-columns: var(--settings-label-width) minmax(0, 1fr); justify-content: normal; gap: var(--settings-space-1) var(--settings-space-4); }
+.managed-settings-status dt { color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 500; }
+.managed-settings-status dd { color: var(--text); font-size: var(--settings-type-body); font-weight: 600; text-align: start; }
+.managed-settings-status dd small { color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 500; margin-inline-start: 0.4em; }
+.cap-restart-cost.is-warning::before, .managed-settings-status dd[data-state]::before { content: ""; display: inline-block; vertical-align: 2px; margin-inline-end: 6px; width: 6px; height: 6px; background: var(--warning); border-radius: 50%; }
+.managed-settings-status dd:is([data-state="not_requested"], [data-state="not_done"])::before { display: none; }
+.managed-settings-status dd:is([data-state="committed"], [data-state="accepted"], [data-state="waiting"], [data-state="verified"])::before { background: var(--accent); }
+.managed-settings-status dd[data-state="not_running"] { color: var(--danger); }
+.managed-settings-status dd[data-state="not_running"]::before { background: var(--danger); }
+.managed-settings-status dd:is([data-state="refused"], [data-state="unknown"], [data-state="not_confirmed"]) { color: var(--warning); }
+
+/* ---- 6. Review: a sheet on a phone, a dialog on a desktop --------------- */
+.cap-review.sheet { position: fixed; inset: auto 0 0; z-index: 110; gap: 0; padding: 10px 0 0; overflow: hidden; max-height: calc(var(--app-viewport-height, 100dvh) * 0.92); }
+.cap-review > .sheet-handle { margin-bottom: 10px; }
+.cap-review-head { flex: none; padding: 0 20px 14px; border-bottom: 1px solid var(--line); }
+.cap-review-head h2 { margin: 0 0 var(--settings-space-1); font-size: var(--settings-type-page); font-weight: 650; letter-spacing: -0.01em; line-height: 1.3; }
+.cap-review-head h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+.cap-review-head p { margin: 0; color: var(--text-muted); font-size: var(--settings-type-help); line-height: var(--settings-leading); }
+.cap-review-body { min-height: 0; overflow-y: auto; padding: var(--settings-space-4) 20px; font-size: var(--settings-type-body); line-height: var(--settings-leading); display: grid; gap: var(--settings-space-4); }
+.cap-review-body p { margin: 0; }
+.cap-review-body :is(small, .sheet-footnote) { font-size: var(--settings-type-help); line-height: var(--settings-leading); }
+.cap-review-group h3 { margin: 0 0 var(--settings-space-1); color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.cap-change { display: grid; grid-template-columns: 132px minmax(0, 1fr); padding: var(--settings-space-2) 0; gap: var(--settings-space-1) var(--settings-space-3); overflow-wrap: anywhere; }
+.cap-change + .cap-change { border-top: 1px solid var(--line); }
+.cap-diff-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--settings-space-1) var(--settings-space-2); }
+.cap-before { color: var(--text-muted); font-weight: 400; }
+.cap-change > div:first-child, .cap-undo-facts dt { color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 500; }
+.cap-change :is(ol, small) { margin: 0; overflow-wrap: anywhere; }
+.cap-change ol { padding-left: 0; list-style: none; }
+.cap-blocked ul { list-style: none; padding: 0; color: var(--text-soft); }
+.cap-blocked li + li { margin-top: 6px; }
+.cap-blocked button { text-decoration: underline; }
+.cap-review-routes { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.cap-change .cap-review-routes + .cap-review-routes, .cap-change div + .cap-review-routes { margin-top: 6px; }
+.cap-review-routes li { display: grid; gap: 3px; padding: 8px 10px; background: var(--surface-subtle); border-radius: 8px; }
+.cap-review-routes b { color: var(--text-soft); font-size: var(--settings-type-help); }
+.cap-review-routes .cap-diff-line { align-items: center; }
+.cap-save-details { color: var(--text-soft); }
+.cap-save-details summary { cursor: pointer; font-weight: 600; padding-block: var(--settings-space-2); }
+.cap-save-details p + p { margin-top: 6px; }
+.cap-review .cap-effect { margin-top: var(--settings-space-1); color: var(--text-soft); font-size: var(--settings-type-help); }
+.cap-effect::before { content: ""; display: inline-block; vertical-align: 1px; width: 6px; height: 6px; margin-inline-end: 7px; border-radius: 50%; background: var(--warning); }
+.cap-effects { display: grid; gap: var(--settings-space-2); padding-bottom: var(--settings-space-4); border-bottom: 1px solid var(--line); }
+.cap-effects header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--settings-space-2); }
+.cap-effects h3 { margin: 0; color: var(--text); font-size: var(--settings-type-title); font-weight: 650; }
+.cap-effects header span { color: var(--text-muted); font-size: var(--settings-type-help); }
+.cap-effect-category { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 2px var(--settings-space-3); }
+.cap-effect-category h4 { margin: 0; color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 500; line-height: var(--settings-leading); }
+.cap-effect-category ul { display: grid; gap: 6px; }
+.cap-effect-category li { position: relative; padding-left: 14px; color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); }
+.cap-effect-category li::before { content: ""; position: absolute; left: 0; top: 0.5em; width: 6px; height: 6px; background: var(--warning); border-radius: 50%; }
+.cap-effect-category li strong { color: var(--text); font-weight: 650; }
+.cap-effect-category small { color: var(--text-muted); font-size: var(--settings-type-help); white-space: nowrap; }
+/* Keep the forecast's intrinsic height when the other grid rows overflow. */
+.cap-review .cap-effective { grid-template-columns: 132px minmax(0, 1fr); gap: 3px var(--settings-space-3); min-height: auto; padding-block: 0 var(--settings-space-4); border-top: 0; border-bottom: 1px solid var(--line); }
+.cap-review .cap-effective > strong { min-height: 0; }
+.cap-restart-cost { margin: 0; padding: 10px 20px; color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.cap-restart-cost > span { display: block; margin-top: var(--settings-space-1); text-indent: 0; }
+.cap-restart-cost.is-warning { padding-inline-start: 32px; text-indent: -12px; }
+.cap-restart-cost.is-warning strong { color: var(--text); }
+.cap-review-actions { display: flex; justify-content: flex-end; gap: var(--settings-space-2); padding: var(--settings-space-3) 20px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.cap-review-actions.has-restart > :first-child { margin-inline-end: auto; }
+.cap-undo-facts { margin: 0; display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--settings-space-2); }
+.cap-undo-facts dd { margin: 0; }
+@media (min-width: 901px) {
+  .cap-review.sheet { inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(600px, calc(100vw - 32px)); padding-top: 20px; }
+  .cap-review > .sheet-handle { display: none; }
+}
+
+/* ---- 7. Narrow columns: the label moves above its control ---------------
+   Decided by the page's own width (the `settings` container), not the
+   window: a desktop split leaves the page as narrow as a tablet. */
+@container settings (max-width: 700px) {
+  .cap-field { grid-template-columns: minmax(0, 1fr); }
+  .cap-editor-field.cap-field { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--settings-space-1); }
+  .cap-editor-field > .cap-edit { grid-column: 1 / -1; grid-row: 2; }
+  .cap-editor-field > .cap-field-aside { grid-column: 2; grid-row: 1; }
+  .cap-v2-cell { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--settings-space-1); }
+  .cap-v2-cell > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+  .cap-v2-cell > :nth-child(3) { grid-column: 2; grid-row: 1; }
+  .cap-v2-cell > div:not(.cap-tokens) { justify-items: stretch; }
+  .cap-item-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .cap-item-row > .cap-item-summary { grid-column: 1 / -1; grid-row: 2; padding-bottom: var(--settings-space-2); }
+  .cap-list .cap-item-reason, .cap-token-setup { margin-inline-start: 0; padding-inline-start: 0; }
+  .cap-list > header { flex-wrap: wrap; row-gap: 0; }
+  .cap-list > header .settings-row-note { flex-basis: 100%; margin-inline-start: 0; }
+  .cap-editor .cap-trigger-folder .cap-text-wrap { width: 100%; }
   .cap-endpoint-facts { flex-wrap: wrap; }
   .cap-endpoint-line, .cap-endpoint-file { flex-basis: 100%; max-width: 100%; }
   .cap-endpoint-file > .cap-endpoint-sep { display: none; }
@@ -579,33 +407,95 @@
   .cap-endpoint-line { flex-wrap: wrap; }
   .cap-endpoint-line > code { flex: 1 1 16ch; max-width: max-content; min-width: 0; }
   .cap-endpoint-rest { flex: 0 1 auto; }
+  /* A stacked label is a caption: it gives up its control-height row, and its action is drawn as a text button. */
+  :is(.cap-field-aside, .cap-v2-aside) > .settings-button { min-height: 28px; padding-inline: var(--settings-space-2); }
+  /* Caption and action share the line's centre, whichever is taller. */
+  .cap-editor-field > :is(.cap-field-key, .cap-field-aside), .cap-v2-cell > :is(label:not(.cap-tap), strong, :nth-child(3)) { align-self: center; }
+  .cap-editor-field .cap-field-key, .cap-v2-cell > label:not(.cap-tap), .cap-v2-cell > strong { min-height: 28px; }
+  .cap-field-aside, .cap-v2-cell > :is(.cap-revert, .cap-v2-aside) { min-height: 28px; }
+  .cap-editor-field.is-dirty::before, .cap-v2-cell[data-dirty] > :is(label:not(.cap-tap), strong)::before { top: calc(var(--settings-row-padding) + (28px - 7px) / 2); }
 }
-/* A bold lead inside a note reads one step stronger than its sentence. */
-.cap-cron-list .settings-row-note > strong, .cap-cron-list .cap-v2-reason > strong { color: var(--text-soft, var(--text)); }
-.cap-v2-cell > .cap-cron-model > button.cap-drawn { justify-self: start; }
-.cap-cron-list .cap-item-state[data-tone="warning"] { color: var(--warning); }
-.cap-cron-list > .cap-add-trigger { margin-top: 4px; }
-.cap-cron-schedule > .cap-text-wrap:has(.cap-zone) { width: min(100%, 10rem); }
-.cap-links > .settings-row-note { flex-basis: 100%; margin: 0; }
+@media (max-width: 900px) {
+  .capability-report-status { flex-direction: column; }
+  .cap-group ~ .cap-group { margin-top: 0; padding-top: 0; }
+  .cap-node-copy .settings-row-note { white-space: normal; }
+}
+@media (max-width: 700px) {
+  .cap-topic-list .cap-item-summary .cap-v2-cell { border: 0; padding-block: 0; }
+  .cap-topic-list .cap-item-summary .cap-v2-cell > label:not(.cap-tap) { position: static; width: auto; height: auto; clip-path: none; white-space: normal; }
+  .cap-topic-list [data-cell="chatId"] { width: 116px; }
+  .cap-topic-list [data-cell="topicId"] { width: 64px; }
+  .cap-topic-list [data-cell="groupMode"] { flex: 1 1 0; }
+}
+@media (max-width: 600px) {
+  .cap-review-actions.has-restart { display: grid; grid-template-columns: 1fr 1fr; }
+  .cap-review-actions.has-restart > :first-child { margin-inline-end: 0; }
+  .cap-save-restart { grid-column: 1 / -1; grid-row: 1; }
+  .managed-settings-status dl .settings-row { grid-template-columns: 1fr; gap: 2px; }
+}
 @media (max-width: 560px) {
+  /* On a phone a field takes the column. */
+  .cap-editor .cap-text-wrap, .cap-editor .cap-edit-line .model-selector__trigger, .cap-v2 .model-selector__trigger { width: 100%; }
+  .cap-item-summary .cap-flat-control:has(> .model-selector__trigger) { flex: 1 1 0; width: auto; }
+  .cap-item-summary:has(.model-selector__trigger) .cap-text-wrap { flex-basis: 100%; }
+  .cap-review .cap-change, .cap-effect-category, .cap-review .cap-effective { grid-template-columns: minmax(0, 1fr); }
+  .cap-review-actions > button { flex: 1; min-height: 44px; }
+  .cap-save-details summary { padding-block: 13px; }
+  /* Beside two touch buttons the count wraps instead of being cut. */
+  .cap-savebar .settings-savebar-text { align-items: flex-start; line-height: 1.3; white-space: normal; }
+  .cap-savebar .settings-savebar-text > .settings-dot { margin-top: 0.5em; }
+  .cap-savebar .cap-restart-link { max-width: 100%; }
+  .cap-save-branches { display: none; }
+  .cap-savebar.is-saved { flex-wrap: wrap; justify-content: flex-end; row-gap: var(--settings-space-1); }
+  .cap-savebar.is-saved .settings-savebar-text { flex-basis: 100%; }
+  .cap-editor .cap-select.is-add { width: 100%; }
+  .cap-token-entry .cap-text-wrap, .cap-item-summary .cap-text-wrap { flex: 1; width: auto; }
+  .cap-item-body { margin-inline-start: 0; padding-left: 10px; }
+  .cap-web-chain-actions > .cap-tap { flex: 1 1 100%; }
+  .cap-web-chain-actions > .cap-tap > .cap-select { width: 100%; }
   .cap-cron-schedule > .cap-text-wrap { flex: 1 1 100%; width: 100%; }
   .cap-cron-schedule > .cap-text-wrap > input { width: 100%; }
-}
-@media (pointer: coarse) {
-  /* The time zone sits with its schedule: 44px targets, 20px between the drawn fields. */
-  .cap-listener-controls.cap-cron-schedule { row-gap: max(0px, calc(20px - (var(--settings-hit-height) - var(--cap-drawn-height)))); }
-  .cap-cron-list .cap-item-row.is-locked { min-height: var(--settings-hit-height); }
-  .cap-cron-list > .cap-add-trigger { min-height: var(--settings-hit-height); }
+  .cap-listener-controls > .cap-text-wrap:has(input[aria-label="Numeric address"]) { flex: 1 1 100%; width: 100%; }
+  .cap-listener-controls > .cap-text-wrap:has(input[aria-label="Numeric address"]) > input { width: 100%; }
 }
 
-.cap-trigger-folder { border-top: 1px solid var(--line); }
-.cap-editor .cap-trigger-folder .cap-tap { min-block-size: var(--cap-control-row); margin-block: 0; }
-.cap-editor .cap-trigger-folder .cap-tap::after { display: none; }
-.cap-trigger-folder .cap-input:read-only:not([aria-invalid]) { opacity: .63; }
-.cap-trigger-folder input[data-overridden] { text-decoration: line-through; }
-.cap-trigger-folder :is(p, .settings-row-note, .cap-error) { overflow-wrap: anywhere; }
-.cap-trigger-folder .settings-row-note > p { margin: 0; }
-.cap-trigger-folder .settings-row-note > p + p { margin-top: 4px; }
-@media (max-width: 1050px) {
-  .cap-editor .cap-trigger-folder .cap-text-wrap { width: 100%; }
+/* ---- 8. Touch ----------------------------------------------------------- */
+@media (hover: none), (pointer: coarse) {
+  .cap-group > summary, .cap-manual > summary, .cap-preflight > summary { min-height: var(--settings-hit-height); }
+  .cap-node > summary { min-height: 56px; }
+  .cap-guide-link, .cap-restart-link { display: inline-flex; align-items: center; min-height: var(--settings-hit-height); }
+  .cap-links .settings-related-link { min-height: var(--settings-hit-height); }
+  /* 16px touch type needs wider mode selects ("Adaptive"). */
+  .cap-editor .cap-select.is-mode { width: 212px; }
+  .cap-editor .cap-tap { min-width: var(--settings-hit-height); }
+  /* A rounded 44px button is tappable in its corners too. */
+  .cap-editor .cap-route-actions > button::after { content: ""; position: absolute; inset: -1px; }
+  /* A text action keeps its drawn size and takes a 44px band. */
+  /* Revert follows a field by 6px, so its band grows downwards, into the row's own padding. */
+  .cap-revert::after { content: ""; position: absolute; inset: -5px -8px -21px; }
+  :is(.cap-v2-aside, .cap-v2-reason, .cap-list-foot, .cap-web-chain-actions) > .cap-revert { min-height: var(--settings-hit-height); }
+  :is(.cap-v2-aside, .cap-v2-reason, .cap-list-foot, .cap-web-chain-actions) > .cap-revert::after { display: none; }
+  .cap-item-row, .cap-item-row > :is(.cap-item-id, .cap-item-actions) { min-height: var(--settings-hit-height); }
+  .cap-editor .cap-recovery, .cap-editor .cap-savebar { min-height: var(--settings-hit-height); }
+  .cap-listener-controls { row-gap: var(--settings-space-3); }
 }
+@media (hover: none), (pointer: coarse) {
+  /* Side by side, a touch label is centred on its 44px control. */
+  @container settings (min-width: 701px) {
+    .cap-editor-field .cap-field-key, .cap-v2-cell > label:not(.cap-tap), .cap-v2-cell > strong, .cap-field-aside, .cap-v2-cell > :is(.cap-revert, .cap-v2-aside) { min-height: var(--settings-hit-height); }
+    .cap-editor-field.is-dirty::before, .cap-v2-cell[data-dirty] > :is(label:not(.cap-tap), strong)::before { top: calc(var(--settings-row-padding) + (var(--settings-hit-height) - 7px) / 2); }
+  }
+  /* Stacked, the caption action reaches 44px through a band that the 8px row
+     gap keeps clear of the control below. */
+  @container settings (max-width: 700px) {
+    .cap-editor-field.cap-field, .cap-v2-cell { row-gap: var(--settings-space-2); }
+    /* 28px drawn + 2 × 8px = 44px. No border, so the band is measured from the drawn edge. */
+    :is(.cap-field-aside, .cap-v2-aside) > .settings-button { position: relative; border-width: 0; }
+    :is(.cap-field-aside, .cap-v2-aside) > .settings-button::after { content: ""; position: absolute; inset: -8px 0; }
+    /* Revert on a caption line reaches up into the row's padding, never down into the control. */
+    .cap-v2-cell > div.cap-v2-aside { gap: var(--settings-space-4); }
+    .cap-v2-aside > .cap-revert { min-height: 20px; display: inline-flex; align-items: center; }
+    .cap-v2-aside > .cap-revert::after { display: block; inset: -16px 0 -8px; }
+  }
+}
+@media (prefers-reduced-motion: reduce) { .cap-tree-chevron { transition: none; } }

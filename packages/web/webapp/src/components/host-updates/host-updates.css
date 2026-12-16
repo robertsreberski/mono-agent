@@ -248,9 +248,16 @@ li[data-state="interrupted"] > .host-update-run-icon { box-shadow: inset 0 0 0 2
 .settings-page .host-update-fact dt { font-weight: 500; letter-spacing: 0; text-transform: none; }
 .settings-page .host-update-group-title { margin-top: 4px; color: var(--text-soft); font-weight: 650; letter-spacing: 0; text-transform: none; }
 .settings-page .host-update-services { gap: 0; }
-.settings-page .host-update-service-head b { font-size: var(--settings-item-title); font-weight: 650; }
+.settings-page .host-update-service-head b { font-size: var(--settings-type-body); font-weight: 650; }
 .settings-page .host-update-service-build { font-size: 11px; }
 .settings-page .host-update-service.settings-row { padding: var(--settings-row-padding) 0; border: 0; border-radius: 0; background: none; }
 .settings-page .host-update-service.settings-row + .host-update-service.settings-row { border-top: 1px solid var(--line); }
 .settings-page .host-update-progress { padding: 12px 14px; border-radius: 12px; }
 .settings-page .host-update-blocker { padding: 8px 10px; }
+
+/* Embedded in Settings, Updates reads on the Settings type scale (settings-system.css):
+   labels and pills at meta, supporting text at help, sentences at body. */
+.settings-page :is(.host-update-build dt, .host-update-stat-label, .host-update-pill, .host-update-run-title, .host-update-release-tag, .host-update-run-count) { font-size: var(--settings-type-meta); }
+.settings-page :is(.host-update-note, .host-update-detail, .host-update-build-commit, .host-update-stat-note, .host-update-section-meta, .host-update-service-build, .host-update-service-reason, .host-update-install-summary, .host-update-phases, .host-update-step-elapsed, .host-update-run-note, .host-update-elapsed, .host-update-behind, .host-update-blocker-services, .host-update-fact dt) { font-size: var(--settings-type-help); }
+.settings-page :is(.host-update-commits li, .host-update-highlight, .host-update-notes, .host-update-progress-list, .host-update-run-console-head, .host-update-run-console-step, .host-update-history, .host-update-group-title, .host-update-commit-disclosure > summary, .host-update-install > summary) { font-size: var(--settings-type-body); }
+.settings-page :is(.host-update-note, .host-update-detail, .host-update-commits, .host-update-service-build) code { font-size: var(--settings-type-code); }

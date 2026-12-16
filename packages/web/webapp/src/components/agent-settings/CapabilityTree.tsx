@@ -79,7 +79,7 @@ function ManualSetup({ node, open, onOpen }: { readonly node: CapabilityNode; re
   const [guide, href] = node.guide;
   return <Disclosure id={`capability-${node.id}-manual`} className="cap-manual" summary="Manual setup" open={open} onOpen={onOpen}>
     {!!card?.variants?.length && <label className="capability-choice">Inspect memory tier (read-only)
-      <select value={choice?.id} onChange={(event) => setVariant(event.target.value)}>
+      <select className="settings-select" value={choice?.id} onChange={(event) => setVariant(event.target.value)}>
         {card.variants.map(item => <option key={item.id} value={item.id}>{item.title}{card.selectedVariant === item.id ? " · configured" : " · not selected"}</option>)}
       </select>
     </label>}

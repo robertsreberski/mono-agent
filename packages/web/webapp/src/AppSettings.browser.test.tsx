@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { discardSettingsDraft, setSettingsDraft } from "./settings-drafts";
 import { agent } from "./test/fixtures";
 import { mobileHistoryEntry, routeWriteState } from "./mobile-history";
+import { expectReadableType } from "./test/settings-system-checks";
 import "./styles.css";
 const storeMock = vi.hoisted(() => ({
   loading: false,
@@ -51,6 +52,9 @@ const storeMock = vi.hoisted(() => ({
   setConversationVisible: vi.fn(),
   setNavigationDestination: vi.fn(),
 }));
+
+/** A Settings type role resolves from the design system's tokens (settings-system.css), never from one page's own number. */
+const settingsType = (element: Element, role: "page" | "title" | "body" | "help" | "meta" | "code") => getComputedStyle(element).getPropertyValue(`--settings-type-${role}`).trim();
 
 vi.mock("./console-store", () => ({
   useConsoleStore: () => storeMock,
@@ -180,7 +184,7 @@ describe("settings screen navigation", () => {
     const columns = rows.map(row => Math.round(row.querySelector(".settings-row-value")!.getBoundingClientRect().left));
     expect(new Set(columns).size).toBe(1);
     expect(getComputedStyle(rows[1]!.querySelector("code")!).fontFamily).toContain("mono");
-    expect(getComputedStyle(rows[1]!.querySelector("code")!).fontSize).toBe("11px");
+    expect(getComputedStyle(rows[1]!.querySelector("code")!).fontSize).toBe(settingsType(rows[1]!, "code"));
     const agentBuild = screen.getByText("1.2.3 · bbbbbbbb").getBoundingClientRect();
     const mismatch = screen.getByText("Differs from console").getBoundingClientRect();
     expect(mismatch.top).toBeGreaterThanOrEqual(agentBuild.bottom);
@@ -1464,23 +1468,25 @@ it.each([390, 1440])("separates Updates service titles and supporting text from 
     render(<App />);
     const title = await screen.findByText("Web console", { selector: ".host-update-service-head b" });
     const row = title.closest(".host-update-service")!;
-    expect(getComputedStyle(title).fontSize).toBe(width <= 900 ? "13px" : "12px");
+    expect(getComputedStyle(title).fontSize).toBe(settingsType(title, "body"));
     expect(getComputedStyle(title).fontWeight).toBe("650");
     // The running build is supporting text; the state is a compact pill beside the title.
     const build = getComputedStyle(row.querySelector(".host-update-service-build")!);
-    expect(build.fontSize).toBe("11px");
+    expect(build.fontSize).toBe(settingsType(row, "help"));
     expect(build.fontWeight).toBe("400");
     const pill = row.querySelector<HTMLElement>(".host-update-pill")!;
     expect(pill).toHaveTextContent("Older build");
-    expect(getComputedStyle(pill).fontSize).toBe("10.5px");
+    expect(getComputedStyle(pill).fontSize).toBe(settingsType(pill, "meta"));
     expect(getComputedStyle(pill).fontWeight).toBe("700");
     // The install's facts are collapsed until asked for, then read as facts.
     const details = screen.getByText("Install details").closest("details")!;
     expect(details.open).toBe(false);
     fireEvent.click(screen.getByText("Install details"));
     await vi.waitFor(() => { expect(details.open).toBe(true); });
+    // Embedded Updates reads on the Settings type scale, with its install details open.
+    expectReadableType();
     const fact = getComputedStyle(details.querySelector(".host-update-fact dd")!);
-    expect(fact.fontSize).toBe("12px");
+    expect(fact.fontSize).toBe(settingsType(details, "body"));
     expect(fact.fontWeight).toBe("600");
   } finally { read.mockRestore(); resetHostUpdateState(); }
 });
@@ -1612,10 +1618,14 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     const nodeLabel = within(memory).getByText("Memory", { selector: ".cap-node-title" });
     expect(pageTitle.compareDocumentPosition(setupTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(setupTitle.compareDocumentPosition(memoryTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(getComputedStyle(pageTitle).fontSize).toBe(width <= 900 ? "16px" : "14px");
-    expect(getComputedStyle(groupLabel).fontSize).toBe("10px");
+    expect(getComputedStyle(pageTitle).fontSize).toBe(settingsType(pageTitle, "page"));
+    expect(getComputedStyle(groupLabel).fontSize).toBe(settingsType(groupLabel, "meta"));
     expect(getComputedStyle(groupLabel).textTransform).toBe("uppercase");
-    expect(getComputedStyle(nodeLabel).fontSize).toBe(width <= 900 ? "13px" : "12px");
+    expect(getComputedStyle(nodeLabel).fontSize).toBe(settingsType(nodeLabel, "title"));
+    // The hierarchy is real: page > node title > group label, and nothing below the 11px floor.
+    expect(parseFloat(getComputedStyle(pageTitle).fontSize)).toBeGreaterThan(parseFloat(getComputedStyle(nodeLabel).fontSize));
+    expect(parseFloat(getComputedStyle(nodeLabel).fontSize)).toBeGreaterThan(parseFloat(getComputedStyle(groupLabel).fontSize));
+    expect(parseFloat(getComputedStyle(groupLabel).fontSize)).toBeGreaterThanOrEqual(11);
     fireEvent.click(within(memory).getByText("Manual setup"));
     overflow();
     if (width <= 900) {
@@ -1626,13 +1636,13 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
     const usageTitle = screen.getByRole("heading", { name: "Usage analytics", level: 1 });
     const analytics = within(usageTitle.closest(".settings-page") as HTMLElement);
     const quotaTitle = await analytics.findByRole("heading", { name: "Subscription quota history", level: 2 });
-    expect(getComputedStyle(quotaTitle).fontSize).toBe("10px");
+    expect(getComputedStyle(quotaTitle).fontSize).toBe(settingsType(quotaTitle, "meta"));
     const quotaValue = (await analytics.findAllByText(/% used$/))[0]!;
-    expect(getComputedStyle(quotaValue).fontSize).toBe("12px");
+    expect(getComputedStyle(quotaValue).fontSize).toBe(settingsType(quotaValue, "body"));
     expect(getComputedStyle(quotaValue).fontWeight).toBe("600");
     const quotaHeader = quotaValue.closest(".usage-quota-window-heading")!;
     const reset = quotaHeader.querySelector(".usage-quota-reset-time")!;
-    expect(getComputedStyle(reset).fontSize).toBe(width <= 900 ? "11.5px" : "10.5px");
+    expect(getComputedStyle(reset).fontSize).toBe(settingsType(reset, "help"));
     expect(getComputedStyle(reset).fontWeight).toBe("400");
     if (width === 1440) {
       // Some locales or clocks add a longer timezone label. Test the text's
@@ -1644,18 +1654,20 @@ it.each([320, 390, 901, 1024, 1440])("keeps compact Capabilities and Usage conte
       const supporting = within(cells[0]!).getByText(/checks in stored span/);
       expect(getComputedStyle(supporting).fontWeight).toBe("400");
       expect(getComputedStyle(cells[1]!).fontWeight).toBe("400");
-      expect(getComputedStyle(cells[1]!).fontSize).toBe("12px");
+      expect(getComputedStyle(cells[1]!).fontSize).toBe(settingsType(cells[1]!, "body"));
       expect(getComputedStyle(cells[1]!).fontVariantNumeric).toBe("tabular-nums");
       fireEvent.change(analytics.getByRole("combobox", { name: "Inspect bucket" }), { target: { value: "12" } });
       const breakdown = within(analytics.getByRole("table", { name: /Model breakdown/ }));
       const rowHead = getComputedStyle(breakdown.getAllByRole("rowheader")[0]!);
-      expect(rowHead.fontSize).toBe("12px");
+      expect(rowHead.fontSize).toBe(settingsType(table, "body"));
       expect(rowHead.fontWeight).toBe("600");
       expect(getComputedStyle(breakdown.getAllByRole("cell")[0]!).fontSize).toBe(rowHead.fontSize);
-      expect(getComputedStyle(breakdown.getByRole("columnheader", { name: "Provider / model" })).fontSize).toBe("11px");
+      expect(getComputedStyle(breakdown.getByRole("columnheader", { name: "Provider / model" })).fontSize).toBe(settingsType(table, "help"));
     }
+    // Embedded Usage analytics keeps the same floor; chart axis labels sit exactly on it.
+    expectReadableType();
     const card = await analytics.findByRole("heading", { name: "Codex", level: 3 });
-    expect(getComputedStyle(card).fontSize).toBe(width <= 900 ? "13px" : "12px");
+    expect(getComputedStyle(card).fontSize).toBe(settingsType(card, "body"));
     const axis = analytics.getAllByRole("img").find(node => node.classList.contains("usage-chart"));
     expect(axis).toBeDefined();
     expect(axis!.getBoundingClientRect().width).toBeGreaterThan(100);

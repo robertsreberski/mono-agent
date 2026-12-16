@@ -69,8 +69,13 @@ const settingsLength = (element: Element, property: "fontSize" | "minHeight"): s
   return value;
 };
 
-const expectSettingsTypography = (element: Element, size: "10px" | "12px") => {
+/** A Settings type role (settings-system.css): the element resolves that token, and no role is below the 11px floor. */
+const expectSettingsTypography = (element: Element, role: "title" | "action" | "help" | "meta") => {
   expect(window.getComputedStyle(document.documentElement).fontFamily).toContain("sans-serif");
+  const page = element.closest(".settings-page")!;
+  const size = window.getComputedStyle(page).getPropertyValue(`--settings-type-${role}`).trim();
+  expect(size).toMatch(/^\d+px$/u);
+  expect(Number.parseFloat(size)).toBeGreaterThanOrEqual(11);
   expect(settingsLength(element, "fontSize")).toBe(size);
 };
 
@@ -377,7 +382,7 @@ describe("SettingsHarness", () => {
     await findStartButton("Re-authenticate");
     const refresh = screen.getByRole("button", { name: "Refresh usage" });
     expect(refresh).toHaveTextContent("Refresh usage");
-    expectSettingsTypography(refresh, "10px");
+    expectSettingsTypography(refresh, "help");
     const disclosure = document.querySelectorAll("#settings-provider-disclosure");
     expect(disclosure).toHaveLength(1);
     expect(disclosure[0]).toHaveTextContent("Refresh usage reads subscription limits without inference. Check access sends one small model request per configured authentication provider and may use quota or refresh OAuth.");
@@ -555,7 +560,7 @@ describe("SettingsHarness", () => {
     fireEvent.click(screen.getByRole("button", { name: "Choose other model" }));
     fireEvent.click(screen.getByRole("button", { name: "Choose high effort" }));
     const save = screen.getByRole("button", { name: "Save for new conversations" });
-    expectSettingsTypography(save, "10px");
+    expectSettingsTypography(save, "action");
     fireEvent.click(save);
     await vi.waitFor(() => {
       expect(storeMock.setAgentRunDefaults).toHaveBeenCalledWith("alpha", "provider/other", "high");
@@ -660,13 +665,16 @@ describe("SettingsHarness", () => {
     const providerName = screen.getByText("OpenCode Go");
     const providerState = screen.getByText("Needs action");
     expect(providerName).toBeVisible();
-    expectSettingsTypography(providerName, "12px");
-    expectSettingsTypography(providerState, "10px");
+    expectSettingsTypography(providerName, "title");
+    // jsdom applies stylesheet rules in source order without specificity, so the
+    // chat-owned `.provider-auth-state` base would mask the Settings override here.
+    // ProviderUsage.browser.test.tsx measures this chip at the meta step in Chromium.
+    expect(providerState.closest(".settings-screen")).not.toBeNull();
     expect(screen.queryByText("opencode-go")).not.toBeInTheDocument();
     expect(screen.queryByText(/Used by/u)).not.toBeInTheDocument();
     expect(screen.queryByText(/No credential detected/u)).not.toBeInTheDocument();
     const authenticate = await findStartButton("Authenticate");
-    expectSettingsTypography(authenticate, "10px");
+    expectSettingsTypography(authenticate, "help");
     // From here the test owns the clock: the session poll runs when the test
     // advances it, never because a loaded runner took a second to get here.
     vi.useFakeTimers();
@@ -710,7 +718,8 @@ describe("SettingsHarness", () => {
     expect(apiMock.providerAuthStatus).toHaveBeenCalledTimes(2);
     const notVerified = screen.getByText("Not verified");
     expect(notVerified).toBeVisible();
-    expectSettingsTypography(notVerified, "10px");
+    // The same chat-owned chip as above: measured at the meta step in Chromium, not in jsdom.
+    expect(notVerified.closest(".settings-screen")).not.toBeNull();
 
     // Closing a finished flow neither cancels it nor wakes a poll.
     view.unmount();
@@ -1068,7 +1077,7 @@ describe("SettingsHarness", () => {
     expect(screen.getAllByRole("button", { name: /^Re-authenticate/u })).toHaveLength(2);
     const run = screen.getByRole("button", { name: "Check access" });
     expect(run).toHaveTextContent("Check access");
-    expectSettingsTypography(run, "10px");
+    expectSettingsTypography(run, "help");
     expect(settingsLength(run, "minHeight")).toBe("28px");
     expect(run).toHaveClass("settings-button", "is-compact");
     expect(screen.getByText(/may use quota or refresh OAuth/u)).toBeVisible();
@@ -1192,7 +1201,7 @@ describe("SettingsHarness", () => {
     const cancel = await screen.findByRole("button", { name: "Cancel live provider checks" });
     expect(cancel).toHaveTextContent("Cancel checks");
     expect(cancel).toHaveClass("settings-button", "is-compact");
-    expectSettingsTypography(cancel, "10px");
+    expectSettingsTypography(cancel, "help");
     expect(settingsLength(cancel, "minHeight")).toBe("28px");
     fireEvent.click(cancel);
     await vi.waitFor(() => expect(apiMock.cancelProviderAuthCheck).toHaveBeenCalledWith("alpha", "check-running"));

@@ -72,7 +72,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   return <Dialog.Root open onOpenChange={(open) => { if (!open) dismiss(); }}>
     <Dialog.Portal>
       <Dialog.Backdrop className="cap-review-backdrop" />
-      <Dialog.Popup className={`cap-editor sa-sheet${mobile ? " is-page" : ""}`} initialFocus={title} aria-describedby={`${id}-desc`}>
+      <Dialog.Popup className={`settings-surface cap-editor sa-sheet${mobile ? " is-page" : ""}`} initialFocus={title} aria-describedby={`${id}-desc`}>
         <header className="sa-sheet-head">
           {mobile && <button type="button" className="project-back sa-sheet-back" aria-label="Back to profiles" onClick={() => dismiss()}><Icon name="chevron-left" size={18} /></button>}
           <div><Dialog.Title ref={title} tabIndex={-1}>{name || "New profile"}</Dialog.Title>
@@ -88,7 +88,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                   onChange={(event) => set("name", event.currentTarget.value.trim() || null)} />
                   <p id={`${id}-name-note`} className={`settings-row-note${nameProblem ? " cap-error" : ""}`}>{nameProblem ?? "Lowercase letters, digits and hyphens. It can’t be changed after the first save."}</p></div>}</div>
             <div className="sa-sheet-field"><label htmlFor={`${id}-description`}>When to use</label>
-              <div><textarea id={`${id}-description`} rows={2} maxLength={512} disabled={locked} value={typeof cells.description === "string" ? cells.description : ""} placeholder="Reviews a finished draft for mistakes."
+              <div><textarea className="settings-textarea" id={`${id}-description`} rows={2} maxLength={512} disabled={locked} value={typeof cells.description === "string" ? cells.description : ""} placeholder="Reviews a finished draft for mistakes."
                 onChange={(event) => { if (bytes(event.currentTarget.value) <= 512) set("description", event.currentTarget.value || null); }} />
                 <p className="settings-row-note">{label} reads this to decide when to start this subagent.</p></div></div>
           </section>
@@ -98,7 +98,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 <input type="radio" name={`${id}-prompt-mode`} checked={promptMode === mode} disabled={locked || (mode === "promptPath" && promptFileUnavailable)} onChange={() => setPromptMode(mode)} />{text}</label>)}
             </div>
             {promptMode === "prompt" ? <div className="sa-sheet-field is-wide"><label htmlFor={`${id}-prompt`} className="sr-only">Instructions</label>
-              <div><textarea id={`${id}-prompt`} rows={6} disabled={locked} maxLength={SETTINGS_V2_PROMPT_BYTES} value={inline}
+              <div><textarea className="settings-textarea" id={`${id}-prompt`} rows={6} disabled={locked} maxLength={SETTINGS_V2_PROMPT_BYTES} value={inline}
                 placeholder={profile.instructions.kind === "inline-saved" ? "Saved instructions are hidden. Enter text to replace them." : "What should this subagent do, and how should it report back?"}
                 onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) set("prompt", event.currentTarget.value || null); }} />
                 <p className="settings-row-note">{inline ? `${bytes(inline).toLocaleString()} of ${SETTINGS_V2_PROMPT_BYTES.toLocaleString()} bytes.` : profile.instructions.kind === "inline-saved" ? `${profile.instructions.bytes.toLocaleString()} bytes saved. The console never shows saved instructions; Review shows only their size.` : "Review shows the size, not the text."} Keep long instructions in a Markdown file in the agent folder.</p></div></div>

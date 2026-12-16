@@ -3033,6 +3033,85 @@ The story-only store and API guard keep preview state separate from a live agent
 Stories are excluded from the shipped app typecheck/build and from the npm
 package; Storybook's own typecheck and build are checked in CI.
 
+### Settings design system
+
+Every Settings surface (the directory, each leaf, and the dialogs and sheets
+they open) draws from one scale and one set of primitives in
+`webapp/src/components/settings/settings-system.css`. `styles.css` imports it
+first, so it is present wherever the console stylesheet is. The chat composer
+is the benchmark and is not changed by it. Storybook → **Foundations →
+Settings system** is the visual reference; it renders the product's own
+classes, and `SettingsDesignSystem.browser.test.tsx` holds both the reference
+and the real screen to the scale.
+
+| Token (`--settings-…`) | Fine pointer | Coarse pointer or no hover | Used for |
+| --- | --- | --- | --- |
+| `type-page` | 16px | 17px | Page, dialog and sheet titles |
+| `type-title` | 14px | 16px | Section, capability and object titles |
+| `type-body` | 13px | 15px | Labels, values, sentences |
+| `type-help` | 12px | 13px | Notes under a control, supporting facts |
+| `type-meta` | 11px | 12px | Overlines, chips, counts |
+| `type-control` | 13px | 16px | Text inside a field (16px prevents input zoom) |
+| `control-height` | 32px | 44px | Fields, selects, model pickers, buttons, row actions |
+| `compact-height` | 28px | 32px + band to 44px | Chip-sized actions beside a title, tokens |
+| `control-radius` | 9px | 12px | Fields and buttons |
+| `space-1` … `space-6` | 4, 8, 12, 16, 24, 32px | same | Gaps and padding |
+| `label-width`, `field-width`, `form-width`, `measure` | 160, 360, 528, 720px | same | Label column, field and page measures |
+
+Decisions the system makes:
+
+- **Density follows the pointer, never the window.** A narrow desktop window
+  keeps 32px controls; a touch laptop gets 44px ones. A drawn control is its
+  own touch target. Only compact chips, text actions (Revert, Why?, a stacked
+  field's Use default) and token removers extend a transparent band to 44px,
+  and tests check that no band covers a neighbour.
+- **One field.** Text, number, secret, select, long text and the model picker
+  share a `--surface-subtle` fill and `--line-strong` hairline, and take the
+  composer's raised fill, accent hairline and soft ring on focus. Invalid
+  (`aria-invalid`), disabled, read-only, changed (an amber dot in the gutter
+  plus `Saved: … Revert`) and default (placeholder shows the value in effect;
+  the aside says `Default`) are states of that field. A value that is not set
+  is a neutral dash in the checkbox, never an accent tick.
+- **One field row:** label, control, aside. The label is centred on the first
+  control line and notes start at the control's left edge. The row stacks
+  (label above) when the page itself is 700px or narrower, measured with a
+  container query, so a phone and a desktop split behave the same.
+- **Flat surfaces.** Hairlines separate rows. A bordered card is used for a
+  list of objects (profiles) or a summary, and one inset panel for a flow in
+  progress (provider sign-in, background setup); never around a single field.
+- **Type floor.** Nothing in Settings is set below 11px, and nothing read as
+  a sentence below 12px. Uppercase is reserved for overlines.
+- **Portals carry the scale.** A dialog, sheet or menu rendered outside the
+  page adds `settings-surface` to its popup so it resolves the same tokens.
+
+Covered: directory and agent switcher; New conversations; Providers (rows,
+compact actions, sign-in flow, add provider); Subagents (summary, profiles,
+setup, shared settings, model choices, profile sheet); Capabilities (tree,
+field grid, lists, tokens, fallback routes, credentials, draft bar, recovery,
+Review); Restart & status; About; Appearance; Chrome extension; Data & cache;
+Notifications; the discard, clear-cache and undo dialogs. States drawn and
+tested: rest, hover (fine pointer only), focus-visible, active, disabled,
+read-only, invalid, changed, default/not set, destructive, selected.
+
+Exceptions, on purpose:
+
+- The agent monogram in the 22px switcher tile is a mark, not text, and stays
+  below the type floor.
+- **Updates** and **Usage analytics** keep their own layouts (progress panel,
+  charts, tables). Embedded in Settings they take the type steps, buttons,
+  selects and dialogs; chart axis labels stay at 11px. Updates keeps 44px
+  actions on any window up to 900px wide.
+- The model picker's popover belongs to chat and is unchanged; only its
+  trigger is drawn as a Settings field.
+
+For labelled evidence frames at 1440px (fine pointer) and 390px (coarse
+pointer), light and dark, from fictional fixtures:
+
+```sh
+VITE_SETTINGS_DESIGN_SHOTS=/absolute/dir pnpm --dir packages/web/webapp exec \
+  vitest run --config vitest.browser.config.ts src/SettingsDesignSystem.browser.test.tsx
+```
+
 ```sh
 pnpm --filter @mono-agent/web run typecheck
 pnpm --filter @mono-agent/web run test

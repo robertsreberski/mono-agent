@@ -107,7 +107,7 @@ export function ConsoleAppearanceFields({ draft, embedded = false }: { readonly 
             <fieldset className="appearance-fields" disabled={busy}>
               <div className={group}>
                 <label className="appearance-field" htmlFor="console-name">Console name
-                  <input id="console-name" value={nameInput} onChange={(event) => update("name", event.target.value, normalizeName)}
+                  <input className="settings-input" id="console-name" value={nameInput} onChange={(event) => update("name", event.target.value, normalizeName)}
                     placeholder={identity?.hostName} aria-describedby="console-name-help" aria-invalid={!validName} />
                   <span id="console-name-help">{validName ? "Shown in the browser and on the home screen. Leave blank to use the hostname." : "Use at most 80 characters without line breaks or control characters."}</span>
                 </label>
@@ -126,7 +126,7 @@ export function ConsoleAppearanceFields({ draft, embedded = false }: { readonly 
                 <div className="appearance-field">
                   <label htmlFor="console-monogram">Icon monogram <span>(optional)</span></label>
                   <div className="appearance-preview">
-                    <input id="console-monogram" value={monogram} autoCapitalize="characters" autoComplete="off" spellCheck={false}
+                    <input className="settings-input" id="console-monogram" value={monogram} autoCapitalize="characters" autoComplete="off" spellCheck={false}
                       onChange={(event) => update("monogram", event.target.value, normalizeMonogram)} maxLength={2} aria-describedby="console-monogram-help" aria-invalid={!validMonogram} />
                     <img src={`/console-icon-preview.png?${preview}`} alt="Home-screen icon preview" width="44" height="44" />
                   </div>

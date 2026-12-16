@@ -331,7 +331,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
             {topicChats.map((chat) => <option value={chat} key={chat}>{chat}</option>)}
           </Select>;
           else if (name === "threadReply") control = <Checkbox id={controlId} value={item ?? undefined} disabled={disabled} set={(v) => handleCell(index, name, v)} />;
-          else if (name === "prompt") control = <><textarea id={controlId} rows={3} disabled={disabled} value={typeof item === "string" ? item : ""} maxLength={SETTINGS_V2_PROMPT_BYTES}
+          else if (name === "prompt") control = <><textarea className="settings-textarea" id={controlId} rows={3} disabled={disabled} value={typeof item === "string" ? item : ""} maxLength={SETTINGS_V2_PROMPT_BYTES}
             placeholder={typeof item === "object" && item !== null ? "Saved prompt is hidden. Enter text to replace it." : "Write the instructions"}
             onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) handleCell(index, name, event.currentTarget.value || null); }} />
             <p className="settings-row-note">{savedPrompt && typeof savedPrompt === "object" && "bytes" in savedPrompt ? `A ${savedPrompt.bytes}-byte prompt is saved. ` : ""}Review shows the prompt’s size, not its text.</p></>;
@@ -393,7 +393,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
               <option value="prompt">Written here</option><option value="promptPath" disabled={field.promptPathUnavailable !== undefined}>From a file</option></Select></div>
             {field.promptPathUnavailable && <p className="settings-row-note">{reasons[field.promptPathUnavailable]}</p>}
             {persistentMode === "prompt" ? <div className="cap-v2-cell"><label htmlFor={`${id}-${key}-prompt`}>Inline prompt</label><div>
-              <textarea id={`${id}-${key}-prompt`} rows={4} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={inline} placeholder={cells.prompt && typeof cells.prompt === "object" ? "Saved prompt is hidden. Enter text to replace it." : "Write the helper’s instructions"}
+              <textarea className="settings-textarea" id={`${id}-${key}-prompt`} rows={4} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={inline} placeholder={cells.prompt && typeof cells.prompt === "object" ? "Saved prompt is hidden. Enter text to replace it." : "Write the helper’s instructions"}
                 onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) handleCell(index, "prompt", event.currentTarget.value || null); }} />
               <p className="settings-row-note">{inline ? `${bytes(inline)} / ${SETTINGS_V2_PROMPT_BYTES} bytes` : "Review shows the prompt’s size, not its text."}</p></div></div> : cell("promptPath", "path")}
             {cell("model", "model")}{typeof cells.model !== "string" && cell("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])}{cell("allowedTools", "tools")}
@@ -573,7 +573,7 @@ function CronJobs({ field, snapshot, editor, catalog, label, locked, describe, s
               <p className="settings-row-note">Five fields: minute, hour, day of month, month, day of week.</p></div>
               <div className="cap-v2-aside">{revert("expression", "timezone")}</div></div>
             <div className="cap-v2-cell" data-dirty={dirty("prompt") || undefined}><label htmlFor={control_("prompt")}>Prompt</label><div>
-              <textarea id={control_("prompt")} rows={3} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={typeof cells.prompt === "string" ? cells.prompt : ""}
+              <textarea className="settings-textarea" id={control_("prompt")} rows={3} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={typeof cells.prompt === "string" ? cells.prompt : ""}
                 placeholder={typeof promptSaved === "object" && promptSaved !== null ? "Saved prompt is hidden. Enter text to replace it." : "Write the instructions"}
                 onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) setCells(index, { prompt: event.currentTarget.value || null }); }} />
               <p className="settings-row-note">Review shows the prompt’s size, not its text.</p></div><div className="cap-v2-aside">{revert("prompt")}</div></div>
@@ -821,7 +821,7 @@ function WebhookEndpoints({ field, snapshot, editor, catalog, label, locked, lis
               <p className="settings-row-note">{(mode ?? defaultMode) === "sync" ? "The caller gets the answer in the same request." : "The caller gets a request ID at once and looks up the answer later."}</p></div>
               <div className="cap-v2-aside">{revert("mode")}</div></div>
             <div className="cap-v2-cell" data-dirty={dirty("prompt") || undefined}><label htmlFor={control_("prompt")}>Prompt</label><div>
-              <textarea id={control_("prompt")} rows={3} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={typeof cells.prompt === "string" ? cells.prompt : ""}
+              <textarea className="settings-textarea" id={control_("prompt")} rows={3} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={typeof cells.prompt === "string" ? cells.prompt : ""}
                 placeholder={typeof promptSaved === "object" && promptSaved !== null ? "Saved prompt is hidden. Enter text to replace it." : "Optional instructions placed before the request text"}
                 onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) setCells(index, { prompt: event.currentTarget.value || null }); }} />
               <p className="settings-row-note">Placed before the request’s own text. Review shows the prompt’s size, not its text.</p></div><div className="cap-v2-aside">{revert("prompt")}</div></div>

@@ -80,11 +80,15 @@ beforeEach(() => {
   apiMock.cancelProviderAuthCheck.mockResolvedValue(undefined);
 });
 
+/** A Settings type role resolves from the design system's tokens (settings-system.css). */
+const settingsType = (element: Element, role: "page" | "title" | "body" | "help" | "meta" | "code") => getComputedStyle(element).getPropertyValue(`--settings-type-${role}`).trim();
 function expectCompactProviderActions() {
   const buttons = document.querySelectorAll(".settings-screen .settings-button.is-compact");
   expect(buttons.length).toBeGreaterThan(0);
   for (const button of buttons) {
-    expect(getComputedStyle(button).fontSize).toBe("10px");
+    // Compact provider actions: 28px drawn at a fine pointer, labelled at the help step (never below 12px).
+    expect(getComputedStyle(button).fontSize).toBe(settingsType(button, "help"));
+    expect(parseFloat(getComputedStyle(button).fontSize)).toBeGreaterThanOrEqual(12);
     expect(button.getBoundingClientRect().height).toBe(28);
   }
 }
