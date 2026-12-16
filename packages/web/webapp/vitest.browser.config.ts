@@ -430,6 +430,8 @@ export default defineConfig({
           include: ["src/SettingsDesignSystem.browser.test.tsx"],
           exclude: ["src/**/!(SettingsDesignSystem).browser.test.tsx"],
           launch: { args: ["--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=2"] },
+          // The suite fails, rather than quietly running as a mouse-only desktop, if Chromium stops honouring the flag.
+          provide: { settingsHybridPointer: true },
           context: { viewport: { width: 1440, height: 1000 }, hasTouch: false },
         },
         // Instance include patterns merge with the suite's include; explicitly

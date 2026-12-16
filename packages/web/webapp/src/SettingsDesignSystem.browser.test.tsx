@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type { SettingsLeaf } from "./mobile-history";
 import { CapabilityBrowserPreview } from "./test/CapabilityBrowserPreview";
 import { capabilityConsoleStore as store } from "./test/capability-console-store";
@@ -30,6 +30,7 @@ import "./styles.css";
  * plus the narrow unsaved states at 320px.
  */
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
+declare module "vitest" { export interface ProvidedContext { settingsHybridPointer?: boolean } }
 declare module "@vitest/browser/context" { interface BrowserCommands { emulateForcedColors(value: "active" | "none" | null): Promise<void>; mockEvergreenPreview(): Promise<void>; parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void> } }
 
 const shots = import.meta.env.VITE_SETTINGS_DESIGN_SHOTS as string | undefined;
@@ -205,8 +206,10 @@ describe("touch density", () => {
     expect(wrong, "Settings touch rules that would skip a touchscreen laptop").toEqual([]);
   });
 
-  it.runIf(hybrid())("treats a touchscreen laptop as touch: mouse first, 44px controls", async () => {
-    expect(matchMedia("(pointer: fine)").matches && matchMedia("(hover: hover)").matches && matchMedia("(any-pointer: coarse)").matches).toBe(true);
+  // Runs wherever the project says it is a touchscreen laptop, so a browser that ignores the emulation fails here.
+  it.runIf(inject("settingsHybridPointer") === true || hybrid())("treats a touchscreen laptop as touch: mouse first, 44px controls", async () => {
+    expect(["(pointer: fine)", "(hover: hover)", "(any-pointer: coarse)"].filter((query) => !matchMedia(query).matches), "pointer emulation the browser did not apply").toEqual([]);
+    expect(hybrid()).toBe(true);
     await open("capabilities", 1440, 1000);
     const identity = await expandCapability("identity");
     const name = within(identity).getByRole<HTMLInputElement>("textbox", { name: "Name" });
