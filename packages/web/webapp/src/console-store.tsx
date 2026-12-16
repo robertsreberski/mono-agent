@@ -112,6 +112,7 @@ import type {
   WebMessage,
 } from "./types";
 import {
+  CATALOG_TTL_MS,
   effectiveModelForAgent,
   effortLevelsForAgentModel,
   findCatalogModel,
@@ -698,16 +699,7 @@ export const SELECTED_AGENT_STORAGE_KEY = "mono-agent.web.selected-agent";
 export const SELECTED_THREADS_STORAGE_KEY = "mono-agent.web.selected-threads";
 /** Bounded catalog walk: 5 x 100 rows is well past any advertised cap. */
 const CATALOG_PAGE_LIMIT = 5;
-/**
- * How long a fetched provider catalog is trusted before the next request for
- * it refetches. Nothing pushes a catalog change, and a page is only a snapshot
- * of what one agent process served at one moment: pulling an Ollama model or
- * editing local-provider config changes it under a process that never
- * restarts, so `AgentSummary.generation` cannot see it. Until this, a loaded
- * provider was never re-read at all for the life of the tab, and one tab kept
- * offering grades a second tab had already made the server reject.
- */
-export const CATALOG_TTL_MS = 60_000;
+export { CATALOG_TTL_MS };
 
 export const RUN_PREFERENCES_STORAGE_KEY = "mono-agent.web.run-preferences";
 export const preferenceKeyForThread = (sourceId: string, threadId: string | null): string =>

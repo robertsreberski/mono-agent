@@ -1,12 +1,13 @@
 import { isProviderUsageId } from "@mono-agent/contracts/provider-usage";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { CATALOG_TTL_MS, useConsoleStore } from "../console-store";
+import { useConsoleStore } from "../console-store";
 import { runningManualCompaction } from "../manual-compaction";
 import type { ProviderUsageId, ThreadDetail } from "../types";
 import { conversationConsoleUsage, type ConsoleContextProjection, type ConsoleUsage } from "../usage";
 import { sameModel } from "./model-comparison";
 import {
   buildSelectorModels,
+  CATALOG_TTL_MS,
   initialCatalogProviders,
   providerOfModel,
   type ModelSelectorOption,

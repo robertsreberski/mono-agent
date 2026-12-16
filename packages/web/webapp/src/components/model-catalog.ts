@@ -63,6 +63,17 @@ export type CatalogProviderGroup = {
   readonly models: ModelSelectorOption[];
 };
 
+/**
+ * How long a fetched provider catalog is trusted before the next request for
+ * it refetches. Nothing pushes a catalog change, and a page is only a snapshot
+ * of what one agent process served at one moment: pulling an Ollama model or
+ * editing local-provider config changes it under a process that never
+ * restarts, so `AgentSummary.generation` cannot see it. Until this, a loaded
+ * provider was never re-read at all for the life of the tab, and one tab kept
+ * offering grades a second tab had already made the server reject.
+ */
+export const CATALOG_TTL_MS = 60_000;
+
 /** The row id of "let the agent pick", permanently reachable under any filter. */
 export const AUTOMATIC_MODEL_ID = "";
 
