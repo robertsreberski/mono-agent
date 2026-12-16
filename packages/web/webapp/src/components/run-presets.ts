@@ -1,0 +1,161 @@
+import { sameRunPreset, WEB_MAX_RUN_PRESETS } from "../../../src/run-presets.js";
+import type { AgentSummary, CatalogModel, RunPreset } from "../types";
+import {
+  catalogModelReference,
+  effortLevelsForAgentModel,
+  effortName,
+  providerOfModel,
+} from "./model-catalog";
+
+/**
+ * Starred run presets, projected once for both the model picker and `/model`.
+ *
+ * Pure: everything is a function of its arguments. A preset is only a saved
+ * tuple; whether it can run NOW is decided here against what this tab can
+ * prove the agent advertises -- the configured shortlist or a loaded provider
+ * catalog page, by exact reference. The picker's synthesized "held model" row
+ * and fuzzy matches are deliberately not evidence.
+ */
+
+export { sameRunPreset, WEB_MAX_RUN_PRESETS };
+
+/** One provider's lazily fetched catalog, as the store keeps it. */
+export type RunPresetCatalog = Readonly<Record<string, {
+  readonly models: readonly CatalogModel[];
+  readonly status: "loading" | "loaded" | "error";
+  readonly fetchedAt?: number;
+}>>;
+
+/** The conversation's AUTHORED run fields (absent means inherited). */
+export interface RunPresetAuthored {
+  readonly model?: string;
+  readonly effort?: string;
+  readonly context1M?: boolean | null;
+}
+
+/**
+ * What applying a preset writes as one change. `context1M: null` clears the
+ * window choice on a model without 1M support, where Standard is the only mode.
+ */
+export interface RunPresetApplication {
+  readonly model: string;
+  readonly effort: string | null;
+  readonly context1M: boolean | null;
+}
+
+export interface RunPresetRow {
+  /** Stable, distinct from any model id. */
+  readonly id: string;
+  readonly preset: RunPreset;
+  readonly name: string;
+  readonly detail: string;
+  readonly label: string;
+  /** The conversation's authored settings already equal this tuple. */
+  readonly current: boolean;
+  /** Why it cannot be applied now; absent when `application` is present. */
+  readonly problem?: string;
+  readonly application?: RunPresetApplication;
+}
+
+export const runPresetId = (preset: RunPreset): string =>
+  `preset:${JSON.stringify([preset.model, preset.effort, preset.context1M])}`;
+
+export const runPresetEffortLabel = (effort: string | null): string =>
+  effort === null ? "Default effort" : effortName(effort);
+
+export const runPresetWindowLabel = (context1M: boolean): string => context1M ? "1M" : "Standard";
+
+type Advertisement =
+  | { readonly status: "advertised"; readonly catalogModel?: CatalogModel }
+  | { readonly status: "missing" | "checking" | "unverifiable" };
+
+function advertisement(
+  agent: AgentSummary,
+  catalog: RunPresetCatalog,
+  model: string,
+  now: number,
+  ttlMs: number,
+): Advertisement {
+  let catalogModel: CatalogModel | undefined;
+  for (const state of Object.values(catalog)) {
+    if (state.status !== "loaded" && state.status !== "loading") continue;
+    catalogModel ??= state.models.find((entry) => catalogModelReference(entry) === model);
+  }
+  const shortlisted = agent.models === undefined ? model === agent.defaultModel : agent.models.includes(model);
+  if (shortlisted) return { status: "advertised", ...(catalogModel === undefined ? {} : { catalogModel }) };
+  // A catalog-only model needs a current page. Rows kept from an earlier
+  // fetch while the provider revalidates prove nothing about now.
+  const fresh = (fetchedAt: number | undefined) => fetchedAt !== undefined && now - fetchedAt < ttlMs;
+  for (const state of Object.values(catalog)) {
+    if (state.status !== "loaded" || !fresh(state.fetchedAt)) continue;
+    const exact = state.models.find((entry) => catalogModelReference(entry) === model);
+    if (exact !== undefined) return { status: "advertised", catalogModel: exact };
+  }
+  const state = catalog[providerOfModel(model)];
+  if (state?.status === "loaded" && fresh(state.fetchedAt)) return { status: "missing" };
+  if (state?.status === "loading" || (state?.status === "loaded" && !fresh(state.fetchedAt))) return { status: "checking" };
+  return { status: "unverifiable" };
+}
+
+export interface ProjectRunPresetsInput {
+  readonly agent: AgentSummary | null;
+  readonly catalog: RunPresetCatalog;
+  readonly authored: RunPresetAuthored;
+  readonly now: number;
+  readonly ttlMs: number;
+}
+
+/**
+ * Every starred preset with its live verdict, in star order. `undefined` when
+ * the server predates presets (the field is absent): hide stars entirely.
+ */
+export function projectRunPresets({ agent, catalog, authored, now, ttlMs }: ProjectRunPresetsInput): readonly RunPresetRow[] | undefined {
+  if (agent === null || agent.runPresets === undefined) return undefined;
+  return agent.runPresets.map((preset) => {
+    const found = advertisement(agent, catalog, preset.model, now, ttlMs);
+    const catalogModel = found.status === "advertised" ? found.catalogModel : undefined;
+    const name = agent.modelOptions?.[preset.model]?.label?.trim() || catalogModel?.name || preset.model;
+    const detail = `${runPresetEffortLabel(preset.effort)} · ${runPresetWindowLabel(preset.context1M)}`;
+    const supports1M = (agent.modelOptions?.[preset.model] ?? catalogModel)?.supportsContext1M === true;
+    const authoredContext = authored.context1M ?? null;
+    const current = authored.model === preset.model
+      && (authored.effort || null) === preset.effort
+      && (supports1M ? authoredContext === preset.context1M : authoredContext === null && !preset.context1M);
+    let problem: string | undefined;
+    if (agent.status === "offline") problem = "Agent offline";
+    else if (found.status === "missing") problem = "Model no longer available";
+    else if (found.status === "checking") problem = "Checking model…";
+    else if (found.status === "unverifiable") problem = "Couldn't verify model";
+    else if (preset.effort !== null && !effortLevelsForAgentModel(agent, preset.model, catalogModel).includes(preset.effort)) {
+      problem = "Effort no longer offered";
+    } else if (preset.context1M && !supports1M) problem = "1M no longer available";
+    const row = { id: runPresetId(preset), preset, name, detail, label: `${name} · ${detail}`, current };
+    return problem !== undefined ? { ...row, problem } : {
+      ...row,
+      application: { model: preset.model, effort: preset.effort, context1M: supports1M ? preset.context1M : null },
+    };
+  });
+}
+
+const fold = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Search covers the model name and id, the effort and the window. */
+export function runPresetMatches(row: RunPresetRow, query: string): boolean {
+  const search = fold(query.trim());
+  if (search.length === 0) return true;
+  return [row.name, row.preset.model, row.detail, row.preset.effort ?? ""]
+    .some((field) => fold(field).includes(search));
+}
+
+/**
+ * The conversation's effective settings as a star: the concrete model and the
+ * resolved grade even when inherited, and the effective window choice.
+ */
+export function currentRunPreset(
+  effectiveModel: string,
+  effectiveEffort: string,
+  context1M: boolean | null | undefined,
+): RunPreset | undefined {
+  if (effectiveModel === "") return undefined;
+  return { model: effectiveModel, effort: effectiveEffort === "" ? null : effectiveEffort, context1M: context1M === true };
+}

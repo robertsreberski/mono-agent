@@ -125,7 +125,11 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   const key = queryKey(query);
   const enabled = rows.filter(row => !row.disabled);
   const active = (highlight?.key === key ? enabled.find(row => row.id === highlight.id) : undefined)
-    ?? (query?.command && !query.query.trim() ? enabled.find(row => row.argument?.current) : undefined)
+    // The current MODEL row keeps the initial highlight; a current star is
+    // the fallback, so stars above it never move where navigation starts.
+    ?? (query?.command && !query.query.trim()
+      ? enabled.find(row => row.argument?.current && !row.argument.preset) ?? enabled.find(row => row.argument?.current)
+      : undefined)
     ?? (requirePick ? undefined : enabled[0]);
   // A single unknown argument is likely a typo. Keep it pending until
   // explicitly dismissed; unmatched multi-word prose stays sendable.

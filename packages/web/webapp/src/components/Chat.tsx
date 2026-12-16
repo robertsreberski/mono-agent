@@ -6,14 +6,14 @@ import { ConversationTags } from "./tag/ConversationTags";
 import { ProjectBadge } from "./project/ProjectIdentity";
 import { ThreadPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Menu } from "@base-ui/react/menu";
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type ConnectionState, useConsoleStore } from "../console-store";
 import { copyTextWithFallback } from "../clipboard";
 import { findComposerInput } from "../composer-input";
 import { composerDraftKey } from "../composer-draft";
 import { ContextDisplay } from "./assistant-ui/ContextDisplay";
 import { ManualCompactionMarker } from "./ManualCompactionMarker";
-import { ModelSelector } from "./assistant-ui/ModelSelector";
+import { ModelSelector, type ModelSelectorPresets } from "./assistant-ui/ModelSelector";
 import { SelectionToolbar } from "./assistant-ui/Quote";
 import {
   AskReconciliationProvider,
@@ -303,14 +303,27 @@ export function ModelControls() {
   return <RunSettings run={useRunControls()} />;
 }
 
-export function RunSettings({ run, display }: ComposerRunControls) {
+export function RunSettings({ run, display, route }: ComposerRunControls) {
   const {
     usage, providerUsage, compactThreadId, compactBlocked, manualCompacting, threadId, detail, running, contextLoading, selectorModels, model, effort, context1M, setContext1M, setModel, setEffort,
     agentDefaultModel, hasRunOverride, resetRunOverride, disabled, hasSettings,
     catalogStatusByProvider, openCatalog, requestProvider, agentProviders,
-    showModelChangeHint,
+    showModelChangeHint, presets,
   } = run;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const selectorPresets = useMemo<ModelSelectorPresets | undefined>(() => presets && {
+    rows: presets.rows,
+    starred: presets.starred,
+    ...(presets.starBlocked === undefined ? {} : { starBlocked: presets.starBlocked }),
+    onToggleCurrent: presets.toggleCurrent,
+    onRemove: presets.remove,
+    // Through the composer's route feedback when there is one, so a star
+    // applied here offers the same Undo as `/model`.
+    onApply: (row) => {
+      if (route) route("preset", { value: row.id, label: row.name, detail: `Starred · ${row.detail}`, preset: true });
+      else presets.apply(row.id);
+    },
+  }, [presets, route]);
 
   return (
     <div className="model-controls" aria-label="Next turn settings">
@@ -355,6 +368,7 @@ export function RunSettings({ run, display }: ComposerRunControls) {
           onProviderRequest={requestProvider}
           showModelChangeHint={showModelChangeHint}
           nextTurnFeedback
+          {...(selectorPresets === undefined ? {} : { presets: selectorPresets })}
           {...(hasRunOverride ? { onReset: resetRunOverride } : {})}
         />
       )}

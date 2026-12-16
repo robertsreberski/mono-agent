@@ -17,6 +17,7 @@ import type {
   AgentSkillRegistry,
   AgentSummary,
   RestartOperation,
+  RunPreset,
   AskAnswer,
   AskSnapshot,
   AskSubmissionResult,
@@ -982,6 +983,15 @@ export const api = {
       method: "DELETE", signal, headers: { "X-Mono-Agent-Web-Origin": window.location.origin },
     },
   )).then(({ agent }) => agent),
+
+  /** Star or unstar one exact preset. Answers with the agent as committed. */
+  patchAgentRunPresets: async (sourceId: string, input: { readonly action: "star" | "unstar"; readonly preset: RunPreset }) => {
+    const result = await request<{ agent: AgentSummary }>(
+      `/api/v1/agents/${encodeURIComponent(sourceId)}/run-presets`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+    return result.agent;
+  },
 
   setAgentRunDefaults: async (
     sourceId: string,

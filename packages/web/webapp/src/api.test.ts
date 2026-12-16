@@ -263,6 +263,25 @@ describe("agent run defaults", () => {
     expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: "DELETE" });
   });
 
+  it("encodes run-preset stars and keeps an older server's absent field absent", async () => {
+    const preset = { model: "atlas:swift", effort: null, context1M: false };
+    const starred = agent("agent/one", { runPresets: [preset] });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ agent: starred }))
+      .mockResolvedValueOnce(Response.json({ agent: agent("agent/one") }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.patchAgentRunPresets("agent/one", { action: "star", preset })).resolves.toMatchObject({ runPresets: [preset] });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/agents/agent%2Fone/run-presets");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "PATCH",
+      body: JSON.stringify({ action: "star", preset }),
+    });
+    // An older console answers without the field; it is not turned into [].
+    const old = await api.patchAgentRunPresets("agent/one", { action: "unstar", preset });
+    expect(old).not.toHaveProperty("runPresets");
+  });
+
   it("sends authored draft fields atomically with thread creation", async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ thread: {} }, { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);

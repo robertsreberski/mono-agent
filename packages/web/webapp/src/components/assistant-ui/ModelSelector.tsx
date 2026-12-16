@@ -11,8 +11,25 @@ import {
   selectorProvides,
   type ModelSelectorOption,
 } from "../model-catalog";
+import { runPresetMatches, type RunPresetRow } from "../run-presets";
+import type { RunPreset } from "../../types";
 
 export type { ModelSelectorEffortOption, ModelSelectorOption } from "../model-catalog";
+
+/** Starred presets for a conversation picker; never offered in `editor` mode. */
+export type ModelSelectorPresets = {
+  readonly rows: readonly RunPresetRow[];
+  /** The current settings are already a star: the action becomes Unstar. */
+  readonly starred: boolean;
+  /** Why the current settings cannot be starred (shown, never silent). */
+  readonly starBlocked?: string;
+  readonly onToggleCurrent: () => Promise<void>;
+  readonly onRemove: (preset: RunPreset) => Promise<void>;
+  /** Applies a valid row; the picker closes afterwards. */
+  readonly onApply: (row: RunPresetRow) => void;
+};
+
+const failure = (error: unknown) => error instanceof Error && error.message.trim() ? error.message : "Couldn't update stars. Try again.";
 
 export type ProviderCatalogStatus = "loading" | "loaded" | "error";
 
@@ -46,6 +63,8 @@ export type ModelSelectorProps = {
   readonly showModelChangeHint?: boolean;
   /** The value is the conversation's next-turn run setting, so a 1M choice is repeated on the trigger. */
   readonly nextTurnFeedback?: boolean;
+  /** Starred run presets, listed above the models in the same scroller. */
+  readonly presets?: ModelSelectorPresets;
   /** Separate authored-value mode; conversation and composer defaults remain unchanged. */
   readonly editor?: {
     readonly label: string;
@@ -145,6 +164,7 @@ export function ModelSelector({
   onContext1MChange,
   showModelChangeHint = false,
   nextTurnFeedback = false,
+  presets: presetOptions,
   editor,
 }: ModelSelectorProps) {
   const [internalOpen, setInternalOpen] = useState(false);
@@ -155,6 +175,13 @@ export function ModelSelector({
   const searchRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const presetHeadingId = useId();
+  const presetReasonId = useId();
+  /** The star action or preset in flight, and the last failure, in place. */
+  const [presetBusy, setPresetBusy] = useState<string | null>(null);
+  const [presetError, setPresetError] = useState<{ readonly id: string; readonly message: string } | null>(null);
+  const presets = editor ? undefined : presetOptions;
   const { ref: effortRef, attach: attachEffort } = useHorizontalOverflow();
   const { attach: attachProviders } = useHorizontalOverflow();
   const keyboardOpenRef = useRef(false);
@@ -203,6 +230,7 @@ export function ModelSelector({
     }
     if (!open) {
       keyboardOpenRef.current = false;
+      setPresetError(null);
       setQuery("");
       setSearchHeight(0);
       setActiveProvider(null);
@@ -212,7 +240,7 @@ export function ModelSelector({
 
   useEffect(() => {
     // Filtering should start at the first match, not the old catalog offset.
-    if (listRef.current) listRef.current.scrollTop = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [query, activeProvider]);
 
   useEffect(() => {
@@ -253,6 +281,79 @@ export function ModelSelector({
   }, [activeProvider, models, query]);
 
   const groups = useMemo(() => groupSelectorModels(filteredModels), [filteredModels]);
+  // Search covers stars; provider chips filter only the ordinary model list.
+  const presetRows = useMemo(
+    () => presets?.rows.filter((row) => runPresetMatches(row, query)) ?? [],
+    [presets?.rows, query],
+  );
+  const runPresetAction = (id: string, action: () => Promise<void>) => {
+    if (presetBusy !== null) return;
+    setPresetBusy(id);
+    setPresetError(null);
+    void action().catch((error: unknown) => setPresetError({ id, message: failure(error) }))
+      .finally(() => setPresetBusy(null));
+  };
+  const presetSection = presets !== undefined && (query.trim().length === 0 || presetRows.length > 0) && (
+    <section data-slot="model-selector-presets" className="model-selector__presets" aria-labelledby={presetHeadingId}
+      onKeyDown={(event) => {
+        // cmdk owns Enter and the arrows on its root; a focused preset button
+        // must activate itself, never the highlighted model row.
+        if (["Enter", " ", "Home", "End", "ArrowUp", "ArrowDown"].includes(event.key)) event.stopPropagation();
+      }}>
+      <div className="model-selector__presets-header">
+        <h3 id={presetHeadingId} className="model-selector__presets-heading">Starred</h3>
+        <button type="button" className="model-selector__star" aria-pressed={presets.starred}
+          aria-busy={presetBusy === "star" || undefined}
+          disabled={disabled || presetBusy !== null || (!presets.starred && presets.starBlocked !== undefined)}
+          onClick={() => runPresetAction("star", presets.onToggleCurrent)}>
+          <Icon name="star" size={14} fill={presets.starred ? "currentColor" : "none"} />
+          {presetBusy === "star" ? "Saving…" : presets.starred ? "Unstar current" : "Star current"}
+        </button>
+      </div>
+      {!presets.starred && presets.starBlocked !== undefined && (
+        <p className="model-selector__preset-note">{presets.starBlocked}</p>
+      )}
+      {presetError?.id === "star" && <p className="model-selector__preset-error" role="alert">{presetError.message}</p>}
+      {presets.rows.length === 0 && query.trim().length === 0 && (
+        <p className="model-selector__preset-note">Star the current model, effort and window to reuse them here.</p>
+      )}
+      {presetRows.length > 0 && <ul className="model-selector__preset-list">
+        {presetRows.map((row, index) => {
+          const reasonId = `${presetReasonId}-${index}`;
+          const unavailable = row.problem !== undefined;
+          return (
+            <li key={row.id} className="model-selector__preset" data-current={row.current || undefined}
+              data-unavailable={unavailable || undefined}>
+              <button type="button" className="model-selector__preset-apply"
+                aria-label={`Apply ${row.label}${row.current ? ", current" : ""}`}
+                aria-disabled={disabled || unavailable || presetBusy !== null || undefined}
+                aria-describedby={unavailable ? reasonId : undefined}
+                onClick={() => {
+                  if (disabled || unavailable || presetBusy !== null) return;
+                  presets.onApply(row);
+                  closeSelector();
+                }}>
+                <Icon name="star" size={14} fill="currentColor" />
+                <span className="model-selector__item-copy">
+                  <span className="model-selector__item-name">{row.name}</span>
+                  <span className="model-selector__preset-detail">{row.detail}</span>
+                  {unavailable && <span id={reasonId} className="model-selector__preset-problem">{row.problem}</span>}
+                </span>
+                {row.current && <span className="model-selector__item-default">current</span>}
+              </button>
+              <button type="button" className="model-selector__preset-remove" aria-label={`Remove star: ${row.label}`}
+                aria-busy={presetBusy === row.id || undefined}
+                disabled={presetBusy !== null}
+                onClick={() => runPresetAction(row.id, () => presets.onRemove(row.preset))}>
+                <Icon name="close" size={14} />
+              </button>
+              {presetError?.id === row.id && <p className="model-selector__preset-error" role="alert">{presetError.message}</p>}
+            </li>
+          );
+        })}
+      </ul>}
+    </section>
+  );
   const providerGroups = useMemo(() => groupSelectorModels(models), [models]);
   const provides = useMemo(
     () => selectorProvides(providerGroups, agentProviders),
@@ -412,6 +513,10 @@ export function ModelSelector({
               {editor?.catalog === "stale" && <p className="model-selector__change-hint" role="status">The model list is out of date. Restart the agent before choosing a different model.</p>}
               {editor?.catalog === "loading" && <p className="model-selector__change-hint" role="status">Loading this agent’s models…</p>}
               {editor?.catalog === "current" && models.every((model) => model.retained || model.unavailableReason || model.id === value) && <p className="model-selector__change-hint">No other models are available.</p>}
+              {/* One vertical scroller: stars sit above the model rows, outside the
+                  cmdk listbox so their buttons are never nested in an option. */}
+              <div ref={scrollRef} data-slot="model-selector-scroll" className="model-selector__scroll">
+              {presetSection}
               <Command.List
                 ref={listRef}
                 data-slot="model-selector-list"
@@ -526,6 +631,7 @@ export function ModelSelector({
                   </p>
                 )}
               </Command.List>
+              </div>
 
               <div className="model-selector__options-panel" data-visible={hasEffort || hasContextChoice}
                 aria-hidden={!hasEffort && !hasContextChoice} inert={!hasEffort && !hasContextChoice}>

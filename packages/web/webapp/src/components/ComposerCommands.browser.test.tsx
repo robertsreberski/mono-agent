@@ -1623,3 +1623,78 @@ it("filters grouped commands without dividers and shows the typed /wake alias", 
   }
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
+
+it("offers starred presets first in /model and applies one as a single change with Undo", async () => {
+  const starredOwner = { ...owner, runPresets: [
+    { model: second, effort: "high", context1M: false },
+    { model: first, effort: "xhigh", context1M: true },
+    { model: "sample:retired-preset", effort: null, context1M: false },
+  ] };
+  const apply = vi.fn();
+  const { fill, input, store, update } = mount({ selectedAgent: starredOwner, agents: [starredOwner],
+    applyRunPreset: apply, setAgentRunPreset: vi.fn().mockResolvedValue(undefined) });
+  apply.mockImplementation((application: { model: string; effort: string | null; context1M: boolean | null }) => {
+    update({ model: application.model, effectiveModel: application.model, effort: application.effort ?? "",
+      context1M: application.context1M ?? undefined, runOverrideRevision: 1,
+      runOverride: { model: application.model, effort: application.effort ?? "", context1M: application.context1M } });
+    return true;
+  });
+  await fill("Plan beds\n/model ");
+  const options = await screen.findAllByRole("option");
+  expect(options[0]).toHaveTextContent("Sonnet");
+  expect(options[0]).toHaveTextContent("Starred · High · Standard");
+  // The authored settings equal the second star, so it reads as current.
+  expect(options[1]).toHaveTextContent("Starred · Extra high · 1M");
+  expect(options[2]).toHaveTextContent("Couldn't verify model");
+  expect(options[2]).toHaveAttribute("aria-disabled", "true");
+  // Navigation still starts on the current MODEL row, below the stars.
+  const highlighted = () => document.getElementById(input.getAttribute("aria-activedescendant")!);
+  expect(highlighted()).not.toHaveTextContent("Starred");
+  expect(highlighted()).toHaveTextContent("Atlas");
+  await capture("model-starred-presets-synthetic");
+
+  await fill("Plan beds\n/model son");
+  const star = await screen.findByRole("option", { name: /Sonnet.*Starred/u });
+  expect(input).toHaveAttribute("aria-activedescendant", star.id);
+  if (touch) await commands.tapSuggestion();
+  else await userEvent.keyboard("{Enter}");
+  // One apply with the whole tuple; never the model setter, never a send.
+  expect(apply).toHaveBeenCalledExactlyOnceWith({ model: second, effort: "high", context1M: null });
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("Plan beds");
+  expect(screen.getByRole("status")).toHaveTextContent("Starred: Sonnet · High · Standard");
+  await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(store.restoreRunOverride).toHaveBeenCalledWith(previous);
+
+  // A disabled star cannot be confirmed by its exact text either.
+  await fill("/model retired");
+  expect(await screen.findByRole("option", { name: /retired-preset/u })).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  expect(apply).toHaveBeenCalledTimes(1);
+});
+
+it("applies a star from the picker through the same route feedback and hides stars on an older server", async () => {
+  const starredOwner = { ...owner, runPresets: [{ model: second, effort: "low", context1M: false }] };
+  const apply = vi.fn();
+  const setPreset = vi.fn().mockResolvedValue(undefined);
+  const { update } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply, setAgentRunPreset: setPreset });
+  apply.mockImplementation(() => { update({ model: second, effectiveModel: second, effort: "low", context1M: undefined, runOverrideRevision: 1 }); return true; });
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  // The current settings (Atlas · Extra high · 1M) are not starred yet.
+  await userEvent.click(within(popup).getByRole("button", { name: "Star current" }));
+  expect(setPreset).toHaveBeenCalledWith(owner.sourceId, "star", { model: first, effort: "xhigh", context1M: true });
+  await userEvent.click(within(popup).getByRole("button", { name: "Apply Sonnet · Low · Standard" }));
+  expect(apply).toHaveBeenCalledExactlyOnceWith({ model: second, effort: "low", context1M: null });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByRole("status")).toHaveTextContent("Starred: Sonnet · Low · Standard");
+  expect(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+
+  // No `runPresets` field: an older server. No stars anywhere, manual controls intact.
+  update({ selectedAgent: owner, agents: [owner] });
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const plain = await screen.findByRole("dialog");
+  expect(within(plain).queryByRole("region", { name: "Starred" })).toBeNull();
+  expect(within(plain).getByRole("combobox", { name: "Search models" })).toBeVisible();
+});

@@ -3,10 +3,12 @@ import { commands, page, userEvent } from "@vitest/browser/context";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import "../../styles.css";
-import { ModelSelector } from "./ModelSelector";
-import { selectorModels, smallSelectorModels } from "./ModelSelector.fixtures";
+import { ModelSelector, type ModelSelectorPresets } from "./ModelSelector";
+import { fewSelectorPresetRows, selectorModels, selectorPresetRows, selectorPresets, smallSelectorModels } from "./ModelSelector.fixtures";
 
-function Example({ settings = false, middle = false, small = false }: { settings?: boolean; middle?: boolean; small?: boolean }) {
+function Example({ settings = false, middle = false, small = false, presets, editor = false }: {
+  settings?: boolean; middle?: boolean; small?: boolean; presets?: ModelSelectorPresets; editor?: boolean;
+}) {
   const [value, setValue] = useState(small ? "atlas:standard" : "");
   const [effort, setEffort] = useState(small ? "low" : "medium");
   const [context, setContext] = useState(true);
@@ -15,7 +17,9 @@ function Example({ settings = false, middle = false, small = false }: { settings
     <ModelSelector models={small ? smallSelectorModels : selectorModels} value={value} effort={effort} context1M={context}
       onValueChange={setValue} onEffortChange={setEffort} onContext1MChange={setContext}
       onReset={() => { setValue(""); setEffort(""); }} agentDefaultId="atlas:standard"
-      showModelChangeHint side={settings ? "bottom" : "top"} />
+      showModelChangeHint side={settings ? "bottom" : "top"}
+      {...(presets ? { presets } : {})}
+      {...(editor ? { editor: { label: "Fallback model", catalog: "current" as const } } : {})} />
   </div>;
 }
 const shots = import.meta.env.VITE_MODEL_SELECTOR_SHOTS as string | undefined;
@@ -80,7 +84,7 @@ it.each(sizes.flatMap(([width, height]) => [false, true].map((settings) => ({ wi
       }
       group.scrollLeft = 0;
     }
-    const list = popup.querySelector<HTMLElement>('[data-slot="model-selector-list"]')!;
+    const list = popup.querySelector<HTMLElement>('[data-slot="model-selector-scroll"]')!;
     for (const model of within(popup).getAllByRole("option")) {
       model.scrollIntoView({ block: "nearest" });
       await waitFor(() => insideVisibleBox(model, popup));
@@ -268,4 +272,162 @@ it("keeps used routes visible but skips them during keyboard selection", async (
   expect(choose).not.toHaveBeenCalled();
   await userEvent.keyboard("{ArrowDown}{Enter}");
   expect(choose).toHaveBeenCalledExactlyOnceWith("morgan:mini");
+});
+
+// Eight starred presets (the cap) above the dense catalog, at the smallest
+// phone, a landscape phone and desktop: every Apply and Remove is reachable
+// inside the one scroller while search, window, reset and close stay put.
+it.each([[320, 568], [390, 844], [844, 390], [1280, 800]] as const)(
+  "keeps eight starred presets and their Remove buttons reachable at %i×%i", async (width, height) => {
+    await page.viewport(width, height);
+    await commands.emulateColorScheme("dark");
+    render(<Example presets={selectorPresets()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+    const popup = await screen.findByRole("dialog");
+    const fixed = [
+      within(popup).getByRole("combobox", { name: "Search models" }),
+      within(popup).getByRole("radio", { name: "1M" }),
+      within(popup).getByRole("button", { name: "Close" }),
+      within(popup).getByRole("button", { name: "Reset to agent default" }),
+    ];
+    await waitFor(() => fixed.forEach((control) => insideVisibleBox(control, popup)));
+    expect(popup.scrollHeight).toBeLessThanOrEqual(popup.clientHeight);
+    expect(popup.scrollWidth).toBeLessThanOrEqual(popup.clientWidth);
+    const section = within(popup).getByRole("region", { name: "Starred" });
+    const scroller = popup.querySelector<HTMLElement>('[data-slot="model-selector-scroll"]')!;
+    // Stars are in the same scroller, above the model rows, never inside the listbox.
+    expect(scroller.contains(section)).toBe(true);
+    expect(section.closest('[role="listbox"]')).toBeNull();
+    expect(section.compareDocumentPosition(within(popup).getByRole("listbox")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const star = within(section).getByRole("button", { name: "Unstar current" });
+    const controls = [star, ...selectorPresetRows.flatMap((row) => [
+      within(section).getByRole("button", { name: new RegExp(`^Apply ${row.label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u") }),
+      within(section).getByRole("button", { name: `Remove star: ${row.label}` }),
+    ])];
+    expect(controls).toHaveLength(17);
+    for (const control of controls) {
+      control.scrollIntoView({ block: "nearest", inline: "nearest" });
+      await waitFor(() => insideVisibleBox(control, popup));
+      fixed.forEach((item) => insideVisibleBox(item, popup));
+      if (width <= 560 || height === 390) expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    }
+    // The model rows below remain reachable in the same scroller.
+    const last = within(popup).getAllByRole("option").at(-1)!;
+    last.scrollIntoView({ block: "nearest" });
+    await waitFor(() => insideVisibleBox(last, popup));
+    fixed.forEach((item) => insideVisibleBox(item, popup));
+    scroller.scrollTop = 0;
+    await capture(`starred-8-presets-synthetic-1-degraded-dark-${width}x${height}`);
+  },
+);
+
+it.each([[390, 844], [1280, 800]] as const)("captures starred presets with one degraded at %i×%i", async (width, height) => {
+  await page.viewport(width, height);
+  await commands.emulateColorScheme("light");
+  render(<Example presets={selectorPresets({ rows: fewSelectorPresetRows })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  await waitFor(() => insideVisibleBox(within(popup).getByRole("button", { name: "Close" }), popup));
+  expect(within(popup).getByText("Model no longer available")).toBeVisible();
+  await commands.parkPointer();
+  await capture(`starred-presets-synthetic-1-degraded-light-${width}x${height}`);
+});
+
+it("applies a valid star, keeps an unavailable one inert with its reason, and removes either", async () => {
+  await page.viewport(390, 844);
+  const onApply = vi.fn();
+  const onRemove = vi.fn().mockResolvedValue(undefined);
+  render(<Example presets={selectorPresets({ onApply, onRemove })} />);
+  const trigger = screen.getByRole("button", { name: "Model and reasoning effort" });
+  fireEvent.click(trigger);
+  let popup = await screen.findByRole("dialog");
+  const degraded = selectorPresetRows[4]!;
+  const inert = within(popup).getByRole("button", { name: `Apply ${degraded.label}` });
+  expect(inert).toHaveAttribute("aria-disabled", "true");
+  expect(inert).toHaveAccessibleDescription("Model no longer available");
+  // Focusable so its reason is announced, but activation does nothing.
+  fireEvent.click(inert);
+  inert.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(onApply).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  await userEvent.click(within(popup).getByRole("button", { name: `Remove star: ${degraded.label}` }));
+  expect(onRemove).toHaveBeenCalledWith(degraded.preset);
+  // The current star is labelled as such.
+  expect(within(popup).getByRole("button", { name: `Apply ${selectorPresetRows[0]!.label}, current` })).toBeInTheDocument();
+  const valid = selectorPresetRows[1]!;
+  await userEvent.click(within(popup).getByRole("button", { name: `Apply ${valid.label}` }));
+  expect(onApply).toHaveBeenCalledWith(valid);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(trigger).toHaveFocus());
+  // Keyboard: Tab from search reaches the star action, then Apply and Remove.
+  trigger.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  popup = await screen.findByRole("dialog");
+  await waitFor(() => expect(within(popup).getByRole("combobox", { name: "Search models" })).toHaveFocus());
+  let reached: string[] = [];
+  for (let step = 0; step < 14 && reached.length < 3; step += 1) {
+    await userEvent.tab();
+    const name = document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "";
+    if (/^(Unstar current|Apply Atlas Standard|Remove star: Atlas Standard)/u.test(name)) reached = [...reached, name];
+  }
+  expect(reached.map((name) => name.split(" ")[0])).toEqual(["Unstar", "Apply", "Remove"]);
+  await userEvent.keyboard("{Enter}");
+  expect(onRemove).toHaveBeenLastCalledWith(selectorPresetRows[0]!.preset);
+  // Enter on a preset button never falls through to cmdk's highlighted model.
+  expect(trigger).toHaveTextContent("Default · Atlas Standard");
+  const apply = within(popup).getByRole("button", { name: `Apply ${valid.label}` });
+  apply.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(onApply).toHaveBeenLastCalledWith(valid);
+  expect(trigger).toHaveTextContent("Default · Atlas Standard");
+});
+
+it("searches stars by model, effort and window, and leaves provider chips to the model list", async () => {
+  await page.viewport(1280, 800);
+  render(<Example presets={selectorPresets()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  const presetNames = () => within(popup).queryAllByRole("button", { name: /^Apply / }).map((button) => button.getAttribute("aria-label"));
+  fireEvent.click(within(popup).getByRole("radio", { name: "Grove" }));
+  expect(presetNames()).toHaveLength(8);
+  fireEvent.click(within(popup).getByRole("radio", { name: "All" }));
+  const search = within(popup).getByRole("combobox", { name: "Search models" });
+  fireEvent.change(search, { target: { value: "extra high" } });
+  await waitFor(() => expect(presetNames()).toEqual(["Apply Harbor Pro · Extra high · 1M"]));
+  fireEvent.change(search, { target: { value: "default effort" } });
+  await waitFor(() => expect(presetNames()).toEqual(["Apply Juniper Compact · Default effort · Standard"]));
+  fireEvent.change(search, { target: { value: "1m" } });
+  await waitFor(() => expect(presetNames()).toHaveLength(3));
+  // Nothing matching hides the section rather than showing an empty one.
+  fireEvent.change(search, { target: { value: "no-such-model" } });
+  await waitFor(() => expect(within(popup).queryByRole("region", { name: "Starred" })).toBeNull());
+});
+
+it("shows star pending, failure and the cap in place", async () => {
+  await page.viewport(390, 844);
+  let reject!: (error: Error) => void;
+  const onToggleCurrent = vi.fn(() => new Promise<void>((_resolve, rejectWith) => { reject = rejectWith; }));
+  const { rerender } = render(<Example presets={selectorPresets({ rows: fewSelectorPresetRows, starred: false, onToggleCurrent })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  await userEvent.click(within(popup).getByRole("button", { name: "Star current" }));
+  expect(onToggleCurrent).toHaveBeenCalledTimes(1);
+  const saving = within(popup).getByRole("button", { name: "Saving…" });
+  expect(saving).toBeDisabled();
+  reject(new Error("This agent is offline. Reconnect it before starring a preset."));
+  expect(await within(popup).findByRole("alert")).toHaveTextContent("This agent is offline");
+  expect(within(popup).getByRole("button", { name: "Star current" })).toBeEnabled();
+  rerender(<Example presets={selectorPresets({ starred: false, starBlocked: "8 of 8 starred · remove one first" })} />);
+  expect(within(popup).getByRole("button", { name: "Star current" })).toBeDisabled();
+  expect(within(popup).getByText("8 of 8 starred · remove one first")).toBeVisible();
+});
+
+it("never offers stars in the authored editor mode", async () => {
+  await page.viewport(1280, 800);
+  render(<Example settings editor presets={selectorPresets()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Fallback model" }));
+  const popup = await screen.findByRole("dialog");
+  expect(within(popup).queryByRole("region", { name: "Starred" })).toBeNull();
+  expect(within(popup).queryByRole("button", { name: /Star current|Unstar current/u })).toBeNull();
 });

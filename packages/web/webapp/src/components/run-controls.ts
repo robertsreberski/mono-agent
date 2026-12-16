@@ -1,6 +1,6 @@
 import { isProviderUsageId } from "@mono-agent/contracts/provider-usage";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useConsoleStore } from "../console-store";
+import { CATALOG_TTL_MS, useConsoleStore } from "../console-store";
 import { runningManualCompaction } from "../manual-compaction";
 import type { ProviderUsageId, ThreadDetail } from "../types";
 import { conversationConsoleUsage, type ConsoleContextProjection, type ConsoleUsage } from "../usage";
@@ -11,6 +11,32 @@ import {
   providerOfModel,
   type ModelSelectorOption,
 } from "./model-catalog";
+import {
+  currentRunPreset,
+  projectRunPresets,
+  sameRunPreset,
+  WEB_MAX_RUN_PRESETS,
+  type RunPresetRow,
+} from "./run-presets";
+import type { RunPreset } from "../types";
+
+/** The starred-preset surface one conversation offers; absent on an older server. */
+export interface RunPresetControls {
+  readonly rows: readonly RunPresetRow[];
+  /** The conversation's effective settings as a star, when it has a model. */
+  readonly target?: RunPreset;
+  readonly starred: boolean;
+  /** Why starring the current settings is unavailable. */
+  readonly starBlocked?: string;
+  /** Stars (or, when already starred, unstars) the current settings. */
+  readonly toggleCurrent: () => Promise<void>;
+  readonly remove: (preset: RunPreset) => Promise<void>;
+  /**
+   * Re-checks the row against the current catalog and applies it as one
+   * change. Returns false when it was refused or is already current.
+   */
+  readonly apply: (rowId: string) => boolean;
+}
 
 export interface ModelChangeNoticeInput {
   readonly selectedModel: string | null | undefined;
@@ -85,6 +111,9 @@ export function useRunControls() {
     resetRunOverride,
     catalogByProvider,
     ensureProviderCatalog,
+    runOverride,
+    applyRunPreset,
+    setAgentRunPreset,
   } = useConsoleStore();
   // A blank selector displays the field's actual inheritance target. For a new
   // draft that can be the web-owned agent default; an explicit blank or an
@@ -170,14 +199,57 @@ export function useRunControls() {
   // when a provider chip is requested directly; the store fetches once per
   // (agent, provider) with an in-flight guard.
   const agentProviders = selectedAgent?.providers ?? [];
+  const runPresets = selectedAgent?.runPresets;
   const openCatalog = useCallback(() => {
     // Shortlist routes first so the default groups render immediately, then the
     // agent's declared providers -- a provider listed purely to widen selection
     // appears in neither `modelOptions` nor any group until it is fetched.
     const providers = new Set(modelOptions.map((reference) => providerOfModel(reference)));
     for (const provider of agentProviders) providers.add(provider.id);
+    // A starred catalog-only model is verified against its provider's page.
+    for (const preset of runPresets ?? []) providers.add(providerOfModel(preset.model));
     for (const provider of providers) void ensureProviderCatalog(provider);
-  }, [agentProviders, ensureProviderCatalog, modelOptions]);
+  }, [agentProviders, ensureProviderCatalog, modelOptions, runPresets]);
+
+  // One projection for the picker and `/model`. Recomputed at activation too:
+  // a catalog page can expire between render and click.
+  const projectPresets = useCallback(() => projectRunPresets({
+    agent: selectedAgent,
+    catalog: catalogByProvider ?? {},
+    authored: runOverride ?? {},
+    now: Date.now(),
+    ttlMs: CATALOG_TTL_MS,
+  }), [catalogByProvider, runOverride, selectedAgent]);
+  const presetRows = useMemo(projectPresets, [projectPresets]);
+  const presetTarget = currentRunPreset(effectiveModel, effectiveEffort, context1M);
+  const presetTargetKey = presetTarget === undefined ? "" : JSON.stringify(presetTarget);
+  const presets = useMemo<RunPresetControls | undefined>(() => {
+    if (presetRows === undefined || selectedAgent === null || runPresets === undefined) return undefined;
+    const sourceId = selectedAgent.sourceId;
+    const target: RunPreset | undefined = presetTargetKey === "" ? undefined : JSON.parse(presetTargetKey) as RunPreset;
+    const starred = target !== undefined && runPresets.some((preset) => sameRunPreset(preset, target));
+    const starBlocked = starred ? undefined
+      : target === undefined ? "Choose a model first"
+        : selectedAgent.status === "offline" ? "Agent offline"
+          : runPresets.length >= WEB_MAX_RUN_PRESETS ? `${WEB_MAX_RUN_PRESETS} of ${WEB_MAX_RUN_PRESETS} starred · remove one first`
+            : undefined;
+    return {
+      rows: presetRows,
+      ...(target === undefined ? {} : { target }),
+      starred,
+      ...(starBlocked === undefined ? {} : { starBlocked }),
+      toggleCurrent: async () => {
+        if (target === undefined || (!starred && starBlocked !== undefined)) return;
+        await setAgentRunPreset(sourceId, starred ? "unstar" : "star", target);
+      },
+      remove: (preset) => setAgentRunPreset(sourceId, "unstar", preset),
+      apply: (rowId) => {
+        const row = projectPresets()?.find((candidate) => candidate.id === rowId);
+        if (row?.application === undefined || row.current) return false;
+        return applyRunPreset(row.application);
+      },
+    };
+  }, [applyRunPreset, presetRows, presetTargetKey, projectPresets, runPresets, selectedAgent, setAgentRunPreset]);
 
   const requestProvider = useCallback(
     (provider: string) => {
@@ -216,6 +288,7 @@ export function useRunControls() {
     openCatalog,
     requestProvider,
     agentProviders,
+    presets,
     changeNotice,
     showModelChangeHint: selectedThread !== null && changeNoticeInput.hasAssistantMessage,
     // A running turn owns its model; changing it mid-flight would describe a

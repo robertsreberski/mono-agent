@@ -64,6 +64,15 @@ for (const width of [390, 1280]) describe(`1M selection at ${width}px`, () => {
     await waitFor(() => expect(store.setAgentRunDefaults).toHaveBeenCalledWith(store.selectedAgent!.sourceId, null, null, false));
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
   });
+  it("never offers starred presets for new-conversation defaults", async () => {
+    await page.viewport(width, 820);
+    const starred = { ...store.selectedAgent!, runPresets: [{ model: ref, effort: null, context1M: true }] };
+    render(<div className="agent-settings-panel" style={{ padding: 20, maxWidth: 680 }}><NewConversationsSection agent={starred} onNotice={() => {}} /></div>);
+    await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+    await screen.findByRole("radio", { name: "1M" });
+    expect(screen.queryByRole("region", { name: "Starred" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Star current/u })).toBeNull();
+  });
   it("keeps the inline context choices right-aligned in dark mode and respects reduced motion", async () => {
     await page.viewport(width, 820);
     await commands.emulateColorScheme("dark");
