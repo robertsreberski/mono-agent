@@ -1,4 +1,4 @@
-import { waitFor } from "@testing-library/react";
+import { getConfig } from "@testing-library/react";
 import { userEvent } from "@vitest/browser/context";
 import { expect } from "vitest";
 
@@ -13,7 +13,9 @@ import { expect } from "vitest";
  * the trap's own guard to hand focus on is therefore not a retry.
  *
  * Any other element outside the dialog is a real escape and fails at once,
- * before the next keypress could hide it.
+ * before the next keypress could hide it. So does the guard handing focus to
+ * anything outside the dialog: the destination is read from the guard's own
+ * focusout, not polled, so a later return cannot mask it.
  */
 export async function tabInModal(dialog: Element, options?: { shift?: boolean }): Promise<void> {
   await userEvent.tab(options);
@@ -22,7 +24,20 @@ export async function tabInModal(dialog: Element, options?: { shift?: boolean })
   const ownGuard = active instanceof HTMLElement && active.hasAttribute("data-base-ui-focus-guard")
     && (active.nextElementSibling === dialog || active.previousElementSibling === dialog);
   expect(ownGuard, `Tab moved focus outside the dialog to ${describe(active)}`).toBe(true);
-  await waitFor(() => expect(document.activeElement, "the focus guard kept focus").not.toBe(active));
+  const guard = active as HTMLElement;
+  let leave: ((event: FocusEvent) => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const destination = await new Promise<Element | null>((resolve, reject) => {
+      leave = (event) => resolve(event.relatedTarget instanceof Element ? event.relatedTarget : null);
+      guard.addEventListener("focusout", leave);
+      timer = setTimeout(() => reject(new Error("The focus guard kept focus")), getConfig().asyncUtilTimeout);
+    });
+    expect(dialog.contains(destination), `The focus guard handed focus outside the dialog to ${describe(destination)}`).toBe(true);
+  } finally {
+    if (leave) guard.removeEventListener("focusout", leave);
+    clearTimeout(timer);
+  }
 }
 
 function describe(element: Element | null): string {
