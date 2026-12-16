@@ -468,6 +468,8 @@ interface InitFacts { readonly conversationId?: string; readonly permissionMode?
 interface StreamState {
   /** Set once `init` passed its checks and the task was handed to the CLI. */
   readonly conversationId?: string;
+  /** The exact model `init` reported and the checks accepted: the pinned or selected one, else Antigravity's own default. */
+  readonly model?: string;
   readonly envelope?: Record<string, unknown>;
   readonly invalid?: string;
   readonly stopped?: string;
@@ -498,6 +500,7 @@ function createStreamReader(hooks: {
   let buffer = "";
   let bytes = 0;
   let conversationId: string | undefined;
+  let model: string | undefined;
   let inits = 0;
   let envelope: Record<string, unknown> | undefined;
   let results = 0;
@@ -529,6 +532,7 @@ function createStreamReader(hooks: {
       if (refused !== undefined) { refuse(refused); return; }
       if (!hooks.deliver()) { refuse("the task could not be handed to it, so it was stopped."); return; }
       conversationId = init.conversationId;
+      model = init.model;
       return;
     }
     if (kind !== "step_update" && kind !== "result") return;
@@ -584,7 +588,7 @@ function createStreamReader(hooks: {
     /** No valid `init` in time: stop before anything was sent. */
     expire: (reason: string) => { if (conversationId === undefined) refuse(reason); },
     end: () => { if (buffer.trim()) line(buffer); buffer = ""; },
-    state: (): StreamState => ({ ...(conversationId === undefined ? {} : { conversationId }), ...(envelope === undefined ? {} : { envelope }),
+    state: (): StreamState => ({ ...(conversationId === undefined ? {} : { conversationId }), ...(model === undefined ? {} : { model }), ...(envelope === undefined ? {} : { envelope }),
       ...(invalid === undefined ? {} : { invalid }), ...(stopped === undefined ? {} : { stopped }),
       unrecognizedSteps, errorSteps, requests: [...requests.values()], requestsConsistent, stderrLines }),
   };
@@ -655,8 +659,9 @@ async function settle(process: ProcessJobProcessResult, stream: StreamState, con
   // Our own halt (a refused init or a bad stream) is a failure, never a parent cancellation.
   const halted = stream.invalid !== undefined || stream.stopped !== undefined;
   const aborted = request.abortSignal.aborted || process.timedOut || (process.aborted && !halted) || process.groupExitConfirmed === false;
-  // Priced automatically at the rates of the exact model that ran, or unknown.
-  const rates = antigravityRatesReference(request.definition.antigravity.model);
+  // Priced automatically at the rates of the exact model that ran, as init reported and the checks accepted
+  // (with no pin, Antigravity's own default), or unknown.
+  const rates = antigravityRatesReference(stream.model ?? request.definition.antigravity.model);
   const notes = [
     ...(stream.unrecognizedSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.unrecognizedSteps} step${stream.unrecognizedSteps === 1 ? "" : "s"} that could not be shown.`] : []),
     ...(stream.errorSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.errorSteps} intermediate error step${stream.errorSteps === 1 ? "" : "s"} (not shown).`] : []),

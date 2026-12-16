@@ -1,5 +1,8 @@
 import { AGENT_SETTINGS_EFFORTS, AGENT_SETTINGS_MAX_EDITS, AgentSettingsError, parseAgentSettingsPreview, parseAgentSettingsPreviewInput, parseAgentSettingsSaveAndRestartInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaveInput, parseAgentSettingsSaved, type AgentSettingsChange, type AgentSettingsEdit, type AgentSettingsEffect, type AgentSettingsIssue, type AgentSettingsProcess, type AgentSettingsSaveAndRestartContext, type AgentSettingsSaveAndRestartInput, type AgentSettingsSaveAndRestartResult, type AgentSettingsSaveInput, type AgentSettingsSaved, type AgentSettingsUndoReason } from "./agent-settings.js";
 
+// The efforts `agy --effort` accepts, as ANTIGRAVITY_EFFORT_ORDER in @mono-agent/contracts; kept here because
+// this module also runs in the browser, where the contracts entry point can't be loaded.
+const ANTIGRAVITY_EFFORT_ORDER: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
 export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
 export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
 export const SETTINGS_V2_MAX_ROWS = 32;
@@ -15,7 +18,7 @@ const profiles = { name: "id", description: "text", prompt: "prompt", promptPath
   antigravityChoices: "tools", antigravityDefault: "id" } as const;
 // A choice with model "@antigravity-cli" is an approved Antigravity CLI model: an exact ID, or a model agy lists
 // at several efforts with each effort's exact ID (`effort=id` cells); a label and the shared default. Pricing is automatic.
-const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", antigravityEfforts: "tools", label: "text", default: "boolean" } as const;
+const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", antigravityEfforts: "effort-map", label: "text", default: "boolean" } as const;
 const peers = { alias: "id", sourceId: "peer" } as const;
 const searchBackends = ["searxng", "ollama", "codex", "keyless", "duckduckgo", "startpage", "parallel", "local"] as const;
 const fetchProviders = ["local", "parallel"] as const;
@@ -714,6 +717,17 @@ function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): Sett
       const values = entries(raw).map((item) => text(item, 48));
       distinct(values);
       return values;
+    }
+    case "effort-map": {
+      // `effort=exact-id`: each effort once, from agy's efforts, each mapped to its own exact model ID.
+      const pairs = entries(raw, ANTIGRAVITY_EFFORT_ORDER.length).map((item) => {
+        const match = /^([a-z]+)=([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/u.exec(text(item, 160));
+        return match === null || !ANTIGRAVITY_EFFORT_ORDER.includes(match[1]!) ? invalid() : [match[1]!, match[2]!] as const;
+      });
+      if (pairs.length === 0) return invalid();
+      distinct(pairs.map(([effort]) => effort));
+      distinct(pairs.map(([, id]) => id));
+      return pairs.map(([effort, id]) => `${effort}=${id}`);
     }
     case "tools": case "servers": case "folders": case "hosts": return entries(raw).map((item) => text(item));
     case "prompt": {

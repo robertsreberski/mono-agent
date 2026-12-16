@@ -135,6 +135,16 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   };
   const sharedModel = shared.model === undefined ? `${label}’s model` : shared.model.includes(":") ? catalog.labels.get(shared.model) ?? shared.model : `Choice · ${shared.model}`;
   const blockedOwn = Array.isArray(cells.disallowedTools) ? cells.disallowedTools as readonly string[] : [];
+  const effortField = <>
+            <div className="sa-sheet-field"><label htmlFor={`${id}-effort`}>Effort</label><div>
+              <Select id={`${id}-effort`} disabled={locked} value={ownEffort ?? ""} aria-invalid={effortUnsupported || undefined} aria-describedby={antigravity ? `${id}-effort-note` : undefined} onChange={(event) => set("effort", event.currentTarget.value || null)}>
+                <option value="">{antigravity ? supported === ANTIGRAVITY_EFFORTS ? "Antigravity’s default" : `Lowest supported · ${supported[0]}` : shared.effort === undefined ? "Model default" : `Shared · ${shared.effort}`}</option>
+                {(antigravity ? supported : efforts).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+                {effortUnsupported && <option value={ownEffort}>{ownEffort} (not supported)</option>}</Select>
+              {antigravity && <p id={`${id}-effort-note`} className={`settings-row-note${effortUnsupported ? " cap-error" : ""}`}>{effortUnsupported
+                ? `${defaultId ?? "Its default model"} doesn’t support effort ${ownEffort}; choose one it supports.`
+                : `This profile’s default effort${supported === ANTIGRAVITY_EFFORTS ? "" : `, from what ${resolvedDefault?.label ?? defaultId} supports`}. ${label} may pick another supported effort per call.`}</p>}</div></div>
+  </>;
   return <Dialog.Root open onOpenChange={(open) => { if (!open) dismiss(); }}>
     <Dialog.Portal>
       <Dialog.Backdrop className="cap-review-backdrop" />
@@ -188,14 +198,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 {(antigravityOffered || antigravity) && <option value="antigravity">Antigravity CLI</option>}</Select>
               {modelMode === "model" && <RoutePicker catalog={catalog} used={new Map()} label="Specific model" disabled={locked} empty="Pick a model" route={ownModel?.includes(":") ? { model: ownModel } : undefined} onModel={(model) => set("model", model)} />}
               <p className="settings-row-note">{antigravity ? "Runs in the official Antigravity CLI (agy) installed on this agent’s computer, signed in with your Google account, instead of the built-in runtime." : modelMode === "choice" ? "A model choice can be changed in one place for every profile using it." : modelMode === "model" ? "A specific model is pinned here; it doesn’t add a model choice." : shared.model === undefined ? `Uses ${label}’s model.` : "Follows the shared profile setting."}</p></div></div>
-            <div className="sa-sheet-field"><label htmlFor={`${id}-effort`}>Effort</label><div>
-              <Select id={`${id}-effort`} disabled={locked} value={ownEffort ?? ""} aria-invalid={effortUnsupported || undefined} aria-describedby={antigravity ? `${id}-effort-note` : undefined} onChange={(event) => set("effort", event.currentTarget.value || null)}>
-                <option value="">{antigravity ? supported === ANTIGRAVITY_EFFORTS ? "Antigravity’s default" : `Lowest supported · ${supported[0]}` : shared.effort === undefined ? "Model default" : `Shared · ${shared.effort}`}</option>
-                {(antigravity ? supported : efforts).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
-                {effortUnsupported && <option value={ownEffort}>{ownEffort} (not supported)</option>}</Select>
-              {antigravity && <p id={`${id}-effort-note`} className={`settings-row-note${effortUnsupported ? " cap-error" : ""}`}>{effortUnsupported
-                ? `${defaultId ?? "Its default model"} doesn’t support effort ${ownEffort}; choose one it supports.`
-                : `This profile’s default effort${supported === ANTIGRAVITY_EFFORTS ? "" : `, from what ${resolvedDefault?.label ?? defaultId} supports`}. ${label} may pick another supported effort per call.`}</p>}</div></div>
+            {!antigravity && effortField}
             {antigravity && <>
               {pinned ? <div className="sa-sheet-field"><label htmlFor={`${id}-agy-model`}>Antigravity model</label><div>
                 <Text id={`${id}-agy-model`} maxLength={128} disabled={locked} placeholder={cliChoices.length > 0 ? "exact model ID" : "Antigravity’s default"} aria-describedby={`${id}-agy-model-note`}
@@ -248,6 +251,8 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                     onClick={() => { if (!resolvedDefault) return; setAgyPin(true); setPinDraft(undefined); setCells({ antigravityChoices: null, antigravityDefault: null, antigravityModel: pinTarget! }); }}>
                     {pinTarget === undefined ? "Pin one model ID instead" : `Pin ${pinTarget} instead`}</button></div></div>
               </>}
+              {/* The effort depends on the model above, so it follows it. */}
+              {effortField}
               <div className="sa-sheet-field"><span id={`${id}-agy-mode-label`}>Mode</span><div>
                 <div className="sa-segmented sa-modes" role="radiogroup" aria-labelledby={`${id}-agy-mode-label`}>
                   {ANTIGRAVITY_MODES.map(([mode, text]) => <label key={mode} className={`${agyMode === mode ? "is-selected" : ""}${mode === "skip-permissions" ? " is-danger" : ""}`.trim() || undefined}>

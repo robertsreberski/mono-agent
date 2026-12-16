@@ -69,10 +69,14 @@ const effortsCell = (value: unknown) => {
   const efforts = record(value);
   return efforts === undefined ? value : ANTIGRAVITY_EFFORT_ORDER.flatMap((effort) => typeof efforts[effort] === "string" ? [`${effort}=${efforts[effort] as string}`] : []);
 };
+/** The `{ effort: id }` object, or undefined for any malformed, unknown or repeated effort or ID: never a lossy conversion. */
 const effortsJson = (cell: unknown): SettingsJsonValue | undefined => {
-  if (!Array.isArray(cell)) return undefined;
-  const pairs = cell.map((entry) => typeof entry === "string" ? entry.split("=") : []);
-  return pairs.every((pair) => pair.length === 2 && pair[0] !== "" && pair[1] !== "") ? Object.fromEntries(pairs) as SettingsJsonValue : undefined;
+  if (!Array.isArray(cell) || cell.length === 0) return undefined;
+  const pairs = cell.map((entry) => typeof entry === "string" ? /^([a-z]+)=([^=]+)$/u.exec(entry) : null);
+  if (pairs.some((pair) => pair === null || !ANTIGRAVITY_EFFORT_ORDER.includes(pair[1]!))) return undefined;
+  const efforts = pairs.map((pair) => pair![1]!), ids = pairs.map((pair) => pair![2]!);
+  if (new Set(efforts).size !== efforts.length || new Set(ids).size !== ids.length) return undefined;
+  return Object.fromEntries(pairs.map((pair) => [pair![1]!, pair![2]!])) as SettingsJsonValue;
 };
 /** Keys a Cron row may carry that the console neither shows nor edits, but discloses elsewhere. */
 const CRON_PROJECTED_KEYS = new Set(["preflight", "preflightTimeoutMs"]);

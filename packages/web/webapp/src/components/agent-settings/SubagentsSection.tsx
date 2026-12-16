@@ -468,7 +468,13 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
   const isSaved = (row: { readonly handle?: string | undefined }) => row.handle !== undefined && stored.some((entry) => entry.handle === row.handle);
   const kinds = rows.map(({ cells }) => isAntigravityChoice(cells));
   const cliCount = kinds.filter(Boolean).length;
-  const cliFull = cliCount >= ANTIGRAVITY_MAX_CHOICES || rows.length >= SETTINGS_V2_MAX_ROWS;
+  // Switching a row's source adds no row: only the Antigravity CLI limit applies; the row total gates Add alone.
+  const cliFull = cliCount >= ANTIGRAVITY_MAX_CHOICES;
+  // Which new rows the person chose to type an exact ID for, by position: kept while they type, even through a
+  // listed model's name, and carried through add, move, removal and source changes. Stale after an outside reset.
+  const [manualFlags, setManualFlags] = useState<readonly boolean[]>([]);
+  const manualAt = (flags: readonly boolean[]) => flags.length === edits.length ? flags : edits.map(() => false);
+  const setManual = (index: number, on: boolean) => setManualFlags((flags) => manualAt(flags).map((flag, i) => i === index ? on : flag));
   // A listed model is already a choice when a row uses its model or any of its exact IDs: saved, or only in this draft.
   const ids = (cells: Readonly<Record<string, unknown>>) => [String(cells.antigravityModel ?? ""), ...Object.values(antigravityRowEfforts(cells) ?? {})];
   const takenBy = (model: { readonly model: string; readonly efforts?: Readonly<Record<string, string>> }, except: number) => {
@@ -478,6 +484,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
   };
   const names = new Set(rows.map(({ cells }) => cells.name));
   const pick = (index: number, value: string) => {
+    setManual(index, value === "manual");
     if (value === "manual") { changeCells(index, { antigravityModel: "", antigravityEfforts: null, label: null }); return; }
     const model = listed.find((entry) => entry.model === value);
     if (model === undefined) { changeCells(index, { antigravityModel: null, antigravityEfforts: null, label: null }); return; }
@@ -488,9 +495,9 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
     announce(`${model.label ?? model.model} chosen. Save through Review to approve it.`);
   };
   // Switching a new row's source drops what the other source used; a saved row keeps its source.
-  const setSource = (index: number, source: "native" | "agy") => changeCells(index, source === "agy"
+  const setSource = (index: number, source: "native" | "agy") => { setManual(index, false); changeCells(index, source === "agy"
     ? { model: ANTIGRAVITY_ROUTE, context1M: null, ...(cliCount === 0 ? { default: true } : {}) }
-    : { model: null, antigravityModel: null, antigravityEfforts: null, label: null, default: null });
+    : { model: null, antigravityModel: null, antigravityEfforts: null, label: null, default: null }); };
   const setDefault = (index: number) => persist(edits.map((row, i) => {
     const cells = rows[i]?.cells ?? {};
     if (!isAntigravityChoice(cells)) return row;
@@ -501,7 +508,9 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
     return { ...row, cells: next };
   }));
   const move = (index: number, delta: -1 | 1, name: string) => {
-    const next = [...edits]; next.splice(index + delta, 0, next.splice(index, 1)[0]!); persist(next);
+    const next = [...edits]; next.splice(index + delta, 0, next.splice(index, 1)[0]!);
+    const flags = [...manualAt(manualFlags)]; flags.splice(index + delta, 0, flags.splice(index, 1)[0]!); setManualFlags(flags);
+    persist(next);
     announce(`${name} moved to position ${index + delta + 1} of ${edits.length}.`);
     requestAnimationFrame(() => document.getElementById(`${id}-${index + delta}-${delta < 0 ? "up" : "down"}`)?.focus());
   };
@@ -519,7 +528,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
       const fresh = !isSaved(row);
       const efforts = agy ? antigravityRowEfforts(row.cells) : undefined;
       const model = typeof row.cells.antigravityModel === "string" ? row.cells.antigravityModel : undefined;
-      const manual = agy && fresh && model !== undefined && !listed.some((entry) => entry.model === model);
+      const manual = agy && fresh && model !== undefined && (manualAt(manualFlags)[index] === true || !listed.some((entry) => entry.model === model));
       return <li key={row.handle ?? `new-${index}`} className={agy ? "is-agy" : undefined}>
         {row.handle !== undefined && stored.some((entry) => entry.handle === row.handle && entry.cells.name !== undefined) ? <code className="sa-choice-name">{name}</code>
           : <Text aria-label={`Alias for ${display}`} placeholder="alias" maxLength={40} disabled={locked} value={name} onChange={(event) => change(index, "name", event.currentTarget.value || null)} />}
@@ -554,13 +563,13 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
             aria-label={`Move ${display} ${delta < 0 ? "up" : "down"}`} disabled={locked || index + delta < 0 || index + delta >= rows.length} onClick={() => move(index, delta, display)}>
             <Icon name="chevron-down" size={14} strokeWidth={2} className={delta < 0 ? "sa-flip" : undefined} /></button>)}
           <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Remove ${display}`} disabled={locked || users.length > 0} title={users.length ? `Used by ${users.join(", ")}. Change those first.` : undefined}
-            onClick={() => { persist(edits.filter((_, i) => i !== index)); announce(`${display} removed.`); }}><Icon name="close" size={14} /></button>
+            onClick={() => { setManualFlags(manualAt(manualFlags).filter((_, i) => i !== index)); persist(edits.filter((_, i) => i !== index)); announce(`${display} removed.`); }}><Icon name="close" size={14} /></button>
         </span>
       </li>;
     })}</ol>
     {rows.length === 0 && <p className="settings-row-note">No model choices. Subagents use {label}’s model unless a profile names one.</p>}
     <div className="sa-add-bar">
-      <button type="button" className="settings-button is-ghost cap-drawn" disabled={locked || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={() => persist([...edits, { cells: {} }])}><Icon name="new" size={14} />Add model choice</button>
+      <button type="button" className="settings-button is-ghost cap-drawn" disabled={locked || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={() => { setManualFlags([...manualAt(manualFlags), false]); persist([...edits, { cells: {} }]); }}><Icon name="new" size={14} />Add model choice</button>
       {antigravityOffered && discover && typeof discovered === "object" && <button type="button" className="settings-button is-ghost cap-drawn" disabled={locked} onClick={refresh}><Icon name="refresh" size={14} />List agy models again</button>}
     </div>
     {antigravityOffered && discover && <p className="settings-row-note">Antigravity CLI models are listed only when you ask: the agent runs its own <code>agy models</code> under the same sandbox as its own commands, or none when that sandbox is off. Listing approves nothing; a model is approved when you add it and save through Review.</p>}

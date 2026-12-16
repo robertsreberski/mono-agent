@@ -404,6 +404,19 @@ describe("Antigravity usage evidence", () => {
     expect(completedOf(f).subagent.costUsd).toBeNull();
   });
 
+  it("prices an unpinned profile at the model its init reported, or unknown when that model has no known rates", async () => {
+    const f = await setup({ profile: { antigravityModel: undefined, effort: undefined }, scenario: { initModel: "gemini-2.5-flash" } });
+    const priced = await f.tools().agent.execute("d1", { name: "builder", prompt: "Go." });
+    expect((await f.calls()).at(-1).argv).not.toContain("--model");
+    expect(priced.details.subagent).toMatchObject({ status: "ok", pricedAs: "google:gemini-2.5-flash" });
+    expect(completedOf(f).subagent.costUsd).toBeCloseTo((1000 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
+    await f.scenario({ initModel: "example-model-1" });
+    const unknown = await f.tools().agent.execute("d2", { name: "builder", prompt: "Go." });
+    expect(unknown.details.subagent.status).toBe("ok");
+    expect(unknown.details.subagent).not.toHaveProperty("pricedAs");
+    expect(completedOf(f).subagent.costUsd).toBeNull();
+  });
+
   it("keeps the spend of a failed run that still reported usage", async () => {
     const f = await setup({ scenario: { status: "ERROR", error: "fictional model unavailable", response: "" } });
     const result = await f.tools().agent.execute("u3", { name: "builder", prompt: "Go." });
@@ -569,7 +582,7 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     await expect(agent.execute("x1", { name: "quick", prompt: "Go.", model: "hydrogen", effort: "xhigh" })).rejects.toThrow(/model "hydrogen" supports effort low, medium, high, not "xhigh"/u);
     await expect(agent.execute("x2", { name: "quick", prompt: "Go.", effort: "xhigh" })).rejects.toThrow(/supports effort low, medium, high, not "xhigh"/u);
     expect(await f.starts()).toHaveLength(started);
-    // A persistent child: effort only, another model (its effort dropped), back to the model at its lowest, then effort only again.
+    // A persistent child: effort only, another model at the profile's default (never the previous effort), back at that default, then effort only again.
     await agent.execute("g6", { name: "deep", prompt: "Start.", persist: true, id: "family-1" });
     for (const [id, route] of [["g7", { effort: "low" }], ["g8", { model: "example" }], ["g9", { model: "hydrogen" }], ["g10", { effort: "medium" }]] as const) {
       await manage.execute(id, { id: "family-1", message: "Continue.", ...route });
@@ -578,8 +591,8 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     expect(calls.slice(0, 5)).toEqual([["gemini-4-hydrogen-low", "low", undefined], ["gemini-4-hydrogen-high", "high", undefined], ["gemini-4-hydrogen-medium", "medium", undefined],
       ["gemini-4-hydrogen-high", "high", undefined], ["gemini-4-hydrogen-low", "low", undefined]]);
     const conversation = calls[6]![2];
-    expect(calls.slice(5)).toEqual([["gemini-4-hydrogen-high", "high", undefined], ["gemini-4-hydrogen-low", "low", conversation], ["gemini-2.5-flash", undefined, conversation],
-      ["gemini-4-hydrogen-low", "low", conversation], ["gemini-4-hydrogen-medium", "medium", conversation]]);
+    expect(calls.slice(5)).toEqual([["gemini-4-hydrogen-high", "high", undefined], ["gemini-4-hydrogen-low", "low", conversation], ["gemini-2.5-flash", "high", conversation],
+      ["gemini-4-hydrogen-high", "high", conversation], ["gemini-4-hydrogen-medium", "medium", conversation]]);
     expect((await f.instances.get("family-1"))?.definition).toMatchObject({ effort: "medium", antigravity: { model: "gemini-4-hydrogen-medium" } });
     // The listing no longer offers medium: that effort stops running, a still-listed one runs.
     const { medium: _medium, ...narrower } = listed;
@@ -590,6 +603,44 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     const lowered = await narrowed.manage.execute("g12", { id: "family-1", message: "Continue lower.", effort: "low" });
     expect(lowered.details.subagent.requested).toEqual({ model: "gemini-4-hydrogen", effort: "low" });
     expect(argOf((await f.calls()).at(-1).argv, "--model")).toBe("gemini-4-hydrogen-low");
+  }, 30_000);
+
+  it("keeps a follow-up on its own model listed at several efforts: no fallback from a revoked effort, effort-only to a still-approved one, profile default on a model change", async () => {
+    const f = await setup();
+    const hydrogenEfforts = { low: "gemini-4-hydrogen-low", medium: "gemini-4-hydrogen-medium", high: "gemini-4-hydrogen-high", xhigh: "gemini-4-hydrogen-xhigh" };
+    // A fictional model whose IDs aren't a verified family: only its saved mapping says which ID runs which effort.
+    const novaEfforts = { low: "example-nova-low", medium: "example-nova-medium", high: "example-nova-high" };
+    const hydrogen = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: hydrogenEfforts, default: true };
+    const nova = { name: "nova", model: "@antigravity-cli", antigravityModel: "example-nova", antigravityEfforts: novaEfforts, label: "Example Nova" };
+    const mapper = { ...chooser, name: "mapper", effort: "xhigh" };
+    const { agent, manage } = f.tools(f.rebuild({ models: [hydrogen, nova], definitions: [mapper] }));
+    // Nova doesn't support the profile's xhigh, so it starts at its lowest.
+    await agent.execute("n1", { name: "mapper", prompt: "Start.", persist: true, id: "nova-1", model: "nova" });
+    await manage.execute("n2", { id: "nova-1", message: "Harder.", effort: "medium" });
+    // A real model change takes the profile's default where supported, else the lowest; never the effort just used.
+    await manage.execute("n3", { id: "nova-1", message: "Other model.", model: "hydrogen" });
+    await manage.execute("n4", { id: "nova-1", message: "Back.", model: "nova" });
+    // The same model named again keeps its effort.
+    await manage.execute("n5", { id: "nova-1", message: "Harder again.", effort: "medium" });
+    const same = await manage.execute("n6", { id: "nova-1", message: "Same model.", model: "nova" });
+    expect(same.details.subagent.requested).toEqual({ model: "example-nova", effort: "medium" });
+    expect((await f.calls()).map((call) => [argOf(call.argv, "--model"), argOf(call.argv, "--effort")])).toEqual([["example-nova-low", "low"], ["example-nova-medium", "medium"],
+      ["gemini-4-hydrogen-xhigh", "xhigh"], ["example-nova-low", "low"], ["example-nova-medium", "medium"], ["example-nova-medium", "medium"]]);
+    // Medium is no longer listed for nova. Naming the same model, or nothing, fails instead of falling back to another effort.
+    const { medium: _medium, ...narrower } = novaEfforts;
+    const narrowed = f.tools(f.rebuild({ models: [hydrogen, { ...nova, antigravityEfforts: narrower }], definitions: [mapper] }));
+    const before = (await f.starts()).length;
+    const kept = (await f.instances.get("nova-1"))?.definition;
+    await expect(narrowed.manage.execute("n7", { id: "nova-1", message: "Same model.", model: "nova" })).rejects.toThrow(/model "nova" supports effort low, high, not "medium"; nothing ran/u);
+    await expect(narrowed.manage.execute("n8", { id: "nova-1", message: "Continue." })).rejects.toThrow(/no longer an approved Antigravity CLI model/u);
+    expect(await f.starts()).toHaveLength(before);
+    expect((await f.instances.get("nova-1"))?.definition).toEqual(kept);
+    // Changing only the effort to one still approved runs its exact ID, in the same conversation.
+    const lowered = await narrowed.manage.execute("n9", { id: "nova-1", message: "Lower.", effort: "low" });
+    expect(lowered.details.subagent.requested).toEqual({ model: "example-nova", effort: "low" });
+    const last = (await f.calls()).at(-1);
+    expect([argOf(last.argv, "--model"), argOf(last.argv, "--effort"), argOf(last.argv, "--conversation")]).toEqual(["example-nova-low", "low", argOf((await f.calls())[1].argv, "--conversation")]);
+    expect((await f.instances.get("nova-1"))?.definition).toMatchObject({ effort: "low", antigravity: { model: "example-nova-low" } });
   }, 30_000);
 
   it("keeps the exact conversation while a follow-up changes model or effort, persists the route and refuses a revoked one", async () => {

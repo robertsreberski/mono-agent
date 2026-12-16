@@ -569,6 +569,65 @@ it.each([[1440, 1600], [390, 2000]] as const)("keeps native and Antigravity CLI 
   }
 });
 
+it("keeps an exact ID being typed through a listed model's name, across moves, and lets the last allowed new row become Antigravity CLI", async () => {
+  const many = v([...(mixedModels.state === "value" ? mixedModels.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
+    ...Array.from({ length: 26 }, (_, i) => ({ handle: handle(100 + i), cells: { name: `extra-${i}`, model: "morgan:fast" } }))]);
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": many, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  await open(1440, 1600);
+  const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("Model choices"))!;
+  details.open = true;
+  const section = within(details);
+  const list = details.querySelector<HTMLOListElement>(".sa-model-list")!;
+  // 30 saved choices plus two new ones is the row limit: Add stops, but the last new row may still switch its source.
+  await userEvent.click(section.getByRole("button", { name: "Add model choice" }));
+  await userEvent.click(section.getByRole("button", { name: "Add model choice" }));
+  expect(list.children).toHaveLength(32);
+  expect(section.getByRole("button", { name: "Add model choice" })).toBeDisabled();
+  const last = list.lastElementChild as HTMLElement;
+  const agy = within(within(last).getByRole("radiogroup", { name: /^Source for/u })).getByRole("radio", { name: "Antigravity CLI (agy)" });
+  expect(agy).toBeEnabled();
+  await userEvent.click(agy);
+  await userEvent.click(within(last).getByRole("button", { name: "List models from agy" }));
+  fireEvent.change(await within(last).findByRole("combobox", { name: /^Antigravity model for/u }), { target: { value: "manual" } });
+  // Typing an exact ID passes through "example-nova", a listed model's name: the field stays, and nothing is taken from the listing.
+  await userEvent.type(within(last).getByRole("textbox", { name: /^Antigravity model ID for/u }), "example-nova");
+  expect(within(last).getByRole("textbox", { name: /^Antigravity model ID for/u })).toHaveValue("example-nova");
+  expect(last).not.toHaveTextContent("Supports effort");
+  await userEvent.type(within(last).getByRole("textbox", { name: /^Antigravity model ID for/u }), "-low");
+  expect(within(last).getByRole("textbox", { name: /^Antigravity model ID for/u })).toHaveValue("example-nova-low");
+  // Moving it keeps it an exact ID being typed; the row it passed stays as it was.
+  await userEvent.type(within(last).getByRole("textbox", { name: /^Alias for/u }), "typed");
+  await userEvent.click(section.getByRole("button", { name: "Move typed up" }));
+  const moved = list.children[30] as HTMLElement;
+  expect(within(moved).getByRole("textbox", { name: /^Antigravity model ID for/u })).toHaveValue("example-nova-low");
+  expect(within(list.children[31] as HTMLElement).queryByRole("textbox", { name: /^Antigravity model ID for/u })).toBeNull();
+  // Removing the other new row keeps the typed one as it is.
+  await userEvent.click(within(list.children[31] as HTMLElement).getByRole("button", { name: /^Remove/u }));
+  expect(within(list.children[30] as HTMLElement).getByRole("textbox", { name: /^Antigravity model ID for/u })).toHaveValue("example-nova-low");
+  // Its source back to Native and again to Antigravity CLI starts a fresh model pick.
+  const row = list.children[30] as HTMLElement;
+  await userEvent.click(within(within(row).getByRole("radiogroup", { name: /^Source for/u })).getByRole("radio", { name: "Native" }));
+  await userEvent.click(within(within(row).getByRole("radiogroup", { name: /^Source for/u })).getByRole("radio", { name: "Antigravity CLI (agy)" }));
+  expect(within(row).queryByRole("textbox", { name: /^Antigravity model ID for/u })).toBeNull();
+  expect(within(row).getByRole("combobox", { name: /^Antigravity model for/u })).toHaveValue("");
+});
+
+it("places an Antigravity CLI profile's effort after the default model it depends on", async () => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  await open(1440, 1400);
+  await userEvent.click(screen.getByRole("button", { name: /^gemini-builder/u }));
+  const dialog = await screen.findByRole("dialog", { name: "gemini-builder" });
+  const order = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(order(within(dialog).getByRole("combobox", { name: "Default model" }), within(dialog).getByRole("combobox", { name: "Effort" }))).toBe(true);
+  expect(order(within(dialog).getByRole("combobox", { name: "Effort" }), within(dialog).getByRole("radiogroup", { name: "Mode" }))).toBe(true);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  // A built-in profile keeps its effort right after its model.
+  await userEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+  const plain = await screen.findByRole("dialog", { name: "reviewer" });
+  expect(order(within(plain).getByRole("combobox", { name: "Model" }), within(plain).getByRole("combobox", { name: "Effort" }))).toBe(true);
+});
+
 it("lets a profile's default effort follow its model, flags an unsupported one, and pins the exact ID of its effort", async () => {
   mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
   await open(1440, 1400);

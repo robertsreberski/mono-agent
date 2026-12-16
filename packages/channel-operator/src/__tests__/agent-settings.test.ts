@@ -56,6 +56,17 @@ it("keeps the v1 compound count closed while v2 supports composed larger reviews
 });
 
 
+it("accepts an Antigravity model's efforts only as distinct known efforts mapped to distinct exact IDs", () => {
+  const row = (antigravityEfforts: unknown) => parseSettingsV2Edit({ kind: "rows", field: "subagents.models",
+    rows: [{ cells: { name: "nova", model: "@antigravity-cli", antigravityModel: "example-nova", antigravityEfforts } }] });
+  expect(row(["low=example-nova-low", "high=example-nova-high"])).toMatchObject({ rows: [{ cells: { antigravityEfforts: ["low=example-nova-low", "high=example-nova-high"] } }] });
+  for (const bad of [[], ["low"], ["=example-nova-low"], ["low="], ["ultra=example-nova-low"], ["low=example nova"], ["low=example-nova-low=x"],
+    ["low=example-nova-low", "low=example-nova-high"], ["low=example-nova-low", "high=example-nova-low"], "low=example-nova-low", [7]]) {
+    expect(() => row(bad)).toThrow();
+  }
+});
+
+
 it("carries deny-write syntax to the owning registry while keeping wire shape and collection limits", () => {
   const field = "sandbox.denyWrite";
   const value = ["/fictional/private/**", "future/", "bad\u0000pattern"];

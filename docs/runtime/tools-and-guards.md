@@ -474,14 +474,19 @@ model and effort. A model listed at several efforts runs as the exact ID of the
 chosen effort, and only efforts it supports are accepted. An exact ID that
 names its effort (verified: `gemini-4-hydrogen-low`, `-medium`, `-high`,
 `-xhigh`) runs at exactly that effort, so changing only its effort selects an
-approved sibling. Another model starts at the profile's default effort when it
-supports it, else its lowest, never the previous model's effort.
+approved sibling. Naming the model already running keeps its effort. Another
+model, on a new subagent or a follow-up, starts at the profile's default effort
+when it supports it (an exact ID with no known efforts takes the profile's
+effort as given), else its lowest, never the previous model's effort.
 An unapproved choice, a built-in choice, an unsupported effort or a sibling
 that isn't approved fails before anything runs, and a follow-up stays in the
 same conversation on its new model. A follow-up chooses only among the models
 it started with that the current configuration still approves under the same
-name for the same ID: a renamed or swapped choice, or a revoked current
-model, fails before the turn is admitted. The parent may pass `workdir`, an absolute folder
+name for the same ID, and only the efforts that still map to the same exact ID:
+a renamed or swapped choice, a revoked current model, or a revoked current
+effort (also when the call names the same model again) fails before the turn
+is admitted, never falling back to another effort, while changing only the
+effort to one still approved runs. The parent may pass `workdir`, an absolute folder
 inside `subagents.antigravity.roots` (default `runtime.workspace`) and, when
 the sandbox is on, inside its writable folders. Antigravity reads its whole
 working folder, so with or without a sandbox the folder may neither be inside
@@ -549,7 +554,9 @@ run. Cached input is reported apart from `input_tokens` and thinking inside
 subtracted and thinking never added twice, and a total the counters don't
 explain keeps the tokens but makes the price unknown. Antigravity reports no
 price, so each turn is priced automatically, like a subscription request, at
-the rates of the exact model that ran and never another model's: the catalog
+the rates of the exact model that ran (as `init` reported it, so an unpinned
+profile is priced at Antigravity's own default model) and never another
+model's: the catalog
 model of a verified Antigravity model ID
 (`gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh` price as
 `google:gemini-4-hydrogen`), or the catalog model whose ID exactly and

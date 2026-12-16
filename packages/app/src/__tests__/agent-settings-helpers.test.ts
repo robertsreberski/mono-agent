@@ -351,7 +351,11 @@ it("saves shared Antigravity CLI model choices once, discloses skipped permissio
   // A model listed at several efforts round-trips its exact IDs as `effort=id` cells; a malformed cell is refused.
   const family = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: ["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-xhigh"] };
   const keep = saved.models.map((row) => ({ handle: row.handle, cells: {} }));
-  expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [...keep, { cells: { ...family, antigravityEfforts: ["low"] } }] }])).not.toMatchObject({ kind: "ready" });
+  // Malformed, unknown, repeated or empty efforts and repeated IDs are refused before any conversion, never kept last-wins.
+  for (const bad of [["low"], [], ["ultra=gemini-4-hydrogen-high"], ["high=gemini-4-hydrogen-high", "high=gemini-4-hydrogen-xhigh"],
+    ["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-high"], ["high=gemini-4-hydrogen-high=x"]]) {
+    await expect(f.edit([{ kind: "rows", field: "subagents.models", rows: [...keep, { cells: { ...family, antigravityEfforts: bad } }] }])).rejects.toThrow(/Invalid agent settings request/u);
+  }
   await f.save(await f.edit([{ kind: "rows", field: "subagents.models", rows: [...keep, { cells: family }] }]));
   expect((await f.file()).subagents.models[2]).toEqual({ ...family, antigravityEfforts: { high: "gemini-4-hydrogen-high", xhigh: "gemini-4-hydrogen-xhigh" } });
   expect((await read()).models[2]!.cells.antigravityEfforts).toEqual(["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-xhigh"]);

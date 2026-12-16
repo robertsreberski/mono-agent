@@ -66,19 +66,29 @@ function currentAntigravityChoices(started: RuntimeAntigravityProfile, current: 
 /**
  * The Antigravity model and effort for one turn. `base` is the profile default
  * on a new subagent, or the instance's last route on a follow-up. A call may
- * change either within the approved choices: a new model never carries a
- * previous effort, and a model whose ID names its effort runs at exactly
- * that effort, so changing only the effort selects its approved sibling.
- * Nothing unapproved, conflicting or ambiguous is ever chosen in its place.
+ * change either within the approved choices (`antigravity.choices`, on a
+ * follow-up already narrowed to what is still approved). The current model is
+ * identified by the choice it was approved under (`origin`, the instance's own
+ * choices on a follow-up), so narrowing never hides which model is running.
+ * Staying on a model keeps its effort, which must still be approved; another
+ * model starts at the profile's default effort when it supports it, else its
+ * lowest, never the previous model's effort. A model whose ID names its effort
+ * runs at exactly that effort. Nothing unapproved, conflicting or ambiguous is
+ * ever chosen in its place: a revoked effort fails rather than falls back.
  */
 export function resolveAntigravityRoute(name: string, antigravity: RuntimeAntigravityProfile, base: { model?: string | undefined; effort?: string | undefined },
-  call: { model?: string | undefined; effort?: string | undefined }, profileEffort?: string): { model?: string; effort?: string } {
+  call: { model?: string | undefined; effort?: string | undefined }, profileEffort?: string, origin?: RuntimeAntigravityProfile["choices"]): { model?: string; effort?: string } {
   const choices = antigravity.choices;
   let model = base.model;
   let effort = base.effort;
   if (call.effort !== undefined && !ANTIGRAVITY_EFFORTS.includes(call.effort)) {
     throw new Error(`Error: ${ANTIGRAVITY_LABEL} effort must be one of ${ANTIGRAVITY_EFFORTS.join(", ")}.`);
   }
+  // The approved name the current model runs under, from the choices it was approved by.
+  const ownName = model === undefined ? undefined : (origin ?? choices)?.find((entry) => antigravityChoiceAllows(entry, model))?.name;
+  const unsupported = (choice: NonNullable<typeof choices>[number], wanted: string) => new Error(choice.efforts === undefined
+    ? `Error: ${choice.model} runs at effort "${antigravityChoiceEfforts(choice)![0]}"; effort "${wanted}" conflicts with it. Pick the matching model or omit effort.`
+    : `Error: ${ANTIGRAVITY_LABEL} model "${choice.name}" supports effort ${antigravityChoiceEfforts(choice)!.join(", ")}, not "${wanted}"; nothing ran.`);
   if (call.model !== undefined) {
     const choice = choices?.find((entry) => entry.name === call.model);
     if (choice === undefined) {
@@ -87,24 +97,28 @@ export function resolveAntigravityRoute(name: string, antigravity: RuntimeAntigr
         : `Error: "${call.model}" is not an approved ${ANTIGRAVITY_LABEL} model for "${name}". Choices: ${choices.map((entry) => entry.name).join(", ")}.`);
     }
     const supported = antigravityChoiceEfforts(choice);
-    if (call.effort !== undefined && supported !== undefined && !supported.includes(call.effort)) {
-      throw new Error(choice.efforts === undefined
-        ? `Error: ${choice.model} runs at effort "${supported[0]}"; effort "${call.effort}" conflicts with it. Pick the matching model or omit effort.`
-        : `Error: ${ANTIGRAVITY_LABEL} model "${choice.name}" supports effort ${supported.join(", ")}, not "${call.effort}".`);
-    }
-    // The same model keeps its effort unless the call changes it; another model starts at the profile's
-    // default effort when it supports it, else its lowest, never the previous model's effort.
-    const same = antigravityChoiceAllows(choice, model);
-    const carried = call.effort ?? (same ? effort : profileEffort !== undefined && supported?.includes(profileEffort) ? profileEffort : undefined);
-    model = antigravityChoiceModel(choice, choice.efforts === undefined ? undefined : carried);
-    effort = call.effort ?? (same ? effort : choice.efforts === undefined ? profileEffort : carried);
-  } else if (call.effort !== undefined) {
-    const own = model === undefined ? undefined : choices?.find((entry) => antigravityChoiceAllows(entry, model));
-    if (own?.efforts !== undefined) {
-      // Changing only the effort of a model listed at several efforts runs that effort's exact ID.
-      const target = antigravityChoiceModel(own, call.effort);
-      if (target === undefined) throw new Error(`Error: ${ANTIGRAVITY_LABEL} model "${own.name}" supports effort ${antigravityChoiceEfforts(own)!.join(", ")}, not "${call.effort}".`);
+    if (call.effort !== undefined && supported !== undefined && !supported.includes(call.effort)) throw unsupported(choice, call.effort);
+    const same = ownName === choice.name;
+    if (choice.efforts === undefined) {
+      model = choice.model;
+      effort = call.effort ?? (same ? effort : profileEffort);
+    } else {
+      // The same model keeps its effort, which must still be approved; another starts at the profile's default when supported, else its lowest.
+      const wanted = call.effort ?? (same ? effort : profileEffort !== undefined && supported!.includes(profileEffort) ? profileEffort : undefined);
+      const target = antigravityChoiceModel(choice, wanted);
+      if (target === undefined) throw unsupported(choice, wanted!);
       model = target;
+      effort = wanted;
+    }
+  } else if (call.effort !== undefined) {
+    const own = ownName === undefined ? undefined : choices?.find((entry) => entry.name === ownName);
+    if (own?.efforts !== undefined) {
+      // Changing only the effort of a model listed at several efforts runs that effort's still-approved exact ID.
+      const target = antigravityChoiceModel(own, call.effort);
+      if (target === undefined) throw unsupported(own, call.effort);
+      model = target;
+    } else if (ownName !== undefined && own === undefined && (origin ?? choices)?.find((entry) => entry.name === ownName)?.efforts !== undefined) {
+      throw new Error(`Error: ${ANTIGRAVITY_LABEL} model "${ownName}" is no longer approved for "${name}" under the same name; nothing ran. Pick an approved model or close this instance.`);
     } else {
       const variant = model === undefined ? undefined : antigravityModelVariant(model);
       if (variant !== undefined && call.effort !== variant.effort) {
@@ -120,7 +134,7 @@ export function resolveAntigravityRoute(name: string, antigravity: RuntimeAntigr
     effort = call.effort;
   }
   // An exact ID that runs at a known effort runs at exactly that effort.
-  const settled = model === undefined ? undefined : antigravityEffortOf(choices, model);
+  const settled = model === undefined ? undefined : antigravityEffortOf(choices, model) ?? antigravityEffortOf(origin, model);
   if (settled !== undefined) effort = settled;
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
 }
@@ -486,10 +500,14 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         && !authority.choices?.some((choice) => choice.name === route.antigravityChoice)) {
         throw new Error(`Error: "${route.antigravityChoice}" no longer names the same approved ${ANTIGRAVITY_LABEL} model it did when "${continuation.record.id}" started; nothing ran. Pick another approved model or close this instance and start another.`);
       }
+      // A model change takes the profile's default effort: the configured profile's on a follow-up, since the
+      // instance's own effort is its last route, never carried to another model.
+      const profileEffort = continuation ? (definitions.find((definition: any) => definition.name === selectedProfile.name) as RuntimeSubagentDefinition | undefined)?.effort
+        : (selectedProfile as RuntimeSubagentDefinition).effort;
       const agyRoute = authority === undefined ? undefined : resolveAntigravityRoute(selectedProfile.name, authority,
         { model: authority.model, effort: (selectedProfile as RuntimeSubagentDefinition).effort },
         { model: continuation ? route?.antigravityChoice : params.model, effort: continuation ? route?.effort : params.effort },
-        continuation ? undefined : (selectedProfile as RuntimeSubagentDefinition).effort);
+        profileEffort, continuation ? antigravity!.choices : undefined);
       if (authority?.choices !== undefined && continuation && !authority.choices.some((choice) => antigravityChoiceAllows(choice, agyRoute?.model))) {
         throw new Error(`Error: ${agyRoute?.model ?? "Antigravity's default model"} is no longer an approved ${ANTIGRAVITY_LABEL} model for "${selectedProfile.name}" under the same name; nothing ran. Pick an approved model or close this instance.`);
       }
