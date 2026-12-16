@@ -374,11 +374,24 @@ describe("explicit memory forget coordinator", { timeout: 15_000 }, () => {
 // Build the initial generation once. Only copy a stopped root: all handles
 // are closed and no root-bound maintenance marker or backup exists yet.
 let seed: string;
+let initialization: Promise<void>;
 const id = "EXPLICIT-COORDINATOR";
 const text = "private explicit coordinator sentinel";
-beforeAll(async () => {
+// Give the fsynced rebuild the same 15 s bound it had inside each case.
+beforeAll(() => {
   seed = mkdtempSync(join(tmpdir(), "explicit-forget-seed-"));
-  const root = seed;
+  initialization = initializeSeed(seed);
+  return initialization;
+}, 15_000);
+afterAll(async () => {
+  if (!seed) return;
+  // Vitest reports setup failures but does not cancel a timed-out hook.
+  // Never remove the tree while the rebuild could still be writing to it.
+  await Promise.allSettled([initialization]);
+  rmSync(seed, { recursive: true, force: true });
+});
+
+async function initializeSeed(root: string) {
   initializeReplayProjection(root);
   const embeddings = fakeEmbeddings(DIM);
   const bullet: Bullet = {
@@ -410,10 +423,7 @@ beforeAll(async () => {
     db.checkpoint();
   } finally { db.close(); }
   await safeRebuildMemoryIndex({ root, tier: "bujo", embeddings, dim: DIM });
-});
-afterAll(() => {
-  if (seed) rmSync(seed, { recursive: true, force: true });
-});
+}
 
 async function managedFixture() {
   const parent = mkdtempSync(join(tmpdir(), "explicit-forget-"));

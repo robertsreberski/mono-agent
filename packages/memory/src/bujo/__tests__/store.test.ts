@@ -1036,11 +1036,13 @@ describe("BujoMemoryStore strict tiers and background Journal indexing", () => {
       const store = createBujoMemoryStore({ root, tier: "journal", embeddings, dim: 64, clock: () => now });
       // Register before the first admission: a rejected or timed-out hook
       // must unblock the provider too, even if the test body never starts.
+      // After an admission timeout, close may still have the entire burst
+      // to project. Give just this cleanup the same bound as the drain test.
       onTestFinished(async () => {
         releaseEmbeddings();
         await store.close();
         rmSync(root, { recursive: true, force: true });
-      });
+      }, 30_000);
       const writes = await Promise.all(Array.from({ length: 65 }, (_, index) => store.persistCompletedTurn({
         runId: `journal-turn-${index}`,
         conversationId: `c-${index}`,
