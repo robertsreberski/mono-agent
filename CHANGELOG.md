@@ -11,6 +11,22 @@
   outside, or Space on an empty filter closes it and removes the `/tag`
   command. **New tag…** opens tag creation. Offered once a conversation has
   started.
+- Show the agent's first message in a web branch as Markdown with every word
+  left on screen. Raw HTML stays text, link titles and code-fence labels are
+  shown, and images, footnotes and reference-style links appear as their
+  source. While the message waits, **Show as written** beside **Start**
+  shows the exact text. A message too deeply nested to draw is shown plain.
+- Open web chat links that resolve to another site without naming a scheme,
+  such as `//host/path`, outside the console window like other external
+  links.
+- Round web branch rows, their hover and keyboard focus, and **+n more**.
+  Align their titles, statuses and dividers with the messages around them and
+  with the branch list's heading.
+- Use one short status for a web branch on its timeline row, in the sidebar
+  and inside it. A collapsed family counts what needs attention, as in
+  `2 need attention`, and a pending question reads **Input required** as on
+  other conversations. Screen readers hear a branch's author and status
+  before its title.
 - Let `/` open web chat commands mid-sentence, as in
   `please summarise /comp`. Type it at the start of a word; slashes inside
   words, links, paths and code stay plain text. Choosing a command removes

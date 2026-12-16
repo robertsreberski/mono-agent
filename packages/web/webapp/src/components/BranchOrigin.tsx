@@ -1,5 +1,5 @@
 import { TextMessagePartProvider, useAuiState } from "@assistant-ui/react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState } from "react";
 import type { WebBranchContext } from "../../../src/contracts.js";
 import { api } from "../api";
 import type { Branch } from "../branches";
@@ -9,6 +9,7 @@ import { BranchProgress } from "./BranchCard";
 import { useBranches } from "./Branches";
 import { Icon } from "./Icon";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { shortDateTime } from "./time";
 
 type Origin = Extract<MessagePart, { type: "branch-origin" }>;
@@ -62,6 +63,49 @@ function ContextPreview({ context }: { context: WebBranchContext }) {
 }
 
 /**
+ * Where an agent's start stands, in the words its row uses (`branchStatus`).
+ * Start and Discard sit beside the line and say what it waits for.
+ * `turn`: its first turn exists.
+ */
+function startNote(branch: Branch, turn: boolean) {
+  switch (branch.task.state) {
+    case "cancelled": return "Discarded";
+    case "pending": return "Queued";
+    case "claimed": return turn ? undefined : "Starting…";
+    case "uncertain": return "Start unconfirmed. It won’t be sent again.";
+    case "held": case "expired":
+      if (branch.task.heldReason === "cancelled_before_dispatch") return "Start cancelled";
+      if (branch.task.heldReason === "failed_before_dispatch") return "Couldn’t start";
+      return "Waiting for you";
+  }
+}
+
+/**
+ * The line under the opening message, and what the owner may do about it. It
+ * reads the branch, not the message above it: a start that failed locally has
+ * already written its first turn, and still waits for Start or Discard.
+ * `turn` undefined: this copy of the message carries no state.
+ */
+function useStartNote(turn: boolean | undefined) {
+  const { selectedThread, branchAction } = useConsoleStore();
+  const [busy, setBusy] = useState(false);
+  const branch = turn === undefined ? undefined : selectedThread?.branch;
+  const note = branch && startNote(branch, turn === true);
+  if (!selectedThread || !branch || !note) return undefined;
+  const task = branch.task.state;
+  const held = task === "held" || task === "expired";
+  const undecided = !selectedThread.archivedAt && (held || task === "pending");
+  const act = (action: "start" | "cancel") => {
+    if (busy) return;
+    setBusy(true);
+    void branchAction(selectedThread.id, { kind: "task", action }).catch(() => undefined).finally(() => setBusy(false));
+  };
+  // Everything the line and its controls are drawn from, as one value.
+  const phase = [task, branch.task.heldReason, branch.state, undecided].join(":");
+  return { note, busy, undecided, phase, start: undecided && held && branch.state === "ready" ? () => act("start") : undefined, discard: () => act("cancel") };
+}
+
+/**
  * What the agent in the parent conversation asked this branch to do, shown as
  * the branch's first message. It is the agent's text and carries no owner
  * authority, so it never borrows the owner's bubble.
@@ -70,12 +114,28 @@ function ContextPreview({ context }: { context: WebBranchContext }) {
  * itself asserts — whose message this is, and whether the owner started it —
  * comes first, in its own elements and in the region's name; the title follows
  * in a marked element of its own and is never part of either.
+ *
+ * The owner may be about to start this text, so every word of it has to be
+ * readable first. Formatted, it is Markdown shown as written (`asWritten`).
+ * While Start or Discard is offered, "Show as written" beside them swaps the
+ * formatting for the exact characters Start would send: that view depends on
+ * no renderer and no list of what a renderer leaves out. Text the renderer
+ * cannot draw at all, such as quotes nested deeper than its stack, is shown
+ * plain, so the message and its Start are never lost to formatting.
  */
-function BranchBrief({ parentId, message, started, children }: {
-  parentId: string; message: string; started?: boolean; children?: ReactNode;
+function BranchBrief({ parentId, message, started, turn }: {
+  parentId: string; message: string; started?: boolean; turn?: boolean;
 }) {
   const { resolveThreadReference } = useConsoleStore();
+  const state = useStartNote(turn);
   const title = resolveThreadReference(parentId)?.title;
+  // "Show as written" belongs to one text in one state of its start. A new
+  // text, a claim or a start that comes back held begins formatted again,
+  // rather than reopening a view chosen for something else.
+  const shown = `${state?.phase ?? ""}\n${message}`;
+  const [view, setView] = useState({ shown, written: false });
+  if (view.shown !== shown) setView({ shown, written: false });
+  const source = view.shown === shown && view.written && state?.undecided === true;
   return <section className="branch-brief"
     aria-label={`Message from the agent in the parent conversation${started ? ", started by you" : ""}`}>
     <p className="branch-brief-from">
@@ -83,50 +143,26 @@ function BranchBrief({ parentId, message, started, children }: {
       <span>From the agent in{title ? "" : " the parent conversation"}</span>
       {title && <span className="branch-brief-title" title={title}>{title}</span>}
     </p>
-    <div className="markdown branch-brief-text">{message}</div>
-    {children}
+    {source ? <pre className="branch-brief-source">{message}</pre>
+      : <RenderErrorBoundary scope="branch-first-message" resetKey={message}
+        fallback={() => <div className="markdown branch-brief-text is-plain">{message}</div>}>
+        <TextMessagePartProvider text={message}>
+          <MessageMarkdown className="markdown branch-brief-text" smooth={false} asWritten />
+        </TextMessagePartProvider>
+      </RenderErrorBoundary>}
+    {state && <div className="branch-note">
+      <span>{state.note}</span>
+      {state.undecided && <>
+        <span className="branch-actions">
+          {state.start && <button type="button" className="branch-primary" disabled={state.busy} onClick={state.start}>Start</button>}
+          <button type="button" disabled={state.busy} onClick={state.discard}>Discard</button>
+        </span>
+        <span className="branch-actions branch-view">
+          <button type="button" onClick={() => setView({ shown, written: !source })}>{source ? "Show formatted" : "Show as written"}</button>
+        </span>
+      </>}
+    </div>}
   </section>;
-}
-
-/** Where an agent's start stands, in one line. `turn`: its first turn exists. */
-function startNote(branch: Branch, turn: boolean) {
-  switch (branch.task.state) {
-    case "cancelled": return "Discarded";
-    case "pending": return "Queued · starts when ready";
-    case "claimed": return turn ? undefined : "Starting…";
-    case "uncertain": return "Start unconfirmed. It won’t be replayed automatically.";
-    case "held": case "expired":
-      if (branch.task.heldReason === "cancelled_before_dispatch") return "Start cancelled · waiting for you";
-      if (branch.task.heldReason === "failed_before_dispatch") return "Couldn’t start on its own · waiting for you";
-      return "Waiting for you to start";
-  }
-}
-
-/**
- * The line under the opening message, and what the owner may do about it. It
- * reads the branch, not the message above it: a start that failed locally has
- * already written its first turn, and still waits for Start or Discard.
- */
-function StartNote({ turn }: { turn: boolean }) {
-  const { selectedThread, branchAction } = useConsoleStore();
-  const [busy, setBusy] = useState(false);
-  const branch = selectedThread?.branch;
-  const note = branch && startNote(branch, turn);
-  if (!selectedThread || !branch || !note) return null;
-  const task = branch.task.state;
-  const held = task === "held" || task === "expired";
-  const act = (action: "start" | "cancel") => {
-    if (busy) return;
-    setBusy(true);
-    void branchAction(selectedThread.id, { kind: "task", action }).catch(() => undefined).finally(() => setBusy(false));
-  };
-  return <div className="branch-note">
-    <span>{note}</span>
-    {!selectedThread.archivedAt && (held || task === "pending") && <span className="branch-actions">
-      {held && branch.state === "ready" && <button type="button" className="branch-primary" disabled={busy} onClick={() => act("start")}>Start</button>}
-      <button type="button" disabled={busy} onClick={() => act("cancel")}>Discard</button>
-    </span>}
-  </div>;
 }
 
 const hasStart = (row: { parts: readonly MessagePart[] }) => row.parts.some(part => part.type === "branch-start");
@@ -141,9 +177,8 @@ export function BranchStart({ data }: { data: unknown }) {
   const current = !!selectedThread && detail?.thread.id === selectedThread.id
     && selectedThread.parentThreadId === part.parentThreadId
     && detail.messages.filter(hasStart).at(-1)?.id === messageId;
-  return <BranchBrief parentId={part.parentThreadId} message={part.message} started={part.approved === true}>
-    {current && <StartNote turn />}
-  </BranchBrief>;
+  return <BranchBrief parentId={part.parentThreadId} message={part.message} started={part.approved === true}
+    turn={current ? true : undefined} />;
 }
 
 export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?: string }) {
@@ -186,10 +221,10 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
           : <><Dot breaks /><CarriedContext key={id} id={id} mode={branch.mode} /></>)}
       </div>
       {failed ? <div className="branch-origin-state">
-        <strong className="branch-status is-error">Context preparation failed</strong>
-        <p>{branch.state === "unknown" ? "The import may have succeeded. Retry the original request to confirm it."
-          : branch.mode === "transcript" ? "Retry with the recent transcript or continue without context."
-          : "Retry with the same context, use a recent transcript, or continue without context."}</p>
+        <strong className="branch-status is-error">Context failed</strong>
+        <p>{branch.state === "unknown" ? "The context may already be in place. Retry to confirm."
+          : branch.mode === "transcript" ? "Retry with the recent transcript, or start empty."
+          : "Retry with the same context, use a recent transcript, or start empty."}</p>
         {!archivedAt && <div className="branch-actions">
           <button type="button" className="branch-primary" disabled={busy} onClick={() => retry(branch.mode)}>Retry</button>
           {branch.state !== "unknown" && <>
@@ -203,6 +238,6 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
         && <p className="branch-note">Load earlier messages to see the agent’s first message.</p>}
       {!brief && !turn && task === "uncertain" && <p className="branch-note">{startNote(branch, false)}</p>}
     </section>
-    {brief && <BranchBrief parentId={parentThreadId} message={brief}><StartNote turn={false} /></BranchBrief>}
+    {brief && <BranchBrief parentId={parentThreadId} message={brief} turn={false} />}
   </>;
 }

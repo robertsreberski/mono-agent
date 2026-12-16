@@ -1,4 +1,4 @@
-import { BRANCH_IDLE, branchStatus } from "../../branches";
+import { BRANCH_IDLE, branchStatus, branchesNeedingAttention } from "../../branches";
 import type { Disclosure } from "./branch-tree";
 import {
   ThreadListItemPrimitive,
@@ -23,10 +23,12 @@ import {
 function branchSummary(group: Disclosure) {
   const { expanded, rows, toggle, unread } = group;
   const running = rows.filter(row => row.runState.status === "running").length;
-  const attention = rows.some(row => branchStatus(row).tone === "attention" || branchStatus(row).tone === "error");
-  const status = [running && `${running} working`, attention && "needs attention", unread && "unread"].filter(Boolean).join(", ");
+  const attention = branchesNeedingAttention(rows);
   const count = `${rows.length} ${rows.length === 1 ? "branch" : "branches"}`;
-  return { expanded, toggle, count, running, attention, unread, status };
+  // Counted like its neighbour, so the line reads "1 working · 2 need attention".
+  const needs = attention > 0 ? `${attention} ${attention === 1 ? "needs" : "need"} attention` : undefined;
+  const facts = [count, running > 0 && `${running} working`, needs, unread && "unread"].filter(Boolean).join(", ");
+  return { expanded, toggle, count, running, needs, unread, facts };
 }
 
 /**
@@ -34,15 +36,18 @@ function branchSummary(group: Disclosure) {
  * below the row instead of beside it, so a parent keeps the icon column and
  * title edge of every other conversation. Open, the branches speak for
  * themselves and the line keeps only the count.
+ *
+ * The title is the agent's wording. In the name it comes last, after
+ * everything the console counted, as it does on the first message.
  */
 function BranchDisclosure({ title, summary }: { title: string; summary: ReturnType<typeof branchSummary> }) {
-  const { expanded, toggle, count, running, attention, unread, status } = summary;
+  const { expanded, toggle, count, running, needs, unread, facts } = summary;
   return <button type="button" className="branch-toggle" aria-expanded={expanded}
-    aria-label={`${count} in ${title}${status ? `, ${status}` : ""}`} onClick={toggle}>
+    aria-label={`${facts} in ${title}`} onClick={toggle}>
     <span className="branch-summary">
       {count}
       {!expanded && running > 0 && ` · ${running} working`}
-      {!expanded && attention && <> · <span className="is-attention">needs attention</span></>}
+      {!expanded && needs && <> · <span className="is-attention">{needs}</span></>}
     </span>
     {!expanded && unread && <i className="thread-unread" title="Unread" />}
     <Icon name={expanded ? "chevron-down" : "chevron"} size={12} />

@@ -2,6 +2,7 @@ import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import type { ComponentProps } from "react";
 import remarkGfm from "remark-gfm";
 import { remarkConversationReferences } from "../conversation-references";
+import { remarkAsWritten } from "../markdown-as-written";
 import { ConversationReferenceChip } from "./ConversationReference";
 
 type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownTextPrimitive>["components"]>;
@@ -17,17 +18,35 @@ function MarkdownTable({ node: _node, ...props }: ComponentProps<"table"> & { re
   );
 }
 
+/**
+ * Whether following `href` would leave the console: a written `http(s):` URL,
+ * as before, or anything that resolves to another origin. The second half is
+ * decided the way the browser will decide it, so `//host/path`, `/\host` and
+ * whatever else resolves away from here cannot pass for a relative link.
+ */
+export function leavesConsole(href: string | undefined, base = document.baseURI, origin = window.location.origin): boolean {
+  if (href === undefined) return false;
+  if (/^https?:/i.test(href)) return true;
+  try {
+    const target = new URL(href, base);
+    return /^https?:$/.test(target.protocol) && target.origin !== origin;
+  } catch {
+    return false;
+  }
+}
+
 // GFM autolinks make every bare URL clickable, and the console is installable as
 // a standalone PWA with no back affordance, so external targets open elsewhere.
 function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { readonly node?: unknown }) {
-  const external = href !== undefined && /^https?:/i.test(href);
-  return <a {...props} href={href} {...(external ? { target: "_blank", rel: "noreferrer noopener" } : {})} />;
+  return <a {...props} href={href} {...(leavesConsole(href) ? { target: "_blank", rel: "noreferrer noopener" } : {})} />;
 }
 
 // Both stay module-level so streaming re-renders reuse the same identities: the
 // primitive memoizes its component map on `components`, and react-markdown
 // rebuilds its processor from `remarkPlugins`.
 const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences];
+// No reference chips: a chip would put a looked-up title where an ID was written.
+const AS_WRITTEN_REMARK_PLUGINS = [remarkGfm, remarkAsWritten];
 const MARKDOWN_COMPONENTS: MarkdownComponents = {
   a: MarkdownLink,
   table: MarkdownTable,
@@ -37,8 +56,14 @@ const MARKDOWN_COMPONENTS: MarkdownComponents = {
   },
 };
 
-export function MessageMarkdown({ className = "markdown", ...props }: Omit<
+/**
+ * `asWritten`: for text the owner reads before approving it. Every word that
+ * was written stays on screen, nothing is fetched and nothing is looked up;
+ * see {@link remarkAsWritten}.
+ */
+export function MessageMarkdown({ className = "markdown", asWritten = false, ...props }: Omit<
   ComponentProps<typeof MarkdownTextPrimitive>, "components" | "remarkPlugins"
->) {
-  return <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS} remarkPlugins={MARKDOWN_REMARK_PLUGINS} />;
+> & { readonly asWritten?: boolean }) {
+  return <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS}
+    remarkPlugins={asWritten ? AS_WRITTEN_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} />;
 }
