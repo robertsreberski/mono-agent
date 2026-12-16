@@ -22,6 +22,9 @@ describe("aggregateBilling: one external CLI run priced like a request", () => {
     expect(aggregateBilling(sample, {})).toEqual({ cost: null });
     expect(aggregateBilling(sample, { reference: "google:gemini-3.1-pro-preview" })).toEqual({ cost: null });
     expect(aggregateBilling(sample, { reference: "faux:synthetic-unpriced" })).toEqual({ cost: null });
+    // One request at a time, a tiered tariff applies exactly as it does for a Pi request.
+    const request = aggregateBilling({ ...sample, granularity: "request" }, { reference: "google:gemini-3.1-pro-preview" });
+    expect(request.cost).toBe(estimateCost({ model: "google:gemini-3.1-pro-preview", inputTokens: 600, outputTokens: 300, cachedTokens: 400 }));
   });
 
   it("keeps the priced part known but the total unknown when unreported cache writes are charged", () => {

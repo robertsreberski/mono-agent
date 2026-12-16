@@ -86,7 +86,10 @@ try {
       cwd: work, input: `${JSON.stringify({ event: "user", message: { content: "Reply with the word READY and nothing else." } })}\n`, encoding: "utf8", timeout: 300_000,
       env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1", TERM: "dumb" } });
     const keys = (v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x && typeof x === "object" && !Array.isArray(x) ? keys(x) : Array.isArray(x) ? "array" : typeof x])) : typeof v;
-    evidence.eventShapes = [...new Map(shape.stdout.split("\n").filter(Boolean).map((line) => { try { const e = JSON.parse(line); return [String(e.event ?? e.type) + (e.step_type ? `:${e.step_type}` : ""), keys(e)]; } catch { return ["unparsed", "string"]; } })).entries()];
+    const initEvent = shape.stdout.split("\n").map((line) => { try { return JSON.parse(line); } catch { return undefined; } }).find((e) => e?.event === "init");
+    evidence.initModelMatchesPinned = initEvent?.init?.model === undefined ? "not reported" : initEvent.init.model === value("--model");
+    evidence.initPermissionMode = initEvent?.init?.permission_mode ?? "not reported";
+    evidence.eventShapes = [...new Map(shape.stdout.split("\n").filter(Boolean).map((line) => { try { const e = JSON.parse(line); const step = e.step_update ?? {}; return [String(e.event) + (step.step_type ? `:${step.step_type}:${step.state}` : ""), keys(e)]; } catch { return ["unparsed", "string"]; } })).entries()];
   }
 
   const stateDir = resolve(root, "jobs");

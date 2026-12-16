@@ -174,6 +174,11 @@ export type AggregateUsageSample = {
   cacheWrite?: number;
   /** A provider-reported price for the run, when the source reports one. */
   reportedCostUsd?: number | null;
+  /**
+   * "request" when the sample is one model request (request-size tiers then
+   * apply exactly as for a Pi request); default "run", an aggregate of several.
+   */
+  granularity?: "request" | "run";
 };
 
 export type AggregateBillingPricing = {
@@ -202,7 +207,7 @@ export function aggregateBilling(sample: AggregateUsageSample, pricing: Aggregat
   if (tokens.input === 0 && tokens.output === 0 && tokens.cacheRead === 0 && tokens.cacheWrite === 0) return { cost: 0 };
   if (pricing.reference === undefined) return { cost: null };
   const rates = applicableRates(pricing.reference, pricing.resolveCustomPricing);
-  if (rates === null || rates.tiered) return { cost: null };
+  if (rates === null || (rates.tiered && sample.granularity !== "request")) return { cost: null };
   const estimated = validPrice(estimateCost({
     resolveCustomPricing: pricing.resolveCustomPricing,
     model: pricing.reference,

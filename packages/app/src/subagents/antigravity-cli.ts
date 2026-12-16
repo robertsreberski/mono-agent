@@ -26,13 +26,6 @@ import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJs
 
 export const ANTIGRAVITY_LABEL = "Antigravity CLI";
 
-/**
- * How `usage` behaves on a resumed conversation. Unverified until the opt-in
- * real smoke settles it: follow-up turns then report their usage as unknown
- * rather than risk counting a conversation total again.
- */
-export type AntigravityUsageScope = "unverified" | "run" | "conversation";
-export const ANTIGRAVITY_USAGE_SCOPE: AntigravityUsageScope = "unverified";
 
 const ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"] as const;
 const LINE_MAX_BYTES = 256 * 1024;
@@ -71,7 +64,6 @@ export interface AntigravityRunDeps {
   readonly privateRoots: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
-  readonly usageScope?: AntigravityUsageScope;
 }
 
 /** The shape the Agent tool's collector and classifier already read. */
@@ -97,7 +89,7 @@ interface Binding {
   readonly lastNumTurns?: number;
 }
 
-interface RawUsage { readonly input: number; readonly output: number; readonly cacheRead?: number; readonly thinking?: number; readonly total?: number }
+export interface RawUsage { readonly input: number; readonly output: number; readonly cacheRead?: number; readonly thinking?: number; readonly total?: number }
 
 class Refusal extends Error {}
 
@@ -182,7 +174,18 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     return refuse(`This agent's sandbox could not confine ${ANTIGRAVITY_LABEL}; nothing ran.`);
   }
 
-  const stream = createStreamReader(request.definition.name, request.onEvent);
+  // Stop at `init` when the CLI is not in the pinned default permission mode or
+  // resumed another conversation: nothing it does then is what was authorized.
+  const halt = new AbortController();
+  const signal = AbortSignal.any([request.abortSignal, halt.signal]);
+  const stream = createStreamReader(request.onEvent, (init) => {
+    if (binding !== undefined && init.conversationId !== undefined && init.conversationId !== binding.conversationId) return "it resumed a different conversation than this instance's, so it was stopped.";
+    // No fallback: a pinned model ID must be the one the CLI reports starting on.
+    const pinned = request.definition.antigravity.model;
+    if (pinned !== undefined && init.model !== undefined && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(init.model) && init.model !== pinned) return "it did not start on the pinned model, so it was stopped.";
+    if (request.definition.antigravity.mode === "default" && init.permissionMode !== undefined && init.permissionMode !== "request-review") return "it did not start in the pinned request-review permission mode, so it was stopped.";
+    return undefined;
+  }, () => halt.abort());
   const remaining = Number.isFinite(request.deadlineAt) ? Math.max(1, Math.floor(request.deadlineAt! - Date.now())) : 14_400_000;
   const childEnv = Object.fromEntries(Object.entries(prepared.env ?? env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   const launch = (options: { timeoutMs?: number; signal?: AbortSignal; maxBufferBytes?: number } = {}, owned = false) => startPreparedProcess(
@@ -194,12 +197,12 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     if (request.ownedForegroundProcesses !== undefined) {
       // A detached child's CLI is owned by its job, so stop and restart reap its group.
       outcome = await request.ownedForegroundProcesses.forAttempt().run({
-        tool: "Exec", callId: request.callId ?? "antigravity-cli", prepared, timeoutMs: remaining, signal: request.abortSignal,
+        tool: "Exec", callId: request.callId ?? "antigravity-cli", prepared, timeoutMs: remaining, signal,
         launch: (options) => launch(options, true),
       });
     } else {
       try {
-        const handle = launch({ timeoutMs: remaining, signal: request.abortSignal });
+        const handle = launch({ timeoutMs: remaining, signal });
         await handle.release();
         outcome = await handle.completion;
       } finally { await prepared.cleanup?.(); }
@@ -209,7 +212,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     return { text: "", error: `${ANTIGRAVITY_LABEL} process ownership could not be confirmed.`, ...continuity("unknown") };
   }
   stream.end();
-  return await settle(outcome, stream.state(), { request, binding, cwd, first, continuity, deps });
+  return await settle(outcome, stream.state(), { request, binding, cwd, first, continuity });
 
   function lost(reason: string): AntigravityRunResult {
     return { text: "", failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL}: ${reason}`, ...continuity("lost") };
@@ -315,60 +318,92 @@ async function readBinding(instance: NonNullable<AntigravityRunRequest["instance
 }
 
 interface StreamState {
+  readonly init?: { readonly conversationId?: string; readonly permissionMode?: string; readonly model?: string };
   readonly envelope?: Record<string, unknown>;
   readonly results: number;
   readonly invalid?: string;
+  readonly stopped?: string;
   readonly unrecognizedSteps: number;
+  readonly errorSteps: number;
+  /** Each DONE agent_response step's own usage, exactly once per step index. */
+  readonly requests: readonly RawUsage[];
+  readonly requestsConsistent: boolean;
   readonly stderrLines: number;
 }
 
-/** Bounded NDJSON reader that turns recognized tool steps into the collector's existing events. */
-function createStreamReader(profileName: string, onEvent: (event: unknown) => void) {
+const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/**
+ * Bounded NDJSON reader for the agy stream: `init`, `step_update` and one
+ * `result`, each with its fields under a key named after the event. Tool steps
+ * become the collector's existing events by name only; agent_response steps
+ * give per-request usage once per step index; `check` may stop the run early.
+ */
+function createStreamReader(onEvent: (event: unknown) => void, check: (init: NonNullable<StreamState["init"]>) => string | undefined, stop: () => void) {
   let buffer = "";
   let bytes = 0;
+  let init: StreamState["init"];
   let envelope: Record<string, unknown> | undefined;
   let results = 0;
   let invalid: string | undefined;
+  let stopped: string | undefined;
   let unrecognizedSteps = 0;
+  let errorSteps = 0;
   let stderrLines = 0;
-  const open = new Map<string, boolean>();
-  const fail = (reason: string) => { invalid ??= reason; };
+  let requestsConsistent = true;
+  const requests = new Map<string, RawUsage>();
+  const tools = new Map<string, boolean>();
+  const fail = (reason: string) => { if (invalid === undefined) { invalid = reason; stop(); } };
   const line = (text: string) => {
-    if (!text.trim() || invalid) return;
+    if (!text.trim() || invalid !== undefined) return;
     if (Buffer.byteLength(text, "utf8") > LINE_MAX_BYTES) { fail("output_too_large"); return; }
-    let event: unknown;
-    try { event = JSON.parse(text); } catch { fail("stream_invalid"); return; }
-    if (!event || typeof event !== "object" || Array.isArray(event)) { fail("stream_invalid"); return; }
-    const record = event as Record<string, unknown>;
-    const kind = record.event ?? record.type;
-    if (kind === "result") {
+    let event: Record<string, unknown> | undefined;
+    try { event = object(JSON.parse(text)); } catch { fail("stream_invalid"); return; }
+    if (event === undefined) { fail("stream_invalid"); return; }
+    const kind = event.event;
+    if (kind === "init") {
+      const body = object(event.init) ?? {};
+      init = { ...(typeof event.conversation_id === "string" ? { conversationId: event.conversation_id } : {}),
+        ...(typeof body.permission_mode === "string" ? { permissionMode: body.permission_mode } : {}),
+        ...(typeof body.model === "string" ? { model: body.model.slice(0, 128) } : {}) };
+      const refused = check(init);
+      if (refused !== undefined && stopped === undefined) { stopped = refused; stop(); }
+    } else if (kind === "result") {
       results += 1;
       if (results > 1) { fail("stream_invalid"); return; }
-      envelope = record.result !== null && typeof record.result === "object" && !Array.isArray(record.result) ? record.result as Record<string, unknown> : record;
-    } else if (kind === "step_update") step(record);
+      envelope = object(event.result) ?? event;
+    } else if (kind === "step_update") step(object(event.step_update) ?? {});
   };
-  const step = (record: Record<string, unknown>) => {
-    const body = record.step !== null && typeof record.step === "object" ? record.step as Record<string, unknown> : record;
-    if (body.step_type !== "tool") return;
-    const info = body.tool_info !== null && typeof body.tool_info === "object" ? body.tool_info as Record<string, unknown> : undefined;
-    const rawId = body.step_id ?? body.step_index ?? body.id;
-    const id = typeof rawId === "string" || typeof rawId === "number" ? String(rawId).slice(0, 64) : undefined;
-    const name = typeof info?.name === "string" && TOOL_NAME.test(info.name) ? info.name : undefined;
-    if (id === undefined || name === undefined) { unrecognizedSteps += 1; return; }
-    // Tool names only: parameters, outputs and errors never leave the child.
-    if (!open.has(id)) {
-      open.set(id, true);
-      onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: `agy-${id}`, name, input: {} }] } });
+  const step = (body: Record<string, unknown>) => {
+    const index = typeof body.step_index === "number" || typeof body.step_index === "string" ? String(body.step_index).slice(0, 64) : undefined;
+    const done = body.state === "DONE";
+    if (body.step_type === "error_message" || (typeof body.error_message === "string" && body.step_type !== "tool")) { if (done) errorSteps += 1; return; }
+    if (body.step_type === "agent_response") {
+      const usage = rawUsage(body.usage);
+      if (!done || usage === undefined || index === undefined) return;
+      const seen = requests.get(index);
+      if (seen !== undefined && !sameUsage(seen, usage)) requestsConsistent = false;
+      requests.set(index, seen ?? usage);
+      return;
     }
-    const done = info?.output !== undefined || info?.error !== undefined;
-    if (done && open.get(id) === true) {
-      open.set(id, false);
-      onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `agy-${id}`, is_error: info?.error !== undefined }] } });
+    const info = object(body.tool_info);
+    const rawName = typeof body.tool_name === "string" ? body.tool_name : info?.name;
+    const name = typeof rawName === "string" && TOOL_NAME.test(rawName) ? rawName : undefined;
+    if (name === undefined) { if (body.step_type !== "user_input" && body.step_type !== "checkpoint" && done) unrecognizedSteps += 1; return; }
+    if (index === undefined) { if (done) unrecognizedSteps += 1; return; }
+    // Tool names only: parameters, outputs and errors never leave the child.
+    if (!tools.has(index)) {
+      tools.set(index, true);
+      onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: `agy-${index}`, name, input: {} }] } });
+    }
+    if (done && tools.get(index) === true) {
+      tools.set(index, false);
+      onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `agy-${index}`, is_error: typeof body.error_message === "string" || info?.error !== undefined }] } });
     }
   };
   return {
     push: (chunk: Buffer) => {
-      if (invalid) return;
+      if (invalid !== undefined) return;
       bytes += chunk.length;
       if (bytes > STDOUT_MAX_BYTES) { fail("output_too_large"); return; }
       buffer += chunk.toString("utf8");
@@ -378,7 +413,9 @@ function createStreamReader(profileName: string, onEvent: (event: unknown) => vo
     },
     stderr: (chunk: Buffer) => { for (const byte of chunk) if (byte === 10) stderrLines += 1; },
     end: () => { if (buffer.trim()) line(buffer); buffer = ""; },
-    state: (): StreamState => ({ ...(envelope === undefined ? {} : { envelope }), results, ...(invalid === undefined ? {} : { invalid }), unrecognizedSteps, stderrLines }),
+    state: (): StreamState => ({ ...(init === undefined ? {} : { init }), ...(envelope === undefined ? {} : { envelope }), results,
+      ...(invalid === undefined ? {} : { invalid }), ...(stopped === undefined ? {} : { stopped }),
+      unrecognizedSteps, errorSteps, requests: [...requests.values()], requestsConsistent, stderrLines }),
   };
 }
 
@@ -387,40 +424,49 @@ function integer(value: unknown): number | undefined {
 }
 
 function rawUsage(value: unknown): RawUsage | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const usage = value as Record<string, unknown>;
+  const usage = object(value);
+  if (usage === undefined) return undefined;
   const input = integer(usage.input_tokens), output = integer(usage.output_tokens);
   if (input === undefined || output === undefined) return undefined;
   const cacheRead = integer(usage.cache_read_tokens), thinking = integer(usage.thinking_tokens), total = integer(usage.total_tokens);
   return { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(thinking === undefined ? {} : { thinking }), ...(total === undefined ? {} : { total }) };
 }
 
-/**
- * Split reported counters into the disjoint categories every rollup adds up,
- * using `total_tokens` to tell whether cached input sits inside `input` and
- * thinking inside `output`. Anything the counters cannot prove is "certain:
- * false": the tokens stay, the price becomes unknown.
- */
-export function decomposeAntigravityUsage(usage: RawUsage): { input: number; output: number; cacheRead: number; reasoning?: number; certain: boolean } {
-  const cache = usage.cacheRead;
-  const inclusiveInput = cache !== undefined && cache <= usage.input ? usage.input - cache : undefined;
-  const reasoningWithin = (output: number) => usage.thinking !== undefined && usage.thinking > 0 && usage.thinking <= output ? { reasoning: usage.thinking } : {};
-  if (cache !== undefined && usage.total !== undefined) {
-    if (inclusiveInput !== undefined && usage.total === usage.input + usage.output) return { input: inclusiveInput, output: usage.output, cacheRead: cache, ...reasoningWithin(usage.output), certain: true };
-    if (inclusiveInput !== undefined && usage.thinking !== undefined && usage.total === usage.input + usage.output + usage.thinking) {
-      const output = usage.output + usage.thinking;
-      return { input: inclusiveInput, output, cacheRead: cache, ...reasoningWithin(output), certain: true };
-    }
-    if (usage.total === usage.input + usage.output + cache) return { input: usage.input, output: usage.output, cacheRead: cache, ...reasoningWithin(usage.output), certain: true };
-  }
-  return { input: inclusiveInput ?? usage.input, output: usage.output, cacheRead: cache ?? 0, certain: false };
+const USAGE_KEYS = ["input", "output", "cacheRead", "thinking", "total"] as const;
+function sameUsage(a: RawUsage, b: RawUsage): boolean { return USAGE_KEYS.every((key) => a[key] === b[key]); }
+function addUsage(list: readonly RawUsage[]): RawUsage | undefined {
+  if (list.length === 0) return undefined;
+  const out: Record<string, number> = {};
+  for (const key of USAGE_KEYS) if (list.every((usage) => usage[key] !== undefined)) out[key] = list.reduce((sum, usage) => sum + usage[key]!, 0);
+  return out as unknown as RawUsage;
 }
 
-function delta(current: RawUsage, previous: RawUsage | undefined): RawUsage | undefined {
-  if (previous === undefined) return current;
-  const keys = ["input", "output", "cacheRead", "thinking", "total"] as const;
+/**
+ * Map reported counters onto the disjoint categories every rollup adds up.
+ * agy reports cached input apart from `input_tokens` (it can exceed it) and
+ * counts thinking inside `output_tokens`: `total_tokens` = input + output.
+ * Cached input is never subtracted and thinking never added twice; a total
+ * the counters do not explain keeps the tokens but makes the price unknown.
+ */
+export function decomposeAntigravityUsage(usage: RawUsage): { input: number; output: number; cacheRead: number; reasoning?: number; certain: boolean } {
+  const cacheRead = usage.cacheRead ?? 0;
+  const within = (output: number) => usage.thinking !== undefined && usage.thinking > 0 && usage.thinking <= output ? { reasoning: usage.thinking } : {};
+  if (usage.cacheRead !== undefined && usage.total !== undefined) {
+    if (usage.total === usage.input + usage.output || usage.total === usage.input + usage.output + cacheRead) {
+      return { input: usage.input, output: usage.output, cacheRead, ...within(usage.output), certain: true };
+    }
+    if (usage.thinking !== undefined && usage.total === usage.input + usage.output + usage.thinking) {
+      const output = usage.output + usage.thinking;
+      return { input: usage.input, output, cacheRead, ...within(output), certain: true };
+    }
+  }
+  return { input: usage.input, output: usage.output, cacheRead, certain: false };
+}
+
+/** One turn's share of a conversation-cumulative counter set, or undefined when it is not a clean difference. */
+function delta(current: RawUsage, previous: RawUsage): RawUsage | undefined {
   const out: Record<string, number> = {};
-  for (const key of keys) {
+  for (const key of USAGE_KEYS) {
     const a = current[key], b = previous[key];
     if (a === undefined) continue;
     if (b === undefined || a < b) return undefined;
@@ -431,18 +477,27 @@ function delta(current: RawUsage, previous: RawUsage | undefined): RawUsage | un
 
 async function settle(process: ProcessJobProcessResult, stream: StreamState, context: {
   readonly request: AntigravityRunRequest; readonly binding: Binding | undefined; readonly cwd: string; readonly first: boolean;
-  readonly continuity: (state: "retained" | "unknown" | "lost") => Partial<AntigravityRunResult>; readonly deps: AntigravityRunDeps;
+  readonly continuity: (state: "retained" | "unknown" | "lost") => Partial<AntigravityRunResult>;
 }): Promise<AntigravityRunResult> {
-  const { request, binding, cwd, first, continuity, deps } = context;
-  const aborted = request.abortSignal.aborted || process.aborted || process.timedOut || process.groupExitConfirmed === false;
+  const { request, binding, cwd, first, continuity } = context;
+  // Our own halt (a refused init or a bad stream) is a failure, never a parent cancellation.
+  const halted = stream.invalid !== undefined || stream.stopped !== undefined;
+  const aborted = request.abortSignal.aborted || process.timedOut || (process.aborted && !halted) || process.groupExitConfirmed === false;
   const notes = [
     ...(stream.unrecognizedSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.unrecognizedSteps} step${stream.unrecognizedSteps === 1 ? "" : "s"} that could not be shown.`] : []),
+    ...(stream.errorSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.errorSteps} intermediate error step${stream.errorSteps === 1 ? "" : "s"} (not shown).`] : []),
     ...(stream.stderrLines > 0 ? [`${ANTIGRAVITY_LABEL} wrote ${stream.stderrLines} diagnostic line${stream.stderrLines === 1 ? "" : "s"} (not shown); actions needing approval are declined in headless runs.`] : []),
   ];
+  // Requests that settled before anything went wrong are still spent: count them as a floor.
+  const floor = (): Partial<AntigravityRunResult> => stream.requests.length === 0 ? {} : turnUsage(undefined, stream, request.definition.antigravity, true);
   if (process.spawnError) return { text: "", error: `${ANTIGRAVITY_LABEL} could not start.`, ...continuity(first ? "unknown" : "retained") };
+  if (stream.stopped !== undefined) {
+    const lost = stream.stopped.includes("conversation");
+    return { text: "", error: `${ANTIGRAVITY_LABEL}: ${stream.stopped}`, ...floor(), ...(lost ? { failureKind: "session_continuity_lost" as const } : {}), ...continuity(lost ? "lost" : "unknown") };
+  }
   if (stream.invalid !== undefined || stream.envelope === undefined) {
     const reason = stream.invalid === "output_too_large" ? "its output exceeded the limit" : stream.invalid ? "its output stream was malformed" : "it ended without a result";
-    return { text: "", ...(aborted ? { cancelled: true as const } : {}), error: `${ANTIGRAVITY_LABEL}: ${reason}.`, ...continuity("unknown") };
+    return { text: "", ...(aborted ? { cancelled: true as const } : {}), error: `${ANTIGRAVITY_LABEL}: ${reason}.`, ...floor(), ...continuity("unknown") };
   }
   const envelope = stream.envelope;
   const status = typeof envelope.status === "string" && (STATUSES as readonly string[]).includes(envelope.status) ? envelope.status as Status : undefined;
@@ -450,30 +505,31 @@ async function settle(process: ProcessJobProcessResult, stream: StreamState, con
   const response = typeof envelope.response === "string" ? envelope.response : "";
   const errorText = typeof envelope.error === "string" ? redactSecrets(envelope.error, { fallback: "[redacted]", maxChars: ERROR_MAX_CHARS }) : undefined;
   const numTurns = integer(envelope.num_turns);
-  const reported = rawUsage(envelope.usage);
+  const cumulative = rawUsage(envelope.usage);
 
   // Continuity: only an exact, settled result for the bound conversation keeps it.
   let state: "retained" | "unknown" | "lost";
   let bindingError = false;
-  if (status === undefined) state = "unknown";
-  else if (request.instance === undefined) state = "unknown";
+  if (status === undefined || request.instance === undefined) state = "unknown";
   else if (binding !== undefined) state = conversationId === binding.conversationId && status !== "RUNNING" && !aborted ? "retained" : conversationId !== undefined && conversationId !== binding.conversationId ? "lost" : "unknown";
   else if (conversationId !== undefined && (status === "SUCCESS" || status === "WAITING") && !aborted) {
     try {
-      await writeBinding(request, { conversationId, cwd, numTurns, usage: reported });
+      await writeBinding(request, { conversationId, cwd, numTurns, usage: cumulative });
       state = "retained";
     } catch { state = "lost"; bindingError = true; }
   } else state = "unknown";
 
-  // Usage of this turn only: never a conversation total twice.
-  const scope = deps.usageScope ?? ANTIGRAVITY_USAGE_SCOPE;
-  const turnUsage = reported === undefined ? undefined : first || binding === undefined ? reported
-    : scope === "run" ? reported : scope === "conversation" ? delta(reported, binding.lastUsage) : undefined;
-  if (binding !== undefined && state === "retained" && reported !== undefined) {
-    await writeBinding(request, { conversationId: binding.conversationId, cwd, numTurns, usage: reported }, binding).catch(() => undefined);
+  // This turn's usage: result usage is cumulative for the conversation, so a
+  // follow-up's share is its difference from the last recorded result.
+  const fresh = first || binding === undefined;
+  const sequenced = fresh || (binding.lastUsage !== undefined && (numTurns === undefined || binding.lastNumTurns === undefined || numTurns === binding.lastNumTurns + 1));
+  const share = cumulative === undefined || !sequenced ? undefined : fresh ? cumulative : delta(cumulative, binding.lastUsage!);
+  if (binding !== undefined && state === "retained" && cumulative !== undefined) {
+    await writeBinding(request, { conversationId: binding.conversationId, cwd, numTurns, usage: cumulative }, binding).catch(() => undefined);
   }
-  const usageNote = reported !== undefined && turnUsage === undefined ? [`${ANTIGRAVITY_LABEL} follow-up usage is not counted: its per-turn scope is unverified, so cost is unknown.`] : [];
-  const usage = usageFields(turnUsage, request.definition.antigravity, reported !== undefined);
+  const usage = turnUsage(share, stream, request.definition.antigravity, cumulative === undefined && stream.requests.length > 0);
+  const usageNote = cumulative !== undefined && share === undefined && stream.requests.length === 0
+    ? [`${ANTIGRAVITY_LABEL} usage for this follow-up could not be separated from the conversation total, so it is not counted and its cost is unknown.`] : [];
 
   const base = { ...usage, ...continuity(state) };
   const text = [response.trim(), ...[...notes, ...usageNote].map((note) => `\n[note] ${note}`)].filter(Boolean).join("\n").trim();
@@ -488,15 +544,40 @@ async function settle(process: ProcessJobProcessResult, stream: StreamState, con
   return { ...base, text, error: `${ANTIGRAVITY_LABEL} ${reason}.` };
 }
 
-function usageFields(turn: RawUsage | undefined, profile: AntigravityDefinition, observed: boolean): Partial<AntigravityRunResult> {
-  if (turn === undefined) return observed ? { cost: { total: null } } : {};
+/**
+ * Tokens and an estimated price for one turn. Per-request step usage is the
+ * preferred evidence: when it adds up exactly to the turn's share of the
+ * cumulative result, each request is priced on its own (request-size tiers
+ * apply as for a Pi request). Otherwise the share is priced as a whole run,
+ * which only a linear tariff allows. `floorOnly` marks tokens that may be
+ * incomplete (no final result): their price is a known floor, not a total.
+ */
+function turnUsage(share: RawUsage | undefined, stream: StreamState, profile: AntigravityDefinition, floorOnly: boolean): Partial<AntigravityRunResult> {
+  const steps = stream.requestsConsistent ? addUsage(stream.requests) : undefined;
+  const perRequest = steps !== undefined && (floorOnly || (share !== undefined && sameUsage(steps, share)));
+  const turn = floorOnly ? steps : share;
+  if (turn === undefined) return share === undefined && !floorOnly ? {} : { cost: { total: null } };
   const split = decomposeAntigravityUsage(turn);
   const reference = profile.rates?.reference ?? (profile.model === undefined ? undefined : exactCatalogRatesReference(profile.model));
-  const priced = split.certain ? aggregateBilling({ input: split.input, output: split.output, cacheRead: split.cacheRead, cacheWriteReported: false }, { reference }) : { cost: null };
+  let cost: number | null = null;
+  let known = 0;
+  let pricedAs: string | undefined;
+  const parts: { readonly usage: RawUsage; readonly granularity: "request" | "run" }[] = perRequest
+    ? stream.requests.map((usage) => ({ usage, granularity: "request" })) : [{ usage: turn, granularity: "run" }];
+  let certain = split.certain;
+  for (const [index, part] of parts.entries()) {
+    const each = decomposeAntigravityUsage(part.usage);
+    certain &&= each.certain;
+    const priced = each.certain ? aggregateBilling({ input: each.input, output: each.output, cacheRead: each.cacheRead, cacheWriteReported: false, granularity: part.granularity }, { reference }) : { cost: null };
+    known += priced.cost ?? ("knownCostUsd" in priced && typeof priced.knownCostUsd === "number" ? priced.knownCostUsd : 0);
+    if ("pricedAs" in priced && priced.pricedAs !== undefined) pricedAs = priced.pricedAs;
+    cost = index === 0 ? priced.cost ?? null : cost === null || priced.cost === null || priced.cost === undefined ? null : cost + priced.cost;
+  }
+  if (!certain || floorOnly) cost = null;
   return {
     usage: { input: split.input, output: split.output, cacheRead: split.cacheRead, cacheWrite: 0, ...(split.reasoning === undefined ? {} : { reasoning: split.reasoning }) },
-    cost: { total: priced.cost ?? null, ...(priced.knownCostUsd === undefined ? {} : { knownCostUsd: priced.knownCostUsd }) },
-    ...("pricedAs" in priced && priced.pricedAs !== undefined ? { pricedAs: priced.pricedAs } : {}),
+    cost: { total: cost, ...(cost === null && known > 0 ? { knownCostUsd: known } : {}) },
+    ...(pricedAs === undefined ? {} : { pricedAs }),
   };
 }
 

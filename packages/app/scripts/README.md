@@ -48,7 +48,7 @@ node packages/app/scripts/smoke-subagent-antigravity.mjs --real \
 It prints JSON evidence: the unknown-model outcome, the key names and types
 (never values) of each `init`, `step_update` and `result` event, whether the
 second turn recalled the fictional code word from the bound conversation,
-follow-up usage (unknown until the per-turn usage scope is confirmed), the
+the follow-up's usage share and instance totals, the
 detached job's label and usage, and that close retired the binding. Use the
 event shapes to confirm the step correlation and usage fields the parser
 expects before calling the integration verified.

@@ -448,16 +448,26 @@ retires the binding (Antigravity keeps its own history). No run is retried.
 effort, authoring with `systemPrompt`, salvage, the max-turns wrap-up, and
 Windows.
 
-**Usage and cost.** Reported tokens are split so cached input and reasoning are
-never counted twice, using `total_tokens` to tell whether they are inside
-`input_tokens` and `output_tokens`. Antigravity reports no price, so usage is
-priced like a subscription request: at `antigravityRates`, or the catalog
-model whose ID exactly and unambiguously matches `antigravityModel`, counted in
-the normal foreground, background, instance and analytics totals and labeled
-as an estimate. Rates with request-size tiers, an unproven token split, or
-cache writes the CLI does not report keep the cost unknown or partial. Until
-the per-turn scope of follow-up usage is confirmed, follow-up turns report it
-as unknown rather than count a conversation total again.
+**Usage and cost.** The `result` usage is cumulative for the conversation, so
+each turn counts only its difference from the last recorded result (checked
+against `num_turns`). Each settled `agent_response` step reports its own
+request's usage; repeated `DONE` updates for the same step count once, and when
+the steps add up exactly to the turn's share each request is priced on its
+own. Cached input is reported apart from `input_tokens` and thinking inside
+`output_tokens` (`total_tokens` = input + output): cached tokens are never
+subtracted and thinking never added twice, and a total the counters don't
+explain keeps the tokens but makes the price unknown. Antigravity reports no
+price, so usage is priced like a subscription request: at `antigravityRates`,
+or the catalog model whose ID exactly and unambiguously matches
+`antigravityModel`, counted once in the normal foreground, background,
+instance and analytics totals and labeled as an estimate. Runs that fail but
+report usage still count it; settled steps of a run without a result count as
+a known floor. A whole-run total on a tariff with request-size tiers, or a
+tariff that charges cache writes the CLI does not report, keeps the cost
+unknown or partial. At `init`, a child that reports a model ID other than the
+pinned `antigravityModel`, a default-mode child that is not in
+`request-review`, or a follow-up that resumed another conversation, is stopped
+before it works.
 
 ## Built-in tools
 

@@ -72,7 +72,7 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
   };
   const calls = async () => (await readFile(resolve(bin, "calls.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  const scenario = async (next: Scenario | Scenario[]) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); };
+  const scenario = async (next: Scenario | Scenario[]) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); await rm(resolve(bin, "totals.json"), { force: true }); };
   return { root, work, bin, agy, config, env, service, instances, events, tools, calls, scenario, retired, rebuild: (next: Record<string, unknown>) =>
     (buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: root, json: { ...json, subagents: { ...json.subagents, ...next } } as never }), { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> }).subagents };
 }
@@ -103,15 +103,16 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(JSON.stringify(f.events)).not.toContain("secret-path");
     const completed = f.events.find((event) => event.phase === "agent_completed");
     expect(completed.subagent).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash",
-      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 });
-    expect(completed.subagent.costUsd).toBeCloseTo((600 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
+      usage: { input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 });
+    // Cached input is reported apart from input and thinking is inside output: nothing subtracted or added twice.
+    expect(completed.subagent.costUsd).toBeCloseTo((1000 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
     expect(completed.subagent.attribution).toMatchObject({ requested: { model: "example-model-1", effort: "high" }, disposition: "unknown" });
     expect(completed.subagent.attribution).not.toHaveProperty("executed");
     expect(f.events.find((event) => event.phase === "agent_started").subagent).toMatchObject({ runner: "antigravity-cli" });
   });
 
-  it("continues the exact bound conversation from the same folder and never counts follow-up usage twice", async () => {
-    const f = await setup({ scenario: [{}, { numTurns: 2, usage: { input_tokens: 2500, output_tokens: 700, cache_read_tokens: 900, total_tokens: 3200 } }] });
+  it("continues the exact bound conversation from the same folder and counts each turn's share of cumulative usage once", async () => {
+    const f = await setup({ scenario: [{}, { usage: { input_tokens: 250, output_tokens: 70, thinking_tokens: 50, cache_read_tokens: 2_000, total_tokens: 320 } }] });
     const { agent, manage } = f.tools();
     const first = await agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "builder-1" });
     expect(first.details.subagent.instance).toMatchObject({ id: "builder-1", turns: 1 });
@@ -121,14 +122,14 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(calls[1].argv.slice(-2)).toEqual(["--conversation", "conv-0001-fictional"]);
     expect(calls[1].cwd).toBe(calls[0].cwd);
     expect(JSON.parse(calls[1].stdin).message.content).not.toContain("<operator-instructions>");
-    // Unverified per-turn scope: the follow-up's cost is unknown, never re-added.
-    expect(second.content[0].text).toContain("follow-up usage is not counted");
+    // The result is cumulative; the follow-up counts only its own share, which matches its step usage.
     const completions = f.events.filter((event) => event.phase === "agent_completed");
-    expect(completions[1].subagent.costUsd).toBeNull();
-    expect(completions[1].subagent).not.toHaveProperty("usage");
+    expect(completions[1].subagent.usage).toEqual({ input: 250, output: 70, cacheRead: 2_000, cacheWrite: 0 });
+    expect(completions[1].subagent.reasoning).toBe(50);
+    expect(completions[1].subagent.costUsd).toBeCloseTo((250 * 0.3 + 70 * 2.5 + 2_000 * 0.03) / 1_000_000, 12);
     const record = await f.instances.get("builder-1");
-    expect(record?.usage.costUsd).toBeNull();
-    expect(record?.usage.input).toBe(600);
+    expect(record?.usage).toMatchObject({ input: 1250, output: 370, cacheRead: 2_400 });
+    expect(record?.usage.costUsd).toBeGreaterThan(0);
     expect(record?.definition).toEqual(expect.objectContaining({ antigravity: expect.objectContaining({ mode: "accept-edits" }) }));
     expect(record?.definition).not.toHaveProperty("model");
     // Close retires the binding; reusing the id starts a new conversation.
@@ -144,7 +145,9 @@ describe("Antigravity CLI subagents through the real host", () => {
     await agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "lost-1" });
     const second = await manage.execute("c2", { id: "lost-1", message: "Continue." });
     expect(second.details.subagent.status).toBe("failed");
+    // Seen at init: stopped before the other conversation could do anything.
     expect(second.content[0].text).toContain("session_continuity_lost");
+    expect(second.content[0].text).toContain("resumed a different conversation");
     expect((await f.instances.get("lost-1"))?.recovery).toMatchObject({ continuity: "lost" });
   });
 
@@ -229,7 +232,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(job.state).toBe("succeeded");
     if (job.kind !== "internal") throw new Error("expected internal job");
     expect(job.subagentProgress).toMatchObject({ profile: "builder", runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", toolCalls: 1,
-      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0, reasoning: 200 }, route: { requested: { model: "example-model-1", effort: "high" } } });
+      usage: { input: 1000, output: 300, cacheRead: 400, cacheWrite: 0, reasoning: 200 }, route: { requested: { model: "example-model-1", effort: "high" } } });
     expect(job.subagentProgress?.costUsd).toBeGreaterThan(0);
     expect(job.subagentProgress?.recent[0]).toEqual(expect.objectContaining({ toolName: "write_to_file", status: "complete" }));
     expect(job.subagentProgress?.recent[0]).not.toHaveProperty("argsSummary");
@@ -250,12 +253,63 @@ describe("Antigravity CLI subagents through the real host", () => {
   }, 40_000);
 });
 
+describe("Antigravity usage evidence", () => {
+  const completedOf = (f: Awaited<ReturnType<typeof setup>>) => f.events.filter((event) => event.phase === "agent_completed").at(-1);
+
+  it("counts a repeated DONE step once and still settles an intermediate error step as success", async () => {
+    const f = await setup({ scenario: { repeatDone: true, errorStep: true } });
+    const result = await f.tools().agent.execute("u1", { name: "builder", prompt: "Go." });
+    expect(result.details.subagent.status).toBe("ok");
+    expect(result.content[0].text).toContain("1 intermediate error step");
+    expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
+  });
+
+  it("prices a whole run on a linear tariff when step usage does not add up to the result", async () => {
+    const f = await setup({ scenario: { stepUsage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 15 } } });
+    await f.tools().agent.execute("u2", { name: "builder", prompt: "Go." });
+    expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
+    expect(completedOf(f).subagent.costUsd).toBeGreaterThan(0);
+  });
+
+  it("keeps the spend of a failed run that still reported usage", async () => {
+    const f = await setup({ scenario: { status: "ERROR", error: "fictional model unavailable", response: "" } });
+    const result = await f.tools().agent.execute("u3", { name: "builder", prompt: "Go." });
+    expect(result.details.subagent.status).toBe("failed");
+    expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
+    expect(completedOf(f).subagent.costUsd).toBeGreaterThan(0);
+  });
+
+  it("counts settled requests of a run without a result as a known floor, never a total", async () => {
+    const f = await setup({ scenario: { noResult: true } });
+    await f.tools().agent.execute("u4", { name: "builder", prompt: "Go." });
+    expect(completedOf(f).subagent.costUsd).toBeNull();
+    expect(completedOf(f).subagent.knownCostUsd).toBeGreaterThan(0);
+    expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
+  });
+
+  it("stops at init when the CLI is not in the pinned permission mode or resumed another conversation", async () => {
+    const f = await setup({ scenario: { permissionMode: "auto", delayMs: 0 }, profile: { antigravityMode: "default" } });
+    const wrong = await f.tools().agent.execute("u5", { name: "builder", prompt: "Go." });
+    expect(wrong.content[0].text).toContain("pinned request-review permission mode");
+    await f.scenario({ initModel: "example-other-model" });
+    const fallback = await f.tools().agent.execute("u5b", { name: "builder", prompt: "Go." });
+    expect(fallback.content[0].text).toContain("did not start on the pinned model");
+    await f.scenario([{}, { conversationId: "conv-9999-other" }]);
+    const { agent, manage } = f.tools();
+    await agent.execute("u6", { name: "builder", prompt: "Start.", persist: true, id: "resume-1" });
+    const other = await manage.execute("u7", { id: "resume-1", message: "Continue." });
+    expect(other.content[0].text).toContain("resumed a different conversation");
+    expect((await f.instances.get("resume-1"))?.recovery).toMatchObject({ continuity: "lost" });
+  });
+});
+
 describe("Antigravity usage decomposition", () => {
-  it("separates cached input and keeps thinking inside output when totals prove it", () => {
-    expect(decomposeAntigravityUsage({ input: 10415, output: 657, thinking: 616, cacheRead: 8113, total: 11072 }))
-      .toEqual({ input: 2302, output: 657, cacheRead: 8113, reasoning: 616, certain: true });
+  it("keeps cached input apart from input and thinking inside output when the total proves it", () => {
+    // Synthetic: cached input larger than input, total = input + output.
+    expect(decomposeAntigravityUsage({ input: 2_000, output: 60, thinking: 40, cacheRead: 9_000, total: 2_060 }))
+      .toEqual({ input: 2_000, output: 60, cacheRead: 9_000, reasoning: 40, certain: true });
     expect(decomposeAntigravityUsage({ input: 100, output: 50, thinking: 30, cacheRead: 40, total: 180 }))
-      .toEqual({ input: 60, output: 80, cacheRead: 40, reasoning: 30, certain: true });
+      .toEqual({ input: 100, output: 80, cacheRead: 40, reasoning: 30, certain: true });
     expect(decomposeAntigravityUsage({ input: 100, output: 50, cacheRead: 40, total: 190 }))
       .toEqual({ input: 100, output: 50, cacheRead: 40, certain: true });
   });
