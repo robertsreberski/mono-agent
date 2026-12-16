@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import dns from "node:dns";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1288,18 +1289,23 @@ describe("startTuiAdapter", () => {
   });
 
   it.each([true, false])("advertises only supported forks and returns bounded typed receipts (supported: %s)", async supported => {
+    const text = "Fictional checkpoint";
+    const receipt = { status: "duplicate", bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex"), accounting: null } as const;
     const forkContext = vi.fn<NonNullable<AgentResponder["forkContext"]>>(async (_parent, request) => {
       if (request.idempotencyKey === "conflict") return { status: "failed", reason: "conflict_not_empty" };
       if (request.idempotencyKey === "cancel") throw new AgentResponseCancelledError("Cancelled before admission");
       if (request.idempotencyKey === "busy") throw Object.assign(new Error("busy"), { failureKind: "native_switch_busy", details: { retryable: true } });
       if (request.idempotencyKey === "exception") throw new Error("private diagnostics");
-      return { status: "duplicate", bytes: 42, sha256: "a".repeat(64), accounting: null };
+      return { ...receipt, text };
     });
-    running = await startTuiAdapter({ responder: { respond: async () => ({ text: "unused" }), ...(supported ? { forkContext } : {}) } });
+    running = await startTuiAdapter({ compactionPreviewBearer: "fixture-owner", responder: {
+      respond: async () => ({ text: "unused" }), getCompactionPreview: async () => undefined, ...(supported ? { forkContext } : {}),
+    } });
     const info = await (await fetch(running.infoUrl)).json() as { capabilities: Record<string, unknown> };
     const url = `${running.baseUrl}/v1/conversations/web%3Aparent/context-forks`;
     const request = { childConversationId: "web:child", boundary: { kind: "all" }, idempotencyKey: "key" };
-    const post = (patch = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...request, ...patch }) });
+    const post = (patch = {}, headers = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ ...request, ...patch }) });
     const response = await post();
     expect(response.headers.get("cache-control")).toContain("no-store");
     if (!supported) {
@@ -1310,11 +1316,16 @@ describe("startTuiAdapter", () => {
     }
     expect(info.capabilities.contextFork).toEqual({ version: 1, maxTextBytes: 32768 });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "duplicate", bytes: 42, sha256: "a".repeat(64), accounting: null });
+    expect(await response.json()).toEqual(receipt);
     expect(forkContext).toHaveBeenCalledWith("web:parent", request, expect.any(AbortSignal));
     expect((await post({ childConversationId: "web:parent" })).status).toBe(400);
     expect((await post({ extra: { ownerText: "é".repeat(2049) } })).status).toBe(400);
     expect(forkContext).toHaveBeenCalledOnce();
+    const optIn = { authorization: "Bearer fixture-owner", "x-mono-compaction-preview-challenge": "abcdef01-2345-4678-89ab-cdef01234567" };
+    expect(await (await post({}, { ...optIn, authorization: "Bearer wrong" })).json()).toEqual(receipt);
+    expect(await (await post({}, { authorization: optIn.authorization })).json()).toEqual(receipt);
+    expect(await (await post({ childConversationId: "other:child" }, optIn)).json()).toEqual(receipt);
+    expect(await (await post({}, optIn)).json()).toEqual({ ...receipt, text });
     expect((await post({ idempotencyKey: "conflict" })).status).toBe(409);
     const cancelled = await post({ idempotencyKey: "cancel" });
     expect(cancelled.status).toBe(422);

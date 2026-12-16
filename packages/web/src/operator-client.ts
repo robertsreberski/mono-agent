@@ -166,7 +166,7 @@ export interface OperatorConnection {
   readonly apiKey?: string;
   /** Independent owner-only bearer for process-job routes. */
   readonly processJobsBearer?: string;
-  /** Owner-only bearer for the private saved-summary route. */
+  /** Owner-only bearer for saved checkpoints and fork summary text. */
   readonly compactionPreviewBearer?: string;
   readonly compactionPreviewProof?: { readonly instance: string; readonly receiptKey: string };
 }
@@ -939,14 +939,28 @@ export class OperatorClient {
 
   async forkContext(parentConversationId: string, request: AgentContextForkRequest, signal?: AbortSignal): Promise<AgentContextForkResult> {
     const timeout = AbortSignal.timeout(190_000);
+    const challenge = this.compactionPreviewBearer ? randomUUID() : undefined;
+    const proof = this.compactionPreviewProof;
     let response: Response | undefined;
     try {
       response = await this.fetchImpl(`${this.baseUrl}/v1/conversations/${encodeURIComponent(parentConversationId)}/context-forks`, {
-        method: "POST", redirect: "error", headers: this.headers(true), body: JSON.stringify(request),
+        method: "POST", redirect: "error", body: JSON.stringify(request),
+        headers: { ...this.headers(true), ...(challenge ? { authorization: `Bearer ${this.compactionPreviewBearer}`,
+          [COMPACTION_PREVIEW_CHALLENGE_HEADER]: challenge } : {}) },
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
-      const body: unknown = JSON.parse(await readBoundedBody(response, 4096, "context_fork_response_too_large"));
-      if (isAgentContextForkResult(body) && response.ok === (body.status !== "failed")) return body;
+      // JSON controls can cost six bytes per byte of decoded summary.
+      const raw = await readBoundedBody(response, 6 * AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES + 4096, "context_fork_response_too_large");
+      const body: unknown = JSON.parse(raw);
+      if (isAgentContextForkResult(body) && response.ok === (body.status !== "failed")) {
+        if (body.status === "failed" || body.text === undefined) return body;
+        const signature = response.headers.get(COMPACTION_PREVIEW_RECEIPT_HEADER);
+        if (challenge && (!proof || signature && bearerTokensEqual(signature, compactionPreviewReceipt(
+          proof.receiptKey, proof.instance, challenge, parentConversationId, `fork:${request.childConversationId}`, raw)))) return body;
+        // Attestation gates the optional preview, not the already validated fork receipt.
+        const { text: _text, ...receipt } = body;
+        return receipt;
+      }
     } catch (error) {
       if (signal?.aborted) throw error;
       if (timeout.aborted) throw new WebConsoleError("context_fork_outcome_unknown", "Context fork timed out; its outcome is unknown.", 504);

@@ -176,7 +176,37 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   await waitFor(() => expect(document.activeElement).toHaveAttribute("data-fork-message", "fork"));
 });
 
-it("discloses a summary receipt, not a purported copy of child history", async () => {
+it("shows safe agent Markdown only on expansion, with a scrollable summary and a quiet receipt", async () => {
+  if (touch) await page.viewport(390, 844);
+  const row = child("summary", "Garden route", { mode: "summary", origin: "user" });
+  const summaryText = ["Meet at the **north gate**.", "<script>window.alert(1)</script>",
+    '<img src="/not-loaded" onerror="window.alert(1)">', "![Remote image](/not-loaded)", "- Take the lake path\n- Turn west",
+    "x".repeat(900),
+    // Enough paragraphs to overflow the capped area with any platform font metrics.
+    ...Array.from({ length: 24 }, (_, i) => `Stop ${i + 1}: a short bench by the water.`), "Last stop: the glasshouse."].join("\n\n");
+  const receipt = { bytes: 1230, sha256: "c204cf0f".repeat(8) };
+  vi.mocked(api.branchContext).mockResolvedValue({ text: "<branch-evidence>quoted</branch-evidence>", mode: "summary",
+    bytes: 1500, sha256: "b".repeat(64), summaryText, receipt });
+  mount([row], row);
+  if (touch) await userEvent.click(await byName(`Open ${row.title}`));
+  const button = await byName("Summary in branch history");
+  expect(api.branchContext).not.toHaveBeenCalled();
+  await userEvent.click(button);
+  const body = await screen.findByRole("region", { name: "Agent-written summary" });
+  expect(body.querySelector("strong")).toHaveTextContent("north gate");
+  expect(body.querySelectorAll("li")).toHaveLength(2);
+  expect(body.querySelector("script, img")).toBeNull();
+  expect(body).not.toHaveTextContent(/branch-evidence|window.alert/);
+  expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
+  expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
+  const digest = screen.getByText("SHA-256 c204cf0f…");
+  expect(digest).toHaveAttribute("title", receipt.sha256);
+  expect(digest.parentElement).toHaveTextContent("Receipt · 1.2 KB · SHA-256 c204cf0f…");
+  await userEvent.click(button);
+  expect(screen.queryByText("north gate")).toBeNull();
+});
+
+it("discloses an older receipt without treating framed evidence as a summary", async () => {
   if (touch) await page.viewport(320, 740);
   const row = child("receipt", "Planning", { mode: "summary" });
   mount([row], row);
@@ -189,6 +219,7 @@ it("discloses a summary receipt, not a purported copy of child history", async (
   expect(api.branchContext).not.toHaveBeenCalled();
   await userEvent.click(button);
   const digest = await screen.findByText("SHA-256 01234567…");
+  expect(screen.getByText("Summary text isn't available for this branch.")).toBeVisible();
   expect(digest).toHaveAttribute("title", receipt.sha256);
   expect(digest.parentElement).toHaveTextContent("Receipt · 123 bytes · SHA-256 01234567…");
   expect(screen.queryByText(/branch-evidence/)).toBeNull();

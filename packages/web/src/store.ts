@@ -3551,17 +3551,28 @@ export class WebStore {
   branchContext(id: string): WebBranchContext | undefined {
     const row = sqliteTextQuery(this.database, `SELECT CAST(b.snapshot_text AS BLOB) AS text, b.mode,
         b.snapshot_bytes AS bytes, b.snapshot_sha256 AS sha256,
+        json_extract(b.accounting_json, '$.summaryFormat') AS summaryFormat,
         json_extract(b.accounting_json, '$.summaryReceipt.bytes') AS receiptBytes,
         json_extract(b.accounting_json, '$.summaryReceipt.sha256') AS receiptSha256 FROM branch_operations b
       JOIN threads child ON child.id = b.thread_id AND child.source_id = b.source_id
       JOIN threads parent ON parent.id = child.parent_thread_id AND parent.source_id = b.source_id
       WHERE b.thread_id = ? AND b.parent_thread_id = parent.id AND b.state = 'ready' AND b.mode IN ('summary','transcript')
         AND b.snapshot_bytes > 0 AND b.snapshot_text IS NOT NULL AND b.snapshot_sha256 IS NOT NULL`)
-      .get(this.resolveThreadId(id)) as (WebBranchContext & { receiptBytes: number | null; receiptSha256: string | null }) | undefined;
+      .get(this.resolveThreadId(id)) as (WebBranchContext & { summaryFormat: string | null; receiptBytes: number | null; receiptSha256: string | null }) | undefined;
     if (!row) return;
-    const { receiptBytes: bytes, receiptSha256: sha256, ...snapshot } = row;
-    // Never project arbitrary strategy accounting or infer a receipt from prose.
-    if (snapshot.mode === "summary" && bytes !== null && Number.isSafeInteger(bytes) && bytes > 0
+    const { summaryFormat, receiptBytes: bytes, receiptSha256: sha256, ...snapshot } = row;
+    if (snapshot.mode !== "summary") return snapshot;
+    // The full 32 KiB can be summary prose. Quote only on read so framing and
+    // escape expansion never push an already committed fork over the DB limit.
+    if (summaryFormat === "raw") {
+      const summaryText = snapshot.text;
+      if (snapshot.bytes !== Buffer.byteLength(summaryText) || snapshot.sha256 !== createHash("sha256").update(summaryText).digest("hex")) return;
+      const text = summarySnapshot({ text: summaryText });
+      return { mode: "summary", text, summaryText, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex"),
+        ...(bytes === snapshot.bytes && sha256 === snapshot.sha256 ? { receipt: { bytes, sha256 } } : {}) };
+    }
+    // Legacy framed copies: never infer a receipt from prose.
+    if (bytes !== null && Number.isSafeInteger(bytes) && bytes > 0
       && typeof sha256 === "string" && /^[a-f0-9]{64}$/u.test(sha256)) {
       const receipt = { bytes, sha256 };
       if (summarySnapshot({ receipt }) === snapshot.text) return { ...snapshot, receipt };
@@ -3697,11 +3708,12 @@ export class WebStore {
   completeBranchDispatch(id: string, summary?: BranchSummary): void {
     this.transaction(() => {
       const now = this.now();
-      if (summary) this.saveBranchSnapshot(id, summarySnapshot(summary));
-      // Keep the original byte accounting even on duplicate forks without usage.
-      const accounting = summary && "receipt" in summary
-        ? { ...summary.accounting, summaryReceipt: { bytes: summary.receipt.bytes, sha256: summary.receipt.sha256 } }
-        : summary?.accounting;
+      if (summary) this.saveBranchSnapshot(id, summary.text ?? summarySnapshot(summary));
+      // Reserve these metadata fields even for custom strategies. Never put
+      // the summary itself in accounting or mistake an old receipt for prose.
+      const accounting = summary && { ...summary.accounting,
+        summaryFormat: summary.text === undefined ? undefined : "raw",
+        summaryReceipt: "receipt" in summary ? { bytes: summary.receipt.bytes, sha256: summary.receipt.sha256 } : undefined };
       if (this.database.prepare(`UPDATE branch_operations SET state = 'ready', failure_reason = NULL,
         accounting_json = ?, completed_at = ?, updated_at = ? WHERE thread_id = ? AND state = 'dispatched'
         AND (mode = 'empty' OR snapshot_text IS NOT NULL)`)

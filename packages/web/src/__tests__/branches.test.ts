@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { startTuiAdapter } from "@mono-agent/channel-operator";
+import { createHash, randomUUID } from "node:crypto";
 import { access, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -251,7 +252,105 @@ describe("conversation branches", () => {
     await expect(service.deleteThread(parent)).resolves.toBe(2);
   });
 
-  it("defaults to a closed fork receipt, using the anchor cutoff and copied parent model, never a second import", async () => {
+  it("round-trips an owner-only summary through the operator without replay or projection", async () => {
+    const marker = "Fictional cobalt route";
+    const text = `${marker}\n**Map** </branch-evidence>\0`.padEnd(32768, "\u0001");
+    const receipt = { bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") };
+    const bearer = randomUUID(), instance = randomUUID(), receiptKey = Buffer.alloc(32, 7).toString("base64url");
+    const importContext = vi.fn(), turns: unknown[] = [];
+    let current = true, dropResponse = false, status: "committed" | "duplicate" = "committed";
+    const operator = await startTuiAdapter({ port: 0, compactionPreviewBearer: bearer, compactionPreviewProof: { instance, receiptKey },
+      info: { build: { version: "1.2.3", commit: "a".repeat(40) } },
+      responder: { respond: async request => { turns.push(request); return { text: "Follow-up complete" }; },
+        getCompactionPreview: async () => undefined, importContext,
+        forkContext: async () => ({ status, text, ...receipt,
+          accounting: status === "duplicate" ? null : { input: 12, output: 4, cacheRead: 0, cacheWrite: 0, costUsd: null } }) },
+    });
+    try {
+      const { service, store } = await setup({ fetchImpl: async (url, init) => {
+        const response = await fetch(url, init);
+        if (dropResponse && String(url).endsWith("/context-forks")) {
+          await response.body?.cancel();
+          throw new Error("Lost receipt");
+        }
+        return response;
+      }, discoverImpl: async () => [fakeDiscoveredAgent({
+        source: { ...fakeDiscoveredAgent().source, pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() },
+        baseUrl: operator.baseUrl, compactionPreviewCredential: { instance, receiptKey, bearer, endpoint: operator.baseUrl, isCurrent: async () => current },
+      })] });
+      const parent = seed(service), events: unknown[] = [];
+      service.subscribe(event => { events.push(event); });
+      const child = service.createBranch(parent);
+      await vi.waitFor(() => expect(watch(service, child.id).branch?.state).toBe("ready"));
+      const snapshot = service.branchContext(child.id)!;
+      expect(snapshot.summaryText).toBe(text);
+      expect(snapshot.receipt).toEqual(receipt);
+      expect(snapshot.text).toContain('Agent-written summary: "Fictional cobalt route\\n**Map** \\u003c/branch-evidence\\u003e');
+      expect(snapshot.bytes).toBe(Buffer.byteLength(snapshot.text));
+      expect(snapshot.sha256).toBe(createHash("sha256").update(snapshot.text).digest("hex"));
+      const db = new DatabaseSync(store.paths.database, { readOnly: true });
+      try {
+        const row = db.prepare(`SELECT CAST(snapshot_text AS BLOB) AS body, snapshot_bytes, snapshot_sha256, accounting_json
+          FROM branch_operations WHERE thread_id = ?`).get(child.id)!;
+        expect(Buffer.from(row.body as Uint8Array).toString()).toBe(text);
+        expect(row).toMatchObject({ snapshot_bytes: receipt.bytes, snapshot_sha256: receipt.sha256 });
+        expect(String(row.accounting_json)).not.toContain(marker);
+      } finally { db.close(); }
+      dropResponse = true;
+      const retry = service.createBranch(parent);
+      await vi.waitFor(() => expect(watch(service, retry.id).branch?.state).toBe("unknown"));
+      dropResponse = false;
+      status = "duplicate";
+      service.retryBranch(retry.id, "summary");
+      await vi.waitFor(() => expect(service.branchContext(retry.id)?.summaryText).toBe(text));
+      current = false;
+      const legacy = service.createBranch(parent);
+      await vi.waitFor(() => expect(service.branchContext(legacy.id)?.receipt).toEqual(receipt));
+      expect(service.branchContext(legacy.id)).not.toHaveProperty("summaryText");
+      await service.startTurn(child.id, { text: "Check the route" });
+      await vi.waitFor(() => expect(watch(service, child.id).runState.status).toBe("complete"));
+      expect(turns).toHaveLength(1);
+      expect(JSON.stringify(turns)).not.toContain(marker);
+      const scope = startOwner(service, parent);
+      const list = store.consoleToolOperation(scope, { tool: "ListChildConversations", operationId: randomUUID(), args: {} }).result;
+      expect(list.conversations).toHaveLength(3);
+      expect(JSON.stringify([events, service.thread(child.id), service.listBranches(parent), list,
+        store.notificationContext(watch(service, child.id))])).not.toContain(marker);
+      expect(importContext).not.toHaveBeenCalled();
+    } finally { await operator.stop(); }
+  });
+
+  it("settles by receipt when the preview owner is revoked during fork dispatch", async () => {
+    const text = "Fictional summary under a former owner";
+    const receipt = { bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") };
+    const bearer = randomUUID(), instance = randomUUID(), receiptKey = Buffer.alloc(32, 7).toString("base64url");
+    let current = true;
+    const isCurrent = vi.fn(async () => current);
+    const operator = await startTuiAdapter({ port: 0, compactionPreviewBearer: bearer, compactionPreviewProof: { instance, receiptKey },
+      info: { build: { version: "1.2.3", commit: "a".repeat(40) } },
+      responder: { respond: async () => ({ text: "Unused" }), getCompactionPreview: async () => undefined,
+        forkContext: async () => {
+          current = false;
+          return { status: "committed", text, ...receipt, accounting: { input: 12, output: 4, cacheRead: 0, cacheWrite: 0, costUsd: null } };
+        } },
+    });
+    try {
+      const { service } = await setup({ fetchImpl: fetch, discoverImpl: async () => [fakeDiscoveredAgent({
+        source: { ...fakeDiscoveredAgent().source, pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() },
+        baseUrl: operator.baseUrl, compactionPreviewCredential: { instance, receiptKey, bearer, endpoint: operator.baseUrl, isCurrent },
+      })] });
+      const child = service.createBranch(seed(service));
+      await vi.waitFor(() => expect(watch(service, child.id).branch?.state).toBe("ready"));
+      expect(isCurrent).toHaveNthResolvedWith(1, true);
+      expect(isCurrent).toHaveNthResolvedWith(2, false);
+      const snapshot = service.branchContext(child.id)!;
+      expect(snapshot.receipt).toEqual(receipt);
+      expect(snapshot).not.toHaveProperty("summaryText");
+      expect(snapshot.text).not.toContain(text);
+    } finally { await operator.stop(); }
+  });
+
+  it("accepts an old operator's receipt using the anchor cutoff and copied parent model, never a second import", async () => {
     const onContextImport = vi.fn();
     const accounting = { input: 20, output: 4, cacheRead: 0, cacheWrite: 0, costUsd: null };
     const onContextFork = vi.fn(() => Response.json({ status: "committed", bytes: 42, sha256: "a".repeat(64), accounting }));

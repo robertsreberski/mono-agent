@@ -61,7 +61,7 @@ it("forks only committed history during a live parent turn, without joining its 
     const refreshCount = runtime.refreshSession.mock.calls.length;
     const extra = { ownerText: "Fictional intent", brief: "Short" };
     expect(await responder.forkContext!(parent, { ...request, context1M: true, effort: "low", extra }))
-      .toEqual({ status: "committed", ...digest, accounting });
+      .toEqual({ status: "committed", text, ...digest, accounting });
     expect(await source()).toEqual(before);
     expect(await readFile(fence)).toEqual(dirty);
     expect(runtime.run).toHaveBeenCalledTimes(2);
@@ -80,11 +80,23 @@ it("forks only committed history during a live parent turn, without joining its 
       expect.objectContaining({ role: "assistant", content: text, idempotencyKey: expect.stringMatching(/^fork:v1:[0-9a-f]{64}$/u) }),
     ]);
     expect(await responder.forkContext!(parent, { ...request, extra: { brief: extra.brief, ownerText: extra.ownerText } }))
-      .toEqual({ status: "duplicate", ...digest, accounting: null });
+      .toEqual({ status: "duplicate", text, ...digest, accounting: null });
     expect(await responder.forkContext!(parent, { ...request, idempotencyKey: "different" })).toEqual({ status: "failed", reason: "conflict_not_empty" });
     expect(summarize).toHaveBeenCalledOnce();
   } finally { finish(); await active; }
   expect((await store.load(parent)).at(-1)?.content).toBe("Later answer");
+});
+
+it("commits and recovers a lone-surrogate summary by receipt without changing the saved text", async () => {
+  const { harness, store, summarize } = await fixture();
+  await store.append(parent, [{ role: "user", content: "Example" }]);
+  const original = "Fictional summary \ud800";
+  const receipt = { bytes: Buffer.byteLength(original), sha256: createHash("sha256").update(original).digest("hex") };
+  summarize.mockResolvedValueOnce({ ...ready, text: original });
+  expect(await harness.forkContext!(parent, request)).toStrictEqual({ status: "committed", ...receipt, accounting });
+  expect(await harness.forkContext!(parent, request)).toStrictEqual({ status: "duplicate", ...receipt, accounting: null });
+  expect((await store.load(child)).map(message => message.content)).toEqual([AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, original]);
+  expect(summarize).toHaveBeenCalledOnce();
 });
 
 it("preserves the fork pair through retention, manual compaction and cold replay", async () => {
@@ -107,7 +119,7 @@ it("preserves the fork pair through retention, manual compaction and cold replay
   expect((await cold.run(turn(child, "after restart"))).failure).toBeUndefined();
   const replay = JSON.stringify(run.mock.calls.at(-1)![1].messages);
   expect(replay).toContain(AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE);
-  expect(replay).toContain(text);
+  expect(replay.split(text)).toHaveLength(2); // One pinned summary; the console copy is never replayed.
   expect((await cold.forkContext!(parent, request)).status).toBe("duplicate");
 });
 
@@ -284,7 +296,7 @@ it.each([true, false])("rechecks the winning fork identity under claim (same sou
     return { ...ready, text: "Different generated words" };
   });
   expect(await harness.forkContext!(parent, request)).toEqual(sameSource
-    ? { status: "duplicate", ...digest, accounting }
+    ? { status: "duplicate", text, ...digest, accounting }
     : { status: "failed", reason: "conflict_not_empty", accounting });
   expect(await store.load(child)).toHaveLength(2);
 });

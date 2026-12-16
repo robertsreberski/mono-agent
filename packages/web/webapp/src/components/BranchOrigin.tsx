@@ -1,4 +1,4 @@
-import { useAuiState } from "@assistant-ui/react";
+import { TextMessagePartProvider, useAuiState } from "@assistant-ui/react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { WebBranchContext } from "../../../src/contracts.js";
 import { api } from "../api";
@@ -8,6 +8,7 @@ import type { MessagePart } from "../types";
 import { BranchProgress } from "./BranchCard";
 import { useBranches } from "./Branches";
 import { Icon } from "./Icon";
+import { MessageMarkdown } from "./MessageMarkdown";
 import { shortDateTime } from "./time";
 
 type Origin = Extract<MessagePart, { type: "branch-origin" }>;
@@ -41,13 +42,23 @@ function CarriedContext({ id, mode }: { id: string; mode: Exclude<Branch["mode"]
 
 function ContextPreview({ context }: { context: WebBranchContext }) {
   if (context.mode === "transcript") return <pre className="compaction-preview-text" tabIndex={0}>{context.text}</pre>;
-  // The snapshot itself is framed evidence, not the original summary.
-  const { receipt } = context;
-  if (!receipt || !Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || typeof receipt.sha256 !== "string"
-    || !/^[a-f0-9]{64}$/u.test(receipt.sha256)) return <p>Receipt details unavailable.</p>;
-  return <p>Receipt · {receipt.bytes} {receipt.bytes === 1 ? "byte" : "bytes"} ·{" "}
-    <span title={receipt.sha256}>SHA-256 {receipt.sha256.slice(0, 8)}…</span>
-  </p>;
+  const { receipt, summaryText } = context;
+  const valid = receipt && Number.isSafeInteger(receipt.bytes) && receipt.bytes > 0 && typeof receipt.sha256 === "string"
+    && /^[a-f0-9]{64}$/u.test(receipt.sha256);
+  return <>
+    {typeof summaryText === "string" && summaryText.trim() ? <>
+      <p className="branch-summary-label">Agent-written summary</p>
+      <div className="branch-summary-body" role="region" aria-label="Agent-written summary" tabIndex={0}>
+        <TextMessagePartProvider text={summaryText}>
+          <MessageMarkdown smooth={false} skipHtml disallowedElements={["img"]} />
+        </TextMessagePartProvider>
+      </div>
+    </> : <p>Summary text isn't available for this branch.</p>}
+    {valid ? <p className="branch-receipt">Receipt · {receipt.bytes < 1024
+      ? `${receipt.bytes} ${receipt.bytes === 1 ? "byte" : "bytes"}` : `${(receipt.bytes / 1024).toFixed(1)} KB`} ·{" "}
+      <span title={receipt.sha256}>SHA-256 {receipt.sha256.slice(0, 8)}…</span>
+    </p> : <p className="branch-receipt">Receipt details unavailable.</p>}
+  </>;
 }
 
 /**

@@ -51,7 +51,10 @@ function prefix(messages: readonly HistoryMessage[], boundary: AgentContextForkR
 }
 
 function receipt(status: "committed" | "duplicate", text: string, accounting: AgentContextForkAccounting | null): AgentContextForkResult {
-  return { status, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex"), accounting };
+  const result = { status, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex"), accounting };
+  // A display-only restriction must not invalidate an otherwise legal fork or retry.
+  const preview = { ...result, text };
+  return isAgentContextForkResult(preview) ? preview : result;
 }
 
 export async function forkHarnessContext(options: ConversationHarnessOptions, resolveRuntime: SessionRuntimeResolver,

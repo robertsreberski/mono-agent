@@ -13265,6 +13265,10 @@
     "WebBranchContext": {
       "type": "object",
       "properties": {
+        "summaryText": {
+          "type": "string",
+          "description": "Untrusted agent Markdown, separate from the framed evidence in text."
+        },
         "receipt": {
           "type": "object",
           "properties": {

@@ -479,6 +479,8 @@ export type WebCompactionPreview = import("@mono-agent/contracts").AgentCompacti
 };
 
 export interface WebBranchContext {
+  /** Untrusted agent Markdown, separate from the framed evidence in text. */
+  readonly summaryText?: string;
   /** Byte count and digest of the summary in branch history, not of the returned text. */
   readonly receipt?: { readonly bytes: number; readonly sha256: string };
   readonly text: string;

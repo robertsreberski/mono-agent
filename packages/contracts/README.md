@@ -16,9 +16,12 @@ all committed history, and a source-qualified idempotency key. Retrying in
 that child with a different logical parent, cutoff or extra text conflicts
 (`conflict_not_empty`), even if the operation key is unchanged. A successful
 `AgentContextForkResult` contains the summary byte count, SHA-256 digest and
-per-invocation accounting, never the source or summary text. Failures carry a
-closed reason. Use `isAgentContextForkRequest` and `isAgentContextForkResult`
-at untrusted boundaries.
+per-invocation accounting. Both `committed` and `duplicate` may include the
+exact committed summary as `text` for owner display, never the source history.
+`isAgentContextForkResult` checks that the UTF-8 bytes fit the 32 KiB limit and
+match both receipt fields. Receipt-only results remain valid. Failures carry a
+closed reason and no text or diagnostics. Use `isAgentContextForkRequest` and
+`isAgentContextForkResult` at untrusted boundaries.
 
 `AgentUpkeepAccounting` v1 is a closed, content-free, non-aggregate accounting
 envelope (`usageIncluded:false`). Its parser rejects invalid counters and its

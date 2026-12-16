@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { isAgentContextForkRequest, isAgentContextForkResult } from "../index.js";
 
@@ -11,7 +12,7 @@ it("validates exclusive fork boundaries, opaque keys and byte-bounded extras", (
   }
 });
 
-it("rejects malformed or content-bearing fork receipts", () => {
+it("accepts legacy receipts but rejects malformed or inconsistent fields", () => {
   const result = { status: "committed", bytes: 42, sha256: "a".repeat(64),
     accounting: { input: 2, output: 1, cacheRead: null, cacheWrite: null, costUsd: 0.1 } };
   expect(isAgentContextForkResult(result)).toBe(true);
@@ -20,4 +21,16 @@ it("rejects malformed or content-bearing fork receipts", () => {
     expect(isAgentContextForkResult({ ...result, ...patch })).toBe(false);
   }
   expect(isAgentContextForkResult({ status: "failed", reason: "provider details" })).toBe(false);
+});
+
+it("checks exact UTF-8 bytes and digest for optional fork text and keeps failures content-free", () => {
+  const result = (text: string) => ({ status: "duplicate", text, bytes: Buffer.byteLength(text),
+    sha256: createHash("sha256").update(text).digest("hex"), accounting: null });
+  const full = result("é".repeat(16384));
+  expect(isAgentContextForkResult(full)).toBe(true);
+  expect(isAgentContextForkResult({ ...full, bytes: full.text.length })).toBe(false);
+  expect(isAgentContextForkResult({ ...full, text: "à".repeat(16384) })).toBe(false);
+  expect(isAgentContextForkResult(result("notes\0end"))).toBe(true);
+  for (const text of [full.text + "x", "  ", "\ud800"]) expect(isAgentContextForkResult(result(text))).toBe(false);
+  expect(isAgentContextForkResult({ status: "failed", reason: "summary_failed", text: "details" })).toBe(false);
 });

@@ -1,4 +1,5 @@
 import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "@mono-agent/channel-operator/client";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 
 import { describe, expect, it, vi } from "vitest";
@@ -243,6 +244,24 @@ describe("OperatorClient", () => {
       const receipt = { status: "failed", reason };
       await expect(fork(Response.json(receipt, { status }))).resolves.toEqual(receipt);
     }
+  });
+
+  it.each(["committed", "duplicate"])("keeps a valid %s receipt without trusting missing or invalid summary signatures", async status => {
+    const text = "Fictional checkpoint";
+    const accounting = status === "duplicate" ? null : { input: 12, output: 4, cacheRead: 0, cacheWrite: 0, costUsd: null };
+    const receipt = { status, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex"), accounting };
+    const request = { childConversationId: "web:child", idempotencyKey: "one", boundary: { kind: "all" } } as const;
+    let response = Response.json(receipt);
+    const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234", compactionPreviewBearer: "fixture-owner",
+      compactionPreviewProof: { instance: randomUUID(), receiptKey: Buffer.alloc(32, 1).toString("base64url") },
+      fetchImpl: async () => response });
+    await expect(client.forkContext("web:parent", request)).resolves.toEqual(receipt);
+    response = Response.json({ ...receipt, text });
+    await expect(client.forkContext("web:parent", request)).resolves.toEqual(receipt);
+    response = Response.json({ ...receipt, text }, { headers: { [COMPACTION_PREVIEW_RECEIPT_HEADER]: "x".repeat(43) } });
+    await expect(client.forkContext("web:parent", request)).resolves.toEqual(receipt);
+    response = Response.json({ ...receipt, text, bytes: -1 });
+    await expect(client.forkContext("web:parent", request)).rejects.toMatchObject({ code: "context_fork_outcome_unknown" });
   });
 
   it("reports an unknown outcome on a fork timeout without retrying", async () => {

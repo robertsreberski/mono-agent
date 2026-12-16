@@ -272,7 +272,12 @@ not advertise the capability.
   `summary_failed` or `storage_failed` (500), or `unsupported` (501).
   Cancellation includes pre-admission cancellation. `storage_failed` also
   covers a refusal to admit a mutation (for example a busy native switch);
-  there is no separate retryable receipt. No receipt includes the summary.
+  there is no separate retryable receipt. Keyless and legacy requests get
+  only the receipt. For `web:` conversations, the loopback console can opt
+  into the committed summary `text` (up to 32 KiB) on the same POST with the
+  private preview bearer and a fresh `x-mono-compaction-preview-challenge`
+  UUID. Configured hosts sign the exact response as for checkpoint previews,
+  binding the parent and `fork:<childConversationId>` to the challenge.
   After a lost receipt keep the original child, key, parent, boundary and
   extra text; do not silently substitute another fork or import.
 - `GET {basePath}/v1/provider-auth` plus the paired session create, poll,
