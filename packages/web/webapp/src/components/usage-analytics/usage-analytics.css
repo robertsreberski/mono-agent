@@ -58,7 +58,9 @@
 .usage-legend i { width: 12px; height: 8px; border-radius: 2px; flex: none; }
 .usage-legend span { font-size: 10px; }
 .usage-bucket-select { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 12px; margin: 16px 0; }
-.usage-bucket-select select { max-width: 100%; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.usage-bucket-select select { max-width: 100%; padding: 8px; color: var(--text); background-color: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+/* A Settings select draws its chevron in the trailing padding. */
+.usage-bucket-select select.settings-select { padding-inline-end: 28px; }
 .usage-table-scroll { max-width: 100%; overflow-x: auto; margin: 12px 0; }
 .usage-content table { width: 100%; border-collapse: collapse; font-size: 11px; text-align: left; font-variant-numeric: tabular-nums; }
 .usage-content caption { text-align: left; color: var(--text-soft); padding-bottom: 10px; }
@@ -104,35 +106,41 @@
   /* Supply the workspace hairline to the legacy Usage rules. */
   --border: var(--line);
 }
-.settings-page .usage-content :is(h3, h4) { font-size: var(--settings-item-title); font-weight: 650; }
-.settings-page .usage-content :is(p, .usage-rankings li) { font-size: var(--settings-detail-type); line-height: 1.45; }
-.settings-page .usage-content :is(p.usage-muted, .usage-status, small, caption) { font-size: var(--settings-detail-help); }
+.settings-page .usage-content :is(h3, h4) { font-size: var(--settings-type-body); font-weight: 650; }
+.settings-page .usage-content :is(p, .usage-rankings li) { font-size: var(--settings-type-body); line-height: 1.45; }
+.settings-page .usage-content :is(p.usage-muted, .usage-status, small, caption) { font-size: var(--settings-type-help); }
 .settings-page .usage-content :is(.usage-summary, .usage-quota-grid, .usage-rankings) { gap: 12px; margin-block: 12px; }
 .settings-page .usage-content :is(.usage-card, .usage-summary article) { padding: 10px 12px; border-color: var(--line); background: transparent; }
 .settings-page .usage-summary h2 { margin: 0 0 4px; }
-.settings-page .usage-content .usage-summary p { margin: 2px 0 0; color: var(--text-muted); font-size: var(--settings-detail-help); }
+.settings-page .usage-content .usage-summary p { margin: 2px 0 0; color: var(--text-muted); font-size: var(--settings-type-help); }
 .settings-page .usage-rankings a { color: var(--accent); }
 .settings-page .usage-rankings :is(a, .usage-link) { text-decoration-thickness: 1px; text-underline-offset: 2px; }
-.settings-page .usage-quota-reset-time { color: var(--text-muted); font-size: var(--settings-detail-help); }
+.settings-page .usage-quota-reset-time { color: var(--text-muted); font-size: var(--settings-type-help); }
 .settings-page .usage-content :is(th, td) { padding: 7px 8px; }
-.settings-page .usage-content tbody :is(th, td) { font-size: 12px; }
+.settings-page .usage-content tbody :is(th, td) { font-size: var(--settings-type-body); }
 .settings-page .usage-content tbody td { font-weight: 400; }
 .settings-page .usage-content tbody td:first-child { font-weight: 600; }
 .settings-page .usage-content tbody small { font-weight: 400; }
-.settings-page .usage-content summary { font-size: 11px; font-weight: 650; }
+.settings-page .usage-content summary { font-size: var(--settings-type-body); font-weight: 600; }
 .settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button) { color: var(--text-soft); background: var(--surface); border: 1px solid var(--line-strong); line-height: 1; }
 .settings-page .usage-content :is(.usage-actions button, .usage-toolbar > button):hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
-.settings-page .usage-content .usage-actions button[aria-pressed] { min-height: var(--settings-chip-height); padding-inline: 9px; background: var(--surface-raised); border-color: var(--line); }
+.settings-page .usage-content .usage-actions button[aria-pressed] { min-height: var(--settings-compact-height); padding-inline: 9px; background: var(--surface-raised); border-color: var(--line); }
 .settings-page .usage-content .usage-actions button[aria-pressed="true"] { color: var(--text); background: var(--surface-hover); border-color: var(--line-strong); }
-.settings-page .usage-content .usage-warning { font-size: var(--settings-detail-type); border-left: 2px solid var(--warning); }
+.settings-page .usage-content .usage-warning { font-size: var(--settings-type-body); border-left: 2px solid var(--warning); }
 @container embedded-usage (max-width: 600px) {
   .settings-page .usage-content :is(.usage-quota-grid, .usage-rankings) { grid-template-columns: minmax(0, 1fr); }
 }
-@media (pointer: coarse), (hover: none) {
-  /* 26px drawn, 44px to the finger. Reserve both nine-pixel bands when
-     the range wraps; leave commit and paging buttons full-height. */
-  .settings-page .usage-content .usage-actions button[aria-pressed] { margin-block: 9px; }
+@media (any-pointer: coarse), (hover: none) {
+  /* Range chips stay compact (32px) and reach 44px through the Settings hit
+     band. Reserve both bands when the range wraps; leave commit and paging
+     buttons full-height. */
+  .settings-page .usage-content .usage-actions button[aria-pressed] { position: relative; min-width: var(--settings-hit-height); margin-block: 9px; }
+  .settings-page .usage-content .usage-actions button[aria-pressed]::after { content: ""; position: absolute; inset: var(--settings-hit-inset) 0; }
   .settings-page .usage-content :is(summary, select) { min-height: var(--settings-hit-height); }
   .settings-page .usage-content summary { align-content: center; }
   .settings-page .usage-ranking-target { width: 100%; min-height: var(--settings-hit-height); display: inline-flex; align-items: center; }
 }
+
+/* Embedded in Settings, supporting analytics text sits on the Settings help
+   step (settings-system.css). Chart axis labels stay at the 11px floor. */
+.settings-page .usage-content :is(.usage-card-heading > span, .usage-quota-pace, .usage-legend, .usage-legend span, table, small) { font-size: var(--settings-type-help); }

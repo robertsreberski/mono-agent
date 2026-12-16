@@ -279,7 +279,7 @@ export function ManagedSettingsStatusGroup({ owner, label, compact = false, offl
         : <span className="settings-row-note">Check <code>mono-agent status</code> and <code>mono-agent logs</code>. Nothing is retried automatically.</span>}
     </div></div>}
     {available && review?.id === status.id && <Dialog.Root open onOpenChange={open => { if (!open) setReview(undefined); }}>
-      <Dialog.Portal><Dialog.Backdrop className="cap-review-backdrop" /><Dialog.Popup className="sheet cap-review">
+      <Dialog.Portal><Dialog.Backdrop className="cap-review-backdrop" /><Dialog.Popup className="settings-surface sheet cap-review">
         <header className="cap-review-head"><Dialog.Title>Undo &amp; restart {label}</Dialog.Title><Dialog.Description>{label} · restores its config file · starts {label}</Dialog.Description></header>
         <div className="cap-review-body">{review.result.status === "ready" ? <>{"effects" in review.result && <SettingsEffects label={label} effects={review.result.effects} undo />}<p>Restore the exact config from before {time(review.result.savedAt)} and start {label} once. This uses the single Undo slot. Credentials and environment files are unchanged.</p><p>If the config or backup has changed, nothing is replaced.</p></> : <p role="alert">{recoveryCopy[review.result.reason]}</p>}</div>
         <footer className="cap-review-actions"><button className="settings-button" type="button" onClick={() => setReview(undefined)}>Back</button>{review.result.status === "ready" && <button className="settings-button is-primary" type="button" onClick={() => void confirm()}>Undo &amp; restart</button>}</footer>

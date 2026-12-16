@@ -282,6 +282,7 @@ export function UsageBucketChart({ data }: { readonly data: WebUsageAnalytics })
       <label className="usage-bucket-select">
         Inspect bucket
         <select
+          className="settings-select"
           value={Math.min(selected, data.buckets.length - 1)}
           onChange={event => setSelected(Number(event.target.value))}
         >

@@ -5,6 +5,23 @@
 - Let web chat send files with any extension or none, up to 200 MiB per file
   and per message (10 files maximum), to updated local agents. Older agents
   keep their existing file types and limits.
+- Give web console Settings one design system. Every page, dialog and sheet
+  now shares a readable type scale (13px text and 12px notes with a mouse,
+  no label below 11px), one field look with the composer's focus ring, and one
+  control height per pointer: 32px with a mouse, 44px on touch, where fields
+  use 16px text so a phone does not zoom in. Labels, controls, notes and
+  actions line up on one grid in Capabilities and the Subagents profile
+  sheet, and the grid stacks by the page's own width, so a narrow desktop
+  split no longer squeezes or overflows. Checkboxes draw "not set" as a
+  neutral dash. A touchscreen laptop gets the touch sizes too. Labels and the
+  values you set now lead each page: status words such as "Configured" and
+  the "Use default" action on every field are quieter. The unsaved-changes
+  bar keeps its whole status ("2 unsaved changes · 1 to fix") on a phone and
+  in a narrow pane, and rows no longer show through under it. A selected
+  segment is clearly marked in dark mode. In Windows high contrast, on, off,
+  not-set, selected and focused states each keep a visible mark. Editing,
+  permissions, drafts, Review and confirmations are unchanged. Storybook adds
+  **Foundations → Settings system** as the reference.
 - Add **Settings → Subagents** to the web console, after Providers. See at a
   glance whether delegation, inline and persistent subagents are on, how many
   run at once and what limits that, how long each run may take, and the

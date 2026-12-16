@@ -44,7 +44,7 @@ export function HostUpdateConfirm({ confirmation, source, progressHeading, disab
   return <AlertDialog.Root open={confirmation !== undefined} onOpenChange={(open) => { if (!open) close(); }}>
     <AlertDialog.Portal>
       <AlertDialog.Backdrop className="host-update-confirm-backdrop" />
-      <AlertDialog.Popup className="host-update-confirm" initialFocus={cancel} finalFocus={() => {
+      <AlertDialog.Popup className="settings-surface host-update-confirm" initialFocus={cancel} finalFocus={() => {
         const destination = confirmed.current ? progressHeading.current : source.current;
         confirmed.current = false;
         return destination;

@@ -8,12 +8,13 @@ import { fixtureCatalog, fixtureSettings } from "./test/agent-settings-fixture";
 import { capabilityActions, capabilitySnapshot } from "./test/capability-fixtures";
 import { expectFallbackActions, expectFallbackNames } from "./test/agent-settings-geometry";
 import { expandCapability } from "./test/capability-tree-queries";
+import { applyMetricFallbackFonts, restoreConsoleFonts } from "./test/settings-system-checks";
 import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
 declare module "@vitest/browser/context" { interface BrowserCommands { mockEvergreenPreview(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; tapSettingsInputBand(): Promise<void> } }
 const baseline = { ...store };
-afterEach(async () => { Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+afterEach(async () => { restoreConsoleFonts(); Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 const shots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
 // A short but genuine catalog label keeps all four controls on one phone line
 // without changing the model picker treatment to fit the measurement card.
@@ -21,7 +22,7 @@ const compactCatalog = {
   ...fixtureCatalog,
   morgan: { ...fixtureCatalog.morgan, models: fixtureCatalog.morgan.models.map((model) => model.id === "standard" ? { ...model, name: "Atlas" } : model) },
 };
-for (const width of [390, 1440]) it(`uses equal compact control boxes with nonoverlapping touch bands at ${width}px`, async () => {
+for (const width of [390, 1440]) it(`uses one control height per pointer, with the drawn box as the touch target, at ${width}px`, async () => {
   await commands.prepareCapabilityScreenshots();
   await commands.emulateColorScheme("light");
   await commands.emulateReducedMotion("reduce");
@@ -40,8 +41,12 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
   const trigger = screen.getByRole("button", { name: "Primary" });
   const button = screen.getByRole("button", { name: "Use default for Name" });
   const coarse = matchMedia("(pointer: coarse)").matches;
-  const expected = coarse ? 26 : 28;
-  expect([input, select, trigger, button].map((element) => element.getBoundingClientRect().height)).toEqual([expected, expected, expected, expected]);
+  // Settings design system: one drawn height per pointer. Stacked under its
+  // caption, a field's "Use default" is a 28px text action.
+  const expected = coarse ? 44 : 32;
+  const stacked = document.querySelector(".settings-page")!.clientWidth <= 700;
+  expect([input, select, trigger].map((element) => element.getBoundingClientRect().height)).toEqual([expected, expected, expected]);
+  expect(button.getBoundingClientRect().height).toBe(stacked ? 28 : expected);
   expect(getComputedStyle(select).appearance).toBe("none");
   expect(select.parentElement?.querySelector(".cap-select-chevron")).toBeVisible();
   const addFallback = screen.getByRole("button", { name: "Add fallback" });
@@ -63,15 +68,20 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
   expect(screen.queryByText(/Default: 15 seconds/)).not.toBeInTheDocument();
   if (coarse) {
     input.scrollIntoView({ block: "center" });
-    const testBand = (element: HTMLElement, owner: HTMLElement) => {
+    // The drawn field is the whole 44px target: a tap just inside either edge reaches it.
+    const testTarget = (element: HTMLElement, owner: HTMLElement, band = 0) => {
       element.scrollIntoView({ block: "center" });
       const { left, width, top, bottom } = element.getBoundingClientRect();
-      for (const y of [top - 8, bottom + 7]) expect(owner.contains(document.elementFromPoint(left + width / 2, y))).toBe(true);
+      expect(bottom - top + 2 * band).toBeGreaterThanOrEqual(44);
+      for (const y of [top - band + 1, bottom + band - 1]) expect(owner.contains(document.elementFromPoint(left + width / 2, y))).toBe(true);
     };
-    testBand(input, input.closest("label")!);
-    testBand(select, select.closest("label")!);
-    testBand(trigger, trigger);
-    testBand(button, button);
+    testTarget(input, input.closest("label")!);
+    testTarget(select, select.closest("label")!);
+    testTarget(trigger, trigger);
+    // The caption action keeps a transparent band to 44px; the 8px row gap keeps it off the field below.
+    testTarget(button, button, stacked ? 8 : 0);
+    expect(input.getBoundingClientRect().top - button.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(stacked ? 8 : -Infinity);
+    expect(getComputedStyle(input).fontSize).toBe("16px");
     await commands.tapSettingsInputBand();
     await waitFor(() => expect(input).toHaveFocus());
   }
@@ -82,7 +92,8 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
     const undo = screen.getByRole("button", { name: "Undo…" });
     const samples = [["Name", input], ["Rollover", rollover.closest("label")!], ["Primary", trigger], ["Undo", undo]] as const;
     const stage = document.createElement("section");
-    stage.className = "settings-page";
+    // `.settings-surface` carries the Settings scale outside the real screen.
+    stage.className = "settings-surface settings-page";
     stage.dataset.leaf = "capabilities";
     Object.assign(stage.style, { minHeight: "100vh", display: "grid", placeItems: "center", padding: "8px", background: "var(--panel)", color: "var(--text)" });
     const card = document.createElement("div");
@@ -95,7 +106,7 @@ for (const width of [390, 1440]) it(`uses equal compact control boxes with nonov
     subtitle.textContent = `${expected}px drawn height · ${coarse ? "coarse pointer" : "fine pointer"}`;
     Object.assign(subtitle.style, { fontSize: "11px", color: "var(--text-soft)", margin: "-6px 0 0" });
     const strip = document.createElement("div");
-    Object.assign(strip.style, { display: "grid", gridTemplateColumns: width === 390 ? "57px 96px minmax(0,1fr) 62px" : "130px 96px minmax(0,1fr) 76px", gap: width === 390 ? "5px" : "12px", alignItems: "end" });
+    Object.assign(strip.style, { display: "grid", gridTemplateColumns: width === 390 ? "minmax(0,1fr) minmax(0,1fr)" : "160px 120px minmax(0,1fr) 96px", gap: "12px", alignItems: "end" });
     const copies = samples.map(([label, original]) => {
       const cell = document.createElement("div");
       const caption = document.createElement("div");
@@ -192,7 +203,9 @@ for (const width of [1440, 390]) it(`paints the sticky draft card above its fade
     for (const name of ["Discard", "Review changes"]) {
       const button = within(bar).getByRole("button", { name });
       const rect = button.getBoundingClientRect();
-      for (const hitY of [rect.top - 8, rect.bottom + 7]) {
+      // The bar's buttons are drawn at the full 44px target.
+      expect(rect.height).toBeGreaterThanOrEqual(44);
+      for (const hitY of [rect.top + 1, rect.bottom - 1]) {
         expect(button.contains(document.elementFromPoint(rect.x + rect.width / 2, hitY))).toBe(true);
       }
     }
@@ -229,7 +242,10 @@ for (const width of [1440, 390]) it(`paints the sticky draft card above its fade
   }
 });
 
-for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with their page at ${width}px`, async () => {
+// Each width runs twice: in the console's own fonts, and in Arial and Courier New, whose metrics are those of the
+// Liberation fallbacks a hosted Linux browser uses. Alignment is a property of the layout, not of one font's widths.
+for (const fallbackFonts of [false, true]) for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with their page at ${width}px${fallbackFonts ? " in metric-compatible fallback fonts" : ""}`, async () => {
+  if (fallbackFonts) applyMetricFallbackFonts();
   await commands.prepareCapabilityScreenshots(true);
   await commands.emulateColorScheme("dark");
   await commands.emulateReducedMotion("reduce");
@@ -256,6 +272,7 @@ for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with 
       expect(name.right).toBe(summary.right);
       expect(name.width).toBeLessThanOrEqual(528);
       expect(name.height).toBe(coarse ? 44 : 32);
+      if (coarse) expect(getComputedStyle(content.querySelector("#console-name")!).fontSize).toBe("16px");
       const choices = [...content.querySelectorAll(".appearance-swatches label")];
       const rects = choices.map(label => label.getBoundingClientRect());
       expect(rects).toHaveLength(4);
@@ -293,7 +310,7 @@ for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with 
       if (width === 1440) expect(field.width).toBeLessThanOrEqual(360);
     }
     expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth);
-    if (shots && coarse === phone) await page.screenshot({ path: `${shots}/${width}-${leaf}.png` });
+    if (shots && coarse === phone) await page.screenshot({ path: `${shots}/${width}-${leaf}${fallbackFonts ? "-fallback-fonts" : ""}.png` });
     if (leaf === "console" && !coarse && width === 1440) {
       content.querySelector<HTMLInputElement>("#console-name")!.focus();
       await userEvent.tab();

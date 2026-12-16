@@ -6,6 +6,7 @@ import { api, ApiError } from "./api";
 import { type ProviderCatalogState } from "./console-store";
 import { BROWSER_CHANGED_EVENT } from "./shared-chrome";
 import { agent } from "./test/fixtures";
+import { expectReadableType } from "./test/settings-system-checks";
 import "./styles.css";
 
 declare module "@vitest/browser/context" {
@@ -99,6 +100,8 @@ async function openSection(): Promise<HTMLElement> {
   // On a narrow screen Settings slides in over the console first.
   const surface = document.querySelector<HTMLElement>(".settings-region");
   if (surface !== null && window.innerWidth <= 640) await waitFor(() => expect(Math.abs(surface.getBoundingClientRect().left)).toBeLessThan(1));
+  // The Chrome extension leaf reads on the Settings type scale in every state these tests open.
+  expectReadableType();
   return document.querySelector<HTMLElement>(".settings-content") ?? document.body;
 }
 

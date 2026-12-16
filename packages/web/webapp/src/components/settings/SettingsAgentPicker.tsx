@@ -48,7 +48,7 @@ export function SettingsAgentPicker({ agent, sourceId, agents, onSelect, isApply
     <Menu.Trigger ref={trigger} className="settings-agent-switch-trigger" aria-label={label} title={statusTitle}>{field}<Icon name="chevron-down" size={12} className="settings-agent-switch-caret" /></Menu.Trigger>
     <Menu.Portal className="settings-agent-switch-portal">
       <Menu.Positioner anchor={() => trigger.current?.parentElement ?? null} className="conversation-menu-positioner" side="bottom" align="start" sideOffset={4} collisionPadding={8}>
-        <Menu.Popup className="conversation-menu-popup settings-agent-switch-menu" aria-label="Choose settings agent" finalFocus={trigger}>
+        <Menu.Popup className="settings-surface conversation-menu-popup settings-agent-switch-menu" aria-label="Choose settings agent" finalFocus={trigger}>
           <Menu.RadioGroup value={sourceId ?? ""} onValueChange={next => {
             restoreToDisplay.current = !agents.some(item => item.sourceId !== next);
             onSelect(next);

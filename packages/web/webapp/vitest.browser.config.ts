@@ -18,7 +18,7 @@ type EmulatedColorScheme = "light" | "dark" | null;
 // Screenshot artifacts and pixel assertions need an unscaled test iframe.
 const prepareCapabilityScreenshots: BrowserCommand<[unscaled?: boolean]> = async (context, unscaled) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
-  if (unscaled || process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
+  if (unscaled || process.env.VITE_CAPABILITY_SHOTS || process.env.VITE_AGENT_SETTINGS_SHOTS || process.env.VITE_SETTINGS_DESIGN_SHOTS) await context.page.setViewportSize({ width: 1440, height: 2000 });
 };
 
 // The Settings geometry fixture uses the unlettered Evergreen icon, without a console server.
@@ -46,9 +46,9 @@ const tapSettingsInputBand: BrowserCommand<[]> = async (context) => {
   await input.evaluate((element) => (element as { scrollIntoView: (options: { block: string; inline: string }) => void }).scrollIntoView({ block: "center", inline: "center" }));
   const box = await input.boundingBox();
   if (!box) throw new Error("Settings input missing");
-  // Vitest may scale the iframe to fit the surrounding runner. Use a
-  // proportional band offset derived from the transformed drawn box.
-  await context.page.touchscreen.tap(box.x + box.width / 2, box.y - box.height * (7 / 26));
+  // A Settings field is its own 44px touch target. Tap just inside its top
+  // edge; Vitest may scale the iframe, so the offset is proportional.
+  await context.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height * (3 / 44));
 };
 
 const prepareUsageAnalyticsScreenshots: BrowserCommand<[]> = async (context) => {
@@ -126,6 +126,12 @@ const tapAboutAgentRow: BrowserCommand<[]> = async (context) => {
 const emulateReducedMotion: BrowserCommand<["reduce" | "no-preference" | null]> = async (context, reducedMotion) => {
   if (context.provider.name !== "playwright") throw new Error("emulateReducedMotion requires Playwright");
   await context.page.emulateMedia({ reducedMotion });
+};
+
+/** Windows High Contrast and its relatives: the system palette replaces authored colours. */
+const emulateForcedColors: BrowserCommand<["active" | "none" | null]> = async (context, forcedColors) => {
+  if (context.provider.name !== "playwright") throw new Error("emulateForcedColors requires Playwright");
+  await context.page.emulateMedia({ forcedColors });
 };
 
 const emulateColorScheme: BrowserCommand<[EmulatedColorScheme]> = async (context, colorScheme) => {
@@ -414,18 +420,32 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
             userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/153.0.0.0 Mobile Safari/537.36" },
         },
+        // A touchscreen laptop: the primary pointer is a mouse (fine, hover) and a
+        // coarse pointer is also present. Playwright's `hasTouch` makes the primary
+        // pointer coarse, so the pointer types are set in Blink directly
+        // (PointerType: coarse = 2, fine = 4; HoverType: hover = 2).
+        {
+          browser: "chromium",
+          name: "chromium-hybrid",
+          include: ["src/SettingsDesignSystem.browser.test.tsx"],
+          exclude: ["src/**/!(SettingsDesignSystem).browser.test.tsx"],
+          launch: { args: ["--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=2"] },
+          // The suite fails, rather than quietly running as a mouse-only desktop, if Chromium stops honouring the flag.
+          provide: { settingsHybridPointer: true },
+          context: { viewport: { width: 1440, height: 1000 }, hasTouch: false },
+        },
         // Instance include patterns merge with the suite's include; explicitly
         // exclude other files so only the touch regressions get a second context.
         {
           browser: "chromium",
           name: "chromium-touch",
-          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/agent-settings/SubagentsSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx"],
-          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|SubagentsSettings|Compaction).browser.test.tsx"],
+          include: ["src/components/ProviderUsage.browser.test.tsx", "src/components/agent-settings/ProvidersSection.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/AgentSettingsGeometry.browser.test.tsx", "src/components/agent-settings/ExpandedSettings.browser.test.tsx", "src/components/agent-settings/SubagentsSettings.browser.test.tsx", "src/components/Compaction.browser.test.tsx", "src/SettingsDesignSystem.browser.test.tsx"],
+          exclude: ["src/**/!(ProviderUsage|ProvidersSection|QuickReplies|AgentSettingsGeometry|ExpandedSettings|SubagentsSettings|Compaction|SettingsDesignSystem).browser.test.tsx"],
           provide: { providerUsageTouch: true },
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

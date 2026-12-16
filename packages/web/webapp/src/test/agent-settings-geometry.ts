@@ -6,7 +6,7 @@ export function expectFallbackActions(models: HTMLElement, coarse: boolean) {
   const scroller = models.closest<HTMLElement>(".settings-content")!;
   const scrollTop = scroller.scrollTop;
   const rows = within(models).getAllByRole("listitem").filter((row) => row.classList.contains("cap-route"));
-  const stacked = models.querySelector<HTMLElement>(".cap-route-editor")!.clientWidth <= 440;
+  const stacked = models.querySelector<HTMLElement>(".cap-route-editor")!.clientWidth <= 480;
   expect(rows).toHaveLength(2);
   try {
     for (const row of rows) {
@@ -25,7 +25,8 @@ export function expectFallbackActions(models: HTMLElement, coarse: boolean) {
         expect(button).toBeVisible(); // End-of-chain arrows remain visible, even when disabled.
         if (!(button as HTMLButtonElement).disabled) expect(getComputedStyle(button).opacity).toBe("1");
         const box = button.getBoundingClientRect();
-        expect(box.width).toBe(coarse ? 26 : 28);
+        // One control height per pointer: 32px fine, 44px coarse. The drawn box is the target.
+        expect(box.width).toBe(coarse ? 44 : 32);
         expect(box.width).toBe(box.height);
         expect(box.top + box.height / 2).toBeCloseTo(attemptBox.top + attemptBox.height / 2, 0);
         expect(box.left).toBeGreaterThan(attemptBox.right);
@@ -41,10 +42,7 @@ export function expectFallbackActions(models: HTMLElement, coarse: boolean) {
         expect(ink.width).toBeGreaterThanOrEqual(6);
         expect(button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))).toBe(true);
         if (coarse) {
-          const pseudo = getComputedStyle(button, "::after");
-          expect(pseudo.width).toBe("44px");
-          expect(pseudo.height).toBe("44px");
-          // Chromium hit-tests the actual pseudo-element pixels back to their owning button.
+          // Chromium hit-tests the 44px drawn box back to its own button, corner to corner.
           const x = box.x + box.width / 2, y = box.y + box.height / 2;
           for (const dx of [-21, 21]) for (const dy of [-21, 21]) {
             expect(button.contains(document.elementFromPoint(x + dx, y + dy))).toBe(true);

@@ -6,6 +6,7 @@ import { api, ApiError } from "../../api";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
 import { capabilitySnapshot, capabilityActions, eligibleCronActions, eligibleCronSnapshot } from "../../test/capability-fixtures";
 import { fixtureSettings } from "../../test/agent-settings-fixture";
+import { applyMetricFallbackFonts, restoreConsoleFonts } from "../../test/settings-system-checks";
 import "../../styles.css";
 
 declare module "@vitest/browser/context" { interface BrowserCommands { parkPointer(): Promise<void> } }
@@ -51,8 +52,8 @@ function fixture(group: SettingsV2Group): SettingsV2Snapshot {
   };
 }
 function expectTouchControls() {
-  // Probe the same expanded tree the user sees, not the inner 26px drawn
-  // controls. The label is the hit target for wrapped inputs and selects.
+  // Probe the same expanded tree the user sees. A field is drawn at the full
+  // 44px touch height (Settings design system); its label is the hit target.
   const bounds = Array.from(document.querySelectorAll<HTMLElement>(".cap-v2 :is(label.cap-tap, button, textarea, summary)"))
     .filter((element) => {
       // Chromium can measure a nested summary even when an outer disclosure
@@ -73,8 +74,8 @@ function expectTouchControls() {
       const dy = centered ? Math.max(0, (parseFloat(pseudo.height) - rect.height) / 2) : 0;
       const name = element.getAttribute("aria-label") || element.textContent?.trim() || (element as HTMLLabelElement).control?.getAttribute("aria-label") || element.className;
       if (element.matches("label.cap-tap:not(.cap-checkbox)") && element.querySelector("input,select")) {
-        if (element.closest(".cap-listener-controls, .cap-trigger-folder")) expect(element.querySelector("input,select")!.getBoundingClientRect().height, name).toBe(26);
-        else expect(rect.height, name).toBe(26);
+        expect(element.querySelector("input,select")!.getBoundingClientRect().height, name).toBe(44);
+        expect(rect.height, name).toBeGreaterThanOrEqual(44);
         expect(getComputedStyle(element.querySelector("input,select")!).fontSize, name).toBe("16px");
         const select = element.querySelector("select");
         const chevron = element.querySelector(".cap-select-chevron");
@@ -124,7 +125,7 @@ const show = (name: string, parent: string) => {
   row.scrollIntoView({ block: "start", behavior: "instant" });
   return within(row);
 };
-afterEach(async () => { cleanup(); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+afterEach(async () => { cleanup(); restoreConsoleFonts(); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 
 /**
  * The scripted scenarios below drive dozens of real interactions each
@@ -161,6 +162,52 @@ beforeAll(async () => {
     await commands.emulateReducedMotion(null);
   }
 }, 30_000);
+
+// Chips wrap in a desktop split and on a tablet. Each remover is drawn at 28px
+// and reaches 44px through a transparent band, so a chip directly under another
+// must leave both bands whole: a tap at the edge of one never removes the other.
+it.runIf(matchMedia("(any-pointer: coarse), (hover: none)").matches)("keeps the 44px remove targets of wrapped tokens apart at 901px", async () => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(901, 844);
+  await commands.emulateReducedMotion("reduce");
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => fixture(group));
+  render(<CapabilityBrowserPreview width={901} editable settingsGroups={["delegation", "tools", "sandbox"]} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const add = show("sandbox", "tools-web").getByRole<HTMLInputElement>("textbox", { name: "Add a host" });
+  const hosts = ["aaaaaaaaaaaaaaaa.example", "bbbbbbbbbbbbbbbb.example", "cccccccccccccccc.example", "dddddddddddddddd.example", "eeeeeeeeeeeeeeee.example"];
+  for (const host of hosts) { fireEvent.change(add, { target: { value: host } }); fireEvent.keyDown(add, { key: "Enter" }); }
+  const list = add.closest<HTMLElement>(".cap-tokens")!;
+  const removers = await waitFor(() => { const found = Array.from(list.querySelectorAll<HTMLElement>(".cap-token-remove")); expect(found).toHaveLength(hosts.length + 1); return found; });
+  list.scrollIntoView({ block: "center" });
+  // The state under test: chips on more than one line, with removers stacked in the same column.
+  const boxes = removers.map((remover) => remover.getBoundingClientRect());
+  expect(getComputedStyle(list).display).toBe("flex");
+  expect(new Set(boxes.map((box) => Math.round(box.top))).size).toBeGreaterThan(1);
+  expect(boxes.some((box, index) => boxes.some((other, at) => at !== index && Math.abs(other.left - box.left) < 28 && Math.abs(other.top - box.top) > 1)), "a remover directly under another").toBe(true);
+  const stolen: string[] = [];
+  removers.forEach((remover, index) => {
+    const box = boxes[index]!, band = getComputedStyle(remover, "::after");
+    const reach = -(parseFloat(band.top) || 0);
+    expect(box.height + 2 * reach, "a 44px target").toBeGreaterThanOrEqual(44);
+    // The list reserves the band: it never reaches out to a caption action above or a note below.
+    expect(box.top - reach, "band inside the list").toBeGreaterThanOrEqual(list.getBoundingClientRect().top - 0.5);
+    expect(box.bottom + reach, "band inside the list").toBeLessThanOrEqual(list.getBoundingClientRect().bottom + 0.5);
+    // Every point of the 44px square belongs to this remover or to nothing that acts.
+    for (const x of [box.left - reach + 1.5, box.left + box.width / 2, box.right + reach - 1.5]) for (const y of [box.top - reach + 1.5, box.top + box.height / 2, box.bottom + reach - 1.5]) {
+      const owner = document.elementFromPoint(x, y)?.closest("button, input, select, a, summary, label.cap-tap");
+      if (owner !== remover) stolen.push(`${remover.getAttribute("aria-label")} at ${Math.round(x - box.left)},${Math.round(y - box.top)} → ${owner?.getAttribute("aria-label") ?? owner?.tagName ?? "nothing"}`);
+    }
+  });
+  expect(stolen, "points of one remove target that reach another control").toEqual([]);
+  // A tap at the lower edge of the first target removes the first host, and only that one.
+  const first = removers[1]!, target = boxes[1]!;
+  (document.elementFromPoint(target.left + target.width / 2, target.bottom + 6.5) as HTMLElement).click();
+  await waitFor(() => expect(first).not.toBeInTheDocument());
+  expect(Array.from(list.querySelectorAll("code")).map((code) => code.textContent)).toEqual(["example.com", ...hosts.slice(1)]);
+}, SCRIPTED_SCENARIO_TIMEOUT_MS);
 
 it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "light", 844]] as const)("edits real negotiated controls and reviews a composed change at %ipx %s (height %i)", async (width, color, height) => {
   const tall = height === 844;
@@ -1285,10 +1332,15 @@ function expectRowsContained(list: HTMLElement) {
   }
 }
 
-it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Webhook endpoints B3b2b rows, sources, the built-in endpoint, destinations and Review in the real shell at %ipx %s", async (width, color) => {
+// The last two rows repeat the scenario in Arial and Courier New, whose metrics are those of the Liberation
+// fallbacks a hosted Linux browser uses: a row's alignment must not depend on one font's ascent or width.
+it.each([[1440, "light", ""], [1440, "dark", ""], [390, "light", ""], [1440, "dark", " in metric-compatible fallback fonts"], [390, "light", " in metric-compatible fallback fonts"]] as const)("Webhook endpoints B3b2b rows, sources, the built-in endpoint, destinations and Review in the real shell at %ipx %s%s", async (width, scheme, fonts) => {
+  if (fonts) applyMetricFallbackFonts();
+  // Evidence frames of the fallback run are named apart from the console's own.
+  const color = fonts ? `${scheme}-fallback-fonts` : scheme;
   await commands.prepareCapabilityScreenshots(true);
   await page.viewport(width, 900);
-  await commands.emulateColorScheme(color);
+  await commands.emulateColorScheme(scheme);
   await commands.emulateReducedMotion("reduce");
   vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
   vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
@@ -1375,7 +1427,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Webhook end
     // On its own line every file name is whole: each folder row says which file to edit.
     for (const file of list().querySelectorAll<HTMLElement>(".cap-cron-file")) expect(file.scrollWidth, file.textContent ?? "").toBeLessThanOrEqual(file.clientWidth);
   }
-  else expect(Math.abs(seedFile.getBoundingClientRect().top - seedPath.getBoundingClientRect().top)).toBeLessThan(2);
+  // Same line: the mono path and the file name differ in size, so compare their centres.
+  else expect(Math.abs((seedFile.getBoundingClientRect().top + seedFile.getBoundingClientRect().bottom) / 2 - (seedPath.getBoundingClientRect().top + seedPath.getBoundingClientRect().bottom) / 2)).toBeLessThan(2);
   // A long path gives way with an ellipsis, its full text in the title; the answer and result stay whole.
   const long = within(list()).getByText(longPath);
   expect(long).toHaveAttribute("title", longPath);
@@ -1626,7 +1679,8 @@ it.each([[1440, "light"], [1440, "dark"], [390, "light"], [390, "dark"]] as cons
     expect(anchor.scrollWidth).toBeLessThanOrEqual(anchor.clientWidth);
     if (width === 390 && matchMedia("(pointer: coarse)").matches) {
       const box = anchor.querySelector("input")!;
-      expect(box.getBoundingClientRect().height).toBe(26);
+      // The field is drawn at the 44px touch height; nothing is added around it.
+      expect(box.getBoundingClientRect().height).toBe(44);
       expect(box.closest(".cap-tap")!.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       expect(box.getBoundingClientRect().width).toBeCloseTo(box.closest(".cap-tap")!.parentElement!.getBoundingClientRect().width, 0);
     } else if (width === 1440 && !matchMedia("(pointer: coarse)").matches) {
