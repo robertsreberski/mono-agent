@@ -6198,8 +6198,12 @@ export class WebService {
       // whatever is held -- including replacing a ladder with silence, which
       // is how a re-fetched catalog heals a model whose grades changed. The
       // shortlist seed only records admission and must never shadow a page.
+      // A row's canonical reference outranks another row's bare alias that
+      // happens to spell the same string (`atlas`+`swift` against `grove`+
+      // `atlas:swift`): whichever page arrived last must not decide it.
       // Re-setting an existing key leaves its eviction position alone.
-      if (record.source === "page") entries.set(ref, record);
+      const aliasOverCanonical = known.canonical === ref && record.canonical !== ref;
+      if (record.source === "page" && !aliasOverCanonical) entries.set(ref, record);
       return;
     }
     entries.set(ref, record);

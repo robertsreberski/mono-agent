@@ -1209,6 +1209,42 @@ describe("WebService", () => {
     await service.stop();
   });
 
+  it("lets a canonical catalog reference outrank another row's identical bare alias in either page order", async () => {
+    // `atlas` + `swift` is canonically `atlas:swift`; `grove` + `atlas:swift`
+    // is admitted under the same string as its bare alias. Different ladders
+    // show whose metadata judged the star.
+    const canonicalRow = { id: "swift", name: "Swift", provider: "atlas", providerLabel: "Atlas", reasoning: true, effortLevels: ["low", "high"] };
+    const aliasRow = { id: "atlas:swift", name: "Grove Swift", provider: "grove", providerLabel: "Grove", reasoning: true, effortLevels: ["minimal"] };
+    for (const [label, pages] of [
+      ["one page, canonical first", [[canonicalRow, aliasRow]]],
+      ["one page, alias first", [[aliasRow, canonicalRow]]],
+      ["canonical page, then alias page", [[canonicalRow], [aliasRow]]],
+      ["alias page, then canonical page", [[aliasRow], [canonicalRow]]],
+    ] as const) {
+      let page = 0;
+      const service = await createService({ fetchImpl: async (input, init) => {
+        if (new URL(String(input)).pathname.endsWith("/v1/models")) {
+          const models = pages[Math.min(page, pages.length - 1)];
+          page += 1;
+          return Response.json({ models, truncated: false });
+        }
+        return operatorFetch({})(input, init);
+      } });
+      try {
+        await service.bootstrap();
+        for (let index = 0; index < pages.length; index += 1) await service.agentModels("agent-one", { limit: 50 });
+        const star = { model: "atlas:swift", effort: "high", context1M: false };
+        expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: star }).runPresets, label).toContainEqual(star);
+        const groveStar = { model: "grove:atlas:swift", effort: "minimal", context1M: false };
+        expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: groveStar }).runPresets, label).toContainEqual(groveStar);
+        // The bare alias of the canonical row is still admitted for existing selections.
+        expect(service.createThread("agent-one", { model: "swift", effort: "low" }), label).toMatchObject({ runModel: "swift", runEffort: "low" });
+      } finally {
+        await service.stop();
+      }
+    }
+  });
+
   it("stars run presets with strict admission, unstars offline and emits only on change", async () => {
     const ref = "openai-codex:gpt-6.1-sol";
     const spark = "openai-codex:gpt-5.3-codex-spark";
