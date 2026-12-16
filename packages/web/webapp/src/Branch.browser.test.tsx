@@ -1239,12 +1239,28 @@ it("opens a link that only looks relative outside the console, in a held task", 
 // draw; Markdown can, and must not take the message or its actions with it.
 // Where a renderer's stack ends depends on the browser, so the task-sized
 // cases accept either outcome and the last one is deep enough for any.
+const TASK_LENGTH = 4000;
+// Nested by indentation, each level indents two spaces past its parent, so
+// the indentation runs out first: 60 levels is the deepest such staircase a
+// task can hold. Markers on one line nest without indentation and go far
+// deeper in fewer characters: 400 levels take 804.
+const deepestStaircase = (() => {
+  const lines: string[] = [];
+  for (let level = 0; ; level += 1) {
+    const line = `${" ".repeat(level * 2)}- deep`;
+    if ([...lines, line].join("\n").length > TASK_LENGTH) return lines.join("\n");
+    lines.push(line);
+  }
+})();
 it.each([
   ["quotes nest as deep as a task is long", `${">".repeat(3990)} deep`, undefined],
-  ["lists nest as deep as a task is long", Array.from({ length: 400 }, (_, i) => `${" ".repeat(i * 2)}- deep`).join("\n"), undefined],
+  ["lists nest as deep as a task is long", deepestStaircase, undefined],
+  ["list markers nest 400 deep on one line", `${"- ".repeat(400)}deep`, undefined],
   ["emphasis nests as deep as a task is long", `${"*_".repeat(990)}deep${"_*".repeat(990)}`, undefined],
   ["quotes nest deeper than any renderer’s stack", `${">".repeat(40_000)} deep`, true],
 ] as const)("keeps a first message and its Start when its %s", async (_, text, mustBePlain) => {
+  // Task-sized means what the branch store accepts; only the stress case exceeds it.
+  if (!mustBePlain) expect(text.length).toBeLessThanOrEqual(TASK_LENGTH);
   const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
   const row = child("t", "Task", { task: { state: "held" } });
   mount([row], row);
