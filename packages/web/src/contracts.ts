@@ -849,6 +849,8 @@ export type WebMessagePart =
       readonly usage?: WebUsageTokens;
       /** Provider route requested, attempted, and executed by this child. */
       readonly attribution?: WebRunAttribution;
+      /** Reported reasoning tokens, already counted in `usage.output`; informational, never added to totals. */
+      readonly reasoning?: number;
       /** Host-attested execution route when not the built-in runtime. */
       readonly runner?: "antigravity-cli";
       /** Model reference whose published rates priced this child's usage (an estimate, not a bill). */

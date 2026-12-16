@@ -4316,7 +4316,46 @@ describe("WebStore subagent parts", () => {
           usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 }, synthetic: true, subagentLifecycle: true } } },
     ]);
     expect(parts.find((part) => part.type === "subagent")).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", costUsd: 0.002,
-      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 } });
+      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 });
+  });
+
+  it("keeps a subagent's reported reasoning across reload only as a subset of its own output", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "start", attachmentIds: [] });
+    const bookend = (id: string, reasoning: number) => [
+      { kind: "event", event: { type: "tool_call_started", id: `agent:${id}`, name: "Agent(gemini-builder)",
+        metadata: { subagent: { id, name: "gemini-builder", callIndex: 1, runner: "antigravity-cli" }, synthetic: true, subagentLifecycle: true } } },
+      { kind: "event", event: { type: "tool_call_completed", id: `agent:${id}`, name: "Agent(gemini-builder)",
+        metadata: { subagent: { id, name: "gemini-builder", callIndex: 1, runner: "antigravity-cli", costUsd: 0.002,
+          usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning }, synthetic: true, subagentLifecycle: true } } },
+    ];
+    store.applyStreamFrames(turn.turnId, [...bookend("call-a", 200), ...bookend("call-b", 900)] as never);
+    store.completeTurn(turn.turnId, "done");
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}`, jobId: "33333333-3333-4333-8333-333333333333" }),
+      tool: "Agent", kind: "internal", instanceId: "helper", childStillBusy: false,
+      subagentProgress: { revision: 1, profile: "helper", runner: "antigravity-cli", toolCalls: 0, failedCalls: 0, recent: [],
+        usage: { input: 8, output: 4, cacheRead: 1, cacheWrite: 0, reasoning: 3 } } };
+    store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, processJob: job as unknown as ProcessJobProjection, deliveryKey: job.wake.deliveryKey });
+    const before = await store.threadUsage(thread.id);
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const parts = reopened.getThreadDetail(thread.id)!.messages.flatMap((message) => message.parts);
+      const subagents = parts.filter((part) => part.type === "subagent");
+      expect(subagents.find((part) => part.toolCallId === "call-a")).toMatchObject({ reasoning: 200 });
+      // More reasoning than output is not a subset: dropped, the rest of the part kept.
+      expect(subagents.find((part) => part.toolCallId === "call-b")).not.toHaveProperty("reasoning");
+      const card = parts.find((part) => part.type === "process-job");
+      expect(card?.type === "process-job" && card.job.kind === "internal" ? card.job.subagentProgress?.usage : undefined).toEqual({ input: 8, output: 4, cacheRead: 1, cacheWrite: 0, reasoning: 3 });
+      // Informational only: totals are the same tokens before and after reload, with reasoning never added.
+      expect({ ...await reopened.threadUsage(thread.id), computedAt: before.computedAt }).toEqual(before);
+      expect(before.subagents).toMatchObject({ runs: 3, runsWithTokens: 3 });
+    } finally { reopened.close(); }
   });
 
   it("does not suppress foreground activity for receipt-shaped noncanonical data", async () => {

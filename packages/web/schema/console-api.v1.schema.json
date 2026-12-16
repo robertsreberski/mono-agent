@@ -7561,6 +7561,10 @@
               "$ref": "#/definitions/WebRunAttribution",
               "description": "Provider route requested, attempted, and executed by this child."
             },
+            "reasoning": {
+              "type": "number",
+              "description": "Reported reasoning tokens, already counted in `usage.output`; informational, never added to totals."
+            },
             "runner": {
               "type": "string",
               "const": "antigravity-cli",
@@ -17255,6 +17259,10 @@
             "attribution": {
               "$ref": "#/definitions/WebRunAttribution",
               "description": "Provider route requested, attempted, and executed by this child."
+            },
+            "reasoning": {
+              "type": "number",
+              "description": "Reported reasoning tokens, already counted in `usage.output`; informational, never added to totals."
             },
             "runner": {
               "type": "string",

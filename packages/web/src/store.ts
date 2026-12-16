@@ -9821,6 +9821,7 @@ function applyEvent(
           ...(subagent.costUsd === undefined ? {} : { costUsd: subagent.costUsd }),
           ...(subagent.knownCostUsd === undefined ? {} : { knownCostUsd: subagent.knownCostUsd }),
           ...(subagent.usage === undefined ? {} : { usage: subagent.usage }),
+          ...(subagent.reasoning === undefined ? {} : { reasoning: subagent.reasoning }),
           ...(subagent.runner === undefined ? {} : { runner: subagent.runner }),
           ...(subagent.pricedAs === undefined ? {} : { pricedAs: subagent.pricedAs }),
           ...(subagent.attribution === undefined ? {} : { attribution: subagent.attribution }),
@@ -10105,6 +10106,7 @@ function subagentOf(
   readonly attribution?: WebRunAttribution;
   readonly runner?: "antigravity-cli";
   readonly pricedAs?: string;
+  readonly reasoning?: number;
 } | undefined {
   const subagent = event.metadata?.subagent;
   if (typeof subagent !== "object" || subagent === null || Array.isArray(subagent)) return undefined;
@@ -10121,6 +10123,7 @@ function subagentOf(
   const costUsd = costAmount(record);
   const knownCostUsd = knownCostAmount(record);
   const usage = validSubagentUsage(record.usage) ? record.usage : undefined;
+  const reasoning = validReasoning(record.reasoning, usage) ? record.reasoning : undefined;
   const attribution = canonicalRunAttribution(record.attribution);
   const runner = record.runner === "antigravity-cli" ? "antigravity-cli" as const : undefined;
   const pricedAs = typeof record.pricedAs === "string" && SUBAGENT_PRICED_AS.test(record.pricedAs) ? record.pricedAs : undefined;
@@ -10133,6 +10136,7 @@ function subagentOf(
     ...(costUsd === undefined ? {} : { costUsd }),
     ...(knownCostUsd === undefined ? {} : { knownCostUsd }),
     ...(usage === undefined ? {} : { usage }),
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(attribution === undefined ? {} : { attribution }),
   };
 }
@@ -11102,17 +11106,20 @@ function canonicalizePersistedPartHistory(value: unknown): unknown {
   if (part.type === "process-job") return canonicalizePersistedProcessJobUsage(part);
   if (part.type !== "subagent") return value;
   const canonicalPart = canonicalizePersistedObjectHistory(part);
-  const { attribution: _rawAttribution, usage: _rawUsage, ...withoutOptional } = canonicalPart;
+  const { attribution: _rawAttribution, usage: _rawUsage, reasoning: rawReasoning, ...withoutOptional } = canonicalPart;
   const attribution = canonicalRunAttribution(part.attribution);
   const rawUsage = part.usage;
   // Old consoles may read newer optional subagent fields. Drop invalid usage,
   // not the message. Canonicalization also runs before writes, so an extension
   // discarded here will not survive a later rewrite by this older console.
   const usage = canonicalizePersistedSubagentUsage(rawUsage);
+  // Reasoning stays only as the validated subset of this part's own output.
+  const reasoning = validReasoning(rawReasoning, usage) ? rawReasoning : undefined;
   return {
     ...withoutOptional,
     ...(attribution === undefined ? {} : { attribution }),
     ...(usage === undefined ? {} : { usage }),
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(Array.isArray(part.calls)
       ? { calls: part.calls.map((call) => canonicalizePersistedHistoryRecord(call)) }
       : {}),
@@ -11141,8 +11148,11 @@ function canonicalizePersistedProcessJobUsage(part: Record<string, unknown>): Re
   // still use the strict shared progress parser; no other field is relaxed.
   // If this older console later rewrites the card, extra usage fields are lost.
   const usage = canonicalizePersistedSubagentUsage(rawUsage);
+  // Keep reported reasoning only as a subset of the same card's output; it is never another token category.
+  const rawReasoning = typeof rawUsage === "object" && rawUsage !== null ? (rawUsage as Record<string, unknown>).reasoning : undefined;
+  const reasoning = validReasoning(rawReasoning, usage) ? rawReasoning : undefined;
   return { ...part, job: { ...projection, subagentProgress: {
-    ...withoutUsage, ...(usage === undefined ? {} : { usage }),
+    ...withoutUsage, ...(usage === undefined ? {} : { usage: { ...usage, ...(reasoning === undefined ? {} : { reasoning }) } }),
   } } };
 }
 
@@ -11177,6 +11187,11 @@ function nonNegativeSafeInteger(value: unknown): value is number {
 
 /** A model reference whose rates priced an external child's usage. */
 const SUBAGENT_PRICED_AS = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;
+
+/** Reported reasoning tokens: a positive part of the same record's output, never another token category. */
+function validReasoning(value: unknown, usage: WebUsageTokens | undefined): value is number {
+  return usage !== undefined && nonNegativeSafeInteger(value) && value > 0 && value <= usage.output;
+}
 
 function validSubagentUsage(value: unknown): value is WebUsageTokens {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -11218,6 +11233,7 @@ function isWebMessagePart(value: unknown): value is WebMessagePart {
       && (part.costUsd === undefined || part.costUsd === null || typeof part.costUsd === "number")
       && (part.knownCostUsd === undefined || typeof part.knownCostUsd === "number")
       && (part.usage === undefined || validSubagentUsage(part.usage))
+      && (part.reasoning === undefined || validReasoning(part.reasoning, part.usage as WebUsageTokens | undefined))
       && (part.runner === undefined || part.runner === "antigravity-cli")
       && (part.pricedAs === undefined || (typeof part.pricedAs === "string" && SUBAGENT_PRICED_AS.test(part.pricedAs)))
       && (part.attribution === undefined || canonicalRunAttribution(part.attribution) !== undefined)
