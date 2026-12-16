@@ -220,6 +220,10 @@ describe("AskUser cards in Chromium", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(2);
     expect(context.querySelector("pre code")).toHaveTextContent("maps:v1:river-loop → maps:v2:river-loop");
     const viewport = container.querySelector<HTMLElement>(".thread-viewport")!;
+    // The transcript moves to its end on the first frame after mounting. A
+    // scroll up before that frame is undone, and the jump button, disabled at
+    // the end, has no box left to measure.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     viewport.scrollTop = 0;
     const jump = await screen.findByRole("button", { name: "Scroll to latest message" });
     await waitFor(() => expect(jump).toBeEnabled());

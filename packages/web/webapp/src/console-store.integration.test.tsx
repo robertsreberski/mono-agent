@@ -309,6 +309,11 @@ describe("ConsoleStoreProvider integration", () => {
     // Reset both; every case installs what it needs.
     vi.mocked(api.thread).mockReset();
     vi.mocked(api.threadIfChanged).mockReset();
+    // Queued `mockReturnValueOnce` answers survive `clearAllMocks` too. A case
+    // that fails before its writes leaves a held save queued for the next case,
+    // whose own `act` then never settles, and the cases after it stall at
+    // their first render.
+    vi.mocked(api.patchThread).mockReset();
     vi.mocked(api.submit).mockReset();
     vi.mocked(api.submission).mockReset();
     vi.mocked(api.stopAgentAccess).mockReset();
