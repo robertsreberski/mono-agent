@@ -1,7 +1,7 @@
 import * as sizingIdentity from "../lib/continuity-e2-sizing-identity.mjs";
 import { retentionLineage } from "./fixtures/e2-retention-lineage.mjs";
 import { openHarness } from "../lib/continuity-runner.mjs";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import subprocess from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
@@ -25,13 +25,19 @@ import { excludedDispatch, freezeCheckpoint, restoreCheckpoint, treeReceipt, run
 import { scoreE2, validateE2Questions, normalizeE2Answer } from "../lib/continuity-e2-score.mjs";
 import { diagnosticRecord, errorDiagnostic } from "../lib/continuity-e2-diagnostics.mjs";
 import { parseE2Args, main, USAGE } from "../continuity-e2.mjs";
+import { replayWatchdog, REPLAY_HOOK_MS } from "./fixtures/continuity-replay-watchdog.mjs";
 const cleanup = [];
-afterEach(async () => {
+// Keep the receipt replay's original minute as a stall limit. Fence the shared
+// cleanup stack so a late writer cannot race removal or the next case's mocks.
+const receiptReplay = replayWatchdog(60_000);
+beforeEach(context => receiptReplay.begin(context));
+afterEach(context => receiptReplay.finish(context, { cleanup: cleanupCase }), REPLAY_HOOK_MS);
+async function cleanupCase() {
   const errors = [];
   for (const fn of cleanup.splice(0).reverse()) try { await fn(); } catch (e) { errors.push(e); }
   vi.restoreAllMocks(); syncBuiltinESMExports(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
   if (errors.length) throw new AggregateError(errors);
-}, 60_000);
+}
 function scratch() {
   const parent = join(ROOT, ".worklab-tmp"); mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, "e2-fictional-")); cleanup.push(() => rm(dir, { recursive: true, force: true })); return dir;
@@ -435,16 +441,24 @@ it.each(["faux-short", "faux-max"])("reports %s source exhaustion through the ac
   expect(stderr.at(-1)).toBe("RECORDED_OUTPUT_REFUSED\n"); expect(existsSync(join(dir, "forbidden-diagnostics.json"))).toBe(false);
 }, 180_000);
 
-it("keeps faux replay successful when probe receipt I/O fails and publishes only a progress gap", async () => {
-  const { source, protocol, dir } = await trace(), output = join(dir, "receipt-io-failure"); let obstructed = false;
-  const report = await runE2Sizing({ source, protocol, output, onContext({ probe }) {
-    if (probe && !obstructed) { obstructed = true; writeFileSync(join(output, "probe-receipts"), "Fictional obstruction", { mode: 0o600 }); }
-  } });
+it("keeps faux replay successful when probe receipt I/O fails and publishes only a progress gap", () => receiptReplay.run("receipt setup", async ({ check, progress }) => {
+  const { source, protocol, dir } = await trace(), output = join(dir, "receipt-io-failure");
+  let obstructed = false, completed = 0;
+  check();
+  const report = await runE2Sizing({ source, protocol, output,
+    onContext({ probe }) {
+      if (probe && !obstructed) { obstructed = true; writeFileSync(join(output, "probe-receipts"), "Fictional obstruction", { mode: 0o600 }); }
+    },
+    onDiagnostic() { progress(`receipt replay step ${++completed}`); },
+  });
+  check();
+  expect(obstructed).toBe(true);
+  expect(completed).toBe(22); // 8 + 6 source turns and two probes per checkpoint.
   expect(report.branches.flatMap(b => b.checkpoints)).toHaveLength(4);
   expect(report.progressGap).toBe(16);
   expect(JSON.parse(readFileSync(join(output, "progress-gap.json")))).toEqual({ progressGap: 16 });
   for (const canary of ["Fictional obstruction", "Fictional request", "probe-receipt"]) expect(JSON.stringify(report)).not.toContain(canary);
-}, 60_000);
+}), 180_000);
 
 it("refuses missing built estimator even when an earlier import was cached", async () => {
   await loadE2Estimators();
