@@ -294,6 +294,33 @@ export function detectComposerQuery(text: string, range: ComposerRange, composin
   return inMarkdownLiteral(text, start) ? null : { start, end, trigger: "@", command: "reference", query: at[1]! };
 }
 
+/**
+ * A slash command token may start only at a word boundary: the start of the
+ * text or a line, or after whitespace (like `@`). Never inside a word, URL,
+ * path or fraction (`and/or`, `https://`, `src/a`, `1/2`) or Markdown code.
+ */
+export function slashBoundary(text: string, index: number): boolean {
+  if (text[index] !== "/") return false;
+  return (index === 0 || /\s/u.test(text[index - 1]!)) && !inMarkdownLiteral(text, index);
+}
+
+/**
+ * Where a local edit typed one `/` into prose (mid-line) at a word boundary.
+ * Only a single slash inserted at the caret, or replacing the selection the
+ * edit started from, qualifies; deleting back to an existing slash, bulk
+ * replacement and line starts (armed by their own line) do not.
+ */
+export function typedInlineSlash(previous: string, next: string, replaced: ComposerRange, caret: number): number | undefined {
+  const start = caret - 1;
+  if (start <= 0 || next[start] !== "/" || next[start - 1] === "\n") return undefined;
+  const before = next.slice(0, start);
+  const after = next.slice(caret);
+  const inserted = previous.slice(0, start) === before && previous.slice(start) === after;
+  const typedOver = replaced.start === start && replaced.end > start && previous.slice(0, start) === before
+    && previous.slice(replaced.end) === after;
+  return (inserted || typedOver) && slashBoundary(next, start) ? start : undefined;
+}
+
 export interface Suggestion {
   readonly command: Definition;
   readonly argument?: CommandArgument;

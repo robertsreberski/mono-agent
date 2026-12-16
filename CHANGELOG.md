@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Let `/` open web chat commands mid-sentence, as in
+  `please summarise /comp`. Type it at the start of a word; slashes inside
+  words, links, paths and code stay plain text. Choosing a command removes
+  only its `/token`. Escape keeps the slash as typed, and unmatched text like
+  `/tmp` still sends.
+- Show web chat composer notes, such as a model change with Undo or a copied
+  reference, on a subtle tinted surface separate from the draft.
 - Fix follow-ups getting lost when a response retries. A stopped attempt no
   longer takes messages meant for the next attempt.
 - Keep `/`, `$` and `@` suggestions in web chat from shrinking to a single

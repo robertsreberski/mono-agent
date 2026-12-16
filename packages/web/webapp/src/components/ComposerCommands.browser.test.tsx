@@ -212,6 +212,11 @@ it("selects a route inline with Enter or a real tap, retains the prompt, and off
   await capture("confirmation");
   const undo = screen.getByRole("button", { name: "Undo" });
   expect(undo.getBoundingClientRect().height).toBe(touch ? 44 : 28);
+  // A tinted note of its own, above the field and no taller than before.
+  const note = status.closest(".composer-route-feedback")!;
+  expect(getComputedStyle(note).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(note.getBoundingClientRect().height).toBe(28);
+  expect(note.getBoundingClientRect().bottom).toBeLessThanOrEqual(input.getBoundingClientRect().top);
   if (shots) {
     await userEvent.hover(undo);
     await capture("undo-hover");
@@ -605,6 +610,106 @@ it("filters from a tools slash inserted at the caret without replacing the draft
   await userEvent.keyboard("effort hi{Enter}");
   expect(store.setEffort).toHaveBeenCalledWith("high");
   expect(composerValue(input)).toBe("North bed");
+});
+
+it("opens commands from a slash typed mid-sentence and removes only its token", async () => {
+  vi.mocked(api.compactThread).mockResolvedValue({ status: "succeeded", operationId: "summary", trigger: "manual" });
+  const { input, fill, store } = mount();
+  await fill("Please summarise ");
+  await userEvent.keyboard("/comp");
+  const list = await screen.findByRole("listbox", { name: "Commands" });
+  expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("Compact context");
+  expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  await capture("inline-slash");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("Please summarise ");
+  expect(composerEditor(input).getSelection()).toMatchObject({ start: 17, end: 17 });
+  expect(await screen.findByRole("dialog", { name: "Context usage" })).toBeVisible();
+  await waitFor(() => expect(api.compactThread).toHaveBeenCalledExactlyOnceWith(selected.id));
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("drills into an inline command's argument and keeps the prose on both sides", async () => {
+  const { input, fill, store } = mount();
+  await fill("Plan the beds  today");
+  composerEditor(input).setSelection({ start: 14, end: 14 });
+  await userEvent.keyboard("/mod");
+  expect(await screen.findByRole("option", { selected: true })).toHaveTextContent("Choose model");
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("Plan the beds /model  today");
+  expect(screen.getByRole("listbox")).toHaveAccessibleName("Models");
+  await userEvent.keyboard("son");
+  expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Sonnet");
+  await userEvent.keyboard("{Enter}");
+  expect(store.setModel).toHaveBeenCalledExactlyOnceWith(second);
+  expect(composerValue(input)).toBe("Plan the beds  today");
+  expect(composerEditor(input).getSelection()).toMatchObject({ start: 14, end: 14 });
+  expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+it("keeps a dismissed inline slash literal and sends it", async () => {
+  const { input, fill, store } = mount();
+  await fill("Water the ");
+  await userEvent.keyboard("/co");
+  expect(await screen.findByRole("listbox", { name: "Commands" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(composerValue(input)).toBe("Water the /co");
+  await userEvent.keyboard("mpost");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(store.sendSubmission).toHaveBeenCalledWith(expect.objectContaining({ text: "Water the /compost" }), expect.any(Function)));
+  expect(api.compactThread).not.toHaveBeenCalled();
+});
+
+it("shows nothing for an unmatched inline token and leaves Enter to the editor", async () => {
+  const { input, fill, store } = mount();
+  await fill("Clear out ");
+  await userEvent.keyboard("/tmp");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("Clear out /tmp\n");
+  // Editing another line releases the token: returning to “/t” stays quiet.
+  const editor = composerEditor(input);
+  editor.setSelection({ start: 12, end: 12 });
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  editor.setSelection({ start: 15, end: 15 });
+  await userEvent.keyboard("{Backspace}{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(store.sendSubmission).toHaveBeenCalledWith(expect.objectContaining({ text: "Clear out /tmp" }), expect.any(Function)));
+});
+
+it.each([["and", "/or"], ["See https:", "//example.test"], ["Open src", "/a/b"], ["About 1", "/2"], ["Run `ls ", "/comp"]])("does not open commands for %s%s", async (before, typed) => {
+  const { fill, store } = mount();
+  await fill(before);
+  await userEvent.keyboard(typed);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await waitFor(() => expect(store.sendSubmission).toHaveBeenCalledWith(expect.objectContaining({ text: before + typed }), expect.any(Function)));
+});
+
+it("never arms an inline slash from paste or redo", async () => {
+  const { input, fill, store } = mount();
+  await fill("Plan beds ");
+  const data = new DataTransfer();
+  data.setData("text/plain", "/compact");
+  input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  await waitFor(() => expect(composerValue(input)).toBe("Plan beds /compact"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await fill("Plan beds ");
+  await userEvent.keyboard("/comp");
+  expect(await screen.findByRole("listbox")).toBeVisible();
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await waitFor(() => expect(composerValue(input)).not.toBe("Plan beds /comp"));
+  await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+  await waitFor(() => expect(composerValue(input)).toBe("Plan beds /comp"));
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await userEvent.keyboard("{Enter}");
+  expect(composerValue(input)).toBe("Plan beds /comp\n");
+  expect(api.compactThread).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
 });
 
 it("lists other conversations by recency, reserving their IDs for tooltips", async () => {

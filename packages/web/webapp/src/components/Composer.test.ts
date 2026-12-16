@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { commands, confirmedSuggestion, detectComposerQuery, suggestions, type CommandActions, type CommandContext } from "../composer-commands";
+import { commands, confirmedSuggestion, detectComposerQuery, slashBoundary, suggestions, typedInlineSlash, type CommandActions, type CommandContext } from "../composer-commands";
 import { canUndoRoute } from "./composer-routes";
 
 const efforts = ["Default", "Extra high", "High"].map((name, i) => ({ name, id: ["", "xhigh", "high"][i]! }));
@@ -17,6 +17,47 @@ const show = (text: string, patch: Partial<CommandContext> = {}) => suggestions(
 describe("composer registry", () => {
   it.each(["email@host", "https://example.test/", "word /model", "`@text", "```\n/new", "    @item", "`code $skill"])("ignores %s", text => {
     expect(detect(text)).toBeNull();
+  });
+  it("starts a slash token only at a word boundary outside Markdown code", () => {
+    const at = (text: string) => slashBoundary(text, text.lastIndexOf("/"));
+    for (const text of ["/", "Note\n/", "please summarise /", "tab\t/", "a (b) /"]) expect(at(text)).toBe(true);
+    for (const text of ["and/", "https:/", "https://", "src/a/", "1/", "word/", "`code /", "```\nfence /"]) {
+      expect(at(text)).toBe(false);
+    }
+    expect(slashBoundary("[see /docs](https://example.test)", 5)).toBe(false);
+    expect(slashBoundary("a b", 1)).toBe(false);
+  });
+  it("arms only a single slash typed into prose at a word boundary", () => {
+    const typed = (previous: string, next: string, caret: number, replaced = { start: caret - 1, end: caret - 1 }) =>
+      typedInlineSlash(previous, next, replaced, caret);
+    expect(typed("please summarise ", "please summarise /", 18)).toBe(17);
+    expect(typed("see  later", "see / later", 5)).toBe(4);
+    // A stale selection still recognizes an exact single-character insertion.
+    expect(typed("see ", "see /", 5, { start: 0, end: 0 })).toBe(4);
+    // Typing over a selection.
+    expect(typed("see that", "see /", 5, { start: 4, end: 8 })).toBe(4);
+    // Line starts are armed by their own line, not as inline prose.
+    expect(typed("", "/", 1)).toBeUndefined();
+    expect(typed("Plan\n", "Plan\n/", 6)).toBeUndefined();
+    for (const [previous, next] of [["and", "and/"], ["https:", "https:/"], ["https:/", "https://"], ["src/a", "src/a/"], ["1", "1/"]]) {
+      expect(typed(previous!, next!, next!.length)).toBeUndefined();
+    }
+    expect(typed("run `ls ", "run `ls /", 9)).toBeUndefined();
+    // Deleting back to an existing slash, or a bulk edit, never arms one.
+    expect(typed("see /x", "see /", 5, { start: 5, end: 5 })).toBeUndefined();
+    expect(typed("", "see /", 5, { start: 0, end: 0 })).toBeUndefined();
+    expect(typed("see ", "see //", 6)).toBeUndefined();
+  });
+  it("matches an inline command token scoped to its own slash", () => {
+    const prose = "please summarise /comp";
+    expect(detect(prose)).toBeNull();
+    const start = prose.indexOf("/");
+    const token = prose.slice(start);
+    expect(detectComposerQuery(token, { start: token.length, end: token.length }, false)).toMatchObject({ trigger: "/", query: "comp", start: 0 });
+    expect(show(token).rows[0]?.id).toBe("compact");
+    expect(show("/model son").rows[0]?.label).toBe("Són");
+    expect(detect("/tmp")).toMatchObject({ query: "tmp" });
+    expect(show("/tmp").rows).toEqual([]);
   });
   it("requires a collapsed, committed caret and recognizes a new logical line", () => {
     expect(detectComposerQuery("/", { start: 0, end: 1 }, false)).toBeNull();
