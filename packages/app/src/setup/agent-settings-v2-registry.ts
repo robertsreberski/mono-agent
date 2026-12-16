@@ -286,7 +286,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         }, id);
         if (lost !== undefined) { issues.push({ field: id, code: unknownSetting[id], key: lost }); continue; }
       }
-      if (isDefaultsField(id) && id.endsWith("allowedTools") && Array.isArray(next) && next.some((tool) => WIDENING_TOOLS.has(String(tool)))) { issue(id, "invalid-value"); continue; }
+      if (id === `${DEFAULTS}allowedTools` && Array.isArray(next) && next.some((tool) => WIDENING_TOOLS.has(String(tool)))) { issue(id, "invalid-value"); continue; }
       const cap = JOB_CAPS[id];
       if (cap !== undefined && next !== undefined && (typeof next !== "number" || next < 1 || next > cap)) { issue(id, "invalid-value"); continue; }
       if (id === DEFINITIONS) {

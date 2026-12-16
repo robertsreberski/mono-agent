@@ -587,3 +587,42 @@ it("negotiates Helpers per browser request at both Web hops and scopes restore",
   await request("operations/:operationId/restore-preview", "", true, { groups: ["delegation", "helpers"] });
   expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["delegation", "helpers"]);
 });
+
+it("forwards the Helpers header through the real server and service only for a browser that sent it", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header } = await import("@mono-agent/channel-operator/client");
+  const revision = "f".repeat(64);
+  const background = { support: "supported", defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
+  const forward = vi.fn(async (url: string, _negotiated: string | null) => {
+    const group = ["delegation", "helpers"].find((item) => url.endsWith(`/${item}`));
+    return group === undefined ? Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] })
+      : Response.json({ version: 2, process: processIdentity, revision, group, undo: "requires-v2-review",
+        fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })),
+        ...(group === "helpers" ? { background } : {}), peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
+  });
+  const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    discoverImpl: async () => [discovered()], fetchImpl: async (url, init) => String(url).endsWith("/info")
+      ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: { version: 2, groups: ["delegation", "tools", "helpers"] } } })
+      : forward(String(url), new Headers(init?.headers).get(header)) });
+  try {
+    const origin = new URL(web.url).origin, base = `${web.url}api/v1/agents/agent-one/agent-settings/v2`;
+    const get = (group: string, negotiated: boolean) => fetch(`${base}/${group}`, { headers: { Origin: origin, ...(negotiated ? { [header]: "1" } : {}) } });
+    const post = (body: unknown, negotiated: boolean) => fetch(`${base}/preview`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...(negotiated ? { [header]: "1" } : {}) }, body: JSON.stringify(body) });
+    const hidden = await get("helpers", false);
+    expect(hidden.status).toBe(501);
+    expect(hidden.headers.get("vary")).toContain(header);
+    expect(forward).not.toHaveBeenCalled();
+    const read = await get("helpers", true);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ group: "helpers", background: { support: "supported", loaded: { state: "unknown" } } });
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/helpers$/u), "1");
+    expect((await get("delegation", false)).status).toBe(200);
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/delegation$/u), null);
+    const edit = { version: 2, process: processIdentity, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.enabled", value: true }] } };
+    const calls = forward.mock.calls.length;
+    expect((await post(edit, false)).status).toBe(501);
+    expect(forward.mock.calls.length).toBe(calls);
+    expect((await post(edit, true)).status).toBe(200);
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/preview$/u), "1");
+  } finally { await web.stop(); }
+});
