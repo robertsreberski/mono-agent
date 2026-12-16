@@ -100,7 +100,9 @@ default of each profile that used every model, as a change Review shows. A
 profile that uses only some lists them as rows to tick; its last model can't
 be cleared, so only **All approved** allows every model; gaining a second
 model keeps the one it ran as its default, and pinning takes the exact ID of
-the profile's own default and effort. Tools and
+the profile's own default and effort. When saved model choices can't be
+shown (too many, or unreadable), they and every profile's model, pin and
+Antigravity models stay as saved and can't be edited here. Tools and
 MCP servers give way to a plain account of what Antigravity decides and what
 the agent still fixes, and an agent-wide or shared block Antigravity can't
 honor is named in the panel. The profile list shows **Antigravity CLI**, its

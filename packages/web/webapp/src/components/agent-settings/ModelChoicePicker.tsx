@@ -76,8 +76,11 @@ export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid
   const selectedValue = value.source === "agy" ? agyKey(value.id) : ref;
   const models = showAgy ? (agyCurrent !== undefined && !agyModels.some((model) => model.id === agyCurrent.id) ? [agyCurrent, ...agyModels] : agyModels)
     : nativeCurrent === undefined ? native : [nativeCurrent, ...native.filter((item) => item.id !== key)];
+  // Reselecting the model this choice already runs changes nothing: its saved mapping, which may approve fewer
+  // efforts than agy lists now, is never replaced by the listing.
+  const isCurrent = (model: string) => value.source === "agy" && model === value.id;
   const choose = (next: string) => {
-    if (showAgy) { const model = listed.find((entry) => agyKey(entry.model) === next); if (model) onAgy(model); return; }
+    if (showAgy) { const model = listed.find((entry) => agyKey(entry.model) === next); if (model && !isCurrent(model.model)) onAgy(model); return; }
     if (next !== ref) onNative(next);
   };
   const failed = unavailableText(agy?.listing);
@@ -114,5 +117,5 @@ export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid
       ...(value.source === "agy" ? { current: agyCurrent! } : nativeCurrent === undefined ? {} : { current: nativeCurrent }),
       ...(status === undefined ? {} : { status, emptyList: "No listed models." }),
       ...(showAgy ? { freeform: { accepts: (query: string) => AGY_MODEL_ID.test(query) && agy?.full === undefined && (agy?.taken({ model: query }) === undefined || (value.source === "agy" && value.id === query)),
-        label: (query: string) => `Use exact ID “${query}”`, onSelect: (query: string) => onAgy({ model: query }) } } : {}) }} />;
+        label: (query: string) => `Use exact ID “${query}”`, onSelect: (query: string) => { if (!isCurrent(query)) onAgy({ model: query }); } } } : {}) }} />;
 }

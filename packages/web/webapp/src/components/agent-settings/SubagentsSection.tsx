@@ -85,6 +85,12 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
     <button type="button" className="settings-button" disabled={editor.loading} onClick={editor.refresh}>Retry</button></div>;
   if (!delegation) return <p className="settings-row-note" role="status">Reading subagent settings…</p>;
   const visible = profiles.filter((profile) => matchesSearch(profile, query));
+  const modelsProjection = r.projection("subagents.models");
+  // Saved model choices can be unset or read; anything else (too many to edit here, or unreadable) is not "none":
+  // edits that depend on them (a profile's model, pin or Antigravity models, the shared model) stay locked.
+  const choicesUnreadable = modelsProjection !== undefined && (modelsProjection.unavailable !== undefined || (modelsProjection.saved.state !== "value" && modelsProjection.saved.state !== "unset"))
+    ? modelsProjection.saved.state === "oversized" ? `${modelsProjection.saved.count} saved model choices exceed what the console edits, so model choices and the models of profiles stay as saved. Edit them in the agent folder.`
+      : "Saved model choices can’t be read here, so model choices and the models of profiles stay as saved. Edit them in the agent folder." : undefined;
   const choices = (() => { const raw = r.saved("subagents.models"); const draft = editor.expanded["subagents.models"];
     const base = Array.isArray(raw) ? raw as readonly SettingsV2Row[] : [];
     return draft?.kind === "rows" ? draft.rows.map((row) => ({ handle: row.handle, cells: { ...base.find(({ handle }) => handle === row.handle)?.cells, ...row.cells } }))
@@ -102,7 +108,6 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const usage = choiceUsage(profiles, shared, choices.map(({ cells }) => cells));
   const sheetProfile = open === undefined ? undefined : profiles.find((profile) => profile.key === open);
   const ownedDrafts = Object.keys(editor.expanded).length;
-  const modelsProjection = r.projection("subagents.models");
   return <div className="cap-editor cap-v2 sa-page">
     <span className="sr-only" role="status">{announcement}</span>
     <AgentSettingsNotices editor={editor} catalog={catalog} />
@@ -142,14 +147,14 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       <LimitFields r={r} editor={editor} locked={locked} helpersOffered={helpersOffered && helpers !== undefined} background={background} />
     </More>
     <More title="Shared profile settings" count={Object.keys(shared).length ? plural(Object.keys(shared).length, "setting") + " shared" : "None"} summaryId="subagents-shared">
-      <SharedSettings r={r} editor={editor} catalog={catalog} label={label} choices={choiceNames} profiles={profiles}
+      <SharedSettings r={r} editor={editor} catalog={catalog} label={label} choices={choiceNames} profiles={profiles} modelLocked={choicesUnreadable !== undefined}
         locked={locked || !helpersOffered || helpers === undefined || !profilesReadable} reason={!helpersOffered ? `Update ${label} to change shared profile settings here.` : blind} />
     </More>
-    <More title="Model choices" count={choices.length ? plural(choices.length, "choice") : "None"} summaryId="subagents-models">
+    <More title="Model choices" count={choicesUnreadable !== undefined ? "Not shown" : choices.length ? plural(choices.length, "choice") : "None"} summaryId="subagents-models">
       <ModelChoices editor={editor} catalog={catalog} label={label} rows={choices} usage={usage} antigravityOffered={delegation.antigravity === true} mobile={mobile}
         reserved={["general-purpose", ANTIGRAVITY_ROUTE, ...profiles.map(({ name }) => name).filter(Boolean)]} implicit={implicit}
         discover={() => api.antigravityModelsV2(agent.sourceId, delegation.process)}
-        locked={locked || modelsProjection?.unavailable !== undefined || blind !== undefined} reason={modelsProjection?.unavailable ? "This list can’t be safely shown here. Edit it in the agent folder." : blind} />
+        locked={locked || choicesUnreadable !== undefined || blind !== undefined} reason={choicesUnreadable ?? blind} />
     </More>
     <More title="What subagents inherit" count="Read-only" summaryId="subagents-inherit">
       <Inherited label={label} r={r} background={background} denied={denied} navigate={navigate} available={available} />
@@ -163,7 +168,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       knownTools={delegation.knownTools} servers={delegation.mcpServers.map(({ name }) => name)} names={profiles.filter((p) => p !== sheetProfile).map(({ name }) => name)}
       inherited={{ timeoutMs: typeof r.value("subagents.timeoutMs") === "number" ? r.value("subagents.timeoutMs") as number : SUBAGENT_DEFAULTS.timeoutMs,
         maxTurns: typeof r.value("subagents.maxTurns") === "number" ? r.value("subagents.maxTurns") as number : SUBAGENT_DEFAULTS.maxTurns }}
-      issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} cliChoices={cliChoices}
+      issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} cliChoices={cliChoices} {...(choicesUnreadable === undefined ? {} : { choicesUnreadable })}
       persist={persistProfiles} onClose={(message) => {
         const key = sheetProfile.key; setOpen(undefined); if (message) announce(message);
         requestAnimationFrame(() => (document.getElementById(`subagent-profile-${key}`) ?? document.querySelector<HTMLElement>(".sa-new"))?.focus());
@@ -401,8 +406,10 @@ function LimitFields({ r, editor, locked, helpersOffered, background }: { readon
   </div>;
 }
 
-function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, reason }: { readonly r: Reader; readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
-  readonly choices: readonly string[]; readonly locked: boolean; readonly profiles: readonly ProfileView[]; readonly reason: string | undefined }) {
+function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, reason, modelLocked = false }: { readonly r: Reader; readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
+  readonly choices: readonly string[]; readonly locked: boolean; readonly profiles: readonly ProfileView[]; readonly reason: string | undefined;
+  /** Model choices can't be read, so the shared model (which may name one) stays as saved. */
+  readonly modelLocked?: boolean }) {
   const known = r.group("helpers")?.knownTools ?? r.group("delegation")?.knownTools ?? [];
   const tools = known.filter((tool) => !neverForProfiles(tool));
   const servers = (r.group("helpers") ?? r.group("delegation"))?.mcpServers.map(({ name }) => name) ?? [];
@@ -418,13 +425,13 @@ function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, 
     <p className="settings-row-note">Saved profiles use these unless they set their own. A profile’s own value replaces the shared one; blocked tools add up. Inline subagents never use them.</p>
     {optIn && <p className="settings-row-note">The first shared setting switches profiles to the shared layout in the config file; removing the last switches back. Earlier agent versions can’t read that layout.</p>}
     <div className="cap-v2-cell sa-field" id={`subagent-setting-${DEFAULT_FIELDS.model}`} data-dirty={r.dirty(DEFAULT_FIELDS.model) || undefined}><label htmlFor="sa-shared-model">Model</label><div>
-      <Select id="sa-shared-model" disabled={locked} value={typeof model === "string" ? model.includes(":") ? "model" : `choice:${model}` : ""} onChange={(event) => {
+      <Select id="sa-shared-model" disabled={locked || modelLocked} value={typeof model === "string" ? model.includes(":") ? "model" : `choice:${model}` : ""} onChange={(event) => {
         const next = event.currentTarget.value;
         if (next === "") setModel(undefined); else if (next.startsWith("choice:")) setModel(next.slice(7));
       }}><option value="">{label}’s model</option>{choices.map((name) => <option key={name} value={`choice:${name}`}>Choice · {name}</option>)}{typeof model === "string" && model.includes(":") && <option value="model">Specific model</option>}</Select>
-      <RoutePicker catalog={catalog} used={new Map()} label="Shared specific model" disabled={locked} empty="Pick a specific model" route={typeof model === "string" && model.includes(":") ? { model } : undefined} onModel={(next) => setModel(next)} />
+      <RoutePicker catalog={catalog} used={new Map()} label="Shared specific model" disabled={locked || modelLocked} empty="Pick a specific model" route={typeof model === "string" && model.includes(":") ? { model } : undefined} onModel={(next) => setModel(next)} />
       <p className="settings-row-note">Used by {plural(using("model"), "profile")}.</p></div>
-      <div className="cap-v2-aside">{r.dirty(DEFAULT_FIELDS.model) && <button type="button" className="cap-revert" disabled={locked} onClick={revertModel}>Revert</button>}</div></div>
+      <div className="cap-v2-aside">{r.dirty(DEFAULT_FIELDS.model) && <button type="button" className="cap-revert" disabled={locked || modelLocked} onClick={revertModel}>Revert</button>}</div></div>
     <div className="cap-v2-cell sa-field" id={`subagent-setting-${DEFAULT_FIELDS.effort}`} data-dirty={r.dirty(DEFAULT_FIELDS.effort) || undefined}><label htmlFor="sa-shared-effort">Effort</label><div>
       <Select id="sa-shared-effort" disabled={locked} value={typeof r.value(DEFAULT_FIELDS.effort) === "string" ? String(r.value(DEFAULT_FIELDS.effort)) : ""} onChange={(event) => setEffort(event.currentTarget.value || undefined)}>
         <option value="">Model default</option>{efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</Select>
@@ -523,7 +530,10 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
             {...(antigravityOffered || agy ? { agy: { listing, ...(list === undefined ? {} : { list }), taken: (entry: AntigravityListedModel) => takenBy(entry, index), ...(!agy && cliFull ? { full: cliFull } : {}) } } : {})}
             {...(users.length > 0 ? { sourceLocked: `Used by ${users.join(", ")}; it keeps its source while profiles use it.` } : {})}
             onNative={(next) => agy ? changeCells(index, nativeCells(next)) : change(index, "model", next)}
-            onAgy={(next) => { changeCells(index, agyCells(next)); announce(`${display} now runs ${next.label ?? next.model} in Antigravity CLI. Save through Review to approve it.`); }} />
+            onAgy={(next) => {
+              // The same model again is no edit: a saved mapping is never widened or cleared by a listing or a typed ID.
+              if (agy && next.model === model) return;
+              changeCells(index, agyCells(next)); announce(`${display} now runs ${next.label ?? next.model} in Antigravity CLI. Save through Review to approve it.`); }} />
           {!agy && <Select aria-label={`Context for ${display}`} disabled={locked} value={typeof row.cells.context1M === "boolean" ? String(row.cells.context1M) : ""}
             onChange={(event) => change(index, "context1M", event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}>
             <option value="">Default context</option><option value="false">Standard</option><option value="true">1M</option></Select>}
@@ -538,7 +548,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
         </span>
       </li>;
     })}</ol>
-    {rows.length === 0 && <p className="settings-row-note">No model choices. Subagents use {label}’s model unless a profile names one.</p>}
+    {rows.length === 0 && reason === undefined && <p className="settings-row-note">No model choices. Subagents use {label}’s model unless a profile names one.</p>}
     <button ref={addButton} type="button" className="settings-button is-ghost cap-drawn sa-add-choice" disabled={locked || rows.length >= SETTINGS_V2_MAX_ROWS}
       title={rows.length >= SETTINGS_V2_MAX_ROWS ? `At most ${SETTINGS_V2_MAX_ROWS} model choices.` : undefined} onClick={() => setAdding(true)}><Icon name="new" size={14} />Add model choice</button>
     <span className="sr-only" role="status">{announcement}</span>

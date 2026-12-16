@@ -721,6 +721,63 @@ it("keeps the source of a choice profiles use, lists agy only on request, and le
   expect(section.getByRole("button", { name: "Model for example-nova-low" })).toHaveTextContent("example-nova-low");
 });
 
+it("leaves a saved model's narrower effort mapping alone when its own model is picked again, listed or typed", async () => {
+  // Saved with low and high only; agy now lists four efforts for the same model.
+  const narrow = { ...hydrogenRow, cells: { ...hydrogenRow.cells, antigravityEfforts: ["low=gemini-4-hydrogen-low", "high=gemini-4-hydrogen-high"] } };
+  const models = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, narrow, { handle: handle(93), cells: { name: "sprint", model: "morgan:fast-mini" } },
+    { handle: handle(94), cells: { name: "example", model: "@antigravity-cli", antigravityModel: "example-model-1" } }]);
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": models, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  await open(1440, 1300);
+  const { section } = modelChoices();
+  const hydrogen = section.getByRole("button", { name: "Model for hydrogen" });
+  await userEvent.click(hydrogen);
+  await userEvent.click(screen.getByRole("button", { name: "List models from agy" }));
+  await waitFor(() => expect(discover).toHaveBeenCalledOnce());
+  const own = await waitFor(() => { const item = document.querySelector<HTMLElement>("[data-value='model:agy:gemini-4-hydrogen']"); expect(item).not.toBeNull(); return item!; });
+  await userEvent.click(own);
+  await waitFor(() => expect(hydrogen).toHaveAttribute("aria-expanded", "false"));
+  // Typing its exact ID is the same model too.
+  await userEvent.click(hydrogen);
+  await userEvent.type(screen.getByRole("combobox", { name: "Search models" }), "gemini-4-hydrogen");
+  await userEvent.click(await screen.findByRole("option", { name: "Use exact ID “gemini-4-hydrogen”" }));
+  await waitFor(() => expect(hydrogen).toHaveAttribute("aria-expanded", "false"));
+  // Nothing changed: no draft, nothing for Review.
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  expect(hydrogen).toHaveTextContent("Gemini 4 Hydrogen");
+});
+
+it("keeps model edits locked, and the saved pin and models as they are, when saved model choices can't be read here", async () => {
+  const rows = v([...(antigravityRows.state === "value" ? antigravityRows.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
+    { handle: handle(42), cells: { name: "wide", description: "Uses every fictional approved model.", prompt: { bytes: 300, digest: "d".repeat(12) }, model: "@antigravity-cli", antigravityDefault: "hydrogen" } }]);
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": rows, "subagents.models": { state: "oversized", count: 33 },
+    "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  await open(1440, 1300);
+  const { details, section } = modelChoices();
+  // Too many to edit is not "none".
+  expect(details).toHaveTextContent("33 saved model choices exceed what the console edits");
+  expect(details).not.toHaveTextContent("No model choices");
+  expect(section.getByRole("button", { name: "Add model choice" })).toBeDisabled();
+  expect(document.getElementById("sa-shared-model")).toBeDisabled();
+  // A pinned profile's pin can't be cleared into "every model"; its model and effort stay as saved.
+  await userEvent.click(screen.getByRole("button", { name: /^gemini-builder/u }));
+  let dialog = await screen.findByRole("dialog", { name: "gemini-builder" });
+  expect(within(dialog).queryByRole("textbox", { name: "Antigravity model" })).toBeNull();
+  expect(within(dialog).getByText(/Pinned to/u)).toHaveTextContent("Pinned to example-model-1. Kept as saved.");
+  expect(within(dialog).getByRole("combobox", { name: "Model" })).toBeDisabled();
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toBeDisabled();
+  // Unrelated edits still work.
+  await userEvent.click(within(dialog).getByRole("radio", { name: "Read only" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change");
+  // A profile using every model isn't shown as pinned to Antigravity's default.
+  await userEvent.click(screen.getByRole("button", { name: /^wide/u }));
+  dialog = await screen.findByRole("dialog", { name: "wide" });
+  expect(within(dialog).getByText(/Every approved model/u)).toHaveTextContent("Every approved model, default hydrogen. Kept as saved.");
+  expect(within(dialog).queryByRole("textbox", { name: "Antigravity model" })).toBeNull();
+});
+
 it("places an Antigravity CLI profile's effort after the default model it depends on", async () => {
   mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
   await open(1440, 1400);
