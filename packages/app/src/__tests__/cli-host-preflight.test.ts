@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -64,10 +64,26 @@ registerHooks({resolve(s,c,n){if(s.includes('cli-commands')||s==='@mono-agent/co
     const cwd = await mkdtemp(join(tmpdir(), "preflight-install-"));
     try {
       const app = join(cwd, "app");
-      await mkdir(app);
-      await cp(new URL("../../dist", import.meta.url), join(app, "dist"), { recursive: true });
-      await cp(new URL("../../package.json", import.meta.url), join(app, "package.json"));
-      await cp(new URL("../../resources", import.meta.url), join(app, "resources"), { recursive: true });
+      // Stage the executable preflight graph, not thousands of unrelated
+      // modules, declaration files and maps. Keep the worker and resources
+      // inside this installation so native and resource resolution are real.
+      for (const path of [
+        "package.json",
+        "dist/cli.js", "dist/node-version-guard.js",
+        "dist/cli/host-preflight-args.js", "dist/cli/commands/cli-host-preflight-command.js",
+        "dist/doctor/host-preflight.js", "dist/doctor/host-preflight-probes.js", "dist/doctor/host-native-worker.js",
+        "dist/doctor/host-remediation.js", "dist/doctor/native-failures.js",
+        "dist/service/web/web-service-definition.js", "dist/service/web/appearance.js",
+        "dist/service/background/background-environment.js", "dist/service/launchd/launcher-paths.js",
+        "dist/host/fixture-account-home.js", "resources/macos-launcher/launcher-directory.mjs",
+        "dist/service/sandbox/sandbox-manager.js", "resources/srt/package.json", "resources/srt/package-lock.json",
+        "dist/durable-state/owner-private-lock.js", "dist/durable-state/owner-lock-mutation-gate.js",
+        "dist/durable-state/secure-file-replace.js", "dist/durable-state/private-files.js",
+      ]) {
+        const target = join(app, path);
+        await mkdir(dirname(target), { recursive: true });
+        await copyFile(new URL(`../../${path}`, import.meta.url), target);
+      }
       await writeFile(join(app, "dist/cli/cli-commands.js"), "throw Error('ordinary CLI graph imported');");
       const modules = join(app, "node_modules/@mono-agent");
       await mkdir(modules, { recursive: true });
@@ -101,6 +117,7 @@ registerHooks({resolve(s,c,n){if(s.includes('cli-commands')||s==='@mono-agent/co
       const healthy = JSON.parse(restored.stdout);
       expect(healthy.ok).toBe(true);
       expect(healthy.checks.find((c: { id: string }) => c.id === "native.memory").status).toBe("ok");
+      expect(healthy.checks.find((c: { id: string }) => c.id === "sandbox.runtime").code).not.toBe("sandbox_resource_failed");
       // A damaged optional resource must not discard healthy native/runtime checks.
       await writeFile(join(app, "resources/srt/package.json"), "invalid resource json");
       const damaged = await exec(process.execPath, [join(app, "dist/cli.js"), "preflight", "--json"], { cwd, timeout: 40000 });
