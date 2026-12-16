@@ -9,7 +9,9 @@ export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "pro
 export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
 
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
-  allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration" } as const;
+  allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration",
+  // With model "@antigravity-cli": Antigravity's own model ID, mode and the rates that price its usage.
+  antigravityModel: "text", antigravityMode: ["default", "accept-edits", "plan"], antigravityRates: "model" } as const;
 const models = { name: "id", model: "model", context1M: "boolean" } as const;
 const peers = { alias: "id", sourceId: "peer" } as const;
 const searchBackends = ["searxng", "ollama", "codex", "keyless", "duckduckgo", "startpage", "parallel", "local"] as const;
@@ -279,6 +281,7 @@ export type SettingsV2RestartInput = Omit<AgentSettingsSaveAndRestartInput, "ver
 export type SettingsV2RestartResult = Omit<AgentSettingsSaveAndRestartResult, "version"> & SettingsV2Envelope;
 export const SETTINGS_V2_EFFECTS = {
   "delegation-expanded": ["execution", "subagents"], "child-lifetime-expanded": ["execution", "subagent-instances"],
+  "antigravity-cli": ["execution", "subagents"],
   "tools-expanded": ["execution", "tool-policy"], "desktop-enabled": ["execution", "computer-use"],
   "mcp-exposure": ["execution", "mcp"], "history-access": ["execution", "files-history"],
   "file-access-expanded": ["protection", "files-history"], "sandbox-defaults": ["protection", "sandbox"],
@@ -1151,6 +1154,7 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
 
 export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, string>> = {
   "delegation-expanded": "Subagents can do more work or use more tools after this change.",
+  "antigravity-cli": "A subagent runs in Antigravity CLI: Google's agent uses its own tools and your Antigravity permission rules in its working folder, and receives its instructions and tasks under your Google account.",
   "child-lifetime-expanded": "The agent can keep more persistent subagents or continue them for more turns.",
   "tools-expanded": "More built-in tools are allowed by the agent’s policy.",
   "desktop-enabled": "The desktop driver can operate the local screen with the permissions it already has.",

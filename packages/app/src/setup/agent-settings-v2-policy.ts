@@ -325,6 +325,15 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (oldPeers.some(([alias, row]) => after.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-alias-retained");
   if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined || oldProfiles.get(p.name)?.effort !== undefined)
     && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
+  // Routing a profile through Antigravity CLI, or widening its mode, hands work to Google's agent and its own permission rules.
+  const modeRank = { plan: 0, default: 1, "accept-edits": 2 } as const;
+  if (agent && (subs?.definitions ?? []).some((p) => {
+    if (p.antigravity === undefined) return false;
+    const prior = oldAgent ? oldProfiles.get(p.name)?.antigravity : undefined;
+    return prior === undefined || modeRank[p.antigravity.mode] > modeRank[prior.mode];
+  })) emit("antigravity-cli");
+  if (agent && (subs?.definitions ?? []).some((p) => p.antigravity !== undefined && oldProfiles.get(p.name)?.antigravity !== undefined
+    && (oldProfiles.get(p.name)!.antigravity!.model !== p.antigravity.model || !equal(oldProfiles.get(p.name)!.antigravity!.rates, p.antigravity.rates)))) emit("delegation-model-changed");
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
   if (options.undo) {
     const { providers: oldProviders, ...oldRest } = old, { providers: nextProviders, ...nextRest } = next;

@@ -314,3 +314,27 @@ it("discloses restored skill access when a shared ReadSkill block is removed, fo
   await f.save(legacy);
   expect(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.disallowedTools" }])).toMatchObject({ effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
 });
+
+it("routes a profile through Antigravity CLI only with Helpers, Review discloses it, and earlier consoles see it as opaque", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  const cli = { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "plan" };
+  const rows = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true })).fields.find((field) => field.id === "subagents.definitions")!.saved;
+  const handle = rows.state === "value" && Array.isArray(rows.value) ? (rows.value[0] as { handle: string }).handle : "";
+  const plan = await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: {} }, { cells: cli }] }]);
+  expect(plan).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }]) });
+  await f.save(plan);
+  expect((await f.file()).subagents.definitions).toEqual([profile("reviewer"), cli]);
+  // Widening the mode is reviewed again; a narrower one is not.
+  const saved = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true })).fields.find((field) => field.id === "subagents.definitions")!.saved;
+  const handles = saved.state === "value" && Array.isArray(saved.value) ? (saved.value as { handle: string; cells: Record<string, unknown> }[]) : [];
+  expect(handles[1]!.cells).toMatchObject({ model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "plan" });
+  const widen = await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: handles[0]!.handle, cells: {} }, { handle: handles[1]!.handle, cells: { antigravityMode: "accept-edits" } }] }]);
+  expect(widen).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }]) });
+  // An earlier console cannot read or edit profiles it would show as built-in.
+  expect(usesHelperSemantics(await f.file() as never)).toBe(true);
+  const earlier = parseSettingsV2Snapshot(await f.service.v2.read("delegation")).fields.find((field) => field.id === "subagents.definitions");
+  expect(earlier).toMatchObject({ saved: { state: "invalid" }, unavailable: { code: "opaque-value" } });
+  // Refused settings never reach the file.
+  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: handles[0]!.handle, cells: {} }, { handle: handles[1]!.handle, cells: { allowedTools: ["Read"] } }] }]))
+    .toMatchObject({ kind: "blocked" });
+});

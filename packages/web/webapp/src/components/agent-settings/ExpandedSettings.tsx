@@ -1510,6 +1510,7 @@ const headings = { execution: "Execution and access", protection: "Protection an
 const effectCopy = (label: string) => ({
   "tools-expanded": [`${label} can call more tools.`],
   "delegation-expanded": ["Subagents can do more.", "They can run more at once, for longer, or with more tools."],
+  "antigravity-cli": ["A subagent runs in Antigravity CLI.", "Google’s agent uses its own tools and your Antigravity permission rules, and receives its instructions and tasks under your Google account."],
   "child-lifetime-expanded": [`${label} can keep more persistent subagents,`, "or keep them going for more turns."],
   "desktop-enabled": [`${label} can control this computer’s screen,`, "with the permissions the driver already has."],
   "mcp-exposure": ["More outside tool servers can offer tools", `to ${label} or its subagents.`],

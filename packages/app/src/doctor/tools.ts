@@ -10,7 +10,8 @@ import {
   parseToolPolicyDocument,
   loadToolPolicyFromJsonFile,
 } from "@mono-agent/conversation";
-import { describeMonoRuntimeSupport } from "@mono-agent/turn/host";
+import { describeMonoRuntimeSupport, exactCatalogRatesReference } from "@mono-agent/turn/host";
+import { resolveExecutable } from "../subagents/antigravity-cli.js";
 import { isValidMcpServerName, modelReferenceKey } from "@mono-agent/turn/host/config";
 import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -216,6 +217,21 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
       ? "; call-time authoring off"
       : `; call-time authoring on${subagents.inline?.allowedTools === undefined ? "" : ` (capped at ${subagents.inline.allowedTools.join(", ")})`}`;
     details.push(`Subagents: enabled, ${count} profile${count === 1 ? "" : "s"}${count === 0 ? " (general-purpose only)" : ""}${inline}.`);
+    // Antigravity CLI profiles: passive facts only. Doctor never runs agy, checks sign-in or calls a model.
+    const antigravity = (subagents.definitions ?? []).filter((profile) => profile.antigravity !== undefined);
+    if (antigravity.length > 0) {
+      const configured = subagents.antigravity?.command;
+      const found = await resolveExecutable(configured, process.env).then(() => true, () => false);
+      details.push(`Antigravity CLI profiles: ${antigravity.map((profile) => `${profile.name} (${profile.antigravity!.mode}${profile.antigravity!.model === undefined ? "" : `, ${profile.antigravity!.model}`})`).join(", ")}; `
+        + `${configured === undefined ? "agy on the service PATH" : "subagents.antigravity.command"} ${found ? "found" : "not found"}. Sign in once with \`agy\`; mono-agent never reads Antigravity credentials.`);
+      if (!found) status = status === "error" ? status : "waiting";
+      if (process.platform === "win32") { status = "error"; details.push("Antigravity CLI profiles are supported on macOS and Linux only."); }
+      const unpriced = antigravity.filter((profile) => profile.antigravity!.rates === undefined && (profile.antigravity!.model === undefined || exactCatalogRatesReference(profile.antigravity!.model) === undefined));
+      if (unpriced.length > 0) details.push(`Antigravity CLI usage of ${unpriced.map((profile) => profile.name).join(", ")} has no applicable rates (set antigravityRates); its cost shows as unknown.`);
+      if (config.sandbox !== undefined && config.sandbox.mode === "native") {
+        details.push("Antigravity CLI runs inside this agent's sandbox, which mono-agent does not widen: allow its network and state directory there, or its runs fail.");
+      }
+    }
     // Whether children inherit the parent's skill index and the ReadSkill tool.
     // Worth stating either way: a subagent that has neither must rediscover by
     // trial and error whatever the parent could have looked up, and that shows

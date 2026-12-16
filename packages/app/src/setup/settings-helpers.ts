@@ -25,7 +25,9 @@ export function usesHelperSemantics(json: SettingsJson): boolean {
   if (raw !== undefined && !Array.isArray(raw)) return true;
   return (profileRows(raw) ?? []).some((row) => {
     const model = record(row)?.model;
-    return typeof model === "string" && !model.includes(":");
+    // Includes "@antigravity-cli": an earlier console would show such a profile as a built-in one.
+    return (typeof model === "string" && !model.includes(":"))
+      || ["antigravityModel", "antigravityMode", "antigravityRates"].some((key) => record(row)?.[key] !== undefined);
   });
 }
 
