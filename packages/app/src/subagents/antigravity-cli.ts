@@ -2,7 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { access, realpath, rm, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { ANTIGRAVITY_CLI_ROUTE, type MonoAgentConfig, type MonoAgentSubagentConfig } from "@mono-agent/config";
+import type { MonoAgentConfig, MonoAgentSubagentConfig } from "@mono-agent/config";
 import { aggregateBilling, exactCatalogRatesReference } from "@mono-agent/turn/host";
 import { prepareSandboxedCommand } from "@mono-agent/turn/host/sandbox";
 import type { OwnedForegroundProcesses, ProcessJobProcessResult, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
@@ -24,7 +24,7 @@ import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJs
  * process jobs and recovery stay exactly the ones every subagent uses.
  */
 
-export const ANTIGRAVITY_LABEL = "Antigravity CLI";
+const ANTIGRAVITY_LABEL = "Antigravity CLI";
 
 
 const ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"] as const;
@@ -89,7 +89,7 @@ interface Binding {
   readonly lastNumTurns?: number;
 }
 
-export interface RawUsage { readonly input: number; readonly output: number; readonly cacheRead?: number; readonly thinking?: number; readonly total?: number }
+interface RawUsage { readonly input: number; readonly output: number; readonly cacheRead?: number; readonly thinking?: number; readonly total?: number }
 
 class Refusal extends Error {}
 
@@ -103,7 +103,7 @@ export async function retireAntigravityBinding(sessionId: string, sessionsRoot: 
 }
 
 /** Fixed session settings: only top-level keys, never the operator's own permission rules. */
-export function antigravitySessionSettings(mode: AntigravityDefinition["mode"]): string {
+function antigravitySessionSettings(mode: AntigravityDefinition["mode"]): string {
   return JSON.stringify({ agentMode: mode === "default" ? "" : mode, toolPermission: "request-review", allowNonWorkspaceAccess: false, enableTerminalSandbox: true });
 }
 
@@ -595,4 +595,3 @@ async function writeBinding(request: AntigravityRunRequest, next: { conversation
   await writeJsonAtomic(path, value, true, BINDING_MAX_BYTES);
 }
 
-export { ANTIGRAVITY_CLI_ROUTE };
