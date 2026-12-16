@@ -81,6 +81,11 @@ export async function pilotProcessFixture({ configured = false, runDeadlineMs = 
   } catch (error) { await fs.rm(base, { recursive: true, force: true }); throw error; }
   finally { for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key]; Object.assign(process.env, env); }
 }
+export async function slotProofClock(f, scenario) {
+  const path = join(f.base, `${randomUUID()}.json`);
+  await fs.writeFile(path, JSON.stringify({ action: "slot-proof-clock", scenario }), { mode: 0o600 });
+  return { LOOKUP_FIXTURE_FAULT: path };
+}
 export async function runOptions(f, scenarios = ["lost"], timeoutMs = 5000) {
   const outputRoot = join(f.base, randomUUID()); await fs.mkdir(outputRoot, { mode: 0o700 });
   return { pilot: f.pilot, outputRoot, authorization: { schema: "continuity-lookup-faux-authorization-v1", authorizationId: randomUUID(),
