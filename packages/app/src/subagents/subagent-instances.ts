@@ -78,7 +78,8 @@ function applyRoute(record: StoredSubagentInstance, route: InstanceRoute | undef
     const approved = antigravity.choices === undefined ? model === antigravity.model : antigravity.choices.some((choice) => choice.model === model);
     if (!approved || (model !== undefined && !ANTIGRAVITY_MODEL_ID.test(model))) throw new Error("Subagent route must be one of the instance's approved Antigravity CLI models.");
     const variant = model === undefined ? undefined : antigravityModelVariant(model);
-    const effort = route.effort ?? record.definition.effort;
+    // A route naming a model is complete: its effort (or none) replaces the old one, which never carries over to another model.
+    const effort = route.antigravityModel !== undefined ? route.effort : route.effort ?? record.definition.effort;
     if (effort !== undefined && (!ANTIGRAVITY_EFFORTS.includes(effort) || (variant !== undefined && effort !== variant.effort))) {
       throw new Error("Subagent route effort does not fit its Antigravity CLI model.");
     }

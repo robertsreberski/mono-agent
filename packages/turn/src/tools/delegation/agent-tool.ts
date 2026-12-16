@@ -43,6 +43,16 @@ function withAntigravityRoute<T extends { effort?: string; antigravity?: Runtime
 }
 
 /**
+ * A follow-up's approved models: those the instance started with that the
+ * current configuration still approves under the same name for the same ID.
+ * A removed profile, a pin, or a changed mapping leaves nothing to choose.
+ */
+function currentAntigravityChoices(started: RuntimeAntigravityProfile, current: RuntimeAntigravityProfile | undefined): RuntimeAntigravityProfile {
+  const still = (started.choices ?? []).filter((choice) => current?.choices?.some((entry) => entry.name === choice.name && entry.model === choice.model));
+  return { ...started, choices: still };
+}
+
+/**
  * The Antigravity model and effort for one turn. `base` is the profile default
  * on a new subagent, or the instance's last route on a follow-up. A call may
  * change either within the approved choices: a new model never carries a
@@ -439,9 +449,20 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         throw new Error(`Error: "${params.model ?? route?.antigravityChoice}" is an ${ANTIGRAVITY_LABEL} model; "${selectedProfile.name}" runs on the built-in runtime.`);
       }
       // This turn's Antigravity model and effort: the instance's last route on a follow-up, else the profile default.
-      const agyRoute = antigravity === undefined ? undefined : resolveAntigravityRoute(selectedProfile.name, antigravity,
-        { model: antigravity.model, effort: (selectedProfile as RuntimeSubagentDefinition).effort },
+      // A follow-up chooses only among the models it started with that the current configuration still approves
+      // under the same name for the same ID, so a name never sends another model than the one advertised.
+      const authority = antigravity === undefined || !continuation || antigravity.choices === undefined ? antigravity
+        : currentAntigravityChoices(antigravity, definitions.find((definition: any) => definition.name === selectedProfile.name)?.antigravity);
+      if (authority !== undefined && continuation && route?.antigravityChoice !== undefined && antigravity!.choices?.some((choice) => choice.name === route.antigravityChoice)
+        && !authority.choices?.some((choice) => choice.name === route.antigravityChoice)) {
+        throw new Error(`Error: "${route.antigravityChoice}" no longer names the same approved ${ANTIGRAVITY_LABEL} model it did when "${continuation.record.id}" started; nothing ran. Pick another approved model or close this instance and start another.`);
+      }
+      const agyRoute = authority === undefined ? undefined : resolveAntigravityRoute(selectedProfile.name, authority,
+        { model: authority.model, effort: (selectedProfile as RuntimeSubagentDefinition).effort },
         { model: continuation ? route?.antigravityChoice : params.model, effort: continuation ? route?.effort : params.effort });
+      if (authority?.choices !== undefined && continuation && !authority.choices.some((choice) => choice.model === agyRoute?.model)) {
+        throw new Error(`Error: ${agyRoute?.model ?? "Antigravity's default model"} is no longer an approved ${ANTIGRAVITY_LABEL} model for "${selectedProfile.name}" under the same name; nothing ran. Pick an approved model or close this instance.`);
+      }
       if (params.workdir !== undefined && (typeof params.workdir !== "string" || !antigravity || continuation)) {
         throw new Error(continuation ? "Error: workdir cannot change for a persistent instance; it keeps the folder it started in."
           : "Error: workdir only applies to an Antigravity CLI profile.");

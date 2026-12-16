@@ -65,8 +65,8 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
   const events: any[] = [];
-  const tools = (subagents = built.subagents) => {
-    const opts = { ...subagents, instances, backgroundSubagentController: service.internalController(origin as never, 0) };
+  const tools = (subagents = built.subagents, gated: typeof instances = instances) => {
+    const opts = { ...subagents, instances: gated, backgroundSubagentController: service.internalController(origin as never, 0) };
     const context = { cwd: work, model: config.runtime.model, effort: "medium", onEvent: (event: any) => events.push(event),
       recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
@@ -557,22 +557,50 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     expect(kept.details.subagent.requested).toEqual({ model: "gemini-4-hydrogen-medium", effort: "medium" });
     const switched = await manage.execute("p4", { id: "route-1", message: "Other model.", model: "example" });
     expect(switched.details.subagent.requested).toEqual({ model: "example-model-1" });
+    // The medium effort stays with the medium model: neither the stored route nor the next turn carries it over.
+    expect((await f.instances.get("route-1"))?.definition).not.toHaveProperty("effort");
+    const after = await manage.execute("p4b", { id: "route-1", message: "Still the other model." });
+    expect(after.details.subagent.requested).toEqual({ model: "example-model-1" });
     const calls = await f.calls();
-    expect(calls.map((call) => argOf(call.argv, "--conversation"))).toEqual([undefined, "conv-0001-fictional", "conv-0001-fictional", "conv-0001-fictional"]);
-    expect(calls.map((call) => argOf(call.argv, "--model"))).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium", "example-model-1"]);
+    expect(calls.map((call) => argOf(call.argv, "--conversation"))).toEqual([undefined, ...Array(4).fill("conv-0001-fictional")]);
+    expect(calls.map((call) => [argOf(call.argv, "--model"), argOf(call.argv, "--effort")])).toEqual([["gemini-4-hydrogen-low", "low"], ["gemini-4-hydrogen-medium", "medium"],
+      ["gemini-4-hydrogen-medium", "medium"], ["example-model-1", undefined], ["example-model-1", undefined]]);
     expect((await f.instances.get("route-1"))?.definition.antigravity).toMatchObject({ model: "example-model-1", mode: "auto" });
     // Each turn is priced at its own model's rates; the earlier turns keep theirs.
     const costs = f.events.filter((event) => event.phase === "agent_completed").map((event) => event.subagent.costUsd);
     expect(costs[1]).toBeCloseTo(hydrogen(1000, 300, 400), 12);
     expect(costs[3]).toBeCloseTo((1000 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
+    expect(costs[4]).toBeCloseTo(costs[3], 12);
     expect((await f.instances.get("route-1"))?.usage.costUsd).toBeCloseTo(costs.reduce((sum: number, cost: number) => sum + cost, 0), 12);
     await expect(manage.execute("p5", { id: "route-1", message: "Built-in?", model: "fable" })).rejects.toThrow(/doesn't apply/u);
     // Revoked by the operator: the selected model is no longer approved, so nothing runs.
     const revoked = f.tools(f.rebuild({ models: models.filter((choice) => choice.name !== "example"), definitions: [chooser, native] }));
     const started = (await f.starts()).length;
-    const refused = await revoked.manage.execute("p6", { id: "route-1", message: "Continue." });
-    expect(refused.content[0].text).toContain("is no longer an approved Antigravity CLI model");
+    await expect(revoked.manage.execute("p6", { id: "route-1", message: "Continue." })).rejects.toThrow(/is no longer an approved Antigravity CLI model/u);
     expect(await f.starts()).toHaveLength(started);
+    expect((await f.instances.get("route-1"))?.definition.antigravity?.model).toBe("example-model-1");
+  });
+
+  it("refuses a follow-up whose choice names now map to other models, before anything is admitted, and prices at the current rates", async () => {
+    const f = await setup();
+    const { agent, manage } = f.tools(f.rebuild({ models, definitions: [chooser] }));
+    await agent.execute("s1", { name: "builder", prompt: "Start.", persist: true, id: "swap-1", model: "example" });
+    // The operator changes the rates of the approved model: the next turn is priced at the new rates, never the old ones.
+    const repriced = models.map((choice) => choice.name === "example" ? { ...choice, antigravityRates: "google:gemini-2.5-pro" } : choice);
+    const next = await f.tools(f.rebuild({ models: repriced, definitions: [chooser] })).manage.execute("s2", { id: "swap-1", message: "Continue." });
+    expect(next.details.subagent).toMatchObject({ status: "ok", pricedAs: "google:gemini-2.5-pro" });
+    // Two approved names swap their IDs: neither the old name nor the bound model may run under the new mapping.
+    const swapped = models.map((choice) => choice.name === "example" ? { ...choice, antigravityModel: "gemini-4-hydrogen-medium" }
+      : choice.name === "hydrogen-medium" ? { ...choice, antigravityModel: "example-model-1" } : choice);
+    const later = f.tools(f.rebuild({ models: swapped, definitions: [chooser] }));
+    const started = (await f.starts()).length;
+    const before = (await f.instances.get("swap-1"))!;
+    await expect(later.manage.execute("s3", { id: "swap-1", message: "Use it.", model: "example" })).rejects.toThrow(/no longer names the same approved Antigravity CLI model/u);
+    await expect(later.manage.execute("s4", { id: "swap-1", message: "Use the other.", model: "hydrogen-medium" })).rejects.toThrow(/no longer names the same/u);
+    await expect(later.manage.execute("s5", { id: "swap-1", message: "Keep going." })).rejects.toThrow(/no longer an approved Antigravity CLI model/u);
+    expect(await f.starts()).toHaveLength(started);
+    expect(await f.instances.get("swap-1")).toMatchObject({ status: "idle", turns: before.turns, definition: before.definition });
+    void manage;
   });
 
   it("runs a detached follow-up on its newly chosen model and reports that route and price on the job", async () => {
@@ -588,6 +616,34 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     expect(job.subagentProgress?.costUsd).toBeCloseTo(hydrogen(1000, 300, 400), 12);
     expect((await f.instances.get("route-bg"))?.definition.antigravity?.model).toBe("gemini-4-hydrogen-medium");
   }, 30_000);
+
+  it("gives back the previous model and effort when a detached switch is cancelled before Antigravity starts", async () => {
+    const f = await setup();
+    const subagents = f.rebuild({ models, definitions: [chooser] });
+    await f.tools(subagents).agent.execute("r1", { name: "builder", prompt: "Start.", persist: true, id: "rollback-1" });
+    const before = (await f.instances.get("rollback-1"))!;
+    expect(before.definition).toMatchObject({ effort: "low", antigravity: { model: "gemini-4-hydrogen-low" } });
+    let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; });
+    let began!: () => void; const begun = new Promise<void>((resolve) => { began = resolve; });
+    const gated = { ...f.instances, begin: async (...args: Parameters<typeof f.instances.begin>) => {
+      const result = await f.instances.begin(...args); began(); await gate; return result;
+    } };
+    const started = (await f.starts()).length;
+    const receipt = await f.tools(subagents, gated).manage.execute("r2", { id: "rollback-1", message: "Switch.", background: true, model: "example" });
+    await begun;
+    // Admitted on the new route, not yet started.
+    expect((await f.instances.get("rollback-1"))?.definition.antigravity?.model).toBe("example-model-1");
+    await f.service.cancel(receipt.details.jobId);
+    release();
+    expect((await delivered(f.service, receipt.details.jobId)).state).toBe("cancelled");
+    await vi.waitFor(async () => expect((await f.instances.get("rollback-1"))?.status).toBe("idle"), { timeout: 15_000 });
+    expect(await f.starts()).toHaveLength(started);
+    expect(await f.instances.get("rollback-1")).toMatchObject({ turns: before.turns, definition: before.definition });
+    // The next follow-up runs on the restored route.
+    await f.tools(subagents).manage.execute("r3", { id: "rollback-1", message: "Continue." });
+    const last = (await f.calls()).at(-1);
+    expect([argOf(last.argv, "--model"), argOf(last.argv, "--effort")]).toEqual(["gemini-4-hydrogen-low", "low"]);
+  }, 40_000);
 
   it("sends each mode's own flags and deny rules, keeps the operator's denies and shows denied tools as failed", async () => {
     const f = await setup({ scenario: { steps: [{ id: "r", name: "view_file" }, { id: "w", name: "write_file" }] } });
@@ -660,5 +716,10 @@ describe("Antigravity CLI instance routes in the registry", () => {
       await expect(reopened.begin("routed", undefined, undefined, undefined, route as never)).rejects.toThrow();
     }
     expect((await reopened.get("routed"))?.definition.antigravity?.model).toBe("gemini-4-hydrogen-medium");
+    // The same 32-choice limit as the configuration: a profile inheriting every approved model always fits.
+    const many = (count: number) => Array.from({ length: count }, (_, i) => ({ name: `cli-${i}`, model: `example-model-${i}` }));
+    const sized = (count: number) => ({ ...definition, effort: undefined, antigravity: { mode: "auto", model: "example-model-0", choices: many(count) } });
+    await expect(reopened.create({ id: "wide", name: "builder", systemPrompt: "Build.", definition: sized(32) } as never)).resolves.toMatchObject({ id: "wide" });
+    await expect(reopened.create({ id: "wider", name: "builder", systemPrompt: "Build.", definition: sized(33) } as never)).rejects.toThrow();
   });
 });

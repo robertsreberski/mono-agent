@@ -93,6 +93,10 @@ describe("Antigravity CLI profiles", () => {
     expect(() => load({ models: [...models, { name: "again", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" }] })).toThrow(/duplicate Antigravity model ID/u);
     expect(() => load({ models: [{ name: "bad", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "x", label: "evil\u0007" }] })).toThrow(/label/u);
     expect(() => load({ models: [{ model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" }] })).toThrow(/needs one/u);
+    // At most 32 Antigravity CLI choices, so an inheriting profile never holds more than a persistent instance keeps.
+    const many = (count: number) => Array.from({ length: count }, (_, i) => ({ name: `cli-${i}`, model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: `example-model-${i}`, ...(i === 0 ? { default: true } : {}) }));
+    expect(load({ models: many(32), definitions: [cli()] }).subagents?.definitions?.[0]?.antigravity?.choices).toHaveLength(32);
+    expect(() => load({ models: many(33), definitions: [cli()] })).toThrow(/more than 32 Antigravity CLI choices/u);
     // The single pin keeps working alongside shared choices.
     expect(load({ models, definitions: [cli({ antigravityModel: "other-model", antigravityRates: "fable" })] }).subagents?.definitions?.[0]?.antigravity)
       .toEqual({ mode: "auto", model: "other-model", rates: expect.objectContaining({ reference: "google:gemini-2.5-pro" }) });

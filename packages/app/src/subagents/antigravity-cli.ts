@@ -350,8 +350,10 @@ function assertCurrentProfile(request: AntigravityRunRequest, current: Antigravi
     throw new Refusal(`The "${request.definition.name}" profile changed since this subagent started; close it and start another.`);
   }
   const selected = request.definition.antigravity.model;
-  const allowed = current.antigravity.choices === undefined ? selected === current.antigravity.model
-    : current.antigravity.choices.some((choice) => choice.model === selected) && request.definition.antigravity.choices !== undefined;
+  // Approved under the same name it had when this subagent started: a swapped mapping never runs another model than advertised.
+  const startedAs = request.definition.antigravity.choices?.find((choice) => choice.model === selected)?.name;
+  const allowed = current.antigravity.choices === undefined ? selected === current.antigravity.model && request.definition.antigravity.choices === undefined
+    : startedAs !== undefined && current.antigravity.choices.some((choice) => choice.model === selected && choice.name === startedAs);
   if (!allowed) throw new Refusal(`${selected ?? "Antigravity's default model"} is no longer an approved ${ANTIGRAVITY_LABEL} model for "${request.definition.name}"; nothing ran. Pick an approved model or close this instance.`);
   const effort = request.definition.effort;
   const variant = selected === undefined ? undefined : antigravityModelVariant(selected);

@@ -222,6 +222,8 @@ function readSubagentModels(
     models.add(key);
     return [{ ...(name === undefined ? {} : { name }), model }];
   });
+  // A profile inherits every Antigravity CLI choice, and an instance keeps at most 32.
+  if (cli.length > 32) throw invalidSubagents("models lists more than 32 Antigravity CLI choices.");
   if (cli.filter((choice) => choice.default === true).length > 1) throw invalidSubagents("models marks more than one Antigravity CLI choice as default.");
   return { ...(native.length > 0 || cli.length === 0 ? { models: native } : {}), cli };
 }
