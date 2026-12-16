@@ -10,7 +10,7 @@ import type { OwnedForegroundProcesses, ProcessJobProcessHandle, ProcessJobProce
 import { startPreparedProcess } from "@mono-agent/turn/tools";
 
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
-import { ANTIGRAVITY_MODEL_ID as ANTIGRAVITY_MODEL_ID_RE, antigravityModelVariant } from "@mono-agent/contracts";
+import { ANTIGRAVITY_MODEL_ID as ANTIGRAVITY_MODEL_ID_RE, antigravityChoiceAllows, antigravityEffortOf } from "@mono-agent/contracts";
 
 import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJsonAtomic } from "../durable-state/private-files.js";
 
@@ -142,15 +142,11 @@ export async function retireAntigravityBinding(sessionId: string, sessionsRoot: 
 }
 
 /**
- * The rates that price one model's usage: its approved choice's rates, a
- * single pin's `antigravityRates`, a verified agy model ID, else an exact
- * unambiguous catalog match. Never another model's rates.
+ * The rates that price one exact model ID's usage, resolved automatically:
+ * a verified agy model ID's catalog model, else an exact unambiguous catalog
+ * match, else none (unknown cost). Never another model's rates.
  */
-export function antigravityRatesReference(profile: AntigravityDefinition, model: string | undefined = profile.model): string | undefined {
-  if (profile.choices !== undefined) {
-    const choice = profile.choices.find((entry) => entry.model === model);
-    if (choice?.rates !== undefined) return choice.rates.reference;
-  } else if (profile.rates !== undefined && model === profile.model) return profile.rates.reference;
+export function antigravityRatesReference(model: string | undefined): string | undefined {
   if (model === undefined) return undefined;
   return VERIFIED_RATES.get(model) ?? exactCatalogRatesReference(model);
 }
@@ -308,7 +304,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     if (initTimer !== undefined) clearTimeout(initTimer);
   }
   stream.end();
-  return await settle(outcome, stream.state(), { request, binding, cwd, executable, first, inputSent, continuity, ...(deps.current?.antigravity === undefined ? {} : { pricing: deps.current.antigravity }) });
+  return await settle(outcome, stream.state(), { request, binding, cwd, executable, first, inputSent, continuity });
 
   function lost(reason: string): AntigravityRunResult {
     return { text: "", failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL}: ${reason}`, ...continuity("lost") };
@@ -351,13 +347,13 @@ function assertCurrentProfile(request: AntigravityRunRequest, current: Antigravi
   }
   const selected = request.definition.antigravity.model;
   // Approved under the same name it had when this subagent started: a swapped mapping never runs another model than advertised.
-  const startedAs = request.definition.antigravity.choices?.find((choice) => choice.model === selected)?.name;
+  const startedAs = request.definition.antigravity.choices?.find((choice) => antigravityChoiceAllows(choice, selected))?.name;
   const allowed = current.antigravity.choices === undefined ? selected === current.antigravity.model && request.definition.antigravity.choices === undefined
-    : startedAs !== undefined && current.antigravity.choices.some((choice) => choice.model === selected && choice.name === startedAs);
+    : startedAs !== undefined && current.antigravity.choices.some((choice) => choice.name === startedAs && antigravityChoiceAllows(choice, selected));
   if (!allowed) throw new Refusal(`${selected ?? "Antigravity's default model"} is no longer an approved ${ANTIGRAVITY_LABEL} model for "${request.definition.name}"; nothing ran. Pick an approved model or close this instance.`);
   const effort = request.definition.effort;
-  const variant = selected === undefined ? undefined : antigravityModelVariant(selected);
-  if (effort !== undefined && (!ANTIGRAVITY_EFFORTS.includes(effort) || (variant !== undefined && effort !== variant.effort))) {
+  const runsAt = selected === undefined ? undefined : antigravityEffortOf(current.antigravity.choices ?? request.definition.antigravity.choices, selected);
+  if (effort !== undefined && (!ANTIGRAVITY_EFFORTS.includes(effort) || (runsAt !== undefined && effort !== runsAt))) {
     throw new Refusal(`Effort "${effort}" does not fit ${selected}; nothing ran.`);
   }
 }
@@ -653,16 +649,14 @@ function delta(current: RawUsage, previous: RawUsage): RawUsage | undefined {
 async function settle(process: ProcessJobProcessResult, stream: StreamState, context: {
   readonly request: AntigravityRunRequest; readonly binding: Binding | undefined; readonly cwd: string;
   readonly executable: Binding["executable"]; readonly first: boolean; readonly inputSent: boolean;
-  /** The current configuration's profile, whose approved rates price this turn. */
-  readonly pricing?: AntigravityDefinition;
   readonly continuity: (state: "retained" | "unknown" | "lost") => Partial<AntigravityRunResult>;
 }): Promise<AntigravityRunResult> {
   const { request, binding, cwd, executable, first, inputSent, continuity } = context;
   // Our own halt (a refused init or a bad stream) is a failure, never a parent cancellation.
   const halted = stream.invalid !== undefined || stream.stopped !== undefined;
   const aborted = request.abortSignal.aborted || process.timedOut || (process.aborted && !halted) || process.groupExitConfirmed === false;
-  // Priced at the current approved rates of the model that actually ran.
-  const rates = antigravityRatesReference(context.pricing ?? request.definition.antigravity, request.definition.antigravity.model);
+  // Priced automatically at the rates of the exact model that ran, or unknown.
+  const rates = antigravityRatesReference(request.definition.antigravity.model);
   const notes = [
     ...(stream.unrecognizedSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.unrecognizedSteps} step${stream.unrecognizedSteps === 1 ? "" : "s"} that could not be shown.`] : []),
     ...(stream.errorSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.errorSteps} intermediate error step${stream.errorSteps === 1 ? "" : "s"} (not shown).`] : []),

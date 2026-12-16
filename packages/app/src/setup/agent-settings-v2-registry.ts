@@ -2,7 +2,7 @@ import { DEFAULT_SANDBOX_DENY_WRITE } from "@mono-agent/turn/host/sandbox";
 import { isDeepStrictEqual as equal } from "node:util";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_MAX_ROWS, parseSettingsV2Value, settingsV2Rows, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection, type SettingsV2Value } from "@mono-agent/channel-operator";
 import type { MonoAgentConfig } from "@mono-agent/config";
-import { mergeSettingsJsonPatch, type SettingsJson, type SettingsJsonValue } from "@mono-agent/contracts";
+import { ANTIGRAVITY_EFFORT_ORDER, mergeSettingsJsonPatch, type SettingsJson, type SettingsJsonValue } from "@mono-agent/contracts";
 import { lookup, record, type MutableJson } from "./agent-settings-registry.js";
 
 import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
@@ -61,6 +61,19 @@ function replacement(before: unknown, after: unknown): SettingsJsonValue | undef
 const WIDENING_TOOLS = new Set(["*", "Agent", "AgentManage"]);
 const JOB_CAPS: Partial<Record<SettingsV2Field, number>> = { "processJobs.maxActivePerConversation": 8, "processJobs.maxConcurrent": 32 };
 const rowOf = (id: SettingsV2Field, raw: unknown) => id === "subagents.models" && typeof raw === "string" ? { model: raw } : record(raw);
+/**
+ * An Antigravity model's listed efforts travel as `effort=exact-id` cells, in
+ * effort order; the file keeps the `{ effort: id }` object the loader reads.
+ */
+const effortsCell = (value: unknown) => {
+  const efforts = record(value);
+  return efforts === undefined ? value : ANTIGRAVITY_EFFORT_ORDER.flatMap((effort) => typeof efforts[effort] === "string" ? [`${effort}=${efforts[effort] as string}`] : []);
+};
+const effortsJson = (cell: unknown): SettingsJsonValue | undefined => {
+  if (!Array.isArray(cell)) return undefined;
+  const pairs = cell.map((entry) => typeof entry === "string" ? entry.split("=") : []);
+  return pairs.every((pair) => pair.length === 2 && pair[0] !== "" && pair[1] !== "") ? Object.fromEntries(pairs) as SettingsJsonValue : undefined;
+};
 /** Keys a Cron row may carry that the console neither shows nor edits, but discloses elsewhere. */
 const CRON_PROJECTED_KEYS = new Set(["preflight", "preflightTimeoutMs"]);
 /** Trigger rows whose unknown keys are kept opaquely, with the refusal naming one. */
@@ -136,6 +149,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
           const cell = own(row, key);
           if (cell === undefined) return [];
           if (id === "telegram.topics" && key === "chatId" && typeof cell === "number") return [[key, String(cell)]];
+          if (id === "subagents.models" && key === "antigravityEfforts") return [[key, effortsCell(cell)]];
           return [[key, key === "prompt" && typeof cell === "string" ? { bytes: Buffer.byteLength(cell), digest: token("inline-prompt", cell).slice(0, 12) } : cell]];
         }));
         const large = Object.values(cells).find((cell) => Array.isArray(cell) && cell.length > SETTINGS_V2_MAX_ROWS);
@@ -230,7 +244,12 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
             // Profile prompt sources are mutually exclusive. The other source is
             // deleted only upon an explicit replacement, never by redaction.
             if (cell === null) delete after[key];
-            else {
+            else if (id === "subagents.models" && key === "antigravityEfforts") {
+              const efforts = effortsJson(cell);
+              if (efforts === undefined) { bad = true; break; }
+              // The same efforts keep their written order, so an unchanged row stays unchanged.
+              after[key] = equal(effortsCell(before?.[key]), cell) ? before![key] as SettingsJsonValue : efforts;
+            } else {
               if (id !== "cron.jobs" && key === "prompt" && !Object.hasOwn(row.cells, "promptPath")) delete after.promptPath;
               if (id !== "cron.jobs" && key === "promptPath" && !Object.hasOwn(row.cells, "prompt")) delete after.prompt;
               after[key] = cell;

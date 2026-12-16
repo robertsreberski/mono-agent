@@ -186,9 +186,9 @@ export interface MonoAgentConfigJson extends SettingsJson {
     readonly maxTurns?: number;
   };
 
-    /** Built-in model choices, and Antigravity CLI choices (`model: "@antigravity-cli"` with `antigravityModel`, optional `label`, `antigravityRates` and one `default: true`). */
+    /** Built-in model choices, and Antigravity CLI choices (`model: "@antigravity-cli"` with `antigravityModel`, for a model agy lists at several efforts `antigravityEfforts` mapping each to its exact ID, optional `label` and one `default: true`). */
     readonly models?: readonly (string | { readonly name?: string; readonly model: string; readonly context1M?: boolean;
-      readonly antigravityModel?: string; readonly label?: string; readonly antigravityRates?: string; readonly default?: boolean })[];
+      readonly antigravityModel?: string; readonly antigravityEfforts?: Readonly<Record<string, string>>; readonly label?: string; readonly default?: boolean })[];
     readonly enabled?: boolean;
     readonly maxConcurrent?: number;
     readonly maxPerTurn?: number;
@@ -354,8 +354,6 @@ export type MonoAgentSubagentDefinitionJson = {
   readonly antigravityModel?: string;
   /** With `model: "@antigravity-cli"`: `auto` (default), `accept-edits`, `read-only` or `skip-permissions`. */
   readonly antigravityMode?: string;
-  /** With `model: "@antigravity-cli"` and `antigravityModel`: a model reference or choice whose rates price its usage. */
-  readonly antigravityRates?: string;
   /** With `model: "@antigravity-cli"`: the Antigravity model choice names this profile may use (default: all). */
   readonly antigravityChoices?: readonly string[];
   /** With `model: "@antigravity-cli"`: the choice used when a call names none (default: the shared default). */

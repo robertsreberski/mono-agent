@@ -1,6 +1,6 @@
 import { addInstanceUsage, isInstanceUsage } from "./usage.js";
 import { EFFORT_LEVELS } from "@mono-agent/config";
-import { ANTIGRAVITY_MODEL_ID, antigravityModelVariant } from "@mono-agent/contracts";
+import { ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityEffortOf } from "@mono-agent/contracts";
 import type { SubagentQuestion, SubagentInstance, SubagentRecoverySubject, SubagentRecoveryFacts, SubagentRecoveryInspection, InstanceRoute, InstanceRegistryHandle } from "./types.js";
 import { isSubagentVerificationTarget, type SubagentVerificationTarget, type SubagentVerificationDeclaration } from "./subagent-verification-observer.js";
 import { newSubagentRecoveryBinding, isSubagentRecoveryBinding, issueRecoveryAcknowledgement, checkRecoveryAcknowledgement, consumeRecoveryAcknowledgement, rebindConsumedAcknowledgement, recoveryToken, type SubagentRecoveryBinding, type SubagentRecoveryAcknowledgement } from "./subagent-recovery-binding.js";
@@ -75,12 +75,12 @@ function applyRoute(record: StoredSubagentInstance, route: InstanceRoute | undef
     // Only an approved model of the instance's own profile, at its own effort; never a built-in route or a mode.
     if (route.model !== undefined) throw new Error("An Antigravity CLI instance takes no built-in model route.");
     const model = route.antigravityModel ?? antigravity.model;
-    const approved = antigravity.choices === undefined ? model === antigravity.model : antigravity.choices.some((choice) => choice.model === model);
+    const approved = antigravity.choices === undefined ? model === antigravity.model : antigravity.choices.some((choice) => antigravityChoiceAllows(choice, model));
     if (!approved || (model !== undefined && !ANTIGRAVITY_MODEL_ID.test(model))) throw new Error("Subagent route must be one of the instance's approved Antigravity CLI models.");
-    const variant = model === undefined ? undefined : antigravityModelVariant(model);
+    const runsAt = model === undefined ? undefined : antigravityEffortOf(antigravity.choices, model);
     // A route naming a model is complete: its effort (or none) replaces the old one, which never carries over to another model.
     const effort = route.antigravityModel !== undefined ? route.effort : route.effort ?? record.definition.effort;
-    if (effort !== undefined && (!ANTIGRAVITY_EFFORTS.includes(effort) || (variant !== undefined && effort !== variant.effort))) {
+    if (effort !== undefined && (!ANTIGRAVITY_EFFORTS.includes(effort) || (runsAt !== undefined && effort !== runsAt))) {
       throw new Error("Subagent route effort does not fit its Antigravity CLI model.");
     }
     const { effort: _effort, ...definition } = record.definition;
@@ -111,12 +111,22 @@ function validAntigravityDefinition(d: Record<string, unknown>): boolean {
   if (a.model !== undefined && (typeof a.model !== "string" || !ANTIGRAVITY_MODEL_ID.test(a.model))) return false;
   if (a.rates !== undefined && !validModelReference(a.rates)) return false;
   if (a.choices !== undefined && (!Array.isArray(a.choices) || a.choices.length === 0 || a.choices.length > 32 || a.rates !== undefined
-    || !a.choices.every((choice: unknown) => object(choice) && keys(choice, ["name", "model", "label", "rates"]) && typeof choice.name === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/u.test(choice.name)
+    || !a.choices.every((choice: unknown) => object(choice) && keys(choice, ["name", "model", "label", "rates", "efforts"]) && typeof choice.name === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/u.test(choice.name)
       && typeof choice.model === "string" && ANTIGRAVITY_MODEL_ID.test(choice.model) && (choice.label === undefined || (typeof choice.label === "string" && choice.label.length <= 80))
-      && (choice.rates === undefined || validModelReference(choice.rates)))
-    || !a.choices.some((choice: Record<string, unknown>) => choice.model === a.model))) return false;
+      // `rates` only on records an earlier draft wrote; nothing reads it.
+      && (choice.rates === undefined || validModelReference(choice.rates)) && validChoiceEfforts(choice))
+    || !a.choices.some((choice: Record<string, unknown>) => antigravityChoiceAllows(choice as never, a.model as string | undefined)))) return false;
   if (d.effort !== undefined && !ANTIGRAVITY_EFFORTS.includes(String(d.effort))) return false;
   return ["model", "allowedTools", "disallowedTools", "mcpServerNames", "maxTurns"].every((key) => d[key] === undefined);
+}
+
+/** A model's supported efforts, each mapped to a distinct exact ID, or none on an exact ID. */
+function validChoiceEfforts(choice: Record<string, unknown>): boolean {
+  if (choice.efforts === undefined) return true;
+  if (!object(choice.efforts)) return false;
+  const entries = Object.entries(choice.efforts);
+  return entries.length > 0 && entries.every(([effort, exact]) => ANTIGRAVITY_EFFORT_ORDER.includes(effort) && typeof exact === "string" && ANTIGRAVITY_MODEL_ID.test(exact))
+    && new Set(entries.map(([, exact]) => exact)).size === entries.length;
 }
 
 function restoreNeverStarted(record: StoredSubagentInstance): void {

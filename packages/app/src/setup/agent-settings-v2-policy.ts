@@ -335,9 +335,9 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   // Skipped permissions is its own, high-risk disclosure whenever a profile newly gets it.
   if (agent && (subs?.definitions ?? []).some((p) => p.antigravity?.mode === "skip-permissions"
     && !(oldAgent && oldProfiles.get(p.name)?.antigravity?.mode === "skip-permissions"))) emit("antigravity-skip-permissions");
-  // A changed default, pin, approved list or rates changes which models a profile runs and how they are priced.
+  // A changed default, pin, approved list or approved efforts changes which models a profile runs.
   if (agent && ((subs?.definitions ?? []).some((p) => p.antigravity !== undefined && oldProfiles.get(p.name)?.antigravity !== undefined
-    && (oldProfiles.get(p.name)!.antigravity!.model !== p.antigravity.model || !equal(oldProfiles.get(p.name)!.antigravity!.rates, p.antigravity.rates)
+    && (oldProfiles.get(p.name)!.antigravity!.model !== p.antigravity.model
       || !equal(oldProfiles.get(p.name)!.antigravity!.choices, p.antigravity.choices))) || !equal(oldSubs?.antigravityChoices, subs?.antigravityChoices))) emit("delegation-model-changed");
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
   if (options.undo) {

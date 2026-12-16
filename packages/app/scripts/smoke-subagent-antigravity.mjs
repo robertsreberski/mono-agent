@@ -4,19 +4,20 @@
 //
 //   node packages/app/scripts/smoke-subagent-antigravity.mjs            # --fake (default): scripted agy, no network
 //   node packages/app/scripts/smoke-subagent-antigravity.mjs --real \
-//     --command /absolute/path/to/agy --model <exact Antigravity model ID> --workdir /absolute/empty/scratch [--rates provider:model] --yes
+//     --command /absolute/path/to/agy --model <exact Antigravity model ID> --workdir /absolute/empty/scratch --yes
 //
 // Every check is an assertion: the script exits non-zero unless each run
 // succeeded, the follow-up recalled the first turn's synthetic code word over
 // the bound conversation, a detached follow-up settled with the Antigravity
-// CLI label (and a positive estimated cost whenever rates are known), and
+// CLI label (and a positive estimated cost whenever the model's catalog rates
+// are known automatically), and
 // closing retired the binding.
 //
 // It also lists models once with the fixed `agy models` (no prompt) and, when
 // --model is a verified effort variant (gemini-4-hydrogen-low, ...) whose
-// sibling agy lists, approves just those two and switches the persistent
-// follow-up's effort to the sibling in the same conversation; the detached
-// follow-up must keep it. Profiles run read-only; skip-permissions never runs.
+// sibling agy lists, approves that family as one model at just those two
+// efforts and switches the persistent follow-up's effort (a separate field) in
+// the same conversation; the detached follow-up must keep it. Profiles run read-only; skip-permissions never runs.
 //
 // --real is operator-only: it runs the separately installed, signed-in official
 // agy on the pinned --model and at most that one listed sibling (no other model
@@ -110,7 +111,7 @@ try {
     publish: async (phase, publication) => (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
   const model = real ? value("--model") : "gemini-4-hydrogen-low";
-  const rates = value("--rates");
+  if (flag("--rates")) throw new Error("--rates was removed: Antigravity CLI usage is priced automatically from the model that ran.");
   const base = { runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") } };
   // Discovery: one fixed `agy models` call, no prompt and no model use.
   const discovery = await discoverAntigravityModels(resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] } } } }),
@@ -126,21 +127,20 @@ try {
   const switchEffort = sibling === undefined ? undefined : antigravityModelVariant(sibling).effort;
   if (!real) await scenario([{ steps: [{ id: "1", name: "view_file" }] }, {}, {}, { delayMs: 300 }]);
   const tools = (definition = {}) => {
-    const choices = sibling === undefined ? undefined : [
-      { name: "smoke-pinned", model: "@antigravity-cli", antigravityModel: model, default: true, ...(rates === undefined ? {} : { antigravityRates: rates }) },
-      { name: "smoke-sibling", model: "@antigravity-cli", antigravityModel: sibling }];
+    // One model approved with just the pinned effort and its listed sibling (each its exact listed ID); the profile defaults to the pinned effort.
+    const choices = sibling === undefined ? undefined : [{ name: "smoke-family", model: "@antigravity-cli", antigravityModel: variant.family,
+      antigravityEfforts: { [variant.effort]: model, [switchEffort]: sibling }, default: true }];
     const config = resolveJsonMonoAgentConfig({ cwd: root, json: { ...base,
       subagents: { enabled: true, antigravity: { command, roots: [work] }, ...(choices === undefined ? {} : { models: choices }), definitions: [{ name: "antigravity-smoke", description: "Synthetic smoke helper.",
         prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "read-only",
-        ...(choices === undefined ? { antigravityModel: model, ...(rates === undefined ? {} : { antigravityRates: rates }) } : {}), ...definition }] },
+        ...(choices === undefined ? { antigravityModel: model } : { effort: variant.effort }), ...definition }] },
     } });
     const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
     const subagents = { ...buildSubagentsOptions(config, { runtime: {}, baseModel: config.runtime.model, env }).subagents, instances,
       backgroundSubagentController: service.internalController(origin, 0) };
     const context = { cwd: work, model: config.runtime.model, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
-    const profile = config.subagents.definitions[0].antigravity;
     return { agent: createAgentTool(subagents, context), manage: createAgentManageTool(subagents, context),
-      priced: antigravityRatesReference(profile, sibling ?? model) !== undefined };
+      priced: antigravityRatesReference(sibling ?? model) !== undefined };
   };
   const { agent, manage, priced } = tools();
 
@@ -155,7 +155,7 @@ try {
   // The follow-up also switches effort when a verified sibling was approved: same conversation, other model ID.
   const second = await manage.execute("persist-2", { id: "smoke", message: "What was the fictional code word? Reply with it only.", ...(switchEffort === undefined ? {} : { effort: switchEffort }) });
   evidence.routeSwitch = switchEffort === undefined ? "not offered (no verified sibling listed)" : { requested: second.details.subagent.requested ?? null };
-  if (switchEffort !== undefined) assert.deepEqual(second.details.subagent.requested, { model: sibling, effort: switchEffort }, "the follow-up ran on the approved sibling at its effort");
+  if (switchEffort !== undefined) assert.deepEqual(second.details.subagent.requested, { model: variant.family, effort: switchEffort }, "the follow-up ran on the same model at the switched effort");
   evidence.persistent = { first: first.details.subagent.status, second: second.details.subagent.status, conversationBound: typeof binding.conversationId === "string",
     secondAnswerMentionsCodeWord: /kestrel/iu.test(second.content[0].text), instanceUsage: (await instances.get("smoke")).usage };
   assert.equal(second.details.subagent.status, "ok", "follow-up succeeded");
@@ -166,11 +166,12 @@ try {
   const job = await service.get(bg.details.jobId);
   evidence.background = { state: job.state, runner: job.subagentProgress?.runner, requested: job.subagentProgress?.route?.requested ?? null, usage: job.subagentProgress?.usage ?? null, costUsd: job.subagentProgress?.costUsd ?? null, priced };
   // Omitted on the next follow-up: the instance keeps its last route.
-  if (sibling !== undefined) assert.equal(job.subagentProgress?.route?.requested?.model, sibling, "the detached follow-up kept the switched model");
+  if (sibling !== undefined) assert.deepEqual(job.subagentProgress?.route?.requested, { model: variant.family, effort: switchEffort }, "the detached follow-up kept the switched effort");
   assert.equal(job.state, "succeeded", "detached follow-up succeeded");
   assert.equal(job.subagentProgress?.runner, "antigravity-cli");
   assert.ok(job.subagentProgress?.usage?.input > 0, "detached follow-up reported usage");
-  if (priced) assert.ok(job.subagentProgress?.costUsd > 0, "rates are known, so the detached follow-up has a positive estimated cost");
+  if (priced) assert.ok(job.subagentProgress?.costUsd > 0, "catalog rates are known, so the detached follow-up has a positive estimated cost");
+  else assert.equal(job.subagentProgress?.costUsd ?? null, null, "without known rates the cost is unknown, never zero");
   const closed = await manage.execute("close", { id: "smoke", close: true });
   evidence.closedBindingRetired = !(await readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot)).then(() => true, () => false));
   assert.match(closed.content[0].text, /closed/u);

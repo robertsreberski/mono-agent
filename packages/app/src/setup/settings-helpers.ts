@@ -24,7 +24,7 @@ const profileRows = (raw: unknown): readonly unknown[] | undefined => Array.isAr
 export function usesAntigravitySemantics(json: SettingsJson): boolean {
   const models = lookup(json, "subagents.models");
   return (profileRows(lookup(json, DEFINITIONS)) ?? []).some((row) => record(row)?.model === "@antigravity-cli"
-    || ["antigravityModel", "antigravityMode", "antigravityRates", "antigravityChoices", "antigravityDefault"].some((key) => record(row)?.[key] !== undefined))
+    || ["antigravityModel", "antigravityMode", "antigravityChoices", "antigravityDefault"].some((key) => record(row)?.[key] !== undefined))
     || (Array.isArray(models) && models.some((row) => record(row)?.model === "@antigravity-cli"));
 }
 
@@ -41,7 +41,7 @@ export function usesHelperSemantics(json: SettingsJson): boolean {
     const model = record(row)?.model;
     // Includes "@antigravity-cli": an earlier console would show such a profile as a built-in one.
     return (typeof model === "string" && !model.includes(":"))
-      || ["antigravityModel", "antigravityMode", "antigravityRates"].some((key) => record(row)?.[key] !== undefined);
+      || ["antigravityModel", "antigravityMode"].some((key) => record(row)?.[key] !== undefined);
   });
 }
 

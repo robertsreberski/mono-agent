@@ -11,10 +11,11 @@ export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as c
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
   allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration",
   // With model "@antigravity-cli": a pinned model ID and its rates, or approved model choices and a default, and the mode.
-  antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"], antigravityRates: "model",
+  antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"],
   antigravityChoices: "tools", antigravityDefault: "id" } as const;
-// A choice with model "@antigravity-cli" is an approved Antigravity CLI model: exact ID, label, rates, shared default.
-const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", label: "text", antigravityRates: "model", default: "boolean" } as const;
+// A choice with model "@antigravity-cli" is an approved Antigravity CLI model: an exact ID, or a model agy lists
+// at several efforts with each effort's exact ID (`effort=id` cells); a label and the shared default. Pricing is automatic.
+const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", antigravityEfforts: "tools", label: "text", default: "boolean" } as const;
 const peers = { alias: "id", sourceId: "peer" } as const;
 const searchBackends = ["searxng", "ollama", "codex", "keyless", "duckduckgo", "startpage", "parallel", "local"] as const;
 const fetchProviders = ["local", "parallel"] as const;

@@ -207,12 +207,12 @@ export type AntigravityMode = "read-only" | "accept-edits" | "auto" | "skip-perm
 export interface MonoAgentAntigravityChoice {
   /** The name a call or profile uses to pick it; shared with built-in model choice names. */
   readonly name: string;
-  /** The exact `agy --model` ID. */
+  /** The exact `agy --model` ID, or with `efforts` the model they belong to. */
   readonly model: string;
   /** Display label, for example from `agy models`; never trusted as an ID. */
   readonly label?: string;
-  /** Model whose published rates price this choice's usage. */
-  readonly rates?: RuntimeModelReference;
+  /** The efforts `agy models` lists this model at, each with the exact ID that runs it (lowest first). */
+  readonly efforts?: Readonly<Record<string, string>>;
 }
 
 /** Operator-owned Antigravity CLI settings of one saved profile. */
@@ -220,8 +220,6 @@ export interface MonoAgentAntigravityProfile {
   /** The `agy --model` used when a call names none: the profile's pin or its default choice. Absent uses Antigravity's own default. */
   readonly model?: string;
   readonly mode: AntigravityMode;
-  /** Model whose published rates price a single pinned model's usage (`antigravityRates`). */
-  readonly rates?: RuntimeModelReference;
   /** The approved choices a call may pick from; absent when the profile pins one model or none. */
   readonly choices?: readonly MonoAgentAntigravityChoice[];
 }

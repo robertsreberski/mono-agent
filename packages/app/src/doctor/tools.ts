@@ -228,8 +228,10 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
       const skipping = antigravity.filter((profile) => profile.antigravity!.mode === "skip-permissions");
       if (skipping.length > 0) details.push(`UNSAFE: ${skipping.map((profile) => profile.name).join(", ")} run${skipping.length === 1 ? "s" : ""} Antigravity CLI with permission checks skipped (antigravityMode "skip-permissions").`);
       if (process.platform === "win32") { status = "error"; details.push("Antigravity CLI profiles are supported on macOS and Linux only."); }
-      const unpriced = antigravity.filter((profile) => (profile.antigravity!.choices?.map((choice) => choice.model) ?? [profile.antigravity!.model]).some((model) => antigravityRatesReference(profile.antigravity!, model) === undefined));
-      if (unpriced.length > 0) details.push(`Antigravity CLI usage of ${unpriced.map((profile) => profile.name).join(", ")} has no applicable rates (set antigravityRates); its cost shows as unknown.`);
+      // Every exact ID a profile may run, each priced automatically or shown as unknown.
+      const unpriced = antigravity.filter((profile) => (profile.antigravity!.choices?.flatMap((choice) => choice.efforts === undefined ? [choice.model] : Object.values(choice.efforts))
+        ?? [profile.antigravity!.model]).some((model) => antigravityRatesReference(model) === undefined));
+      if (unpriced.length > 0) details.push(`Antigravity CLI usage of ${unpriced.map((profile) => profile.name).join(", ")} includes a model with no known catalog rates; its cost shows as unknown.`);
       if (config.sandbox !== undefined && config.sandbox.mode === "native") {
         details.push("Antigravity CLI runs inside this agent's sandbox, which mono-agent does not widen: allow its network and state directory there, or its runs fail.");
       }

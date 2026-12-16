@@ -418,11 +418,11 @@ export type RuntimeSubagentDefinition = {
 export type RuntimeAntigravityChoice = {
   /** Name a call uses (`model`), shared with built-in model choice names. */
   name: string;
-  /** The exact `agy --model` ID. */
+  /** The exact `agy --model` ID, or with `efforts` the model they belong to. */
   model: string;
   label?: string;
-  /** Model reference whose published rates price this choice's usage. */
-  rates?: RuntimeModelRef;
+  /** The efforts this model supports, each with the exact ID that runs it. */
+  efforts?: Readonly<Record<string, string>>;
 };
 
 export type RuntimeAntigravityProfile = {
@@ -433,8 +433,6 @@ export type RuntimeAntigravityProfile = {
   model?: string;
   /** Operator-only; never selectable per call. */
   mode: "read-only" | "accept-edits" | "auto" | "skip-permissions";
-  /** Model reference whose published rates price a single pinned model's usage. */
-  rates?: RuntimeModelRef;
   /** Approved choices a call may select; absent when the profile pins one model or none. */
   choices?: ReadonlyArray<RuntimeAntigravityChoice>;
 };

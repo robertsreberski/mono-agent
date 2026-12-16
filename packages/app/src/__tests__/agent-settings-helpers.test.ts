@@ -348,12 +348,20 @@ it("saves shared Antigravity CLI model choices once, discloses skipped permissio
   const text = await f.text();
   expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: saved.models[0]!.handle, cells: {} }] }])).toMatchObject({ kind: "blocked" });
   expect(await f.text()).toBe(text);
+  // A model listed at several efforts round-trips its exact IDs as `effort=id` cells; a malformed cell is refused.
+  const family = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: ["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-xhigh"] };
+  const keep = saved.models.map((row) => ({ handle: row.handle, cells: {} }));
+  expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [...keep, { cells: { ...family, antigravityEfforts: ["low"] } }] }])).not.toMatchObject({ kind: "ready" });
+  await f.save(await f.edit([{ kind: "rows", field: "subagents.models", rows: [...keep, { cells: family }] }]));
+  expect((await f.file()).subagents.models[2]).toEqual({ ...family, antigravityEfforts: { high: "gemini-4-hydrogen-high", xhigh: "gemini-4-hydrogen-xhigh" } });
+  expect((await read()).models[2]!.cells.antigravityEfforts).toEqual(["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-xhigh"]);
+  const afterFamily = await f.text();
   // Discovery is an explicit action bound to this process; with no agy here it says so and changes nothing.
   const { process: identity } = await f.service.v2.read("delegation");
   // Without the running agent's sandbox boundary, discovery runs nothing.
   expect(await f.service.v2.antigravityModels!({ version: 2, process: identity })).toMatchObject({ version: 2, status: "unavailable", reason: "sandbox", models: [] });
   await expect(f.service.v2.antigravityModels!({ version: 2, process: { ...identity, pid: identity.pid + 1 } })).rejects.toThrow();
-  expect(await f.text()).toBe(text);
+  expect(await f.text()).toBe(afterFamily);
   // An earlier console sees the shared choices as opaque too.
   expect(parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true })).fields.find((field) => field.id === "subagents.models"))
     .toMatchObject({ unavailable: { code: "opaque-value" } });
