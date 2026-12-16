@@ -1,18 +1,21 @@
-import { useId, useState, type ReactNode } from "react";
+import { Dialog } from "@base-ui/react/dialog";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_MAX_ROWS, type SettingsV2BackgroundProjection, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Scalar } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { SUBAGENT_HARD_DENY } from "../../../../../contracts/src/subagent-tools.js";
-import { groupAntigravityModels } from "../../../../../contracts/src/antigravity.js";
+import type { AntigravityListedModel } from "../../../../../contracts/src/antigravity.js";
 import type { AgentSummary } from "../../types";
 import { api } from "../../api";
 import type { SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { Icon } from "../Icon";
 import { ModelName, RoutePicker, type SettingsCatalog } from "./AgentSettingsField";
+import { canonicalRef } from "./agent-settings-presentation";
+import { ModelChoicePicker, listedAgyModels, type AgyListing, type ChoiceValue } from "./ModelChoicePicker";
 import { AgentSettingsBar, AgentSettingsNotices, AgentSettingsReview } from "./AgentSettingsReview";
 import { Checkbox, Duration, More, Select, Text, Tokens, expandedIssueContent, expandedLabels } from "./ExpandedSettings";
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { SubagentProfileSheet } from "./SubagentProfileSheet";
 import {
-  ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, isAntigravityChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
+  ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
   profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type FeatureState, type ProfileView, type Reader, type SetupPlan,
 } from "./subagents-model";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -90,7 +93,12 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const choiceNames = choices.filter(({ cells }) => !isAntigravityChoice(cells)).map(({ cells }) => String(cells.name ?? "")).filter(Boolean);
   const cliChoices = choices.filter(({ cells }) => isAntigravityChoice(cells) && typeof cells.name === "string" && typeof cells.antigravityModel === "string")
     .map(({ cells }) => ({ name: String(cells.name), id: String(cells.antigravityModel), ...(typeof cells.label === "string" ? { label: cells.label } : {}),
-      ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }), isDefault: cells.default === true }));
+      ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }) }));
+  // Profiles running their only Antigravity CLI model without naming it: approving a second one offers to keep it as theirs.
+  const implicitProfiles = profiles.flatMap((profile, i) => profile.cells.model === ANTIGRAVITY_ROUTE && typeof profile.cells.antigravityModel !== "string"
+    && !Array.isArray(profile.cells.antigravityChoices) && typeof profile.cells.antigravityDefault !== "string" && profile.name !== "" ? [i] : []);
+  const implicit = cliChoices.length === 1 && implicitProfiles.length > 0 ? { sole: cliChoices[0]!.name, profiles: implicitProfiles.map((i) => profiles[i]!.name),
+    keep: (choice: string) => persistProfiles(rows.map((row, i) => implicitProfiles.includes(i) ? changeCell(row, stored, "antigravityDefault", choice) : row)) } : undefined;
   const usage = choiceUsage(profiles, shared, choices.map(({ cells }) => cells));
   const sheetProfile = open === undefined ? undefined : profiles.find((profile) => profile.key === open);
   const ownedDrafts = Object.keys(editor.expanded).length;
@@ -138,7 +146,8 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
         locked={locked || !helpersOffered || helpers === undefined || !profilesReadable} reason={!helpersOffered ? `Update ${label} to change shared profile settings here.` : blind} />
     </More>
     <More title="Model choices" count={choices.length ? plural(choices.length, "choice") : "None"} summaryId="subagents-models">
-      <ModelChoices editor={editor} catalog={catalog} label={label} rows={choices} usage={usage} antigravityOffered={delegation.antigravity === true}
+      <ModelChoices editor={editor} catalog={catalog} label={label} rows={choices} usage={usage} antigravityOffered={delegation.antigravity === true} mobile={mobile}
+        reserved={["general-purpose", ANTIGRAVITY_ROUTE, ...profiles.map(({ name }) => name).filter(Boolean)]} implicit={implicit}
         discover={() => api.antigravityModelsV2(agent.sourceId, delegation.process)}
         locked={locked || modelsProjection?.unavailable !== undefined || blind !== undefined} reason={modelsProjection?.unavailable ? "This list can’t be safely shown here. Edit it in the agent folder." : blind} />
     </More>
@@ -428,18 +437,29 @@ function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, 
   </div>;
 }
 
-function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, antigravityOffered = false, discover }: { readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
-  readonly rows: readonly { readonly handle?: string | undefined; readonly cells: Readonly<Record<string, unknown>> }[]; readonly usage: ReadonlyMap<string, readonly string[]>; readonly locked: boolean; readonly reason: string | undefined;
+type ChoiceRow = { readonly handle?: string | undefined; readonly cells: Readonly<Record<string, unknown>> };
+/** Profiles that run their only Antigravity CLI model without naming it; a second approved model would leave them without a default. */
+type ImplicitDefaults = { readonly sole: string; readonly profiles: readonly string[]; readonly keep: (choice: string) => void };
+const CHOICE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/u;
+
+function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, antigravityOffered = false, discover, mobile, reserved, implicit }: { readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
+  readonly rows: readonly ChoiceRow[]; readonly usage: ReadonlyMap<string, readonly string[]>; readonly locked: boolean; readonly reason: string | undefined;
   /** The agent offers Antigravity CLI models to this console. */
   readonly antigravityOffered?: boolean;
-  /** Explicit refresh: the agent lists its own `agy models`. Never called on load. */
-  readonly discover?: () => Promise<SettingsV2AntigravityModels> }) {
+  /** Explicit listing: the agent runs its own `agy models`. Never called on load or when a picker opens. */
+  readonly discover?: () => Promise<SettingsV2AntigravityModels>;
+  readonly mobile: boolean;
+  /** Names a choice can't take: profiles and reserved routes. */
+  readonly reserved: readonly string[];
+  readonly implicit: ImplicitDefaults | undefined }) {
   const field = "subagents.models" as const;
   const saved = editor.groups.flatMap((group) => group.fields).find(({ id }) => id === field);
   const stored = saved?.saved.state === "value" && Array.isArray(saved.saved.value) ? saved.saved.value as readonly SettingsV2Row[] : [];
   const draft = editor.expanded[field];
   const edits: readonly SettingsV2RowEdit[] = draft?.kind === "rows" ? draft.rows : stored.map(({ handle }) => ({ handle, cells: {} }));
   const [announcement, announce] = useState("");
+  const [adding, setAdding] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
   const id = useId();
   const persist = (next: readonly SettingsV2RowEdit[]) => {
     const same = next.length === stored.length && next.every((row, i) => row.handle === stored[i]?.handle && !Object.keys(row.cells).length);
@@ -450,131 +470,163 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
     const cells = { ...row.cells };
     for (const [key, value] of Object.entries(values)) {
       const original = stored.find(({ handle }) => handle === row.handle)?.cells[key];
-      // A new row simply drops a cleared cell, so switching its source leaves nothing of the other behind.
+      // A new row simply drops a cleared cell, so changing its source leaves nothing of the other behind.
       if (row.handle === undefined ? value === null : JSON.stringify(value) === JSON.stringify(original ?? null)) delete cells[key]; else cells[key] = value;
     }
     return { ...row, cells };
   }));
   const change = (index: number, key: string, value: SettingsV2Scalar | null) => changeCells(index, { [key]: value });
-  const [discovered, setDiscovered] = useState<SettingsV2AntigravityModels | "loading" | "error">();
-  const refresh = () => {
-    if (!discover) return;
-    setDiscovered("loading");
-    discover().then((result) => { setDiscovered(result); announce(result.status === "ok" ? `Antigravity CLI listed ${result.models.length} models.` : "Antigravity CLI models are unavailable."); },
-      () => { setDiscovered("error"); announce("Antigravity CLI models couldn’t be listed."); });
+  const [listing, setListing] = useState<AgyListing>();
+  const list = discover === undefined ? undefined : () => {
+    setListing("loading");
+    discover().then((result) => { setListing(result); announce(result.status === "ok" ? `agy listed ${listedAgyModels(result).length} models.` : "Antigravity CLI models are unavailable."); },
+      () => { setListing("error"); announce("Antigravity CLI models couldn’t be listed."); });
   };
-  // Each listed model once; a model agy lists at several efforts keeps each effort's exact ID as what it supports.
-  const listed = typeof discovered === "object" && discovered.status === "ok" ? groupAntigravityModels(discovered.models) : [];
   const isSaved = (row: { readonly handle?: string | undefined }) => row.handle !== undefined && stored.some((entry) => entry.handle === row.handle);
   const kinds = rows.map(({ cells }) => isAntigravityChoice(cells));
   const cliCount = kinds.filter(Boolean).length;
-  // Switching a row's source adds no row: only the Antigravity CLI limit applies; the row total gates Add alone.
-  const cliFull = cliCount >= ANTIGRAVITY_MAX_CHOICES;
-  // Which new rows the person chose to type an exact ID for, by position: kept while they type, even through a
-  // listed model's name, and carried through add, move, removal and source changes. Stale after an outside reset.
-  const [manualFlags, setManualFlags] = useState<readonly boolean[]>([]);
-  const manualAt = (flags: readonly boolean[]) => flags.length === edits.length ? flags : edits.map(() => false);
-  const setManual = (index: number, on: boolean) => setManualFlags((flags) => manualAt(flags).map((flag, i) => i === index ? on : flag));
+  const cliFull = cliCount >= ANTIGRAVITY_MAX_CHOICES ? `At most ${ANTIGRAVITY_MAX_CHOICES} Antigravity CLI models.` : undefined;
   // A listed model is already a choice when a row uses its model or any of its exact IDs: saved, or only in this draft.
   const ids = (cells: Readonly<Record<string, unknown>>) => [String(cells.antigravityModel ?? ""), ...Object.values(antigravityRowEfforts(cells) ?? {})];
-  const takenBy = (model: { readonly model: string; readonly efforts?: Readonly<Record<string, string>> }, except: number) => {
+  const takenBy = (model: AntigravityListedModel, except: number) => {
     const wanted = [model.model, ...Object.values(model.efforts ?? {})];
     const row = rows.findIndex((entry, i) => i !== except && isAntigravityChoice(entry.cells) && ids(entry.cells).some((exact) => wanted.includes(exact)));
-    return row < 0 ? undefined : isSaved(rows[row]!) ? "approved" : "added";
+    return row < 0 ? undefined : isSaved(rows[row]!) ? "Already a choice" : "Added · not saved";
   };
-  const names = new Set(rows.map(({ cells }) => cells.name));
-  const pick = (index: number, value: string) => {
-    setManual(index, value === "manual");
-    if (value === "manual") { changeCells(index, { antigravityModel: "", antigravityEfforts: null, label: null }); return; }
-    const model = listed.find((entry) => entry.model === value);
-    if (model === undefined) { changeCells(index, { antigravityModel: null, antigravityEfforts: null, label: null }); return; }
-    const current = String(rows[index]?.cells.name ?? "");
-    let name = current || antigravityChoiceName(model.model);
-    for (let n = 2; !current && names.has(name); n += 1) name = `${antigravityChoiceName(model.model).slice(0, 36)}-${n}`;
-    changeCells(index, { name, antigravityModel: model.model, antigravityEfforts: model.efforts === undefined ? null : antigravityEffortCells(model.efforts), label: model.label ?? null });
-    announce(`${model.label ?? model.model} chosen. Save through Review to approve it.`);
-  };
-  // Switching a new row's source drops what the other source used; a saved row keeps its source.
-  const setSource = (index: number, source: "native" | "agy") => { setManual(index, false); changeCells(index, source === "agy"
-    ? { model: ANTIGRAVITY_ROUTE, context1M: null, ...(cliCount === 0 ? { default: true } : {}) }
-    : { model: null, antigravityModel: null, antigravityEfforts: null, label: null, default: null }); };
-  const setDefault = (index: number) => persist(edits.map((row, i) => {
-    const cells = rows[i]?.cells ?? {};
-    if (!isAntigravityChoice(cells)) return row;
-    const original = stored.find(({ handle }) => handle === row.handle)?.cells.default;
-    const want = i === index ? true : null;
-    const next = { ...row.cells };
-    if (row.handle !== undefined && (want === true) === (original === true)) delete next.default; else next.default = want;
-    return { ...row, cells: next };
-  }));
+  const usedNative = (except: number) => new Map(rows.flatMap(({ cells }, i) => i !== except && !isAntigravityChoice(cells) && typeof cells.model === "string"
+    ? [[canonicalRef(cells.model), `a choice${typeof cells.name === "string" ? ` (${cells.name})` : ""}`] as const] : []));
+  const agyCells = (model: AntigravityListedModel) => ({ model: ANTIGRAVITY_ROUTE, context1M: null, antigravityModel: model.model,
+    antigravityEfforts: model.efforts === undefined ? null : antigravityEffortCells(model.efforts), label: model.label ?? null });
+  const nativeCells = (model: string) => ({ model, antigravityModel: null, antigravityEfforts: null, label: null });
   const move = (index: number, delta: -1 | 1, name: string) => {
-    const next = [...edits]; next.splice(index + delta, 0, next.splice(index, 1)[0]!);
-    const flags = [...manualAt(manualFlags)]; flags.splice(index + delta, 0, flags.splice(index, 1)[0]!); setManualFlags(flags);
-    persist(next);
+    const next = [...edits]; next.splice(index + delta, 0, next.splice(index, 1)[0]!); persist(next);
     announce(`${name} moved to position ${index + delta + 1} of ${edits.length}.`);
     requestAnimationFrame(() => document.getElementById(`${id}-${index + delta}-${delta < 0 ? "up" : "down"}`)?.focus());
   };
-  const unavailable = typeof discovered === "object" && discovered.status === "unavailable" ? discovered.reason === "not-found" ? "agy isn’t installed for this agent"
-    : discovered.reason === "timeout" ? "agy didn’t answer in time" : discovered.reason === "sandbox" ? "this agent’s sandbox can’t run it now" : discovered.reason === "invalid-output" ? "its list couldn’t be read" : "agy failed"
-    : discovered === "error" ? "the agent couldn’t be asked" : undefined;
+  const names = rows.flatMap(({ cells }) => typeof cells.name === "string" ? [cells.name] : []);
   return <div className="sa-models" id="subagent-setting-subagents.models">
     {reason && <p className="settings-notice">{reason}</p>}
-    <p className="settings-row-note">Short names for the models subagents may use. {label} is offered choices by name; the order here is only the file’s order. A built-in profile can use only native choices, and an Antigravity CLI profile only Antigravity CLI ones; each profile sets its own effort. A profile that names a model directly doesn’t add it here.</p>
+    <p className="settings-row-note">Short names for the models subagents may use, native or in Antigravity CLI. {label} is offered choices by name; the order here is only the file’s order. A built-in profile uses only native choices and an Antigravity CLI profile only Antigravity CLI ones; each profile sets its own default model and effort.</p>
     <ol className="sa-model-list">{rows.map((row, index) => {
       const name = String(row.cells.name ?? "");
       const users = usage.get(name) ?? [];
       const display = name || "new choice";
       const agy = kinds[index]!;
       const fresh = !isSaved(row);
-      const efforts = agy ? antigravityRowEfforts(row.cells) : undefined;
-      const model = typeof row.cells.antigravityModel === "string" ? row.cells.antigravityModel : undefined;
-      const manual = agy && fresh && model !== undefined && (manualAt(manualFlags)[index] === true || !listed.some((entry) => entry.model === model));
+      const model = typeof row.cells.antigravityModel === "string" ? row.cells.antigravityModel : "";
       return <li key={row.handle ?? `new-${index}`} className={agy ? "is-agy" : undefined}>
         {row.handle !== undefined && stored.some((entry) => entry.handle === row.handle && entry.cells.name !== undefined) ? <code className="sa-choice-name">{name}</code>
           : <Text aria-label={`Alias for ${display}`} placeholder="alias" maxLength={40} disabled={locked} value={name} onChange={(event) => change(index, "name", event.currentTarget.value || null)} />}
         <span className="sa-choice-route">
-          {fresh && antigravityOffered ? <span className="sa-segmented sa-source" role="radiogroup" aria-label={`Source for ${display}`}>
-            {([["native", "Native"], ["agy", "Antigravity CLI (agy)"]] as const).map(([source, text]) => <label key={source} className={(source === "agy") === agy ? "is-selected" : undefined}>
-              <input type="radio" name={`${id}-${index}-source`} checked={(source === "agy") === agy} disabled={locked || (source === "agy" && !agy && cliFull)} onChange={() => setSource(index, source)} />{text}</label>)}
-          </span> : agy ? <span className="sa-fact is-own"><Icon name="agent" size={12} />Antigravity CLI</span> : null}
-          {!agy ? <>
-            <RoutePicker catalog={catalog} used={new Map()} label={`Model for ${display}`} disabled={locked} route={typeof row.cells.model === "string" ? { model: row.cells.model } : undefined} onModel={(next) => change(index, "model", next)} />
-            <Select aria-label={`Context for ${display}`} disabled={locked} value={typeof row.cells.context1M === "boolean" ? String(row.cells.context1M) : ""}
-              onChange={(event) => change(index, "context1M", event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}>
-              <option value="">Default context</option><option value="false">Standard</option><option value="true">1M</option></Select>
-          </> : !fresh ? <span className="sa-agy-model">{typeof row.cells.label === "string" && <span>{row.cells.label}</span>}<code title="Antigravity model">{model}</code></span>
-          : <>
-            {listed.length > 0 || unavailable !== undefined ? <Select aria-label={`Antigravity model for ${display}`} disabled={locked} value={manual ? "manual" : model ?? ""} onChange={(event) => pick(index, event.currentTarget.value)}>
-              <option value="">Choose a model…</option>
-              {listed.map((entry) => { const taken = takenBy(entry, index);
-                return <option key={entry.model} value={entry.model} disabled={taken !== undefined}>{entry.label ?? entry.model}{entry.label ? ` · ${entry.model}` : ""}{taken === "approved" ? " · already a choice" : taken === "added" ? " · added, not saved" : ""}</option>; })}
-              <option value="manual">Enter an exact ID…</option></Select>
-              : discover && <button type="button" className="settings-button cap-drawn" disabled={locked || discovered === "loading"} onClick={refresh}>
-                <Icon name="refresh" size={14} className={discovered === "loading" ? "sa-spin" : undefined} />{discovered === "loading" ? "Listing models…" : "List models from agy"}</button>}
-            {(manual || (!discover && fresh)) && <Text aria-label={`Antigravity model ID for ${display}`} placeholder="exact model ID" maxLength={128} disabled={locked} value={model ?? ""}
-              onChange={(event) => changeCells(index, { antigravityModel: event.currentTarget.value.trim() || "", antigravityEfforts: null, label: null })} />}
-          </>}
-          {agy && <label className={`sa-default${row.cells.default === true ? " is-on" : ""}`}><input type="radio" name={`${id}-agy-default`} disabled={locked} checked={row.cells.default === true} onChange={() => setDefault(index)}
-            aria-label={`Default Antigravity CLI model: ${display}`} /><span aria-hidden="true">{row.cells.default === true ? <><Icon name="check" size={12} strokeWidth={2.4} />Default</> : "Make default"}</span></label>}
+          <ModelChoicePicker catalog={catalog} label={`Model for ${display}`} disabled={locked} used={usedNative(index)}
+            value={agy ? { source: "agy", id: model, ...(typeof row.cells.label === "string" ? { label: row.cells.label } : {}) } : { source: "native", ...(typeof row.cells.model === "string" ? { model: row.cells.model } : {}) }}
+            {...(antigravityOffered || agy ? { agy: { listing, ...(list === undefined ? {} : { list }), taken: (entry: AntigravityListedModel) => takenBy(entry, index), ...(!agy && cliFull ? { full: cliFull } : {}) } } : {})}
+            {...(users.length > 0 ? { sourceLocked: `Used by ${users.join(", ")}; it keeps its source while profiles use it.` } : {})}
+            onNative={(next) => agy ? changeCells(index, nativeCells(next)) : change(index, "model", next)}
+            onAgy={(next) => { changeCells(index, agyCells(next)); announce(`${display} now runs ${next.label ?? next.model} in Antigravity CLI. Save through Review to approve it.`); }} />
+          {!agy && <Select aria-label={`Context for ${display}`} disabled={locked} value={typeof row.cells.context1M === "boolean" ? String(row.cells.context1M) : ""}
+            onChange={(event) => change(index, "context1M", event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}>
+            <option value="">Default context</option><option value="false">Standard</option><option value="true">1M</option></Select>}
         </span>
-        <span className="settings-row-note">{agy && efforts !== undefined ? `Supports effort ${Object.keys(efforts).join(", ")}. ` : ""}{agy && fresh && unavailable !== undefined ? `Models couldn’t be listed (${unavailable}); enter an exact ID. ` : ""}{users.length ? `Used by ${users.join(", ")}` : "Not used by a profile"}{agy && fresh ? " · not saved" : ""}</span>
+        <span className="settings-row-note">{users.length ? `Used by ${users.join(", ")}` : "Not used by a profile"}{fresh ? " · not saved" : ""}</span>
         <span className="sa-choice-actions">
           {([-1, 1] as const).map((delta) => <button key={delta} id={`${id}-${index}-${delta < 0 ? "up" : "down"}`} type="button" className="settings-button is-ghost cap-drawn"
             aria-label={`Move ${display} ${delta < 0 ? "up" : "down"}`} disabled={locked || index + delta < 0 || index + delta >= rows.length} onClick={() => move(index, delta, display)}>
             <Icon name="chevron-down" size={14} strokeWidth={2} className={delta < 0 ? "sa-flip" : undefined} /></button>)}
           <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Remove ${display}`} disabled={locked || users.length > 0} title={users.length ? `Used by ${users.join(", ")}. Change those first.` : undefined}
-            onClick={() => { setManualFlags(manualAt(manualFlags).filter((_, i) => i !== index)); persist(edits.filter((_, i) => i !== index)); announce(`${display} removed.`); }}><Icon name="close" size={14} /></button>
+            onClick={() => { persist(edits.filter((_, i) => i !== index)); announce(`${display} removed.`); }}><Icon name="close" size={14} /></button>
         </span>
       </li>;
     })}</ol>
     {rows.length === 0 && <p className="settings-row-note">No model choices. Subagents use {label}’s model unless a profile names one.</p>}
-    <div className="sa-add-bar">
-      <button type="button" className="settings-button is-ghost cap-drawn" disabled={locked || rows.length >= SETTINGS_V2_MAX_ROWS} onClick={() => { setManualFlags([...manualAt(manualFlags), false]); persist([...edits, { cells: {} }]); }}><Icon name="new" size={14} />Add model choice</button>
-      {antigravityOffered && discover && typeof discovered === "object" && <button type="button" className="settings-button is-ghost cap-drawn" disabled={locked} onClick={refresh}><Icon name="refresh" size={14} />List agy models again</button>}
-    </div>
-    {antigravityOffered && discover && <p className="settings-row-note">Antigravity CLI models are listed only when you ask: the agent runs its own <code>agy models</code> under the same sandbox as its own commands, or none when that sandbox is off. Listing approves nothing; a model is approved when you add it and save through Review.</p>}
+    <button ref={addButton} type="button" className="settings-button is-ghost cap-drawn sa-add-choice" disabled={locked || rows.length >= SETTINGS_V2_MAX_ROWS}
+      title={rows.length >= SETTINGS_V2_MAX_ROWS ? `At most ${SETTINGS_V2_MAX_ROWS} model choices.` : undefined} onClick={() => setAdding(true)}><Icon name="new" size={14} />Add model choice</button>
     <span className="sr-only" role="status">{announcement}</span>
+    {adding && <AddModelChoice catalog={catalog} mobile={mobile} label={label} names={[...names, ...reserved]} usedNative={usedNative(-1)}
+      agy={antigravityOffered ? { listing, ...(list === undefined ? {} : { list }), taken: (entry) => takenBy(entry, -1), ...(cliFull ? { full: cliFull } : {}) } : undefined}
+      implicit={cliCount >= 1 ? implicit : undefined} firstAgy={cliCount === 0}
+      onCancel={() => { setAdding(false); requestAnimationFrame(() => addButton.current?.focus()); }}
+      onAdd={(cells, keep) => {
+        persist([...edits, { cells }]);
+        if (keep && implicit) implicit.keep(implicit.sole);
+        setAdding(false);
+        announce(`${String(cells.name)} added to your changes${keep && implicit ? `; ${implicit.profiles.join(", ")} keep ${implicit.sole} as their default` : ""}. Save through Review to approve it.`);
+        requestAnimationFrame(() => addButton.current?.focus());
+      }} />}
   </div>;
+}
+
+/** Suggested alias for a model: its name without the provider, in the alias alphabet, free in this list. */
+function suggestAlias(model: string, taken: readonly string[]): string {
+  const base = antigravityChoiceName(model.includes(":") ? model.slice(model.lastIndexOf(":") + 1) : model);
+  let name = base;
+  for (let n = 2; taken.includes(name); n += 1) name = `${base.slice(0, 36)}-${n}`;
+  return name;
+}
+
+/**
+ * Adds one model choice: its model (Native or Antigravity CLI, chosen inside
+ * the picker), then a suggested, editable alias. Nothing joins the list until Add.
+ */
+function AddModelChoice({ catalog, mobile, label, names, usedNative, agy, implicit, firstAgy, onCancel, onAdd }: {
+  readonly catalog: SettingsCatalog; readonly mobile: boolean; readonly label: string; readonly names: readonly string[]; readonly usedNative: ReadonlyMap<string, string>;
+  readonly agy: { readonly listing: AgyListing; readonly list?: () => void; readonly taken: (model: AntigravityListedModel) => string | undefined; readonly full?: string } | undefined;
+  readonly implicit: ImplicitDefaults | undefined; readonly firstAgy: boolean;
+  readonly onCancel: () => void; readonly onAdd: (cells: Record<string, SettingsV2Scalar>, keepDefaults: boolean) => void;
+}) {
+  const id = useId();
+  const title = useRef<HTMLHeadingElement>(null);
+  const [value, setValue] = useState<ChoiceValue>({ source: "native" });
+  const [efforts, setEfforts] = useState<Readonly<Record<string, string>>>();
+  const [alias, setAlias] = useState("");
+  const [aliasEdited, setAliasEdited] = useState(false);
+  const [keep, setKeep] = useState(true);
+  const picked = value.source === "agy" ? value.id !== "" : value.model !== undefined;
+  const pick = (next: ChoiceValue, model: string) => { setValue(next); if (!aliasEdited || alias === "") { setAlias(suggestAlias(model, names)); setAliasEdited(false); } };
+  const problem = alias === "" ? "Enter an alias." : !CHOICE_NAME.test(alias) ? "Use lowercase letters, digits and hyphens, up to 40 characters."
+    : names.includes(alias) ? "Another model choice, profile or route already uses this name." : undefined;
+  const agyPick = value.source === "agy" && value.id !== "";
+  const submit = () => {
+    if (!picked || problem !== undefined) return;
+    onAdd(value.source === "agy" ? { name: alias, model: ANTIGRAVITY_ROUTE, antigravityModel: value.id, ...(efforts === undefined ? {} : { antigravityEfforts: antigravityEffortCells(efforts) }),
+      ...(value.label === undefined ? {} : { label: value.label }) } : { name: alias, model: value.model! }, agyPick && keep);
+  };
+  return <Dialog.Root open onOpenChange={(open) => { if (!open) onCancel(); }}>
+    <Dialog.Portal>
+      <Dialog.Backdrop className="cap-review-backdrop" />
+      <Dialog.Popup className={`settings-surface cap-editor sa-sheet sa-add-sheet${mobile ? " is-page" : ""}`} initialFocus={title} aria-describedby={`${id}-desc`}>
+        <header className="sa-sheet-head">
+          {mobile && <button type="button" className="project-back sa-sheet-back" aria-label="Cancel adding a model choice" onClick={onCancel}><Icon name="chevron-left" size={18} /></button>}
+          <div><Dialog.Title ref={title} tabIndex={-1}>Add model choice</Dialog.Title>
+            <Dialog.Description id={`${id}-desc`}>Joins your unsaved changes; save through Review</Dialog.Description></div>
+          {!mobile && <button type="button" className="icon-button" aria-label="Cancel adding a model choice" onClick={onCancel}><Icon name="close" size={16} /></button>}
+        </header>
+        <form className="cap-v2 sa-sheet-body" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+          <div className="sa-sheet-group">
+            <div className="sa-sheet-field"><label htmlFor={`${id}-model`}>Model</label><div>
+              <ModelChoicePicker catalog={catalog} id={`${id}-model`} label="Model" disabled={false} used={usedNative} value={value} descriptionId={`${id}-model-note`}
+                {...(agy === undefined ? {} : { agy })}
+                onNative={(model) => { setEfforts(undefined); pick({ source: "native", model }, model); }}
+                onAgy={(model) => { setEfforts(model.efforts); pick({ source: "agy", id: model.model, ...(model.label === undefined ? {} : { label: model.label }) }, model.model); }} />
+              <p id={`${id}-model-note`} className="settings-row-note">{!picked ? `Choose Native or Antigravity CLI inside the picker${agy === undefined ? "" : "; agy models are listed only when you choose Antigravity CLI there"}.`
+                : value.source === "agy" ? `Runs in Antigravity CLI${value.label !== undefined ? ` as ${value.id}` : ""}. Only Antigravity CLI profiles can use it.`
+                : `A native model. Only built-in profiles can use it.`}</p></div></div>
+            <div className="sa-sheet-field"><label htmlFor={`${id}-alias`}>Alias</label><div>
+              <Text id={`${id}-alias`} maxLength={40} value={alias} placeholder="alias" aria-invalid={picked && problem !== undefined} aria-describedby={`${id}-alias-note`}
+                onChange={(event) => { setAlias(event.currentTarget.value.trim()); setAliasEdited(true); }} />
+              <p id={`${id}-alias-note`} className={`settings-row-note${picked && problem !== undefined ? " cap-error" : ""}`}>{picked && problem !== undefined ? problem : `${label} and profiles name this model by it. It can’t be changed after the first save.`}</p></div></div>
+            {agyPick && implicit !== undefined && <label className="sa-keep-default"><input type="checkbox" className="settings-checkbox" checked={keep} onChange={(event) => setKeep(event.currentTarget.checked)} />
+              <span>Keep <code>{implicit.sole}</code> as the default model for {implicit.profiles.join(", ")}. {implicit.profiles.length === 1 ? "It uses" : "They use"} every Antigravity CLI model, so with two {implicit.profiles.length === 1 ? "it needs" : "they need"} a default.{keep ? " Review shows the change." : " Choose one in each profile before saving."}</span></label>}
+            {agyPick && firstAgy && <p className="settings-row-note">Antigravity CLI profiles without a pinned model run this one once it’s saved.</p>}
+          </div>
+        </form>
+        <footer className="sa-sheet-foot">
+          <button type="button" className="settings-button is-ghost" onClick={onCancel}>Cancel</button>
+          <button type="button" className="settings-button is-primary" disabled={!picked || problem !== undefined} onClick={submit}>Add</button>
+        </footer>
+      </Dialog.Popup>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }
 
 function Inherited({ label, r, background, denied, navigate, available }: { readonly label: string; readonly r: Reader; readonly background: SettingsV2BackgroundProjection | undefined;

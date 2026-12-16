@@ -439,8 +439,9 @@ among those its default model supports (else that model's lowest), so two
 profiles can share one model at different efforts. A profile can instead pin
 one exact `antigravityModel`; without either it runs Antigravity's own default
 model. The earlier `antigravityRates` key is refused: pricing is automatic. In
-Settings → Subagents → Model choices, a new choice's source can be
-**Antigravity CLI (agy)**, and **List models from agy** asks the agent to run its own `agy` with
+Settings → Subagents → Model choices, a choice's model picker offers
+**Antigravity CLI** beside **Native**; choosing it there, or **List models
+from agy** in it, asks the agent to run its own `agy` with
 the single fixed argument `models` (minimal environment, an empty private
 folder, at most 15 seconds and 64 KiB) inside the running agent's effective
 sandbox, including the protection it keeps for earlier background jobs; when

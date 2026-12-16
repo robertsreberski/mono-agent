@@ -19,9 +19,11 @@
   conversation. Its Antigravity mode (auto by default, accept edits, read
   only, or skip permissions as an explicit high-risk choice) is set only by
   you. Approve Antigravity models once in the same **Model choices** list as
-  native ones (optionally listing them from your own `agy`, each model once
-  even when agy lists it at several efforts) and let each profile use all of
-  them or some, with its own default model and effort; the agent can pick an
+  native ones, with the same model picker and Antigravity CLI chosen inside
+  it (optionally listing them from your own `agy`, each model once even when
+  agy lists it at several efforts), and let each profile use all of them or
+  some, with its own default model (required once it can use several) and
+  effort; the agent can pick an
   approved model and, separately, a supported effort per call, and a
   persistent subagent can switch them between turns in the same conversation. It runs with a minimal environment inside this agent's
   sandbox, in project folders you allow and never in the agent's own state,

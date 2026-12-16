@@ -25,8 +25,8 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   readonly inherited: { readonly timeoutMs: number; readonly maxTurns: number };
   /** The agent offers Antigravity CLI profiles to this console. */
   readonly antigravityOffered: boolean;
-  /** Approved Antigravity CLI models from Model choices (draft-aware): name, exact ID, shared default. */
-  readonly cliChoices?: readonly { readonly name: string; readonly id: string; readonly label?: string; readonly efforts?: Readonly<Record<string, string>>; readonly isDefault: boolean }[];
+  /** Approved Antigravity CLI models from Model choices (draft-aware): name, exact ID, label and listed efforts. */
+  readonly cliChoices?: readonly { readonly name: string; readonly id: string; readonly label?: string; readonly efforts?: Readonly<Record<string, string>> }[];
   readonly persist: (rows: readonly SettingsV2RowEdit[]) => void; readonly onClose: (announcement?: string) => void;
 }) {
   const id = useId();
@@ -71,11 +71,13 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const lastSubset = useRef<readonly string[] | undefined>(undefined);
   const ownChoices = Array.isArray(cells.antigravityChoices) ? cells.antigravityChoices as readonly string[] : undefined;
   const allowedChoices = ownChoices === undefined ? cliChoices : cliChoices.filter((choice) => ownChoices.includes(choice.name));
-  const sharedDefault = cliChoices.find((choice) => choice.isDefault);
   const ownDefault = typeof cells.antigravityDefault === "string" ? cells.antigravityDefault : undefined;
-  // The model this profile runs when none is named: only one it may actually use.
-  const resolvedDefault = allowedChoices.find((choice) => choice.name === ownDefault)
-    ?? (sharedDefault !== undefined && allowedChoices.includes(sharedDefault) ? sharedDefault : allowedChoices.length === 1 ? allowedChoices[0] : undefined);
+  // The model this profile runs when none is named: its only model, else the one it names. Never list order.
+  const resolvedDefault = ownDefault !== undefined ? allowedChoices.find((choice) => choice.name === ownDefault) : allowedChoices.length === 1 ? allowedChoices[0] : undefined;
+  const needsDefault = !pinned && resolvedDefault === undefined && allowedChoices.length > 1;
+  /** A change to the models it may use keeps the model it runs now as its explicit default once it can use several. */
+  const keepingDefault = (next: readonly string[]): Readonly<Record<string, SettingsV2Scalar>> => ownDefault === undefined && resolvedDefault !== undefined && next.length > 1 && next.includes(resolvedDefault.name)
+    ? { antigravityDefault: resolvedDefault.name } : {};
   // The profile owns its default effort, among what its default model supports: a model agy lists at several
   // efforts offers those, an ID naming its effort only that one, any other ID every effort agy takes.
   const pinId = typeof cells.antigravityModel === "string" ? cells.antigravityModel : undefined;
@@ -220,9 +222,10 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                     {([["all", `All approved (${cliChoices.length})`], ["some", "Only some"]] as const).map(([which, text]) => <label key={which} className={(ownChoices === undefined) === (which === "all") ? "is-selected" : undefined}>
                       <input type="radio" name={`${id}-agy-which`} checked={(ownChoices === undefined) === (which === "all")} disabled={locked}
                         onChange={() => {
-                          if (which === "all") { lastSubset.current = ownChoices; setCells({ antigravityChoices: null }); return; }
+                          if (which === "all") { lastSubset.current = ownChoices; setCells({ antigravityChoices: null, ...keepingDefault(cliChoices.map((choice) => choice.name)) }); return; }
                           const kept = lastSubset.current?.filter((name) => cliChoices.some((choice) => choice.name === name));
-                          setCells({ antigravityChoices: kept?.length ? [...kept] : allowedChoices.map((choice) => choice.name) });
+                          const next = kept?.length ? [...kept] : allowedChoices.map((choice) => choice.name);
+                          setCells({ antigravityChoices: next, ...keepingDefault(next) });
                         }} />{text}</label>)}
                   </div>
                   {ownChoices !== undefined && <div className="sa-pick" role="group" aria-label="Approved models this profile may use" aria-describedby={`${id}-agy-pick-note`}>{cliChoices.map((choice) => {
@@ -233,7 +236,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                       <input type="checkbox" className="settings-checkbox" disabled={locked || last} checked={checked} onChange={(event) => {
                         const next = event.currentTarget.checked ? cliChoices.map((entry) => entry.name).filter((name) => name === choice.name || ownChoices.includes(name)) : ownChoices.filter((name) => name !== choice.name);
                         if (next.length === 0) return;
-                        setCells({ antigravityChoices: next, ...(ownDefault !== undefined && !next.includes(ownDefault) ? { antigravityDefault: null } : {}) });
+                        setCells({ antigravityChoices: next, ...(ownDefault !== undefined && !next.includes(ownDefault) ? { antigravityDefault: null } : keepingDefault(next)) });
                       }} />
                       <span className="sa-pick-text"><span>{choice.label ?? choice.name}</span><code>{choice.id}</code></span>
                       {resolvedDefault?.name === choice.name && checked && <span className="settings-chip is-accent">Default</span>}
@@ -241,12 +244,13 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                   })}</div>}
                   <p id={`${id}-agy-pick-note`} className="settings-row-note">{ownChoices !== undefined ? "At least one stays selected; choose All approved to allow every approved model, including ones approved later. " : "Includes models you approve later. "}{label} may pick among these per call, and change the model or effort of a persistent subagent between turns. Approve models in Model choices; a model listed by <code>agy models</code> is never used until you approve it there.</p></div></div>
                 <div className="sa-sheet-field"><label htmlFor={`${id}-agy-default`}>Default model</label><div>
-                  <Select id={`${id}-agy-default`} disabled={locked} value={ownDefault ?? ""} aria-invalid={ownDefault === undefined && (sharedDefault === undefined || !allowedChoices.includes(sharedDefault)) && allowedChoices.length > 1}
-                    onChange={(event) => set("antigravityDefault", event.currentTarget.value || null)}>
-                    <option value="">{sharedDefault === undefined ? "Shared default (none set)" : allowedChoices.includes(sharedDefault) ? `Shared default · ${sharedDefault.name}`
-                      : allowedChoices.length === 1 ? `Its only model · ${allowedChoices[0]!.name}` : `Shared default ${sharedDefault.name} isn’t in this list: choose one`}</option>
+                  <Select id={`${id}-agy-default`} disabled={locked} value={ownDefault ?? ""} aria-invalid={needsDefault || (ownDefault !== undefined && resolvedDefault === undefined) || undefined}
+                    aria-describedby={`${id}-agy-default-note`} onChange={(event) => set("antigravityDefault", event.currentTarget.value || null)}>
+                    {(ownDefault === undefined || allowedChoices.length === 1) && <option value="">{allowedChoices.length === 1 ? `Its only model · ${allowedChoices[0]!.name}` : "Choose a default model"}</option>}
+                    {ownDefault !== undefined && resolvedDefault === undefined && <option value={ownDefault}>{ownDefault} (not one it may use)</option>}
                     {allowedChoices.map((choice) => <option key={choice.name} value={choice.name}>{choice.name} · {choice.id}</option>)}</Select>
-                  <p className="settings-row-note">Used when {label} names no model. Usage is priced automatically from the exact model each turn runs, or shown as unknown.</p>
+                  <p id={`${id}-agy-default-note`} className={`settings-row-note${needsDefault ? " cap-error" : ""}`}>{needsDefault ? `It can use ${allowedChoices.length} models, so choose the one it runs when ${label} names none.`
+                    : `Used when ${label} names no model.`} Usage is priced automatically from the exact model each turn runs, or shown as unknown.</p>
                   <button type="button" className="settings-button is-ghost" disabled={locked || resolvedDefault === undefined} title={resolvedDefault === undefined ? "Choose a default model first." : undefined}
                     onClick={() => { if (!resolvedDefault) return; setAgyPin(true); setPinDraft(undefined); setCells({ antigravityChoices: null, antigravityDefault: null, antigravityModel: pinTarget! }); }}>
                     {pinTarget === undefined ? "Pin one model ID instead" : `Pin ${pinTarget} instead`}</button></div></div>

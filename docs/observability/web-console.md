@@ -77,22 +77,30 @@ the official, separately installed Antigravity CLI instead of the built-in
 runtime. Its panel sets the mode (**Read only**, **Accept edits**, **Auto**,
 the default, or **Skip permissions**, which shows a high-risk notice and is
 flagged in Review), which approved Antigravity models it may use (all of them
-or only some, with its default, or one pinned model ID), and its default
-**Effort**, offered only from the efforts its default model supports. Usage is
-priced automatically from the exact model each turn runs, or shown as unknown;
-there is no price setting. Antigravity models live in the one **Model
-choices** list beside native ones, in the file's order: each row is Source,
-Model and Alias. A saved Antigravity row shows an **Antigravity CLI** badge,
-its model, which efforts it supports and the **Default** mark, and no effort
-or price control; a native profile can't use it, nor an Antigravity profile a
-native one. **Add model choice** starts a row whose source is **Native** or
-**Antigravity CLI (agy)**; for agy, **List models from agy** asks the agent to
-run its own `agy models` only when you choose it, and the picker shows each
-listed model once (a model listed at several efforts is one entry), with
-models that are already choices unavailable. A saved row keeps its source. A
+or only some, or one pinned model ID), its **Default model** and, below it,
+its default **Effort**, offered only from the efforts that model supports. A
+profile that can use one model runs it; one that can use several must choose
+its default, which is never taken from the list order. Usage is priced
+automatically from the exact model each turn runs, or shown as unknown; there
+is no price setting. Antigravity models live in the one **Model choices** list
+beside native ones, in the file's order. Every row, saved or new, shows its
+alias, the same model picker as other settings models (an Antigravity model
+is marked quietly inside it) and which profiles use it; there is no effort,
+default or price in the list. **Add model choice** opens a compact editor:
+**Model**, then a suggested alias you can edit, then **Add** or **Cancel**;
+nothing joins the list until Add. **Native** or **Antigravity CLI** is chosen
+inside the picker, like providers in the composer. Choosing Antigravity CLI
+there, or **List models from agy** in it, asks the agent to run its own
+`agy models`; nothing is listed when the page or a picker opens. The picker
+shows each listed model once (a model listed at several efforts is one entry),
+with models that are already choices unavailable, and an exact ID that isn't
+listed can be typed and used as written. A choice that profiles use keeps its
+source. Approving a second Antigravity model offers to keep the first as the
+default of each profile that used every model, as a change Review shows. A
 profile that uses only some lists them as rows to tick; its last model can't
-be cleared, so only **All approved** allows every model, and pinning takes the
-exact ID of the profile's own default and effort. Tools and
+be cleared, so only **All approved** allows every model; gaining a second
+model keeps the one it ran as its default, and pinning takes the exact ID of
+the profile's own default and effort. Tools and
 MCP servers give way to a plain account of what Antigravity decides and what
 the agent still fixes, and an agent-wide or shared block Antigravity can't
 honor is named in the panel. The profile list shows **Antigravity CLI**, its

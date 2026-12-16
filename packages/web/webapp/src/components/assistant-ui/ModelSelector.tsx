@@ -2,7 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Command } from "cmdk";
-import { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Icon } from "../Icon";
 import type { AgentProvider } from "../../types";
 import {
@@ -82,6 +82,28 @@ export type ModelSelectorProps = {
     readonly id?: string;
     /** What an unset value means, shown instead of "Select model". */
     readonly empty?: string;
+    /**
+     * Where the models come from, chosen inside the picker like provider
+     * navigation (Settings model choices only). The caller swaps `models`.
+     */
+    readonly sources?: {
+      readonly label: string;
+      readonly value: string;
+      readonly options: readonly { readonly id: string; readonly label: string; readonly disabledReason?: string }[];
+      readonly onChange: (id: string) => void;
+    };
+    /** A subdued source marker shown in the trigger beside the value. */
+    readonly marker?: ReactNode;
+    /** Shown for the value when it isn't one of `models` (another source, or not listed yet). */
+    readonly current?: ModelSelectorOption;
+    /** Status and deliberate actions for this list, in place of the generic hints. */
+    readonly status?: ReactNode;
+    /** What an empty list says when nothing is searched. */
+    readonly emptyList?: string;
+    /** A typed value that isn't listed may be chosen as written. */
+    readonly freeform?: { readonly accepts: (query: string) => boolean; readonly label: (query: string) => string; readonly onSelect: (query: string) => void };
+    /** Close once a model is chosen. */
+    readonly closeOnSelect?: boolean;
   };
 };
 
@@ -201,6 +223,7 @@ export function ModelSelector({
   const selectedModel = useMemo<ModelSelectorOption | undefined>(() => {
     const exact = models.find((model) => model.id === value);
     if (exact) return exact;
+    if (editor?.current !== undefined && editor.current.id === value) return editor.current;
     // A controlled nonblank value is still the truth even if a lazy catalog
     // row is briefly unavailable. Never mislabel it as the first/default row.
     if (value !== "") return { id: value, name: value, description: value, efforts: [] };
@@ -266,7 +289,7 @@ export function ModelSelector({
   const selectModel = (model: ModelSelectorOption) => {
     if (unselectable(model)) return;
     onValueChange(model.id);
-    if (editor?.add) closeSelector();
+    if (editor?.add || editor?.closeOnSelect) closeSelector();
   };
 
   const normalizeQuery = (value: string) =>
@@ -374,8 +397,10 @@ export function ModelSelector({
         providerStatus?.[activeProvider] === undefined
       )
       ? "Loading models…"
-      : "No models found."
+      : editor?.emptyList ?? "No models found."
     : "No models match.";
+  const typed = query.trim();
+  const freeform = editor?.freeform !== undefined && typed !== "" && editor.freeform.accepts(typed) && !models.some((model) => model.id === typed) ? editor.freeform : undefined;
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -399,6 +424,7 @@ export function ModelSelector({
         }}
       >
         {editor?.add ? <><Icon name="new" size={14} />{editor.label}</> : <><span data-slot="model-selector-value" className="model-selector__value">
+          {editor?.marker}
           <span className={`model-selector__model-name${editor && selectedModel?.retained ? " is-retained" : ""}`} title={editor && selectedModel?.retained ? selectedModel.id : undefined}>
             {conciseValue
               ? selectedModel?.name.replace(/^Default · /u, "") ?? "Select model"
@@ -472,6 +498,22 @@ export function ModelSelector({
                 />
               </div>
 
+              {editor?.sources !== undefined && (
+                <div data-slot="model-selector-sources" className="model-selector__providers model-selector__sources"
+                  onKeyDown={(event) => {
+                    if (event.key === "Home" || event.key === "End") event.stopPropagation();
+                    if (event.key === "ArrowUp" || event.key === "ArrowDown") searchRef.current?.focus();
+                  }}>
+                  <RadioGroup className="model-selector__provider-options" value={editor.sources.value} aria-label={editor.sources.label}
+                    onValueChange={(next) => { if (typeof next === "string" && next !== editor.sources!.value) editor.sources!.onChange(next); }}>
+                    {editor.sources.options.map((option) => (
+                      <Radio.Root key={option.id} data-slot="model-selector-source-option" className="model-selector__provider-option" value={option.id}
+                        disabled={option.disabledReason !== undefined} title={option.disabledReason}>{option.label}</Radio.Root>
+                    ))}
+                  </RadioGroup>
+                </div>
+              )}
+
               {provides.length > 1 && editor?.catalog !== "stale" && (
                 <div
                   data-slot="model-selector-providers"
@@ -520,7 +562,8 @@ export function ModelSelector({
 
               {editor?.catalog === "stale" && <p className="model-selector__change-hint" role="status">The model list is out of date. Restart the agent before choosing a different model.</p>}
               {editor?.catalog === "loading" && <p className="model-selector__change-hint" role="status">Loading this agent’s models…</p>}
-              {editor?.catalog === "current" && models.every((model) => model.retained || model.unavailableReason || model.id === value) && <p className="model-selector__change-hint">No other models are available.</p>}
+              {editor?.status !== undefined ? <div className="model-selector__status" onKeyDown={(event) => { if (["Enter", " ", "Home", "End"].includes(event.key)) event.stopPropagation(); }}>{editor.status}</div>
+                : editor?.catalog === "current" && models.every((model) => model.retained || model.unavailableReason || model.id === value) && <p className="model-selector__change-hint">No other models are available.</p>}
               {/* One vertical scroller: stars sit above the model rows, outside the
                   cmdk listbox so their buttons are never nested in an option. */}
               <div ref={scrollRef} data-slot="model-selector-scroll" className="model-selector__scroll">
@@ -633,6 +676,14 @@ export function ModelSelector({
                     })}
                   </Command.Group>
                 ))}
+                {freeform !== undefined && (
+                  <Command.Group data-slot="model-selector-group" className="model-selector__group">
+                    <Command.Item data-slot="model-selector-item" className="model-selector__item" value={`freeform:${typed}`}
+                      onSelect={() => { freeform.onSelect(typed); closeSelector(); }}>
+                      <span className="model-selector__item-copy"><span className="model-selector__item-name">{freeform.label(typed)}</span></span>
+                    </Command.Item>
+                  </Command.Group>
+                )}
                 {showModelChangeHint && (
                   <p className="model-selector__change-hint">
                     Changing the model rebuilds context on the next reply. Effort{hasContextChoice ? " and context window" : ""} changes don&apos;t.
