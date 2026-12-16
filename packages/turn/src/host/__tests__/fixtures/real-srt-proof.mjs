@@ -12,8 +12,11 @@ import { createSandboxPolicy, createSrtSandboxEngine, failClosedSandboxPolicy, p
 import { monoSandboxImpl } from "../../../../dist/host/sandbox/implementation.js";
 
 const execFileAsync = promisify(execFile);
+// Fixed progress markers only. stdout is reserved for the final verdict.
+const phase = (name) => process.stderr.write(`srt-proof:${name}\n`);
 
 async function verifyProtectedState(base) {
+  phase("workspace");
   const workspace = join(base, "workspace");
   const privateRoot = join(workspace, ".mono-agent");
   const stateDir = join(privateRoot, "process-jobs");
@@ -41,6 +44,7 @@ async function verifyProtectedState(base) {
     [stateDir],
   );
   const engine = createSrtSandboxEngine();
+  phase("node-prepare");
   const prepared = await engine.prepareCommand({
     command: process.execPath,
     cwd: workspace,
@@ -72,6 +76,7 @@ async function verifyProtectedState(base) {
     ],
   }, policy);
   try {
+    phase("node-probe");
     const result = await execFileAsync(prepared.command, [...prepared.args], {
       cwd: prepared.cwd,
       env: { ...process.env, ...prepared.env },
@@ -82,6 +87,7 @@ async function verifyProtectedState(base) {
     assert.ok(!`${result.stdout}${result.stderr}`.includes("EXACT_PROCESS_JOB_SECRET"));
     assert.equal(await readFile(siblingOutput, "utf8"), "sibling-written");
     assert.equal(await readFile(secretPath, "utf8"), "EXACT_PROCESS_JOB_SECRET\n");
+    phase("node-cleanup");
   } finally {
     await prepared.cleanup?.();
   }
@@ -96,12 +102,14 @@ async function verifyProtectedState(base) {
     `cat '${siblingPath}'`,
     `printf bash-written > '${bashOutput}'`,
   ].join("\n"), { mode: 0o700 });
+  phase("bash-prepare");
   const bashPrepared = await engine.prepareCommand({
     command: "/bin/bash",
     cwd: workspace,
     args: ["--noprofile", "--norc", bashScript],
   }, policy);
   try {
+    phase("bash-probe");
     const result = await execFileAsync(bashPrepared.command, [...bashPrepared.args], {
       cwd: bashPrepared.cwd,
       env: { ...process.env, ...bashPrepared.env },
@@ -112,6 +120,7 @@ async function verifyProtectedState(base) {
     assert.ok(!`${result.stdout}${result.stderr}`.includes("EXACT_PROCESS_JOB_SECRET"));
     assert.equal(await readFile(bashOutput, "utf8"), "bash-written");
     assert.equal(await readFile(secretPath, "utf8"), "EXACT_PROCESS_JOB_SECRET\n");
+    phase("bash-cleanup");
   } finally {
     await bashPrepared.cleanup?.();
   }
@@ -125,9 +134,12 @@ async function verifyProtectedState(base) {
     sandboxEngine: engine,
     sandboxPolicy: policy,
   });
+  phase("host-read");
   const hostRead = await readToolImpl({ file_path: siblingPath }, { ctx });
   const attachmentRead = await readToolImpl({ file_path: attachmentPath }, { ctx });
+  phase("host-glob");
   const hostGlob = await globToolImpl({ pattern: "**/*", path: workspace }, { ctx });
+  phase("host-grep");
   const hostGreps = await Promise.all([
     "content",
     "files_with_matches",
@@ -139,12 +151,15 @@ async function verifyProtectedState(base) {
     ...(output_mode === undefined ? {} : { output_mode }),
   }, { ctx })));
   const hostToolOutput = join(workspace, "host-tool-output.txt");
+  phase("host-write");
   const hostWrite = await writeToolImpl({ file_path: hostToolOutput, content: "host-write" }, { ctx });
+  phase("host-edit");
   const hostEdit = await editToolImpl({
     file_path: hostToolOutput,
     old_string: "host-write",
     new_string: "host-edited",
   }, { ctx });
+  phase("host-check");
   assert.ok(hostRead.includes("sibling-readable"));
   assert.ok(attachmentRead.includes("attachment-readable"));
   assert.ok(!hostGlob.includes("process-jobs-secret"));
@@ -161,6 +176,7 @@ async function verifyProtectedState(base) {
   // The model can keep a background process racing a workspace symlink.
   // Host Read/Write/Edit therefore execute their actual open through SRT rather
   // than trusting the earlier lexical/realpath authorization result.
+  phase("symlink-race");
   const racePath = join(workspace, "race-link");
   symlinkSync(siblingPath, racePath);
   let toSecret = true;
@@ -188,15 +204,18 @@ async function verifyProtectedState(base) {
     clearInterval(swap);
     rmSync(racePath, { force: true });
   }
+  phase("integrity-check");
   assert.ok(!racedResults.join("\n").includes("EXACT_PROCESS_JOB_SECRET"));
   assert.equal(await readFile(secretPath, "utf8"), "EXACT_PROCESS_JOB_SECRET\n");
 }
 
 async function verifyOpenNetwork(base) {
+  phase("workspace");
   const workspace = join(base, "workspace");
   const secret = join(base, "sibling-secret.txt");
   await mkdir(workspace, { recursive: true });
   await writeFile(secret, "secret\n", { mode: 0o600 });
+  phase("loopback");
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/plain" });
     response.end("embed-ok");
@@ -235,6 +254,7 @@ async function verifyOpenNetwork(base) {
       "}else{run()}",
       "function run(){fetch('http://127.0.0.1:'+port+'/').then(r=>r.text()).then(t=>{process.exit(t==='embed-ok'?0:43)},()=>process.exit(44));}",
     ].join("");
+    phase("network-prepare");
     const prepared = await engine.prepareCommand({
       command: process.execPath,
       args: ["-e", script, secret, join(workspace, "out.txt"), String(address.port)],
@@ -242,10 +262,13 @@ async function verifyOpenNetwork(base) {
     }, policy);
     assert.equal(prepared.sandboxed, true);
     try {
+      phase("network-probe");
       await execFileAsync(prepared.command, [...prepared.args], { cwd: prepared.cwd, env: { ...process.env, ...prepared.env }, timeout: 120_000 });
+      phase("network-cleanup");
     } finally {
       await prepared.cleanup?.();
     }
+    phase("network-check");
     assert.equal(await readFile(join(workspace, "out.txt"), "utf8"), "written");
   } finally {
     server.close();
@@ -257,4 +280,5 @@ const proof = process.argv[2];
 if (proof === "protected-state") await verifyProtectedState(base);
 else if (proof === "open-network") await verifyOpenNetwork(base);
 else throw new Error("Unknown real SRT fixture proof.");
+phase("complete");
 console.log(JSON.stringify({ proof, result: "passed" }));

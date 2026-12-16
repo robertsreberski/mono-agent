@@ -16,11 +16,12 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import { openMemoryDb, type MemoryRecord } from "../../store/index.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { appendBullet, dailyFilePath } from "../daily.js";
 import {
@@ -275,30 +276,23 @@ describe("explicit memory forget coordinator", { timeout: 15_000 }, () => {
     expect(existsSync(transactionPath(fixture.root))).toBe(false);
   });
 
-  it("recovers both predecessor-phase root-rename crash layouts", async () => {
-    const first = await managedFixture();
-    const firstApplied = await applyExplicitMemoryForget(options(first));
-    publishCrashTransaction(first, firstApplied.backupPath, "restore-prepared");
-    renameSync(first.root, join(firstApplied.backupPath, "post-root"));
-    expect(resolveExplicitMemoryForgetRoot(first.root)).toBe(join(realpathSync(dirnameOf(first.root)), "memory"));
+  // Each crash layout owns an independent apply, root swap and recovery.
+  it.each(["restore-prepared", "root-quarantined"] as const)("recovers both predecessor-phase root-rename crash layouts: %s", async (phase) => {
+    const fixture = await managedFixture();
+    const applied = await applyExplicitMemoryForget(options(fixture));
+    publishCrashTransaction(fixture, applied.backupPath, phase);
+    renameSync(fixture.root, join(applied.backupPath, "post-root"));
+    if (phase === "restore-prepared") {
+      expect(resolveExplicitMemoryForgetRoot(fixture.root)).toBe(join(realpathSync(dirnameOf(fixture.root)), "memory"));
+    } else {
+      renameSync(join(applied.backupPath, "snapshot"), fixture.root);
+    }
     await expect(restoreExplicitMemoryForget({
-      root: first.root,
-      backupPath: firstApplied.backupPath,
-      expectedRootFingerprint: first.rootFingerprint,
+      root: fixture.root,
+      backupPath: applied.backupPath,
+      expectedRootFingerprint: fixture.rootFingerprint,
     })).resolves.toMatchObject({ status: "restored" });
-    expect(recordStatus(first.root, first.id)).toBe("open");
-
-    const second = await managedFixture();
-    const secondApplied = await applyExplicitMemoryForget(options(second));
-    publishCrashTransaction(second, secondApplied.backupPath, "root-quarantined");
-    renameSync(second.root, join(secondApplied.backupPath, "post-root"));
-    renameSync(join(secondApplied.backupPath, "snapshot"), second.root);
-    await expect(restoreExplicitMemoryForget({
-      root: second.root,
-      backupPath: secondApplied.backupPath,
-      expectedRootFingerprint: second.rootFingerprint,
-    })).resolves.toMatchObject({ status: "restored" });
-    expect(recordStatus(second.root, second.id)).toBe("open");
+    expect(recordStatus(fixture.root, fixture.id)).toBe("open");
   });
 
   it("binds restore to the actual root instead of an identical cross-root clone", async () => {
@@ -377,23 +371,29 @@ describe("explicit memory forget coordinator", { timeout: 15_000 }, () => {
   });
 });
 
-async function managedFixture(): Promise<{
-  root: string;
-  id: string;
-  text: string;
-  rootFingerprint: string;
-  sourceFingerprint: string;
-  planDigest: string;
-}> {
-  const parent = mkdtempSync(join(tmpdir(), "explicit-forget-"));
-  roots.push(parent);
-  const root = join(parent, "memory");
-  mkdirSync(root, { mode: 0o700 });
+// Build the initial generation once. Only copy a stopped root: all handles
+// are closed and no root-bound maintenance marker or backup exists yet.
+let seed: string;
+let initialization: Promise<void>;
+const id = "EXPLICIT-COORDINATOR";
+const text = "private explicit coordinator sentinel";
+// Give the fsynced rebuild the same 15 s bound it had inside each case.
+beforeAll(() => {
+  seed = mkdtempSync(join(tmpdir(), "explicit-forget-seed-"));
+  initialization = initializeSeed(seed);
+  return initialization;
+}, 15_000);
+afterAll(async () => {
+  if (!seed) return;
+  // Vitest reports setup failures but does not cancel a timed-out hook.
+  // Never remove the tree while the rebuild could still be writing to it.
+  await Promise.allSettled([initialization]);
+  rmSync(seed, { recursive: true, force: true });
+});
+
+async function initializeSeed(root: string) {
   initializeReplayProjection(root);
   const embeddings = fakeEmbeddings(DIM);
-  const db = openMemoryDb({ path: join(root, "memory.db"), embeddings, dim: DIM });
-  const id = "EXPLICIT-COORDINATOR";
-  const text = "private explicit coordinator sentinel";
   const bullet: Bullet = {
     id,
     type: "note",
@@ -417,10 +417,20 @@ async function managedFixture(): Promise<{
     tags: [],
     source: { file: relative(root, dailyFilePath(root, CREATED)) },
   };
-  await db.upsert(record);
-  db.checkpoint();
-  db.close();
+  const db = openMemoryDb({ path: join(root, "memory.db"), embeddings, dim: DIM });
+  try {
+    await db.upsert(record);
+    db.checkpoint();
+  } finally { db.close(); }
   await safeRebuildMemoryIndex({ root, tier: "bujo", embeddings, dim: DIM });
+}
+
+async function managedFixture() {
+  const parent = mkdtempSync(join(tmpdir(), "explicit-forget-"));
+  roots.push(parent);
+  const root = join(parent, "memory");
+  await cp(seed, root, { recursive: true, preserveTimestamps: true });
+  // Bind the plan to this copy, not the template's path or metadata.
   const canonical = realpathSync(root);
   return {
     root,

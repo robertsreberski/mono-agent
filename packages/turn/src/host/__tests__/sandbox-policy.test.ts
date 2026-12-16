@@ -52,8 +52,31 @@ afterEach(async () => {
 
 const realSrtFixture = fileURLToPath(new URL("./fixtures/real-srt-proof.mjs", import.meta.url));
 const REAL_SRT_PROOF_TIMEOUT_MS = 240_000;
-async function runSrtFixture(proof: "protected-state" | "open-network", { onTestFinished }: TestContext) {
-  const deadline = performance.now() + REAL_SRT_PROOF_TIMEOUT_MS;
+type SrtProof = "protected-state" | "open-network";
+const proofPhases = new Set([
+  "workspace", "node-prepare", "node-probe", "node-cleanup", "bash-prepare", "bash-probe", "bash-cleanup",
+  "host-read", "host-glob", "host-grep", "host-write", "host-edit", "host-check", "symlink-race", "integrity-check",
+  "loopback", "network-prepare", "network-probe", "network-cleanup", "network-check", "complete",
+]);
+
+// execFile errors can include the entire command, fixture paths and child
+// output. Only accept complete progress markers from the private child.
+function proofFailure(proof: SrtProof, fallback: "setup" | "startup" | "result", error: unknown) {
+  let phase: string = fallback;
+  if (error instanceof Error && "stderr" in error && typeof error.stderr === "string") {
+    for (const line of error.stderr.split("\n")) {
+      const marker = line.match(/^srt-proof:([a-z-]+)$/u)?.[1];
+      if (marker && proofPhases.has(marker)) phase = marker;
+    }
+  }
+  const terminated = error instanceof Error && "killed" in error && error.killed === true;
+  return new Error(`Real SRT ${proof} ${terminated ? "terminated" : "failed"} during ${phase}.`);
+}
+
+async function runSrtFixture(proof: SrtProof, { onTestFinished }: TestContext) {
+  // Leave the parent time to reap the child and report its last phase before
+  // Vitest's outer deadline replaces the diagnostic with a generic timeout.
+  const deadline = performance.now() + REAL_SRT_PROOF_TIMEOUT_MS - 5_000;
   const cancellation = new AbortController();
   let childClosed: Promise<void> | undefined;
   onTestFinished(async () => {
@@ -63,6 +86,7 @@ async function runSrtFixture(proof: "protected-state" | "open-network", { onTest
   });
   let scratch: string | undefined;
   let completed = false;
+  let phase: "setup" | "startup" | "result" = "setup";
   try {
     // Allocate from the inherited writable temp root, not the checkout. Only
     // the separate probe process gets a different cwd / relative TMPDIR.
@@ -75,6 +99,7 @@ async function runSrtFixture(proof: "protected-state" | "open-network", { onTest
     cancellation.signal.throwIfAborted();
     const remaining = Math.ceil(deadline - performance.now());
     if (remaining <= 0) throw new Error("Real SRT proof exhausted its deadline during setup.");
+    phase = "startup";
     const running = promisify(execFile)(process.execPath, [realSrtFixture, proof], {
       cwd: base,
       env: { ...process.env, TMPDIR: suppliedTmp === "." || deepPath ? "." : tempRoot },
@@ -86,11 +111,17 @@ async function runSrtFixture(proof: "protected-state" | "open-network", { onTest
     const { stdout } = await running;
     await childClosed;
     completed = true;
+    phase = "result";
     expect(JSON.parse(stdout.trim())).toEqual({ proof, result: "passed" });
+  } catch (error) {
+    throw proofFailure(proof, phase, error);
   } finally {
     // A timed-out process may not have reaped a nested SRT command. Do not
     // remove its isolated cwd from under it; the runner temp root owns it.
-    if (scratch && (!childClosed || completed)) await rm(scratch, { recursive: true, force: true });
+    if (scratch && (!childClosed || completed)) {
+      try { await rm(scratch, { recursive: true, force: true }); }
+      catch { throw new Error(`Real SRT ${proof} failed during scratch cleanup.`); }
+    }
   }
 }
 
@@ -532,6 +563,19 @@ describe("srt integration contract", () => {
     expect(filesystem.allowWrite).toEqual(["/workspace"]);
     expect(filesystem.denyRead).toEqual(["/", "/workspace/.mono-agent"]);
     expect(filesystem.denyWrite).toContain("/workspace/.mono-agent");
+  });
+
+  it("reports only the last recognized real SRT phase on child failure", () => {
+    const failure = Object.assign(new Error("untrusted command"), {
+      killed: true,
+      stdout: "untrusted output",
+      stderr: "srt-proof:node-prepare\nsrt-proof:symlink-race\nsrt-proof:unknown\nsrt-proof:host-edit extra\n",
+    });
+    const diagnostic = proofFailure("protected-state", "startup", failure);
+    expect(diagnostic.message).toBe("Real SRT protected-state terminated during symlink-race.");
+    expect(diagnostic.cause).toBeUndefined();
+    expect(proofFailure("open-network", "result", new Error("untrusted output")).message)
+      .toBe("Real SRT open-network failed during result.");
   });
 
   it.skipIf(process.platform !== "darwin" || !existsSync(managedSrtInstallRoot()))(

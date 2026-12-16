@@ -1,8 +1,8 @@
 import { projectSummary, projectCapture } from "./helpers.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type TestContext, vi } from "vitest";
 
 import { openMemoryDb, type MemoryRecord } from "../../store/index.js";
 import { MemorySearchError } from "../../search/index.js";
@@ -1013,26 +1013,36 @@ describe("BujoMemoryStore strict tiers and background Journal indexing", () => {
     expect(() => createBujoMemoryStore({ root, readOnly: true, dbPath: outsideDb })).toThrow(/escapes.*memory root/iu);
   });
 
-  it("returns before embeddings, coalesces 65 writes into 32-sized batches, and drains observably", async () => {
-    const root = tmpRoot();
-    const now = new Date("2026-02-01T10:00:00.000Z");
-    const calls: number[] = [];
-    let embeddingStarted!: () => void;
-    const firstEmbedding = new Promise<void>((resolve) => { embeddingStarted = resolve; });
-    let releaseEmbeddings!: () => void;
-    const embeddingsReleased = new Promise<void>((resolve) => { releaseEmbeddings = resolve; });
-    const embeddings: EmbeddingProvider = {
-      id: "deferred:64",
-      async embed(texts) {
-        calls.push(texts.length);
-        embeddingStarted();
-        await embeddingsReleased;
-        return texts.map(() => Array.from({ length: 64 }, (_, index) => index === 0 ? 1 : 0));
-      },
-    };
-    const store = createBujoMemoryStore({ root, tier: "journal", embeddings, dim: 64, clock: () => now });
-    let flushing: Promise<void> | undefined;
-    try {
+  describe("durable Journal burst", () => {
+    // Admission fsyncs each pending record and ledger commitment. Bound that
+    // setup independently from the background projection and vector drain.
+    async function admitBurst({ onTestFinished }: TestContext) {
+      const root = tmpRoot();
+      const now = new Date("2026-02-01T10:00:00.000Z");
+      const calls: number[] = [];
+      let embeddingStarted!: () => void;
+      const firstEmbedding = new Promise<void>((resolve) => { embeddingStarted = resolve; });
+      let releaseEmbeddings!: () => void;
+      const embeddingsReleased = new Promise<void>((resolve) => { releaseEmbeddings = resolve; });
+      const embeddings: EmbeddingProvider = {
+        id: "deferred:64",
+        async embed(texts) {
+          calls.push(texts.length);
+          embeddingStarted();
+          await embeddingsReleased;
+          return texts.map(() => Array.from({ length: 64 }, (_, index) => index === 0 ? 1 : 0));
+        },
+      };
+      const store = createBujoMemoryStore({ root, tier: "journal", embeddings, dim: 64, clock: () => now });
+      // Register before the first admission: a rejected or timed-out hook
+      // must unblock the provider too, even if the test body never starts.
+      // After an admission timeout, close may still have the entire burst
+      // to project. Give just this cleanup the same bound as the drain test.
+      onTestFinished(async () => {
+        releaseEmbeddings();
+        await store.close();
+        rmSync(root, { recursive: true, force: true });
+      }, 30_000);
       const writes = await Promise.all(Array.from({ length: 65 }, (_, index) => store.persistCompletedTurn({
         runId: `journal-turn-${index}`,
         conversationId: `c-${index}`,
@@ -1040,21 +1050,34 @@ describe("BujoMemoryStore strict tiers and background Journal indexing", () => {
       })));
       expect(calls).toEqual([]);
       expect(writes.every((write) => write.bytesWritten > 0)).toBe(true);
+      return { store, root, now, calls, firstEmbedding, releaseEmbeddings };
+    }
+
+    let burst: Awaited<ReturnType<typeof admitBurst>>;
+    beforeEach(async (context) => { burst = await admitBurst(context); }, 20_000);
+
+    it("returns before embeddings, coalesces 65 writes into 32-sized batches, and drains observably", async () => {
+      const { store, root, now, calls, firstEmbedding, releaseEmbeddings } = burst;
       // All 65 writes share one intake queue. Observe its projection once, not
       // with one polling loop (and one snapshot read) per admitted summary.
-      await vi.waitFor(() => expect(store.queueSnapshot().intake).toMatchObject({ pending: 0, dead: 0 }), { timeout: 20_000 });
+      await vi.waitFor(() => expect(store.queueSnapshot().intake).toMatchObject({ pending: 0, dead: 0, resolved: 65 }), { timeout: 20_000 });
       // Indexing may already have started. Keep the provider gated while
       // checking that every admission reached the canonical daily file.
       expect(parseDailyFile(readFileSync(dailyFilePath(root, now), "utf8")).bullets).toHaveLength(65);
 
-      flushing = store.flush();
-      // Synchronize with the provider invocation, rather than spending a fixed
-      // number of event-loop turns polling for each batch under filesystem load.
-      await Promise.race([firstEmbedding, flushing.then(() => {
-        throw new Error("Journal flush completed before calling the embedding provider");
-      })]);
-      releaseEmbeddings();
-      await flushing;
+      const flushing = store.flush();
+      try {
+        // Synchronize with the provider invocation, rather than spending a fixed
+        // number of event-loop turns polling for each batch under filesystem load.
+        await Promise.race([firstEmbedding, flushing.then(() => {
+          throw new Error("Journal flush completed before calling the embedding provider");
+        })]);
+        expect(calls).toEqual([32]);
+        expect(store.queueSnapshot().index).toMatchObject({ queued: 33, inFlight: 32, completed: 0 });
+      } finally {
+        releaseEmbeddings();
+        await flushing;
+      }
       expect(calls).toEqual([32, 32, 1]);
       expect(store.queueSnapshot().index).toMatchObject({
         queued: 0,
@@ -1064,10 +1087,7 @@ describe("BujoMemoryStore strict tiers and background Journal indexing", () => {
         highWaterItems: 65,
         coalesced: 0,
       });
-    } finally {
-      releaseEmbeddings();
-      try { await flushing; } finally { await store.close(); }
-    }
+    });
   });
 
   it("keeps the final Journal queue snapshot readable after close", async () => {
