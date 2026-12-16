@@ -240,7 +240,7 @@ describe("the agent-started Browser's command", () => {
   }
 
   /** Arms one neutral request, declares its Browser, and calls it once. */
-  async function callBrowser(steps: string[], options: { readonly browserCommand?: string; readonly browserCli: Partial<BrowserCliOptions>; readonly refuse?: string; readonly call?: boolean }) {
+  async function callBrowser(steps: string[], options: { readonly browserCommand?: string; readonly browserCli: Partial<BrowserCliOptions>; readonly refuse?: string; readonly call?: boolean; readonly args?: Record<string, unknown> }) {
     const metadata = metadataFor();
     const extension = createAgentEntryRuntimeExtension({ sourceId: scope.sourceId, config, policy: config.tools, workspace: dir,
       ...(options.browserCommand === undefined ? {} : { browserCommand: options.browserCommand }), browserCli: options.browserCli });
@@ -256,7 +256,7 @@ describe("the agent-started Browser's command", () => {
         const client = new Client({ name: "agent-entry-test", version: "1" });
         try {
           await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
-          const result = await client.callTool({ name: "Browser", arguments: { action: "snapshot", browser: "isolated" } });
+          const result = await client.callTool({ name: "Browser", arguments: options.args ?? { action: "snapshot", browser: "isolated" } });
           return JSON.parse((result.content as Array<{ text: string }>)[0]!.text) as unknown;
         } finally { await client.close(); }
       } finally { await bound.cleanup?.(); }
@@ -317,6 +317,20 @@ describe("the agent-started Browser's command", () => {
     await callBrowser(steps, { browserCli, call: false });
     expect(bundled).not.toHaveBeenCalled();
     expect(steps).toEqual(["claim"]);
+  });
+
+  it("accepts a display-only description on any action and still refuses an invalid step before starting anything", async () => {
+    const steps: string[] = [];
+    const { browserCli } = await ownCopy(steps);
+    vi.spyOn(BrowserCliSession, "checkVersion").mockResolvedValue({ state: "failed" });
+    // Through the agent-entry schema and its validation: the start proceeds as without one.
+    expect(await callBrowser(steps, { browserCli, args: { action: "snapshot", browser: "isolated", description: "Reading the delivery options" } }))
+      .toMatchObject({ error: "browser_unavailable" });
+    expect(steps).toContain("activate:browser");
+    steps.length = 0;
+    expect(await callBrowser(steps, { browserCli, args: { action: "click", browser: "isolated", description: "Choosing express delivery" } }))
+      .toMatchObject({ error: "invalid_browser_action" });
+    expect(steps).not.toContain("activate:browser");
   });
 
   it("uses the default selection for an omitted command, only after the console allowed the start", async () => {

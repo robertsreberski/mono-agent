@@ -199,11 +199,13 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
       const result = await client.callTool({ name: "Browser", arguments: args });
       const structured = result.structuredContent as Record<string, unknown>;
       log.push({ step: `Browser ${String(args.action)}${args.browser === "isolated" ? " (isolated)" : ""}`, ok: structured.ok, summary: structured.summary, error: structured.error });
+      // A display-only description never comes back in the answer.
+      if (typeof args.description === "string") expect(JSON.stringify(result)).not.toContain(args.description);
       return { result, structured, text: ((result.content as Array<{ type: string; text?: string }>).find((part) => part.type === "text")?.text ?? "") };
     };
     try {
       const tabsBefore = await extension.tabCount();
-      const opened = await browse(a, { action: "open", url: `${siteUrl}/form` });
+      const opened = await browse(a, { action: "open", url: `${siteUrl}/form`, description: "Opening the fictional purpose marker" });
       expect(opened.structured).toMatchObject({ schema: 1, browser: "shared", action: "open", ok: true, summary: "Opened “Example Shop checkout”",
         tab: { targetId: expect.any(String), title: "Example Shop checkout", host: "127.0.0.1" } });
       const snapshot = await browse(a, { action: "snapshot" });
@@ -211,13 +213,15 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
       let latest = snapshot.text;
       const ref = (name: string): string => `@${[...latest.matchAll(/(?:textbox|combobox|button) "([^"]*)"[^\n]*?ref=(e\d+)/gu)].find((match) => match[1]!.trim() === name)?.[2] ?? "missing"}`;
       // A flag-looking value is only ever text.
-      expect((await browse(a, { action: "fill", ref: ref("Email"), text: "--session elsewhere" })).structured).toMatchObject({ ok: true, summary: "Filled “Email”" });
+      expect((await browse(a, { action: "fill", ref: ref("Email"), text: "--session elsewhere", description: "Entering the fictional purpose marker" })).structured).toMatchObject({ ok: true, summary: "Filled “Email”" });
       expect((await browse(a, { action: "fill", ref: ref("Password"), text: "not-a-real-password" })).structured).toMatchObject({ ok: false, error: { code: "password_field_requires_user" } });
       expect((await browse(a, { action: "select", ref: ref("Delivery"), values: ["Express"] })).structured).toMatchObject({ ok: true, summary: "Selected an option in “Delivery”" });
       const after = await browse(a, { action: "snapshot" });
       latest = after.text;
       expect(after.text).toContain("--session elsewhere");
       expect(after.text).not.toContain("not-a-real-password");
+      // The real page never received a description, only the typed value.
+      expect(after.text).not.toContain("purpose marker");
       expect((await browse(a, { action: "click", ref: ref("Continue") })).structured).toMatchObject({ ok: true, summary: "Clicked “Continue”" });
       // The turn's commands open and drive another tab of the same group: the
       // Browser tool's own tab stays its own, and it keeps acting there.
@@ -241,7 +245,7 @@ describe.skipIf(!enabled)("shared Chrome through the app-side turn path (opt-in 
       expect(await extension.tabCount()).toBe(tabsBefore + 3);
 
       // Isolated only when asked; never the user's Chrome.
-      const isolated = await browse(separate, { action: "open", url: `${siteUrl}/form-isolated`, browser: "isolated" });
+      const isolated = await browse(separate, { action: "open", url: `${siteUrl}/form-isolated`, browser: "isolated", description: "Checking the fictional purpose marker" });
       expect(isolated.structured).toMatchObject({ browser: "isolated", ok: true, tab: { title: "Example Shop checkout", host: "127.0.0.1" } });
       expect(isolated.structured.tab).not.toHaveProperty("targetId");
       expect(await extension.tabCount()).toBe(tabsBefore + 3);

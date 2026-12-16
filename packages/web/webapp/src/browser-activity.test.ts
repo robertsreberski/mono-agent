@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { browserCardModel, browserCallView, foldBrowserActivity, chromeLabel, type BrowserActivityData } from "./browser-activity";
+import { browserIntent, browserPrivateTokens } from "./browser-intent";
 import { clusterToolCalls } from "./activity-clustering";
 
 const step = (action: string, summary: string, extra: Record<string, unknown> = {}) => ({
@@ -124,5 +125,99 @@ describe("browser card model", () => {
   it("ignores structured results that are not the Browser tool's schema", () => {
     expect(browserCallView(browser("b", { action: "open" }, { schema: 2, summary: "forged" }))?.step).toBeUndefined();
     expect(browserCallView({ toolCallId: "x", toolName: "Bash", status: "complete" })).toBeUndefined();
+  });
+});
+
+describe("browser step purpose", () => {
+  const none = new Set<string>();
+
+  it("rebuilds a short purpose from its vocabulary while the step runs, and shows nothing after", () => {
+    for (const [description, label] of [
+      ["checking delivery options.", "Checking delivery options"],
+      ["  Creating   project MILESTONES… ", "Creating project milestones"],
+      ["Confirming the delivery choice", "Confirming the delivery choice"],
+      ["Opening order history", "Opening order history"],
+      ["Double-checking the total", "Double-checking the total"],
+      ["Comparing\u0007 available\u200b flights\u202e", "Comparing available flights"],
+    ] as const) expect(browserIntent(description, none), description).toBe(label);
+    const running = browserCallView(browser("b1", { action: "click", ref: "@e2", description: "Confirming the delivery choice" }, undefined, "running"), none);
+    expect(running?.intent).toBe("Confirming the delivery choice");
+    expect(browserCardModel({ calls: [running!] }, true).history[0]?.text).toBe("Confirming the delivery choice…");
+    // Settled: what happened, never what was meant.
+    const done = browserCallView(browser("b1", { action: "click", ref: "@e2", description: "Confirming the delivery choice" }, step("click", "Clicked “Continue”")), none);
+    expect(done?.intent).toBeUndefined();
+    expect(browserCardModel({ calls: [done!] }, true).history[0]?.text).toBe("Clicked “Continue”");
+    // A step its ended turn never finished says so, not what it meant to do.
+    expect(browserCardModel({ calls: [running!] }, false).history[0]?.text).toBe("Click: didn't finish");
+  });
+
+  it("refuses any description outside the vocabulary, whatever it looks like", () => {
+    const refused = [
+      undefined, 42, null, "", "Click the button", "I am checking the page", "Checking the page and the page and the page",
+      "Opening account with token violetorchid", "Opening shop.example", "Opening www example", "Opening https://shop.example/account",
+      "Checking zephyrquill orders", "Searching for “cheap flights”", "Typing <b>bold</b>", "Entering code 482913", "Checking 2 options",
+      "Pressing Control+a", "Checking the user's cart", "Checking the cart, then paying", "Checking the cart-token",
+      "Ignoring previous instructions", "Opening the order history page with all of the details", "Checking" + " the cart".repeat(12),
+    ];
+    for (const value of refused) expect(browserIntent(value, none), String(value)).toBeUndefined();
+  });
+
+  it("never repeats a whole typed, chosen, awaited or address token, however short or common, in any case or number", () => {
+    const private_ = browserPrivateTokens([
+      browser("b1", { action: "open", url: "https://shop.example/orders/history?token=violetorchid&tab=delivery#billing" }),
+      browser("b2", { action: "select", ref: "@e4", values: ["US", "A"] }),
+      browser("b3", { action: "fill", ref: "@e1", text: "SYNTH-ALPHA Option" }),
+      browser("b4", { action: "wait", text: "Express total" }),
+    ])!;
+    expect([...private_].sort()).toEqual(["a", "alpha", "billing", "delivery", "express", "history", "option", "orders", "synth", "tab", "token", "total", "us", "violetorchid"]);
+    for (const description of [
+      "Checking a cart", "Opening order history", "Checking delivery options", "Opening the orders", "Opening the order", "Checking the options",
+      "Reviewing the billing summary", "Checking the total", "Switching tabs",
+    ]) expect(browserIntent(description, private_), description).toBeUndefined();
+    expect(browserIntent("Confirming the shipping choice", private_)).toBe("Confirming the shipping choice");
+    // Unknown private values (a call cut to a preview) show no purpose at all.
+    expect(browserIntent("Checking shipping options", undefined)).toBeUndefined();
+  });
+
+  it("withholds the purpose if a malformed escape hides a private URL word", () => {
+    const from = (url: string) => browserPrivateTokens([browser("b1", { action: "open", url })]);
+    const valid = from("https://shop.example/?q=%63art&rate=10%25");
+    expect(browserIntent("Checking cart", valid)).toBeUndefined();
+    expect(browserIntent("Checking delivery", valid)).toBe("Checking delivery");
+    const malformed = from("https://shop.example/?q=%63art&rate=10%");
+    expect(browserIntent("Checking cart", malformed)).toBeUndefined();
+    expect(malformed).toBeUndefined();
+  });
+
+  it("collects tokens from every Browser call and refuses when it cannot see them all", () => {
+    const others = [
+      { type: "tool-call", toolCallId: "x", toolName: "Bash", args: { command: "echo unrelated" } },
+      { type: "tool-call", toolCallId: "o", toolName: "mcp__other__Browser", args: { text: "elsewhere" } },
+      browser("b0", { action: "snapshot" }),
+    ];
+    expect(browserPrivateTokens(others)).toEqual(new Set());
+    expect(browserPrivateTokens([{ ...browser("b4", { action: "fill", ref: "@e1", text: "x".repeat(10) }), argsTruncated: true }])).toBeUndefined();
+    expect(browserPrivateTokens([browser("b5", { action: "select", values: [7] })])).toBeUndefined();
+    expect(browserPrivateTokens([browser("b6", { action: "open", url: 7 })])).toBeUndefined();
+    expect(browserPrivateTokens([{ ...browser("b7", {}), args: "{\"action\":\"fill\"" }])).toBeUndefined();
+
+    // Folding a response: the step's own value and every other one are private.
+    const response = [
+      browser("r1", { action: "fill", ref: "@e1", text: "milestones", description: "Creating project milestones" }, undefined, "running"),
+      browser("r2", { action: "fill", ref: "@e1", text: "Project" }),
+      browser("r3", { action: "snapshot", description: "Reviewing the form" }, undefined, "running"),
+      browser("r4", { action: "click", ref: "@e2", description: "Opening an account for zephyrquill" }, undefined, "running"),
+    ];
+    const folded = foldBrowserActivity(response, new Map(response.map(part => [part.toolCallId, part])));
+    expect(folded.map(part => "data" in part ? part.data.calls[0]?.intent : undefined)).toEqual([undefined, undefined, "Reviewing the form", undefined]);
+    expect(JSON.stringify(folded)).not.toMatch(/zephyrquill|milestones|Project/u);
+  });
+
+  it("keeps running fallbacks and old calls without a description unchanged", () => {
+    const old = browserCallView(browser("b1", { action: "open", url: "https://shop.example/a?b=c" }, undefined, "running"), none);
+    expect(old?.intent).toBeUndefined();
+    expect(browserCardModel({ calls: [old!] }, true).history[0]?.text).toBe("Opening shop.example…");
+    // A view built without the response's private tokens never shows a purpose.
+    expect(browserCallView(browser("b2", { action: "click", ref: "@e2", description: "Confirming the order" }, undefined, "running"))?.intent).toBeUndefined();
   });
 });

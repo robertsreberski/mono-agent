@@ -66,14 +66,19 @@ export const failedLabel = (failedCount: number, clustered: boolean): string | u
 
 /**
  * One row for every activity entry. A single call, a `Read ×4` cluster, a
- * thought, a subagent delegation, and a background job are the same shape —
- * only the leading glyph and what expanding reveals differ. Keeping them
- * identical is what makes a long Activity log scannable.
+ * thought, a subagent delegation, a background job and a browser step are
+ * the same shape — only the leading glyph and what expanding reveals differ.
+ * Keeping them identical is what makes a long Activity log scannable.
+ *
+ * A row with nothing more to reveal is not a disclosure: it renders as a
+ * plain line, with no chevron and nothing to focus, and keeps the chevron's
+ * room so its duration lines up with the rows around it.
  */
 export function ActivityRow({
   variant = "tool",
   jobIcon = "terminal",
   status = "complete",
+  identity,
   label,
   summary,
   failed,
@@ -86,9 +91,12 @@ export function ActivityRow({
 }: {
   /** `job` is a tool run detached into the background: terminal glyph and accented chrome distinguish it from tool rows. */
   readonly jobIcon?: "terminal" | "agent";
-  readonly variant?: "tool" | "thinking" | "subagent" | "job";
+  /** `browser` is a Browser step: a quiet globe glyph, and its readable action as the label. */
+  readonly variant?: "tool" | "thinking" | "subagent" | "job" | "browser";
   readonly status?: ActivityStatus;
-  readonly label?: string;
+  /** What the row is, for assistive technology, when the visible label is the action rather than the tool. */
+  readonly identity?: string;
+  readonly label?: ReactNode;
   readonly summary?: string;
   readonly failed?: string;
   /** A string for a settled figure, or a node such as `ActivityElapsed` that keeps ticking. */
@@ -104,8 +112,45 @@ export function ActivityRow({
   readonly onToggle?: (open: boolean) => void;
   /** Accessible name for the disclosure; rows without one are named by their contents. */
   readonly ariaLabel?: string;
-  readonly children: ReactNode;
+  /** What expanding reveals. Omit it (or pass nothing) for a row with nothing more to show. */
+  readonly children?: ReactNode;
 }) {
+  const expandable = children !== undefined && children !== null && children !== false;
+  const tags = <>
+    {badge !== undefined && <span className="activity-row-badge">{badge}</span>}
+    {failed !== undefined && <span className="failed-tag">{failed}</span>}
+  </>;
+  const meta = <>
+    {/* A browser step keeps its tags together, so a phone can move them under the outcome. */}
+    {variant === "browser" ? (badge !== undefined || failed !== undefined) && <span className="activity-row-tags">{tags}</span> : tags}
+    {duration !== undefined && <span className="activity-row-time">{duration}</span>}
+  </>;
+  const line = <>
+    <span className="activity-row-glyph">
+      {variant === "tool" && <i className="activity-dot" />}
+      {variant === "job" && <Icon className="activity-job-icon" name={jobIcon} size={14} />}
+      {variant === "thinking" && <Icon name="bulb" size={14} />}
+      {variant === "subagent" && <Icon name="agent" size={14} />}
+      {variant === "browser" && <Icon name="globe" size={13} />}
+    </span>
+    {label !== undefined && <strong className="activity-row-label">
+      {identity !== undefined && <span className="sr-only">{`${identity}: `}</span>}
+      {label}
+    </strong>}
+    {/* The summary claims the flexible column even when there's no preview. */}
+    <span className="activity-row-summary">{summary}</span>
+    {variant === "subagent" ? <span className="activity-row-meta">{meta}</span> : meta}
+    {expandable
+      ? <Icon className="activity-row-chevron" name="chevron-down" size={13} />
+      : <span className="activity-row-chevron" aria-hidden="true" />}
+  </>;
+  if (!expandable) {
+    return (
+      <div className={`activity-row is-${variant} is-${status} is-static`}>
+        <div className="activity-row-line">{line}</div>
+      </div>
+    );
+  }
   return (
     <details
       className={`activity-row is-${variant} is-${status}`}
@@ -118,27 +163,7 @@ export function ActivityRow({
           onToggle(!open);
         }}
       >
-        <span className="activity-row-glyph">
-          {variant === "tool" && <i className="activity-dot" />}
-          {variant === "job" && <Icon className="activity-job-icon" name={jobIcon} size={14} />}
-          {variant === "thinking" && <Icon name="bulb" size={14} />}
-          {variant === "subagent" && <Icon name="agent" size={14} />}
-        </span>
-        {label !== undefined && <strong className="activity-row-label">{label}</strong>}
-        {/* The summary claims the flexible column even when there's no preview. */}
-        <span className="activity-row-summary">{summary}</span>
-        {variant === "subagent" ? (
-          <span className="activity-row-meta">
-            {badge !== undefined && <span className="activity-row-badge">{badge}</span>}
-            {failed !== undefined && <span className="failed-tag">{failed}</span>}
-            {duration !== undefined && <span className="activity-row-time">{duration}</span>}
-          </span>
-        ) : <>
-          {badge !== undefined && <span className="activity-row-badge">{badge}</span>}
-          {failed !== undefined && <span className="failed-tag">{failed}</span>}
-          {duration !== undefined && <span className="activity-row-time">{duration}</span>}
-        </>}
-        <Icon className="activity-row-chevron" name="chevron-down" size={13} />
+        {line}
       </summary>
       {children}
     </details>

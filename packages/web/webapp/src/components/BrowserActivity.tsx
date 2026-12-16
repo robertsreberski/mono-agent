@@ -7,6 +7,7 @@ import {
   browserCardModel, browserLabel, browserHost, browserCallView, chromeLabel,
   type BrowserActivityData, type BrowserCallView,
 } from "../browser-activity";
+import { browserPrivateTokens } from "../browser-intent";
 import { useConsoleStore } from "../console-store";
 import type { AgentAccess, ThreadSummary, ThreadDetail as ChatDetail } from "../types";
 import { isSidePanelEmbed } from "../extension-bridge";
@@ -193,12 +194,12 @@ function LivePanel({ threadId, read, status, canFocus }: {
           {tabs.map((tab) => {
             const name = browserLabel(tab.title) || browserHost(tab.host) || "Untitled tab";
             return (
-              <li key={tab.targetId} className={tab.active ? "is-active" : undefined}>
+              <li key={tab.targetId} className={tab.active ? "is-active" : undefined} aria-current={tab.active ? "true" : undefined}>
                 <span className="browser-tab-title">{name}</span>
                 <span className="browser-tab-meta">
                   {tab.host.length > 0 && <span>{browserHost(tab.host)}</span>}
                   <span className="browser-tag">{tab.origin === "user" ? "Shared by you" : "Agent"}</span>
-                  {tab.active && <span className="browser-tag">Current</span>}
+                  {tab.active && <span className="browser-tag is-current">Current</span>}
                   {detail?.handoff?.targetId === tab.targetId && <span className="browser-tag is-you">Needs you</span>}
                   {tab.userDriving && <span className="browser-tag is-you">You're driving</span>}
                 </span>
@@ -225,14 +226,16 @@ function sessionCalls(thread: ThreadSummary, detail: ChatDetail | null): Browser
   const messages = detail.messages;
   const turn = thread.runState.id ?? (thread.runState.status !== "running" ? messages.at(-1)?.turnId : undefined);
   if (!turn) return [];
+  const own = messages.filter(message => message.role === "assistant" && message.turnId === turn && message.threadId === thread.id);
+  // A purpose may repeat nothing typed, chosen or addressed in the response.
+  const private_ = browserPrivateTokens(own.flatMap(message => message.parts.filter(part => part.type === "tool-call")));
   const calls: BrowserCallView[] = [];
-  for (let i = messages.length - 1; i >= 0 && calls.length < 24; i--) {
-    const message = messages[i]!;
-    if (message.role !== "assistant" || message.turnId !== turn || message.threadId !== thread.id) continue;
+  for (let i = own.length - 1; i >= 0 && calls.length < 24; i--) {
+    const message = own[i]!;
     for (let j = message.parts.length - 1; j >= 0 && calls.length < 24; j--) {
       const part = message.parts[j]!;
       if (part.type !== "tool-call") continue;
-      const call = browserCallView(part);
+      const call = browserCallView(part, private_);
       if (call) calls.push(call);
     }
   }
@@ -340,15 +343,18 @@ function SessionCard({ view, feed, live, stop, openSettings }: Settings & {
       setProblem(undefined);
       void stop().catch(() => setProblem("Couldn’t confirm the stop. Try again or stop the response.")).finally(() => setStopping(false));
     }}>{stopping ? "Stopping…" : "Stop"}</button>;
-  const details = <>
-    {summary && <p className="browser-note">{summary}</p>}
+  // The summary appears once per surface: under the header while it matters,
+  // otherwise in the details. The phone sheet covers the card, so it repeats it.
+  const headed = !!summary && (!!handoff || active || !!end || state === "You're driving" || !live);
+  const details = (sheet: boolean) => <>
+    {summary && (sheet || !headed) && <p className="browser-note">{summary}</p>}
     {reachable && <LivePanel key={JSON.stringify(tabs.map(t => [t.targetId, t.active]))} threadId={threadId} read={read} status={status} canFocus={canFocus} />}
     {!shared && <p className="browser-note">Separate browser on the agent’s computer. Closes when this response ends.</p>}
     {live && feed.failed && shared && <button className="browser-link" onClick={feed.retry}>Retry Chrome status</button>}
     {openSettings && shared && <button type="button" className="browser-link" onClick={() => { close(); openSettings(); }}>Chrome settings</button>}
   </>;
   const tone = handoff ? "needs-you" : state === "You're driving" ? "you-driving" : end || state === "Disconnected" ? "disconnected" : active ? "working" : "quiet";
-  return <section className={`browser-card is-${tone}`} aria-label="Browser session">
+  return <section className={`browser-card is-${tone}${open && !narrow ? " is-open" : ""}`} aria-label="Browser session">
     <div className="browser-card-head">
       <button type="button" className="browser-toggle" aria-label={`${where}: details`} aria-expanded={open} aria-haspopup={narrow ? "dialog" : undefined} onClick={() => setOpen(!open)}>
         <Icon name="globe" size={16} className="browser-card-icon" />
@@ -359,38 +365,52 @@ function SessionCard({ view, feed, live, stop, openSettings }: Settings & {
       </button>
       {!(open && narrow) && stopButton}
     </div>
-    {summary && (handoff || active || end || state === "You're driving" || !live) && <div className="browser-summary">{summary}</div>}
+    {headed && <div className="browser-summary">{summary}</div>}
     {!(open && narrow) && controls}
-    {open && !narrow && <div className="browser-details">{details}</div>}
+    {open && !narrow && <div className="browser-details">{details(false)}</div>}
     {open && narrow && createPortal(<div className="browser-sheet-backdrop" onClick={close}>
       <div ref={sheetRef} className="browser-sheet" role="dialog" aria-modal="true" aria-labelledby={sheetTitleId} tabIndex={-1} onClick={event => event.stopPropagation()}>
         <header className="browser-sheet-head">
           <strong id={sheetTitleId}>{where}: details</strong>{stopButton}
           <button type="button" className="icon-button" aria-label="Close details" onClick={close}><Icon name="close" size={16} /></button>
         </header>
-        {controls}{details}
+        {controls}{details(true)}
       </div>
     </div>, document.body)}
   </section>;
 }
 
-/** No controls or raw tool payloads in the transcript. */
+/** Steps that move somewhere: where they went is worth a quiet mention. */
+const NAVIGATION = new Set(["open", "tab_new", "tab_select", "back", "forward", "reload"]);
+
+/**
+ * One Browser step in Activity, led by what it did ("Clicked “Continue”"),
+ * never by a repeated tool or browser name. No controls or raw tool payloads
+ * in the transcript, and nothing to expand: the whole outcome is on the line,
+ * and a long one wraps rather than hiding behind a larger copy of itself.
+ * The tool's name stays available to assistive technology.
+ */
 export function BrowserActivityPart({ data }: DataMessagePartProps) {
   const running = useAuiState(state => state.message.status?.type === "running");
   const call = asData(data).calls[0];
   if (!call) return null;
   const item = browserCardModel({ calls: [call] }, running).history[0]!;
-  const mode = item.mode === "isolated" ? "Isolated" : "Chrome";
   const interrupted = !running && call.status === "running";
   const failed = interrupted || item.state === "failed" || call.status === "failed";
-  const summary = `${mode} · ${item.text}`;
-  return <ActivityRow label={call.tool} summary={summary} ariaLabel={`${call.tool}: ${summary}`}
-    status={failed ? "failed" : item.state === "done" ? "complete" : "running"}
+  const status = failed ? "failed" : item.state === "done" ? "complete" : "running";
+  // Where a navigation went, unless the action already says it.
+  const host = NAVIGATION.has(call.step?.action ?? call.action ?? "")
+    ? browserHost(call.step?.ok ? call.step.tab?.host ?? "" : item.state === "running" ? call.host ?? "" : "") : "";
+  // The failed or interrupted tag already says how a step without an outcome ended.
+  const text = failed && item.action !== undefined ? item.action : item.text;
+  const place = host.length > 0 && !text.includes(host) ? host : undefined;
+  const tags = [
+    ...(item.mode === "isolated" ? [<span key="isolated" className="activity-row-tag" title="Isolated browser, without your sign-ins">Isolated</span>] : []),
+    ...(item.agentScreenshot ? [<span key="image" className="activity-row-tag" title="The agent's screenshot is kept in this conversation">Image kept</span>] : []),
+  ];
+  return <ActivityRow variant="browser" status={status} identity={call.tool}
+    label={<>{text}{place && <span className="activity-row-place">{place}</span>}</>}
     failed={interrupted ? "interrupted" : failed ? "failed" : undefined}
-    badge={item.agentScreenshot ? <span className="browser-tag">Image kept</span> : undefined}
-    duration={call.executionMs === undefined ? undefined : formatToolDuration(call.executionMs)}>
-    <div className="activity-payload is-indented">{summary}{call.step?.tab?.host && ` · ${call.step.tab.host}`}
-      {item.agentScreenshot && <p>Agent screenshot kept in this conversation.</p>}
-    </div>
-  </ActivityRow>;
+    badge={tags.length > 0 ? tags : undefined}
+    duration={call.executionMs === undefined ? undefined : formatToolDuration(call.executionMs)} />;
 }

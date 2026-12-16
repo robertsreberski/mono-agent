@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Show web chat Browser steps as a quieter activity feed: each row leads with
+  its outcome, such as **Clicked “Continue”**, and the Chrome session card has
+  a flat tab list with its summary shown once.
+- Let the agent give any `Browser` action an optional short `description`.
+  While the step runs, the console shows it only if it is a plain phrase from
+  a fixed vocabulary and repeats no word typed, chosen, waited for or in an
+  address's path or query in that response; otherwise the action's verb. It is never sent to the browser.
+
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.

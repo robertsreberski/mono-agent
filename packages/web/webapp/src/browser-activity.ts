@@ -1,4 +1,5 @@
 import { sharedBrowserToolKind, type SharedBrowserToolKind } from "../../src/browser-tools.js";
+import { browserIntent, browserPrivateTokens } from "./browser-intent";
 
 /**
  * Safe browser data for individual Activity rows and the chat session card.
@@ -8,7 +9,9 @@ import { sharedBrowserToolKind, type SharedBrowserToolKind } from "../../src/bro
  * reason and outcome, BrowserStatus. Bash `agent-browser` calls are never
  * parsed into steps; they stay ordinary rows. Typed text never enters these
  * values: arguments are reduced to the action and its target kind before the
- * card sees them.
+ * card sees them. A Browser call's optional `description` is never shown as
+ * written: while the step runs, {@link browserIntent} may rebuild a purpose
+ * from a fixed vocabulary.
  */
 
 export type BrowserCallStatus = "running" | "complete" | "failed";
@@ -25,6 +28,8 @@ export interface BrowserCallView {
   readonly browser?: BrowserMode;
   /** Browser open/tab_new: the host it is going to, while running. */
   readonly host?: string;
+  /** Browser, while running: the agent's stated purpose, when it passed {@link browserIntent}. */
+  readonly intent?: string;
   /** BrowserHandoff: the agent's request to the user, whole. */
   readonly reason?: string;
   /** BrowserHandoff: the tab the request is about, when the agent named one. */
@@ -113,11 +118,15 @@ function handoffOutcome(result: unknown): BrowserCallView["outcome"] {
   return outcome === "done" || outcome === "cancelled" || outcome === "timeout" || outcome === "ended" ? outcome : undefined;
 }
 
-/** A store tool call reduced to the card's view; `undefined` for anything that is not a shared-browser tool. */
+/**
+ * A store tool call reduced to the card's view; `undefined` for anything that
+ * is not a shared-browser tool. `private_` is what {@link browserPrivateTokens}
+ * found in the same response; without it no purpose is shown.
+ */
 export function browserCallView(part: {
   readonly toolCallId?: unknown; readonly toolName?: unknown; readonly args?: unknown; readonly result?: unknown;
   readonly structuredResult?: unknown; readonly status?: unknown; readonly executionMs?: unknown;
-}): BrowserCallView | undefined {
+}, private_?: ReadonlySet<string>): BrowserCallView | undefined {
   const tool = typeof part.toolName === "string" ? sharedBrowserToolKind(part.toolName) : undefined;
   if (tool === undefined || typeof part.toolCallId !== "string") return undefined;
   const status: BrowserCallStatus = part.status === "running" ? "running" : part.status === "failed" ? "failed" : "complete";
@@ -137,11 +146,14 @@ export function browserCallView(part: {
   }
   const step = browserStep(part.structuredResult);
   const host = hostOf(args.url);
+  // A purpose explains work in progress; a settled step says what happened instead.
+  const intent = status === "running" ? browserIntent(args.description, private_) : undefined;
   return {
     ...base,
     ...(typeof args.action === "string" ? { action: args.action.slice(0, 32) } : {}),
     browser: args.browser === "isolated" ? "isolated" : "shared",
     ...(host === undefined ? {} : { host }),
+    ...(intent === undefined ? {} : { intent }),
     ...(step === undefined ? {} : { step }),
   };
 }
@@ -151,11 +163,13 @@ interface FoldablePart { readonly type: string; readonly toolCallId?: unknown; r
 /** Reduce each browser call in place. Never move a step across prose or a steer. */
 export function foldBrowserActivity<T extends FoldablePart>(
   parts: readonly T[],
-  source: ReadonlyMap<string, Parameters<typeof browserCallView>[0]>,
+  source: ReadonlyMap<string, Parameters<typeof browserCallView>[0] & { readonly argsTruncated?: unknown }>,
 ): Array<T | { readonly type: "data-browser-activity"; readonly data: BrowserActivityData }> {
+  // Every value in this response, the running step's own included.
+  const private_ = browserPrivateTokens([...source.values(), ...parts.filter(part => typeof part.toolCallId !== "string" || !source.has(part.toolCallId))]);
   return parts.map(part => {
     if (part.type !== "tool-call" || typeof part.toolCallId !== "string") return part;
-    const view = browserCallView(source.get(part.toolCallId) ?? part);
+    const view = browserCallView(source.get(part.toolCallId) ?? part, private_);
     return view ? { type: "data-browser-activity", data: { calls: [view] } } : part;
   });
 }
@@ -218,6 +232,8 @@ export interface BrowserHistoryItem {
   readonly mode?: BrowserMode;
   /** The agent kept an image of the page in the conversation (its own screenshot). */
   readonly agentScreenshot?: boolean;
+  /** A step with no outcome, named by its action alone, for a row whose tag already says how it ended. */
+  readonly action?: string;
 }
 
 /** What the card says, derived from the calls alone (live details add to it). */
@@ -287,7 +303,8 @@ export function browserCardModel(data: BrowserActivityData, messageRunning: bool
     }
     if (status === "running") {
       const verb = RUNNING_VERB[call.action ?? ""] ?? "Working";
-      history.push({ id: call.toolCallId, text: call.host === undefined ? `${verb}…` : `${verb} ${call.host}…`, state: "running", kind: "act", mode });
+      const text = call.intent !== undefined ? `${call.intent}…` : call.host === undefined ? `${verb}…` : `${verb} ${call.host}…`;
+      history.push({ id: call.toolCallId, text, state: "running", kind: "act", mode });
       continue;
     }
     if (step === undefined) {
@@ -295,7 +312,7 @@ export function browserCardModel(data: BrowserActivityData, messageRunning: bool
       const label = ACTION_LABEL[call.action ?? ""] ?? "A browser step";
       failedCount += status === "failed" ? 1 : 0;
       const text = call.status === "running" ? `${label}: didn't finish` : status === "failed" ? `${label}: failed` : `${label}: finished`;
-      history.push({ id: call.toolCallId, text, state: status === "failed" ? "failed" : "done", kind: "act", mode });
+      history.push({ id: call.toolCallId, text, state: status === "failed" ? "failed" : "done", kind: "act", mode, ...(status === "failed" ? { action: label } : {}) });
       continue;
     }
     if (!step.ok) {

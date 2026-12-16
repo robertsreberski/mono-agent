@@ -1693,12 +1693,15 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
    delegation are one shape: identical rows are what make a long log scannable,
    and only the leading glyph says which kind of work a row stands for. */
 .activity-row { min-width: 0; border-radius: 9px; }
-.activity-row > summary { min-height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 9px; cursor: pointer; list-style: none; }
+.activity-row > summary, .activity-row > .activity-row-line { min-height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 9px; cursor: pointer; list-style: none; }
 .activity-row > summary::-webkit-details-marker { display: none; }
+/* A row with nothing to reveal is a plain line, not a control. */
+.activity-row > .activity-row-line { cursor: default; }
 .activity-row-glyph { width: 18px; display: grid; place-items: center; flex: none; }
-.activity-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
-.activity-row.is-running .activity-dot { background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 12%, transparent); animation: pulse 1.2s ease infinite; }
-.activity-row.is-failed .activity-dot { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 12%, transparent); }
+/* A small, flat status mark: colour carries the state, never a glow. */
+.activity-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.activity-row.is-running .activity-dot { background: var(--warning); animation: pulse 1.2s ease infinite; }
+.activity-row.is-failed .activity-dot { background: var(--danger); }
 .activity-row.is-thinking .activity-row-glyph { color: var(--text-muted); }
 /* A delegation's own status colour, so a failed subagent is visible while folded. */
 .activity-row.is-subagent .activity-row-glyph { color: var(--cat-4); }
@@ -1718,8 +1721,36 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .activity-row.is-job.is-failed .activity-row-glyph { color: var(--danger); }
 .activity-row-label { flex: none; color: var(--text); font-size: 11.5px; font-weight: 650; white-space: nowrap; }
 .activity-row-summary { min-width: 0; flex: 1; overflow: hidden; color: var(--text-muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
-.activity-row-time { min-width: 0; flex: 0 1 auto; overflow: hidden; color: var(--text-muted); font-family: var(--font-mono); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.activity-row-time { min-width: 0; flex: 0 1 auto; overflow: hidden; color: var(--text-muted); font-family: var(--font-mono); font-size: 9px; font-variant-numeric: tabular-nums; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .activity-row-chevron { flex: none; color: var(--text-muted); transition: transform 150ms ease; }
+/* A plain line keeps the chevron's room, so durations stay in one column. */
+span.activity-row-chevron { width: 13px; }
+/* Browser steps lead with what happened, in the row's readable size. The tool
+   name is for assistive technology; the globe and its colour carry the rest.
+   A long outcome wraps instead of hiding behind an ellipsis. */
+.activity-row.is-browser .activity-row-glyph { color: var(--text-muted); }
+.activity-row.is-browser.is-running .activity-row-glyph { color: var(--warning); animation: pulse 1.2s ease infinite; }
+.activity-row.is-browser.is-failed .activity-row-glyph { color: var(--danger); }
+.activity-row.is-browser > .activity-row-line { padding-block: 5px; }
+.activity-row.is-browser .activity-row-label { flex: 0 1 auto; min-width: 0; color: var(--text); font-size: 12.5px; font-weight: 450; line-height: 1.45; white-space: normal; overflow-wrap: anywhere; }
+.activity-row.is-browser .activity-row-summary { flex: 1 0 0; }
+.activity-row.is-browser .activity-row-time { flex: none; overflow: visible; }
+.activity-row-tags { flex: none; display: inline-flex; align-items: center; gap: 7px; }
+.activity-row-tags .activity-row-badge { max-width: none; }
+.activity-row-place { margin-left: 7px; color: var(--text-muted); font-size: 11px; font-weight: 400; }
+.activity-row-tag { color: var(--text-muted); font-size: 10px; font-weight: 600; white-space: nowrap; }
+/* Activity holding browser steps is grouped by tone alone: no framing edge. */
+.activity-root:has(.activity-row.is-browser) { border-color: transparent; }
+/* A phone gives the outcome the width: tags move under it, the duration keeps its column. */
+@media (max-width: 560px) {
+  .activity-row.is-browser > .activity-row-line { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 13px; column-gap: 8px; row-gap: 2px; }
+  .activity-row.is-browser .activity-row-glyph { grid-area: 1 / 1; }
+  .activity-row.is-browser .activity-row-label { grid-area: 1 / 2; }
+  .activity-row.is-browser .activity-row-summary { display: none; }
+  .activity-row.is-browser .activity-row-time { grid-area: 1 / 3; }
+  .activity-row.is-browser .activity-row-chevron { grid-area: 1 / 4; }
+  .activity-row.is-browser .activity-row-tags { grid-area: 2 / 2 / 3 / 5; justify-self: start; }
+}
 .activity-row[open] > summary .activity-row-chevron { transform: rotate(180deg); }
 .failed-tag { flex: none; padding: 2px 6px; color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); border-radius: 5px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; }
 /* Background jobs: a compact shelf above the composer. The closed bar is a
@@ -2075,7 +2106,7 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 /* A tapped row keeps a hover background it can never clear, and 34px is not a
    target a thumb can hit. Both only apply where the pointer is coarse. */
 @media (hover: none), (pointer: coarse) {
-  .activity-row > summary { min-height: 44px; }
+  .activity-row > summary, .activity-row > .activity-row-line { min-height: 44px; }
   .activity-step > summary { min-height: 40px; }
 }
 
@@ -2381,14 +2412,17 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 [data-tag-color="red"] { --project-ink: light-dark(#a23832, #f4aaa3); --project-tint: light-dark(#fbe6e3, #492a28); }
 .chat-metadata-row { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 /* One compact session alongside jobs, not another transcript card. */
-.browser-card { container-type: inline-size; width: min(100%, 820px); min-width: 0; margin: 0 auto 6px; padding: 0 10px; color: var(--text); background: color-mix(in srgb, var(--panel) 55%, var(--surface)); border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: var(--shadow-sm); overflow-wrap: anywhere; }
-.browser-card.is-quiet { border-color: var(--line); box-shadow: none; }
+/* The session card is one quiet tonal surface: no edge, no shadow, and its
+   state in words. Only a request for the user tints it warmer. */
+.browser-card { container-type: inline-size; width: min(100%, 820px); min-width: 0; margin: 0 auto 6px; padding: 0 10px; color: var(--text); background: color-mix(in srgb, var(--panel) 55%, var(--surface)); border: 1px solid transparent; border-radius: 14px; overflow-wrap: anywhere; }
 .browser-toggle { flex: 1; display: flex; align-items: center; gap: 7px; min-height: 36px; min-width: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .browser-toggle strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .browser-toggle > svg { flex: none; }
 .browser-toggle[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
 .browser-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .browser-summary { color: var(--text-soft); font-size: 12px; line-height: 1.4; padding: 0 0 7px 23px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Open, the header may hold the summary's only copy: show all of it. */
+.browser-card.is-open .browser-summary { display: block; overflow: visible; white-space: normal; -webkit-line-clamp: unset; }
 .browser-card > .browser-needs-you { padding-bottom: 8px; }
 .browser-card-count { white-space: nowrap; }
 .browser-details { overflow-y: auto; overscroll-behavior: contain; max-height: min(270px, 28dvh); padding-bottom: 9px; }
@@ -2396,18 +2430,16 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .process-job-stack:has(+ .browser-card .browser-details) { --process-job-stack-height: 110px; }
 .browser-card .agent-access-stop, .browser-sheet .agent-access-stop { flex: none; }
 .browser-card > [role=alert] { padding-bottom: 6px; }
-.browser-card.is-needs-you { background: linear-gradient(180deg, color-mix(in srgb, var(--warning) 7%, var(--surface-raised)), color-mix(in srgb, var(--warning) 3.5%, var(--surface-raised)) 70%); border-color: color-mix(in srgb, var(--warning) 40%, var(--line-strong)); box-shadow: var(--shadow-sm); }
-.browser-card.is-disconnected { border-style: dashed; }
+.browser-card.is-needs-you { background: color-mix(in srgb, var(--warning) 10%, var(--surface)); }
 .browser-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; font-size: 13px; line-height: 1.4; }
 .browser-card-head strong { font-weight: 650; }
-.browser-card-icon { flex: none; color: var(--accent); }
+.browser-card-icon { flex: none; color: var(--text-soft); }
 .browser-card-count { color: var(--text-soft); }
 .browser-card-count::before { content: "· "; }
-.browser-state { margin-left: auto; padding: 2px 8px; border-radius: 999px; background: var(--surface-subtle); color: var(--text-soft); font-size: 11px; font-weight: 650; white-space: nowrap; }
-.browser-state.is-working { color: var(--accent); background: var(--accent-soft); }
-.browser-state.is-needs-you { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, var(--surface-raised)); }
-.browser-state.is-you-driving { color: var(--warning); }
-.browser-state.is-disconnected { color: var(--danger); background: var(--danger-soft); }
+.browser-state { margin-left: auto; color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.browser-state.is-working { color: var(--accent); }
+.browser-state.is-needs-you, .browser-state.is-you-driving { color: var(--warning); }
+.browser-state.is-disconnected { color: var(--danger); }
 .browser-needs-you { display: grid; gap: 8px; }
 .browser-reason { margin: 0; color: var(--text); font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
 .browser-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -2426,11 +2458,17 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .browser-details { display: grid; gap: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
 .browser-section { display: grid; gap: 6px; }
 .browser-section h4 { margin: 0; color: var(--text-muted); font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; }
-.browser-tabs { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.browser-tabs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 8px; background: var(--surface-subtle); border-radius: 8px; font-size: 12.5px; }
-.browser-tabs li.is-active { box-shadow: inset 2px 0 0 var(--accent); }
-.browser-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.browser-tab-meta { grid-column: 1; display: flex; flex-wrap: wrap; gap: 4px 6px; color: var(--text-muted); font-size: 11.5px; }
+/* One flat list: no card per tab and no edge stripe. The current tab carries a
+   faint tint and says "Current" in words. */
+.browser-tabs { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.browser-tabs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; }
+.browser-tabs li.is-active { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.browser-tabs .browser-tag { padding: 0; color: inherit; background: none; border-radius: 0; font-size: inherit; font-weight: 500; }
+.browser-tabs .browser-tag.is-current { color: var(--accent); font-weight: 600; }
+.browser-tabs .browser-tag.is-you { color: var(--warning); font-weight: 600; }
+.browser-tab-meta > * + *::before { content: "·"; margin-right: 6px; color: var(--text-muted); font-weight: 400; }
+.browser-tab-title { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.browser-tab-meta { grid-column: 1; display: flex; flex-wrap: wrap; gap: 0 6px; color: var(--text-muted); font-size: 11.5px; }
 .browser-tab-actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; gap: 2px; }
 .browser-live { display: grid; gap: 8px; }
 .browser-shot { display: grid; gap: 4px; margin: 0; }
@@ -2448,7 +2486,7 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .browser-toggle, .browser-card .agent-access-stop { min-height: 44px; }
   .browser-toggle { gap: 5px; }
   .browser-card-count { font-size: 11px; }
-  .browser-summary { padding-left: 0; }
+  .browser-summary { padding-left: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; }
   .browser-card .browser-needs-you { gap: 4px; }
   .browser-card .browser-reason { font-size: 13px; }
 
