@@ -9,6 +9,7 @@ import { BranchProgress } from "./BranchCard";
 import { useBranches } from "./Branches";
 import { Icon } from "./Icon";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { shortDateTime } from "./time";
 
 type Origin = Extract<MessagePart, { type: "branch-origin" }>;
@@ -70,6 +71,11 @@ function ContextPreview({ context }: { context: WebBranchContext }) {
  * itself asserts — whose message this is, and whether the owner started it —
  * comes first, in its own elements and in the region's name; the title follows
  * in a marked element of its own and is never part of either.
+ *
+ * The text is drawn as a reply's Markdown is, with one difference: the owner
+ * may be about to start it, so it is shown as written. See `asWritten`. Text
+ * the renderer cannot draw, such as quotes nested deeper than its stack, is
+ * still shown, plain: the message and its Start are never lost to formatting.
  */
 function BranchBrief({ parentId, message, started, children }: {
   parentId: string; message: string; started?: boolean; children?: ReactNode;
@@ -83,22 +89,31 @@ function BranchBrief({ parentId, message, started, children }: {
       <span>From the agent in{title ? "" : " the parent conversation"}</span>
       {title && <span className="branch-brief-title" title={title}>{title}</span>}
     </p>
-    <div className="markdown branch-brief-text">{message}</div>
+    <RenderErrorBoundary scope="branch-first-message" resetKey={message}
+      fallback={() => <div className="markdown branch-brief-text is-plain">{message}</div>}>
+      <TextMessagePartProvider text={message}>
+        <MessageMarkdown className="markdown branch-brief-text" smooth={false} asWritten />
+      </TextMessagePartProvider>
+    </RenderErrorBoundary>
     {children}
   </section>;
 }
 
-/** Where an agent's start stands, in one line. `turn`: its first turn exists. */
+/**
+ * Where an agent's start stands, in the words its row uses (`branchStatus`).
+ * Start and Discard sit beside the line and say what it waits for.
+ * `turn`: its first turn exists.
+ */
 function startNote(branch: Branch, turn: boolean) {
   switch (branch.task.state) {
     case "cancelled": return "Discarded";
-    case "pending": return "Queued · starts when ready";
+    case "pending": return "Queued";
     case "claimed": return turn ? undefined : "Starting…";
-    case "uncertain": return "Start unconfirmed. It won’t be replayed automatically.";
+    case "uncertain": return "Start unconfirmed. It won’t be sent again.";
     case "held": case "expired":
-      if (branch.task.heldReason === "cancelled_before_dispatch") return "Start cancelled · waiting for you";
-      if (branch.task.heldReason === "failed_before_dispatch") return "Couldn’t start on its own · waiting for you";
-      return "Waiting for you to start";
+      if (branch.task.heldReason === "cancelled_before_dispatch") return "Start cancelled";
+      if (branch.task.heldReason === "failed_before_dispatch") return "Couldn’t start";
+      return "Waiting for you";
   }
 }
 
@@ -186,10 +201,10 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
           : <><Dot breaks /><CarriedContext key={id} id={id} mode={branch.mode} /></>)}
       </div>
       {failed ? <div className="branch-origin-state">
-        <strong className="branch-status is-error">Context preparation failed</strong>
-        <p>{branch.state === "unknown" ? "The import may have succeeded. Retry the original request to confirm it."
-          : branch.mode === "transcript" ? "Retry with the recent transcript or continue without context."
-          : "Retry with the same context, use a recent transcript, or continue without context."}</p>
+        <strong className="branch-status is-error">Context failed</strong>
+        <p>{branch.state === "unknown" ? "The context may already be in place. Retry to confirm."
+          : branch.mode === "transcript" ? "Retry with the recent transcript, or start empty."
+          : "Retry with the same context, use a recent transcript, or start empty."}</p>
         {!archivedAt && <div className="branch-actions">
           <button type="button" className="branch-primary" disabled={busy} onClick={() => retry(branch.mode)}>Retry</button>
           {branch.state !== "unknown" && <>

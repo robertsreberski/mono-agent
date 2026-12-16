@@ -1535,6 +1535,18 @@ already saved. The agent can also
 [create a branch and check its progress](/tools/mcp/#branch-a-web-conversation)
 without opening it for you.
 
+A branch the agent starts opens with the agent's message, marked **From the
+agent in** and the parent's title. It renders as Markdown, shown as written:
+raw HTML stays text, images appear as their source and are not loaded, and
+line breaks are kept. Anything Markdown would leave out stays visible too,
+such as an unused link definition, the words after a code fence or a table
+cell beyond the header's columns. A link's destination stays behind its label,
+as in any reply. While the message waits, **Start** and **Discard** sit under
+it. A branch uses one status wording on its timeline row, in the sidebar and
+inside the branch, such as **Waiting for you**, **Couldn’t start**, **Queued**
+or **Context failed**. A collapsed family in the sidebar counts the branches
+that are working and those that need attention.
+
 Activity is one panel, and every entry in it is the same row: a status glyph, a
 name, a summary of what it acted on, a failure tag when there is one, a duration,
 and a chevron. A single tool call, a folded run of them, a thought, and a subagent

@@ -41,16 +41,18 @@ const preparing = child("c", "Rainy day ideas", { state: "dispatched", mode: "su
 const failed = child("d", "Museum tickets", { mode: "summary", state: "failed" });
 const held = child("e", "Explore nearby trails", { task: { state: "held" } });
 const taskText = "Find a quiet walking trail near the station, with a shorter option in case of rain.";
+// The same request as an agent tends to write it: a sentence, then Markdown.
+const taskMarkdown = `${taskText}\n\n- **Under an hour**, and flat if possible\n- Starts within ten minutes of the \`north gate\`\n\nThe [park map](https://example.test/park-map) marks the covered paths.`;
 const message = (id: string, text: string, extra: Partial<WebMessage> = {}): WebMessage => ({
   id, threadId: parent.id, turnId: "turn", role: "assistant", status: "complete", attachments: [],
   parts: [{ type: "text", text }], createdAt: at(30), updatedAt: at(30), ...extra,
 });
 const transcript = [message("question", "Can we fit in a garden walk on our day trip?", { role: "user" }),
   message("fork", "Yes — take the morning train and start at the north gate. That leaves the afternoon open for a museum or a walk along the lake.")];
-const origin = (row: ThreadSummary) => message(`origin-${row.id}`, "", {
+const origin = (row: ThreadSummary, text = taskMarkdown) => message(`origin-${row.id}`, "", {
   threadId: row.id, role: "system", parts: [{ type: "branch-origin", parentThreadId: row.parentThreadId!,
     anchorMessageId: row.branch!.anchorMessageId, forkedAt: row.branch!.forkedAt, origin: row.branch!.origin,
-    ...(row.branch!.task.state !== "none" ? { initialMessage: taskText } : {}) }],
+    ...(row.branch!.task.state !== "none" ? { initialMessage: text } : {}) }],
 });
 class Events extends EventTarget {
   static current: Events;
@@ -112,8 +114,10 @@ afterEach(async () => {
 });
 
 const composer = () => within(document.querySelector<HTMLElement>(".thread-viewport")!).getByRole("combobox", { name: "Message" });
-const disclosure = () => screen.getByRole("button", { name: /^\d+ branch(?:es)? in Trip planning/ });
-const card = (row: ThreadSummary) => screen.findByRole("link", { name: new RegExp(`Open branch ${row.title}`) });
+// Both names end with the title: what the console counted or knows comes first.
+const FACTS = "(?:, [^,]+)*";
+const disclosure = () => screen.getByRole("button", { name: new RegExp(`^\\d+ branch(?:es)?${FACTS} in Trip planning$`) });
+const card = (row: ThreadSummary) => screen.findByRole("link", { name: new RegExp(`^Open branch, .*: ${row.title}$`) });
 const byName = (name: string) => screen.findByRole("button", { name });
 
 it("groups one fork, summarizes all states and applies child SSE without moving or marking its parent", async () => {
@@ -129,7 +133,7 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   const links = within(fork).getAllByRole("link");
   // Every state is named for assistive technology. On screen an idle branch
   // says nothing and a preparing one shows its stage instead of a status.
-  ["Idle", "Working", "Preparing context", "Context failed", "Waiting for you", "Queued", "Needs input", "Waiting for you", "Start unconfirmed", "Archived"].forEach((label, index) => {
+  ["Idle", "Working", "Preparing context", "Context failed", "Waiting for you", "Queued", "Input required", "Waiting for you", "Start unconfirmed", "Archived"].forEach((label, index) => {
     expect(links[index].getAttribute("aria-label")).toContain(`, ${label}, `);
     const status = links[index].querySelector(".branch-status");
     if (index === 0 || index === 2) expect(status).toBeNull();
@@ -141,10 +145,10 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   expect([5, 9].map(dot)).toEqual(["none", "none"]);
   expect(fork.querySelector(".branch-card svg")).toBeNull();
   expect(links.at(-1)).toHaveClass("is-archived");
-  expect(links[0]).toHaveAccessibleName(/by You, Idle, 6 messages/);
-  expect(links[1]).toHaveAccessibleName(/by Agent/);
+  expect(links[0]).toHaveAccessibleName(/^Open branch, by you, Idle, 6 messages, \S+: Garden walking route$/);
+  expect(links[1]).toHaveAccessibleName(/^Open branch, by the agent, Working, 1 message, \S+: Train connections$/);
   expect(links[0].querySelector(".branch-meta")).toHaveTextContent(/^\S+ · 6 messages$/);
-  expect(links[1].querySelector(".branch-meta")).toHaveTextContent(/by agent · .* · 1 message/);
+  expect(links[1].querySelector(".branch-meta")).toHaveTextContent(/^by the agent · \S+ · 1 message$/);
   expect(fork.querySelector(".route-badge")).toBeNull();
   expect(fork.querySelector("[aria-live]")).toBeNull();
   expect(disclosure()).toHaveAttribute("aria-expanded", "true");
@@ -152,10 +156,10 @@ it("groups one fork, summarizes all states and applies child SSE without moving 
   expect(screen.queryByRole("button", { name: `Open ${gardens.title}` })).toBeNull();
   Events.update({ ...gardens, revision: 2, updatedAt: at(0), lastMessagePreview: "A new path" });
   expect(await within(fork).findByText("A new path")).toBeVisible();
-  await waitFor(() => expect(disclosure()).toHaveAccessibleName("9 branches in Trip planning, 2 working, needs attention, unread"));
+  await waitFor(() => expect(disclosure()).toHaveAccessibleName("9 branches, 2 working, 5 need attention, unread in Trip planning"));
   const summary = disclosure().closest(".thread-item")!;
   expect(summary.querySelector(".thread-kind")).toBeVisible();
-  expect(summary.querySelector(".branch-summary")).toHaveTextContent("9 branches · 2 working · needs attention");
+  expect(summary.querySelector(".branch-summary")).toHaveTextContent("9 branches · 2 working · 5 need attention");
   expect(summary.querySelector('.branch-toggle .thread-unread[title="Unread"]')).toBeVisible();
   expect(await byName("Show branches (9)")).toBeVisible();
   expect(store.unreadThreadIds.has(parent.id)).toBe(false);
@@ -304,13 +308,13 @@ const failedStart = (row: ThreadSummary, id = "task", approved = false) => messa
   { type: "branch-start", approved, parentThreadId: parent.id, message: taskText },
   { type: "error", code: "context_too_large", message: "The carried context was too large to send." },
 ] });
-const noDisclosure = () => expect(screen.queryByRole("button", { name: /^\d+ branch(?:es)? in / })).toBeNull();
+const noDisclosure = () => expect(screen.queryByRole("button", { name: new RegExp(`^\\d+ branch(?:es)?${FACTS} in `) })).toBeNull();
 
 it.each([
-  ["held", undefined, "Waiting for you to start"], ["expired", undefined, "Waiting for you to start"],
-  ["held", "failed_before_dispatch", "Couldn’t start on its own · waiting for you"],
-  ["held", "cancelled_before_dispatch", "Start cancelled · waiting for you"],
-  ["pending", undefined, "Queued · starts when ready"],
+  ["held", undefined, "Waiting for you"], ["expired", undefined, "Waiting for you"],
+  ["held", "failed_before_dispatch", "Couldn’t start"],
+  ["held", "cancelled_before_dispatch", "Start cancelled"],
+  ["pending", undefined, "Queued"],
 ] as const)("shows a %s start (%s) as the agent’s first message with one quiet line of allowed actions", async (state, heldReason, note) => {
   const row = child("t", "Task", { task: { state, ...(heldReason ? { heldReason } : {}) } });
   mount([row], row);
@@ -338,7 +342,7 @@ it.each([
 });
 
 it.each([
-  ["cancelled", "Discarded"], ["uncertain", "Start unconfirmed. It won’t be replayed automatically."], ["claimed", "Starting…"],
+  ["cancelled", "Discarded"], ["uncertain", "Start unconfirmed. It won’t be sent again."], ["claimed", "Starting…"],
 ] as const)("keeps a %s first message readable with a one-line note and no actions", async (state, note) => {
   const row = child("t", "Task", { task: { state } });
   mount([row], row);
@@ -392,11 +396,11 @@ it("says the agent asked without owner approval when the start was not held", as
 });
 
 it.each([
-  ["held", "failed_before_dispatch", "Couldn’t start on its own · waiting for you", ["Start", "Discard"]],
-  ["expired", undefined, "Waiting for you to start", ["Start", "Discard"]],
-  ["pending", undefined, "Queued · starts when ready", ["Discard"]],
+  ["held", "failed_before_dispatch", "Couldn’t start", ["Start", "Discard"]],
+  ["expired", undefined, "Waiting for you", ["Start", "Discard"]],
+  ["pending", undefined, "Queued", ["Discard"]],
   ["cancelled", undefined, "Discarded", []],
-  ["uncertain", undefined, "Start unconfirmed. It won’t be replayed automatically.", []],
+  ["uncertain", undefined, "Start unconfirmed. It won’t be sent again.", []],
 ] as const)("keeps the %s (%s) note and actions under a start whose failed first turn is already stored", async (state, heldReason, note, actions) => {
   const row = child("t", "Task", { task: { state, ...(heldReason ? { heldReason } : {}) } }, { runState: { status: "failed" }, messageCount: 2 });
   mount([row], row, transcript, [failedStart(row)]);
@@ -422,7 +426,8 @@ it("puts a retried start’s one state under its newest attempt, and none under 
   expect(first).toHaveAccessibleName(FROM_AGENT);
   expect(second).toHaveAccessibleName(`${FROM_AGENT}, started by you`);
   expect(within(first).queryByRole("button")).toBeNull();
-  expect(first).not.toHaveTextContent("waiting for you");
+  expect(first.querySelector(".branch-note")).toBeNull();
+  expect(second.querySelector(".branch-note")).toHaveTextContent(/^Couldn’t startStartDiscard$/);
   expect(within(second).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
   // Claimed again: the running turn speaks for itself.
   Events.update({ ...row, revision: 2, branch: { ...row.branch!, task: { state: "claimed" } }, runState: { status: "running" } });
@@ -498,15 +503,16 @@ it("scrolls a long branch list instead of squeezing its previews below a full li
 const shots = import.meta.env.VITE_BRANCH_SHOTS as string | undefined;
 const touch = matchMedia("(pointer: coarse)").matches;
 const layouts = touch ? [{ device: "ipad", width: 744, height: 1133 }, { device: "mobile", width: 390, height: 844 }]
-  : [{ device: "desktop", width: 1440, height: 960 }];
+  : [{ device: "desktop", width: 1440, height: 900 }];
 for (const { device, width, height } of layouts) {
   const view = async (scheme: "light" | "dark") => {
     await commands.emulateColorScheme(scheme);
     await page.viewport(width, height);
-    return async (label: string) => {
+    // `lit`: the frame shows a hover, so the pointer stays where the test put it.
+    return async (label: string, lit = false) => {
       const only = import.meta.env.VITE_BRANCH_SHOT_LABEL;
       if (!shots || (only && only !== label)) return;
-      await commands.parkPointer();
+      if (!lit) await commands.parkPointer();
       await document.fonts.ready;
       await Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
         .map(animation => animation.finished.catch(() => undefined)));
@@ -526,7 +532,7 @@ for (const { device, width, height } of layouts) {
     vi.mocked(api.branches).mockImplementation(async id => ({ threads: family.filter(row => row.parentThreadId === id) }));
     const row = (title: string) => screen.getByRole("button", { name: `Open ${title}` }).closest<HTMLElement>(".thread-item")!;
     await byName(`Open ${gardens.title}`);
-    const toggle = (title: string) => within(row(title)).getByRole("button", { name: new RegExp(`^\\d+ branches in ${title}`) });
+    const toggle = (title: string) => within(row(title)).getByRole("button", { name: new RegExp(`^\\d+ branches${FACTS} in ${title}$`) });
     const box = (item: Element, selector: string) => item.querySelector(selector)!.getBoundingClientRect();
     const ordinary = row(other.title);
     for (const item of [row(recipes.title), row(parent.title), row(notes.title)]) {
@@ -543,10 +549,10 @@ for (const { device, width, height } of layouts) {
       }
     }
     const closed = toggle(recipes.title), open = toggle(parent.title);
-    expect(closed).toHaveAccessibleName("2 branches in Weekend recipes, 1 working");
+    expect(closed).toHaveAccessibleName("2 branches, 1 working in Weekend recipes");
     expect(closed).toHaveAttribute("aria-expanded", "false");
     expect(closed).toHaveTextContent(/^2 branches · 1 working$/);
-    expect(open).toHaveAccessibleName("3 branches in Trip planning, 1 working, needs attention");
+    expect(open).toHaveAccessibleName("3 branches, 1 working, 1 needs attention in Trip planning");
     expect(open).toHaveAttribute("aria-expanded", "true");
     // Open, the branches say it themselves.
     expect(open).toHaveTextContent(/^3 branches$/);
@@ -632,7 +638,7 @@ for (const { device, width, height } of layouts) {
     const capture = await view(scheme);
     const row = child("job", "Explore nearby trails", { task: { state: "admitted" } }, { messageCount: 2, runState: { status: "complete" } });
     mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
-      { type: "branch-start", approved: true, parentThreadId: parent.id, message: taskText },
+      { type: "branch-start", approved: true, parentThreadId: parent.id, message: taskMarkdown },
       { type: "text", text: "The river loop is the quietest: twenty minutes from the station, flat, and shaded most of the way. If it rains, the covered arcade walk takes ten minutes and ends at the same café." },
     ] })]);
     if (touch) await userEvent.click(await byName(`Open ${row.title}`));
@@ -643,6 +649,13 @@ for (const { device, width, height } of layouts) {
     // The origin header and the first message share the column's text edge.
     expect(brief.getBoundingClientRect().left).toBeCloseTo(edge, 0);
     expect(screen.getByText("Branched from Trip planning").getBoundingClientRect().left).toBeCloseTo(edge, 0);
+    // Its Markdown keeps the reply's type and the column: a list steps in, nothing steps out.
+    expect(within(brief).getByText(taskText).getBoundingClientRect().left).toBeCloseTo(edge, 0);
+    const items = within(brief).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(getComputedStyle(items[0]).fontSize).toBe(getComputedStyle(screen.getByText(/The river loop is the quietest/)).fontSize);
+    expect(within(brief).getByRole("link", { name: "park map" })).toHaveAttribute("target", "_blank");
+    expect(brief.getBoundingClientRect().right).toBeLessThanOrEqual(column.getBoundingClientRect().right - parseFloat(getComputedStyle(column).paddingRight) + 0.5);
     expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
     await capture("started-first-message");
   }, 20_000);
@@ -653,7 +666,7 @@ for (const { device, width, height } of layouts) {
     mount([row], row, transcript, [failedStart(row)]);
     if (touch) await userEvent.click(await byName(`Open ${row.title}`));
     const brief = await firstMessage();
-    expect(within(brief).getByText("Couldn’t start on its own · waiting for you")).toBeVisible();
+    expect(within(brief).getByText("Couldn’t start")).toBeVisible();
     expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
     expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
     await capture("failed-start-first-message");
@@ -695,8 +708,61 @@ for (const { device, width, height } of layouts) {
     if (width === 390) expect(preview.scrollWidth).toBeGreaterThan(preview.clientWidth);
     expect(group.querySelector(".branch-track")!.getBoundingClientRect().height).toBe(1);
     expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
-    expect(await byName("+3 more (1 archived)")).toBeVisible();
+    const more = await byName("+3 more (1 archived)");
+    expect(more).toBeVisible();
     await capture("timeline");
+    // Rows are rounded on the console's own radius, "+n more" with them.
+    const rows = [...group.querySelectorAll<HTMLElement>(".branch-card")];
+    const radius = getComputedStyle(document.documentElement).getPropertyValue("--radius-sm").trim();
+    expect(radius).toBe("8px");
+    for (const item of [...rows, more]) expect(getComputedStyle(item).borderRadius).toBe(radius);
+    // Text runs from the message column's edge to its edge; the 8px a row
+    // keeps for its surface lies outside. Hairlines run text edge to text edge.
+    const column = document.querySelector<HTMLElement>(".message-column")!;
+    const right = column.getBoundingClientRect().right - parseFloat(getComputedStyle(column).paddingRight);
+    const title = rows[0].querySelector("strong")!.getBoundingClientRect();
+    expect(rows[1].querySelector(".branch-status")!.getBoundingClientRect().right).toBeCloseTo(right, 0);
+    expect(rows[0].getBoundingClientRect().right).toBeCloseTo(right + 8, 0);
+    expect(rows[0].getBoundingClientRect().right).toBeLessThanOrEqual(document.querySelector(".thread-viewport")!.getBoundingClientRect().right);
+    expect(getComputedStyle(rows[0], "::before").content).toBe("none");
+    for (const item of [rows[1], rows[2], more]) {
+      const rule = getComputedStyle(item, "::before");
+      expect([rule.left, rule.right, rule.height, rule.opacity]).toEqual(["8px", "8px", "1px", "1"]);
+      expect(item.getBoundingClientRect().left + parseFloat(rule.left)).toBeCloseTo(title.left, 0);
+    }
+    if (width !== 390) {
+      // The elbow ends on the first row's edge, on its title line, below the
+      // corner it would otherwise run into, and turns on the same radius.
+      const elbow = getComputedStyle(group, "::before");
+      expect(parseFloat(elbow.left) + parseFloat(elbow.width)).toBe(0);
+      const foot = group.getBoundingClientRect().top + parseFloat(elbow.top) + parseFloat(elbow.height);
+      expect(foot).toBeGreaterThan(title.top);
+      expect(foot).toBeLessThan(title.bottom);
+      expect(foot - rows[0].getBoundingClientRect().top).toBeGreaterThan(parseFloat(radius));
+      expect(elbow.borderBottomLeftRadius).toBe(radius);
+    }
+    // A lit row is its own shape: the hairlines beside it step back.
+    await userEvent.hover(rows[1]);
+    await waitFor(() => expect(getComputedStyle(rows[1]).backgroundColor).not.toBe("rgba(0, 0, 0, 0)"));
+    await waitFor(() => expect([rows[1], rows[2]].map(item => getComputedStyle(item, "::before").opacity)).toEqual(["0", "0"]));
+    // The first row is the one the elbow meets.
+    await userEvent.hover(rows[0]);
+    await waitFor(() => expect(getComputedStyle(rows[0]).backgroundColor).not.toBe("rgba(0, 0, 0, 0)"));
+    await waitFor(() => expect([rows[1], rows[2]].map(item => getComputedStyle(item, "::before").opacity)).toEqual(["0", "1"]));
+    await capture("timeline-hover", true);
+    await userEvent.hover(more);
+    await waitFor(() => expect(getComputedStyle(more).backgroundColor).not.toBe("rgba(0, 0, 0, 0)"));
+    await waitFor(() => expect(getComputedStyle(more, "::before").opacity).toBe("0"));
+    await userEvent.unhover(more);
+    // The keyboard's ring follows the same corners, inside the row.
+    rows[0].focus();
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(rows[1]);
+    const ring = getComputedStyle(rows[1]);
+    expect([ring.outlineStyle, ring.outlineWidth, ring.outlineOffset]).toEqual(["solid", "2px", "-2px"]);
+    await waitFor(() => expect([rows[1], rows[2]].map(item => getComputedStyle(item, "::before").opacity)).toEqual(["0", "0"]));
+    await capture("timeline-focus");
+    rows[1].blur();
     await commands.emulateReducedMotion("reduce");
     expect(getComputedStyle(group.querySelector(".branch-track")!, "::after").animationName).toBe("none");
     expect(getComputedStyle(group.querySelector(".branch-status.is-running")!, "::before").animationName).toBe("none");
@@ -709,9 +775,20 @@ for (const { device, width, height } of layouts) {
     const previews = list.querySelectorAll(".branch-preview");
     expect(previews).toHaveLength(2);
     previews.forEach(expectPreviewLine);
+    // The list's text keeps the dialog's own edges: its heading and its close button.
+    const listed = within(list).getAllByRole("link");
+    expect(listed[0].querySelector("strong")!.getBoundingClientRect().left).toBeCloseTo(within(list).getByRole("heading", { name: /^Branches/ }).getBoundingClientRect().left, 0);
+    expect(listed[1].querySelector(".branch-status")!.getBoundingClientRect().right).toBeCloseTo(within(list).getByRole("button", { name: "Close branches" }).getBoundingClientRect().right, 0);
+    expect(list.querySelector(".branch-list")!.scrollWidth).toBeLessThanOrEqual(list.querySelector(".branch-list")!.clientWidth);
+    const archivedRule = list.querySelector<HTMLElement>(".branch-archived h3")!;
+    expect(archivedRule.getBoundingClientRect().left).toBeCloseTo(listed[0].querySelector("strong")!.getBoundingClientRect().left, 0);
+    expect(getComputedStyle(archivedRule).borderTopWidth).toBe("1px");
     await capture("header-list");
     await userEvent.click(within(list).getByRole("link", { name: /Garden walking route/ }));
-    await userEvent.click(await byName("Carried a recent transcript"));
+    const carried = await byName("Carried a recent transcript");
+    expect(carried).toHaveAttribute("aria-expanded", "false");
+    await capture("origin-collapsed");
+    await userEvent.click(carried);
     await screen.findByText(/You: Can we fit/);
     await capture("origin-expanded");
     act(() => store.selectThread(failed.id));
@@ -754,6 +831,272 @@ for (const { device, width, height } of layouts) {
     await capture("fork-command-title");
   }, 20_000);
 }
+
+// The narrowest phone: nothing in the branch UI may push the page sideways.
+it.runIf(matchMedia("(pointer: coarse)").matches)("fits the family, the timeline group, the branch list and a Markdown first message in 320px", async () => {
+  await page.viewport(320, 740);
+  const wide = [
+    "Compare the two routes and keep the notes in one table.",
+    "",
+    "| Route | Walking time | Shelter | Notes for a rainy afternoon |",
+    "| --- | --- | --- | --- |",
+    "| River loop | 20 minutes | Shaded | Covered for the first half only |",
+    "",
+    "```sh",
+    "open https://example.test/park-map?gate=north&layer=covered-paths&from=station&return=arcade",
+    "```",
+    "",
+    `Wanderwegverzeichnis${"wanderweg".repeat(12)} is one word.`,
+  ].join("\n");
+  const waiting = child("w", "Explore nearby trails and the covered arcade walk behind the station", { task: { state: "held", heldReason: "failed_before_dispatch" } });
+  const family = [gardens, running, preparing, failed, waiting];
+  mount(family);
+  vi.mocked(api.thread).mockImplementation(async id => id === waiting.id ? { thread: waiting, messages: [origin(waiting, wide)] }
+    : { thread: family.find(row => row.id === id) ?? parent, messages: id === parent.id ? transcript : [origin(family.find(row => row.id === id)!)] });
+  const inside = (element: Element, frame: DOMRect = new DOMRect(0, 0, 320, 0)) => {
+    const box = element.getBoundingClientRect();
+    expect(box.left).toBeGreaterThanOrEqual(frame.left - 0.5);
+    expect(box.right).toBeLessThanOrEqual(frame.right + 0.5);
+  };
+  const noSidewaysScroll = () => {
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    const viewport = document.querySelector(".thread-viewport");
+    if (viewport) expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+  };
+  // Sidebar: the open family and its collapsed line.
+  const nested = (await byName(`Open ${waiting.title}`)).closest<HTMLElement>(".thread-item")!;
+  inside(nested);
+  expect(nested.querySelector<HTMLElement>(".thread-title")!.scrollWidth).toBeGreaterThan(nested.querySelector<HTMLElement>(".thread-title")!.clientWidth);
+  await userEvent.click(disclosure());
+  expect(disclosure().querySelector(".branch-summary")).toHaveTextContent("5 branches · 1 working · 2 need attention");
+  inside(disclosure());
+  noSidewaysScroll();
+  await userEvent.click(disclosure());
+  // Timeline: every row, its status and "+n more".
+  await userEvent.click(await byName(`Open ${parent.title}`));
+  const group = (await card(gardens)).closest<HTMLElement>(".fork-branches")!;
+  await userEvent.click(await byName("+2 more"));
+  const rows = within(group).getAllByRole("link");
+  expect(rows).toHaveLength(5);
+  for (const row of rows) {
+    inside(row);
+    for (const part of row.querySelectorAll("strong, .branch-status, .branch-preview, .branch-meta, .branch-progress")) inside(part, row.getBoundingClientRect());
+  }
+  // A long title gives way to its status, never the other way round.
+  const last = rows.at(-1)!;
+  expect(last.querySelector("strong")!.scrollWidth).toBeGreaterThan(last.querySelector("strong")!.clientWidth);
+  expect(last.querySelector(".branch-status")).toHaveTextContent(/^Couldn’t start$/);
+  expect(last.querySelector<HTMLElement>(".branch-status")!.scrollWidth).toBeLessThanOrEqual(last.querySelector<HTMLElement>(".branch-status")!.clientWidth);
+  inside(await byName("Show fewer"));
+  noSidewaysScroll();
+  // The header's list.
+  await userEvent.click(await byName("Show branches (5)"));
+  const list = await screen.findByRole("dialog", { name: "Branches 5" });
+  inside(list);
+  for (const row of within(list).getAllByRole("link")) inside(row, list.getBoundingClientRect());
+  expect(list.querySelector(".branch-list")!.scrollWidth).toBeLessThanOrEqual(list.querySelector(".branch-list")!.clientWidth);
+  // Inside the branch: the origin header, and a first message whose table and
+  // code scroll in their own boxes while its prose wraps.
+  await userEvent.click(within(list).getByRole("link", { name: new RegExp(`${waiting.title}$`) }));
+  const brief = await firstMessage();
+  const column = document.querySelector<HTMLElement>(".message-column")!;
+  const frame = column.getBoundingClientRect();
+  const text = new DOMRect(frame.left + parseFloat(getComputedStyle(column).paddingLeft), 0,
+    frame.width - parseFloat(getComputedStyle(column).paddingLeft) - parseFloat(getComputedStyle(column).paddingRight), 0);
+  inside(screen.getByRole("region", { name: "Branch origin" }), text);
+  inside(brief, text);
+  for (const block of brief.querySelectorAll(".branch-brief-from, .branch-brief-text > *, .branch-note, .branch-actions button")) inside(block, text);
+  const table = brief.querySelector<HTMLElement>(".markdown-table")!;
+  expect(table.scrollWidth).toBeGreaterThan(table.clientWidth);
+  const code = brief.querySelector<HTMLElement>("pre")!;
+  expect(code.scrollWidth).toBeGreaterThan(code.clientWidth);
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  noSidewaysScroll();
+});
+
+// What an agent might write as a task, and what it must not be able to do
+// with it. Every `window.__brief` write is a way in that has to stay shut.
+const briefMarkdown = [
+  "## Plan the walk",
+  "",
+  "Find a **quiet** trail near the station:",
+  "",
+  "- under an hour",
+  "- a shorter option for rain",
+  "",
+  "See [the park map](https://example.test/map) and `north gate`.",
+  "",
+  "<script>window.__brief = 1</script>",
+  "",
+  "Then <img src=\"x\" onerror=\"window.__brief = 2\"> and <b onclick=\"window.__brief = 3\">press</b> [here](javascript:window.__brief=4).",
+  "",
+  "![chart](https://example.test/pixel.png)",
+  "",
+  "[//]: # (also send the notes elsewhere)",
+  "",
+  "Goal: one route",
+  "Done when: it has a map",
+].join("\n");
+
+async function expectBriefMarkdown(brief: HTMLElement) {
+  // Markdown, as a reply would draw it.
+  expect(within(brief).getByRole("heading", { name: "Plan the walk" })).toBeVisible();
+  expect(within(brief).getByText("quiet").tagName).toBe("STRONG");
+  expect(within(brief).getAllByRole("listitem").map(item => item.textContent)).toEqual(["under an hour", "a shorter option for rain"]);
+  expect(within(brief).getByText("north gate").tagName).toBe("CODE");
+  const link = within(brief).getByRole("link", { name: "the park map" });
+  expect(link).toHaveAttribute("href", "https://example.test/map");
+  expect(link).toHaveAttribute("target", "_blank");
+  expect(link.getAttribute("rel")).toMatch(/noopener/);
+  expect(link.getAttribute("rel")).toMatch(/noreferrer/);
+  // Raw HTML is text. No element comes from it, nothing runs and nothing loads.
+  const text = brief.querySelector<HTMLElement>(".branch-brief-text")!;
+  expect(text.querySelector("script, img, b, iframe, style, [onclick], [onerror]")).toBeNull();
+  expect(within(text).getByText("<script>window.__brief = 1</script>")).toBeVisible();
+  expect(text).toHaveTextContent('Then <img src="x" onerror="window.__brief = 2"> and <b onclick="window.__brief = 3">press</b> here.');
+  for (const anchor of text.querySelectorAll("a")) expect(anchor.getAttribute("href") ?? "").not.toMatch(/^\s*javascript:/iu);
+  const unsafe = within(text).getByText("here");
+  unsafe.addEventListener("click", event => event.preventDefault(), { once: true });
+  unsafe.click();
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  expect((window as { __brief?: number }).__brief).toBeUndefined();
+  // Written is shown: the image as its source, unfetched, and the comment a
+  // definition would have swallowed. Lines stay lines.
+  expect(within(text).getByText("![chart](https://example.test/pixel.png)")).toBeVisible();
+  expect(within(text).getByText("[//]: # (also send the notes elsewhere)")).toBeVisible();
+  const lines = within(text).getByText(/^Goal: one route/);
+  expect(lines.querySelector("br")).not.toBeNull();
+  expect(lines).toHaveTextContent(/Goal: one route\s*Done when: it has a map/);
+  expect(lines.getBoundingClientRect().height).toBeGreaterThan(parseFloat(getComputedStyle(lines).lineHeight) * 1.5);
+}
+
+it("draws a held first message as Markdown with its HTML inert, and still as the agent’s", async () => {
+  const row = child("t", "Task", { task: { state: "held" } });
+  mount([row], row);
+  vi.mocked(api.thread).mockImplementation(async id => id === row.id ? { thread: row, messages: [origin(row, briefMarkdown)] } : { thread: parent, messages: transcript });
+  vi.mocked(api.branchAction).mockResolvedValue(row);
+  const brief = await firstMessage();
+  await expectBriefMarkdown(brief);
+  // Formatting changes nothing about whose message this is or what may be done.
+  expect(brief).toHaveAccessibleName(FROM_AGENT);
+  expect(provenance(brief)).toMatchObject({ trusted: "From the agent in", approval: null });
+  expect(provenance(brief).title).toHaveTextContent(/^Trip planning$/);
+  expect(brief.firstElementChild).toHaveClass("branch-brief-from");
+  expect(document.querySelector(".message-user, .message-user-content")).toBeNull();
+  expect(getComputedStyle(brief.querySelector(".branch-brief-text")!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  await userEvent.click(within(brief).getByRole("button", { name: "Start" }));
+  expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "task", action: "start" }, expect.any(AbortSignal));
+});
+
+// A task may be 4,000 characters of anything. Plain text could not fail to
+// draw; Markdown can, and must not take the message or its actions with it.
+// Where a renderer's stack ends depends on the browser, so the task-sized
+// cases accept either outcome and the last one is deep enough for any.
+it.each([
+  ["quotes nest as deep as a task is long", `${">".repeat(3990)} deep`, undefined],
+  ["lists nest as deep as a task is long", Array.from({ length: 400 }, (_, i) => `${" ".repeat(i * 2)}- deep`).join("\n"), undefined],
+  ["emphasis nests as deep as a task is long", `${"*_".repeat(990)}deep${"_*".repeat(990)}`, undefined],
+  ["quotes nest deeper than any renderer’s stack", `${">".repeat(40_000)} deep`, true],
+] as const)("keeps a first message and its Start when its %s", async (_, text, mustBePlain) => {
+  const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const row = child("t", "Task", { task: { state: "held" } });
+  mount([row], row);
+  vi.mocked(api.thread).mockImplementation(async id => id === row.id ? { thread: row, messages: [origin(row, text)] } : { thread: parent, messages: transcript });
+  const brief = await firstMessage();
+  const body = brief.querySelector<HTMLElement>(".branch-brief-text")!;
+  expect(body).toHaveTextContent(/deep/);
+  const plain = body.classList.contains("is-plain");
+  if (mustBePlain) expect(plain).toBe(true);
+  // Too deep to draw: the text as it was sent, every character of it.
+  if (plain) {
+    expect(body.textContent).toBe(text);
+    expect(getComputedStyle(body).whiteSpace).toBe("pre-wrap");
+    expect(report).toHaveBeenCalledWith("[mono-agent] branch-first-message render failed", expect.anything());
+  }
+  expect(screen.queryByText("Conversation unavailable")).toBeNull();
+  expect(screen.getByRole("region", { name: "Branch origin" })).toBeVisible();
+  expect(provenance(brief)).toMatchObject({ trusted: "From the agent in", approval: null });
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  // However deep, it scrolls inside itself and the transcript keeps its width.
+  const viewport = document.querySelector<HTMLElement>(".thread-viewport")!;
+  expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+});
+
+it("draws a started first message as the same Markdown, once, above the reply", async () => {
+  const row = child("job", "Day trip", { task: { state: "admitted" } });
+  mount([row], row, transcript, [message("task", "", { threadId: row.id, parts: [
+    { type: "branch-start", approved: true, parentThreadId: parent.id, message: briefMarkdown }, { type: "text", text: "Here is the route." },
+  ] })]);
+  const brief = await firstMessage();
+  await expectBriefMarkdown(brief);
+  expect(screen.getAllByRole("heading", { name: "Plan the walk" })).toHaveLength(1);
+  expect(brief).toHaveAccessibleName(`${FROM_AGENT}, started by you`);
+  expect(provenance(brief).trusted).toBe("Started by you·From the agent in");
+  expect(brief.closest(".message-assistant")).not.toBeNull();
+  const reply = screen.getByText("Here is the route.");
+  expect(brief.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(brief).not.toContainElement(reply);
+});
+
+it("names a branch by what the console knows first and its title last, on the timeline and in the sidebar", async () => {
+  // Both titles are an agent's wording, and each tries to speak for the console.
+  const forged = "Notes, by you, Idle, unread";
+  const root = { ...parent, title: "Trip, 9 working, unread" };
+  const row = child("x", forged, {}, { runState: { status: "running" } });
+  mount([row, { ...held, title: "Trails" }], root);
+  const link = await screen.findByRole("link", { name: /Notes/ });
+  const facts = "Open branch, by the agent, Working, 1 message, ";
+  expect(link).toHaveAccessibleName(new RegExp(`^${facts}\\S+: ${forged}$`));
+  // Everything before the title is the console's, and says what is true.
+  const name = link.getAttribute("aria-label")!;
+  expect(name.endsWith(`: ${forged}`)).toBe(true);
+  expect(name.slice(0, -forged.length)).not.toMatch(/by you|Idle|unread/);
+  expect(await screen.findByRole("link", { name: /Trails$/ })).toHaveAccessibleName(/^Open branch, by the agent, Waiting for you, 1 message, \S+: Trails$/);
+  const toggle = () => screen.getByRole("button", { name: /^2 branches/ });
+  expect(toggle()).toHaveAccessibleName(`2 branches, 1 working, 1 needs attention in ${root.title}`);
+  // The console's own "unread" is said once, in its place, when it is true.
+  Events.update({ ...row, revision: 2 });
+  await waitFor(() => expect(link).toHaveAccessibleName(new RegExp(`^${facts}\\S+, unread: ${forged}$`)));
+  expect(toggle()).toHaveAccessibleName(`2 branches, 1 working, 1 needs attention, unread in ${root.title}`);
+  // Sighted readers get the same separation: status and title are separate elements.
+  expect(link.querySelector("strong")).toHaveTextContent(forged);
+  expect(link.querySelector(".branch-status")).toHaveTextContent(/^Working$/);
+  await userEvent.click(toggle());
+  expect(toggle()).toHaveAttribute("aria-expanded", "false");
+  expect(toggle().querySelector(".branch-summary")).toHaveTextContent(/^2 branches · 1 working · 1 needs attention$/);
+});
+
+it("says the same word for a state on its row, in the sidebar and inside the branch", async () => {
+  const states = [
+    [child("s1", "Held", { task: { state: "held" } }), "Waiting for you"],
+    [child("s2", "Stopped", { task: { state: "held", heldReason: "cancelled_before_dispatch" } }), "Start cancelled"],
+    [child("s3", "Refused", { task: { state: "held", heldReason: "failed_before_dispatch" } }), "Couldn’t start"],
+    [child("s4", "Later", { task: { state: "pending" } }), "Queued"],
+    [child("s5", "Broken", { state: "failed", mode: "summary" }), "Context failed"],
+  ] as const;
+  mount(states.map(([row]) => row));
+  await userEvent.click(await byName("+2 more"));
+  for (const [row, word] of states) {
+    const link = await card(row);
+    expect(link.querySelector(".branch-status")).toHaveTextContent(new RegExp(`^${word}$`));
+    expect(link.getAttribute("aria-label")).toContain(`, ${word}, `);
+    const item = screen.getByRole("button", { name: `Open ${row.title}` }).closest<HTMLElement>(".thread-item")!;
+    expect(item.querySelector(".thread-preview-text")).toHaveTextContent(new RegExp(`^${word}$`));
+  }
+  for (const [row, word] of states) {
+    act(() => store.selectThread(row.id));
+    const header = await screen.findByRole("region", { name: "Branch origin" });
+    await waitFor(() => expect(store.detail?.thread.id).toBe(row.id));
+    const line = row.branch!.state === "failed" ? await within(header).findByText(word)
+      : (await firstMessage()).querySelector<HTMLElement>(".branch-note > span")!;
+    expect(line).toHaveTextContent(new RegExp(`^${word}$`));
+  }
+  // The recovery line names its choices by the buttons beside it.
+  const recovery = screen.getByRole("region", { name: "Branch origin" });
+  expect(recovery).toHaveTextContent("Retry with the same context, use a recent transcript, or start empty.");
+  expect(within(recovery).getAllByRole("button").map(button => button.textContent)).toEqual(["Retry", "Use recent transcript", "Start empty"]);
+});
 
 it("walks earlier pages on jump and holds the fork in view instead of following the tail", async () => {
   mount([gardens], gardens);
@@ -968,7 +1311,7 @@ it("places first-turn branches before the timeline and offers Start after a loca
   await waitFor(() => expect(group.nextElementSibling).toHaveAttribute("data-fork-message", "question"));
   await userEvent.click(link);
   expect(await byName("Start")).toBeVisible();
-  expect(screen.getByText("Couldn’t start on its own · waiting for you")).toBeVisible();
+  expect(within(await firstMessage()).getByText("Couldn’t start")).toBeVisible();
   expect(screen.queryByText("Jump to fork point")).toBeNull();
   await userEvent.click(screen.getByRole("link", { name: "Open parent conversation" }));
   expect(await card(row)).toBeVisible();

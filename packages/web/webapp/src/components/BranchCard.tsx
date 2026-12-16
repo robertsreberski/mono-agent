@@ -17,6 +17,10 @@ export function BranchProgress({ progress }: Pick<Branch, "progress">) {
  * One branch as a single link: title, then only what is worth a glance. An
  * idle branch shows no status and your own branches no author; the accessible
  * name keeps both.
+ *
+ * The title is the agent's wording. The name says everything the console
+ * knows first and ends with the title, so nothing in a title can pass for the
+ * author, the status or the unread mark.
  */
 export function BranchCard({ thread, unread, onOpen }: {
   readonly thread: ThreadSummary;
@@ -29,7 +33,7 @@ export function BranchCard({ thread, unread, onOpen }: {
   const count = `${thread.messageCount} message${thread.messageCount === 1 ? "" : "s"}`;
   const activity = relativeTime(thread.updatedAt);
   return <a className={`branch-card${thread.archivedAt ? " is-archived" : ""}`} href={`?thread=${encodeURIComponent(thread.id)}`}
-    aria-label={`Open branch ${thread.title}, by ${agent ? "Agent" : "You"}, ${label}, ${count}, ${activity}${unread ? ", unread" : ""}`}
+    aria-label={`Open branch, by ${agent ? "the agent" : "you"}, ${label}, ${count}, ${activity}${unread ? ", unread" : ""}: ${thread.title}`}
     onClick={event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
       event.preventDefault();
@@ -43,7 +47,7 @@ export function BranchCard({ thread, unread, onOpen }: {
     {tone === "preparing" && <BranchProgress progress={thread.branch?.progress} />}
     {preview && <span className="branch-preview">{preview}</span>}
     <span className="branch-meta">
-      {agent && "by agent · "}<time dateTime={thread.updatedAt} title={shortDateTime(thread.updatedAt)}>{activity}</time> · {count}
+      {agent && "by the agent · "}<time dateTime={thread.updatedAt} title={shortDateTime(thread.updatedAt)}>{activity}</time> · {count}
     </span>
   </a>;
 }

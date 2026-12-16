@@ -2,6 +2,7 @@ import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import type { ComponentProps } from "react";
 import remarkGfm from "remark-gfm";
 import { remarkConversationReferences } from "../conversation-references";
+import { remarkAsWritten } from "../markdown-as-written";
 import { ConversationReferenceChip } from "./ConversationReference";
 
 type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownTextPrimitive>["components"]>;
@@ -28,6 +29,7 @@ function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { r
 // primitive memoizes its component map on `components`, and react-markdown
 // rebuilds its processor from `remarkPlugins`.
 const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences];
+const AS_WRITTEN_REMARK_PLUGINS = [remarkGfm, remarkAsWritten, remarkConversationReferences];
 const MARKDOWN_COMPONENTS: MarkdownComponents = {
   a: MarkdownLink,
   table: MarkdownTable,
@@ -37,8 +39,14 @@ const MARKDOWN_COMPONENTS: MarkdownComponents = {
   },
 };
 
-export function MessageMarkdown({ className = "markdown", ...props }: Omit<
+/**
+ * `asWritten`: for text the owner reads before approving it. Source that
+ * Markdown would draw nothing for stays visible and images are not fetched;
+ * see {@link remarkAsWritten}.
+ */
+export function MessageMarkdown({ className = "markdown", asWritten = false, ...props }: Omit<
   ComponentProps<typeof MarkdownTextPrimitive>, "components" | "remarkPlugins"
->) {
-  return <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS} remarkPlugins={MARKDOWN_REMARK_PLUGINS} />;
+> & { readonly asWritten?: boolean }) {
+  return <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS}
+    remarkPlugins={asWritten ? AS_WRITTEN_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} />;
 }
