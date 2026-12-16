@@ -61,6 +61,6 @@ export const fewSelectorPresetRows: readonly RunPresetRow[] = [
 
 export const selectorPresets = (overrides: Partial<ModelSelectorPresets> = {}): ModelSelectorPresets => ({
   rows: selectorPresetRows, starred: true,
-  onToggleCurrent: async () => {}, onRemove: async () => {}, onApply: () => true,
+  onStarCurrent: async () => {}, onRemove: async () => {}, onApply: () => true,
   ...overrides,
 });

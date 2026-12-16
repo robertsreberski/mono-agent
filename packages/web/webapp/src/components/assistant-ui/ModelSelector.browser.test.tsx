@@ -300,12 +300,14 @@ it.each([[320, 568], [390, 844], [844, 390], [1280, 800]] as const)(
     expect(scroller.contains(section)).toBe(true);
     expect(section.closest('[role="listbox"]')).toBeNull();
     expect(section.compareDocumentPosition(within(popup).getByRole("listbox")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const star = within(section).getByRole("button", { name: "Unstar current" });
-    const controls = [star, ...selectorPresetRows.flatMap((row) => [
+    // The current settings are starred: no header action. That star's own
+    // row (marked current) carries the only way to unstar it.
+    expect(within(section).queryByRole("button", { name: /Star current|Unstar/u })).toBeNull();
+    const controls = [...selectorPresetRows.flatMap((row) => [
       within(section).getByRole("button", { name: new RegExp(`^Apply ${row.label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u") }),
       within(section).getByRole("button", { name: `Remove star: ${row.label}` }),
     ])];
-    expect(controls).toHaveLength(17);
+    expect(controls).toHaveLength(16);
     for (const control of controls) {
       control.scrollIntoView({ block: "nearest", inline: "nearest" });
       await waitFor(() => insideVisibleBox(control, popup));
@@ -400,18 +402,20 @@ it("activates star buttons by keyboard without ever selecting cmdk's highlighted
   expect(screen.getByRole("dialog")).toBe(popup);
   expect(trigger.textContent).toBe(before);
 
-  // Tab order reaches the star action, Apply and Remove; Enter on Remove.
+  // Tab order reaches the current star's Apply, then its Remove (there is no
+  // header action while the current settings are starred); Enter on Remove.
   const current = selectorPresetRows[0]!;
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   popup = await open();
   const order: string[] = [];
-  for (let step = 0; step < 40 && order.length < 3; step += 1) {
+  for (let step = 0; step < 40 && order.length < 2; step += 1) {
     await userEvent.tab();
     const name = document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "";
-    if (name === "Unstar current" || name === `Apply ${current.label}, current` || name === `Remove star: ${current.label}`) order.push(name);
+    expect(name).not.toMatch(/Star current|Unstar/u);
+    if (name === `Apply ${current.label}, current` || name === `Remove star: ${current.label}`) order.push(name);
   }
-  expect(order).toEqual(["Unstar current", `Apply ${current.label}, current`, `Remove star: ${current.label}`]);
+  expect(order).toEqual([`Apply ${current.label}, current`, `Remove star: ${current.label}`]);
   await userEvent.keyboard("{Enter}");
   expect(onRemove).toHaveBeenCalledExactlyOnceWith(current.preset);
   expect(trigger.textContent).toBe(before);
@@ -471,12 +475,12 @@ it("searches stars by model, effort and window, and leaves provider chips to the
 it("shows star pending, failure and the cap in place", async () => {
   await page.viewport(390, 844);
   let reject!: (error: Error) => void;
-  const onToggleCurrent = vi.fn(() => new Promise<void>((_resolve, rejectWith) => { reject = rejectWith; }));
-  const { rerender } = render(<Example presets={selectorPresets({ rows: unstarredPresetRows.slice(0, 3), starred: false, onToggleCurrent })} />);
+  const onStarCurrent = vi.fn(() => new Promise<void>((_resolve, rejectWith) => { reject = rejectWith; }));
+  const { rerender } = render(<Example presets={selectorPresets({ rows: unstarredPresetRows.slice(0, 3), starred: false, onStarCurrent })} />);
   fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
   const popup = await screen.findByRole("dialog");
   await userEvent.click(within(popup).getByRole("button", { name: "Star current" }));
-  expect(onToggleCurrent).toHaveBeenCalledTimes(1);
+  expect(onStarCurrent).toHaveBeenCalledTimes(1);
   const saving = within(popup).getByRole("button", { name: "Saving…" });
   expect(saving).toBeDisabled();
   reject(new Error("This agent is offline. Reconnect it before starring a preset."));
@@ -484,10 +488,15 @@ it("shows star pending, failure and the cap in place", async () => {
   expect(within(popup).getByRole("button", { name: "Star current" })).toBeEnabled();
   rerender(<Example presets={selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "8 of 8 starred · remove one first" })} />);
   expect(within(popup).getByRole("button", { name: "Star current" })).toBeDisabled();
-  // An unresolved window blocks the action in both directions.
-  rerender(<Example presets={selectorPresets({ starred: true, starBlocked: "Checking this model's details…" })} />);
-  expect(within(popup).getByRole("button", { name: "Unstar current" })).toBeDisabled();
+  // An unresolved window keeps Star current disabled with its reason.
+  rerender(<Example presets={selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "Checking this model's details…" })} />);
+  expect(within(popup).getByRole("button", { name: "Star current" })).toBeDisabled();
   expect(within(popup).getByText("Checking this model's details…")).toBeVisible();
+  // Once the current settings are starred, the header has no action at all.
+  rerender(<Example presets={selectorPresets()} />);
+  expect(within(popup).queryByRole("button", { name: /Star current|Unstar/u })).toBeNull();
+  expect(within(popup).queryByText("Checking this model's details…")).toBeNull();
+  expect(within(popup).getByRole("button", { name: `Remove star: ${selectorPresetRows[0]!.label}` })).toBeEnabled();
   rerender(<Example presets={selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "8 of 8 starred · remove one first" })} />);
   expect(within(popup).getByRole("button", { name: "Star current" })).toBeDisabled();
   expect(within(popup).getByText("8 of 8 starred · remove one first")).toBeVisible();

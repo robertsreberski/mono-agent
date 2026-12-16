@@ -19,13 +19,16 @@ export type { ModelSelectorEffortOption, ModelSelectorOption } from "../model-ca
 /** Starred presets for a conversation picker; never offered in `editor` mode. */
 export type ModelSelectorPresets = {
   readonly rows: readonly RunPresetRow[];
-  /** The current settings are already a star: the action becomes Unstar. */
+  /**
+   * The current settings are already a star. The header then offers no
+   * action: that star's own row (marked current) has the Remove button.
+   */
   readonly starred: boolean;
-  /** Why Star/Unstar current is unavailable (shown, never silent). */
+  /** Why Star current is unavailable (shown, never silent). */
   readonly starBlocked?: string;
   /** Why no star can be applied right now; every Apply is disabled with it. */
   readonly applyBlocked?: string;
-  readonly onToggleCurrent: () => Promise<void>;
+  readonly onStarCurrent: () => Promise<void>;
   readonly onRemove: (preset: RunPreset) => Promise<void>;
   /** Applies a valid row. True closes the picker; false keeps it open. */
   readonly onApply: (row: RunPresetRow) => boolean;
@@ -304,15 +307,15 @@ export function ModelSelector({
       }}>
       <div className="model-selector__presets-header">
         <h3 id={presetHeadingId} className="model-selector__presets-heading">Starred</h3>
-        <button type="button" className="model-selector__star" aria-pressed={presets.starred}
+        {!presets.starred && <button type="button" className="model-selector__star"
           aria-busy={presetBusy === "star" || undefined}
           disabled={disabled || presetBusy !== null || presets.starBlocked !== undefined}
-          onClick={() => runPresetAction("star", presets.onToggleCurrent)}>
-          <Icon name="star" size={14} fill={presets.starred ? "currentColor" : "none"} />
-          {presetBusy === "star" ? "Saving…" : presets.starred ? "Unstar current" : "Star current"}
-        </button>
+          onClick={() => runPresetAction("star", presets.onStarCurrent)}>
+          <Icon name="star" size={14} />
+          {presetBusy === "star" ? "Saving…" : "Star current"}
+        </button>}
       </div>
-      {presets.starBlocked !== undefined && (
+      {!presets.starred && presets.starBlocked !== undefined && (
         <p className="model-selector__preset-note">{presets.starBlocked}</p>
       )}
       {presets.applyBlocked !== undefined && presets.rows.length > 0 && (

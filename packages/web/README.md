@@ -999,7 +999,9 @@ ordinary adjacent same-tool calls retain their existing clustering.
 
 The picker lists **starred presets** above the models in the same scroller.
 **Star current** saves the conversation's effective model, effort and window
-for the agent through `PATCH /api/v1/agents/:id/run-presets`. The console
+for the agent through `PATCH /api/v1/agents/:id/run-presets`. It is offered only
+while that tuple isn't starred; a starred one is marked current and removed
+from its own row. The console
 keeps up to 8 per agent under `agent_run_presets:<sourceId>` in its SQLite
 `settings` table, reported as `runPresets` on each agent summary. Every device
 on the console shares them. **Apply** sends one ordinary thread `PATCH` with

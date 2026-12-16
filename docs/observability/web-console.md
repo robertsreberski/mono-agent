@@ -1789,8 +1789,9 @@ offers to reset back to the agent default. It uses a searchable model picker wit
 
 **Starred presets** sit above the models in the same scrolling list. **Star
 current** saves the conversation's effective model, reasoning effort and context
-window for this agent, even when they are inherited; **Unstar current** removes
-an exact match. Up to 8 stars are kept per agent in the console's SQLite
+window for this agent, even when they are inherited. Once they are starred,
+that star is marked current and the action disappears; remove the star with
+its own **Remove** button. Up to 8 stars are kept per agent in the console's SQLite
 database, so every device using this console sees the same list, in the order
 they were starred. Applying a star sets all three on the current conversation as
 one change, with the same **Undo** as `/model`; it never sends a message and

@@ -27,12 +27,15 @@ export interface RunPresetControls {
   /** The conversation's effective settings as a star, when it has a model. */
   readonly target?: RunPreset;
   readonly starred: boolean;
-  /** Why the Star/Unstar current action is unavailable. */
+  /** Why Star current is unavailable. Only meaningful while not starred. */
   readonly starBlocked?: string;
   /** Why no star can be applied right now (a response or compaction owns the run). */
   readonly applyBlocked?: string;
-  /** Stars (or, when already starred, unstars) the current settings. */
-  readonly toggleCurrent: () => Promise<void>;
+  /**
+   * Stars the current settings. There is no "unstar current": a starred
+   * current tuple is removed from its own row, like any other star.
+   */
+  readonly starCurrent: () => Promise<void>;
   readonly remove: (preset: RunPreset) => Promise<void>;
   /**
    * Whether the row can be applied NOW, against a fresh projection. A row
@@ -244,12 +247,13 @@ export function useRunControls() {
     if (presetRows === undefined || selectedAgent === null || runPresets === undefined) return undefined;
     const sourceId = selectedAgent.sourceId;
     const target: RunPreset | undefined = presetTargetKey === "" ? undefined : JSON.parse(presetTargetKey) as RunPreset;
-    const starred = target !== undefined && runPresets.some((preset) => sameRunPreset(preset, target));
-    // An unresolved window blocks BOTH directions: the tuple it would name
-    // could be the wrong star.
-    const starBlocked = target === undefined ? "Choose a model first"
-      : targetProblem !== undefined ? targetProblem
-        : starred ? undefined
+    // An unresolved window means the tuple is not known, so it is neither
+    // reported as starred nor starrable: it could name the wrong star.
+    const starred = target !== undefined && targetProblem === undefined
+      && runPresets.some((preset) => sameRunPreset(preset, target));
+    const starBlocked = starred ? undefined
+      : target === undefined ? "Choose a model first"
+        : targetProblem !== undefined ? targetProblem
           : selectedAgent.status === "offline" ? "Agent offline"
             : runPresets.length >= WEB_MAX_RUN_PRESETS ? `${WEB_MAX_RUN_PRESETS} of ${WEB_MAX_RUN_PRESETS} starred · remove one first`
               : undefined;
@@ -270,9 +274,9 @@ export function useRunControls() {
       starred,
       ...(starBlocked === undefined ? {} : { starBlocked }),
       ...(applyBlocked === undefined ? {} : { applyBlocked }),
-      toggleCurrent: async () => {
-        if (target === undefined || starBlocked !== undefined) return;
-        await setAgentRunPreset(sourceId, starred ? "unstar" : "star", target);
+      starCurrent: async () => {
+        if (target === undefined || starred || starBlocked !== undefined) return;
+        await setAgentRunPreset(sourceId, "star", target);
       },
       remove: (preset) => setAgentRunPreset(sourceId, "unstar", preset),
       ready,

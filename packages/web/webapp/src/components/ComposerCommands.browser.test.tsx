@@ -1744,6 +1744,13 @@ it("waits for a cold catalog before starring a 1M conversation's settings", asyn
   await waitFor(() => expect(star).toBeEnabled());
   await userEvent.click(star);
   expect(setPreset).toHaveBeenCalledExactlyOnceWith(owner.sourceId, "star", { model: canopy, effort: "high", context1M: true });
+  // Starred now: no header action; the row marked current carries Remove.
+  const nowStarred = { ...starredOwner, runPresets: [{ model: canopy, effort: "high", context1M: true }] };
+  update({ selectedAgent: nowStarred, agents: [nowStarred] });
+  await waitFor(() => expect(within(popup).queryByRole("button", { name: /Star current|Unstar/u })).toBeNull());
+  await userEvent.click(within(popup).getByRole("button", { name: "Remove star: Canopy · High · 1M" }));
+  expect(setPreset).toHaveBeenLastCalledWith(owner.sourceId, "unstar", { model: canopy, effort: "high", context1M: true });
+  expect(setPreset).toHaveBeenCalledTimes(2);
 });
 
 it("revalidates an expired catalog star instead of closing the picker or swallowing /model", async () => {

@@ -818,7 +818,6 @@ html[data-embed="sidepanel"] .app-shell { height: 100%; }
 .model-selector__presets-header { min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 10px; }
 .model-selector__presets-heading { margin: 0; color: var(--text-muted); font-size: 11px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
 .model-selector__star { min-height: 32px; display: inline-flex; flex: none; align-items: center; gap: 6px; padding: 0 10px; color: var(--accent); background: var(--accent-soft); border: 0; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 650; white-space: nowrap; }
-.model-selector__star[aria-pressed="true"] { color: var(--text-soft); background: var(--surface-subtle); }
 .model-selector__star:disabled { color: var(--text-muted); background: var(--surface-subtle); cursor: default; }
 .model-selector__preset-note { margin: 0; padding: 0 10px 4px; color: var(--text-muted); font-size: 12px; line-height: 1.4; }
 .model-selector__preset-error { margin: 0; padding: 0 10px 4px; color: var(--danger, var(--warning)); font-size: 12px; line-height: 1.4; grid-column: 1 / -1; }

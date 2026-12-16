@@ -321,7 +321,7 @@ export function RunSettings({ run, display, route }: ComposerRunControls) {
       starred: presets.starred,
       ...(presets.starBlocked === undefined ? {} : { starBlocked: presets.starBlocked }),
       ...(applyBlocked === undefined ? {} : { applyBlocked }),
-      onToggleCurrent: presets.toggleCurrent,
+      onStarCurrent: presets.starCurrent,
       onRemove: presets.remove,
       // Through the composer's route feedback when there is one, so a star
       // applied here offers the same Undo as `/model`. False keeps the picker
