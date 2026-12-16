@@ -801,26 +801,39 @@ export type AntigravityModelDiscovery =
   | { readonly status: "unavailable"; readonly reason: "not-found" | "failed" | "timeout" | "invalid-output" | "sandbox"; readonly models: readonly []; readonly checkedAt: string };
 
 /**
+ * The boundary the running agent's own commands get: its effective sandbox
+ * policy (including protection for retained process-job state) and engine.
+ * `blocked` when that boundary is unavailable or could not be determined.
+ */
+export interface AntigravityDiscoverySandbox {
+  readonly blocked: boolean;
+  readonly policy?: SandboxPolicy;
+  readonly engine?: SandboxEngine;
+}
+
+/**
  * List the models the agent's own trusted `agy` offers: only on the
  * operator's explicit request, never on reads or config parsing. Runs the
  * configured (or PATH) executable with the single fixed argument `models`,
- * a minimal environment, an empty private working folder and this agent's
- * sandbox when it is on; bounded in time and output, stderr discarded. Every
- * row is untrusted display data: discovery approves nothing.
+ * a minimal environment, an empty private working folder and the running
+ * agent's effective sandbox; bounded in time and output, stderr discarded.
+ * Without a known, available boundary it runs nothing. Every row is
+ * untrusted display data: discovery approves nothing.
  */
-export async function discoverAntigravityModels(config: MonoAgentConfig, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): Promise<AntigravityModelDiscovery> {
+export async function discoverAntigravityModels(config: MonoAgentConfig, sandbox: AntigravityDiscoverySandbox | undefined, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): Promise<AntigravityModelDiscovery> {
   const checkedAt = () => now().toISOString();
   const unavailable = (reason: Extract<AntigravityModelDiscovery, { status: "unavailable" }>["reason"]): AntigravityModelDiscovery => ({ status: "unavailable", reason, models: [], checkedAt: checkedAt() });
+  if (sandbox === undefined || sandbox.blocked) return unavailable("sandbox");
   let executable;
   try { executable = await resolveExecutable(config.subagents?.antigravity?.command, env); } catch { return unavailable("not-found"); }
   const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const scratch = await mkdtemp(join(await realpath(tmpdir()), "mono-agent-agy-models-"));
   try {
-    const policy = config.sandbox?.mode === "native" ? config.sandbox : undefined;
+    const policy = sandbox.policy?.mode === "native" ? sandbox.policy : undefined;
     let prepared;
     try {
-      prepared = await prepareSandboxedCommand({ ...(policy === undefined ? {} : { policy }), command: { command: executable.path, args: ["models"], cwd: scratch, env: minimalEnvironment(env) } });
+      prepared = await prepareSandboxedCommand({ ...(policy === undefined ? {} : { policy }), ...(policy === undefined || sandbox.engine === undefined ? {} : { engine: sandbox.engine }), command: { command: executable.path, args: ["models"], cwd: scratch, env: minimalEnvironment(env) } });
     } catch { return unavailable("sandbox"); }
     if ((policy !== undefined && !prepared.sandboxed) || prepared.separateProcessGroup === true) { await prepared.cleanup?.(); return unavailable("sandbox"); }
     let stdout = "";

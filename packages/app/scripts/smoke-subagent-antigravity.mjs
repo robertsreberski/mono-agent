@@ -114,7 +114,8 @@ try {
   const base = { runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") } };
   // Discovery: one fixed `agy models` call, no prompt and no model use.
   const discovery = await discoverAntigravityModels(resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] } } } }),
-    { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" });
+    // Like this smoke's own runs: no agent sandbox. The host passes its running boundary instead.
+    { blocked: false }, { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" });
   evidence.discovery = { status: discovery.status, count: discovery.models.length, listsPinned: discovery.models.some((entry) => entry.id === model) };
   assert.equal(discovery.status, "ok", "agy models listed the installed models");
   assert.ok(evidence.discovery.listsPinned, "agy models lists the pinned model");

@@ -350,7 +350,8 @@ it("saves shared Antigravity CLI model choices once, discloses skipped permissio
   expect(await f.text()).toBe(text);
   // Discovery is an explicit action bound to this process; with no agy here it says so and changes nothing.
   const { process: identity } = await f.service.v2.read("delegation");
-  expect(await f.service.v2.antigravityModels!({ version: 2, process: identity })).toMatchObject({ version: 2, status: "unavailable", reason: "not-found", models: [] });
+  // Without the running agent's sandbox boundary, discovery runs nothing.
+  expect(await f.service.v2.antigravityModels!({ version: 2, process: identity })).toMatchObject({ version: 2, status: "unavailable", reason: "sandbox", models: [] });
   await expect(f.service.v2.antigravityModels!({ version: 2, process: { ...identity, pid: identity.pid + 1 } })).rejects.toThrow();
   expect(await f.text()).toBe(text);
   // An earlier console sees the shared choices as opaque too.
@@ -393,4 +394,40 @@ it("routes a profile through Antigravity CLI only with Helpers, Review discloses
   // Refused settings never reach the file.
   expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: handles[0]!.handle, cells: {} }, { handle: handles[1]!.handle, cells: { allowedTools: ["Read"] } }] }]))
     .toMatchObject({ kind: "blocked" });
+});
+
+it("Antigravity model discovery runs one listing per agent at a time, inside the running boundary, and always clears it", async () => {
+  const cwd = trustedTestScratch(".helpers-discovery-"); roots.push(cwd);
+  const configPath = join(cwd, "mono-agent.config.json");
+  const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["*"] } };
+  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  await writeFile(join(cwd, "IDENTITY.md"), "# Atlas\n", { mode: 0o600 });
+  const resolved = resolveJsonMonoAgentConfig({ cwd, json: config });
+  const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(resolved.runtime), providers: resolveConfiguredProviders(resolved).entries });
+  let release!: () => void;
+  const discover = vi.fn(async (_config: unknown, sandbox: unknown) => {
+    if (sandbox === undefined || (sandbox as { blocked: boolean }).blocked) return { status: "unavailable" as const, reason: "sandbox" as const, models: [] as [], checkedAt: "2026-01-01T00:00:00.000Z" };
+    await new Promise<void>((resolve) => { release = resolve; });
+    return { status: "ok" as const, models: [{ id: "example-model-1" }], checkedAt: "2026-01-01T00:00:00.000Z" };
+  });
+  const boundary = { blocked: false, policy: { mode: "native" } };
+  const service = (sandbox: () => unknown) => createAgentSettingsService({ cwd, configPath, env: { HOME: cwd, PATH: cwd }, loaded: resolved, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
+    log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspectEffectiveSandboxBoundary },
+    antigravityDiscoverySandbox: sandbox as never, discoverAntigravityModels: discover as never });
+  // Two consoles of the same agent (for example across a channel restart) share one listing.
+  const [first, second] = [service(() => boundary), service(() => boundary)];
+  const ask = async (owner: ReturnType<typeof service>) => owner.v2.antigravityModels!({ version: 2, process: (await owner.v2.read("delegation")).process });
+  const pending = [ask(first), ask(second), ask(first)];
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+  expect(discover.mock.calls[0]![1]).toBe(boundary);
+  release();
+  for (const result of await Promise.all(pending)) expect(result).toMatchObject({ status: "ok", models: [{ id: "example-model-1" }] });
+  // Settled listings are cleared: a later request runs again, and a failure clears too.
+  const again = ask(first); await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(2)); release(); await again;
+  discover.mockImplementationOnce(async () => { throw new Error("fictional failure"); });
+  expect(await ask(first)).toMatchObject({ status: "unavailable", reason: "failed", models: [] });
+  // A boundary that can't be determined or is unavailable runs nothing.
+  expect(await ask(service(() => { throw new Error("no boundary"); }))).toMatchObject({ status: "unavailable", reason: "sandbox" });
+  expect(await ask(service(() => ({ blocked: true })))).toMatchObject({ status: "unavailable", reason: "sandbox" });
+  expect(discover.mock.calls.at(-1)![1]).toEqual({ blocked: true });
 });

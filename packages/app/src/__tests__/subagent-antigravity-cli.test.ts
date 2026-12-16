@@ -679,7 +679,21 @@ describe("Antigravity CLI model discovery", () => {
   it("lists the agent's own agy models only through the fixed command, as untrusted rows, and reports failures as unavailable", async () => {
     const { discoverAntigravityModels, parseAntigravityModelList } = await import("../subagents/antigravity-cli.js");
     const f = await setup();
-    const found = await discoverAntigravityModels(f.config, f.env);
+    const open = { blocked: false };
+    // Without a known, available boundary nothing runs.
+    for (const sandbox of [undefined, { blocked: true }]) expect(await discoverAntigravityModels(f.config, sandbox, f.env)).toMatchObject({ status: "unavailable", reason: "sandbox", models: [] });
+    expect(await f.starts()).toHaveLength(0);
+    // The running agent's effective boundary and engine wrap the command, never the raw configured sandbox.
+    const policy = { ...createSandboxPolicy({ root: f.work }), protectedRoots: [resolve(f.root, "jobs")] };
+    const seen: unknown[] = [];
+    const engine = { id: "fictional", isAvailable: async () => true,
+      prepareCommand: async (command: { command: string; args?: readonly string[]; cwd?: string; env?: Record<string, string> }, used: unknown) => { seen.push(used); return { ...command, args: [...(command.args ?? [])], cwd: command.cwd!, sandboxed: true }; } };
+    expect(await discoverAntigravityModels(f.config, { blocked: false, policy, engine: engine as never }, f.env)).toMatchObject({ status: "ok" });
+    expect(seen).toEqual([policy]);
+    const unwrapped = { ...engine, prepareCommand: async (command: { command: string; args?: readonly string[]; cwd?: string }) => ({ ...command, args: [...(command.args ?? [])], cwd: command.cwd!, sandboxed: false }) };
+    expect(await discoverAntigravityModels(f.config, { blocked: false, policy, engine: unwrapped as never }, f.env)).toMatchObject({ status: "unavailable", reason: "sandbox" });
+    await f.scenario({});
+    const found = await discoverAntigravityModels(f.config, open, f.env);
     expect(found).toMatchObject({ status: "ok", models: [{ id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (low)" }, { id: "gemini-4-hydrogen-medium" }, { id: "gemini-4-hydrogen-high" }, { id: "gemini-4-hydrogen-xhigh" }] });
     const [start] = await f.starts();
     expect(start.argv).toEqual(["models"]);
@@ -688,12 +702,12 @@ describe("Antigravity CLI model discovery", () => {
     expect(start.cwd).toMatch(/mono-agent-agy-models-/u);
     await expect(readFile(resolve(start.cwd, "x")).catch((error) => error.code)).resolves.toBe("ENOENT");
     await f.scenario({ modelsOutput: "--model evil\tInjected\n" });
-    expect(await discoverAntigravityModels(f.config, f.env)).toMatchObject({ status: "unavailable", reason: "invalid-output", models: [] });
+    expect(await discoverAntigravityModels(f.config, open, f.env)).toMatchObject({ status: "unavailable", reason: "invalid-output", models: [] });
     await f.scenario({ modelsExit: 3 });
-    expect(await discoverAntigravityModels(f.config, f.env)).toMatchObject({ status: "unavailable", reason: "failed" });
+    expect(await discoverAntigravityModels(f.config, open, f.env)).toMatchObject({ status: "unavailable", reason: "failed" });
     const missing = resolveJsonMonoAgentConfig({ cwd: f.root, json: { runtime: { model: "openai-codex:gpt-5.5", workspace: f.work }, context: { identityPath: "IDENTITY.md" },
       subagents: { enabled: true, antigravity: { command: "/nonexistent/fictional/agy" } } } as never });
-    expect(await discoverAntigravityModels(missing, f.env)).toMatchObject({ status: "unavailable", reason: "not-found" });
+    expect(await discoverAntigravityModels(missing, open, f.env)).toMatchObject({ status: "unavailable", reason: "not-found" });
     expect(parseAntigravityModelList("a-model\tLabel \u0007 with  space\n\nb.model\n")).toEqual([{ id: "a-model", label: "Label with space" }, { id: "b.model" }]);
     expect(parseAntigravityModelList("dup\nx\ndup\n")).toBeUndefined();
   });

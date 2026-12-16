@@ -40,7 +40,7 @@ import { evaluateSettingsInverse, evaluateSettingsPolicy, parseSettingsDocument,
 import { canonicalProviderRows } from "./settings-provider-rows.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
 import type { ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
-import { discoverAntigravityModels } from "../subagents/antigravity-cli.js";
+import { discoverAntigravityModels, type AntigravityDiscoverySandbox, type AntigravityModelDiscovery } from "../subagents/antigravity-cli.js";
 import { antigravityEditRefused, helpersBackgroundProjection, helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "./settings-helpers.js";
 import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settings-channel-policy.js";
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
@@ -111,6 +111,8 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
     readonly toolNames?: () => readonly string[] | undefined;
   };
   readonly managedRestart?: { readonly worker: ManagedSettingsRestartWorker; readonly sourceId: string };
+  /** The running agent's effective command sandbox for `agy models`; without it discovery runs nothing. */
+  readonly antigravityDiscoverySandbox?: () => AntigravityDiscoverySandbox | Promise<AntigravityDiscoverySandbox>;
   /** Tests only: stands in for the agent's own `agy models`. */
   readonly discoverAntigravityModels?: typeof discoverAntigravityModels;
 }
@@ -138,6 +140,9 @@ const startFamilies = { cron: CRON_START_KEYS, endpoints: ENDPOINT_START_KEYS } 
 class StartRejected extends Error {
   constructor(readonly start: "managed" | "shell", readonly family: StartFamily, readonly unsafe: boolean) { super("A start would reject the trigger list."); }
 }
+
+/** In-flight `agy models` listings, one per agent (its config file), shared by every console asking meanwhile. */
+const antigravityDiscoveries = new Map<string, Promise<AntigravityModelDiscovery>>();
 
 export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {
   const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
@@ -838,10 +843,23 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       } finally { busy = false; }
     }),
     // The operator's explicit refresh only: runs this agent's own trusted agy with the fixed argument `models`.
+    // One listing at a time per agent: concurrent requests from any console share it.
     antigravityModels: async (raw: unknown) => {
       const request = parseSettingsV2AntigravityModelsInput(raw);
       identity(request);
-      return { ...v2Envelope, ...await (input.discoverAntigravityModels ?? discoverAntigravityModels)(input.loaded, input.env) };
+      const key = resolve(input.configPath);
+      let discovering = antigravityDiscoveries.get(key);
+      if (discovering === undefined) {
+        const run: Promise<AntigravityModelDiscovery> = Promise.resolve().then(async () => {
+          let sandbox: AntigravityDiscoverySandbox | undefined;
+          try { sandbox = await input.antigravityDiscoverySandbox?.(); } catch { sandbox = { blocked: true }; }
+          return await (input.discoverAntigravityModels ?? discoverAntigravityModels)(input.loaded, sandbox, input.env);
+        }).catch((): AntigravityModelDiscovery => ({ status: "unavailable", reason: "failed", models: [], checkedAt: new Date().toISOString() }))
+          .finally(() => { if (antigravityDiscoveries.get(key) === run) antigravityDiscoveries.delete(key); });
+        antigravityDiscoveries.set(key, run);
+        discovering = run;
+      }
+      return { ...v2Envelope, ...await discovering };
     },
     save: (raw) => sanitized("save", async () => {
       const request = parseSettingsV2SaveInput(raw);

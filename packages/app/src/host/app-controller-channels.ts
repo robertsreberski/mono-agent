@@ -47,9 +47,14 @@ import { createProviderAuthOperator } from "../providers/provider-auth-operator.
 import { locateBundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
 import { startAppOwnedTuiChannel } from "../channels/drivers/tui.js";
 import {
+  resolveProcessJobsProtectionPosture,
   unsafeProcessJobsProtectionStatus,
   type ProcessJobsProtectionPosture,
 } from "../process-jobs/process-jobs-protection.js";
+import { failedProcessJobsRootRegistryProtection, processJobsProtectionPolicyRoots, type ProcessJobsRootRegistrySnapshot } from "../process-jobs/process-jobs-root-registry.js";
+import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
+import type { AntigravityDiscoverySandbox } from "../subagents/antigravity-cli.js";
+import type { SandboxEngine } from "@mono-agent/turn/host/types";
 
 export interface ChannelsControllerPort {
   readonly env: Record<string, string | undefined>;
@@ -74,6 +79,10 @@ export interface ChannelsControllerPort {
   readonly processJobsService: ProcessJobsServiceHandle | undefined;
   readonly processJobsDegradation: { readonly stateDir: string; readonly reason: string } | undefined;
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
+  /** The running boundary's retained process-job roots and engine; without them `agy models` runs nothing. */
+  readonly processJobsRegistry?: ProcessJobsRootRegistrySnapshot | undefined;
+  readonly agentRootOwnership?: { readonly agentRoot: string };
+  sandboxEngineFor?(coreConfig: MonoAgentConfig): SandboxEngine | undefined;
   readonly preparedProcessJobs?: { readonly settings: ProcessJobsSettings; readonly protectionPosture: ProcessJobsProtectionPosture } | undefined;
   readonly providerAuthObservations?: ProviderAuthObservationTracker;
   readonly restartAuthority?: TuiRestartAuthority | undefined;
@@ -419,6 +428,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
       driver.id === "tui" ? (catalog) => createAgentSettingsService({
         cwd: controller.cwd, configPath: controller.configPath, env: controller.env, loaded: coreConfig, catalog,
         dotenvPath: controller.dotenvPath,
+        antigravityDiscoverySandbox: () => antigravityDiscoverySandbox(controller, coreConfig),
         readDurableEnvironment: settingsDurableEnvironment(controller),
         ...(controller.triggerConfigs === undefined ? {} : { managedTriggerInputs: true }),
         ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
@@ -675,4 +685,28 @@ export function loadedBackground(controller: Pick<ChannelsControllerPort, "prepa
   const service = controller.processJobsService;
   if (service !== undefined) return { state: service.health.state === "ok" ? "running" : "degraded", ...limits };
   return { state: controller.processJobsDegradation === undefined ? "unknown" : "degraded", ...limits };
+}
+
+/**
+ * The boundary the running agent's own commands get, as its model runtime
+ * computes it: the configured sandbox, or native protection synthesized for
+ * retained process-job state, with that boundary's engine. Blocked when the
+ * boundary is unavailable or its engine is missing.
+ */
+export function antigravityDiscoverySandbox(controller: Pick<ChannelsControllerPort, "processJobsRegistry" | "processJobsProtectionPosture" | "agentRootOwnership" | "sandboxEngineFor">,
+  coreConfig: MonoAgentConfig): AntigravityDiscoverySandbox {
+  if (controller.agentRootOwnership === undefined || controller.sandboxEngineFor === undefined) return { blocked: true };
+  try { return runningBoundary(controller as Required<typeof controller>, coreConfig); } catch { return { blocked: true }; }
+}
+
+function runningBoundary(controller: Pick<Required<ChannelsControllerPort>, "processJobsRegistry" | "processJobsProtectionPosture" | "agentRootOwnership" | "sandboxEngineFor">,
+  coreConfig: MonoAgentConfig): AntigravityDiscoverySandbox {
+  const registry = controller.processJobsRegistry ?? failedProcessJobsRootRegistryProtection(controller.agentRootOwnership.agentRoot);
+  const posture = controller.processJobsProtectionPosture ?? resolveProcessJobsProtectionPosture({
+    settings: { enabled: false, unsafeAllowUnprotectedState: false }, registry, coreConfig });
+  const boundary = effectiveSandboxBoundary({ config: coreConfig, posture, protectedRoots: processJobsProtectionPolicyRoots(registry) });
+  if (boundary.blocked) return { blocked: true };
+  const engine = boundary.requiresEngine ? controller.sandboxEngineFor({ ...coreConfig, ...(boundary.policy === undefined ? {} : { sandbox: boundary.policy }) }) : undefined;
+  if (boundary.requiresEngine && engine === undefined) return { blocked: true };
+  return { blocked: false, ...(boundary.policy === undefined ? {} : { policy: boundary.policy }), ...(engine === undefined ? {} : { engine }) };
 }
