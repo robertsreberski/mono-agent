@@ -1242,7 +1242,12 @@ it("opens /project with the selected agent’s projects and waits for a delibera
   expect(composerValue(input)).toBe("Plan");
   await capture("project");
   if (touch) await userEvent.click(item);
-  else await userEvent.keyboard("{Home}{Enter}");
+  else {
+    // The menu takes focus on the frame after it opens. Until then, Home and
+    // Enter still belong to the composer, which is not a choice of project.
+    await waitFor(() => expect(screen.getByRole("menu").contains(document.activeElement)).toBe(true));
+    await userEvent.keyboard("{Home}{Enter}");
+  }
   expect(store.setThreadProject).toHaveBeenCalledExactlyOnceWith(selected.id, "spring");
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
