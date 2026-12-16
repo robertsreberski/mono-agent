@@ -503,6 +503,9 @@
   .cap-token-remove::after { inset: -8px; }
   /* A wrapped chip sits under another: 32px drawn + 12px keeps two 44px remove bands apart. */
   .cap-tokens { row-gap: var(--settings-space-3); }
+  /* The list also reserves the 6px a band reaches above its first row and below its last, so no band
+     leaves the list to meet a caption action or a note. (A phone list has full-height rows and no bands.) */
+  @media (min-width: 561px) { .cap-tokens { padding-block: 6px; } }
   /* A segment is 6px shorter than its track; its radio covers the whole track height. */
   :is(.settings-segmented, .sa-segmented) > label > input { inset: -3px 0; }
   :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment input { top: -3px; height: calc(100% + 6px); }

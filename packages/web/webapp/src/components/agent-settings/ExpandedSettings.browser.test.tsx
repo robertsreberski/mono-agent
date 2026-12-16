@@ -191,6 +191,9 @@ it.runIf(matchMedia("(any-pointer: coarse), (hover: none)").matches)("keeps the 
     const box = boxes[index]!, band = getComputedStyle(remover, "::after");
     const reach = -(parseFloat(band.top) || 0);
     expect(box.height + 2 * reach, "a 44px target").toBeGreaterThanOrEqual(44);
+    // The list reserves the band: it never reaches out to a caption action above or a note below.
+    expect(box.top - reach, "band inside the list").toBeGreaterThanOrEqual(list.getBoundingClientRect().top - 0.5);
+    expect(box.bottom + reach, "band inside the list").toBeLessThanOrEqual(list.getBoundingClientRect().bottom + 0.5);
     // Every point of the 44px square belongs to this remover or to nothing that acts.
     for (const x of [box.left - reach + 1.5, box.left + box.width / 2, box.right + reach - 1.5]) for (const y of [box.top - reach + 1.5, box.top + box.height / 2, box.bottom + reach - 1.5]) {
       const owner = document.elementFromPoint(x, y)?.closest("button, input, select, a, summary, label.cap-tap");
