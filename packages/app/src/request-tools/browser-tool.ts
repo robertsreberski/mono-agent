@@ -7,7 +7,7 @@ import { splitRequestScopedModelText } from "../mcp/request-scoped-mcp.js";
 import {
   ACTING, BROWSER_ERROR_TEXT, BrowserActionError, browserCommands, browserSummary, cleanLabel, hostOf, NAVIGATING, REF_ACTIONS, stepKind,
   validateBrowserInput,
-  type BrowserInput, type BrowserKind, type BrowserStepResult, type RefInfo,
+  type BrowserInput, type BrowserKind, type BrowserStepInput, type BrowserStepResult, type RefInfo,
 } from "./browser-actions.js";
 import { BrowserCliSession, type BrowserBatchStep, type BrowserCliOptions } from "./browser-cli.js";
 
@@ -120,11 +120,12 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
     let platform: string | undefined;
     try {
       if (kind !== options.mode) return fail("browser_mode_mismatch");
-      validateBrowserInput(input);
-      for (const value of [...(input.action === "fill" || input.action === "type" ? [input.text] : []), ...(input.values ?? [])]) {
+      // The step to perform: refs normalised, and the display-only
+      // `description` gone, so it never reaches agent-browser or an answer.
+      const action = validateBrowserInput(input);
+      for (const value of [...(action.action === "fill" || action.action === "type" ? [action.text] : []), ...(action.values ?? [])]) {
         if (value !== undefined && value.trim().length >= 2 && typed.size < 256) typed.add(value.trim());
       }
-      const action = REF_ACTIONS.has(input.action) && input.ref !== undefined && !input.ref.startsWith("@") ? { ...input, ref: `@${input.ref}` } : input;
       if (closed || options.turnSignal.aborted) throw new BrowserActionError("shared_browser_revoked", "This turn has ended.");
       if (kind === "shared" && options.shared === undefined) {
         throw new BrowserActionError("shared_chrome_unavailable", `Reason: ${options.unavailableReason ?? "shared_browser_unavailable"}.`);
@@ -280,7 +281,7 @@ function attributeValue(step: BrowserBatchStep | undefined): string | undefined 
   return value === null ? "" : typeof value === "string" ? value : undefined;
 }
 
-function checkIsolatedNetwork(cli: BrowserCliOptions, input: BrowserInput): void {
+function checkIsolatedNetwork(cli: BrowserCliOptions, input: BrowserStepInput): void {
   const policy = cli.sandboxPolicy;
   if (policy === undefined || policy.mode === "off") return;
   if (policy.network.mode === "none" || policy.network.mode === "localhost") {
@@ -327,7 +328,7 @@ function stringOf(value: unknown): string | undefined {
 }
 
 function modelContent(
-  input: BrowserInput, step: BrowserBatchStep, url: string, title: string, image: Buffer | undefined, summary: string,
+  input: BrowserStepInput, step: BrowserBatchStep, url: string, title: string, image: Buffer | undefined, summary: string,
 ): CallToolResult["content"] {
   const result = step.result ?? {};
   const header = JSON.stringify({ ok: true, summary, ...(url.length > 0 ? { url } : {}), ...(title.length > 0 ? { title } : {}) });

@@ -321,7 +321,12 @@ The message box’s Stop cancels the entire response.
   stays in memory until closed or the view changes. The agent’s own
   screenshots are different: they are kept in the conversation.
 - Every action stays in order in **Activity**, including checks, failed
-  steps and handoffs. Summaries omit typed values. The compact card remains
+  steps and handoffs. Each row leads with what happened, such as
+  **Clicked “Continue”**, and marks isolated, failed or interrupted steps.
+  While a step runs, the row can show the agent’s short reason for it; the
+  console shows that only when it repeats nothing typed or chosen in the
+  response and holds no address, code or quoted text, and otherwise names
+  the action. Summaries omit typed values. The compact card remains
   while this chat’s Chrome group has tabs. An isolated browser closes with
   the response; its finished summary disappears on the next turn.
 

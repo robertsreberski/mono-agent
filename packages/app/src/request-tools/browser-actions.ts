@@ -31,6 +31,14 @@ const NAMED_KEYS = new Set([
 const KEY = /^(?:(?:Control|Shift|Alt|Meta)\+){0,3}(?:[A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Space|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/u;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
 
+/**
+ * The longest `description` the tool accepts. It is display text for the
+ * console's Activity row and nothing else: it never reaches agent-browser, a
+ * summary or the model's answer, and the console shows it only after its own
+ * checks (see the web console's `browserIntent`).
+ */
+const BROWSER_DESCRIPTION_MAX = 100;
+
 export const BROWSER_INPUT_SCHEMA = z.object({
   action: z.enum(BROWSER_ACTIONS).describe(
     "open: go to url in the current tab. tab_new: open a tab (optionally at url). back/forward/reload. tabs: list tabs. tab_select: switch to tab (t1, t2…). "
@@ -52,11 +60,16 @@ export const BROWSER_INPUT_SCHEMA = z.object({
   ms: z.number().int().min(1).max(30_000).optional().describe("Milliseconds to wait (last resort)."),
   load: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
   interactive: z.boolean().optional().describe("snapshot: only interactive elements (default true)."),
+  description: z.string().max(BROWSER_DESCRIPTION_MAX).optional().describe(
+    "Optional, any action: why you are taking this step, as a short present-participle phrase the user sees while it runs, "
+    + "such as \"Checking delivery options\" or \"Opening the order history\". Describe the purpose, never the arguments: "
+    + "no typed text, chosen values, URLs, names, numbers, codes or other personal details. Never sent to the browser.",
+  ),
 }).strict();
 
 export type BrowserInput = z.infer<typeof BROWSER_INPUT_SCHEMA>;
 
-/** Which fields each action takes (`action` and `browser` always allowed). */
+/** Which fields each action takes (`action`, `browser` and `description` always allowed). */
 const FIELDS: Readonly<Record<BrowserAction, { readonly required: readonly (keyof BrowserInput)[]; readonly optional?: readonly (keyof BrowserInput)[] }>> = {
   open: { required: ["url"] },
   tab_new: { required: [], optional: ["url"] },
@@ -94,10 +107,14 @@ export class BrowserActionError extends Error {
   }
 }
 
-/** Validate the combination of fields for the action; values are already schema-bounded. */
-export function validateBrowserInput(input: BrowserInput): BrowserInput {
+/**
+ * Validate the combination of fields for the action; values are already
+ * schema-bounded. The answer is the step to perform: its display-only
+ * `description` is dropped here, so nothing that runs the step can read it.
+ */
+export function validateBrowserInput(input: BrowserInput): BrowserStepInput {
   const spec = FIELDS[input.action];
-  const allowed = new Set<string>(["action", "browser", ...spec.required, ...(spec.optional ?? [])]);
+  const allowed = new Set<string>(["action", "browser", "description", ...spec.required, ...(spec.optional ?? [])]);
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) throw new BrowserActionError("invalid_browser_action", `${input.action} does not take ${key}.`);
   }
@@ -115,7 +132,17 @@ export function validateBrowserInput(input: BrowserInput): BrowserInput {
     const modes = [input.ref, input.text, input.ms, input.load].filter((value) => value !== undefined).length;
     if (modes !== 1) throw new BrowserActionError("invalid_browser_action", "wait takes exactly one of ref, text, ms or load.");
   }
-  return input.ref === undefined ? input : { ...input, ref: input.ref.startsWith("@") ? input.ref : `@${input.ref}` };
+  const step = browserStepInput(input);
+  return step.ref === undefined ? step : { ...step, ref: step.ref.startsWith("@") ? step.ref : `@${step.ref}` };
+}
+
+/** A Browser call without its display-only `description`. */
+export type BrowserStepInput = Omit<BrowserInput, "description">;
+
+/** The step a call asks for, without the display-only `description`. */
+function browserStepInput(input: BrowserInput): BrowserStepInput {
+  const { description: _description, ...step } = input;
+  return step;
 }
 
 function checkUrl(value: string): void {
@@ -127,7 +154,7 @@ function checkUrl(value: string): void {
 }
 
 /** The agent-browser commands (one JSON array each) that perform the action. */
-export function browserCommands(input: BrowserInput, screenshotPath?: string): string[][] {
+export function browserCommands(input: BrowserStepInput, screenshotPath?: string): string[][] {
   switch (input.action) {
     case "open": return [["open", input.url!]];
     case "tab_new": return [input.url === undefined ? ["tab", "new"] : ["tab", "new", input.url]];
@@ -190,7 +217,7 @@ const quoted = (value: string): string => `“${value}”`;
  * element's role and name from the snapshot, and the page title. Never the
  * text the agent typed or the values it chose.
  */
-export function browserSummary(input: BrowserInput, context: { readonly element?: RefInfo; readonly title?: string; readonly host?: string; readonly tabCount?: number }): string {
+export function browserSummary(input: BrowserStepInput, context: { readonly element?: RefInfo; readonly title?: string; readonly host?: string; readonly tabCount?: number }): string {
   const name = cleanLabel(context.element?.name);
   const role = cleanLabel(context.element?.role, 30) || "element";
   const target = name.length > 0 ? quoted(name) : `a ${role}`;

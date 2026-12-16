@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Make Browser steps in web chat read like an activity feed: each row leads
+  with what happened, such as **Clicked “Continue”**, with quiet aligned
+  durations and a small globe that colours only for running or failed steps. Rows no longer
+  repeat **Browser** and **Chrome** or expand into a larger copy of the same
+  line; long outcomes wrap on phones. Isolated steps, failures, interrupted
+  steps and kept screenshots stay marked, and other tool rows get the same
+  flat status dots and duration column.
+- Simplify the Browser session card: one hairline surface with its state in
+  words, a flat tab list where the current tab is tinted and labelled
+  **Current**, and the session summary shown once per surface.
+- Let the agent add an optional short `description` to any `Browser` action,
+  saying why it is taking the step. The console shows it only while the step
+  runs and only when it passes safety checks (no typed or chosen values from
+  the response, URLs, codes or quoted text); otherwise the step reads as
+  before. It is never sent to the browser.
+
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.

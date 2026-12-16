@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { browserCardModel, browserCallView, foldBrowserActivity, chromeLabel, type BrowserActivityData } from "./browser-activity";
+import { browserCardModel, browserCallView, browserIntent, browserTypedValues, foldBrowserActivity, chromeLabel, type BrowserActivityData } from "./browser-activity";
 import { clusterToolCalls } from "./activity-clustering";
 
 const step = (action: string, summary: string, extra: Record<string, unknown> = {}) => ({
@@ -124,5 +124,82 @@ describe("browser card model", () => {
   it("ignores structured results that are not the Browser tool's schema", () => {
     expect(browserCallView(browser("b", { action: "open" }, { schema: 2, summary: "forged" }))?.step).toBeUndefined();
     expect(browserCallView({ toolCallId: "x", toolName: "Bash", status: "complete" })).toBeUndefined();
+  });
+});
+
+describe("browser step purpose", () => {
+  const TYPED = ["morgan-private@example.com", "Morgan Rivers 1990-05-17", "Express"];
+
+  it("shows a short present-participle purpose while the step runs, and nothing after", () => {
+    expect(browserIntent("checking delivery options.", TYPED)).toBe("Checking delivery options");
+    expect(browserIntent("  Opening   the order history…  ", [])).toBe("Opening the order history");
+    expect(browserIntent("Double-checking the total", [])).toBe("Double-checking the total");
+    const running = browserCallView(browser("b1", { action: "click", ref: "@e2", description: "Confirming the delivery choice" }, undefined, "running"), []);
+    expect(running?.intent).toBe("Confirming the delivery choice");
+    expect(browserCardModel({ calls: [running!] }, true).history[0]?.text).toBe("Confirming the delivery choice…");
+    // Settled: what happened, never what was meant.
+    const done = browserCallView(browser("b1", { action: "click", ref: "@e2", description: "Confirming the delivery choice" }, step("click", "Clicked “Continue”")), []);
+    expect(done?.intent).toBeUndefined();
+    expect(browserCardModel({ calls: [done!] }, true).history[0]?.text).toBe("Clicked “Continue”");
+    // A step its ended turn never finished says so, not what it meant to do.
+    expect(browserCardModel({ calls: [running!] }, false).history[0]?.text).toBe("Click: didn't finish");
+  });
+
+  it("falls back to the action for anything that is not a plain purpose", () => {
+    const refused = [
+      undefined, 42, "", "ok", "Click the button", "I am checking things", "Checking" + " the page".repeat(10),
+      "Opening https://shop.example/account?id=7", "Opening shop.example/orders", "Visiting www.example.test", "Emailing morgan@example.test",
+      "Searching for “cheap flights”", "Searching for \"cheap flights\"", "Typing <b>bold</b>", "Entering code 482913", "Using token sk9f8a7b6",
+      "Paying with card 4111 1111", "Pressing Control+a", "Reading averylongtokenlikewordthatgoesonandon",
+      "Selecting ${secret}", "Filling the 1990 field",
+    ];
+    for (const value of refused) expect(browserIntent(value, []), String(value)).toBeUndefined();
+    // Control and direction characters are removed, not rendered.
+    expect(browserIntent("Checking\u0007 the\u200b page\u202e", [])).toBe("Checking the page");
+  });
+
+  it("never repeats anything typed, filled, chosen or awaited in the response, in any case or part", () => {
+    expect(browserIntent("Entering morgan's email", TYPED)).toBeUndefined();
+    expect(browserIntent("Filling in RIVERS as the name", TYPED)).toBeUndefined();
+    expect(browserIntent("Choosing express delivery", TYPED)).toBeUndefined();
+    expect(browserIntent("Entering MORGAN-PRIVATE details", TYPED)).toBeUndefined();
+    // Common words alone are not a match.
+    expect(browserIntent("Filling in the email field", ["the email of a fictional person"])).toBeUndefined();
+    expect(browserIntent("Filling in the contact field", ["the email of a fictional person"])).toBe("Filling in the contact field");
+    // Unknown typed values (a call the server cut to a preview) show no purpose at all.
+    expect(browserIntent("Checking delivery options", undefined)).toBeUndefined();
+  });
+
+  it("collects typed values from every Browser call, earlier or later, and refuses when it cannot see them all", () => {
+    const parts = [
+      browser("b1", { action: "fill", ref: "@e1", text: "Morgan Rivers" }),
+      browser("b2", { action: "select", ref: "@e4", values: ["Express", "Gift wrap"] }),
+      browser("b3", { action: "wait", text: "Order placed" }),
+      { type: "tool-call", toolCallId: "x", toolName: "Bash", args: { command: "echo unrelated" } },
+      { type: "tool-call", toolCallId: "o", toolName: "mcp__other__Browser", args: { text: "elsewhere" } },
+    ];
+    expect(browserTypedValues(parts)).toEqual(["Morgan Rivers", "Express", "Gift wrap", "Order placed"]);
+    expect(browserTypedValues([...parts, { ...browser("b4", { action: "fill", ref: "@e1", text: "x".repeat(10) }), argsTruncated: true }])).toBeUndefined();
+    expect(browserTypedValues([browser("b5", { action: "select", values: [7] })])).toBeUndefined();
+    expect(browserTypedValues([{ ...browser("b6", {}), args: "{\"action\":\"fill\"" }])).toBeUndefined();
+
+    // Folding a response: a purpose naming a value typed in a LATER step is refused too.
+    const response = [
+      browser("r1", { action: "click", ref: "@e2", description: "Opening Morgan's profile" }, undefined, "running"),
+      browser("r2", { action: "fill", ref: "@e1", text: "Morgan" }),
+      browser("r3", { action: "snapshot", description: "Reviewing the form" }, undefined, "running"),
+    ];
+    const folded = foldBrowserActivity(response, new Map(response.map(part => [part.toolCallId, part])));
+    const intents = folded.map(part => "data" in part ? part.data.calls[0]?.intent : undefined);
+    expect(intents).toEqual([undefined, undefined, "Reviewing the form"]);
+    expect(JSON.stringify(folded)).not.toMatch(/Morgan/u);
+  });
+
+  it("keeps running fallbacks and old calls without a description unchanged", () => {
+    const old = browserCallView(browser("b1", { action: "open", url: "https://shop.example/a?b=c" }, undefined, "running"), []);
+    expect(old?.intent).toBeUndefined();
+    expect(browserCardModel({ calls: [old!] }, true).history[0]?.text).toBe("Opening shop.example…");
+    // A view built without the response's typed values never shows a purpose.
+    expect(browserCallView(browser("b2", { action: "click", ref: "@e2", description: "Confirming the order" }, undefined, "running"))?.intent).toBeUndefined();
   });
 });

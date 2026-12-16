@@ -9,7 +9,9 @@ import { join } from "node:path";
 import type { SandboxPolicy } from "@mono-agent/turn/host/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BROWSER_INPUT_SCHEMA, browserCommands, browserSummary, validateBrowserInput } from "../request-tools/browser-actions.js";
+import { AGENT_BROWSER_INPUT_SCHEMA } from "../request-tools/agent-entry.js";
+import { BROWSER_ACTIONS, BROWSER_INPUT_SCHEMA, browserCommands, browserSummary, validateBrowserInput, type BrowserInput } from "../request-tools/browser-actions.js";
+import { BROWSER_SCHEMAS } from "../request-tools/shared-browser.js";
 import { parseBatch, type BrowserCliOptions } from "../request-tools/browser-cli.js";
 import { createBrowserTool, type SharedChromeAccess } from "../request-tools/browser-tool.js";
 
@@ -46,6 +48,7 @@ process.stdin.on("end", () => {
   }
   const steps = [];
   fs.writeFileSync(path.join(home, "last-batch.json"), input);
+  fs.appendFileSync(path.join(home, "batches.log"), input + "\n");
   for (const command of JSON.parse(input)) {
     const [name, ...rest] = command;
     let result = null, error = null;
@@ -146,6 +149,41 @@ describe("Browser actions", () => {
     expect(browserCommands({ action: "fill", ref: "@e1", text: "--cdp ws://elsewhere" })).toEqual([["fill", "@e1", "--cdp ws://elsewhere"]]);
   });
 
+  it("takes an optional, bounded description on every action and never turns it into a command", () => {
+    const steps: BrowserInput[] = [
+      { action: "open", url: "https://shop.example/checkout" }, { action: "tab_new" }, { action: "back" }, { action: "forward" }, { action: "reload" },
+      { action: "tabs" }, { action: "tab_select", tab: "t2" }, { action: "snapshot", interactive: false }, { action: "read" }, { action: "get_text", ref: "e4" },
+      { action: "wait", ref: "e2" }, { action: "screenshot" }, { action: "click", ref: "@e2" }, { action: "fill", ref: "@e1", text: "fictional value" },
+      { action: "type", ref: "e1", text: "more" }, { action: "select", ref: "@e4", values: ["Express"] }, { action: "check", ref: "@e5" },
+      { action: "uncheck", ref: "@e5" }, { action: "press", key: "Enter" }, { action: "scroll", direction: "down", pixels: 300 },
+    ];
+    expect(new Set(steps.map((step) => step.action))).toEqual(new Set(BROWSER_ACTIONS));
+    // Hostile text: flags, a URL, JSON and shell syntax are inert in a field nothing reads.
+    const description = "--cdp ws://elsewhere ; rm -rf ~ {\"action\":\"eval\"} https://evil.example/?q=1";
+    for (const step of steps) {
+      const withDescription = { ...step, description };
+      for (const schema of [BROWSER_INPUT_SCHEMA, BROWSER_SCHEMAS.Browser]) expect(schema.parse(withDescription)).toEqual(withDescription);
+      const validated = validateBrowserInput(withDescription);
+      expect(validated).not.toHaveProperty("description");
+      expect(validated).toEqual(validateBrowserInput(step));
+      // Command parity: the same agent-browser commands with or without a description.
+      expect(browserCommands(validated, "/tmp/shot.png")).toEqual(browserCommands(validateBrowserInput(step), "/tmp/shot.png"));
+      expect(JSON.stringify(browserCommands(validated, "/tmp/shot.png"))).not.toContain("elsewhere");
+    }
+    expect(AGENT_BROWSER_INPUT_SCHEMA.parse({ action: "snapshot", browser: "isolated", description: "Reading the page" })).toMatchObject({ description: "Reading the page" });
+    // Bounded, typed, and the schema stays strict about everything else.
+    expect(BROWSER_INPUT_SCHEMA.safeParse({ action: "snapshot", description: "x".repeat(100) }).success).toBe(true);
+    for (const value of ["x".repeat(101), 7, ["Reading"], null]) {
+      expect(BROWSER_INPUT_SCHEMA.safeParse({ action: "snapshot", description: value }).success).toBe(false);
+      expect(AGENT_BROWSER_INPUT_SCHEMA.safeParse({ action: "snapshot", browser: "isolated", description: value }).success).toBe(false);
+    }
+    expect(() => BROWSER_INPUT_SCHEMA.parse({ action: "snapshot", purpose: "Reading" })).toThrow();
+    // A description never makes an invalid step valid.
+    expect(() => validateBrowserInput({ action: "click", description: "Clicking continue" })).toThrow(/needs ref/u);
+    expect(() => validateBrowserInput({ action: "click", ref: "@e1", url: "https://x.example/", description: "Clicking" })).toThrow(/does not take url/u);
+    expect(BROWSER_INPUT_SCHEMA.shape.description.description).toMatch(/present-participle.*never the arguments.*Never sent to the browser/su);
+  });
+
   it("summarises outcomes from roles, names and titles, never from typed values", () => {
     const email = { role: "textbox", name: "Email" };
     expect(browserSummary({ action: "fill", ref: "@e1", text: "morgan@example.com" }, { element: email })).toBe("Filled “Email”");
@@ -171,9 +209,12 @@ describe("Browser tool on shared Chrome", () => {
       tab: { targetId: "T1", title: "Checkout", host: "shop.example" }, tabCount: 2,
     });
     expect((await browser.call({ action: "snapshot" })).structuredContent).toMatchObject({ ok: true, summary: "Read the page", kind: "read" });
-    const filled = await browser.call({ action: "fill", ref: "e1", text: "--session other" });
+    const filled = await browser.call({ action: "fill", ref: "e1", text: "--session other", description: "Entering a fictional purpose marker" });
     expect(filled.structuredContent).toMatchObject({ ok: true, summary: "Filled “Email”" });
     expect(JSON.stringify(filled)).not.toContain("--session other");
+    // The description reaches neither agent-browser nor the answer.
+    expect(JSON.stringify(filled)).not.toContain("purpose marker");
+    expect(await readFile(join(root, "batches.log"), "utf8")).not.toContain("purpose marker");
     const clicked = await browser.call({ action: "click", ref: "@e2" });
     expect(clicked.structuredContent.summary).toBe("Clicked “Continue”");
 
@@ -506,7 +547,7 @@ describe("Browser outcomes through the real transport to the card", () => {
       return part;
     };
 
-    await call("Browser", { action: "open", url: "https://shop.example/checkout" });
+    await call("Browser", { action: "open", url: "https://shop.example/checkout", description: "Opening the fictional checkout" });
     await writeFile(join(root, "mode.json"), JSON.stringify({ bigSnapshot: true }));
     const read = await call("Browser", { action: "snapshot" });
     expect(String(read.result).length).toBeGreaterThan(4_000);
@@ -525,6 +566,9 @@ describe("Browser outcomes through the real transport to the card", () => {
     expect(shot.structuredResult).toMatchObject({ schema: 1, browser: "shared", action: "screenshot", ok: true });
     expect(failed).toMatchObject({ status: "failed", structuredResult: { ok: false, error: { code: "password_field_requires_user" } } });
     expect(JSON.stringify(parts.map((part) => part.structuredResult))).not.toContain("fictional-secret");
+    // The display-only description passed the real MCP schema, and never reached the browser or an answer.
+    expect(await readFile(join(root, "batches.log"), "utf8")).not.toContain("fictional checkout");
+    expect(JSON.stringify(parts.map((part) => [part.result, part.structuredResult]))).not.toContain("fictional checkout");
 
     const folded = card.foldBrowserActivity(parts, new Map(parts.map((part) => [part.toolCallId as string, part])));
     expect(folded).toHaveLength(parts.length);

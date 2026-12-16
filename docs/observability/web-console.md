@@ -1603,7 +1603,9 @@ Activity is one panel, and every entry in it is the same row: a status glyph, a
 name, a summary of what it acted on, a failure tag when there is one, a duration,
 and a chevron. A single tool call, a folded run of them, a thought, and a subagent
 delegation all read as that row — only the glyph and what expanding reveals
-differ. The panel header summarizes the turn as a step count and its wall-clock
+differ. A browser step names its outcome instead of the tool, such as
+**Clicked “Continue”**, beside a small globe; it has nothing more to reveal,
+so it has no chevron and its duration stays in the same column. The panel header summarizes the turn as a step count and its wall-clock
 elapsed time — from the moment the turn started until it settled, so thinking,
 tool calls and waits are all counted once. It ticks while the turn runs and
 freezes at the recorded finish; a historical record with no finish stamp shows
@@ -1956,7 +1958,7 @@ An `Agent` call is one foldable row inside Activity — profile name, the model'
 The child run's model and any fallback appear inside its own delegation row.
 Parent and child routing attribution stay independent.
 
-Every Activity row is one line at every width: the tool name and status hold their place and a long argument is truncated with an ellipsis, so a list of rows stays scannable rather than reflowing into a ragged block on a phone. Expanding a row reveals the full value. The nesting rails narrow below 560px and the settled Activity list scrolls with the page instead of inside its own box. Individual tool payloads stay height-capped and selectable so their output can still be copied on a phone, and they wrap within the panel rather than extending past it.
+Every Activity row is one line at every width: the tool name and status hold their place and a long argument is truncated with an ellipsis, so a list of rows stays scannable rather than reflowing into a ragged block on a phone. Expanding a row reveals the full value. A browser step's outcome is its whole row, so a long one wraps instead. The nesting rails narrow below 560px and the settled Activity list scrolls with the page instead of inside its own box. Individual tool payloads stay height-capped and selectable so their output can still be copied on a phone, and they wrap within the panel rather than extending past it.
 
 Background `Exec` and `Bash` jobs appear once in a stack after the loaded
 transcript. Queued, starting, and running cards stay visible by default. Every

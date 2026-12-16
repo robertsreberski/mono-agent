@@ -212,7 +212,10 @@ continuation and other channel turns do not get this agent-started access.
   never mistaken for its own. Its private session directory is writable from
   the sandbox, so the host signals no process by a pid found there and keeps
   a screenshot only as a fresh, single-link PNG of at most 5 MB. The console
-  shows each step in Activity. Each answer keeps a small structured outcome
+  shows each step in Activity. Any action can carry an optional
+  `description` (at most 100 characters): a short reason the console may
+  show while the step runs, after its own checks. It is never sent to the
+  browser or returned in the answer. Each answer keeps a small structured outcome
   for the browser card even when its page text or image
   is too large to keep whole (an app-owned tool's `_meta`
   `"mono-agent/retain-structured-content": true`, honoured only for private

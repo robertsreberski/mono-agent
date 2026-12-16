@@ -8,7 +8,9 @@ import { sharedBrowserToolKind, type SharedBrowserToolKind } from "../../src/bro
  * reason and outcome, BrowserStatus. Bash `agent-browser` calls are never
  * parsed into steps; they stay ordinary rows. Typed text never enters these
  * values: arguments are reduced to the action and its target kind before the
- * card sees them.
+ * card sees them. The one piece of model-written text kept from a Browser
+ * call's arguments is its optional `description`, and only while the step runs
+ * and only once {@link browserIntent} accepts it.
  */
 
 export type BrowserCallStatus = "running" | "complete" | "failed";
@@ -25,6 +27,8 @@ export interface BrowserCallView {
   readonly browser?: BrowserMode;
   /** Browser open/tab_new: the host it is going to, while running. */
   readonly host?: string;
+  /** Browser, while running: the agent's stated purpose, when it passed {@link browserIntent}. */
+  readonly intent?: string;
   /** BrowserHandoff: the agent's request to the user, whole. */
   readonly reason?: string;
   /** BrowserHandoff: the tab the request is about, when the agent named one. */
@@ -113,11 +117,77 @@ function handoffOutcome(result: unknown): BrowserCallView["outcome"] {
   return outcome === "done" || outcome === "cancelled" || outcome === "timeout" || outcome === "ended" ? outcome : undefined;
 }
 
-/** A store tool call reduced to the card's view; `undefined` for anything that is not a shared-browser tool. */
+/** The longest purpose a running row shows; anything longer falls back to the action. */
+const INTENT_MAX = 80;
+/** Characters a purpose never needs and a URL, path, query, address, markup or quoted value does. */
+const INTENT_UNSAFE = /[/\\?=&@#%<>{}[\]`|"“”„«»*_~^$+]|:\/\/|\bwww\./iu;
+/** Invisible, control and direction-changing characters. */
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/gu;
+/** Words too common to say anything about what was typed. */
+const COMMON_WORDS = new Set([
+  "a", "an", "the", "to", "in", "on", "of", "at", "by", "or", "as", "is", "it", "my", "me", "we", "us", "be", "do", "so", "up",
+  "and", "for", "with", "into", "from", "this", "that", "your", "you", "our", "are", "was", "not", "but", "all", "any", "its", "out", "new",
+  "page", "field", "form", "button", "link", "tab", "option", "menu", "box", "list", "item", "search",
+]);
+const words = (value: string): string[] => value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+type BrowserArgsPart = { readonly toolName?: unknown; readonly args?: unknown; readonly argsTruncated?: unknown };
+
+/**
+ * Every value the agent typed, filled, chose or waited for in these calls, so
+ * that no purpose can repeat one. `undefined` when the console does not hold
+ * all of them (an argument the server cut to a preview): then no purpose is shown.
+ */
+export function browserTypedValues(parts: Iterable<BrowserArgsPart>): string[] | undefined {
+  const typed: string[] = [];
+  for (const part of parts) {
+    if (typeof part.toolName !== "string" || sharedBrowserToolKind(part.toolName) !== "Browser") continue;
+    if (part.argsTruncated === true) return undefined;
+    if (part.args === undefined) continue;
+    const args = record(part.args);
+    if (args === undefined) return undefined;
+    const values: unknown[] = [args.text, ...(Array.isArray(args.values) ? args.values : args.values === undefined ? [] : [args.values])];
+    for (const value of values) {
+      if (value === undefined) continue;
+      if (typeof value !== "string") return undefined;
+      if (value.trim().length > 0) typed.push(value.trim());
+    }
+  }
+  return typed;
+}
+
+/**
+ * The agent's own words for why a step runs, or `undefined` to fall back to
+ * the action's verb. Model text is untrusted, and prompting is not a control:
+ * a purpose is shown only when it is a short present-participle phrase with
+ * no URL, path, address, markup, quotation, code-like number or token, and
+ * shares no word with anything typed, filled, chosen or awaited in the turn.
+ */
+export function browserIntent(description: unknown, typed: readonly string[] | undefined): string | undefined {
+  if (typeof description !== "string" || typed === undefined) return undefined;
+  const text = description.replace(INVISIBLE, " ").replace(/\s+/gu, " ").trim().replace(/[\s.…:;,!-]+$/u, "");
+  if (text.length < 3 || text.length > INTENT_MAX || INTENT_UNSAFE.test(text)) return undefined;
+  if (!/^\p{L}[\p{L}'’-]*ing$/iu.test(text.split(" ")[0] ?? "")) return undefined;
+  const own = words(text);
+  if ((text.match(/\p{N}/gu) ?? []).length > 2) return undefined;
+  if (own.some(word => word.length > 24 || (/\p{N}/u.test(word) && /\p{L}/u.test(word)))) return undefined;
+  const lower = text.toLocaleLowerCase();
+  for (const value of typed) {
+    if (value.length >= 3 && lower.includes(value.toLocaleLowerCase())) return undefined;
+    if (words(value).some(word => !COMMON_WORDS.has(word) && own.includes(word))) return undefined;
+  }
+  return text.charAt(0).toLocaleUpperCase() + text.slice(1);
+}
+
+/**
+ * A store tool call reduced to the card's view; `undefined` for anything that
+ * is not a shared-browser tool. `typed` is what {@link browserTypedValues}
+ * found in the same response; without it no purpose is shown.
+ */
 export function browserCallView(part: {
   readonly toolCallId?: unknown; readonly toolName?: unknown; readonly args?: unknown; readonly result?: unknown;
   readonly structuredResult?: unknown; readonly status?: unknown; readonly executionMs?: unknown;
-}): BrowserCallView | undefined {
+}, typed?: readonly string[]): BrowserCallView | undefined {
   const tool = typeof part.toolName === "string" ? sharedBrowserToolKind(part.toolName) : undefined;
   if (tool === undefined || typeof part.toolCallId !== "string") return undefined;
   const status: BrowserCallStatus = part.status === "running" ? "running" : part.status === "failed" ? "failed" : "complete";
@@ -137,11 +207,14 @@ export function browserCallView(part: {
   }
   const step = browserStep(part.structuredResult);
   const host = hostOf(args.url);
+  // A purpose explains work in progress; a settled step says what happened instead.
+  const intent = status === "running" ? browserIntent(args.description, typed) : undefined;
   return {
     ...base,
     ...(typeof args.action === "string" ? { action: args.action.slice(0, 32) } : {}),
     browser: args.browser === "isolated" ? "isolated" : "shared",
     ...(host === undefined ? {} : { host }),
+    ...(intent === undefined ? {} : { intent }),
     ...(step === undefined ? {} : { step }),
   };
 }
@@ -151,11 +224,13 @@ interface FoldablePart { readonly type: string; readonly toolCallId?: unknown; r
 /** Reduce each browser call in place. Never move a step across prose or a steer. */
 export function foldBrowserActivity<T extends FoldablePart>(
   parts: readonly T[],
-  source: ReadonlyMap<string, Parameters<typeof browserCallView>[0]>,
+  source: ReadonlyMap<string, Parameters<typeof browserCallView>[0] & BrowserArgsPart>,
 ): Array<T | { readonly type: "data-browser-activity"; readonly data: BrowserActivityData }> {
+  // Everything typed anywhere in this response, earlier or later than the step.
+  const typed = browserTypedValues([...source.values(), ...parts.filter(part => typeof part.toolCallId !== "string" || !source.has(part.toolCallId))]);
   return parts.map(part => {
     if (part.type !== "tool-call" || typeof part.toolCallId !== "string") return part;
-    const view = browserCallView(source.get(part.toolCallId) ?? part);
+    const view = browserCallView(source.get(part.toolCallId) ?? part, typed);
     return view ? { type: "data-browser-activity", data: { calls: [view] } } : part;
   });
 }
@@ -218,6 +293,8 @@ export interface BrowserHistoryItem {
   readonly mode?: BrowserMode;
   /** The agent kept an image of the page in the conversation (its own screenshot). */
   readonly agentScreenshot?: boolean;
+  /** A step with no outcome, named by its action alone, for a row whose tag already says how it ended. */
+  readonly action?: string;
 }
 
 /** What the card says, derived from the calls alone (live details add to it). */
@@ -287,7 +364,8 @@ export function browserCardModel(data: BrowserActivityData, messageRunning: bool
     }
     if (status === "running") {
       const verb = RUNNING_VERB[call.action ?? ""] ?? "Working";
-      history.push({ id: call.toolCallId, text: call.host === undefined ? `${verb}…` : `${verb} ${call.host}…`, state: "running", kind: "act", mode });
+      const text = call.intent !== undefined ? `${call.intent}…` : call.host === undefined ? `${verb}…` : `${verb} ${call.host}…`;
+      history.push({ id: call.toolCallId, text, state: "running", kind: "act", mode });
       continue;
     }
     if (step === undefined) {
@@ -295,7 +373,7 @@ export function browserCardModel(data: BrowserActivityData, messageRunning: bool
       const label = ACTION_LABEL[call.action ?? ""] ?? "A browser step";
       failedCount += status === "failed" ? 1 : 0;
       const text = call.status === "running" ? `${label}: didn't finish` : status === "failed" ? `${label}: failed` : `${label}: finished`;
-      history.push({ id: call.toolCallId, text, state: status === "failed" ? "failed" : "done", kind: "act", mode });
+      history.push({ id: call.toolCallId, text, state: status === "failed" ? "failed" : "done", kind: "act", mode, ...(status === "failed" ? { action: label } : {}) });
       continue;
     }
     if (!step.ok) {
