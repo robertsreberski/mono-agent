@@ -14,28 +14,39 @@ import { expect } from "vitest";
  *
  * Any other element outside the dialog is a real escape and fails at once,
  * before the next keypress could hide it. So does the guard handing focus to
- * anything outside the dialog: the destination is read from the guard's own
- * focusout, not polled, so a later return cannot mask it.
+ * anything outside the dialog. Guard handoffs are recorded from before the
+ * keypress, so a handoff and return that both happen before the browser
+ * reports the keypress done are still seen.
  */
 export async function tabInModal(dialog: Element, options?: { shift?: boolean }): Promise<void> {
-  await userEvent.tab(options);
-  const active = document.activeElement;
-  if (dialog.contains(active)) return;
-  const ownGuard = active instanceof HTMLElement && active.hasAttribute("data-base-ui-focus-guard")
-    && (active.nextElementSibling === dialog || active.previousElementSibling === dialog);
-  expect(ownGuard, `Tab moved focus outside the dialog to ${describe(active)}`).toBe(true);
-  const guard = active as HTMLElement;
-  let leave: ((event: FocusEvent) => void) | undefined;
+  const isOwnGuard = (element: EventTarget | null): element is HTMLElement => element instanceof HTMLElement
+    && element.hasAttribute("data-base-ui-focus-guard")
+    && (element.nextElementSibling === dialog || element.previousElementSibling === dialog);
+  // The first place one of this dialog's guards hands focus to; null if focus left the document.
+  let handoff: { destination: Element | null } | undefined;
+  let handedOff: (() => void) | undefined;
+  const record = (event: FocusEvent) => {
+    if (handoff !== undefined || !isOwnGuard(event.target)) return;
+    handoff = { destination: event.relatedTarget instanceof Element ? event.relatedTarget : null };
+    handedOff?.();
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  document.addEventListener("focusout", record, true);
   try {
-    const destination = await new Promise<Element | null>((resolve, reject) => {
-      leave = (event) => resolve(event.relatedTarget instanceof Element ? event.relatedTarget : null);
-      guard.addEventListener("focusout", leave);
-      timer = setTimeout(() => reject(new Error("The focus guard kept focus")), getConfig().asyncUtilTimeout);
-    });
+    await userEvent.tab(options);
+    if (handoff === undefined) {
+      const active = document.activeElement;
+      if (dialog.contains(active)) return;
+      expect(isOwnGuard(active), `Tab moved focus outside the dialog to ${describe(active)}`).toBe(true);
+      await new Promise<void>((resolve, reject) => {
+        handedOff = resolve;
+        timer = setTimeout(() => reject(new Error("The focus guard kept focus")), getConfig().asyncUtilTimeout);
+      });
+    }
+    const destination = handoff!.destination;
     expect(dialog.contains(destination), `The focus guard handed focus outside the dialog to ${describe(destination)}`).toBe(true);
   } finally {
-    if (leave) guard.removeEventListener("focusout", leave);
+    document.removeEventListener("focusout", record, true);
     clearTimeout(timer);
   }
 }

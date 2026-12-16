@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { render, screen, waitFor } from "@testing-library/react";
+import { configure, getConfig, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@vitest/browser/context";
 import { afterEach, expect, it, vi } from "vitest";
 import { tabInModal } from "./modal-focus";
@@ -20,12 +20,15 @@ function holdFrames() {
   return () => { const due = [...held.values()]; held.clear(); for (const callback of due) callback(performance.now()); };
 }
 
-/** Runs `action` 150 ms after the next element takes focus: the trap's guard, in these cases. */
-function afterNextFocus(action: () => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const arm = () => { timer = setTimeout(action, 150); };
+/**
+ * Runs `action` right after the next element takes focus (the trap's guard, in
+ * these cases): in a microtask, so before the browser can report the keypress
+ * that focused it done.
+ */
+function onNextFocus(action: () => void) {
+  const arm = () => { queueMicrotask(action); };
   document.addEventListener("focusin", arm, { once: true });
-  disposals.push(() => { document.removeEventListener("focusin", arm); clearTimeout(timer); });
+  disposals.push(() => { document.removeEventListener("focusin", arm); });
 }
 
 async function openSheet() {
@@ -64,7 +67,14 @@ it("waits for a late focus-trap frame instead of reading the guard as an escape"
   expect(screen.getByRole("button", { name: "First" })).toHaveFocus();
   // The same frame, late again: the helper waits for the guard to hand focus on.
   last.focus();
-  afterNextFocus(release);
+  const tabbed = tabInModal(dialog);
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("data-base-ui-focus-guard"));
+  release();
+  await tabbed;
+  expect(screen.getByRole("button", { name: "First" })).toHaveFocus();
+  // And a frame that runs before the keypress is reported done counts as handed on.
+  last.focus();
+  onNextFocus(release);
   await tabInModal(dialog);
   expect(screen.getByRole("button", { name: "First" })).toHaveFocus();
 });
@@ -75,9 +85,20 @@ it("fails when the guard hands focus to the background, even if it would come ba
   const background = screen.getByRole("button", { name: "Background", hidden: true });
   screen.getByRole("button", { name: "Last" }).focus();
   // A broken trap: the guard gives focus to the page behind the dialog, and
-  // the held frame would only then bring it back inside.
-  afterNextFocus(() => { background.focus(); release(); });
+  // the held frame then brings it back inside, all before the keypress is
+  // reported done.
+  onNextFocus(() => { background.focus(); release(); });
   await expect(tabInModal(dialog)).rejects.toThrow(/handed focus outside the dialog to <button> "Background"/u);
+});
+
+it("fails, rather than waiting forever, when the guard keeps focus", async () => {
+  const dialog = await openSheet();
+  holdFrames();
+  const { asyncUtilTimeout } = getConfig();
+  disposals.push(() => { configure({ asyncUtilTimeout }); });
+  configure({ asyncUtilTimeout: 200 });
+  screen.getByRole("button", { name: "Last" }).focus();
+  await expect(tabInModal(dialog)).rejects.toThrow("The focus guard kept focus");
 });
 
 it("fails at once when Tab reaches a control outside the dialog", async () => {
