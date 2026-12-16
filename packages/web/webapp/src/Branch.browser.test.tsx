@@ -181,7 +181,9 @@ it("shows safe agent Markdown only on expansion, with a scrollable summary and a
   const row = child("summary", "Garden route", { mode: "summary", origin: "user" });
   const summaryText = ["Meet at the **north gate**.", "<script>window.alert(1)</script>",
     '<img src="/not-loaded" onerror="window.alert(1)">', "![Remote image](/not-loaded)", "- Take the lake path\n- Turn west",
-    "x".repeat(900), "Last stop: the glasshouse."].join("\n\n");
+    "x".repeat(900),
+    // Enough paragraphs to overflow the capped area with any platform font metrics.
+    ...Array.from({ length: 24 }, (_, i) => `Stop ${i + 1}: a short bench by the water.`), "Last stop: the glasshouse."].join("\n\n");
   const receipt = { bytes: 1230, sha256: "c204cf0f".repeat(8) };
   vi.mocked(api.branchContext).mockResolvedValue({ text: "<branch-evidence>quoted</branch-evidence>", mode: "summary",
     bytes: 1500, sha256: "b".repeat(64), summaryText, receipt });
