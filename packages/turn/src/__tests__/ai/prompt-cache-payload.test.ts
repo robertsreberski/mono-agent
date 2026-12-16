@@ -37,6 +37,19 @@ import { createToolContext } from "../../tools/shared/tool-context.js";
 const { createConversationHarness, createInMemoryHistoryStore, createToolPolicy } = (await import(new URL('../../../../conversation/src/index.ts', import.meta.url).href)) as ConversationBuilders;
 const { resolveJsonMonoAgentConfig } = (await import(new URL('../../../../config/src/index.ts', import.meta.url).href)) as ConfigBuilder;
 
+// Load the shared cross-package graph once alongside the host builders, not
+// on the first provider's clock. Each request still creates fresh endpoints.
+const { getPiBuiltinTools } = await import("../../tools/pi-tools.js");
+const { initPiMcpTools, closePiMcpClients } = await import("../../tools/mcp/tools.js");
+const { createSetConversationTitleRuntimeExtension } = (await import(new URL('../../../../app/src/request-tools/conversation-title.ts', import.meta.url).href)) as {createSetConversationTitleRuntimeExtension: () => RuntimeExtension};
+const { createConsoleProjectsRuntimeExtension } = (await import(new URL('../../../../app/src/request-tools/console-projects.ts', import.meta.url).href)) as {createConsoleProjectsRuntimeExtension: (options?: object) => RuntimeExtension};
+const { createMemoryRememberRuntimeExtension } = (await import(new URL('../../../../app/src/memory/memory-remember.ts', import.meta.url).href)) as {createMemoryRememberRuntimeExtension: (options: object) => RuntimeExtension};
+const { createAdapterSendToolsServer } = (await import(new URL('../../../../app/src/delivery/send-tools/server.ts', import.meta.url).href)) as {createAdapterSendToolsServer: (settings: object, clients: object, indexing?: object, options?: object) => Promise<import("@modelcontextprotocol/sdk/server/mcp.js").McpServer>};
+const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+const { composeRuntimeOptionExtensions } = (await import(new URL('../../../../app/src/composition/runtime-option-extensions.ts', import.meta.url).href)) as {composeRuntimeOptionExtensions: (extensions: ReadonlyArray<RuntimeExtension | undefined>, options?: object) => RuntimeExtension};
+const { composeHostTurnEnvelope, formatHostCapabilities } = (await import(new URL('../../../../conversation/src/context/turn-envelope.ts', import.meta.url).href)) as EnvelopeModule;
+
 // Direct tool construction in this file binds one explicit context.
 const ctx = createToolContext();
 
@@ -188,8 +201,6 @@ it.each(['anthropic-messages', 'openai-responses'] as const)('serializes a recov
 
 
 it.each(['anthropic-messages', 'openai-responses'] as const)('keeps actual %s tool arrays byte-identical across admission changes within each profile', async (api) => {
-  const { getPiBuiltinTools } = await import("../../tools/pi-tools.js");
-  const { composeHostTurnEnvelope, formatHostCapabilities } = (await import(new URL('../../../../conversation/src/context/turn-envelope.ts', import.meta.url).href)) as EnvelopeModule;
   const send = api === 'anthropic-messages' ? (await import('@earendil-works/pi-ai/api/anthropic-messages')).streamSimple : streamSimple;
   const model = { ...fauxProvider({ provider: 'wire-fixture', models: [{ id: 'fixture' }] }).getModel(), api, baseUrl: 'https://fixture.invalid/v1' };
   const processJobs = { start: async () => { throw new Error('must not start'); }, limits: { maxRuntimeMs: 10000 } };
@@ -278,16 +289,6 @@ it.each([
 });
 
 it.each(['anthropic-messages', 'openai-responses'] as const)('keeps combined app-owned MCP and builtin %s definitions stable on real request-scoped endpoints', async (api) => {
-  const { getPiBuiltinTools } = await import("../../tools/pi-tools.js");
-  const { initPiMcpTools, closePiMcpClients } = await import("../../tools/mcp/tools.js");
-  const { createSetConversationTitleRuntimeExtension } = (await import(new URL('../../../../app/src/request-tools/conversation-title.ts', import.meta.url).href)) as {createSetConversationTitleRuntimeExtension: () => RuntimeExtension};
-  const { createConsoleProjectsRuntimeExtension } = (await import(new URL('../../../../app/src/request-tools/console-projects.ts', import.meta.url).href)) as {createConsoleProjectsRuntimeExtension: (options?: object) => RuntimeExtension};
-  const { createMemoryRememberRuntimeExtension } = (await import(new URL('../../../../app/src/memory/memory-remember.ts', import.meta.url).href)) as {createMemoryRememberRuntimeExtension: (options: object) => RuntimeExtension};
-  const { createAdapterSendToolsServer } = (await import(new URL('../../../../app/src/delivery/send-tools/server.ts', import.meta.url).href)) as {createAdapterSendToolsServer: (settings: object, clients: object, indexing?: object, options?: object) => Promise<import("@modelcontextprotocol/sdk/server/mcp.js").McpServer>};
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-  const { composeRuntimeOptionExtensions } = (await import(new URL('../../../../app/src/composition/runtime-option-extensions.ts', import.meta.url).href)) as {composeRuntimeOptionExtensions: (extensions: ReadonlyArray<RuntimeExtension | undefined>, options?: object) => RuntimeExtension};
-  const { composeHostTurnEnvelope, formatHostCapabilities } = (await import(new URL('../../../../conversation/src/context/turn-envelope.ts', import.meta.url).href)) as EnvelopeModule;
   const send = api === 'anthropic-messages' ? (await import('@earendil-works/pi-ai/api/anthropic-messages')).streamSimple : streamSimple;
   const model = { ...fauxProvider({ provider: 'app-wire-fixture', models: [{ id: 'fixture' }] }).getModel(), api, baseUrl: 'https://fixture.invalid/v1' };
   const mutations = vi.fn(); const bridgeFetch = vi.fn();
