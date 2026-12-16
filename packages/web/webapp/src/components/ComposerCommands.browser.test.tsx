@@ -1815,25 +1815,28 @@ it("marks an inherited tuple's star current, removes it from that row, and can s
   expect(setPreset).toHaveBeenCalledExactlyOnceWith(owner.sourceId, "unstar", inheritedStar);
 });
 
+// A display name unrelated to the id: only the name matches the typed query.
+const unrelatedRow = { ...canopyRow, id: "v1" };
+for (const [naming, row, model] of [["id-like name", canopyRow, canopy], ["unrelated id", unrelatedRow, "sample:v1"]] as const)
 for (const outcome of ["loaded", "error"] as const) {
-  it(`keeps a revalidating /model star highlighted, never its plain model row (${outcome})`, async () => {
+  it(`keeps a revalidating /model star highlighted, never its plain model row (${naming}, ${outcome})`, async () => {
     const fetchedAt = Date.now();
-    const star = { model: canopy, effort: "low", context1M: false };
+    const star = { model, effort: "low", context1M: false };
     const starredOwner = { ...owner, runPresets: [star] };
     const apply = vi.fn().mockReturnValue(true);
     const ensure = vi.fn();
     const { fill, input, store, update } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
       setAgentRunPreset: vi.fn().mockResolvedValue(undefined), ensureProviderCatalog: ensure,
-      catalogByProvider: { sample: { status: "loaded", fetchedAt, models: [canopyRow] } } });
+      catalogByProvider: { sample: { status: "loaded", fetchedAt, models: [row] } } });
     await fill("/model canopy");
     // Stars come first. While unverified a star shows its reason instead of
-    // its detail, and its raw model id until the page names it again.
+    // its detail, under the name the held page gave it.
     const starOption = () => screen.getAllByRole("option")[0]!;
     const plain = () => screen.getAllByRole("option")[1]!;
     await waitFor(() => expect(starOption()).toHaveTextContent("Starred · Low · Standard"));
     expect(plain()).not.toHaveTextContent("Starred");
     // The store's real transition: the page is refetched with its rows held.
-    ensure.mockImplementation(() => { update({ catalogByProvider: { sample: { status: "loading", models: [canopyRow] } } }); });
+    ensure.mockImplementation(() => { update({ catalogByProvider: { sample: { status: "loading", models: [row] } } }); });
     const clock = vi.spyOn(Date, "now").mockReturnValue(fetchedAt + 61_000);
     try {
       await userEvent.keyboard("{Enter}");
@@ -1841,6 +1844,7 @@ for (const outcome of ["loaded", "error"] as const) {
       // Checking: the star is disabled but still the highlighted row, and the
       // plain Canopy model beside it is not what Enter or Tab would pick.
       await waitFor(() => expect(starOption()).toHaveAttribute("aria-disabled", "true"));
+      expect(starOption()).toHaveTextContent(/^Canopy/u);
       expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
       await userEvent.keyboard("{Enter}");
       await userEvent.keyboard("{Tab}");
@@ -1849,7 +1853,7 @@ for (const outcome of ["loaded", "error"] as const) {
       expect(composerValue(input)).toBe("/model canopy");
       expect(screen.getByRole("listbox")).toBeInTheDocument();
       if (outcome === "loaded") {
-        update({ catalogByProvider: { sample: { status: "loaded", fetchedAt: Date.now(), models: [canopyRow] } } });
+        update({ catalogByProvider: { sample: { status: "loaded", fetchedAt: Date.now(), models: [row] } } });
         await waitFor(() => expect(starOption()).not.toHaveAttribute("aria-disabled", "true"));
         expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
         await userEvent.keyboard("{Enter}");
@@ -1857,7 +1861,7 @@ for (const outcome of ["loaded", "error"] as const) {
         expect(apply).toHaveBeenCalledExactlyOnceWith(star);
         expect(store.setModel).not.toHaveBeenCalled();
       } else {
-        update({ catalogByProvider: { sample: { status: "error", models: [canopyRow] } } });
+        update({ catalogByProvider: { sample: { status: "error", models: [row] } } });
         await waitFor(() => expect(starOption()).toHaveTextContent("Couldn't verify model"));
         await userEvent.keyboard("{Enter}");
         expect(apply).not.toHaveBeenCalled();
@@ -1867,7 +1871,7 @@ for (const outcome of ["loaded", "error"] as const) {
         await userEvent.keyboard("{ArrowDown}");
         expect(input).toHaveAttribute("aria-activedescendant", plain().id);
         await userEvent.keyboard("{Enter}");
-        expect(store.setModel).toHaveBeenCalledExactlyOnceWith(canopy);
+        expect(store.setModel).toHaveBeenCalledExactlyOnceWith(model);
         expect(apply).not.toHaveBeenCalled();
       }
     } finally {

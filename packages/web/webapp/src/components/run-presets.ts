@@ -107,6 +107,15 @@ function advertisement(
   return { status: "unverifiable" };
 }
 
+/** The display name any held page row (fresh, stale, loading or failed) gives the model. */
+function heldCatalogName(catalog: RunPresetCatalog, model: string): string | undefined {
+  for (const state of Object.values(catalog)) {
+    const name = state.models.find((entry) => catalogModelReference(entry) === model)?.name.trim();
+    if (name) return name;
+  }
+  return undefined;
+}
+
 export interface ProjectRunPresetsInput {
   readonly agent: AgentSummary | null;
   readonly catalog: RunPresetCatalog;
@@ -135,7 +144,12 @@ export function projectRunPresets({ agent, catalog, authored, draft = false, eff
   return agent.runPresets.map((preset) => {
     const found = advertisement(agent, catalog, preset.model, now, ttlMs);
     const catalogModel = found.status === "advertised" ? found.catalogModel : undefined;
-    const name = agent.modelOptions?.[preset.model]?.label?.trim() || catalogModel?.name || preset.model;
+    // The name only labels the row, so a page held while it is checked again
+    // (or after that check failed) still names it. Falling back to the id
+    // dropped the star out of a `/model <name>` search mid-revalidation,
+    // leaving its plain model row as what Enter would pick.
+    const name = agent.modelOptions?.[preset.model]?.label?.trim() || catalogModel?.name
+      || heldCatalogName(catalog, preset.model) || preset.model;
     const detail = `${runPresetEffortLabel(preset.effort)} · ${runPresetWindowLabel(preset.context1M)}`;
     const supports1M = (agent.modelOptions?.[preset.model] ?? catalogModel)?.supportsContext1M === true;
     const authoredContext = authored.context1M ?? null;

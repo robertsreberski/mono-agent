@@ -65,9 +65,15 @@ describe("starred run preset projection", () => {
     const held = buildSelectorModels({ agent: owner, modelOptions: owner.models!, defaultEffort: "", selectedModel: catalogOnly });
     expect(held.some((row) => row.id === catalogOnly)).toBe(true);
     expect(project([preset])![0]).toMatchObject({ problem: "Couldn't verify model" });
-    expect(project([preset], { catalog: { grove: { status: "error", models: [groveModel] } } })![0]?.problem).toBe("Couldn't verify model");
-    expect(project([preset], { catalog: { grove: { status: "loading", models: [groveModel] } } })![0]?.problem).toBe("Checking model…");
-    expect(project([preset], { catalog: loaded([groveModel], now - ttlMs - 1) })![0]?.problem).toBe("Checking model…");
+    // A held page still NAMES the star while it can't vouch for it, so a
+    // search by display name keeps finding it mid-revalidation.
+    expect(project([preset], { catalog: { grove: { status: "error", models: [groveModel] } } })![0])
+      .toMatchObject({ problem: "Couldn't verify model", name: "Grove Catalog" });
+    expect(project([preset], { catalog: { grove: { status: "loading", models: [groveModel] } } })![0])
+      .toMatchObject({ problem: "Checking model…", name: "Grove Catalog" });
+    expect(project([preset], { catalog: loaded([groveModel], now - ttlMs - 1) })![0])
+      .toMatchObject({ problem: "Checking model…", name: "Grove Catalog" });
+    expect(project([preset])![0]?.name).toBe(catalogOnly);
     expect(project([preset], { catalog: loaded([]) })![0]?.problem).toBe("Model no longer available");
     // A bare provider-local id is not an exact reference.
     expect(project([{ ...preset, model: "catalog-model" }], { catalog: loaded([groveModel]) })![0]?.problem).toBe("Couldn't verify model");
