@@ -1,5 +1,5 @@
 import { permissionFailureHint } from "../shared/sandbox-diagnostics.js";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { extname } from "node:path";
 import {
   DEFAULT_MAX_READ_CHARS,
@@ -32,10 +32,20 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
 };
 
 const PROTECTED_READ_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+// Only the host's streamed attachment bundles. Read's line/output limits
+// apply after whole-file decoding, including base64 in the protected worker.
+const STREAM_PATH = /[/\\]attachments[/\\](?:\.partial-)?upload-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[/\\]/iu;
+const STREAM_LIMIT = 20 * 1024 * 1024;
+const STREAM_HINT = "Error: Attachment exceeds the 20 MiB Read limit. Use an authorized file tool to inspect a bounded range instead.";
 const PROTECTED_READ_SOURCE = String.raw`
 "use strict";
-const { readFileSync } = require("node:fs");
-process.stdout.write(readFileSync(process.argv[1]).toString("base64"));
+const { closeSync, fstatSync, openSync, readFileSync, realpathSync } = require("node:fs");
+const target = process.argv[1];
+const fd = openSync(target, "r");
+try {
+  const large = fstatSync(fd).size > ${STREAM_LIMIT} && (${STREAM_PATH}.test(target) || ${STREAM_PATH}.test(realpathSync(target)));
+  process.stdout.write(large ? "!" : readFileSync(fd).toString("base64"));
+} finally { closeSync(fd); }
 `;
 
 export async function readToolImpl({ file_path, offset = 0, start_line, limit, max_output_chars, workdir }: { file_path: string; offset?: number; start_line?: number; limit?: number; max_output_chars?: number; workdir?: string }, options: { ctx: import("../shared/tool-context.js").ToolContext; sandboxPolicy?: any; sandboxEngine?: any }): Promise<string | { kind: string; data: string; mimeType: any }> {
@@ -62,9 +72,14 @@ export async function readToolImpl({ file_path, offset = 0, start_line, limit, m
       if (!protectedCommandSucceeded(protectedResult)) {
         return "Error: Protected filesystem read was denied." + permissionFailureHint(ctx, protectedResult?.stderr, true, target);
       }
+      if (protectedResult.stdout === "!") return STREAM_HINT;
       source = Buffer.from(protectedResult.stdout, "base64");
     } else {
-      source = readFileSync(target);
+      const fd = openSync(target, "r");
+      try {
+        if (fstatSync(fd).size > STREAM_LIMIT && (STREAM_PATH.test(target) || STREAM_PATH.test(realpathSync(target)))) return STREAM_HINT;
+        source = readFileSync(fd);
+      } finally { closeSync(fd); }
     }
   } catch (error) {
     if (!protectedExecution && (error as NodeJS.ErrnoException).code === "ENOENT") return `Error: File not found: ${file_path}`;

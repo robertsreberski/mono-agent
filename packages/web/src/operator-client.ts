@@ -186,6 +186,7 @@ export interface OperatorInfo {
   readonly startedAt?: string;
   /** Always fail closed on older or malformed producers. */
   readonly restart: OperatorRestartSupport;
+  readonly uploadStreams?: true;
   readonly browserIntent?: { readonly instance: string; readonly sourceId: string };
   /** The agent accepts v2 (Use Computer) dispatches; `configured` reports tools.computerUse only, never readiness. */
   readonly computerUse?: { readonly configured: boolean };
@@ -261,6 +262,7 @@ export interface OperatorLiveInputInput {
 }
 
 export interface OperatorTurnInput {
+  readonly upload?: { readonly grant: string; readonly instance: string };
   readonly browserIntent?: BrowserIntent;
   /** Agent-started access; travels on the same positive path, outside metadata. */
   readonly agentEntry?: AgentEntryIntent;
@@ -360,6 +362,7 @@ export class OperatorClient {
     const contextFork = parseContextSeedCapability(capabilities?.contextFork);
     const preview = record(capabilities?.compactionPreview);
     const browser = record(capabilities?.browserReadiness);
+    const uploads = record(capabilities?.uploadStreams);
     const intent = record(capabilities?.browserIntent);
     const computer = record(capabilities?.computerUse);
     const entry = record(capabilities?.agentEntry);
@@ -406,6 +409,7 @@ export class OperatorClient {
         && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(intent.instance)
         && typeof intent.sourceId === "string" && intent.sourceId.length > 0 && intent.sourceId.length <= 512
         ? { browserIntent: { instance: intent.instance, sourceId: intent.sourceId },
+          ...(uploads?.version === 1 && Object.keys(uploads).length === 1 ? { uploadStreams: true as const } : {}),
           ...(computer?.version === 1 && Object.keys(computer).length === 2 && typeof computer.configured === "boolean"
             ? { computerUse: { configured: computer.configured } } : {}),
           ...(entry?.version === 1 && Object.keys(entry).length === 1 ? {
@@ -740,14 +744,17 @@ export class OperatorClient {
     const intent = input.browserIntent;
     const entry = input.agentEntry;
     if (intent && entry && intent.instance !== entry.instance) throw new WebConsoleError("browser_binding_failed", "Browser dispatch does not match.", 409);
+    const upload = input.upload;
     const instance = intent?.instance ?? entry?.instance;
+    if (upload && (input.attachments.length || (instance && instance !== upload.instance))) throw new Error("Upload dispatch mismatch.");
     const response = await this.request(
-      `${this.baseUrl}/v1/${instance ? "browser/turns" : "turns"}`,
+      `${this.baseUrl}/v1/${upload ? "upload-turns" : instance ? "browser/turns" : "turns"}`,
       {
         method: "POST",
-        headers: { ...this.headers(true), ...(instance ? { "X-Mono-Browser-Instance": instance } : {}) },
+        headers: { ...this.headers(true), ...(upload ? { "X-Mono-Upload-Instance": upload.instance } : {}), ...(instance ? { "X-Mono-Browser-Instance": instance } : {}) },
         signal: input.signal,
         body: JSON.stringify({
+          ...(upload ? { uploadGrant: upload.grant } : {}),
           conversationId: input.conversationId,
           text: input.text,
           client: input.client ?? "web",
@@ -775,7 +782,7 @@ export class OperatorClient {
     if (!intent) input.onAdmitted?.();
     try {
       for await (const frame of readOperatorStreamFrames(response.body, MAX_NDJSON_FRAME_BYTES)) {
-        if (intent && JSON.stringify(frame).includes(intent.dispatchId)) {
+        if ((intent && JSON.stringify(frame).includes(intent.dispatchId)) || (upload && JSON.stringify(frame).includes(upload.grant))) {
           throw new WebConsoleError("invalid_operator_frame", "The agent returned an invalid browser frame.", 502);
         }
         if (frame.kind === "finish") {

@@ -7,7 +7,7 @@ export interface RecordedDraft {
   readonly text: string;
   readonly quote?: WebQuote;
   readonly attachments: readonly CompleteAttachment[];
-  readonly files: readonly { id: string; file: Blob; name: string; recorded: boolean; duration?: number }[];
+  readonly files: readonly { id: string; file?: Blob; size?: number; name: string; recorded: boolean; duration?: number }[];
   readonly composed?: string;
   // Conservatively set before calling submit, including while waiting on writes.
   readonly dispatched: boolean;
@@ -53,7 +53,7 @@ export async function saveRecordedDraft(draft: RecordedDraft, replacedId?: strin
     request.onsuccess = () => {
       try {
         const others = (request.result as RecordedDraft[]).filter(item => item.owner.submissionId !== draft.owner.submissionId && item.owner.submissionId !== replacedId);
-        const bytes = [...others, draft].reduce((sum, item) => sum + item.files.reduce((size, entry) => size + entry.file.size, 0), 0);
+        const bytes = [...others, draft].reduce((sum, item) => sum + item.files.reduce((size, entry) => size + (entry.file?.size ?? 0), 0), 0);
         if (others.length >= LIMIT_ATTEMPTS || bytes > LIMIT_BYTES) { fail(new Error("Saved recordings are full (8 messages / 80 MiB). Remove another pending message, then Retry.")); return; }
         if (replacedId) store.delete(replacedId);
         store.put(draft); done(undefined);

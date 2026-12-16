@@ -99,7 +99,7 @@ export type AskAnswer = ChannelAskAnswer;
 export type AskSnapshot = ChannelAskSnapshot;
 export type AskSubmissionResult = ChannelAskSubmissionResult;
 export type SessionToolHistoryMetadata = SessionToolHistoryEventMetadata;
-export type UploadLimits = Wire.WebBootstrap["limits"];
+export type UploadLimits = Wire.WebBootstrap["limits"] & { readonly anyFile?: boolean };
 
 // Locally minted optimistic messages and persisted caches can predate these
 // server fields. Keep that browser compatibility explicit and narrowly scoped.

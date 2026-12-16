@@ -236,6 +236,16 @@ export async function startWebNotificationIngress(
     res.status(403).json({ error: { code: "console_tool_revoked", message: "Browser dispatch required." } });
   });
   const browserBody = express.json({ limit: 16 * 1024, strict: true, inflate: false, verify: verifyBrowserJson });
+  app.post("/internal/v1/uploads", ownerOnly, browserBody, (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cache-Control", "no-store, no-transform");
+    const body = asRecord(req.body);
+    if (!body || req.originalUrl !== "/internal/v1/uploads") { res.status(400).end(); return; }
+    const transfer = service.serveUploads(body, res);
+    active.add(transfer);
+    void transfer.finally(() => active.delete(transfer)).catch(next);
+  }, (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) res.destroy(); else res.status(403).end();
+  });
   const browserRequest = (operation: "admission" | "turns" | "entry/grant") => (req: Request, res: Response) => {
     res.setHeader("Cache-Control", "no-store");
     const body = asRecord(req.body);
@@ -458,6 +468,7 @@ export async function startWebNotificationIngress(
       stopPromise ??= (async () => {
         try {
           capabilities.clear();
+          service.stopUploadDispatch();
           // Upgraded sockets keep the server open; agents reconnect elsewhere or fail explicitly.
           browserRelay?.closeAgents();
           agentUpgrade?.close();

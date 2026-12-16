@@ -1729,11 +1729,20 @@ describe("web HTTP server", () => {
 
   it("streams raw uploads, rejects encoded/wrong-size bodies, and serves non-images as safe downloads", async () => {
     const { baseUrl } = await start({ host: "127.0.0.1" });
-    const unsupported = await fetch(`${baseUrl}/api/v1/uploads`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "raw.bin", contentType: "application/octet-stream", sizeBytes: 1 }),
-    });
-    expect(unsupported.status).toBe(415);
+    for (const [name, contentType] of [["raw", undefined], ["active.svg", "image/svg+xml"], ["data.odd", ""], ["tool.bin", "application/octet-stream"]]) {
+      const created = await fetch(`${baseUrl}/api/v1/uploads`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, contentType, sizeBytes: 1 }),
+      });
+      const file = (await json(created)).attachment as { id: string };
+      expect(file).toMatchObject({ name, contentType: "application/octet-stream", kind: "document" });
+      const path = `${baseUrl}/api/v1/uploads/${file.id}/content`;
+      expect((await fetch(path, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: "x" })).ok).toBe(true);
+      const response = await fetch(path);
+      expect(response.headers.get("content-type")).toBe("application/octet-stream");
+      expect(response.headers.get("content-security-policy")).toContain("sandbox");
+      expect(response.headers.get("content-disposition")).toContain("attachment;");
+      expect(await response.text()).toBe("x");
+    }
 
     const created = await fetch(`${baseUrl}/api/v1/uploads`, {
       method: "POST", headers: { "content-type": "application/json" },
@@ -2014,6 +2023,26 @@ describe("web HTTP server", () => {
     expect(bridgeBodies).toHaveLength(3);
   });
 
+  it("cleans a disconnected PUT and allows an exact retry", async () => {
+    const { baseUrl, handle } = await start({ host: "127.0.0.1" });
+    const created = await fetch(`${baseUrl}/api/v1/uploads`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "archive", sizeBytes: 5 }) });
+    const { id } = (await json(created)).attachment as { id: string };
+    const url = `${baseUrl}/api/v1/uploads/${id}/content`;
+    const headers = { "content-type": "application/octet-stream" };
+    const put = httpRequest(url, { method: "PUT", headers });
+    put.on("error", () => undefined);
+    put.write("half");
+    const partial = async () => (await readdir(join(handle.stateDir, "uploads"))).some(name => name.includes("partial"));
+    await waitFor(partial);
+    expect((await fetch(`${baseUrl}/api/v1/uploads/${id}`, { method: "DELETE" })).status).toBe(409);
+    put.destroy();
+    await waitFor(async () => !await partial());
+    expect((await fetch(url)).status).toBe(409);
+    expect((await fetch(url, { method: "PUT", headers, body: "whole" })).status).toBe(200);
+    expect((await fetch(url, { method: "HEAD" })).headers.get("content-length")).toBe("5");
+  });
+
   it("keeps failed upload bytes staged/retryable and removes only staged attachments", async () => {
     const { baseUrl, handle } = await start({ host: "127.0.0.1" });
     const created = await fetch(`${baseUrl}/api/v1/uploads`, {
@@ -2026,6 +2055,15 @@ describe("web HTTP server", () => {
     });
     expect(mismatch.status).toBe(400);
     expect((await readdir(join(handle.stateDir, "uploads"))).filter((name) => name.includes("partial"))).toEqual([]);
+    const overrun = await new Promise<number | undefined>((resolve, reject) => {
+      const request = httpRequest(`${baseUrl}/api/v1/uploads/${attachment.id}/content`, {
+        method: "PUT", headers: { "content-type": "application/octet-stream", "transfer-encoding": "chunked" },
+      }, response => { response.resume(); resolve(response.statusCode); });
+      request.on("error", reject);
+      request.end("excess");
+    });
+    expect(overrun).toBe(413);
+    expect(await readdir(join(handle.stateDir, "uploads"))).toEqual([]);
     const retried = await fetch(`${baseUrl}/api/v1/uploads/${attachment.id}/content`, {
       method: "PUT", headers: { "content-type": "application/octet-stream" }, body: "hello",
     });

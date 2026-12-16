@@ -1,3 +1,4 @@
+import { UploadDispatch } from "./upload-dispatch.js";
 import { BrowserDispatch, browserRevoked, browserUnavailable, computerUnavailable, dispatchUnavailable, type BrowserFence } from "./browser-admission.js";
 import { AgentEntry, agentEntryRefused, type AgentEntryCapability, type AgentEntryFence } from "./agent-entry.js";
 import type { BrowserRelay, BrowserTurnScope } from "./browser-relay/relay.js";
@@ -10,8 +11,8 @@ import type { WebUsageAnalyticsQuery } from "./contracts.js";
 import { parseCredentialRequest, parseCredentialSaveRequest, type CredentialRequest, type CredentialSaveRequest } from "@mono-agent/channel-operator/client";
 import { parseCapabilityActionInput, parseCapabilityActionSaveInput, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
 import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
-import { constants as pdfFsConstants } from "node:fs";
-import { open as openPdfAttachment } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { open as openAttachment } from "node:fs/promises";
 import { PDF_LIMITS, pdfConversation, pdfFilename, pdfImagePixels, type PdfImage, type PdfAttachment } from "./pdf-model.js";
 import { renderPdfWorker } from "./pdf-worker-client.js";
 import { loadVoiceConfig, type WebVoiceConfig } from "./voice-config.js";
@@ -27,7 +28,7 @@ import type { WebConsoleToolScope, ConsoleToolScope, ConsoleToolOperation, Exter
 import type { ExternalConversationObservation } from "./external-conversations.js";
 import type { ExternalTurnContext } from "./store.js";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { rename, unlink, writeFile } from "node:fs/promises";
 
 import {
   AGENT_CONTEXT_IMPORT_MAX_TEXT_BYTES,
@@ -666,6 +667,7 @@ export class WebService {
   private readonly manualCompactionState = new Map<string, { startedAt: string; progress?: AgentCompactionProgress }>();
   private readonly activeLiveInputs = new Map<string, ActiveLiveInput>();
   private readonly drainingLiveInputThreads = new Set<string>();
+  private uploadDispatch: UploadDispatch | undefined;
   private readonly activeUploads = new Map<string, number>();
   private readonly activeNotifications = new Map<string, Promise<DeliverWebNotificationResult>>();
   private readonly activeCronReplies = new Map<string, {
@@ -895,7 +897,7 @@ export class WebService {
       activeThreads: { ...activeThreads, threads: activeThreads.threads.map((thread) => this.projectThread(thread)) },
       ...(discoveredCurrentThreadId === undefined ? {} : { currentThreadId: discoveredCurrentThreadId }),
       limits: {
-        maxFileBytes: DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
+        maxFileBytes: WEB_MAX_TURN_ATTACHMENT_BYTES,
         maxFilesPerTurn: WEB_MAX_FILES_PER_TURN,
         maxTurnBytes: WEB_MAX_TURN_ATTACHMENT_BYTES,
         accept: DEFAULT_AGENT_ATTACHMENT_MIME_ALLOWLIST,
@@ -975,6 +977,7 @@ export class WebService {
         && connection.pid !== undefined && agent.generation === connection.processGeneration
         && connection.info.pid === connection.pid && connection.info.startedAt === connection.startedAt
         ? { browserIntentInstance: connection.info.browserIntent.instance,
+          ...(connection.info.uploadStreams && connection.info.supportsAttachments ? { supportsUploadStreams: true as const } : {}),
           ...(connection.info.computerUse === undefined ? {} : { computerUse: { configured: connection.info.computerUse.configured } }),
           ...(connection.info.agentEntry?.version === 1 ? { agentEntry: { version: 1 as const },
             ...(connection.info.chromeEntry ? { chromeEntry: connection.info.chromeEntry } : {}) } : {}) } : {}),
@@ -1014,6 +1017,7 @@ export class WebService {
       JSON.stringify(projected.build),
       projected.browserCheckInstance ?? "",
       projected.browserIntentInstance ?? "",
+      projected.supportsUploadStreams ?? false,
       JSON.stringify(projected.computerUse ?? null),
       JSON.stringify(projected.agentEntry ?? null),
       projected.chromeEntry?.version ?? "",
@@ -1637,7 +1641,7 @@ export class WebService {
     if (stored !== undefined) {
       if (stored.threadId !== threadId || stored.messageId !== message.id || stored.status !== "committed"
         || !stored.uploaded || stored.sizeBytes !== attachment.sizeBytes) throw new Error("PDF attachment unavailable.");
-      const handle = await openPdfAttachment(this.store.attachmentPath(stored), pdfFsConstants.O_RDONLY | pdfFsConstants.O_NOFOLLOW);
+      const handle = await openAttachment(this.store.attachmentPath(stored), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
       try {
         const info = await handle.stat();
         if (!info.isFile() || info.size !== attachment.sizeBytes || info.size > PDF_LIMITS.imageBytes) throw new Error("PDF attachment unavailable.");
@@ -3306,6 +3310,7 @@ export class WebService {
     if (connection === undefined || !thread.canSend) {
       throw new WebConsoleError("agent_offline", "This agent is offline. The conversation remains available read-only.", 409);
     }
+    this.preflightUploads(thread, attachmentIds);
     const started = this.store.beginTurn({
       threadId,
       text,
@@ -3456,6 +3461,7 @@ export class WebService {
           input.context1M,
           input.inheritRunSettings,
         );
+        this.preflightUploads(thread, attachmentIds);
         started = this.store.beginTurn({
           threadId,
           text,
@@ -3600,7 +3606,7 @@ export class WebService {
       input.controller.abort(reason);
     }
     if (active !== undefined) {
-      if (active.browser) active.controller.abort(reason);
+      if (active.browser || this.uploadDispatch?.scope.turnId === stored.id) active.controller.abort(reason);
       await active.client.cancel(stored.conversationId).catch((error: unknown) => {
         this.options.logger?.debug?.("Web turn cancel request failed.", { error: errorMessage(error) });
       });
@@ -3611,18 +3617,48 @@ export class WebService {
     return this.projectThread(thread);
   }
 
+  private needsStream(files: readonly StoredAttachment[]): boolean {
+    return files.some(file => !this.allowlist.has(file.contentType) || file.sizeBytes > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES)
+      || files.reduce((total, file) => total + file.sizeBytes, 0) > WEB_MAX_ACTIVE_ATTACHMENT_TURN_BYTES;
+  }
+
+  private uploadInstance(sourceId: string): string | undefined {
+    const agent = this.store.getAgent(sourceId);
+    const projection = agent && this.decorateProjectedCapabilities(agent);
+    return projection?.supportsUploadStreams && !this.store.activeRestartOperation(sourceId) ? projection.browserIntentInstance : undefined;
+  }
+
+  private preflightUploads(thread: WebThread, ids: readonly string[]): void {
+    if (!ids.length || ids.length > WEB_MAX_FILES_PER_TURN) return; // store owns count/uniqueness checks
+    const files = ids.map(id => this.storedAttachment(id));
+    if (!this.needsStream(files)) return;
+    if (files.reduce((sum, file) => sum + file.sizeBytes, 0) > WEB_MAX_TURN_ATTACHMENT_BYTES) {
+      throw new WebConsoleError("attachment_aggregate_limit", "The turn's attachments exceed the 200 MiB aggregate limit.", 413);
+    }
+    if (thread.trigger || !this.uploadInstance(thread.sourceId)) {
+      throw new WebConsoleError("upload_streams_unsupported", "This file needs an updated, connected agent in an ordinary web conversation. Update the agent or choose a smaller supported file.", 409);
+    }
+    if (this.uploadDispatch) throw new WebConsoleError("upload_stream_busy", "Another message is transferring files. Try again shortly.", 429);
+  }
+
+  stopUploadDispatch(): void { this.uploadDispatch?.close(); }
+
+  /** Only called by the owner-authenticated ingress. */
+  async serveUploads(body: Record<string, unknown>, response: Parameters<UploadDispatch["serve"]>[1]): Promise<void> {
+    if (!this.uploadDispatch) throw new Error("No active upload.");
+    await this.uploadDispatch.serve(body, response);
+  }
+
   createUpload(input: CreateWebUploadInput): WebAttachment {
     const name = normalizeFilename(input.name);
-    const reportedType = normalizeMime(input.contentType);
-    const contentType = canonicalizeAgentAttachmentMimeType(reportedType);
-    if (!this.allowlist.has(contentType)) {
-      throw new WebConsoleError("unsupported_attachment_type", `Attachments of type ${reportedType} are not allowed.`, 415);
-    }
+    const reported = canonicalizeAgentAttachmentMimeType(input.contentType ?? "");
+    const contentType = this.allowlist.has(reported) && (input.sizeBytes ?? 0) <= DEFAULT_AGENT_ATTACHMENT_MAX_BYTES
+      ? reported : "application/octet-stream";
     if (input.sizeBytes !== undefined && (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0)) {
       throw new WebConsoleError("invalid_attachment_size", "Attachment size must be a non-negative integer.", 400);
     }
-    if ((input.sizeBytes ?? 0) > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES) {
-      throw new WebConsoleError("attachment_too_large", "Attachment exceeds the 20 MiB file limit.", 413);
+    if ((input.sizeBytes ?? 0) > WEB_MAX_TURN_ATTACHMENT_BYTES) {
+      throw new WebConsoleError("attachment_too_large", "Attachment exceeds the 200 MiB file limit.", 413);
     }
     const usage = this.store.stagedUploadUsage();
     if (usage.count >= WEB_MAX_STAGED_UPLOADS
@@ -3640,7 +3676,7 @@ export class WebService {
     return web;
   }
 
-  reserveUpload(id: string): WebUploadReservation {
+  reserveUpload(id: string, length?: number): WebUploadReservation {
     const attachment = this.store.getStoredAttachment(id);
     if (attachment === undefined) throw new WebConsoleError("attachment_not_found", "Attachment not found.", 404);
     if (attachment.status !== "staged" || attachment.uploaded) {
@@ -3650,7 +3686,14 @@ export class WebService {
       throw new WebConsoleError("upload_concurrency_limit", "Too many uploads are already in progress.", 429);
     }
     const usage = this.store.stagedUploadUsage();
-    const reservationBytes = DEFAULT_AGENT_ATTACHMENT_MAX_BYTES - attachment.sizeBytes;
+    if (length !== undefined && length > WEB_MAX_TURN_ATTACHMENT_BYTES) {
+      throw new WebConsoleError("attachment_too_large", "Attachment exceeds the 200 MiB file limit.", 413);
+    }
+    if (length !== undefined && attachment.sizeBytes > 0 && length !== attachment.sizeBytes) {
+      throw new WebConsoleError("attachment_size_mismatch", "Upload size does not match the declared file size.", 400);
+    }
+    const maxBytes = attachment.sizeBytes || (length ?? WEB_MAX_TURN_ATTACHMENT_BYTES);
+    const reservationBytes = maxBytes - attachment.sizeBytes;
     const worstCaseBytes = usage.bytes + this.activeReservedUploadBytes() + reservationBytes;
     if (worstCaseBytes > WEB_MAX_STAGED_UPLOAD_BYTES) {
       throw new WebConsoleError("staged_upload_quota", "The staged upload byte quota is full.", 429);
@@ -3659,7 +3702,7 @@ export class WebService {
     let released = false;
     return {
       attachment,
-      maxBytes: DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
+      maxBytes,
       release: () => {
         if (released) return;
         released = true;
@@ -3808,14 +3851,27 @@ export class WebService {
       },
       (error) => controller.abort(error),
     );
+    let dispatch: UploadDispatch | undefined;
     let releaseAttachmentBudget: (() => void) | undefined;
     let operatorTurnFailure: unknown;
     let operatorTurnRejected = false;
     try {
       assertTurnTextWithinLimit(operatorText);
       const attachmentBytes = started.attachments.reduce((total, attachment) => total + attachment.sizeBytes, 0);
-      releaseAttachmentBudget = await this.attachmentTurnBudget.acquire(attachmentBytes, controller.signal);
-      const reads = started.attachments.map(async (attachment) => this.toAgentAttachment(attachment));
+      if (this.needsStream(started.attachments)) {
+        const { sourceId, id: threadId } = started.thread;
+        const instance = this.uploadInstance(sourceId);
+        const generation = this.clientConnectionGeneration.get(client);
+        if (!instance || !generation || nonOwner || !("userMessageId" in started) || this.uploadDispatch) throw new Error("Cannot transfer files.");
+        const scope = { sourceId, threadId, instance, turnId: started.turnId, userMessageId: started.userMessageId };
+        dispatch = this.uploadDispatch = new UploadDispatch(scope, started.attachments, this.store,
+          () => !this.stopped && !controller.signal.aborted && this.activeTurns.get(threadId)?.turnId === scope.turnId
+            && this.connections.get(sourceId)?.generation === generation && this.uploadInstance(sourceId) === instance
+            && this.store.activeTurn(threadId)?.id === scope.turnId && this.store.isOwnerConsoleTurn(threadId, scope.turnId, scope.userMessageId),
+          () => { if (this.uploadDispatch === dispatch) this.uploadDispatch = undefined; }, controller);
+      }
+      releaseAttachmentBudget = await this.attachmentTurnBudget.acquire(dispatch ? 0 : attachmentBytes, controller.signal);
+      const reads = dispatch ? [] : started.attachments.map(async (attachment) => this.toAgentAttachment(attachment));
       const preparation = Promise.all(reads);
       // A refused dispatch can finish before a filesystem read. Keep its
       // weighted budget reserved until those reads have actually settled.
@@ -3862,6 +3918,7 @@ export class WebService {
           throw new WebConsoleError("process_job_wake_superseded", "The wake's dispatch ownership changed.", 409);
         }
       }
+      dispatch?.check();
       if (browser) this.browserDispatch({ sourceId: started.thread.sourceId, threadId: started.thread.id, turnId: started.turnId });
       // Eligibility can lapse while attachments load: the turn then runs unarmed.
       const armed = entry !== undefined && !entry.closed && hostWakeDeliveryKey === undefined && !nonOwner
@@ -3875,6 +3932,7 @@ export class WebService {
       let response;
       try {
         const operation = client.turn({
+        ...(dispatch ? { upload: { grant: dispatch.grant, instance: dispatch.scope.instance } } : {}),
         ...(browser ? { browserIntent: browser.send() } : {}),
         ...(armed ? { agentEntry: entry.send() } : {}),
         conversationId: started.conversationId,
@@ -3916,6 +3974,7 @@ export class WebService {
         ...(onAdmitted === undefined || browser ? {} : { onAdmitted }),
         });
         response = await (browser ? browser.wait(operation) : operation);
+        if (dispatch && !dispatch.completed) throw new Error("The agent did not receive the files.");
         if (browser && !browser.bound) throw dispatchUnavailable(browser.fence);
       } catch (error) {
         operatorTurnRejected = true;
@@ -4002,6 +4061,7 @@ export class WebService {
       // The terminal summary above already removes the projection (by run id
       // and status). Drop the timer and any in-flight discovery here as well.
       this.retireTurnAsk(started.thread.id, started.turnId, false);
+      dispatch?.close();
       releaseAttachmentBudget?.();
       coalescer.close();
     }
@@ -4726,15 +4786,28 @@ export class WebService {
   }
 
   private async toAgentAttachment(attachment: StoredAttachment): Promise<AgentAttachment> {
-    const bytes = await readFile(this.store.attachmentPath(attachment));
-    if (bytes.byteLength !== attachment.sizeBytes || bytes.byteLength > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES) {
-      throw new WebConsoleError("attachment_integrity", `Attachment ${attachment.name} failed its size check.`, 409);
-    }
+    const invalid = () => new WebConsoleError("attachment_integrity", `Attachment ${attachment.name} failed its size check.`, 409);
+    if (attachment.sizeBytes > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES) throw invalid();
+    const handle = await openAttachment(this.store.attachmentPath(attachment), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const bytes = Buffer.alloc(attachment.sizeBytes);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.nlink !== 1 || info.size !== bytes.length) throw invalid();
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
+        if (!bytesRead) throw invalid();
+        offset += bytesRead;
+      }
+    } finally { await handle.close(); }
+    // The inline harness sanitizes to 80 characters. Keep the extension even
+    // when an older receiver would otherwise cut the name at the prefix.
+    const chars = Array.from(attachment.name);
     return {
       kind: attachment.kind,
       mimeType: attachment.contentType,
       data: bytes.toString("base64"),
-      name: attachment.name,
+      name: chars.length <= 80 ? attachment.name : [...chars.slice(0, 47), "_", ...chars.slice(-32)].join(""),
       sizeBytes: bytes.byteLength,
     };
   }
@@ -4934,17 +5007,19 @@ export class WebService {
   private withdrawBrowser(sourceId: string, replacement?: OperatorInfo): void {
     const connection = this.connections.get(sourceId);
     if (!connection) return;
-    const { browserIntent, browserReadiness, ...ordinary } = connection.info;
-    if (!browserIntent && !browserReadiness) return;
+    const { browserIntent, browserReadiness, uploadStreams, ...ordinary } = connection.info;
+    if (!browserIntent && !browserReadiness && !uploadStreams) return;
     const matches = (previous: OperatorInfo["browserIntent"], next: OperatorInfo["browserIntent"]) =>
       previous?.instance === next?.instance && previous?.sourceId === next?.sourceId;
     const verified = replacement && replacement.pid === connection.pid && replacement.startedAt === connection.startedAt;
     const keepIntent = verified && browserIntent && matches(browserIntent, replacement.browserIntent)
       && (!connection.info.chromeEntry || replacement.chromeEntry?.version === 1);
+    const keepUploads = keepIntent && uploadStreams && replacement?.uploadStreams && replacement.supportsAttachments;
+    if (!keepUploads && this.uploadDispatch?.scope.sourceId === sourceId) this.uploadDispatch.close();
     const keepCheck = verified && browserReadiness && matches(browserReadiness, replacement.browserReadiness);
-    if ((!browserIntent || keepIntent) && (!browserReadiness || keepCheck)) return;
+    if ((!browserIntent || keepIntent) && (!browserReadiness || keepCheck) && (!uploadStreams || keepUploads)) return;
     this.connections.set(sourceId, { ...connection, info: { ...ordinary,
-      ...(keepIntent ? { browserIntent } : {}), ...(keepCheck ? { browserReadiness } : {}),
+      ...(keepIntent ? { browserIntent } : {}), ...(keepCheck ? { browserReadiness } : {}), ...(keepUploads ? { uploadStreams } : {}),
     } });
     this.revalidateBrowserTurns();
     const agent = this.store.getAgent(sourceId);
@@ -5533,8 +5608,8 @@ export class WebService {
   private async purgeOrphansOnce(): Promise<void> {
     const before = new Date((this.options.clock?.() ?? new Date()).getTime() - WEB_STAGED_UPLOAD_TTL_MS).toISOString();
     this.store.purgeWebPushState();
-    const partialCount = await this.store.purgePartialUploadFiles(before);
-    const count = await this.store.purgeStagedAttachments(before);
+    const partialCount = await this.store.purgePartialUploadFiles(before, this.activeUploads);
+    const count = await this.store.purgeStagedAttachments(before, this.activeUploads);
     const unreferencedCount = await this.store.purgeUnreferencedAttachmentFiles();
     if (count > 0 || partialCount > 0 || unreferencedCount > 0) {
       this.options.logger?.info?.("Purged orphaned web uploads.", { count, partialCount, unreferencedCount });
@@ -6964,17 +7039,11 @@ function modelPassesSyntacticFloor(model: string): boolean {
 
 function normalizeFilename(value: string): string {
   const withoutPath = value.replace(/\\/gu, "/").split("/").at(-1)?.trim() ?? "";
-  const normalized = withoutPath.replace(/[\u0000-\u001f\u007f]/gu, "").slice(0, 255);
-  if (normalized.length === 0 || normalized === "." || normalized === "..") {
+  const normalized = withoutPath.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "").replace(/[<>:"|?*]/gu, "_").trim();
+  if (!normalized || /^\.+$/u.test(normalized)) {
     throw new WebConsoleError("invalid_attachment_name", "Attachment filename is invalid.", 400);
   }
-  return normalized;
-}
-
-function normalizeMime(value: string): string {
-  const normalized = value.trim().toLowerCase();
-  if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u.test(normalized)) {
-    throw new WebConsoleError("invalid_attachment_type", "Attachment MIME type is invalid.", 400);
-  }
-  return normalized;
+  // Keep the useful end of long names, without splitting surrogate pairs.
+  const chars = Array.from(normalized);
+  return chars.length <= 255 ? normalized : [...chars.slice(0, 190), "_", ...chars.slice(-64)].join("");
 }

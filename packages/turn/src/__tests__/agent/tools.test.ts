@@ -3,7 +3,7 @@ import type { ToolContext } from "../../tools/shared/tool-context.js";
 import { createToolContext, updateToolContext } from "../../tools/shared/tool-context.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { truncateSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { encode as encodeBmp } from "bmp-ts";
@@ -170,6 +170,23 @@ describe("ai tool helpers", () => {
     expect(globResult).not.toContain(root);
     expect(bashResult).toContain(project);
     expect(bashResult).toContain("ok");
+  });
+
+  it("refuses oversized streamed attachments before local or protected whole-file decoding", async () => {
+    const root = tempWorkspace();
+    const target = join(root, "attachments", "upload-11111111-2222-4333-8444-555555555555", "0-photo.png");
+    writeFile(target, "");
+    truncateSync(target, 209715200);
+    symlinkSync(target, join(root, "alias"));
+    expect(await readToolImpl({ file_path: "alias" }, { ctx })).toContain("20 MiB Read limit");
+    updateToolContext(ctx, { sandboxEngine: {
+      async isAvailable() { return true; },
+      async prepareCommand(command: SandboxCommandSpec) {
+        return { ...command, args: command.args ?? [], cwd: command.cwd ?? root, sandboxed: true };
+      },
+    } });
+    const sandboxPolicy = failClosedSandboxPolicy({ root, protectedRoots: [join(root, "protected")] });
+    expect(await readToolImpl({ file_path: target }, { ctx, sandboxPolicy })).toContain("20 MiB Read limit");
   });
 
   it("bounds Read output by default and warns on repeated ranges", async () => {

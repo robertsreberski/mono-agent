@@ -656,3 +656,57 @@ describe("ConversationHarness attachments", () => {
     expect(memory.hostSummaries[0]).not.toContain(SECRET);
   });
 });
+
+describe("host-bound attachment streams", () => {
+  it.each(["truncated", "excess", "cancelled", "oversized", "unavailable", "disk full", "empty"])("does not publish partial paths or invoke the provider on %s input", async scenario => {
+    const fake = createCapturingRuntime();
+    const controller = new AbortController();
+    const attachmentsDir = await attachmentsDirFixture();
+    const harness = createConversationHarness({ identityPath: await identityFixture(), runtime: fake.runtime, model, attachmentsDir,
+      streamedAttachmentsForRequest: () => async function* () {
+        if (scenario === "empty") return;
+        yield { name: "first.txt", mimeType: "text/plain", sizeBytes: 2, bytes: (async function* () { yield Buffer.from("ok"); })() };
+        yield { name: "next.odd", mimeType: "application/octet-stream", sizeBytes: scenario === "oversized" ? 209715199 : 2,
+          bytes: (async function* () {
+            if (scenario === "cancelled") controller.abort();
+            if (scenario === "disk full") throw Object.assign(new Error("synthetic failure"), { code: "ENOSPC" });
+            if (scenario === "unavailable") throw new Error("transfer failed");
+            yield Buffer.from(scenario === "excess" ? "too long" : "x");
+          })() };
+      },
+    });
+    const result = await harness.run({ conversationId: "test", userMessage: "", abortSignal: controller.signal });
+    expect(result.failure).toBeDefined();
+    if (scenario === "disk full") expect(result.failure?.message).toContain("disk space");
+    expect(fake.calls).toHaveLength(0);
+    expect(await readdir(attachmentsDir)).toEqual([]);
+  });
+
+  it("publishes exact descriptor identities for one request only, with bounded text and no opaque payload", async () => {
+    const fake = createCapturingRuntime(), history = createSpyHistoryStore();
+    const attachmentsDir = await attachmentsDirFixture();
+    const harness = createConversationHarness({ identityPath: await identityFixture(), runtime: fake.runtime, model, attachmentsDir,
+      historyStore: history.store, runtimeOptions: { mcpServers: { target: { type: "stdio", command: "target" } } },
+      mcpRequestContext: { serverNames: ["target"], runOutputRoot: await attachmentsDirFixture() },
+      streamedAttachmentsForRequest: request => request.userMessage ? undefined : async function* () {
+        yield { name: `${"x".repeat(240)}.odd`, mimeType: "application/octet-stream", sizeBytes: 6,
+          bytes: (async function* () { yield Buffer.from("opaque"); })() };
+        yield { name: "small.txt", mimeType: "text/plain", sizeBytes: 40000,
+          bytes: (async function* () { yield Buffer.alloc(40_000, 65); })() };
+      },
+    });
+    for (const userMessage of ["", "next"]) await harness.run({ conversationId: "test", userMessage, abortSignal: new AbortController().signal });
+    const prompt = userContent(fake.calls[0]!);
+    expect(prompt).not.toContain("opaque");
+    expect(prompt).toContain("A".repeat(8000));
+    expect(prompt).not.toContain("A".repeat(8001));
+    expect(JSON.stringify(history.appended)).not.toContain("AAAA");
+    const [first, second] = fake.calls.map(({ options }) => (options.mcpServers!.target as { env: Record<string, string> }).env);
+    const ids = JSON.parse(first!.MONO_AGENT_MCP_ALLOWED_ATTACHMENT_IDENTITIES!) as { path: string; ino: number; dev: number }[];
+    expect(ids).toHaveLength(2);
+    for (const { path, ino, dev } of ids) expect(await lstat(path)).toMatchObject({ dev, ino, nlink: 1 });
+    expect(ids[0]!.path).toMatch(/\.odd$/u);
+    expect(await readFile(ids[0]!.path, "utf8")).toBe("opaque");
+    expect(second!.MONO_AGENT_MCP_ALLOWED_ATTACHMENT_IDENTITIES).toBe("[]");
+  });
+});

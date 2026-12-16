@@ -342,6 +342,14 @@ export interface ConversationHarnessOptions {
    * attachment bytes are not persisted (document text is still inlined).
    */
   readonly attachmentsDir?: string;
+  /** Host-only one-shot source, looked up by request identity before admission.
+   * Never forwarded to providers, history, tools or request metadata. */
+  readonly streamedAttachmentsForRequest?: (request: ConversationHarnessRequest) => undefined | ((signal: AbortSignal) => AsyncIterable<{
+    readonly name: string;
+    readonly mimeType: string;
+    readonly sizeBytes: number;
+    readonly bytes: AsyncIterable<Uint8Array>;
+  }>);
   readonly runtime: MonoRuntimeLike;
   readonly model: RuntimeModelReference;
   readonly cwd?: string;

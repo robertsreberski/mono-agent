@@ -13,7 +13,7 @@ export interface RecordedAudioState {
   readonly browserMode?: import("./browser-choice").BrowserMode;
   readonly computerUse?: true;
   readonly text?: string;
-  readonly files?: readonly { id: string; file: File; recorded: boolean }[];
+  readonly files?: readonly { id: string; file?: File; name: string; contentType?: string; recorded: boolean }[];
   readonly remove?: () => void;
   readonly retry: () => void;
 }

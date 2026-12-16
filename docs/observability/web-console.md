@@ -2060,23 +2060,45 @@ eviction.
 
 The attachment button opens the native file picker on the device running the browser. It does not expose or browse the web-service host's filesystem.
 
-Web uploads use the same transport-neutral `AgentAttachment` contract and harness path as Telegram:
+In ordinary conversations with an updated local agent, choose **+ → Upload files**
+for **any file type**, including files with no extension or unknown media type.
+Attach up to **10 files**. Each file and the whole message can be up to **200 MiB**
+(209,715,200 bytes), inclusive. You can send just the files. Wait for any
+current response to finish before sending attachments.
 
-- the same MIME allowlist;
-- a 20 MiB per-file default limit;
-- the same image versus document classification;
-- UTF-8 decoding for supported text files;
-- the same owner-private harness attachment persistence and model-facing attachment description.
+The browser streams bytes to a staged upload with progress. Removing an unused
+upload removes its stage. Abandoned stages expire after 24 hours. Staging is
+shared across conversations (256 MiB, 100 files, four concurrent uploads);
+each upload has a five-minute request limit and a 30-second idle timeout.
+If another message is transferring large or unfamiliar files to an agent, wait
+for the transfer to finish and retry. A successful send keeps a copy with the
+conversation, even after archival, and another in the agent's attachment storage.
+Allow disk space for both copies.
 
-The console accepts the same MIME allowlist and canonicalizes common browser-reported aliases (for example Safari's `audio/x-m4a` for a Voice Memo) to the allowlisted type.
+If you manually select a browser or **Use Computer**, the 15-second window to
+confirm access includes the time the agent spends preparing the files.
+If that takes too long, the console stops the transfer and fails the message
+rather than running it without the selected access. Send the files first
+without the manual selection, then select access for a follow-up message.
 
-A web turn additionally permits at most 10 files and 64 MiB in aggregate. Attachment-only turns are valid. The browser streams bytes to a staged upload with progress; it does not retain base64 copies in React state. Removing an unattached upload removes its stage, and abandoned stages are purged after 24 hours. Committed attachments remain with their conversation, including after archival.
+The agent receives a safe filename and the actual bytes on disk. Large files
+(over 20 MiB) and unknown formats are downloads, not previews or new model
+input formats. The model gets a file reference rather than the contents;
+working with a particular format still depends on the agent's available tools
+and permissions. Supported small text files can contribute a bounded excerpt.
+The console recognizes common media aliases such as Safari's `audio/x-m4a`.
+Older attachment-capable agents keep their supported types, 20 MiB per file
+and 64 MiB total. Update the agent to lift those restrictions.
 
-Images are shown rather than filed, and carry no chrome at all: a `png`, `jpeg`, `gif`, or `webp` attachment renders as the picture itself, with no filename, media type, size, or download button beside it. Several in one message share a single row that scrolls sideways rather than reflowing, each cropped to a common height. Selecting one opens it full size, uncropped, with paging, a counter, and a download action — that is where the whole image and its file live. Other file types keep the compact chip or card with their name and size. `svg` is never rendered inline: it is active content, so it stays a download.
+For a pending recorded message, the browser keeps recordings and smaller files
+within the existing device budget. Large companions are recovered by staged
+ID only. If a staged file expires before sending, reselect it in a new draft.
+
+For supported images up to 20 MiB, images are shown rather than filed, and carry no chrome at all: a `png`, `jpeg`, `gif`, or `webp` attachment renders as the picture itself, with no filename, media type, size, or download button beside it. Several in one message share a single row that scrolls sideways rather than reflowing, each cropped to a common height. Selecting one opens it full size, uncropped, with paging, a counter, and a download action — that is where the whole image and its file live. Other file types keep the compact chip or card with their name and size. `svg` is never rendered inline: it is active content, so it stays a download.
 
 An image whose bytes cannot be shown — no durable copy and a failed or unverifiable fetch — falls back to its ordinary file card, keeping the download and **Refresh access** actions. If the console cannot show you the picture, it still hands you the file.
 
-Telegram's optional audio transcription is adapter-specific and is not reused here. Browser-selected audio and video retain their ordinary attachment MIME and document classification unless a future transport-neutral capability changes that contract.
+Telegram's optional audio transcription is adapter-specific and is not reused here. Choosing an audio file does not automatically transcribe it.
 
 Older running agents that do not advertise attachment support remain usable for text chat, but the upload control is disabled for them rather than sending a request they cannot interpret.
 

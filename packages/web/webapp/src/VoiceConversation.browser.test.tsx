@@ -69,7 +69,7 @@ vi.mock("./api", async (original) => ({
     bootstrap: vi.fn(), activeThreads: vi.fn(), thread: vi.fn(), threads: vi.fn(), messages: vi.fn(),
     createThread: vi.fn(), patchThread: vi.fn(), agentSkills: vi.fn(), agentModels: vi.fn(),
     closeUnsentSubmission: vi.fn(), browserStatus: vi.fn(), browserReadiness: vi.fn(), submit: vi.fn(), submission: vi.fn(), transcribe: vi.fn(), cancelTurn: vi.fn(), cronOverview: vi.fn(),
-    projects: vi.fn(), projectThreads: vi.fn(), listTags: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn(),
+    projects: vi.fn(), projectThreads: vi.fn(), listTags: vi.fn(), createUpload: vi.fn(), deleteUpload: vi.fn(), uploadAvailable: vi.fn(),
   },
 }));
 vi.mock("./notifications", () => ({ NotificationBell: () => null }));
@@ -805,6 +805,30 @@ describe("recorded audio through actual Chat, Composer, ordinary uploads and sub
     expect(await screen.findByRole("alert")).toHaveTextContent("permission denied");
     expect(composerValue(input)).toBe("Keep this draft."); expect(api.transcribe).not.toHaveBeenCalled(); expect(api.submit).not.toHaveBeenCalled();
   });
+  it("recovers a mixed recording and a large staged companion without copying or replacing the companion", async () => {
+    seed(created);
+    vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap([{ ...fixtureAgent, supportsUploadStreams: true }], [created], created.id),
+      limits: { ...uploadLimits, maxFileBytes: 209715200, maxTurnBytes: 209715200, accept: ["audio/webm"] },
+      voice: { enabled: true, maxBytes: 10485760, maxTextCharacters: 8000 } });
+    const view = mount(); await record(); await stop();
+    const file = new File([new Uint8Array(21 * 1024 * 1024)], "archive");
+    await act(async () => runtime.thread.composer.addAttachment(file));
+    vi.mocked(api.transcribe).mockRejectedValueOnce(new Error("Synthetic retry"));
+    await send(); await screen.findByRole("button", { name: "Retry" });
+    const [draft] = await loadRecordedDrafts();
+    expect(draft!.files[0]!.file?.size).toBe(7);
+    expect(draft!.files[1]!.file).toBeUndefined();
+    expect(draft!.files[1]!.size).toBe(file.size);
+    view.unmount(); mount();
+    vi.mocked(api.uploadAvailable).mockResolvedValue(true);
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.submit).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.submit).mock.calls[0]![2].attachmentIds).toEqual(draft!.files.map(item => item.id));
+    expect(api.createUpload).toHaveBeenCalledTimes(2);
+    expect(api.deleteUpload).not.toHaveBeenCalled();
+    await waitFor(async () => expect(await loadRecordedDrafts()).toHaveLength(0));
+  });
+
   it("generic audio from Upload files is never automatically transcribed", async () => {
     seed(created); mount(); await waitFor(() => expect(store.detail?.thread.id).toBe(created.id)); await screen.findByRole("button", { name: "Add files and tools" });
     await act(async () => runtime.thread.composer.addAttachment(new File(["synthetic"], "ordinary.webm", { type: "audio/webm" })));

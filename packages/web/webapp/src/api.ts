@@ -1482,6 +1482,12 @@ export const api = {
     return result.attachment;
   },
 
+  uploadAvailable: async (id: string, size: number, signal: AbortSignal): Promise<boolean> => {
+    const response = await fetch(`/api/v1/uploads/${encodeURIComponent(id)}/content`, { method: "HEAD", cache: "no-store", signal });
+    if (response.status === 404) return false;
+    if (!response.ok || response.headers.get("content-length") !== String(size)) throw new Error("Could not check the staged files. Retry.");
+    return true;
+  },
   deleteUpload: async (uploadId: string) => {
     const response = await fetch(`/api/v1/uploads/${encodeURIComponent(uploadId)}`, {
       method: "DELETE",

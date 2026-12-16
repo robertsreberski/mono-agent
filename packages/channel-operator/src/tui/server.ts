@@ -1,4 +1,4 @@
-import { agentEntryScope, browserTurnScope, type BrowserTurnOperator } from "../browser-intent.js";
+import { agentEntryScope, browserTurnScope, uploadTurnScope, type BrowserTurnOperator } from "../browser-intent.js";
 import { parseBrowserReadiness, type BrowserReadinessOperator } from "../browser-readiness.js";
 import { COMPACTION_PREVIEW_CHALLENGE_HEADER, COMPACTION_PREVIEW_RECEIPT_HEADER, compactionPreviewReceipt } from "../compaction-preview-credential.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
@@ -577,6 +577,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
             ...(options.capabilityActions === undefined ? {} : { capabilityActions: { version: 1, preview: true, save: true } }),
             ...(!browserOnLoopback || stopping || !options.browserIntent ? {} : {
               browserIntent: { version: 1, instance: browserInstance, sourceId: options.browserIntent.sourceId },
+              ...(options.browserIntent.runUpload ? { uploadStreams: { version: 1 } } : {}),
             }),
             ...(!browserOnLoopback || stopping || !options.browserIntent?.computerUse ? {} : {
               computerUse: { version: 1, configured: options.browserIntent.computerUse.configured === true },
@@ -806,8 +807,8 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   // Keep the enlarged parser scoped to turn submission. 64 MiB of decoded
   // files expands to about 85.4 MiB in base64, while info/cancel stay bodyless.
   const browserTurnsPath = `${basePath}/v1/browser/turns`;
-  const submitTurn = (positive: boolean) => (req: Request, res: Response) => {
-    void handleTurn(req, res, positive).catch((error: unknown) => {
+  const submitTurn = (positive: boolean, streaming = false) => (req: Request, res: Response) => {
+    void handleTurn(req, res, positive, streaming).catch((error: unknown) => {
       options.logger?.error?.("TUI turn failed before response.", { error: errorToMessage(error) });
       if (!res.headersSent) {
         sendJsonError(res, error instanceof TuiAdapterError && error.code === "invalid_request" ? 400 : 500, error);
@@ -815,6 +816,29 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     });
   };
   app.post(turnsPath, express.json({ limit: MAX_TURN_BODY_BYTES }), submitTurn(false));
+  // A distinct route fails closed on older servers even for captioned files.
+  const uploadPath = `${basePath}/v1/upload-turns`;
+  const protectedParser = (limit: number) => express.json({ limit, inflate: false, verify(_req, _res, bytes, encoding) {
+    if (encoding !== "utf-8") throw new Error("Expected UTF-8");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    JSON.parse(text);
+    if (findDuplicateJsonKeyPaths(text).length) throw new Error("Duplicate dispatch field");
+  } });
+  app.post(uploadPath, (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (!browserOnLoopback || stopping || !options.browserIntent?.runUpload || req.originalUrl !== uploadPath
+      || !isLoopbackHost(req.socket.remoteAddress ?? "") || !req.headers.host || !isLoopbackHost(req.hostname ?? "")
+      || req.headers.origin !== undefined || req.headers["x-mono-upload-instance"] !== browserInstance) {
+      res.status(400).json({ error: "upload_dispatch_unavailable" }); return;
+    }
+    next();
+  }, protectedParser(3 * 1024 * 1024), (req: Request, res: Response) => {
+    const positive = req.headers["x-mono-browser-instance"] !== undefined;
+    if (positive && req.headers["x-mono-browser-instance"] !== browserInstance) { res.status(400).end(); return; }
+    submitTurn(positive, true)(req, res);
+  }, (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(400).json({ error: "invalid_upload_dispatch" });
+  });
   app.post(browserTurnsPath, (req: Request, res: Response, next: NextFunction) => {
     res.setHeader("Cache-Control", "private, no-store");
     if (!browserOnLoopback || stopping || !options.browserIntent || req.originalUrl !== browserTurnsPath
@@ -823,13 +847,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       res.status(400).json({ error: "browser_dispatch_unavailable" }); return;
     }
     next();
-  }, express.json({ limit: MAX_TURN_BODY_BYTES, inflate: false, verify(_req, _res, bytes, encoding) {
-    // As on the owner ingress, reject ambiguous scopes before last-key-wins parsing.
-    if (encoding !== "utf-8") throw new Error("Expected UTF-8");
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    JSON.parse(text); // The key scanner expects valid JSON.
-    if (findDuplicateJsonKeyPaths(text).length) throw new Error("Duplicate browser field");
-  } }), submitTurn(true),
+  }, protectedParser(MAX_TURN_BODY_BYTES), submitTurn(true),
   (_error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     // Never echo parser diagnostics containing the one-use dispatch ID.
     res.status(400).json({ error: "invalid_browser_dispatch" });
@@ -1806,8 +1824,14 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
   const boundPort = address.port;
   const url = `http://${hostForUrl(host)}:${boundPort}`;
 
-  async function handleTurn(req: Request, res: Response, positive: boolean): Promise<void> {
+  async function handleTurn(req: Request, res: Response, positive: boolean, streaming: boolean): Promise<void> {
     const operator = options.browserIntent;
+    const upload = streaming && operator?.runUpload && browserOnLoopback
+      ? uploadTurnScope(req.body, operator.sourceId, browserInstance) : undefined;
+    if ((streaming && !upload) || (!streaming && isRecord(req.body) && req.body.uploadGrant !== undefined)) {
+      throw new TuiAdapterError("invalid_request", "Invalid upload dispatch.");
+    }
+    if (upload) delete req.body.uploadGrant;
     const live = positive && operator && browserOnLoopback && !stopping;
     // Each half present must parse exactly; a malformed half refuses the whole
     // envelope before inference, so a manual selection is never silently lost.
@@ -1817,7 +1841,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       ? agentEntryScope(req.body, operator.sourceId, browserInstance, operator.chromeEntry?.version === 1) : undefined;
     if (positive && ((!scope && !entry) || (isRecord(req.body) && ((req.body.browserIntent !== undefined && !scope)
       || (req.body.agentEntry !== undefined && !entry))))) throw new TuiAdapterError("invalid_request", "Browser dispatch unavailable.");
-    const body = normalizeTurnBody(req.body, options.requestToolEnvironment);
+    const body = normalizeTurnBody(req.body, options.requestToolEnvironment, !!upload);
     const requestId = randomUUID();
     const web = isRecord(body.metadata.web) ? body.metadata.web : undefined;
     if ((!positive && (req.body.browserIntent !== undefined || req.body.agentEntry !== undefined || req.body.browserMode !== undefined || req.headers["x-mono-browser-instance"] !== undefined
@@ -1903,8 +1927,9 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     };
     try {
       const respond = () => {
-        if (scope || entry) controller.signal.throwIfAborted();
-        return options.responder.respond(request, stream);
+        if (scope || entry || upload) controller.signal.throwIfAborted();
+        const invoke = () => options.responder.respond(request, stream);
+        return upload ? operator!.runUpload!(upload, metadata, invoke) : invoke();
       };
       // The arm adds no guard of its own: the manual dispatch's guard (or the
       // web marker) stays the outer one, never shadowed.
@@ -2501,6 +2526,7 @@ function normalizeVerbatimBody(rawConversationId: string | string[] | undefined,
 function normalizeTurnBody(
   body: unknown,
   requestToolEnvironment: RequestToolEnvironmentConfig | undefined,
+  streaming: boolean,
 ): NormalizedTurnBody {
   if (typeof body !== "object" || body === null) {
     throw new TuiAdapterError("invalid_request", "Request body must be a JSON object.");
@@ -2547,7 +2573,7 @@ function normalizeTurnBody(
     client,
     requestToolEnvironment,
   );
-  if (text.length === 0 && (attachments === undefined || attachments.length === 0)) {
+  if (!streaming && text.length === 0 && (attachments === undefined || attachments.length === 0)) {
     throw new TuiAdapterError("invalid_request", "text or at least one attachment is required.");
   }
   return {

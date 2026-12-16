@@ -6959,8 +6959,7 @@
         }
       },
       "required": [
-        "name",
-        "contentType"
+        "name"
       ],
       "additionalProperties": false
     },
@@ -12864,6 +12863,10 @@
         },
         "supportsAttachments": {
           "type": "boolean"
+        },
+        "supportsUploadStreams": {
+          "type": "boolean",
+          "const": true
         },
         "restart": {
           "$ref": "#/definitions/WebAgentRestartSupport",

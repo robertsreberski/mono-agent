@@ -119,8 +119,9 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
 - Render a running agent's structured `AskUser` interaction by exact
   `interactionId`, including terminal cross-destination reconciliation, and
   proxy validated answer submission back to that same model run.
-- Accept browser-selected files through bounded staged uploads and forward the
-  exact transport-neutral `AgentAttachment` contract used by Telegram.
+- Accept browser-selected files through bounded staged uploads. Preserve the
+  inline `AgentAttachment` transport for compatible sends and stream larger
+  or opaque files to updated local agents.
 - Search every conversation of one agent by title and message prose through a
   SQLite FTS5 index maintained by triggers on message writes, ranked with bm25
   and returned with highlighted snippets. Answers are indexed when their turn
@@ -335,6 +336,24 @@ have no fallback and unsupported glyphs may appear missing. This is not an
 all-script Unicode font collection. PDF.js is test-only, not a runtime dependency
 or browser bundle input.
 
+### Browser file uploads
+
+In ordinary conversations, `supportsUploadStreams` enables any file extension,
+including no extension, up to 200 MiB per file and message (10 files). Declared
+sizes count once toward 256 MiB of staged uploads. PUTs are uncompressed,
+with a five-minute request limit and 30-second idle timeout. Unknown types and
+files over 20 MiB are downloads, not preview inputs. A successful send retains
+one console copy and one agent copy. Recording and reply-file limits are separate.
+
+The compatible transport keeps the 20 MiB file, 64 MiB message and MIME limits.
+Other sends require `uploadStreams.version = 1` from the exact live loopback
+operator instance. `upload-dispatch.ts` reserves one bundle without queuing,
+then the configured agent uses `receiveWebUploads` to claim the manifest,
+stream by index and acknowledge completion through the owner-private ingress.
+The two-minute grant binds source, operator instance and owner turn/message;
+it never enters browser responses or ordinary turn metadata. See the
+[upload client contract](../../docs/observability/native-console-client.md#two-step-uploads).
+
 ### Voice messages (opt-in)
 
 Use **+ → Record audio → Stop recording** (the round square-icon button)
@@ -361,7 +380,10 @@ preparation failures; **Check / retry send** reuses the exact prepared
 payload/settings/UUID for a possibly accepted send, without retranscription.
 
 Before preparation, the browser saves pending text, quote, settings and attachment
-bytes in device IndexedDB. Before dispatch it saves the exact prepared payload and
+bytes in device IndexedDB. Recordings take priority. Other files over 20 MiB
+or beyond the old 64 MiB per-message budget are saved by staged ID and metadata
+only; an expired companion must be reselected in a new draft. Before dispatch
+it saves the exact prepared payload and
 submission UUID. Reload checks saved submission receipts, silently clears
 accepted sends, and restores manual recovery for the rest; it never automatically resubmits.
 Storage is bounded to eight pending messages and 80 MiB total; existing recordings
@@ -373,7 +395,7 @@ waits rather than leave a stale unsent copy that could duplicate it after reload
 Confirmed success or explicit Remove clears device bytes. Pending
 recordings otherwise stay on this device until removed; clearing website data or
 OS eviction of website storage can still erase them. Restored, definitely
-undispatched recordings reserve fresh staged uploads, since server staging expires.
+undispatched recordings can reserve fresh uploads; mixed drafts first reuse available stages.
 Possibly accepted attempts keep their original IDs to preserve idempotency.
 A missing GET receipt is still uncertain: an earlier POST may arrive later.
 Retry re-POSTs the same prepared payload and UUID. Only a definitive re-POST
@@ -2584,6 +2606,7 @@ operatorBaseUrlFromMetadata
 parseManagedWebAppearanceStartup
 prepareWebState
 prepareWebStatePaths
+receiveWebUploads
 resetWebState
 resolveWebExternalProjectDestination
 resolveWebStatePaths

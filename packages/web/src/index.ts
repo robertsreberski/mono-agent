@@ -27,6 +27,7 @@ export {
   createWebAgentLogoClient,
   createWebSharedBrowserClient,
   confirmWebBrowserTurn,
+  receiveWebUploads,
   confirmWebAgentEntry,
   deliverWebNotification,
   markWebExternalConversationGone,

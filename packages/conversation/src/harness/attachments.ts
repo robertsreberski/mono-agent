@@ -1,3 +1,4 @@
+import { materializeStreams, type StreamSource } from "./streamed-attachments.js";
 import { mkdir, open, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -17,11 +18,18 @@ export interface AttachmentRequestContext {
   readonly allowedIdentities: readonly AttachmentFileIdentity[];
 }
 
+function uploadStorageError(error: unknown): Error {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return new Error(code === "ENOSPC" || code === "EDQUOT"
+    ? "Not enough disk space to save the uploaded files." : "Could not receive the uploaded files. Check the console connection and agent storage.");
+}
+
 export async function applyHarnessAttachments(
   options: ConversationHarnessOptions,
   request: ConversationHarnessRequest,
   runId: string,
   emit: (event: RuntimeEventLike) => void,
+  streams?: StreamSource,
 ): Promise<{
   readonly request: ConversationHarnessRequest;
   readonly persistUserMessage: string;
@@ -31,11 +39,12 @@ export async function applyHarnessAttachments(
     const configuredDir = options.attachmentsDir;
     let canonicalDir: string | undefined;
     if (configuredDir !== undefined
-      && ((attachments !== undefined && attachments.length > 0) || options.mcpRequestContext !== undefined)) {
+      && (streams || (attachments !== undefined && attachments.length > 0) || options.mcpRequestContext !== undefined)) {
       try {
         await mkdir(configuredDir, { recursive: true });
         canonicalDir = await realpath(configuredDir);
       } catch (error) {
+        if (streams) throw uploadStorageError(error);
         if (attachments !== undefined && attachments.length > 0) {
           emit({
             type: "runtime_warning",
@@ -52,6 +61,20 @@ export async function applyHarnessAttachments(
       allowedPaths: [...allowedPaths],
       allowedIdentities: [...allowedIdentities],
     });
+    if (streams) {
+      if (!canonicalDir || attachments?.length) throw new Error("Cannot store streamed attachments.");
+      try {
+        const files = await materializeStreams(canonicalDir, streams, request.abortSignal);
+        const header = `${request.userMessage}\n\n[The user attached ${files.length} file(s) — saved to disk so you can open them with your tools:]`;
+        const describe = (includeText: boolean) => [header, ...files.map(({ identity, attachment }) =>
+          describeAttachment(attachment, identity.path, { includeText }))].join("\n");
+        for (const { identity } of files) { allowedPaths.push(identity.path); allowedIdentities.push(identity); }
+        return { request: { ...request, userMessage: describe(true) }, persistUserMessage: describe(false), attachmentContext: attachmentContext() };
+      } catch (error) {
+        request.abortSignal.throwIfAborted();
+        throw uploadStorageError(error);
+      }
+    }
     if (attachments === undefined || attachments.length === 0) {
       return { request, persistUserMessage: request.userMessage, attachmentContext: attachmentContext() };
     }
@@ -160,7 +183,7 @@ function sanitizeAttachmentName(name: string | undefined): string | undefined {
  * (potentially sensitive) document content into future prompts.
  */
 function describeAttachment(
-  attachment: AgentAttachment,
+  attachment: Omit<AgentAttachment, "data">,
   savedPath: string | undefined,
   options: { readonly includeText: boolean } = { includeText: true },
 ): string {

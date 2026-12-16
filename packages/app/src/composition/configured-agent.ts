@@ -1,3 +1,4 @@
+import { sweepUploadPartials, takeUploads } from "../channels/upload-streams.js";
 import { historyToolAvailabilityForRuntime } from "../request-tools/history-policy.js";
 import { assertCurrentHistorySoul } from "../context/history-soul.js";
 import { prepareContinuityUpkeep } from "@mono-agent/turn/host";
@@ -164,6 +165,7 @@ async function createConfiguredConversationHarnessInternal(
     });
   const processJobsProtectedRoots = processJobsProtectionPolicyRoots(processJobsRegistry);
   const artifactDerivedRoots = agentArtifactDerivedRoots(config.artifacts.dir);
+  if (internalHooks.browserExtension) await sweepUploadPartials(artifactDerivedRoots.attachments);
   // Chat activity lines are formatted deep in the streaming layer, which has no
   // per-message workspace to hand down. Without this the root falls back to
   // `process.cwd()` — for a service-managed agent, whatever directory the
@@ -545,6 +547,7 @@ async function createConfiguredConversationHarnessInternal(
     // Inbound channel attachments are saved here (under the artifacts dir, which
     // sits inside a sandbox-readable root) so the agent can open them by path.
     attachmentsDir: artifactDerivedRoots.attachments,
+    streamedAttachmentsForRequest: takeUploads,
     toolPolicy: createToolPolicy(toolPolicyInput(config, options.onComputerUseWarning ?? console.warn, options.env,
       { builtinComputerUse: computerPerRequest ? "request" : "static" })),
     ...(harnessSandboxPolicy === undefined ? {} : { sandboxPolicy: harnessSandboxPolicy }),

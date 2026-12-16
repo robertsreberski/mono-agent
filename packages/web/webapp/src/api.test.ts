@@ -100,6 +100,20 @@ describe("uploadContent", () => {
   });
 });
 
+describe("staged companion recovery", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  it("checks exact byte length by HEAD, without a cached response or download", async () => {
+    const signal = new AbortController().signal;
+    const request = vi.fn().mockResolvedValueOnce(new Response(null, { headers: { "content-length": "209715199" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 })).mockResolvedValueOnce(new Response(null));
+    vi.stubGlobal("fetch", request);
+    expect(await api.uploadAvailable("companion", 209715199, signal)).toBe(true);
+    expect(request).toHaveBeenCalledWith("/api/v1/uploads/companion/content", { method: "HEAD", cache: "no-store", signal });
+    expect(await api.uploadAvailable("missing", 12, signal)).toBe(false);
+    await expect(api.uploadAvailable("unknown", 12, signal)).rejects.toThrow(/Retry/u);
+  });
+});
+
 describe("turn overrides", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

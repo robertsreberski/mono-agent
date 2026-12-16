@@ -1,5 +1,8 @@
+import { once } from "node:events";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import type { Response as ExpressResponse } from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserDispatch } from "../browser-admission.js";
 import { BrowserRelay } from "../browser-relay/relay.js";
@@ -25,7 +28,7 @@ function connected() {
 }
 const sourceId = "agent-one";
 const positive = () => ({ text: "Review the example", browserMode: "shared" as const, submissionId: crypto.randomUUID() });
-async function setup() {
+async function setup(streamUploads = false) {
   const root = await temporaryRoot();
   roots.push(root);
   const turns: Record<string, unknown>[] = [];
@@ -44,8 +47,15 @@ async function setup() {
         if (probe === "failed") throw new Error("offline");
         const info = await (await ordinary(input, init)).json() as { capabilities: Record<string, unknown> };
         info.capabilities.browserReadiness = info.capabilities.browserIntent;
+        if (streamUploads) info.capabilities.uploadStreams = { version: 1 };
         if (probe === "old") info.capabilities = {};
         return Response.json(info);
+      }
+      if (streamUploads && String(input).endsWith("/v1/upload-turns")) {
+        turns.push(JSON.parse(String(init?.body)));
+        return new Response(new ReadableStream({ start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+        } }), { headers: { "content-type": "application/x-ndjson" } });
       }
       return ordinary(input, init);
     }) as typeof fetch,
@@ -84,6 +94,54 @@ describe("positive browser lifecycle", () => {
     release();
     expect(() => dispatch.mint({ ...scope, client: "tool" })).toThrow();
     expect(() => dispatch.confirm({ ...scope, phase: "bind" })).toThrow();
+  });
+
+  it("revokes a held file pull and frees its slot when manual browser admission times out", async () => {
+    const { service, thread, turns } = await setup(true);
+    const stage = async () => {
+      const { id } = service.createUpload({ name: "archive", sizeBytes: 3 });
+      await writeFile(service.store.attachmentPath(service.storedAttachment(id)), "abc", { mode: 0o600 });
+      service.completeUpload(id, 3);
+      return id;
+    };
+    const first = await stage(), retry = await stage();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    service.submit(thread.id, { ...positive(), browserMode: "isolated", attachmentIds: [first] }, browserInstance);
+    await vi.advanceTimersByTimeAsync(0);
+    const scope = browserScope(turns[0]!);
+    const dispatch = service.browserDispatch({ ...scope });
+    dispatch.confirm({ ...scope, phase: "claim" });
+
+    // Materialization comes before bind. Backpressure the real file pipeline
+    // so the receiver cannot acknowledge the bundle while the clock advances.
+    const { instance, threadId, turnId, userMessageId } = scope;
+    const pull = { instance, threadId, turnId, userMessageId, sourceId, grant: turns[0]!.uploadGrant };
+    const sink = Object.assign(new PassThrough({ highWaterMark: 1 }), { setHeader() {}, setTimeout() {}, json() {} });
+    const response = sink as unknown as ExpressResponse;
+    await service.serveUploads({ ...pull, index: -1 }, response);
+    const readable = once(sink, "readable");
+    const transfer = service.serveUploads({ ...pull, index: 0 }, response);
+    await readable;
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(dispatch.live).toBe(true);
+    expect(sink.destroyed).toBe(false);
+    const aborted = expect(transfer).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(1);
+    await aborted;
+    expect(sink.destroyed).toBe(true);
+    expect(() => dispatch.confirm({ ...scope, phase: "bind" })).toThrow();
+    await expect(service.serveUploads({ ...pull, index: 1 }, response)).rejects.toThrow("No active upload");
+    expect(service.store.activeTurn(threadId)).toBeUndefined();
+    expect(JSON.stringify(service.thread(threadId))).toContain("browser_binding_failed");
+    expect(turns).toHaveLength(1);
+
+    await service.startTurn(threadId, { attachmentIds: [retry] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(turns).toHaveLength(2);
+    expect(turns[1]!.browserIntent).toBeUndefined();
+    expect(turns[1]!.uploadGrant).toEqual(expect.any(String));
+    expect(turns[1]!.uploadGrant).not.toBe(pull.grant);
+    await service.cancelTurn(threadId);
   });
 
   it("does not run the admission deadline against an already bound turn", async () => {
