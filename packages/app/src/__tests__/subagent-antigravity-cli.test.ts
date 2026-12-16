@@ -265,6 +265,38 @@ describe("Antigravity CLI subagents through the real host", () => {
     await expect(agent.execute("w-native", { name: "native", prompt: "Go.", workdir: inside })).rejects.toThrow(/only applies to an Antigravity CLI profile/u);
   });
 
+  it("refuses the tool-history folder beside custom artifacts and a split workspace's .env, before the CLI starts", async () => {
+    const f = await setup();
+    // Custom artifacts: their history sibling is private, and nothing else private overlaps it.
+    const state = resolve(f.root, "fictional-state");
+    const history = resolve(state, "history", "project"); const clean = resolve(state, "project");
+    await mkdir(history, { recursive: true }); await mkdir(clean, { recursive: true });
+    const custom = (buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: f.root, json: { runtime: { model: "openai-codex:gpt-5.5", workspace: f.work },
+      context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(state, "artifacts") },
+      subagents: { enabled: true, antigravity: { command: f.agy, roots: [f.work, state] }, definitions: [profile] } } as never }),
+    { runtime: {} as never, baseModel: f.config.runtime.model, env: f.env }) as { subagents: Record<string, unknown> }).subagents;
+    const { agent } = f.tools(custom);
+    for (const workdir of [resolve(state, "history"), history]) {
+      const refused = await agent.execute(`h-${workdir}`, { name: "builder", prompt: "Go.", workdir });
+      expect(refused.content[0].text).toContain("overlaps this agent's private state");
+    }
+    expect(await f.starts()).toHaveLength(0);
+    expect((await agent.execute("h-clean", { name: "builder", prompt: "Go.", workdir: clean })).details.subagent.status).toBe("ok");
+    expect(await f.starts()).toHaveLength(1);
+    // A workspace apart from the agent folder: its existing .env refuses any folder containing it, by any spelling.
+    await writeFile(resolve(f.work, ".env"), "FICTIONAL_TOKEN=not-a-secret\n");
+    const alias = resolve(f.root, "work-alias"); await symlink(f.work, alias);
+    const project = resolve(f.work, "project"); await mkdir(project);
+    const split = f.tools(f.rebuild({ antigravity: { command: f.agy, roots: [f.work, alias] } })).agent;
+    for (const workdir of [f.work, alias]) {
+      const refused = await split.execute(`e-${workdir}`, { name: "builder", prompt: "Go.", workdir });
+      expect(refused.content[0].text).toContain("overlaps this agent's private state");
+    }
+    expect(await f.starts()).toHaveLength(1);
+    expect((await split.execute("e-clean", { name: "builder", prompt: "Go.", workdir: project })).details.subagent.status).toBe("ok");
+    expect(await f.starts()).toHaveLength(2);
+  });
+
   it("refuses call-time model and effort and reports a missing CLI without running anything", async () => {
     const f = await setup({ command: "/nonexistent/fictional/agy" });
     const { agent } = f.tools();

@@ -417,9 +417,10 @@ rates and time per run. `Agent` and `AgentManage` refuse call-time `model` and
 inside `subagents.antigravity.roots` (default `runtime.workspace`) and, when
 the sandbox is on, inside its writable folders. Antigravity reads its whole
 working folder, so with or without a sandbox the folder may neither be inside
-nor contain the agent's private state: subagent and job stores, artifacts,
-provider sessions, the trace registry, memory, provider credentials and an
-existing `.mono-agent` folder or `.env` in the agent or workspace folder. With
+nor contain the agent's private state: subagent and job stores, artifacts and
+the tool history beside them, provider sessions, the trace registry, memory,
+provider credentials and an existing `.mono-agent` folder or `.env` in the
+agent or workspace folder. With
 the default layout that refuses the workspace itself, so set
 `subagents.antigravity.roots` to project folders. A persistent child keeps the
 folder it started in.

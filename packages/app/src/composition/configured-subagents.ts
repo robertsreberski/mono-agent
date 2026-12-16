@@ -15,6 +15,7 @@ import { COMPUTER_USE_SERVER_NAME, computerUseToolExposure, configuredToolPolicy
 import { BUILTIN_TOOL_NAMES, canonicalToolName, isAllowAllTools } from "../tools/known-tools.js";
 import { attestProcessJobsRootRegistrySnapshot, loadProcessJobsRootRegistryProtection, processJobsProtectionPolicyRoots, type ProcessJobsRootRegistrySnapshot } from "../process-jobs/process-jobs-root-registry.js";
 import { clearSessionsSandboxPolicy, type ClearSessionsRuntimeBoundaryOptions } from "./runtime-option-extensions.js";
+import { agentArtifactDerivedRoots } from "../artifacts/agent-artifact-paths.js";
 import { isReadSkillDenied } from "../skills/skill-registry.js";
 import { createSubagentInstanceRegistry, persistentSubagentsEnabled, subagentInstancesRoot } from "../subagents/subagent-instances.js";
 import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
@@ -167,8 +168,10 @@ function childRuntimeSupportsSkills(
  */
 function antigravityPrivateRoots(config: MonoAgentConfig): string[] {
   // Configured stores count whether or not they exist yet; the conventional state folder only once it does.
-  return [subagentInstancesRoot(config), config.artifacts.dir, config.traceability.registryDir,
-    ...existing([resolve(config.runtime.workspace, ".mono-agent")]),
+  // Tool history lives beside the artifact folder, not inside it (agentArtifactDerivedRoots).
+  return [subagentInstancesRoot(config), config.artifacts.dir, agentArtifactDerivedRoots(config.artifacts.dir).history, config.traceability.registryDir,
+    // A workspace apart from the agent folder may hold its own state folder and credentials file.
+    ...existing([resolve(config.runtime.workspace, ".mono-agent"), resolve(config.runtime.workspace, ".env")]),
     ...(config.runtime.session.root === undefined ? [] : [config.runtime.session.root]),
     ...(config.memory?.path === undefined ? [] : [config.memory.path]),
     ...(config.providers?.piAuthPath === undefined ? [] : [config.providers.piAuthPath])];
