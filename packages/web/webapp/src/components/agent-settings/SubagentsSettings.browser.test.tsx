@@ -8,11 +8,11 @@ import { tabInModal } from "../../test/modal-focus";
 import { background, fixture, groups, handle, mock, v } from "../../test/subagents-settings-fixture";
 import "../../styles.css";
 
-declare module "@vitest/browser/context" { interface BrowserCommands { parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void> } }
+declare module "@vitest/browser/context" { interface BrowserCommands { parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; emulateForcedColors(value: "active" | "none" | null): Promise<void> } }
 vi.mock("../../console-store", async () => import("../../test/capability-console-store"));
 
 const shots = import.meta.env.VITE_SUBAGENTS_SHOTS as string | undefined;
-afterEach(async () => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+afterEach(async () => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); await commands.emulateForcedColors(null); });
 async function open(width: number, height: number, settingsGroups = groups) {
   await commands.prepareCapabilityScreenshots(true);
   await page.viewport(width, height);
@@ -489,20 +489,97 @@ it.each([[1440, 1500], [390, 2000]] as const)("approves Antigravity CLI models o
   expect(discover).not.toHaveBeenCalled();
   expect(section.getByText("Used by gemini-builder, quick-reader")).toBeInTheDocument();
   expect(section.getByRole("button", { name: "Remove hydrogen-medium" })).toBeDisabled();
+  // Built-in and Antigravity CLI models are separate groups: neither offers the other's routes.
+  const native = section.getByRole("region", { name: "Built-in models" });
+  const cli = section.getByRole("region", { name: "Antigravity CLI models" });
+  expect(within(native).queryByText("hydrogen-low")).toBeNull();
+  expect(within(cli).queryByText("fable")).toBeNull();
+  expect(within(cli).getByRole("radio", { name: "Default: hydrogen-low" })).toBeChecked();
+  expect(within(cli).getByText("gemini-4-hydrogen-medium")).toHaveClass("sa-agy-id");
   await userEvent.click(section.getByRole("button", { name: "List models from Antigravity CLI" }));
   const listed = await section.findByRole("group", { name: "Models agy lists" });
   expect(discover).toHaveBeenCalledOnce();
   expect(within(listed).getAllByText("Approved")).toHaveLength(2);
-  await userEvent.click(within(listed).getAllByRole("button", { name: "Add" })[0]!);
-  expect(section.getByText("gemini-4-hydrogen-high").closest("li")).toBeTruthy();
+  await userEvent.click(within(listed).getByRole("button", { name: "Add gemini-4-hydrogen-high" }));
+  expect(within(listed).getAllByText("Approved")).toHaveLength(3);
+  expect(within(cli).getByRole("radio", { name: "Default: gemini-4-hydrogen-high" })).not.toBeChecked();
+  section.getByRole("heading", { name: "Antigravity CLI models" }).scrollIntoView({ block: "start" });
   await shot("antigravity-models", width);
+  await commands.emulateColorScheme("dark");
+  await shot("antigravity-models-dark", width);
+  await commands.emulateColorScheme("light");
   models.open = false;
   await userEvent.click(screen.getByRole("button", { name: /^quick-reader/u }));
   const dialog = await screen.findByRole("dialog", { name: "quick-reader" });
   expect(within(dialog).getByRole("radio", { name: "Only some" })).toBeChecked();
-  expect(within(dialog).getByRole("checkbox", { name: /hydrogen-medium/u })).toBeChecked();
+  const medium = within(dialog).getByRole("checkbox", { name: /hydrogen-medium/u });
+  // The last model can't be cleared: deselecting never widens to every approved model.
+  expect(medium).toBeChecked();
+  expect(medium).toBeDisabled();
   expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("");
+  // Pinning takes the model this profile may use, never the shared default it excludes.
+  expect(within(dialog).getByRole("button", { name: "Pin gemini-4-hydrogen-medium instead" })).toBeEnabled();
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Hydrogen \(low\)/u }));
+  expect(medium).toBeEnabled();
+  expect(within(dialog).getByRole("group", { name: "Approved models this profile may use" }).querySelectorAll("input:checked")).toHaveLength(2);
   fireEvent.click(within(dialog).getByRole("radio", { name: "Skip permissions" }));
-  expect(within(dialog).getByRole("alert")).toHaveTextContent(/High risk.*can never choose it/u);
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(/High risk.*aren’t a guarantee.*can never choose it/u);
+  within(dialog).getByRole("group", { name: "Approved models this profile may use" }).scrollIntoView({ block: "center" });
   await shot("antigravity-profile-choices", width);
+  await commands.emulateColorScheme("dark");
+  await shot("antigravity-profile-choices-dark", width);
+});
+
+it("keeps a profile's explicit Antigravity CLI constraints while editing, and Revert brings back the saved ones", async () => {
+  const rows = v([...(cliProfiles.state === "value" ? cliProfiles.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
+    { handle: handle(44), cells: { name: "pinned-reader", description: "Reads with one fictional model.", prompt: { bytes: 300, digest: "d".repeat(12) }, model: "@antigravity-cli",
+      antigravityModel: "example-model-1", antigravityRates: "fable" } }]);
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": rows, "subagents.models": cliModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  await open(1440, 1400);
+  await userEvent.click(screen.getByRole("button", { name: /^pinned-reader/u }));
+  let dialog = await screen.findByRole("dialog", { name: "pinned-reader" });
+  const pin = within(dialog).getByRole("textbox", { name: "Antigravity model" });
+  // Clearing the pin to retype it stays a pin: no switch to every approved model, and its rates stay in view.
+  await userEvent.clear(pin);
+  expect(pin).toHaveValue("");
+  expect(pin).toHaveAttribute("aria-invalid", "true");
+  expect(within(dialog).getByText(/Until then this profile keeps example-model-1/u)).toBeInTheDocument();
+  expect(within(dialog).queryByRole("radio", { name: /All approved/u })).toBeNull();
+  expect(within(dialog).getByRole("combobox", { name: "Price at" })).toHaveValue("choice:fable");
+  await userEvent.type(pin, "example-model-2");
+  expect(pin).not.toHaveAttribute("aria-invalid", "true");
+  // Using approved models instead clears the pin and its rates together.
+  await userEvent.click(within(dialog).getByRole("button", { name: "Use approved models instead" }));
+  expect(within(dialog).queryByRole("combobox", { name: "Price at" })).toBeNull();
+  expect(within(dialog).getByRole("radio", { name: /All approved/u })).toBeChecked();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Revert" }));
+  expect(within(dialog).getByRole("textbox", { name: "Antigravity model" })).toHaveValue("example-model-1");
+  expect(within(dialog).getByRole("combobox", { name: "Price at" })).toHaveValue("choice:fable");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  // A subset survives a trip through "All approved", and Revert restores the saved one.
+  await userEvent.click(screen.getByRole("button", { name: /^quick-reader/u }));
+  dialog = await screen.findByRole("dialog", { name: "quick-reader" });
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Hydrogen \(low\)/u }));
+  await userEvent.click(within(dialog).getByRole("radio", { name: /All approved/u }));
+  expect(within(dialog).queryByRole("group", { name: "Approved models this profile may use" })).toBeNull();
+  await userEvent.click(within(dialog).getByRole("radio", { name: "Only some" }));
+  const checked = () => [...within(dialog).getByRole("group", { name: "Approved models this profile may use" }).querySelectorAll<HTMLInputElement>("input:checked")].map((box) => box.closest("label")?.querySelector("code")?.textContent);
+  expect(checked()).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"]);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Revert" }));
+  expect(checked()).toEqual(["gemini-4-hydrogen-medium"]);
+  // With the shared default back in its list, pinning takes that default.
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Hydrogen \(low\)/u }));
+  expect(within(dialog).getByRole("button", { name: "Pin gemini-4-hydrogen-low instead" })).toBeEnabled();
+  // Whole rows are the target; the keyboard toggles them, and forced colours keep the checked row and focus visible.
+  const low = within(dialog).getByRole("checkbox", { name: /Hydrogen \(low\)/u });
+  const row = low.closest("label")!;
+  expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  await userEvent.click(row.querySelector("code")!);
+  expect(low).not.toBeChecked();
+  low.focus();
+  await userEvent.keyboard(" ");
+  expect(low).toBeChecked();
+  await commands.emulateForcedColors("active");
+  expect(getComputedStyle(row).boxShadow).toMatch(/inset/u);
+  expect(getComputedStyle(row).outlineStyle).toBe("solid");
 });

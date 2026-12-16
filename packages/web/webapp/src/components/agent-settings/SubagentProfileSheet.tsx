@@ -9,6 +9,7 @@ import { ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_EFFORTS, ANTIGRAVITY_MODES, ANTI
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const efforts = SETTINGS_V2_FIELDS["subagents.definitions.defaults.effort"][2];
 const SHEET_STATE = "monoAgentSubagentSheet";
+const AGY_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 /**
  * One profile, edited in place in the shared draft. A dialog on desktop and a
@@ -24,7 +25,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   /** The agent offers Antigravity CLI profiles to this console. */
   readonly antigravityOffered: boolean;
   /** Approved Antigravity CLI models from Model choices (draft-aware): name, exact ID, shared default. */
-  readonly cliChoices?: readonly { readonly name: string; readonly id: string; readonly isDefault: boolean }[];
+  readonly cliChoices?: readonly { readonly name: string; readonly id: string; readonly label?: string; readonly isDefault: boolean }[];
   readonly persist: (rows: readonly SettingsV2RowEdit[]) => void; readonly onClose: (announcement?: string) => void;
 }) {
   const id = useId();
@@ -49,6 +50,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const current = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, (cells[key] ?? null) as SettingsV2Scalar | null]));
   const cleared = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, null]));
   const enterAntigravity = () => {
+    setAgyPin(typeof setAside.current.antigravity?.antigravityModel === "string");
     const effortKept = typeof cells.effort !== "string" || (ANTIGRAVITY_EFFORTS as readonly string[]).includes(cells.effort);
     setAside.current.builtin = current([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]);
     return { ...cleared([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]), ...setAside.current.antigravity, model: ANTIGRAVITY_ROUTE };
@@ -59,11 +61,20 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   };
   const agyMode = typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto";
   // One pinned model ID (or Antigravity's default) unless approved model choices exist and the profile uses them.
-  const pinned = typeof cells.antigravityModel === "string" || cliChoices.length === 0;
+  // Pin mode is the operator's choice: clearing the ID to retype it never turns it into "all approved".
+  const [agyPin, setAgyPin] = useState(typeof cells.antigravityModel === "string");
+  const pinned = agyPin || cliChoices.length === 0;
+  /** Text being typed into the pin that isn't a valid ID yet; the draft keeps its last valid pin meanwhile. */
+  const [pinDraft, setPinDraft] = useState<string>();
+  /** The explicit subset, kept while "All approved" is chosen so choosing "Only some" again brings it back. */
+  const lastSubset = useRef<readonly string[] | undefined>(undefined);
   const ownChoices = Array.isArray(cells.antigravityChoices) ? cells.antigravityChoices as readonly string[] : undefined;
   const allowedChoices = ownChoices === undefined ? cliChoices : cliChoices.filter((choice) => ownChoices.includes(choice.name));
   const sharedDefault = cliChoices.find((choice) => choice.isDefault);
   const ownDefault = typeof cells.antigravityDefault === "string" ? cells.antigravityDefault : undefined;
+  // The model this profile runs when none is named: only one it may actually use.
+  const resolvedDefault = allowedChoices.find((choice) => choice.name === ownDefault)
+    ?? (sharedDefault !== undefined && allowedChoices.includes(sharedDefault) ? sharedDefault : allowedChoices.length === 1 ? allowedChoices[0] : undefined);
   const agyRates = typeof cells.antigravityRates === "string" ? cells.antigravityRates : undefined;
   const [ratesMode, setRatesMode] = useState<"catalog" | "choice" | "model">(agyRates === undefined ? "catalog" : agyRates.includes(":") ? "model" : "choice");
   const agyConflicts = antigravity ? profile.blocked.filter((entry) => entry.source !== "own" && (ANTIGRAVITY_CAPABLE_TOOLS as readonly string[]).includes(entry.name)) : [];
@@ -111,6 +122,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     const savedRates = savedCells.antigravityRates;
     setRatesMode(typeof savedRates !== "string" ? "catalog" : savedRates.includes(":") ? "model" : "choice");
     setAside.current = {};
+    setAgyPin(typeof savedCells.antigravityModel === "string"); setPinDraft(undefined); lastSubset.current = undefined;
     persist(rows.map((item, i) => i === index ? { ...item, cells: {} } : item));
   };
   const sharedModel = shared.model === undefined ? `${label}’s model` : shared.model.includes(":") ? catalog.labels.get(shared.model) ?? shared.model : `Choice · ${shared.model}`;
@@ -173,25 +185,45 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 <option value="">{antigravity ? "Antigravity’s default" : shared.effort === undefined ? "Model default" : `Shared · ${shared.effort}`}</option>{(antigravity ? ANTIGRAVITY_EFFORTS : efforts).map((effort) => <option key={effort} value={effort}>{effort}</option>)}</Select></div></div>
             {antigravity && <>
               {pinned ? <div className="sa-sheet-field"><label htmlFor={`${id}-agy-model`}>Antigravity model</label><div>
-                <Text id={`${id}-agy-model`} maxLength={128} disabled={locked} placeholder="Antigravity’s default" value={typeof cells.antigravityModel === "string" ? cells.antigravityModel : ""}
-                  aria-invalid={typeof cells.antigravityModel === "string" && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(cells.antigravityModel)}
-                  onChange={(event) => set("antigravityModel", event.currentTarget.value.trim() || null)} />
-                <p className="settings-row-note">One exact ID from <code>agy models</code>, pinned for every run. An unknown ID fails the run; it never falls back to another model.</p>
-                {cliChoices.length > 0 && <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => setCells({ antigravityModel: null, antigravityRates: null })}>Use approved models instead</button>}
+                <Text id={`${id}-agy-model`} maxLength={128} disabled={locked} placeholder={cliChoices.length > 0 ? "exact model ID" : "Antigravity’s default"} aria-describedby={`${id}-agy-model-note`}
+                  value={pinDraft ?? (typeof cells.antigravityModel === "string" ? cells.antigravityModel : "")} aria-invalid={pinDraft !== undefined}
+                  onChange={(event) => {
+                    const next = event.currentTarget.value.trim();
+                    if (AGY_MODEL_ID.test(next)) { setPinDraft(undefined); set("antigravityModel", next); }
+                    else if (next === "" && cliChoices.length === 0) { setPinDraft(undefined); set("antigravityModel", null); }
+                    else setPinDraft(event.currentTarget.value);
+                  }} />
+                <p id={`${id}-agy-model-note`} className={`settings-row-note${pinDraft !== undefined ? " cap-error" : ""}`}>{pinDraft !== undefined
+                  ? `Enter one exact model ID (letters, digits, “.”, “_” and “-”). Until then this profile keeps ${typeof cells.antigravityModel === "string" ? cells.antigravityModel : "its current model"}.`
+                  : <>One exact ID from <code>agy models</code>, pinned for every run. An unknown ID fails the run; it never falls back to another model.</>}</p>
+                {cliChoices.length > 0 && <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => { setAgyPin(false); setPinDraft(undefined); setRatesMode("catalog"); setCells({ antigravityModel: null, antigravityRates: null }); }}>Use approved models instead</button>}
               </div></div>
               : <>
                 <div className="sa-sheet-field"><span id={`${id}-agy-which`}>Models</span><div>
                   <div className="sa-segmented" role="radiogroup" aria-labelledby={`${id}-agy-which`}>
                     {([["all", `All approved (${cliChoices.length})`], ["some", "Only some"]] as const).map(([which, text]) => <label key={which} className={(ownChoices === undefined) === (which === "all") ? "is-selected" : undefined}>
                       <input type="radio" name={`${id}-agy-which`} checked={(ownChoices === undefined) === (which === "all")} disabled={locked}
-                        onChange={() => setCells(which === "all" ? { antigravityChoices: null } : { antigravityChoices: allowedChoices.map((choice) => choice.name) })} />{text}</label>)}
+                        onChange={() => {
+                          if (which === "all") { lastSubset.current = ownChoices; setCells({ antigravityChoices: null }); return; }
+                          const kept = lastSubset.current?.filter((name) => cliChoices.some((choice) => choice.name === name));
+                          setCells({ antigravityChoices: kept?.length ? [...kept] : allowedChoices.map((choice) => choice.name) });
+                        }} />{text}</label>)}
                   </div>
-                  {ownChoices !== undefined && <div className="sa-agy-choices" role="group" aria-label="Approved models this profile may use">{cliChoices.map((choice) => <label key={choice.name} className="sa-check">
-                    <input type="checkbox" disabled={locked} checked={ownChoices.includes(choice.name)} onChange={(event) => {
-                      const next = event.currentTarget.checked ? [...ownChoices, choice.name] : ownChoices.filter((name) => name !== choice.name);
-                      setCells({ antigravityChoices: next.length ? next : null, ...(ownDefault !== undefined && !next.includes(ownDefault) ? { antigravityDefault: null } : {}) });
-                    }} /><span>{choice.name}<small>{choice.id}</small></span></label>)}</div>}
-                  <p className="settings-row-note">{label} may pick among these per call, and change the model or effort of a persistent subagent between turns. Add or refresh models in Model choices; a model listed by <code>agy models</code> is never used until you approve it there.</p></div></div>
+                  {ownChoices !== undefined && <div className="sa-pick" role="group" aria-label="Approved models this profile may use" aria-describedby={`${id}-agy-pick-note`}>{cliChoices.map((choice) => {
+                    const checked = ownChoices.includes(choice.name);
+                    // Never widen on deselection: the last model stays until "All approved" is chosen explicitly.
+                    const last = checked && ownChoices.length === 1;
+                    return <label key={choice.name} className="sa-pick-row" title={last ? "A profile needs at least one model." : undefined}>
+                      <input type="checkbox" className="settings-checkbox" disabled={locked || last} checked={checked} onChange={(event) => {
+                        const next = event.currentTarget.checked ? cliChoices.map((entry) => entry.name).filter((name) => name === choice.name || ownChoices.includes(name)) : ownChoices.filter((name) => name !== choice.name);
+                        if (next.length === 0) return;
+                        setCells({ antigravityChoices: next, ...(ownDefault !== undefined && !next.includes(ownDefault) ? { antigravityDefault: null } : {}) });
+                      }} />
+                      <span className="sa-pick-text"><span>{choice.label ?? choice.name}</span><code>{choice.id}</code></span>
+                      {resolvedDefault?.name === choice.name && checked && <span className="settings-chip is-accent">Default</span>}
+                    </label>;
+                  })}</div>}
+                  <p id={`${id}-agy-pick-note`} className="settings-row-note">{ownChoices !== undefined ? "At least one stays selected; choose All approved to allow every approved model, including ones approved later. " : "Includes models you approve later. "}{label} may pick among these per call, and change the model or effort of a persistent subagent between turns. Approve models in Model choices; a model listed by <code>agy models</code> is never used until you approve it there.</p></div></div>
                 <div className="sa-sheet-field"><label htmlFor={`${id}-agy-default`}>Default model</label><div>
                   <Select id={`${id}-agy-default`} disabled={locked} value={ownDefault ?? ""} aria-invalid={ownDefault === undefined && (sharedDefault === undefined || !allowedChoices.includes(sharedDefault)) && allowedChoices.length > 1}
                     onChange={(event) => set("antigravityDefault", event.currentTarget.value || null)}>
@@ -199,7 +231,9 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                       : allowedChoices.length === 1 ? `Its only model · ${allowedChoices[0]!.name}` : `Shared default ${sharedDefault.name} isn’t in this list: choose one`}</option>
                     {allowedChoices.map((choice) => <option key={choice.name} value={choice.name}>{choice.name} · {choice.id}</option>)}</Select>
                   <p className="settings-row-note">Used when {label} names no model. Each model is priced at its own rates from Model choices.</p>
-                  <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => setCells({ antigravityChoices: null, antigravityDefault: null, antigravityModel: allowedChoices.find((choice) => choice.name === ownDefault)?.id ?? sharedDefault?.id ?? cliChoices[0]!.id })}>Pin one model ID instead</button></div></div>
+                  <button type="button" className="settings-button is-ghost" disabled={locked || resolvedDefault === undefined} title={resolvedDefault === undefined ? "Choose a default model first." : undefined}
+                    onClick={() => { if (!resolvedDefault) return; setAgyPin(true); setPinDraft(undefined); setCells({ antigravityChoices: null, antigravityDefault: null, antigravityModel: resolvedDefault.id }); }}>
+                    {resolvedDefault === undefined ? "Pin one model ID instead" : `Pin ${resolvedDefault.id} instead`}</button></div></div>
               </>}
               <div className="sa-sheet-field"><span id={`${id}-agy-mode-label`}>Mode</span><div>
                 <div className="sa-segmented sa-modes" role="radiogroup" aria-labelledby={`${id}-agy-mode-label`}>
@@ -207,10 +241,10 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                     <input type="radio" name={`${id}-agy-mode`} checked={agyMode === mode} disabled={locked} onChange={() => set("antigravityMode", mode === "auto" ? null : mode)} />{text}</label>)}
                 </div>
                 {agyMode === "skip-permissions"
-                  ? <p className="settings-notice cap-error" role="alert"><span><strong>High risk.</strong> Antigravity skips every permission check: it can edit files, run commands and use web pages and MCP tools without asking. Only this agent’s sandbox when it is on, the working folder rules and deny rules still apply; its own terminal sandbox is not a guarantee. Review flags this change, and {label} can never choose it.</span></p>
-                  : <p className="settings-row-note">{agyMode === "read-only" ? "Writes, commands, MCP tools and web access are denied by Antigravity deny rules; it can read its working folder. A rule boundary, not OS isolation."
+                  ? <p className="settings-notice cap-error" role="alert"><span><strong>High risk.</strong> Antigravity skips every permission check: it can edit files, run commands and use web pages and MCP tools without asking. Only this agent’s sandbox, when it is on, and the folder it starts in limit it; Antigravity’s deny rules and terminal sandbox aren’t a guarantee in this mode. Review flags this change, and {label} can never choose it.</span></p>
+                  : <p className="settings-row-note">{agyMode === "read-only" ? "Antigravity deny rules turn down writes, commands, MCP tools and web access; it can still read its working folder. A permission rule boundary, not OS isolation."
                     : agyMode === "accept-edits" ? "Edits in its working folder are approved; commands, web pages and MCP tools still need approval, which a headless run declines."
-                    : "Antigravity decides: safe commands may run without asking, and some edits outside its working folder may be approved. Auto needs a personal Google account and Antigravity’s terminal sandbox; without them Antigravity falls back to asking, which is more limited."} {label} can’t change the mode per call.</p>}</div></div>
+                    : "Antigravity decides: safe commands may run without asking, and Antigravity documents that auto may approve work outside the working folder. This agent’s sandbox, when it is on, still limits it. Auto needs a personal Google account and Antigravity’s terminal sandbox; without them Antigravity keeps asking, which is more limited."} {label} can’t change the mode per call.</p>}</div></div>
               {pinned && <div className="sa-sheet-field"><label htmlFor={`${id}-agy-rates`}>Price at</label><div>
                 <Select id={`${id}-agy-rates`} disabled={locked} value={ratesMode === "choice" ? `choice:${agyRates ?? ""}` : ratesMode} onChange={(event) => {
                   const next = event.currentTarget.value;
@@ -227,7 +261,8 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
           </section>
           {antigravity && <section className="sa-sheet-group" aria-labelledby={`${id}-agy-tools`}><h3 id={`${id}-agy-tools`}>Tools and permissions</h3>
             {agyConflicts.length > 0 && <p className="settings-notice cap-error" role="alert">Antigravity uses its own tools, so it can’t honor the blocks on {agyConflicts.map((entry) => entry.name).join(", ")} ({agyConflicts.some((entry) => entry.source === "agent") ? `blocked for ${label}` : "shared blocks"}). Remove them or keep a built-in model.</p>}
-            <p className="settings-row-note">Antigravity decides with its own tools, your rules in <code>~/.gemini/antigravity-cli</code>, its terminal sandbox, and the MCP servers, rules and plugins it trusts in the working folder. {label}’s tools, shared tools, blocks and MCP servers don’t apply.</p>
+            <p className="settings-row-note">Antigravity decides with its own tools, your rules in <code>~/.gemini/antigravity-cli</code>, its terminal sandbox, and the MCP servers, rules and plugins it trusts in the working folder. {label}’s tool lists and MCP servers don’t apply. Blocks still count: a block for {label} or a shared block on a tool Antigravity runs itself stops this profile, except that Read only turns blocks on writes, commands and web access into its deny rules.</p>
+            <p className="settings-row-note">Deny rules {label} sends (Read only’s, and any in <code>subagents.antigravity.deny</code> in the agent file) may add to or replace your own Antigravity lists; Antigravity doesn’t document which. Put any deny rule you rely on for subagents in <code>subagents.antigravity.deny</code>.</p>
             <p className="settings-row-note">{label} fixes the mode, a working folder inside the folders allowed in the agent file, a minimal environment, this agent’s sandbox when it is on, and the time per run. Instructions and tasks go to Antigravity under your Google account and its terms. It can’t ask {label} questions or be steered mid-run.</p>
           </section>}
           {!antigravity && <>

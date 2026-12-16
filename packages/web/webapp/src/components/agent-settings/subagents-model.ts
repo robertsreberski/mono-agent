@@ -17,6 +17,8 @@ export const SUBAGENT_DEFAULTS = {
 export const READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"] as const;
 /** The profile `model` value that runs it in the official Antigravity CLI (mirrors @mono-agent/config). */
 export const ANTIGRAVITY_ROUTE = "@antigravity-cli";
+/** At most this many approved Antigravity CLI models, the agent's own limit. */
+export const ANTIGRAVITY_MAX_CHOICES = 32;
 export const ANTIGRAVITY_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
 /** Antigravity CLI modes, from least to most permissive; auto is the default and skip-permissions is high risk. */
 export const ANTIGRAVITY_MODES = [["read-only", "Read only"], ["accept-edits", "Accept edits"], ["auto", "Auto"], ["skip-permissions", "Skip permissions"]] as const;

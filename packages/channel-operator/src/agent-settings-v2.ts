@@ -1209,8 +1209,8 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
 
 export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, string>> = {
   "delegation-expanded": "Subagents can do more work or use more tools after this change.",
-  "antigravity-cli": "A subagent runs in Antigravity CLI: Google's agent uses its own tools and your Antigravity permission rules in its working folder, and receives its instructions and tasks under your Google account.",
-  "antigravity-skip-permissions": "UNSAFE: a subagent runs in Antigravity CLI with permission checks skipped. It can edit files, run commands and use web and MCP tools without asking, limited only by this agent's sandbox when it is on, its working folder and your Antigravity deny rules. Antigravity's own terminal sandbox is not a guarantee.",
+  "antigravity-cli": "A subagent runs in Antigravity CLI: Google's agent uses its own tools and your Antigravity permission rules in its working folder, and receives its instructions and tasks under your Google account. In auto mode Antigravity may approve work outside that folder; deny rules this agent sends may add to or replace your own Antigravity lists.",
+  "antigravity-skip-permissions": "UNSAFE: a subagent runs in Antigravity CLI with permission checks skipped. It can edit files, run commands and use web and MCP tools without asking, limited only by this agent's sandbox when it is on and the folder it starts in. Antigravity's deny rules and terminal sandbox are not a guarantee in this mode.",
   "child-lifetime-expanded": "The agent can keep more persistent subagents or continue them for more turns.",
   "tools-expanded": "More built-in tools are allowed by the agent’s policy.",
   "desktop-enabled": "The desktop driver can operate the local screen with the permissions it already has.",

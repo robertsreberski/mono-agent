@@ -419,7 +419,7 @@ skipped-permissions profile without running `agy`.
 **Approved models.** A `subagents.models` row with model `"@antigravity-cli"`
 approves one Antigravity model: a `name`, the exact `antigravityModel` ID, an
 optional `label` and `antigravityRates`, and at most one row marked
-`"default": true`. They share the name space of built-in model choices but are
+`"default": true`; at most 32 such rows. They share the name space of built-in model choices but are
 never built-in routes, and a built-in profile can't use them. A profile uses
 all of them, or `antigravityChoices` names a subset, and `antigravityDefault`
 picks its default (else the shared default). A profile can instead pin one
@@ -427,8 +427,11 @@ picks its default (else the shared default). A profile can instead pin one
 runs Antigravity's own default model. In Settings → Subagents → Model choices,
 **List models from Antigravity CLI** asks the agent to run its own `agy` with
 the single fixed argument `models` (minimal environment, an empty private
-folder, this agent's sandbox when on, at most 15 seconds and 64 KiB). It runs
-only on that explicit action, never when the page or file is read; the rows
+folder, at most 15 seconds and 64 KiB) inside the running agent's effective
+sandbox, including the protection it keeps for earlier background jobs; when
+that boundary is unavailable nothing runs. One listing runs at a time per
+agent and every console asking meanwhile shares it. It runs only on that
+explicit action, never when the page or file is read; the rows
 are untrusted display data, and nothing is approved until you add a model
 and save through Review. A model a profile uses can't be removed.
 
@@ -440,15 +443,15 @@ call, from least to most permissive:
 | `read-only` | request-review settings plus deny rules `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`, `read_url(*)` | Antigravity may read its working folder; writes, commands, MCP tools and web access are denied. A permission-rule boundary, not OS isolation. |
 | `accept-edits` | `--mode accept-edits` with request-review | Edits in its working folder are approved; commands, web pages and MCP tools still need approval, which a headless run declines. |
 | `auto` (default) | `--mode auto` with request-review | Antigravity decides: safe commands may run without asking and some edits outside its working folder may be approved. Auto needs a personal Google account and Antigravity's terminal sandbox; without them Antigravity may warn and continue asking for approval, which is more limited. `init` reports the request-review permission level either way, so it can't prove auto took effect. |
-| `skip-permissions` | `--dangerously-skip-permissions` | High risk: every Antigravity permission check is skipped. Only the operator can choose it, Review flags it as its own effect, and `init` must report `always-proceed`. |
+| `skip-permissions` | `--dangerously-skip-permissions` | High risk: every Antigravity permission check is skipped, so its deny rules and terminal sandbox aren't a guarantee; only this agent's sandbox, when on, and the folder it starts in still limit it. Only the operator can choose it, Review flags it as its own effect, and `init` must report `always-proceed`. |
 
 Every mode keeps `allowNonWorkspaceAccess: false` and Antigravity's terminal
 sandbox setting. mono-agent sends permission rules only in `read-only` or
 when you set file-only `subagents.antigravity.deny` (Antigravity deny rules
-sent to every child); otherwise your own Antigravity allow, ask and deny
-lists stay exactly as you wrote them. Whether session rules replace or add to
-your own lists is not documented by Antigravity, so put any deny rule you rely
-on for these children in `subagents.antigravity.deny` too. No mode lifts this
+sent to every child); otherwise it sends none. Whether rules it sends replace
+or add to your own Antigravity allow, ask and deny lists is not documented by
+Antigravity, so mono-agent makes no claim either way: put any deny rule you
+rely on for these children in `subagents.antigravity.deny`. No mode lifts this
 agent's sandbox, protected folders or blocked tools: a `read-only` profile
 honors agent-wide or shared blocks on `Write`, `Edit`, `Bash`, `Exec`,
 `WebFetch` and `WebSearch` through its deny rules; any other block on a tool
@@ -464,7 +467,10 @@ whose ID names its effort (verified: `gemini-4-hydrogen-low`, `-medium`,
 selects its approved sibling; a new model never carries the previous effort.
 An unapproved choice, a built-in choice, a conflicting effort or a sibling
 that isn't approved fails before anything runs, and a follow-up stays in the
-same conversation on its new model. The parent may pass `workdir`, an absolute folder
+same conversation on its new model. A follow-up chooses only among the models
+it started with that the current configuration still approves under the same
+name for the same ID: a renamed or swapped choice, or a revoked current
+model, fails before the turn is admitted. The parent may pass `workdir`, an absolute folder
 inside `subagents.antigravity.roots` (default `runtime.workspace`) and, when
 the sandbox is on, inside its writable folders. Antigravity reads its whole
 working folder, so with or without a sandbox the folder may neither be inside

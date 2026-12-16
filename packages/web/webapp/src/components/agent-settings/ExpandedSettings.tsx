@@ -1510,8 +1510,8 @@ const headings = { execution: "Execution and access", protection: "Protection an
 const effectCopy = (label: string) => ({
   "tools-expanded": [`${label} can call more tools.`],
   "delegation-expanded": ["Subagents can do more.", "They can run more at once, for longer, or with more tools."],
-  "antigravity-cli": ["A subagent runs in Antigravity CLI.", "Google’s agent uses its own tools and your Antigravity permission rules, and receives its instructions and tasks under your Google account."],
-  "antigravity-skip-permissions": ["UNSAFE: a subagent runs in Antigravity CLI with permission checks skipped.", "It can edit files, run commands and use web and MCP tools without asking, limited only by this agent’s sandbox when it is on, its working folder and your Antigravity deny rules. Antigravity’s own terminal sandbox is not a guarantee."],
+  "antigravity-cli": ["A subagent runs in Antigravity CLI.", "Google’s agent uses its own tools and your Antigravity permission rules, and receives its instructions and tasks under your Google account. In auto mode Antigravity may approve work outside its working folder; deny rules this agent sends may add to or replace your own Antigravity lists."],
+  "antigravity-skip-permissions": ["UNSAFE: a subagent runs in Antigravity CLI with permission checks skipped.", "It can edit files, run commands and use web and MCP tools without asking, limited only by this agent’s sandbox when it is on and the folder it starts in. Antigravity’s deny rules and terminal sandbox are not a guarantee in this mode."],
   "child-lifetime-expanded": [`${label} can keep more persistent subagents,`, "or keep them going for more turns."],
   "desktop-enabled": [`${label} can control this computer’s screen,`, "with the permissions the driver already has."],
   "mcp-exposure": ["More outside tool servers can offer tools", `to ${label} or its subagents.`],

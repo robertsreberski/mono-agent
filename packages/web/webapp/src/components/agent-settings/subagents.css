@@ -214,19 +214,94 @@
 
 /* Antigravity CLI: approved models, discovery, per-profile choices and the high-risk mode. */
 .sa-fact.is-danger { color: var(--danger); background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface)); }
-.sa-agy-choice code { overflow: hidden; max-width: 18em; text-overflow: ellipsis; font-size: var(--settings-type-meta); }
-.sa-agy-choice input[type="text"] { min-width: 0; max-width: 16em; }
-.sa-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--settings-type-help); }
-.sa-agy-models, .sa-agy-discovered, .sa-agy-discovered ul { min-width: 0; max-width: 100%; }
-.sa-agy-models .sa-choice-actions { flex-wrap: wrap; grid-column: 1 / -1; grid-row: auto; }
-.sa-agy-models { grid-template-columns: minmax(0, 1fr); display: grid; gap: var(--settings-space-2); margin-top: var(--settings-space-3); padding-top: var(--settings-space-3); border-top: 1px solid var(--border); }
-.sa-agy-models h4 { margin: 0; font-size: var(--settings-type-body); }
-.sa-agy-discovered ul { display: grid; gap: var(--settings-space-1); margin: 0; padding: 0; list-style: none; }
-.sa-agy-discovered li { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-2); min-width: 0; }
-.sa-agy-discovered li > span:first-child, .sa-agy-choices .sa-check span { display: grid; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.sa-agy-discovered small, .sa-agy-choices small { color: var(--text-muted); font-family: var(--font-mono, monospace); font-size: var(--settings-type-meta); }
-.sa-agy-choices { display: grid; gap: var(--settings-space-1); margin-top: var(--settings-space-2); }
 .sa-modes label.is-danger.is-selected { color: var(--danger); }
-.sa-segmented.sa-modes { display: grid; grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(8.5em, 1fr)); grid-auto-rows: minmax(calc(var(--settings-control-height) - 6px), auto); }
-.sa-agy-models > *, .sa-agy-discovered > * { grid-column: 1 / -1; grid-row: auto; }
-.sa-agy-discovered { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-space-1); }
+.sa-segmented.sa-modes { display: grid; grid-auto-flow: row; width: min(100%, var(--settings-field-width)); grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(calc(var(--settings-control-height) - 6px), auto); }
+
+/* Model choices: built-in and Antigravity CLI models are two groups of one list, never each other's. */
+.sa-model-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-space-3); min-width: 0; }
+.sa-model-group + .sa-model-group { padding-top: var(--settings-space-4); border-top: 1px solid var(--line); }
+.sa-model-group > header { display: grid; gap: var(--settings-space-1); }
+.sa-model-group h4 { display: flex; align-items: center; gap: var(--settings-space-2); margin: 0; color: var(--text); font-size: var(--settings-type-body); font-weight: 650; }
+.sa-model-group h4 > svg { color: var(--accent); }
+.sa-model-group header p { margin: 0; max-width: var(--settings-measure); }
+.sa-model-group > .sa-add { justify-self: start; }
+.sa-model-group code, .sa-pick-text code { font-family: var(--font-mono, ui-monospace, monospace); }
+
+/* One approved model: its name and default on top, its facts aligned under. */
+.sa-agy-list { display: grid; gap: var(--settings-space-2); margin: 0; padding: 0; list-style: none; }
+.sa-agy-row { display: grid; gap: var(--settings-space-2); min-width: 0; padding: var(--settings-space-3) var(--settings-space-3) 10px; background: var(--settings-card-fill); border: 1px solid var(--line); border-radius: var(--settings-card-radius); }
+.sa-agy-row.is-default { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.sa-agy-row-head { display: flex; align-items: center; gap: var(--settings-space-2); min-width: 0; }
+.sa-agy-row-head > .sa-choice-name { overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.sa-agy-row-head > .cap-text-wrap { flex: 1 1 10em; min-width: 0; max-width: 16em; }
+.sa-agy-row-head > .sa-choice-actions { margin-inline-start: auto; }
+.sa-agy-row > .settings-row-note { margin: 0; }
+.sa-agy-fields { display: grid; gap: var(--settings-space-2); margin: 0; }
+.sa-agy-fields > div { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); align-items: center; gap: var(--settings-space-3); min-width: 0; }
+.sa-agy-fields dt { color: var(--text-soft); font-size: var(--settings-type-help); }
+.sa-agy-fields dd { min-width: 0; margin: 0; }
+.sa-agy-fields dd > :is(.cap-text-wrap, .model-selector__trigger) { width: min(100%, var(--settings-field-width)); }
+.sa-agy-id { display: inline-block; max-width: 100%; padding: 3px 8px; overflow-wrap: anywhere; color: var(--text); background: var(--surface-subtle); border-radius: 6px; font-size: var(--settings-type-code); line-height: 1.45; }
+
+/* The default: one radio across the list, drawn as a quiet action or an accent mark. */
+.sa-default { position: relative; display: inline-flex; flex: none; align-items: center; min-height: 28px; padding: 0 10px; color: var(--text-soft); border: 1px dashed var(--line-strong); border-radius: 999px; font-size: var(--settings-type-meta); font-weight: 600; cursor: pointer; }
+.sa-default > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.sa-default > span { display: inline-flex; align-items: center; gap: 4px; }
+.sa-default:hover:not(:has(input:disabled)) { color: var(--text); border-color: var(--text-muted); }
+.sa-default.is-on { color: var(--accent); background: var(--accent-soft); border: 1px solid transparent; cursor: default; }
+.sa-default:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sa-default:has(input:disabled) { opacity: 0.6; cursor: not-allowed; }
+
+/* Add by ID and listing sit together; the listing is the primary way in. */
+.sa-agy-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2); }
+.sa-agy-toolbar + .settings-row-note { margin: 0; }
+.sa-spin { animation: sa-spin 900ms linear infinite; }
+@keyframes sa-spin { to { transform: rotate(360deg); } }
+.sa-agy-discovered { display: grid; gap: var(--settings-space-2); min-width: 0; }
+.sa-agy-discovered > p { margin: 0; }
+.sa-agy-discovered ul { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--settings-card-radius); overflow: hidden; }
+.sa-agy-discovered li { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-3); min-width: 0; min-height: 48px; padding: 6px var(--settings-space-2) 6px var(--settings-space-3); background: var(--settings-card-fill); }
+.sa-agy-discovered li + li { border-top: 1px solid var(--line); }
+.sa-agy-discovered li > .settings-button { flex: none; }
+
+/* A name over its exact ID, shared by listed models and a profile's choices. */
+.sa-pick-text { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; }
+.sa-pick-text > span { overflow: hidden; color: var(--text); font-size: var(--settings-type-body); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.sa-pick-text > code { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--settings-type-meta); line-height: 1.4; }
+
+/* A profile's subset: whole rows are the target, with checked, focus and disabled states. */
+.sa-pick { display: grid; width: min(100%, var(--settings-field-width)); box-sizing: border-box; margin-top: var(--settings-space-2); border: 1px solid var(--line); border-radius: var(--settings-control-radius); overflow: hidden; }
+.sa-pick-row { display: flex; align-items: center; gap: var(--settings-space-3); min-height: 48px; padding: 6px var(--settings-space-3); background: var(--settings-card-fill); cursor: pointer; transition: background 120ms ease; }
+.sa-pick-row + .sa-pick-row { border-top: 1px solid var(--line); }
+.sa-pick-row:hover:not(:has(input:disabled)) { background: var(--surface-subtle); }
+.sa-pick-row:has(input:checked) { background: color-mix(in srgb, var(--accent-soft) 60%, var(--settings-card-fill)); }
+.sa-pick-row:has(input:focus-visible) { position: relative; z-index: 1; outline: 2px solid var(--accent); outline-offset: -2px; }
+.sa-pick-row:has(input:focus-visible) > input:focus-visible { outline: 0; }
+.sa-pick-row:has(input:disabled) { cursor: not-allowed; }
+.sa-pick-row:has(input:disabled:not(:checked)) .sa-pick-text { opacity: 0.6; }
+/* The kept last model stays legible: its box shows it can't be cleared, not that it's off. */
+.sa-pick-row:has(input:disabled:checked) > input { opacity: 0.7; }
+.sa-pick-row > .settings-chip { margin-inline-start: auto; }
+
+@container settings (max-width: 560px) {
+  .sa-agy-fields > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .sa-agy-fields dd > :is(.cap-text-wrap, .model-selector__trigger) { width: 100%; }
+  .sa-agy-toolbar > .settings-button { flex: 1 1 auto; justify-content: center; }
+}
+@media (any-pointer: coarse), (hover: none) {
+  .sa-pick-row, .sa-agy-discovered li { min-height: var(--settings-hit-height); }
+  .sa-default { min-height: 36px; padding-inline: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sa-spin { animation: none; }
+  .sa-pick-row { transition: none; }
+}
+@media (forced-colors: active) {
+  .sa-agy-row, .sa-pick, .sa-agy-discovered ul { border-color: CanvasText; }
+  .sa-agy-row.is-default { border: 2px solid Highlight; }
+  .sa-pick-row:has(input:checked) { forced-color-adjust: none; color: CanvasText; background: Canvas; box-shadow: inset 4px 0 0 Highlight; }
+  .sa-pick-row:has(input:checked) .sa-pick-text > * { color: CanvasText; }
+  .sa-pick-row:has(input:focus-visible), .sa-default:has(input:focus-visible) { outline: 2px solid CanvasText; }
+  .sa-default { border-color: CanvasText; }
+  .sa-default.is-on { forced-color-adjust: none; color: HighlightText; background: Highlight; border-color: Highlight; }
+}

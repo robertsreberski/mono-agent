@@ -79,8 +79,12 @@ the default, or **Skip permissions**, which shows a high-risk notice and is
 flagged in Review), effort, and which approved Antigravity models it may use:
 all of them or only some, with its default, or one pinned model ID with
 **Price at**, the rates that price its reported tokens. Approved models live
-in **Model choices** beside built-in choices: each has its exact ID, an
-optional label and rates, and one is the shared default. **List models from
+in **Model choices**, in their own **Antigravity CLI models** group below the
+built-in choices (neither can use the other's): each shows its name, exact ID,
+an optional label and the rates that price it, and one is marked the default.
+A profile that uses only some lists them as rows to tick; its last model
+can't be cleared, so only **All approved** allows every model, and pinning
+takes the profile's own default. **List models from
 Antigravity CLI** asks the agent to run its own `agy models` only when you
 choose it; listed models are suggestions until you add one and save. Tools and
 MCP servers give way to a plain account of what Antigravity decides and what
