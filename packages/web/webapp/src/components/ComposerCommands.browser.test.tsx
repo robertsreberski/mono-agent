@@ -1880,6 +1880,54 @@ for (const outcome of ["loaded", "error"] as const) {
   });
 }
 
+it("revalidates and applies a star from a /model typed mid-sentence, keeping the prose and its Undo", async () => {
+  const fetchedAt = Date.now();
+  // A display name unrelated to the id, so only the held name keeps it listed.
+  const row = { ...canopyRow, id: "v1" };
+  const star = { model: "sample:v1", effort: "low", context1M: false };
+  const starredOwner = { ...owner, runPresets: [star] };
+  const ensure = vi.fn();
+  const apply = vi.fn();
+  const { input, fill, store, update } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
+    setAgentRunPreset: vi.fn().mockResolvedValue(undefined), ensureProviderCatalog: ensure,
+    catalogByProvider: { sample: { status: "loaded", fetchedAt, models: [row] } } });
+  apply.mockImplementation(() => { update({ model: "sample:v1", effectiveModel: "sample:v1", effort: "low", runOverrideRevision: 1 }); return true; });
+  await fill("Plan the beds  today");
+  composerEditor(input).setSelection({ start: 14, end: 14 });
+  await userEvent.keyboard("/model canopy");
+  const starOption = () => screen.getAllByRole("option")[0]!;
+  await waitFor(() => expect(starOption()).toHaveTextContent("Starred · Low · Standard"));
+  expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
+  ensure.mockImplementation(() => { update({ catalogByProvider: { sample: { status: "loading", models: [row] } } }); });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(fetchedAt + 61_000);
+  try {
+    await userEvent.keyboard("{Enter}");
+    // Refused while checked: the inline token stays, the star stays chosen.
+    await waitFor(() => expect(starOption()).toHaveAttribute("aria-disabled", "true"));
+    expect(starOption()).toHaveTextContent(/^Canopy/u);
+    expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
+    expect(composerValue(input)).toBe("Plan the beds /model canopy today");
+    await userEvent.keyboard("{Enter}");
+    expect(apply).not.toHaveBeenCalled();
+    expect(store.setModel).not.toHaveBeenCalled();
+    update({ catalogByProvider: { sample: { status: "loaded", fetchedAt: Date.now(), models: [row] } } });
+    await waitFor(() => expect(starOption()).not.toHaveAttribute("aria-disabled", "true"));
+    await userEvent.keyboard("{Enter}");
+  } finally {
+    clock.mockRestore();
+  }
+  // The whole tuple, only the typed token removed, and the same Undo.
+  expect(apply).toHaveBeenCalledExactlyOnceWith(star);
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("Plan the beds  today");
+  expect(composerEditor(input).getSelection()).toMatchObject({ start: 14, end: 14 });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("Starred: Canopy · Low · Standard");
+  await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(store.restoreRunOverride).toHaveBeenCalledExactlyOnceWith(previous);
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
 it("applies a star from the picker through the same route feedback and hides stars on an older server", async () => {
   const starredOwner = { ...owner, runPresets: [{ model: second, effort: "low", context1M: false }] };
   const apply = vi.fn();
