@@ -9986,6 +9986,155 @@
         "durable-env-unavailable"
       ]
     },
+    "SettingsV2BackgroundProjection": {
+      "type": "object",
+      "properties": {
+        "support": {
+          "type": "string",
+          "enum": [
+            "supported",
+            "platform-unsupported",
+            "routes-not-pi-native",
+            "invalid"
+          ],
+          "description": "Whether this host and the saved routes can run background work at all."
+        },
+        "saved": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxRuntimeMs": {
+              "type": "number",
+              "description": "Explicit `processJobs.maxRuntimeMs`; absent means each helper run uses its own budget plus settlement."
+            },
+            "maxQueued": {
+              "type": "number"
+            },
+            "maxQueueAgeMs": {
+              "type": "number"
+            },
+            "maxChainDepth": {
+              "type": "number"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxActivePerConversation": {
+              "type": "number"
+            },
+            "maxConcurrent": {
+              "type": "number"
+            },
+            "unprotectedState": {
+              "type": "boolean",
+              "description": "JSON-only trusted-host posture (`processJobs.unsafeAllowUnprotectedState`)."
+            }
+          },
+          "required": [
+            "enabled",
+            "maxActivePerConversation",
+            "maxChainDepth",
+            "maxConcurrent",
+            "maxQueueAgeMs",
+            "maxQueued",
+            "unprotectedState"
+          ],
+          "description": "What the saved file asks for; absent when the saved block can't be read."
+        },
+        "protection": {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "boolean"
+            },
+            "retainedRoots": {
+              "type": "number"
+            },
+            "blocked": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "required",
+            "retainedRoots"
+          ],
+          "additionalProperties": false,
+          "description": "Native protection the saved file requires for job storage; never probed."
+        },
+        "defaults": {
+          "type": "object",
+          "properties": {
+            "maxActivePerConversation": {
+              "type": "number"
+            },
+            "maxConcurrent": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "maxActivePerConversation",
+            "maxConcurrent"
+          ],
+          "additionalProperties": false
+        },
+        "caps": {
+          "type": "object",
+          "properties": {
+            "maxActivePerConversation": {
+              "type": "number"
+            },
+            "maxConcurrent": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "maxActivePerConversation",
+            "maxConcurrent"
+          ],
+          "additionalProperties": false
+        },
+        "loaded": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxActivePerConversation": {
+              "type": "number"
+            },
+            "maxConcurrent": {
+              "type": "number"
+            },
+            "unprotectedState": {
+              "type": "boolean",
+              "description": "JSON-only trusted-host posture (`processJobs.unsafeAllowUnprotectedState`)."
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "off",
+                "running",
+                "degraded",
+                "unknown"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "description": "What this running process loaded. `unknown` whenever it is not proven."
+        }
+      },
+      "required": [
+        "support",
+        "defaults",
+        "caps",
+        "loaded"
+      ],
+      "additionalProperties": false
+    },
     "SettingsV2Change": {
       "type": "object",
       "properties": {
@@ -10758,7 +10907,13 @@
         "folder-jobs-added",
         "folder-jobs-removed",
         "folder-endpoints-stopped",
-        "other-config-restored"
+        "other-config-restored",
+        "background-enabled",
+        "background-disabled",
+        "background-capacity-expanded",
+        "background-protection-required",
+        "background-protection-removed",
+        "background-unprotected-state"
       ]
     },
     "SettingsV2EffectScope": {
@@ -10773,6 +10928,10 @@
         {
           "type": "string",
           "const": "webhook-endpoints"
+        },
+        {
+          "type": "string",
+          "const": "helpers"
         }
       ],
       "description": "Effects name the group whose review scope they belong to."
@@ -11035,7 +11194,15 @@
         "cron.jobs",
         "webhook.endpoints",
         "cron.dir",
-        "webhook.dir"
+        "webhook.dir",
+        "subagents.definitions.defaults.model",
+        "subagents.definitions.defaults.effort",
+        "subagents.definitions.defaults.allowedTools",
+        "subagents.definitions.defaults.disallowedTools",
+        "subagents.definitions.defaults.mcpServers",
+        "processJobs.enabled",
+        "processJobs.maxActivePerConversation",
+        "processJobs.maxConcurrent"
       ]
     },
     "SettingsV2FolderBinding": {
@@ -11138,6 +11305,10 @@
         {
           "type": "string",
           "const": "trigger-folders"
+        },
+        {
+          "type": "string",
+          "const": "helpers"
         }
       ]
     },
@@ -12239,6 +12410,10 @@
         },
         "endpoints": {
           "$ref": "#/definitions/SettingsV2EndpointProjection"
+        },
+        "background": {
+          "$ref": "#/definitions/SettingsV2BackgroundProjection",
+          "description": "Present only on the Helpers group."
         }
       },
       "required": [
@@ -12262,6 +12437,7 @@
         "code": {
           "type": "string",
           "enum": [
+            "platform-unsupported",
             "path-platform-unsupported",
             "protection-off",
             "desktop-unavailable",
@@ -12965,6 +13141,11 @@
           "type": "boolean",
           "const": true,
           "description": "The Webhook endpoints settings group; requested with `X-Mono-Agent-Settings-Webhook-Endpoints: 1`."
+        },
+        "agentSettingsV2Helpers": {
+          "type": "boolean",
+          "const": true,
+          "description": "The agent offers the Helpers group: shared profile defaults and typed ProcessJobs limits."
         },
         "supportsCredentialSetup": {
           "type": "boolean",

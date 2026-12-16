@@ -2737,11 +2737,14 @@ export class WebService {
         error(operation === "save" ? "agent_settings_outcome_unknown" : "agent_settings_conflict");
       }
     };
+    // Review scope is understood by agents that advertise a channel group or
+    // Helpers, which can't be reviewed without it.
+    const scoped = groups.some((group) => group === "telegram" || group === "slack" || group === "helpers");
     const forwarded: SettingsV2Call = operation === "preview" && input.groups !== undefined
-      ? [operation, { ...input, ...(groups.some((group) => group === "telegram" || group === "slack")
+      ? [operation, { ...input, ...(scoped
         ? { groups: input.groups.filter((group) => groups.includes(group)) } : {}) }, ...(helpers ? [folders === true, true] as const : folders ? [true] as const : [] as const)]
       : call;
-    if (forwarded[0] === "preview" && !groups.some((group) => group === "telegram" || group === "slack")) {
+    if (forwarded[0] === "preview" && !scoped) {
       const { groups: _scope, ...legacy } = forwarded[1];
       forwarded[1] = legacy;
     }

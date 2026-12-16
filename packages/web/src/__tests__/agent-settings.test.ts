@@ -593,6 +593,7 @@ it("forwards the Helpers header through the real server and service only for a b
   const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header } = await import("@mono-agent/channel-operator/client");
   const revision = "f".repeat(64);
   const background = { support: "supported", defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
+  const bodies: unknown[] = [];
   const forward = vi.fn(async (url: string, _negotiated: string | null) => {
     const group = ["delegation", "helpers"].find((item) => url.endsWith(`/${item}`));
     return group === undefined ? Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] })
@@ -603,7 +604,7 @@ it("forwards the Helpers header through the real server and service only for a b
   const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
     discoverImpl: async () => [discovered()], fetchImpl: async (url, init) => String(url).endsWith("/info")
       ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: { version: 2, groups: ["delegation", "tools", "helpers"] } } })
-      : forward(String(url), new Headers(init?.headers).get(header)) });
+      : (init?.body === undefined ? undefined : bodies.push(JSON.parse(String(init.body))), forward(String(url), new Headers(init?.headers).get(header))) });
   try {
     const origin = new URL(web.url).origin, base = `${web.url}api/v1/agents/agent-one/agent-settings/v2`;
     const get = (group: string, negotiated: boolean) => fetch(`${base}/${group}`, { headers: { Origin: origin, ...(negotiated ? { [header]: "1" } : {}) } });
@@ -622,7 +623,9 @@ it("forwards the Helpers header through the real server and service only for a b
     const calls = forward.mock.calls.length;
     expect((await post(edit, false)).status).toBe(501);
     expect(forward.mock.calls.length).toBe(calls);
-    expect((await post(edit, true)).status).toBe(200);
+    expect((await post({ ...edit, groups: ["delegation", "helpers", "telegram"] }, true)).status).toBe(200);
     expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/preview$/u), "1");
+    // An agent claiming Helpers but no channel group still receives the review scope, intersected with its claim.
+    expect(bodies.at(-1)).toMatchObject({ groups: ["delegation", "helpers"] });
   } finally { await web.stop(); }
 });

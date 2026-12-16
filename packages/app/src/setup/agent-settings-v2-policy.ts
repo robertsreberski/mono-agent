@@ -1,3 +1,4 @@
+import { isReadSkillDenied } from "../skills/skill-registry.js";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
@@ -264,6 +265,10 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const children = persistentSubagentsEnabled(after), oldChildren = persistentSubagentsEnabled(before);
   const oldSubs = before.subagents, subs = after.subagents;
   const oldProfiles = new Map((oldSubs?.definitions ?? []).map((row) => [row.name, row]));
+  // The skill index and ReadSkill reach a profile outside its allow-list, so a
+  // removed deny (either spelling, global or profile, or shared) is an expansion.
+  const skillAccess = (config: MonoAgentConfig, profile: { readonly disallowedTools?: readonly string[] | undefined }) => config.context.skillsRoot !== undefined
+    && config.context.skillDisclosure === "index" && !isReadSkillDenied(config.tools.disallowedTools) && !isReadSkillDenied(profile.disallowedTools ?? []);
   const inlineTools = (config: MonoAgentConfig) => config.subagents?.inline?.enabled === false
     ? [] : inlineSubagentCeiling(config).map(canonicalToolName);
   if (agent && (!oldAgent || add(inlineTools(before), inlineTools(after))
@@ -271,7 +276,8 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
       || (subs?.maxConcurrent ?? 5) > (oldSubs?.maxConcurrent ?? 5) || (subs?.maxPerTurn ?? 20) > (oldSubs?.maxPerTurn ?? 20)
       || (subs?.definitions ?? []).some((p) => {
         const prior = oldProfiles.get(p.name);
-        return prior === undefined || add(effectiveProfileTools(before, prior), effectiveProfileTools(after, p));
+        return prior === undefined || add(effectiveProfileTools(before, prior), effectiveProfileTools(after, p))
+          || (skillAccess(after, p) && !skillAccess(before, prior));
       }))) emit("delegation-expanded");
   if (agent && ((subs?.timeoutMs ?? 14_400_000) > (oldSubs?.timeoutMs ?? 14_400_000) || (subs?.maxTurns ?? 100) > (oldSubs?.maxTurns ?? 100)
     || (subs?.commandTimeoutMs ?? 1_800_000) > (oldSubs?.commandTimeoutMs ?? 1_800_000)
@@ -309,7 +315,10 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     // Before/after protection, including roots retained from earlier generations.
     if (flow.processJobsRequired && !oldFlow.processJobsRequired) helpers("background-protection-required");
     if (oldFlow.processJobsRequired && !flow.processJobsRequired && (flow.retainedRootCount > 0 || jobs?.enabled)) helpers("background-protection-removed");
-    if (jobs?.unprotectedState && (jobs.enabled || flow.retainedRootCount > 0) && !(oldJobs?.unprotectedState && (oldJobs.enabled || oldFlow.retainedRootCount > 0))) helpers("background-unprotected-state");
+    // Restate the trusted-host posture whenever it is in force after a change to
+    // whether jobs run, including disabling them with storage still retained.
+    if (jobs?.unprotectedState && (jobs.enabled || flow.retainedRootCount > 0)
+      && (!(oldJobs?.unprotectedState && (oldJobs.enabled || oldFlow.retainedRootCount > 0)) || oldJobs.enabled !== jobs.enabled)) helpers("background-unprotected-state");
   }
   const oldPeers = Object.entries(before.peers ?? {}), peers = Object.entries(after.peers ?? {});
   if (peers.some(([alias, row]) => before.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-audience");

@@ -39,6 +39,7 @@ import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
 import { evaluateSettingsInverse, evaluateSettingsPolicy, parseSettingsDocument, sandboxProjection, toolInventory, type SettingsPolicyInput } from "./agent-settings-v2-policy.js";
 import { canonicalProviderRows } from "./settings-provider-rows.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
+import type { ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
 import { helpersBackgroundProjection, helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "./settings-helpers.js";
 import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settings-channel-policy.js";
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
@@ -103,6 +104,8 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
   readonly policy?: Pick<SettingsPolicyInput, "getuid" | "sandboxBoundary" | "account" | "desktopHome" | "loadedMcp" | "inspectCronControl" | "bundledAgentBrowser"> & {
     readonly desktopSupported?: boolean;
     readonly loadedSandbox?: () => SandboxEffectiveState | undefined;
+    /** ProcessJobs settings prepared at start, so a save can't change what the running boundary reports. */
+    readonly loadedProcessJobs?: () => ProcessJobsSettings | undefined;
     readonly peerIdentities?: () => Promise<readonly string[]>;
     readonly toolNames?: () => readonly string[] | undefined;
   };
@@ -486,7 +489,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     const patch = { ...v1.patch, ...v2.patch };
     // A console without Helpers can't show inherited grants or named models, so
     // it may not turn on delegation for a file that uses them.
-    if (!helpers && usesHelperSemantics(v2.candidate)) {
+    // Nor may it introduce them: it couldn't read or undo what it wrote.
+    if (!helpers && usesHelperSemantics(v2.candidate) && !usesHelperSemantics(base.json)) issues.push({ code: "invalid-value", field: "subagents.definitions" });
+    else if (!helpers && usesHelperSemantics(v2.candidate)) {
       const active = (json: SettingsJson) => { try { const c = resolveJsonMonoAgentConfig({ cwd: input.cwd, json }); return c.subagents?.enabled === true && isAgentToolAllowed(c.tools.allowedTools, c.tools.disallowedTools); } catch { return false; } };
       if (active(v2.candidate) && !active(base.json)) issues.push({ code: "inapplicable", field: "subagents.enabled" });
     }
@@ -669,8 +674,13 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const mcpServers = (mcp ?? []).filter(({ name }) => name.length <= 128).slice(0, 32).map(({ name, transport }) => ({ name, transport }));
       const peers = group !== "delegation" ? [] : names(await input.policy?.peerIdentities?.().catch(() => []) ?? [], /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u, 128);
       const sandbox = group !== "sandbox" ? undefined : await (async () => {
+        // The running boundary is what this process started with: the loaded
+        // core config with the ProcessJobs settings prepared at start, never a
+        // newly saved jobs block.
+        const loadedJobs = input.policy?.loadedProcessJobs?.();
         const running = sandboxProjection(input.loaded,
-          await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, policyInput).catch(() => fail("agent_settings_unavailable")), loadedSandbox());
+          await (input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary)(input.loaded, { ...policyInput, ...(loadedJobs === undefined ? {} : { settings: loadedJobs }) })
+            .catch(() => fail("agent_settings_unavailable")), loadedSandbox());
         // Keep the actual loaded boundary separate from the durable settings.
         // An invalid hand-edit must still let the individual fields report
         // their invalid/opaque state, including the repairable fallback pair.

@@ -1208,7 +1208,7 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "folder-endpoints-stopped": "Webhook endpoints stop accepting requests.",
   "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
   "background-enabled": "Helpers, background commands and background peer calls can keep running after a reply and wake the conversation that started them. Limits are shared by every conversation.",
-  "background-disabled": "Background helpers and background commands are no longer offered after restart. Retained job storage keeps its protection.",
+  "background-disabled": "Background helpers and background commands are no longer offered after restart. Storage kept from earlier background work stays as it is.",
   "background-capacity-expanded": "More background work can run at once. The limits are shared by helpers and background commands in every conversation.",
   "background-protection-required": "Commands and turns need native protection so job storage stays private. Without a working sandbox, commands and turns are refused instead of running unprotected.",
   "background-protection-removed": "Job storage is no longer protected by native sandboxing; the model and its tools can read job state.",

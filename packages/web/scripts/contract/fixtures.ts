@@ -227,6 +227,24 @@ export const FIXTURES = [
       { code: "trigger-route-changed", channel: "webhook-endpoints", count: 1, routes: [{ name: "harbor-intake", after: { model: "openai-codex:gpt-6.1-terra", effort: "high" } }] },
       { code: "trigger-volume-changed", channel: "webhook-endpoints", volume: { before: 1, after: 2 } },
     ], issues: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
+  fixture("settings-v2-helpers", "ApiSettingsV2Snapshot", {
+    version: 2, process: settingsProcess, group: "helpers", revision: settingsRevision,
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "helpers").map((id) => ({ id,
+      saved: id === "subagents.definitions.defaults.allowedTools" ? { state: "value", value: ["Read", "Grep"] } : id === "processJobs.enabled" ? { state: "value", value: true } : { state: "unset" } })),
+    background: { support: "supported",
+      saved: { enabled: true, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300000, maxChainDepth: 4 },
+      protection: { required: true, retainedRoots: 1 }, defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 },
+      loaded: { state: "off", enabled: false, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false } },
+    undo: "requires-v2-review", knownTools: ["Read", "Grep"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
+  }),
+  fixture("settings-v2-helpers-preview-input", "ApiSettingsV2PreviewInput", { version: 2, process: settingsProcess, revision: settingsRevision, groups: ["delegation", "tools", "helpers"],
+    intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.maxActivePerConversation", value: 8 }, { kind: "set", field: "subagents.definitions.defaults.model", value: "fable" }] } }),
+  fixture("settings-v2-helpers-effects", "ApiSettingsV2Preview", { version: 2, process: settingsProcess, revision: settingsRevision,
+    intent: "edit", kind: "ready", changes: [{ field: "processJobs.maxActivePerConversation", before: { state: "unset" }, after: { state: "value", value: 8 } }], basicChanges: [], basicIssues: [], warnings: [], effects: [
+      { code: "background-enabled", channel: "helpers" }, { code: "background-capacity-expanded", channel: "helpers" }, { code: "background-protection-required", channel: "helpers" },
+      { code: "background-protection-removed", channel: "helpers" }, { code: "background-unprotected-state", channel: "helpers" }, { code: "background-disabled", channel: "helpers" },
+    ], issues: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
+  fixture("agent-helpers-claim", "ApiAgent", { agent: { ...logoAgent, status: "online", agentSettingsV2Groups: ["delegation", "tools"], agentSettingsV2Helpers: true } }),
   fixture("settings-v2-trigger-folders", "ApiSettingsV2Snapshot", {
     version: 2, process: settingsProcess, group: "trigger-folders", revision: settingsRevision,
     fields: [

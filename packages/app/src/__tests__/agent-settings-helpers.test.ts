@@ -8,6 +8,7 @@ import { trustedTestScratch } from "./trusted-test-scratch.js";
 import { buildProviderModelCatalog } from "../providers/provider-model-catalog.js";
 import { configuredRuntimeModels } from "../composition/runtime-routes.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
+import { loadProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
 import { helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "../setup/settings-helpers.js";
 import { loadedBackground } from "../host/app-controller-channels.js";
@@ -22,7 +23,7 @@ const HELPERS: readonly SettingsV2Group[] = ["delegation", "tools", "sandbox", "
 const profile = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: `${name} work.`, prompt: "Work carefully.", ...extra });
 
 type Inspect = typeof inspectEffectiveSandboxBoundary;
-async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackground, inspect: Inspect = inspectEffectiveSandboxBoundary, base: Record<string, unknown> = { tools: { allowedTools: ["*"] } }) {
+async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackground, inspect: Inspect = inspectEffectiveSandboxBoundary, base: Record<string, unknown> = { tools: { allowedTools: ["*"] } }, policy: Record<string, unknown> = {}) {
   const cwd = trustedTestScratch(".helpers-settings-"); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
   const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, ...base, ...extra };
@@ -32,7 +33,7 @@ async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackg
   const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(resolved.runtime), providers: resolveConfiguredProviders(resolved).entries });
   const service = createAgentSettingsService({ cwd, configPath, env: { HOME: cwd, PATH: cwd }, loaded: resolved, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
     ...(loaded === undefined ? {} : { readBackground: () => loaded }),
-    log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspect } });
+    log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspect, ...policy } });
   const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[]) => {
     const { version, process, revision } = await service.v2.read("delegation");
     return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }));
@@ -270,4 +271,46 @@ it("separates a save from what the running agent loaded", async () => {
   await f.save(await f.edit([{ kind: "set", field: "processJobs.enabled", value: true }, { kind: "set", field: "processJobs.maxConcurrent", value: 12 }]));
   expect(parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true })).background).toMatchObject({
     saved: { enabled: true, maxConcurrent: 12 }, loaded: { state: "off", enabled: false, maxConcurrent: 8 } });
+});
+
+it("keeps the running sandbox read on what this process loaded after a Save-only background change", async () => {
+  // The running process started with jobs off, native protection and host fallback, and no engine.
+  const sandbox = { mode: "native", fallback: "unsafe-host-process", unsafeAllowHostProcess: true, network: { mode: "none" } };
+  const startup = await loadProcessJobsSettings({ cwd: process.cwd(), configPath: join(process.cwd(), "absent.config.json") });
+  const f = await fixture({ subagents: { enabled: true }, sandbox }, undefined, inspectEffectiveSandboxBoundary, { tools: { allowedTools: ["*"] } },
+    { loadedSandbox: () => ({ engineAvailable: false }), loadedProcessJobs: () => startup });
+  const before = parseSettingsV2Snapshot(await f.service.v2.read("sandbox")).sandbox;
+  expect(before).toMatchObject({ effective: "unsafe-host-process" });
+  await f.save(await f.edit([{ kind: "set", field: "processJobs.enabled", value: true }]));
+  // Saved, not loaded: the running fallback is still the host, not a fail-closed job sandbox.
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("sandbox")).sandbox).toMatchObject({ effective: "unsafe-host-process" });
+  // The saved facts still show the new requirement.
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true })).background).toMatchObject({ saved: { enabled: true }, protection: { required: true } });
+});
+
+it("refuses an earlier console that would introduce a model choice name, enabled or not", async () => {
+  for (const enabled of [true, false]) {
+    const f = await fixture({ subagents: { enabled, models: [{ name: "fable", model }], definitions: [profile("reviewer", { model })] } });
+    const rows = parseSettingsV2Snapshot(await f.service.v2.read("delegation")).fields.find((field) => field.id === "subagents.definitions")!.saved;
+    const handle = rows.state === "value" && Array.isArray(rows.value) ? (rows.value[0] as { handle: string }).handle : "";
+    expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { model: "fable" } }] }], ["delegation", "tools"]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "subagents.definitions" }] });
+    // A console with Helpers may write it.
+    expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { model: "fable" } }] }])).toMatchObject({ kind: "ready" });
+  }
+});
+
+it("discloses restored skill access when a shared ReadSkill block is removed, forward and as Undo", async () => {
+  const f = await fixture({ context: { identityPath: "IDENTITY.md", skillsRoot: "skills", skillDisclosure: "index" }, subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  const block = await f.edit([{ kind: "set", field: "subagents.definitions.defaults.disallowedTools", value: ["ReadSkill"] }]);
+  expect(block.effects ?? []).not.toContainEqual({ code: "delegation-expanded" });
+  await f.save(block);
+  const undo = await f.review({ kind: "undo" }, HELPERS);
+  expect(undo).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  expect(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.disallowedTools" }])).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  // The legacy spelling counts the same.
+  await f.save(undo);
+  const legacy = await f.edit([{ kind: "set", field: "subagents.definitions.defaults.disallowedTools", value: ["read_skill"] }]);
+  await f.save(legacy);
+  expect(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.disallowedTools" }])).toMatchObject({ effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
 });

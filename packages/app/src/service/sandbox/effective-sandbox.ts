@@ -2,7 +2,7 @@ import type { MonoAgentConfig } from "@mono-agent/config";
 import { describeSandboxEffectiveState, resolveSandboxEffectiveState } from "@mono-agent/turn/host/sandbox";
 import { type SandboxEffectiveState, type SandboxEngine, type SandboxPolicy } from "@mono-agent/turn/host/types";
 
-import { loadProcessJobsSettings } from "../../process-jobs/process-jobs-config.js";
+import { loadProcessJobsSettings, type ProcessJobsSettings } from "../../process-jobs/process-jobs-config.js";
 import {
   attestProcessJobsRootRegistrySnapshot,
   failedProcessJobsRootRegistryProtection,
@@ -63,8 +63,10 @@ export async function inspectEffectiveSandboxBoundary(config: MonoAgentConfig, i
   readonly cwd: string;
   readonly configPath: string;
   readonly env: Record<string, string | undefined>;
+  /** ProcessJobs settings this process loaded at start; otherwise the saved file is read. */
+  readonly settings?: ProcessJobsSettings;
 }): Promise<SandboxBoundaryInspection> {
-  const settings = await loadProcessJobsSettings(input);
+  const settings = input.settings ?? await loadProcessJobsSettings(input);
   let registry = await loadProcessJobsRootRegistryProtection(input.cwd, config.runtime.workspace);
   if (registry.kind !== "failed") {
     try {

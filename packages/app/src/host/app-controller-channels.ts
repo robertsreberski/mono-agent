@@ -433,6 +433,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
           // agent-browser copy installed with this very app.
           bundledAgentBrowser: locateBundledAgentBrowser,
           loadedSandbox: () => controller.sandboxStatusValue,
+          loadedProcessJobs: () => controller.preparedProcessJobs?.settings,
           toolNames: () => settingsToolRoster(coreConfig),
           loadedMcp: (path) => path === (controller.privateRuntimePaths?.authoredMcpConfigPath ?? coreConfig.tools.mcpConfigPath)
             ? loadedSettingsMcpInventory(coreConfig) : undefined,
