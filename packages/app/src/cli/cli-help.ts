@@ -259,7 +259,7 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "the PWA, tab, and rail label; --name - restores the hostname default. A managed start/restart",
       "persists both selections and status reports their effective values.",
       "`web time` reads opt-in console time tracking read-only and offline: estimated",
-      "active use by agent, project and conversation over local days (90-day history).",
+      "active use by agent, project, conversation and named device over local days (90-day history).",
     ],
   },
   {

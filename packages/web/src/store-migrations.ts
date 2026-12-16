@@ -52,6 +52,25 @@ export const CONSOLE_TIME_THREADS_SHAPE = `(
       PRIMARY KEY (minute, thread_id)
     ) STRICT, WITHOUT ROWID`;
 
+/**
+ * Named browser profiles. Only a salted SHA-256 of the profile's random key is
+ * kept (the salt rotates when history is deleted), with the owner's name.
+ */
+export const CONSOLE_TIME_DEVICES_SHAPE = `(
+      id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id >= 1),
+      key_hash TEXT NOT NULL UNIQUE CHECK (length(key_hash) = 64),
+      name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+      created_minute INTEGER NOT NULL CHECK (created_minute >= 0)
+    ) STRICT`;
+
+/** Each device's own slots per minute; device 0 is browsers without a device key. */
+export const CONSOLE_TIME_DEVICE_MINUTES_SHAPE = `(
+      minute INTEGER NOT NULL CHECK (minute >= 0),
+      device_id INTEGER NOT NULL CHECK (device_id >= 0),
+      mask INTEGER NOT NULL CHECK (mask BETWEEN 1 AND 4095),
+      PRIMARY KEY (minute, device_id)
+    ) STRICT, WITHOUT ROWID`;
+
 export const BRANCH_THREAD_COLUMNS = {
   parent_thread_id: "TEXT REFERENCES threads(id) ON DELETE SET NULL",
   branch_anchor_message_id: "TEXT",
@@ -501,7 +520,9 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
   { version: 51, name: "console-time", up: ({ database }) => {
     database.exec(`CREATE TABLE IF NOT EXISTS console_time_minutes ${CONSOLE_TIME_MINUTES_SHAPE};
       CREATE TABLE IF NOT EXISTS console_time_threads ${CONSOLE_TIME_THREADS_SHAPE};
-      CREATE INDEX IF NOT EXISTS console_time_threads_by_thread ON console_time_threads(thread_id, minute);`);
+      CREATE INDEX IF NOT EXISTS console_time_threads_by_thread ON console_time_threads(thread_id, minute);
+      CREATE TABLE IF NOT EXISTS console_time_devices ${CONSOLE_TIME_DEVICES_SHAPE};
+      CREATE TABLE IF NOT EXISTS console_time_device_minutes ${CONSOLE_TIME_DEVICE_MINUTES_SHAPE};`);
   } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
@@ -620,7 +641,8 @@ export function validateWebStorageShape(database: DatabaseSync): void {
     if (logoDdl?.sql !== `CREATE TABLE agent_logos ${AGENT_LOGOS_SHAPE}`) throw new Error("Invalid agent logo storage shape.");
     const refsDdl = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'tool_payload_refs' AND type = 'table'").get();
     if (refsDdl?.sql !== `CREATE TABLE tool_payload_refs ${TOOL_PAYLOAD_REFS_SHAPE}`) throw new Error("Invalid tool payload reference shape.");
-    for (const [table, shape] of [["console_time_minutes", CONSOLE_TIME_MINUTES_SHAPE], ["console_time_threads", CONSOLE_TIME_THREADS_SHAPE]] as const) {
+    for (const [table, shape] of [["console_time_minutes", CONSOLE_TIME_MINUTES_SHAPE], ["console_time_threads", CONSOLE_TIME_THREADS_SHAPE],
+      ["console_time_devices", CONSOLE_TIME_DEVICES_SHAPE], ["console_time_device_minutes", CONSOLE_TIME_DEVICE_MINUTES_SHAPE]] as const) {
       const ddl = database.prepare("SELECT sql FROM sqlite_master WHERE name = ? AND type = 'table'").get(table);
       if (ddl?.sql !== `CREATE TABLE ${table} ${shape}`) throw new Error("Invalid console time storage shape.");
     }

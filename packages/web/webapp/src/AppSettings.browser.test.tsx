@@ -795,7 +795,8 @@ it("opens another agent's conversation from Time tracking and returns there on m
     days: [{ date: query.date!, start: at, end: at, seconds: query.threadId ? 600 : 900, conversationSeconds: 600, ...(query.threadId ? {} : { otherSeconds: 300 }) }],
     agents: query.threadId ? [] : [{ sourceId: "juniper", label: "Juniper", seconds: 600, unassignedSeconds: 600 }], projects: [],
     conversations: query.threadId ? [] : [{ threadId: "juniper-review", sourceId: "juniper", projectId: null, title: "Quarterly review draft", archived: false, seconds: 600 }],
-    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } },
+    devices: [], unattributedDeviceSeconds: 0,
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 }, devices: { count: 0, seconds: 0 } },
   }));
   try {
     render(<App />);

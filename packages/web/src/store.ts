@@ -115,9 +115,9 @@ import { projectSummaryCost, sumScopedThreadUsage, sumThreadUsage } from "./thre
 import { aggregateUsageAnalytics, validateUsageAnalyticsRange } from "./usage-analytics.js";
 import type { WebUsageAnalytics, WebUsageAnalyticsQuery } from "./contracts.js";
 import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-activity.js";
-import { applyConsoleTimeAction, consoleTimeTracking, consoleTimeWriteStatements, pruneConsoleTime, readConsoleTimeReport, recordConsoleTimeActivity } from "./console-time-store.js";
+import { applyConsoleTimeAction, consoleTimeDevice, consoleTimeTracking, consoleTimeWriteStatements, pruneConsoleTime, readConsoleTimeReport, recordConsoleTimeActivity } from "./console-time-store.js";
 import { parseConsoleTimeQuery } from "./console-time.js";
-import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeReport, WebConsoleTimeTracking } from "./contracts.js";
+import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking } from "./contracts.js";
 import { BRANCH_OPERATIONS_DDL, BRANCH_THREAD_COLUMNS, runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
 import { formatNotification, notificationThreadTag, previewQueuedNotificationTitle } from "./notification-format.js";
 import { webPushPreview } from "./push-preview.js";
@@ -1248,6 +1248,15 @@ export class WebStore {
       const now = this.clock();
       recordConsoleTimeActivity(this.database, consoleTimeWriteStatements(this.database), activity, now);
       return consoleTimeTracking(this.database, now);
+    });
+  }
+
+  /** Look up (registering) or rename this browser profile under the current epoch. */
+  consoleTimeDevice(request: WebConsoleTimeDeviceRequest): WebConsoleTimeDeviceResponse {
+    return this.transaction(() => {
+      const now = this.clock();
+      const device = consoleTimeDevice(this.database, request, now);
+      return { device, tracking: consoleTimeTracking(this.database, now) };
     });
   }
 

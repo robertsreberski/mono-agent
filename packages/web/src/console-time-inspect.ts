@@ -66,7 +66,9 @@ function emptyReport(range: ReturnType<typeof parseConsoleTimeQuery>, now: Date)
       CREATE TABLE projects (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, name TEXT NOT NULL);
       CREATE TABLE threads (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, project_id TEXT, title TEXT NOT NULL, archived_at TEXT);
       CREATE TABLE console_time_minutes (minute INTEGER PRIMARY KEY, mask INTEGER NOT NULL);
-      CREATE TABLE console_time_threads (minute INTEGER NOT NULL, thread_id TEXT NOT NULL, mask INTEGER NOT NULL, PRIMARY KEY (minute, thread_id));`);
+      CREATE TABLE console_time_threads (minute INTEGER NOT NULL, thread_id TEXT NOT NULL, mask INTEGER NOT NULL, PRIMARY KEY (minute, thread_id));
+      CREATE TABLE console_time_devices (id INTEGER PRIMARY KEY, key_hash TEXT NOT NULL, name TEXT NOT NULL, created_minute INTEGER NOT NULL);
+      CREATE TABLE console_time_device_minutes (minute INTEGER NOT NULL, device_id INTEGER NOT NULL, mask INTEGER NOT NULL, PRIMARY KEY (minute, device_id));`);
     if (range.filter !== undefined) throw new WebConsoleError("time_scope_not_found", "That agent, project or conversation is not in this console.", 404);
     return readConsoleTimeReport(db, range, consoleTimeTracking(db, now), now);
   } finally {

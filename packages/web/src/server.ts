@@ -1,6 +1,6 @@
 import { verifyBrowserJson } from "./browser-admission.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
-import { parseConsoleTimeActivity } from "./console-time.js";
+import { parseConsoleTimeActivity, parseConsoleTimeDeviceRequest } from "./console-time.js";
 import { applyConsoleAppearancePatch, parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
 import { consoleIconVersion, createConsoleIcons, ICON_TYPES, type ConsoleIcon } from "./console-icons.js";
 import { registerCredentialRoutes } from "./credential-routes.js";
@@ -698,6 +698,13 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     try {
       exactRequestOrigin(req);
       res.json({ tracking: service.recordConsoleTime(parseConsoleTimeActivity(req.body)) });
+    } catch (error) { next(error); }
+  });
+  // This browser profile's device: the key travels only in this body, never a URL.
+  app.post("/api/v1/console/time/device", (req, res, next) => {
+    try {
+      exactRequestOrigin(req);
+      res.json(service.consoleTimeDevice(parseConsoleTimeDeviceRequest(req.body)));
     } catch (error) { next(error); }
   });
   app.get("/api/v1/console/time/report", (req, res, next) => {

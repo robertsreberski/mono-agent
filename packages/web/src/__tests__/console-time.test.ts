@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import {
-  formatConsoleDuration, localDayBounds, minuteMasks, parseConsoleTimeActivity, parseConsoleTimeQuery, plainConsoleLabel, slotCount, slotCountSql,
+  formatConsoleDuration, localDayBounds, minuteMasks, parseConsoleTimeActivity, parseConsoleTimeDeviceRequest, parseConsoleTimeQuery, plainConsoleLabel, slotCount, slotCountSql,
 } from "../console-time.js";
 import { inspectConsoleTime } from "../console-time-inspect.js";
 import type { WebAgentSummary, WebConsoleTimeActivity } from "../contracts.js";
@@ -307,11 +307,110 @@ describe("console time store", () => {
   });
 });
 
+describe("console time devices", () => {
+  const KEY_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", KEY_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const span = (start: string, seconds: number, threadId?: string) => ({ start: ms(start), end: ms(start) + seconds * 1_000, ...(threadId ? { threadId } : {}) });
+  const report = (f: Awaited<ReturnType<typeof fixture>>) => f.store.consoleTimeReport({ date: "2026-11-02", timeZone: "UTC" });
+
+  it("validates device keys and names before any write", () => {
+    const epoch = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
+    expect(parseConsoleTimeDeviceRequest({ epoch, device: KEY_A, name: "  Kitchen\tlaptop " })).toEqual({ epoch, device: KEY_A, name: "Kitchen laptop" });
+    expect(parseConsoleTimeDeviceRequest({ epoch, device: KEY_A, name: "Café 2" }).name).toBe("Café 2");
+    for (const name of ["", "   ", "x".repeat(41), "Kitchen\u001b[31m", "Right\u202eleft", "zero\u200bwidth", 7, "line\u2028break"]) {
+      expect(() => parseConsoleTimeDeviceRequest({ epoch, device: KEY_A, name }), JSON.stringify(name)).toThrowError(expect.objectContaining({ code: "invalid_time_device_name" }));
+    }
+    for (const body of [{ epoch, device: "A".repeat(32) }, { epoch, device: KEY_A.slice(1) }, { epoch, device: KEY_A, label: "x" }, { device: KEY_A }]) {
+      expect(() => parseConsoleTimeDeviceRequest(body), JSON.stringify(body)).toThrowError(expect.objectContaining({ code: "invalid_time_activity" }));
+    }
+    expect(() => parseConsoleTimeActivity({ epoch, device: "not-a-key", segments: [{ start: 1, end: 2 }] })).toThrowError(expect.objectContaining({ code: "invalid_time_activity" }));
+  });
+
+  it("counts each profile once across its tabs and retries, keeps the combined union and an unattributed bucket", async () => {
+    const f = await fixture("2026-11-02T10:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-11-02T10:30:00Z");
+    // Profile A: two tabs overlapping, one retried. Profile B overlaps A. One browser cannot keep a key.
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_A, segments: [span("2026-11-02T10:01:00Z", 120, f.garden.id)] });
+    const tab = { epoch: epoch!, device: KEY_A, segments: [span("2026-11-02T10:02:00Z", 120)] };
+    f.store.recordConsoleTime(tab);
+    f.store.recordConsoleTime(tab);
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_B, segments: [span("2026-11-02T10:03:00Z", 120, f.review.id)] });
+    f.store.recordConsoleTime({ epoch: epoch!, segments: [span("2026-11-02T10:10:00Z", 60)] });
+    const r = report(f);
+    expect(r.totals).toEqual({ seconds: 300, conversationSeconds: 240, otherSeconds: 60 });
+    expect(r.devices).toEqual([{ deviceId: 1, name: "Browser 1", seconds: 180 }, { deviceId: 2, name: "Browser 2", seconds: 120 }]);
+    expect(r.unattributedDeviceSeconds).toBe(60);
+    // Profiles overlap (10:03–10:04), so the rows add up to more than the combined total.
+    expect(r.devices.reduce((sum, row) => sum + row.seconds, 0) + r.unattributedDeviceSeconds).toBe(360);
+    expect(r.totals.seconds).toBeLessThan(360);
+    expect(r.omitted.devices).toEqual({ count: 0, seconds: 0 });
+    // Scoped reports keep conversation figures and never guess a device's conversations.
+    const scoped = f.store.consoleTimeReport({ date: "2026-11-02", timeZone: "UTC", threadId: f.garden.id });
+    expect(scoped).toMatchObject({ devices: [], unattributedDeviceSeconds: 0, totals: { seconds: 120 } });
+    const stored = f.db.prepare("SELECT key_hash FROM console_time_devices").all() as Array<{ key_hash: string }>;
+    expect(stored.every(row => /^[0-9a-f]{64}$/u.test(row.key_hash) && row.key_hash !== KEY_A && row.key_hash !== KEY_B)).toBe(true);
+  });
+
+  it("renames a profile for its past time, fences stale renames, and never lets a flush overwrite a name", async () => {
+    const f = await fixture("2026-11-02T10:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-11-02T10:30:00Z");
+    expect(f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_A })).toMatchObject({ device: { deviceId: 1, name: "Browser 1" } });
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_A, segments: [span("2026-11-02T10:01:00Z", 60)] });
+    expect(f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_A, name: "Kitchen laptop" }).device).toEqual({ deviceId: 1, name: "Kitchen laptop" });
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_A, segments: [span("2026-11-02T10:05:00Z", 60)] }); // a stale tab's flush
+    expect(report(f).devices).toEqual([{ deviceId: 1, name: "Kitchen laptop", seconds: 120 }]);
+    const paused = f.store.changeConsoleTimeTracking("pause", false);
+    // A tab still on the old epoch cannot rename; the current epoch can, while paused.
+    expect(() => f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_A, name: "Old tab" })).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(f.store.consoleTimeDevice({ epoch: paused.epoch!, device: KEY_A, name: "Desk laptop" }).device?.name).toBe("Desk laptop");
+    const resumed = f.store.changeConsoleTimeTracking("resume", false);
+    expect(f.store.consoleTimeDevice({ epoch: resumed.epoch!, device: KEY_A }).device).toEqual({ deviceId: 1, name: "Desk laptop" }); // pause keeps names
+  });
+
+  it("deletes devices with history so a returning key starts unnamed and unlinked, and forgets them when off", async () => {
+    const f = await fixture("2026-11-02T10:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-11-02T10:30:00Z");
+    f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_B });
+    f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_A, name: "Kitchen laptop" });
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_A, segments: [span("2026-11-02T10:01:00Z", 60)] });
+    const hashBefore = (f.db.prepare("SELECT key_hash FROM console_time_devices WHERE id = 2").get() as { key_hash: string }).key_hash;
+    const cleared = f.store.changeConsoleTimeTracking("clear", true);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM console_time_device_minutes").get()).toEqual({ n: 0 });
+    // The same browser key after the clear: a fresh default name, a new hash, numbering restarted.
+    const again = f.store.consoleTimeDevice({ epoch: cleared.epoch!, device: KEY_A });
+    expect(again.device).toEqual({ deviceId: 1, name: "Browser 1" });
+    expect((f.db.prepare("SELECT key_hash FROM console_time_devices").get() as { key_hash: string }).key_hash).not.toBe(hashBefore);
+    f.store.changeConsoleTimeTracking("disable", true);
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get()).toEqual({ n: 0 });
+    expect(() => f.store.consoleTimeDevice({ epoch: cleared.epoch!, device: KEY_A })).toThrowError(expect.objectContaining({ status: 409 }));
+  });
+
+  it("prunes device time and unused names with retention, and caps how many devices are kept", async () => {
+    const f = await fixture("2026-07-01T00:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-07-01T11:00:00Z");
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_A, segments: [span("2026-07-01T10:00:00Z", 60)] });
+    const keys = Array.from({ length: 70 }, (_, index) => index.toString(16).padStart(32, "c"));
+    const answers = keys.map(device => f.store.consoleTimeDevice({ epoch: epoch!, device }).device);
+    expect(answers.filter(device => device === null)).toHaveLength(70 - 63); // 64 kept, including KEY_A
+    f.store.recordConsoleTime({ epoch: epoch!, device: keys.at(-1)!, segments: [span("2026-07-01T10:30:00Z", 60)] });
+    expect(f.store.consoleTimeReport({ date: "2026-07-01", timeZone: "UTC" }).unattributedDeviceSeconds).toBe(60);
+    f.clock.now = new Date("2026-09-29T12:00:00Z"); // 90 days on: everything is outside retention
+    f.store.pruneConsoleTime();
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM console_time_device_minutes").get()).toEqual({ n: 0 });
+  });
+});
+
 describe("console time migration", () => {
   it("adds validated tables to a schema-50 store without touching history", async () => {
     const f = await fixture();
     f.store.close(); stores.splice(0);
-    f.db.exec("DROP TABLE console_time_threads; DROP TABLE console_time_minutes; PRAGMA user_version = 50;");
+    f.db.exec(`DROP TABLE console_time_threads; DROP TABLE console_time_minutes; DROP TABLE console_time_device_minutes;
+      DROP TABLE console_time_devices; PRAGMA user_version = 50;`);
     const before = f.db.prepare("SELECT id, title FROM threads ORDER BY id").all();
     const reopened = await WebStore.open({ stateDir: f.stateDir });
     stores.push(reopened);
@@ -332,8 +431,11 @@ describe("read-only console time inspector", () => {
     const { epoch } = f.on();
     f.clock.now = new Date("2026-11-02T12:00:00Z");
     f.store.recordConsoleTime({ epoch: epoch!, segments: [{ start: ms("2026-11-02T10:00:00Z"), end: ms("2026-11-02T10:30:00Z"), threadId: f.garden.id }] });
+    f.store.consoleTimeDevice({ epoch: epoch!, device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Kitchen \u00e9 laptop" });
+    f.store.recordConsoleTime({ epoch: epoch!, device: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", segments: [{ start: ms("2026-11-02T10:10:00Z"), end: ms("2026-11-02T10:40:00Z") }] });
     const query = { date: "2026-11-02", days: 7, timeZone: "Europe/Berlin" };
     const service = f.store.consoleTimeReport(query);
+    expect(service.devices).toEqual([{ deviceId: 1, name: "Kitchen é laptop", seconds: 1_800 }]);
     const before = await stat(join(f.stateDir, "state.sqlite"));
     expect(await inspectConsoleTime({ stateDir: f.stateDir, query, now: f.clock.now })).toEqual(service);
     expect((await stat(join(f.stateDir, "state.sqlite"))).mtimeMs).toBe(before.mtimeMs);
@@ -378,6 +480,14 @@ describe("console time routes", () => {
       expect((await fetch(`${base}/activity`, { method: "POST", headers, body: JSON.stringify(activity) })).status).toBe(200);
       expect((await fetch(`${base}/activity`, { method: "POST", headers, body: JSON.stringify({ ...activity, epoch: "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8" }) })).status).toBe(409);
       expect((await fetch(`${base}/activity`, { method: "POST", headers, body: JSON.stringify({ ...activity, pad: "x".repeat(70_000) }) })).status).toBe(413);
+      // The device key travels only in an exact-origin body; a foreign origin cannot register or rename.
+      const deviceBody = JSON.stringify({ epoch: enabled.tracking.epoch, device: "fedcba9876543210fedcba9876543210", name: "Kitchen tablet" });
+      expect((await fetch(`${base}/device`, { method: "POST", headers: { ...json, Origin: "https://foreign.invalid" }, body: deviceBody })).status).toBe(403);
+      const named = await fetch(`${base}/device`, { method: "POST", headers, body: deviceBody });
+      expect(named.status).toBe(200);
+      expect(named.headers.get("cache-control")).toContain("no-store");
+      expect(await named.json()).toMatchObject({ device: { deviceId: 1, name: "Kitchen tablet" }, tracking: { state: "on" } });
+      expect((await fetch(`${base}/device`, { method: "POST", headers, body: deviceBody.replace("Kitchen tablet", "\\u001b[2J") })).status).toBe(400);
       const today = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC" }).format(new Date());
       const report = await fetch(`${base}/report?${new URLSearchParams({ date: today, timeZone: "UTC" })}`, { headers: { "X-Mono-Agent-Web-Origin": origin } });
       expect(report.status).toBe(200);

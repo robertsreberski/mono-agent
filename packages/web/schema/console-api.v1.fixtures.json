@@ -141,10 +141,38 @@
       }
     },
     {
+      "name": "console-time-device-request",
+      "type": "ApiConsoleTimeDeviceRequest",
+      "value": {
+        "epoch": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+        "device": "0123456789abcdef0123456789abcdef",
+        "name": "Kitchen laptop"
+      }
+    },
+    {
+      "name": "console-time-device",
+      "type": "ApiConsoleTimeDevice",
+      "value": {
+        "device": {
+          "deviceId": 2,
+          "name": "Kitchen laptop"
+        },
+        "tracking": {
+          "state": "on",
+          "epoch": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+          "since": "2030-01-01T08:00:00.000Z",
+          "retentionDays": 90,
+          "hasHistory": true,
+          "serverTime": "2030-01-02T12:00:00.000Z"
+        }
+      }
+    },
+    {
       "name": "console-time-activity",
       "type": "ApiConsoleTimeActivity",
       "value": {
         "epoch": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+        "device": "0123456789abcdef0123456789abcdef",
         "segments": [
           {
             "start": 1893582000000,
@@ -221,6 +249,19 @@
             "seconds": 60
           }
         ],
+        "devices": [
+          {
+            "deviceId": 2,
+            "name": "Kitchen laptop",
+            "seconds": 75
+          },
+          {
+            "deviceId": 1,
+            "name": "Browser 1",
+            "seconds": 30
+          }
+        ],
+        "unattributedDeviceSeconds": 0,
         "omitted": {
           "agents": {
             "count": 0,
@@ -231,6 +272,10 @@
             "seconds": 0
           },
           "conversations": {
+            "count": 0,
+            "seconds": 0
+          },
+          "devices": {
             "count": 0,
             "seconds": 0
           }

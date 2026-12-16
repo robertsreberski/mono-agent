@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
 import {
   CONSOLE_TIME_ADMISSION_WINDOW_MS,
   CONSOLE_TIME_FUTURE_TOLERANCE_MS,
   CONSOLE_TIME_LIST_LIMITS,
+  CONSOLE_TIME_MAX_DEVICES,
   CONSOLE_TIME_REPORT_SCHEMA,
   CONSOLE_TIME_RETENTION_DAYS,
   CONSOLE_TIME_SLOT_MS,
@@ -17,6 +18,8 @@ import {
 import type {
   WebConsoleTimeAction,
   WebConsoleTimeActivity,
+  WebConsoleTimeDevice,
+  WebConsoleTimeDeviceRequest,
   WebConsoleTimeOmitted,
   WebConsoleTimeReport,
   WebConsoleTimeScope,
@@ -45,7 +48,12 @@ export function consoleTimeRetainedMinute(now: Date): number {
   return Math.floor((now.getTime() - RETENTION_MS) / MINUTE_MS);
 }
 
-interface StoredSetting { readonly state: "on" | "paused"; readonly epoch: string; readonly since: string }
+/**
+ * `salt` keys device hashes. It survives pause and resume, so a browser keeps
+ * its name, and rotates when history is deleted, so a browser's key can never
+ * be matched to anything recorded before the deletion.
+ */
+interface StoredSetting { readonly state: "on" | "paused"; readonly epoch: string; readonly since: string; readonly salt: string }
 
 /** A damaged row reads as off: nothing records until the owner turns tracking on again. */
 export function readConsoleTimeSetting(database: DatabaseSync): StoredSetting | undefined {
@@ -54,8 +62,9 @@ export function readConsoleTimeSetting(database: DatabaseSync): StoredSetting | 
   try {
     const parsed = JSON.parse(row.value) as Record<string, unknown>;
     if ((parsed.state === "on" || parsed.state === "paused") && isConsoleTimeEpoch(parsed.epoch)
-      && typeof parsed.since === "string" && Number.isFinite(Date.parse(parsed.since)) && Object.keys(parsed).length === 3) {
-      return { state: parsed.state, epoch: parsed.epoch, since: new Date(parsed.since).toISOString() };
+      && typeof parsed.since === "string" && Number.isFinite(Date.parse(parsed.since))
+      && typeof parsed.salt === "string" && /^[0-9a-f]{64}$/u.test(parsed.salt) && Object.keys(parsed).length === 4) {
+      return { state: parsed.state, epoch: parsed.epoch, since: new Date(parsed.since).toISOString(), salt: parsed.salt };
     }
   } catch { /* fall through */ }
   return undefined;
@@ -79,9 +88,14 @@ function writeSetting(database: DatabaseSync, setting: StoredSetting | undefined
     .run(CONSOLE_TIME_SETTING_KEY, JSON.stringify(setting));
 }
 
+/** All recorded time and every device name, and the device numbering restarts. */
 function deleteHistory(database: DatabaseSync): void {
-  database.exec("DELETE FROM console_time_threads; DELETE FROM console_time_minutes;");
+  database.exec(`DELETE FROM console_time_threads; DELETE FROM console_time_minutes;
+    DELETE FROM console_time_device_minutes; DELETE FROM console_time_devices;
+    DELETE FROM sqlite_sequence WHERE name = 'console_time_devices';`);
 }
+
+const newSalt = () => randomBytes(32).toString("hex");
 
 /**
  * Apply one owner action. The caller owns the write transaction. Pause and
@@ -93,22 +107,22 @@ export function applyConsoleTimeAction(database: DatabaseSync, action: WebConsol
     throw new WebConsoleError("confirmation_required", "Deleting console time history requires confirmation.", 400);
   }
   const current = readConsoleTimeSetting(database);
-  const fresh = (state: "on" | "paused"): StoredSetting => ({ state, epoch: randomUUID(), since: now.toISOString() });
+  const fresh = (state: "on" | "paused", salt: string): StoredSetting => ({ state, epoch: randomUUID(), since: now.toISOString(), salt });
   switch (action) {
     case "enable":
-      if (current?.state !== "on") writeSetting(database, fresh("on"));
+      if (current?.state !== "on") writeSetting(database, fresh("on", current?.salt ?? newSalt()));
       return;
     case "resume":
       if (current === undefined) throw new WebConsoleError("time_tracking_off", "Time tracking is off. Turn it on first.", 409);
-      if (current.state === "paused") writeSetting(database, fresh("on"));
+      if (current.state === "paused") writeSetting(database, fresh("on", current.salt));
       return;
     case "pause":
       if (current === undefined) throw new WebConsoleError("time_tracking_off", "Time tracking is off.", 409);
-      if (current.state === "on") writeSetting(database, fresh("paused"));
+      if (current.state === "on") writeSetting(database, fresh("paused", current.salt));
       return;
     case "clear":
       deleteHistory(database);
-      if (current !== undefined) writeSetting(database, fresh(current.state));
+      if (current !== undefined) writeSetting(database, fresh(current.state, newSalt()));
       return;
     case "disable":
       deleteHistory(database);
@@ -118,6 +132,7 @@ export function applyConsoleTimeAction(database: DatabaseSync, action: WebConsol
 }
 
 export interface ConsoleTimeWriteStatements {
+  readonly upsertDeviceMinute: StatementSync;
   readonly threadCreated: StatementSync;
   readonly upsertMinute: StatementSync;
   readonly claimed: StatementSync;
@@ -127,6 +142,8 @@ export interface ConsoleTimeWriteStatements {
 
 export function consoleTimeWriteStatements(database: DatabaseSync): ConsoleTimeWriteStatements {
   return {
+    upsertDeviceMinute: database.prepare(`INSERT INTO console_time_device_minutes (minute, device_id, mask) VALUES (?, ?, ?)
+      ON CONFLICT(minute, device_id) DO UPDATE SET mask = mask | excluded.mask`),
     threadCreated: database.prepare("SELECT created_at FROM threads WHERE id = ?"),
     upsertMinute: database.prepare(`INSERT INTO console_time_minutes (minute, mask) VALUES (?, ?)
       ON CONFLICT(minute) DO UPDATE SET mask = mask | excluded.mask`),
@@ -135,6 +152,45 @@ export function consoleTimeWriteStatements(database: DatabaseSync): ConsoleTimeW
     upsertThread: database.prepare(`INSERT INTO console_time_threads (minute, thread_id, mask) VALUES (?, ?, ?)
       ON CONFLICT(minute, thread_id) DO UPDATE SET mask = mask | excluded.mask`),
   };
+}
+
+function currentSetting(database: DatabaseSync, activity: { readonly epoch: string }, states: readonly ("on" | "paused")[]): StoredSetting {
+  const setting = readConsoleTimeSetting(database);
+  if (setting === undefined || !states.includes(setting.state) || setting.epoch !== activity.epoch) {
+    throw new WebConsoleError("time_tracking_changed", "Time tracking changed; discard buffered activity and read the current state.", 409);
+  }
+  return setting;
+}
+
+/**
+ * The device for a browser key, registering it with the default name
+ * "Browser N" when it is new. Null beyond the device limit: that browser's
+ * time then counts as unattributed.
+ */
+function resolveDevice(database: DatabaseSync, setting: StoredSetting, key: string, now: Date): WebConsoleTimeDevice | null {
+  const hash = createHash("sha256").update(`${setting.salt}:${key}`).digest("hex");
+  const known = database.prepare("SELECT id, name FROM console_time_devices WHERE key_hash = ?").get(hash) as { id: number; name: string } | undefined;
+  if (known !== undefined) return { deviceId: known.id, name: known.name };
+  const count = (database.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get() as { n: number }).n;
+  if (count >= CONSOLE_TIME_MAX_DEVICES) return null;
+  const { id } = database.prepare("INSERT INTO console_time_devices (key_hash, name, created_minute) VALUES (?, 'Browser', ?) RETURNING id")
+    .get(hash, Math.floor(now.getTime() / MINUTE_MS)) as { id: number };
+  const name = `Browser ${String(id)}`;
+  database.prepare("UPDATE console_time_devices SET name = ? WHERE id = ?").run(name, id);
+  return { deviceId: id, name };
+}
+
+/**
+ * Look this browser profile up (registering it) and optionally rename it. The
+ * caller owns the write transaction. Allowed while on or paused under the
+ * current epoch, so a stale tab cannot rename into deleted or newer history.
+ */
+export function consoleTimeDevice(database: DatabaseSync, request: WebConsoleTimeDeviceRequest, now: Date): WebConsoleTimeDevice | null {
+  const setting = currentSetting(database, request, ["on", "paused"]);
+  const device = resolveDevice(database, setting, request.device, now);
+  if (device === null || request.name === undefined || request.name === device.name) return device;
+  database.prepare("UPDATE console_time_devices SET name = ? WHERE id = ?").run(request.name, device.deviceId);
+  return { deviceId: device.deviceId, name: request.name };
 }
 
 /** Slots of `minute` at or after `fromSlot` (a slot index since the Unix epoch). */
@@ -168,14 +224,13 @@ export function recordConsoleTimeActivity(
   activity: WebConsoleTimeActivity,
   now: Date,
 ): { readonly acceptedSegments: number; readonly refusedSegments: number } {
-  const setting = readConsoleTimeSetting(database);
-  if (setting?.state !== "on" || setting.epoch !== activity.epoch) {
-    throw new WebConsoleError("time_tracking_changed", "Time tracking changed; discard buffered activity and read the current state.", 409);
-  }
+  const setting = currentSetting(database, activity, ["on"]);
   const at = now.getTime();
   const lower = Math.max(Date.parse(setting.since), at - CONSOLE_TIME_ADMISSION_WINDOW_MS);
   const upper = at + CONSOLE_TIME_FUTURE_TOLERANCE_MS;
   const createdSlot = new Map<string, number | null>();
+  // Each profile's own union; 0 holds browsers without a key or beyond the limit.
+  const deviceId = activity.device === undefined ? 0 : resolveDevice(database, setting, activity.device, now)?.deviceId ?? 0;
   let acceptedSegments = 0;
   let refusedSegments = 0;
   for (const segment of [...activity.segments].sort((a, b) => a.start - b.start || a.end - b.end)) {
@@ -194,6 +249,7 @@ export function recordConsoleTimeActivity(
     }
     for (const [minute, bits] of minuteMasks(start, segment.end)) {
       statements.upsertMinute.run(minute, bits);
+      statements.upsertDeviceMinute.run(minute, deviceId, bits);
       if (threadId === undefined || fromSlot === null) continue;
       const claimed = (statements.claimed.get(minute) as { claimed: number }).claimed;
       const add = bits & ~claimed & slotsFrom(minute, fromSlot);
@@ -213,6 +269,10 @@ export function recordConsoleTimeActivity(
 export function pruneConsoleTime(database: DatabaseSync, now: Date): number {
   const cutoff = consoleTimeRetainedMinute(now);
   database.prepare("DELETE FROM console_time_threads WHERE minute < ?").run(cutoff);
+  database.prepare("DELETE FROM console_time_device_minutes WHERE minute < ?").run(cutoff);
+  // A device with no retained time, registered before the window, is forgotten with its name.
+  database.prepare(`DELETE FROM console_time_devices WHERE created_minute < ?
+    AND NOT EXISTS (SELECT 1 FROM console_time_device_minutes dm WHERE dm.device_id = console_time_devices.id)`).run(cutoff);
   return Number(database.prepare("DELETE FROM console_time_minutes WHERE minute < ?").run(cutoff).changes);
 }
 
@@ -328,6 +388,17 @@ export function readConsoleTimeReport(
     conversations.push({ threadId, sourceId: meta.sourceId, projectId: meta.projectId, title: meta.title, archived: meta.archived, seconds });
   }
   const consoleScope = scope.kind === "console";
+  const devices: { deviceId: number; name: string; seconds: number }[] = [];
+  let unattributedDeviceSeconds = 0;
+  if (consoleScope) {
+    for (const row of database.prepare(`SELECT dm.device_id AS id, d.name AS name, SUM(${slotCountSql("dm.mask")}) AS slots
+      FROM console_time_device_minutes dm LEFT JOIN console_time_devices d ON d.id = dm.device_id
+      WHERE dm.minute >= ? AND dm.minute < ? GROUP BY dm.device_id`).iterate(first, last) as Iterable<{ id: number; name: string | null; slots: number }>) {
+      const seconds = row.slots * (CONSOLE_TIME_SLOT_MS / 1_000);
+      if (row.id === 0 || row.name === null) unattributedDeviceSeconds += seconds;
+      else devices.push({ deviceId: row.id, name: row.name, seconds });
+    }
+  }
   const dayRows = range.days.map((day, index) => {
     const conversationSeconds = conversationByDay[index] ?? 0;
     const seconds = consoleScope ? Math.max(totals[index] ?? 0, conversationSeconds) : conversationSeconds;
@@ -341,6 +412,7 @@ export function readConsoleTimeReport(
   const rankedAgents = ranked([...agents.values()], row => row.sourceId, CONSOLE_TIME_LIST_LIMITS.agents);
   const rankedProjects = ranked([...projects.values()], row => row.projectId, CONSOLE_TIME_LIST_LIMITS.projects);
   const rankedConversations = ranked(conversations, row => row.threadId, CONSOLE_TIME_LIST_LIMITS.conversations);
+  const rankedDevices = ranked(devices, row => String(row.deviceId).padStart(12, "0"), CONSOLE_TIME_LIST_LIMITS.devices);
   const retainedFrom = new Date(retained * MINUTE_MS);
   return {
     schema: CONSOLE_TIME_REPORT_SCHEMA,
@@ -360,6 +432,8 @@ export function readConsoleTimeReport(
     agents: rankedAgents.rows,
     projects: rankedProjects.rows,
     conversations: rankedConversations.rows,
-    omitted: { agents: rankedAgents.omitted, projects: rankedProjects.omitted, conversations: rankedConversations.omitted },
+    devices: rankedDevices.rows,
+    unattributedDeviceSeconds,
+    omitted: { agents: rankedAgents.omitted, projects: rankedProjects.omitted, conversations: rankedConversations.omitted, devices: rankedDevices.omitted },
   };
 }

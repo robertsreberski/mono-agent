@@ -1,6 +1,6 @@
 import { usageHistoryBucket } from "@mono-agent/contracts/provider-usage";
 
-import type { WebConsoleTimeActivity, WebConsoleTimeSegment } from "./contracts.js";
+import type { WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeSegment } from "./contracts.js";
 import { WebConsoleError } from "./errors.js";
 
 /**
@@ -23,7 +23,29 @@ export const CONSOLE_TIME_FUTURE_TOLERANCE_MS = 120_000;
 export const CONSOLE_TIME_MAX_SEGMENTS = 256;
 export const CONSOLE_TIME_MAX_SEGMENT_MS = 15 * 60_000;
 export const CONSOLE_TIME_MAX_REQUEST_MS = 6 * 3_600_000;
-export const CONSOLE_TIME_LIST_LIMITS = { agents: 50, projects: 50, conversations: 100 } as const;
+export const CONSOLE_TIME_LIST_LIMITS = { agents: 50, projects: 50, conversations: 100, devices: 20 } as const;
+/** Named browser profiles kept at once; time from further profiles counts as unattributed. */
+export const CONSOLE_TIME_MAX_DEVICES = 64;
+export const CONSOLE_TIME_DEVICE_NAME_MAX = 40;
+/** A browser profile's random device key: 128 bits as lowercase hex, never derived from the device. */
+const DEVICE_KEY_PATTERN = /^[0-9a-f]{32}$/u;
+
+export function isConsoleTimeDeviceKey(value: unknown): value is string {
+  return typeof value === "string" && DEVICE_KEY_PATTERN.test(value);
+}
+
+/**
+ * A device name as stored: NFC, single spaces, 1–40 characters, and no
+ * control, format (bidi, zero-width), private-use or unassigned characters.
+ * Undefined when the name cannot be stored.
+ */
+export function normalizeConsoleTimeDeviceName(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 400) return undefined;
+  const name = value.normalize("NFC").replace(/[\t\n\r ]+/gu, " ").trim();
+  const length = [...name].length;
+  if (length < 1 || length > CONSOLE_TIME_DEVICE_NAME_MAX || /[\p{C}\p{Zl}\p{Zp}]/u.test(name)) return undefined;
+  return name;
+}
 
 const DAY_MS = 86_400_000;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/u;
@@ -165,9 +187,10 @@ function invalidActivity(message: string): WebConsoleError {
 export function parseConsoleTimeActivity(value: unknown): WebConsoleTimeActivity {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalidActivity("Expected an activity object.");
   const body = value as Record<string, unknown>;
-  if (Object.keys(body).some(key => key !== "epoch" && key !== "segments") || !isConsoleTimeEpoch(body.epoch)) {
-    throw invalidActivity("Send the tracking epoch and segments only.");
+  if (Object.keys(body).some(key => key !== "epoch" && key !== "segments" && key !== "device") || !isConsoleTimeEpoch(body.epoch)) {
+    throw invalidActivity("Send the tracking epoch, segments and optional device key only.");
   }
+  if (body.device !== undefined && !isConsoleTimeDeviceKey(body.device)) throw invalidActivity("Invalid device key.");
   if (!Array.isArray(body.segments) || body.segments.length < 1 || body.segments.length > CONSOLE_TIME_MAX_SEGMENTS) {
     throw invalidActivity(`Send 1 to ${String(CONSOLE_TIME_MAX_SEGMENTS)} segments.`);
   }
@@ -184,7 +207,23 @@ export function parseConsoleTimeActivity(value: unknown): WebConsoleTimeActivity
     return { start: start as number, end: end as number, ...(threadId === undefined ? {} : { threadId: threadId as string }) };
   });
   if (total > CONSOLE_TIME_MAX_REQUEST_MS) throw invalidActivity("Too much activity in one request.");
-  return { epoch: body.epoch, segments };
+  return { epoch: body.epoch, ...(body.device === undefined ? {} : { device: body.device as string }), segments };
+}
+
+/** Exact-shape device request: look this browser profile up, registering it, or rename it. */
+export function parseConsoleTimeDeviceRequest(value: unknown): WebConsoleTimeDeviceRequest {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalidActivity("Expected a device object.");
+  const body = value as Record<string, unknown>;
+  if (Object.keys(body).some(key => key !== "epoch" && key !== "device" && key !== "name") || !isConsoleTimeEpoch(body.epoch)
+    || !isConsoleTimeDeviceKey(body.device)) {
+    throw invalidActivity("Send the tracking epoch, this browser's device key and an optional name only.");
+  }
+  if (body.name === undefined) return { epoch: body.epoch, device: body.device };
+  const name = normalizeConsoleTimeDeviceName(body.name);
+  if (name === undefined) {
+    throw new WebConsoleError("invalid_time_device_name", `Use 1 to ${String(CONSOLE_TIME_DEVICE_NAME_MAX)} letters, digits, spaces or punctuation.`, 400);
+  }
+  return { epoch: body.epoch, device: body.device, name };
 }
 
 /** `0m`, `<1m`, `12m`, `1h 05m`, `53h 20m`. */

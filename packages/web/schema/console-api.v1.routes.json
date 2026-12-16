@@ -609,6 +609,17 @@
       "originPolicy": "exact"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/console/time/device",
+      "requestType": "ApiConsoleTimeDeviceRequest",
+      "responseType": "ApiConsoleTimeDevice",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": true,
+      "originPolicy": "exact"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/console/time/report",
       "requestType": "NoBody",

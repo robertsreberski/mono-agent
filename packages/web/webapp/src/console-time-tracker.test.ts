@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WebConsoleTimeTracking } from "../../src/contracts";
 import { api, ApiError, parseConsoleTimeReport } from "./api";
+import { CONSOLE_TIME_DEVICE_STORAGE_KEY, ensureConsoleTimeDeviceKey, readConsoleTimeDeviceKey } from "./console-time-device";
 import {
-  changeConsoleTimeTracking, consoleTimeRecorderForTest, flushConsoleTime, refreshConsoleTimeTracking, resetConsoleTimeTracker,
+  changeConsoleTimeTracking, consoleTimeRecorderForTest, drainConsoleTime, flushConsoleTime, refreshConsoleTimeTracking, renameConsoleTimeDevice, resetConsoleTimeTracker,
   useConsoleTimeRecorder, useConsoleTimeTrackingState, useConsoleTimeTrackingStatus,
 } from "./console-time-tracker";
 import { resetServerClock, serverNow } from "./server-clock";
@@ -33,6 +34,8 @@ async function tick() {
 
 beforeEach(() => {
   ticks.length = 0;
+  localStorage.clear();
+  vi.spyOn(api, "consoleTimeDevice").mockImplementation(async (input) => ({ device: { deviceId: 1, name: input.name ?? "Browser 1" }, tracking: on() }));
   time.server = T0; time.mono = 0;
   resetConsoleTimeTracker({ server: () => time.server, mono: () => time.mono });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -240,7 +243,8 @@ describe("console time report parser", () => {
     days: [{ date: "2026-11-02", start: "2026-11-02T00:00:00.000Z", end: "2026-11-03T00:00:00.000Z", seconds: 60, conversationSeconds: 60, otherSeconds: 0 }],
     agents: [{ sourceId: "atlas", label: "Atlas", seconds: 60, unassignedSeconds: 60 }], projects: [],
     conversations: [{ threadId: "fictional-thread", sourceId: "atlas", projectId: null, title: "Garden notes", archived: false, seconds: 60 }],
-    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } },
+    devices: [{ deviceId: 2, name: "Kitchen laptop", seconds: 60 }], unattributedDeviceSeconds: 0,
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 }, devices: { count: 0, seconds: 0 } },
   };
   it("accepts a complete report and refuses any missing or malformed rendered field", () => {
     expect(parseConsoleTimeReport(valid)).toBe(valid);
@@ -250,6 +254,100 @@ describe("console time report parser", () => {
       { ...valid, totals: { ...valid.totals, otherSeconds: -5 } }, { ...valid, scope: { kind: "agent" } },
       { ...valid, conversations: [{ ...valid.conversations[0], archived: "no" }] }, { ...valid, agents: [null] },
       { ...valid, computedAt: "soon" }, { ...valid, partialRange: undefined },
+      { ...valid, devices: [{ deviceId: 0, name: "x", seconds: 1 }] }, { ...valid, devices: [{ deviceId: 2, name: "", seconds: 1 }] },
+      { ...valid, devices: [{ deviceId: 2, name: "x".repeat(41), seconds: 1 }] }, { ...valid, unattributedDeviceSeconds: undefined },
+      { ...valid, omitted: { ...valid.omitted, devices: undefined } },
     ]) expect(() => parseConsoleTimeReport(broken), JSON.stringify(broken).slice(0, 80)).toThrow("Invalid console time report.");
+  });
+});
+
+describe("console time devices in the browser", () => {
+  const storedKey = () => readConsoleTimeDeviceKey();
+
+  it("creates no device key before opt-in, one stable key once on, and forgets it when turned off", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValueOnce(off);
+    await refreshConsoleTimeTracking(true);
+    expect(localStorage.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY)).toBeNull();
+    vi.mocked(api.consoleTimeTracking).mockResolvedValueOnce(on());
+    const { result } = renderHook(() => useConsoleTimeTrackingStatus());
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    await waitFor(() => expect(result.current.device).toEqual({ status: "named", deviceId: 1, name: "Browser 1" }));
+    const key = storedKey();
+    expect(key).toMatch(/^[0-9a-f]{32}$/u);
+    expect(api.consoleTimeDevice).toHaveBeenCalledWith({ epoch: EPOCH, device: key });
+    // Every flush carries the same key, in the body only.
+    activeMinute();
+    const record = vi.spyOn(api, "recordConsoleTime").mockResolvedValue(on());
+    await flushConsoleTime();
+    expect(record.mock.calls[0]![0]).toMatchObject({ epoch: EPOCH, device: key });
+    vi.spyOn(api, "changeConsoleTimeTracking").mockResolvedValue({ ...off, hasHistory: false });
+    await act(async () => { await changeConsoleTimeTracking("disable", true); });
+    expect(localStorage.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY)).toBeNull();
+    expect(result.current.device).toEqual({ status: "none" });
+  });
+
+  it("converges on one key when tabs create it at the same moment", async () => {
+    const keys = await Promise.all([ensureConsoleTimeDeviceKey(), ensureConsoleTimeDeviceKey(), ensureConsoleTimeDeviceKey()]);
+    expect(new Set(keys).size).toBe(1);
+    expect(keys[0]).toBe(storedKey());
+    // A key another tab writes later replaces this tab's on the next flush.
+    localStorage.setItem(CONSOLE_TIME_DEVICE_STORAGE_KEY, JSON.stringify({ v: 1, key: "1".repeat(32) }));
+    expect(await ensureConsoleTimeDeviceKey()).toBe("1".repeat(32));
+  });
+
+  it("keeps counting, unattributed, when site storage is blocked", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    const { result } = renderHook(() => useConsoleTimeTrackingStatus());
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    await waitFor(() => expect(result.current.device).toEqual({ status: "unavailable" }));
+    activeMinute();
+    const record = vi.spyOn(api, "recordConsoleTime").mockResolvedValue(on());
+    await flushConsoleTime();
+    expect(record.mock.calls[0]![0]).not.toHaveProperty("device");
+    expect(record.mock.calls[0]![0].segments).toHaveLength(1);
+    expect(api.consoleTimeDevice).not.toHaveBeenCalled();
+  });
+
+  it("does not let a lookup answer still in flight overwrite a rename", async () => {
+    const lookup = deferred<{ device: { deviceId: number; name: string }; tracking: WebConsoleTimeTracking }>();
+    vi.mocked(api.consoleTimeDevice).mockReturnValueOnce(lookup.promise);
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    const { result } = renderHook(() => useConsoleTimeTrackingStatus());
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    await waitFor(() => expect(api.consoleTimeDevice).toHaveBeenCalledTimes(1));
+    await act(async () => { await renameConsoleTimeDevice("Kitchen laptop"); });
+    expect(api.consoleTimeDevice).toHaveBeenLastCalledWith(expect.objectContaining({ epoch: EPOCH, name: "Kitchen laptop" }));
+    await act(async () => { lookup.resolve({ device: { deviceId: 1, name: "Browser 1" }, tracking: on() }); await lookup.promise; });
+    expect(result.current.device).toEqual({ status: "named", deviceId: 1, name: "Kitchen laptop" });
+    // A stale epoch is refused by the service and makes the tab re-read the state.
+    vi.mocked(api.consoleTimeDevice).mockRejectedValueOnce(new ApiError("changed", 409, "time_tracking_changed"));
+    const reads = vi.mocked(api.consoleTimeTracking).mock.calls.length;
+    await expect(renameConsoleTimeDevice("Desk")).rejects.toBeInstanceOf(ApiError);
+    await waitFor(() => expect(vi.mocked(api.consoleTimeTracking).mock.calls.length).toBeGreaterThan(reads));
+  });
+
+  it("drains with at most one new request, however busy the browser is during the round trip", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    await refreshConsoleTimeTracking(true);
+    const recorder = consoleTimeRecorderForTest();
+    recorder.setAttention(true);
+    recorder.input();
+    for (let step = 0; step < 4; step += 1) { time.server += 5_000; time.mono += 5_000; recorder.tick(); }
+    // Each request takes 300 ms of network time while the operator keeps typing.
+    const record = vi.spyOn(api, "recordConsoleTime").mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return on();
+    });
+    const typing = setInterval(() => { time.server += 100; time.mono += 100; recorder.input(); }, 50);
+    try {
+      const background = flushConsoleTime(); // a flush already in flight
+      await drainConsoleTime(5_000);
+      await background;
+      expect(record).toHaveBeenCalledTimes(2); // the joined flush and exactly one more
+      await drainConsoleTime(5_000);
+      expect(record).toHaveBeenCalledTimes(3);
+    } finally { clearInterval(typing); }
   });
 });

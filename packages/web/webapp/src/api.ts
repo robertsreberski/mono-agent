@@ -10,7 +10,9 @@ import type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabil
 import type { WebCapabilitySetupSnapshot } from "./types.js";
 import { normalizeBrowserCosts } from "../../src/cost-wire.js";
 import { parseProviderUsageSnapshot, parseProviderUsageHistory, parseUsageHistoryRange, type UsageHistoryRange } from "@mono-agent/contracts/provider-usage";
-import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeReport, WebConsoleTimeTracking } from "../../src/contracts.js";
+import type {
+  WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking,
+} from "../../src/contracts.js";
 import type { PatchWebConsoleAppearance, WebConsoleIdentity, WebCompactionPreview, WebThreadUsage, WebUsageSlice, WebUsageAnalytics } from "../../src/contracts.js";
 import type { TagSummary, TagColor, ProjectColor } from "./types";
 import type {
@@ -453,6 +455,21 @@ export function parseConsoleTimeTracking(value: unknown): WebConsoleTimeTracking
   return t as unknown as WebConsoleTimeTracking;
 }
 
+const consoleTimeDeviceName = (v: unknown) => typeof v === "string" && [...v].length >= 1 && [...v].length <= 40;
+const consoleTimeDeviceId = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+
+/** This browser profile's device answer; `device` is null at the console's device limit. */
+export function parseConsoleTimeDevice(value: unknown): WebConsoleTimeDeviceResponse {
+  const fail = (): never => { throw new Error("Invalid console time device response."); };
+  const outer = recordOf(value);
+  if (!outer || Object.keys(outer).some(key => key !== "device" && key !== "tracking")) return fail();
+  const tracking = parseConsoleTimeTracking({ tracking: outer.tracking });
+  if (outer.device === null) return { device: null, tracking };
+  const device = recordOf(outer.device);
+  if (!device || !consoleTimeDeviceId(device.deviceId) || !consoleTimeDeviceName(device.name)) fail();
+  return { device: { deviceId: device!.deviceId as number, name: device!.name as string }, tracking };
+}
+
 /**
  * Shape check of the bounded console time report: every field the screen
  * renders is checked here, so a malformed answer is an error, never a crash.
@@ -478,6 +495,8 @@ export function parseConsoleTimeReport(value: unknown): WebConsoleTimeReport {
   for (const day of days) if (!dateText(day.date) || !seconds(day.seconds) || !seconds(day.conversationSeconds) || !optionalSeconds(day.otherSeconds)) fail();
   for (const row of list(r.agents, 50)) if (!id(row.sourceId) || !text(row.label) || !seconds(row.seconds) || !seconds(row.unassignedSeconds)) fail();
   for (const row of list(r.projects, 50)) if (!id(row.projectId) || !id(row.sourceId) || !text(row.name) || !seconds(row.seconds)) fail();
+  for (const row of list(r.devices, 20)) if (!consoleTimeDeviceId(row.deviceId) || !consoleTimeDeviceName(row.name) || !seconds(row.seconds)) fail();
+  if (!seconds(r.unattributedDeviceSeconds)) fail();
   for (const row of list(r.conversations, 100)) {
     if (!id(row.threadId) || !id(row.sourceId) || !(row.projectId === null || id(row.projectId)) || !text(row.title)
       || typeof row.archived !== "boolean" || !seconds(row.seconds)) fail();
@@ -490,7 +509,7 @@ export function parseConsoleTimeReport(value: unknown): WebConsoleTimeReport {
   if (!scopeValid) fail();
   const omitted = recordOf(r.omitted);
   const omittedRow = (v: unknown) => { const row = recordOf(v); return row !== null && seconds(row.count) && seconds(row.seconds); };
-  if (!omitted || !omittedRow(omitted.agents) || !omittedRow(omitted.projects) || !omittedRow(omitted.conversations)) fail();
+  if (!omitted || !omittedRow(omitted.agents) || !omittedRow(omitted.projects) || !omittedRow(omitted.conversations) || !omittedRow(omitted.devices)) fail();
   return value as WebConsoleTimeReport;
 }
 
@@ -1118,6 +1137,11 @@ export const api = {
     method: "POST", body: JSON.stringify(activity), keepalive,
     headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store",
   }).then(parseConsoleTimeTracking),
+  /** Look up (registering) or rename this browser profile. The key is sent only in this body. */
+  consoleTimeDevice: (input: WebConsoleTimeDeviceRequest) => request<unknown>("/api/v1/console/time/device", {
+    method: "POST", body: JSON.stringify(input),
+    headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store",
+  }).then(parseConsoleTimeDevice),
   consoleTimeReport: (query: Readonly<Record<string, string>>, signal?: AbortSignal) => request<unknown>(`/api/v1/console/time/report?${new URLSearchParams(query)}`, {
     headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store", ...(signal ? { signal } : {}),
   }).then(parseConsoleTimeReport),

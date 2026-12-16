@@ -2,9 +2,13 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 
 import type { WebConsoleTimeReport, WebConsoleTimeTracking } from "../../../../src/contracts";
-import { civilDate, civilDay, CONSOLE_TIME_MAX_DAYS, formatConsoleDuration, localDate, plainConsoleLabel } from "../../../../src/console-time";
+import {
+  civilDate, civilDay, CONSOLE_TIME_DEVICE_NAME_MAX, CONSOLE_TIME_MAX_DAYS, formatConsoleDuration, localDate, normalizeConsoleTimeDeviceName, plainConsoleLabel,
+} from "../../../../src/console-time";
 import { api } from "../../api";
-import { changeConsoleTimeTracking, drainConsoleTime, refreshConsoleTimeTracking, useConsoleTimeTrackingStatus } from "../../console-time-tracker";
+import {
+  changeConsoleTimeTracking, drainConsoleTime, refreshConsoleTimeTracking, renameConsoleTimeDevice, useConsoleTimeTrackingStatus, type ConsoleTimeThisDevice,
+} from "../../console-time-tracker";
 import { serverNow } from "../../server-clock";
 import "./time-tracking.css";
 
@@ -39,11 +43,13 @@ export function TimeTrackingScreen({ onOpenConversation, offline = false }: {
   readonly onOpenConversation: (id: string) => void;
   readonly offline?: boolean;
 }) {
-  const { tracking, failed } = useConsoleTimeTrackingStatus();
+  const { tracking, failed, device } = useConsoleTimeTrackingStatus();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  // A rename relabels earlier time too: the open report is fetched again, keeping its range and scope.
+  const [renamed, setRenamed] = useState(0);
   // Read on open and again whenever the connection comes back.
   useEffect(() => { void refreshConsoleTimeTracking(true); }, [offline]);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -72,11 +78,13 @@ export function TimeTrackingScreen({ onOpenConversation, offline = false }: {
   if (tracking === null) return <p className="settings-row-note">Loading time tracking…</p>;
   return <div className="time-tracking">
     <TrackingControls tracking={tracking} timeZone={timeZone} busy={busy} act={act} />
+    {tracking.state !== "off" && <ThisBrowser device={device} paused={tracking.state === "paused"} onRenamed={() => setRenamed(value => value + 1)} />}
     <p className="settings-field-note time-tracking-feedback" role="status">{status}</p>
     {error && <p className="settings-notice" role="alert">{error}</p>}
     {!error && failed && <p className="settings-notice" role="alert">Couldn’t confirm the current state; it may be out of date.{" "}
       <button type="button" className="time-report-link" onClick={() => void refreshConsoleTimeTracking(true)}>Retry</button></p>}
-    {(tracking.state !== "off" || tracking.hasHistory) && <TimeReport key={revision} timeZone={timeZone} tracking={tracking} onOpenConversation={onOpenConversation} />}
+    {(tracking.state !== "off" || tracking.hasHistory) && <TimeReport key={revision} timeZone={timeZone} tracking={tracking} renamed={renamed}
+      thisDeviceId={device.status === "named" ? device.deviceId : null} onOpenConversation={onOpenConversation} />}
   </div>;
 }
 
@@ -92,8 +100,8 @@ function TrackingControls({ tracking, timeZone, busy, act }: {
     : state === "paused" ? `Paused since ${sinceLabel(tracking.since, timeZone)}. Nothing is recorded; history stays readable.`
     : "Nothing is recorded until you turn it on.";
   const dialog = confirm === "clear"
-    ? { title: "Delete time history?", body: `Deletes all recorded console time on the console host, for every device. Tracking stays ${state === "off" ? "off" : state}.`, action: "Delete history" }
-    : { title: "Turn off and delete history?", body: "Stops time tracking for every device using this console and deletes all recorded console time on the console host.", action: "Turn off and delete" };
+    ? { title: "Delete time history?", body: `Deletes all recorded console time and every device name on the console host, for every device. Tracking stays ${state === "off" ? "off" : state}.`, action: "Delete history" }
+    : { title: "Turn off and delete history?", body: "Stops time tracking for every device using this console and deletes all recorded console time and device names on the console host. Each browser forgets its device key.", action: "Turn off and delete" };
   return <section className="settings-page-section time-tracking-controls" aria-label="Time tracking status">
     <div className="settings-group">
       <div className="settings-row">
@@ -126,16 +134,61 @@ function TrackingControls({ tracking, timeZone, busy, act }: {
       <ul>
         <li>Estimated active time: a console window is visible and focused, and you clicked, typed, scrolled or touched it within the last 2 minutes. Reading counts until then.</li>
         <li>Time with a conversation on screen counts toward that conversation. Everything else (dashboard, projects, settings) is other console time. Agent runs, streaming replies, background tabs and notifications never count.</li>
-        <li>This is one record for the whole console, shared by every browser and device that opens it. Tabs or devices in use at the same moment count once. It cannot tell people apart.</li>
-        <li>Stored on the console host for 90 days: which minutes were active and which conversation was on screen. No messages, titles, clicks, keystrokes or device identifiers are stored.</li>
-        <li>Anyone who can open this console, on any device, can see this history. Days follow this browser’s time zone ({timeZone}).</li>
+        <li>This is one record for the whole console, shared by every browser and device that opens it. Tabs or devices in use at the same moment count once in the total. It cannot tell people apart.</li>
+        <li>Each browser profile is a device you can name, such as “Kitchen laptop”. It keeps a random key in this site’s storage, made when tracking is on and removed when it is turned off; nothing is read from the hardware. Another browser, a private window or clearing this site’s data counts as a new device. A device is a browser, not a person.</li>
+        <li>Stored on the console host for 90 days: which minutes were active, which conversation was on screen, and on which named device. Device names are deleted with the history; no messages, titles, clicks or keystrokes are stored.</li>
+        <li>Anyone who can open this console, on any device, can see this history and every device name. Days follow this browser’s time zone ({timeZone}).</li>
       </ul>
     </details>
   </section>;
 }
 
-function TimeReport({ timeZone, tracking, onOpenConversation }: {
-  readonly timeZone: string; readonly tracking: WebConsoleTimeTracking; readonly onOpenConversation: (id: string) => void;
+function ThisBrowser({ device, paused, onRenamed }: { readonly device: ConsoleTimeThisDevice; readonly paused: boolean; readonly onRenamed: () => void }) {
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
+  const named = device.status === "named" ? device : null;
+  const value = draft ?? named?.name ?? "";
+  const normalized = normalizeConsoleTimeDeviceName(value);
+  const invalid = draft !== null && normalized === undefined;
+  const save = async () => {
+    if (named === null || normalized === undefined || saving) return;
+    setSaving(true); setMessage(null);
+    try {
+      const saved = await renameConsoleTimeDevice(normalized);
+      setDraft(null);
+      onRenamed();
+      setMessage({ text: saved === null ? "This console keeps no more devices." : `This browser is now “${saved.name}”, including its earlier time.`, error: false });
+    } catch {
+      setMessage({ text: "The name was not saved. Tracking may have changed on another device; try again.", error: true });
+    } finally { setSaving(false); }
+  };
+  const note = device.status === "unavailable"
+    ? "This browser can’t keep a device key (its site storage is blocked or full), so it has no name. Its time still counts in the total, as unnamed browsers."
+    : device.status === "limit" ? "This console already keeps 64 named devices. This browser’s time still counts, as unnamed browsers, until older devices leave the 90-day history."
+    : device.status === "none" ? (paused ? "This browser gets a device name the next time tracking is on." : "")
+    : device.status === "pending" ? "Preparing this browser’s device name…" : "";
+  return <section className="settings-page-section time-device" aria-labelledby={`${id}-title`}>
+    <h2 id={`${id}-title`} className="time-report-title">This browser</h2>
+    {named === null ? <p className="settings-row-note" role="status">{note}</p> : <form className="time-device-form" onSubmit={event => { event.preventDefault(); void save(); }}>
+      <label className="time-device-label" htmlFor={`${id}-name`}>Device name</label>
+      <div className="time-device-row">
+        <input id={`${id}-name`} className="settings-input" value={value} maxLength={CONSOLE_TIME_DEVICE_NAME_MAX * 2} autoComplete="off" spellCheck={false}
+          aria-invalid={invalid || undefined} aria-describedby={`${id}-help`} onChange={event => { setDraft(event.target.value); setMessage(null); }} />
+        <button type="submit" className="settings-button" disabled={saving || draft === null || normalized === undefined || normalized === named.name}>{saving ? "Saving…" : "Rename"}</button>
+      </div>
+      <p id={`${id}-help`} className={`settings-field-note${invalid ? " is-warning" : ""}`}>
+        {invalid ? `Use 1 to ${String(CONSOLE_TIME_DEVICE_NAME_MAX)} characters, without control characters.` : "Name this browser profile, for example “Kitchen laptop”. Renaming also relabels its earlier time."}
+      </p>
+    </form>}
+    {message && <p className={message.error ? "settings-notice" : "settings-field-note"} role={message.error ? "alert" : "status"}>{message.text}</p>}
+  </section>;
+}
+
+function TimeReport({ timeZone, tracking, renamed, thisDeviceId, onOpenConversation }: {
+  readonly timeZone: string; readonly tracking: WebConsoleTimeTracking; readonly renamed: number; readonly thisDeviceId: number | null;
+  readonly onOpenConversation: (id: string) => void;
 }) {
   const id = useId();
   const today = localDate(serverNow(), timeZone);
@@ -163,11 +216,12 @@ function TimeReport({ timeZone, tracking, onOpenConversation }: {
     timeZone,
     ...(scope.kind === "agent" ? { sourceId: scope.sourceId } : scope.kind === "project" ? { projectId: scope.projectId } : scope.kind === "conversation" ? { threadId: scope.threadId } : {}),
   };
-  const key = query === null ? null : JSON.stringify([query, tracking.state, tracking.epoch ?? null, refresh]);
+  const key = query === null ? null : JSON.stringify([query, tracking.state, tracking.epoch ?? null, refresh, renamed]);
   useEffect(() => {
     if (query === null || key === null) return;
     const controller = new AbortController();
-    setFailure(null); setShowAll(false);
+    // Nothing from an earlier request is shown while this one runs, even for the same range.
+    setLoaded(null); setFailure(null); setShowAll(false);
     void (async () => {
       // Include this browser's buffered minutes; never wait long for them.
       await drainConsoleTime();
@@ -178,7 +232,7 @@ function TimeReport({ timeZone, tracking, onOpenConversation }: {
         // Another device paused, resumed or cleared: read the state, which asks for a fresh report.
         if (next.tracking.state !== tracking.state || (next.tracking.epoch ?? null) !== (tracking.epoch ?? null)) void refreshConsoleTimeTracking(true);
       } catch {
-        if (!controller.signal.aborted) setFailure(key);
+        if (!controller.signal.aborted) { setLoaded(null); setFailure(key); }
       }
     })();
     return () => controller.abort();
@@ -270,7 +324,15 @@ function TimeReport({ timeZone, tracking, onOpenConversation }: {
           rows={report.conversations.slice(0, limit).map(row => ({ key: row.threadId, label: row.title, seconds: row.seconds,
             note: row.archived ? "Archived" : undefined,
             onSelect: () => drill({ kind: "conversation", threadId: row.threadId, title: row.title, parents: crumbs }) }))} />}
-        {!showAll && Math.max(report.agents.length, report.projects.length, report.conversations.length) > 10
+        {report.scope.kind === "console" && (report.devices.length > 0 || report.unattributedDeviceSeconds > 0) && <>
+          <TimeList title="By device" total={report.totals.seconds} omitted={report.omitted.devices}
+            rows={[...report.devices.slice(0, limit).map(row => ({ key: `device-${String(row.deviceId)}`, label: row.name, seconds: row.seconds,
+              note: row.deviceId === thisDeviceId ? "This browser" : undefined })),
+            ...(report.unattributedDeviceSeconds > 0 ? [{ key: "device-unnamed", label: "Unnamed browsers", seconds: report.unattributedDeviceSeconds,
+              note: "No device key: storage blocked, or beyond the device limit" }] : [])]} />
+          <p className="settings-field-note time-device-overlap">Devices are browser profiles, not people. Time on two devices at the same moment counts on each, so devices can add up to more than the total.</p>
+        </>}
+        {!showAll && Math.max(report.agents.length, report.projects.length, report.conversations.length, report.devices.length) > 10
           && <button type="button" className="settings-button is-ghost" onClick={() => setShowAll(true)}>Show all rows</button>}
       </>}
     </>}
@@ -279,19 +341,21 @@ function TimeReport({ timeZone, tracking, onOpenConversation }: {
 
 function TimeList({ title, total, rows, omitted }: {
   readonly title: string; readonly total: number;
-  readonly rows: readonly { key: string; label: string; note?: string | undefined; seconds: number; onSelect: () => void }[];
+  readonly rows: readonly { key: string; label: string; note?: string | undefined; seconds: number; onSelect?: () => void }[];
   readonly omitted: { readonly count: number; readonly seconds: number };
 }) {
+  const content = (row: (typeof rows)[number]) => <>
+    <span className="settings-row-copy"><span className="settings-row-title time-report-row-title">{plainConsoleLabel(row.label)}</span>
+      {row.note && <span className="settings-row-note">{plainConsoleLabel(row.note, 60)}</span>}</span>
+    <span className="time-report-share" aria-hidden="true"><span style={{ width: `${String(Math.min(100, Math.max(2, Math.round((row.seconds / Math.max(total, 1)) * 100))))}%` }} /></span>
+    <span className="settings-fact-value time-report-value">{formatConsoleDuration(row.seconds)}</span>
+  </>;
   return <div className="time-report-list">
     <h3 className="dashboard-section-label">{title}</h3>
     <ul className="settings-group">
       {rows.map(row => <li key={row.key}>
-        <button type="button" className="settings-row time-report-row" onClick={row.onSelect}>
-          <span className="settings-row-copy"><span className="settings-row-title time-report-row-title">{plainConsoleLabel(row.label)}</span>
-            {row.note && <span className="settings-row-note">{plainConsoleLabel(row.note, 60)}</span>}</span>
-          <span className="time-report-share" aria-hidden="true"><span style={{ width: `${Math.max(2, Math.round((row.seconds / Math.max(total, 1)) * 100))}%` }} /></span>
-          <span className="settings-fact-value time-report-value">{formatConsoleDuration(row.seconds)}</span>
-        </button>
+        {row.onSelect ? <button type="button" className="settings-row time-report-row" onClick={row.onSelect}>{content(row)}</button>
+          : <div className="settings-row time-report-row is-static">{content(row)}</div>}
       </li>)}
     </ul>
     {omitted.count > 0 && <p className="settings-field-note">{omitted.count} more not listed · {formatConsoleDuration(omitted.seconds)}</p>}

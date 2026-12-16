@@ -84,6 +84,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/console/time/tracking", "NoBody", "ApiConsoleTimeTracking", [200], "exact"),
   route("POST", "/console/time/tracking", "ApiConsoleTimeTrackingChange", "ApiConsoleTimeTracking", [200], "exact"),
   route("POST", "/console/time/activity", "ApiConsoleTimeActivity", "ApiConsoleTimeTracking", [200], "exact"),
+  route("POST", "/console/time/device", "ApiConsoleTimeDeviceRequest", "ApiConsoleTimeDevice", [200], "exact"),
   route("GET", "/console/time/report", "NoBody", "ApiConsoleTimeReport", [200], "exact", { queryType: "ApiConsoleTimeQuery" }),
   route("GET", "/host/update", "NoBody", "ApiHostUpdate", [200], "claimed"),
   route("POST", "/host/update/check", "ApiEmpty", "ApiHostUpdateCheck", [200], "exact"),

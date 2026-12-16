@@ -25,7 +25,9 @@ const report: WebConsoleTimeReport = {
   agents: [{ sourceId: "atlas", label: "Atlas", seconds: 4_200, unassignedSeconds: 600 }],
   projects: [{ projectId: "project-garden", sourceId: "atlas", name: "Garden plans", seconds: 3_600 }],
   conversations: [{ threadId: "thread-seed", sourceId: "atlas", projectId: "project-garden", title: "Seed order\u001b[2J for Morgan\u202e", archived: false, seconds: 3_600 }],
-  omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 2, seconds: 600 } },
+  devices: [{ deviceId: 2, name: "Kitchen\u001b]0;pwned\u0007 laptop", seconds: 3_000 }, { deviceId: 1, name: "Browser 1", seconds: 3_000 }],
+  unattributedDeviceSeconds: 300,
+  omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 2, seconds: 600 }, devices: { count: 0, seconds: 0 } },
 };
 
 describe("mono-agent web time", () => {
@@ -45,6 +47,11 @@ describe("mono-agent web time", () => {
     expect(stdout.text()).toContain("Seed order [2J for Morgan (Atlas)");
     expect(stdout.text()).not.toMatch(/[\u001b\u202e]/u);
     expect(stdout.text()).toContain("10m  2 more");
+    // Devices are browser profiles; overlapping use counts on each. Names are plain text in the terminal.
+    expect(stdout.text()).toContain("By device (browser profiles; overlapping use counts on each)");
+    expect(stdout.text()).toMatch(/50m {2}Kitchen \]0;pwned laptop\n/u);
+    expect(stdout.text()).toMatch(/5m {2}Unnamed browsers \(no device key\)/u);
+    expect(stdout.text()).not.toMatch(/[\u0007]/u);
     const json = capture();
     expect(await runWebCommand({ positionals: ["time"], env: {}, json: true }, { platform, homeDir: home, stdout: json, stderr: capture(), inspectConsoleTime, timeZone: "UTC", now: () => Date.parse("2026-11-02T00:30:00Z") })).toBe(0);
     expect(JSON.parse(json.text())).toEqual({ ok: true, action: "time", report });

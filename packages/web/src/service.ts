@@ -7,7 +7,7 @@ import { SETTINGS_V2_FIELDS, type SettingsV2Group, type SettingsV2PreviewInput }
 import type { ManagedSettingsStatus, SettingsEligibility, SettingsRestoreReview, SettingsSaveRequest, SettingsV2RestoreReview, SettingsV2SaveRequest, WebManagedSettingsController } from "./managed-settings.js";
 import { AGENT_SETTINGS_ERRORS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsPreviewInput, type AgentSettingsSaveInput } from "@mono-agent/channel-operator/client";
 import type { StoredWebConsoleAppearance } from "./console-appearance.js";
-import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeReport, WebConsoleTimeTracking, WebUsageAnalyticsQuery } from "./contracts.js";
+import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking, WebUsageAnalyticsQuery } from "./contracts.js";
 import { parseCredentialRequest, parseCredentialSaveRequest, type CredentialRequest, type CredentialSaveRequest } from "@mono-agent/channel-operator/client";
 import { parseCapabilityActionInput, parseCapabilityActionSaveInput, type CapabilityActionInput, type CapabilityActionSaveInput } from "@mono-agent/channel-operator/client";
 import type { CapabilitySetupSnapshot } from "@mono-agent/channel-operator/client";
@@ -3749,6 +3749,10 @@ export class WebService {
 
   recordConsoleTime(activity: WebConsoleTimeActivity): WebConsoleTimeTracking {
     return this.store.recordConsoleTime(activity);
+  }
+
+  consoleTimeDevice(request: WebConsoleTimeDeviceRequest): WebConsoleTimeDeviceResponse {
+    return this.store.consoleTimeDevice(request);
   }
 
   consoleTimeReport(query: unknown): WebConsoleTimeReport {

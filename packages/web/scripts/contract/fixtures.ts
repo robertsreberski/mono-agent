@@ -139,7 +139,9 @@ export const FIXTURES = [
   fixture("console-appearance-input", "ApiConsoleAppearance", { name: "Garden", theme: "ocean", monogram: "G" }),
   fixture("console-time-tracking", "ApiConsoleTimeTracking", { tracking: consoleTimeTracking }),
   fixture("console-time-tracking-change", "ApiConsoleTimeTrackingChange", { action: "clear", confirmed: true }),
-  fixture("console-time-activity", "ApiConsoleTimeActivity", { epoch: consoleTimeTracking.epoch, segments: [
+  fixture("console-time-device-request", "ApiConsoleTimeDeviceRequest", { epoch: consoleTimeTracking.epoch!, device: "0123456789abcdef0123456789abcdef", name: "Kitchen laptop" }),
+  fixture("console-time-device", "ApiConsoleTimeDevice", { device: { deviceId: 2, name: "Kitchen laptop" }, tracking: consoleTimeTracking }),
+  fixture("console-time-activity", "ApiConsoleTimeActivity", { epoch: consoleTimeTracking.epoch, device: "0123456789abcdef0123456789abcdef", segments: [
     { start: Date.parse("2030-01-02T11:00:00.000Z"), end: Date.parse("2030-01-02T11:01:00.000Z"), threadId: thread.id },
     { start: Date.parse("2030-01-02T11:01:00.000Z"), end: Date.parse("2030-01-02T11:01:30.000Z") },
   ] }),
@@ -151,7 +153,8 @@ export const FIXTURES = [
     days: [{ date: "2030-01-02", start: "2030-01-02T00:00:00.000Z", end: "2030-01-03T00:00:00.000Z", seconds: 90, conversationSeconds: 60, otherSeconds: 30 }],
     agents: [{ sourceId: thread.sourceId, label: "Example agent", seconds: 60, unassignedSeconds: 60 }], projects: [],
     conversations: [{ threadId: thread.id, sourceId: thread.sourceId, projectId: null, title: thread.title, archived: false, seconds: 60 }],
-    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } } }),
+    devices: [{ deviceId: 2, name: "Kitchen laptop", seconds: 75 }, { deviceId: 1, name: "Browser 1", seconds: 30 }], unattributedDeviceSeconds: 0,
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 }, devices: { count: 0, seconds: 0 } } }),
   fixture("console-appearance-read", "ApiConsoleIdentity", { hostName: "fictional", displayName: "Garden", theme: "ocean",
     iconVersion: "0123456789abcdef", appearance: { name: "Garden", theme: "ocean", monogram: "G" } }),
   fixture("credentials-extended-status", "ApiCredentials", { version: 1, process: { pid: 42, startedAt: at }, fence: "12345678-1234-1234-1234-123456789012", cards: [

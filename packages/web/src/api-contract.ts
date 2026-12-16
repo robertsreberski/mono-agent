@@ -16,6 +16,8 @@ export interface WebApiDtos {
   readonly ApiConsoleTimeTracking: W.WebConsoleTimeTrackingResponse;
   readonly ApiConsoleTimeTrackingChange: W.WebConsoleTimeTrackingChange;
   readonly ApiConsoleTimeActivity: W.WebConsoleTimeActivity;
+  readonly ApiConsoleTimeDeviceRequest: W.WebConsoleTimeDeviceRequest;
+  readonly ApiConsoleTimeDevice: W.WebConsoleTimeDeviceResponse;
   readonly ApiConsoleTimeReport: W.WebConsoleTimeReport;
   readonly ApiConsoleTimeQuery: W.WebConsoleTimeQuery;
   readonly ApiBootstrap: W.WebBootstrap;

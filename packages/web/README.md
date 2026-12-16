@@ -293,12 +293,30 @@ screen (its loaded or cached detail, not merely the selection: Settings, a phone
 list and a loading or failed conversation are other time; hidden tabs record
 nothing) is that conversation's; the rest is other console time.
 
-State and history are console-wide on the console host, not per person or device:
-every browser and device that can open the console shares them and can read the
-report. Activity is stored in `state.sqlite` as UTC minute rows with a 12-bit mask
+State and history are console-wide on the console host, not per person: every
+browser and device that can open the console shares them and can read the
+report, device names included. Activity is stored in `state.sqlite` as UTC minute rows with a 12-bit mask
 of 5-second slots (`console_time_minutes`) plus disjoint per-conversation slots
 (`console_time_threads`, cascading with the conversation; deleted conversations
-become other time). No titles, content, inputs or device identifiers are stored.
+become other time). No titles, content or inputs are stored.
+
+**Named devices.** A browser profile is a device. Once tracking is on,
+`webapp/src/console-time-device.ts` creates a random 128-bit key in
+`localStorage` (`mono-agent.web.console-time-device`) under a Web Lock, so tabs
+starting together converge on one key; it is removed whenever the browser sees
+tracking off and is never derived from hardware or headers. The key travels
+only in the bodies of `POST /api/v1/console/time/activity` and
+`POST /api/v1/console/time/device` (look up, registering as **Browser N**, or
+rename; epoch-fenced, on or paused). The host keeps a SHA-256 of
+`salt:key` (`console_time_devices`; the salt lives in the tracking setting,
+survives pause and resume and rotates on delete) and each device's own slot
+union per minute (`console_time_device_minutes`; device 0 is a browser without a
+key, or beyond 64 devices). Names are NFC, 1–40 characters, without control or
+format characters; flushes never carry names, so a stale tab cannot overwrite a
+rename. Console-scope reports list `devices` (cap 20, with `omitted.devices`) and
+`unattributedDeviceSeconds`; devices overlap, so they can sum to more than the
+total, and no per-device conversation split is inferred. Delete and turn-off
+remove every device; the prune forgets devices with no retained time.
 Overlapping tabs and devices are a bitwise union, and the first conversation to
 report a slot claims it for good (`console_time_minutes.claimed`), so
 conversations plus other time always equal the total, a retry cannot hand a
@@ -2121,8 +2139,9 @@ ledger; postconditions check the required effects.
 
 ### Console time (schema 51)
 
-Migration 51 only creates `console_time_minutes` (with its `claimed` mask), `console_time_threads` and
-`console_time_threads_by_thread`; nothing is recorded until the owner opts in.
+Migration 51 only creates `console_time_minutes` (with its `claimed` mask), `console_time_threads`,
+`console_time_threads_by_thread`, `console_time_devices` and
+`console_time_device_minutes`; nothing is recorded until the owner opts in.
 Postconditions check the exact DDL, index and cascade. An older binary refuses
 schema 51; roll back by restoring a stopped pre-upgrade backup. `web reset --all
 --yes` removes the history with `state.sqlite`. `src/console-time.ts` holds the
@@ -2564,6 +2583,7 @@ WebConsoleAppearance
 WebConsoleError
 WebConsoleIdentity
 WebConsoleStartupMode
+WebConsoleTimeDevice
 WebConsoleTimeQuery
 WebConsoleTimeReport
 WebConsoleTimeScope

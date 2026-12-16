@@ -4887,7 +4887,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8262-8294-src_api-contract.ts-8236-8295-src_api-contract.ts-8221-8295-src_api-contract.ts-8219-8297-src_api-contract.ts-8187-8298-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8398-8430-src_api-contract.ts-8372-8431-src_api-contract.ts-8357-8431-src_api-contract.ts-8355-8433-src_api-contract.ts-8323-8434-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
         }
       },
       "required": [
@@ -5037,6 +5037,12 @@
     "ApiConsoleTimeActivity": {
       "$ref": "#/definitions/WebConsoleTimeActivity"
     },
+    "ApiConsoleTimeDevice": {
+      "$ref": "#/definitions/WebConsoleTimeDeviceResponse"
+    },
+    "ApiConsoleTimeDeviceRequest": {
+      "$ref": "#/definitions/WebConsoleTimeDeviceRequest"
+    },
     "ApiConsoleTimeQuery": {
       "$ref": "#/definitions/WebConsoleTimeQuery"
     },
@@ -5143,7 +5149,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6519-6549-src_api-contract.ts-6494-6550-src_api-contract.ts-6462-6551-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6655-6685-src_api-contract.ts-6630-6686-src_api-contract.ts-6598-6687-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5167,7 +5173,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6423-6460-src_api-contract.ts-6398-6461-src_api-contract.ts-6369-6462-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6559-6596-src_api-contract.ts-6534-6597-src_api-contract.ts-6505-6598-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5490,7 +5496,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8454-8483-src_api-contract.ts-8428-8484-src_api-contract.ts-8413-8484-src_api-contract.ts-8411-8486-src_api-contract.ts-8383-8487-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8590-8619-src_api-contract.ts-8564-8620-src_api-contract.ts-8549-8620-src_api-contract.ts-8547-8622-src_api-contract.ts-8519-8623-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
         }
       },
       "required": [
@@ -6080,7 +6086,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7750-7794-src_api-contract.ts-7724-7795-src_api-contract.ts-7709-7795-src_api-contract.ts-7707-7797-src_api-contract.ts-7683-7798-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7886-7930-src_api-contract.ts-7860-7931-src_api-contract.ts-7845-7931-src_api-contract.ts-7843-7933-src_api-contract.ts-7819-7934-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
         }
       },
       "required": [
@@ -7467,7 +7473,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7750-7794-src_api-contract.ts-7724-7795-src_api-contract.ts-7709-7795-src_api-contract.ts-7707-7797-src_api-contract.ts-7683-7798-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-7886-7930-src_api-contract.ts-7860-7931-src_api-contract.ts-7845-7931-src_api-contract.ts-7843-7933-src_api-contract.ts-7819-7934-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
       "anyOf": [
         {
           "type": "object",
@@ -7622,7 +7628,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8262-8294-src_api-contract.ts-8236-8295-src_api-contract.ts-8221-8295-src_api-contract.ts-8219-8297-src_api-contract.ts-8187-8298-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8398-8430-src_api-contract.ts-8372-8431-src_api-contract.ts-8357-8431-src_api-contract.ts-8355-8433-src_api-contract.ts-8323-8434-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7670,7 +7676,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8454-8483-src_api-contract.ts-8428-8484-src_api-contract.ts-8413-8484-src_api-contract.ts-8411-8486-src_api-contract.ts-8383-8487-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8590-8619-src_api-contract.ts-8564-8620-src_api-contract.ts-8549-8620-src_api-contract.ts-8547-8622-src_api-contract.ts-8519-8623-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
       "type": "object",
       "properties": {
         "type": {
@@ -14401,6 +14407,10 @@
         "epoch": {
           "type": "string"
         },
+        "device": {
+          "type": "string",
+          "description": "This browser profile's random device key (32 lowercase hex); absent when it cannot keep one."
+        },
         "segments": {
           "type": "array",
           "items": {
@@ -14413,6 +14423,67 @@
         "segments"
       ],
       "additionalProperties": false
+    },
+    "WebConsoleTimeDevice": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "number",
+          "description": "Opaque per-console number; not the browser's key."
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "WebConsoleTimeDeviceRequest": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "device": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "device"
+      ],
+      "additionalProperties": false,
+      "description": "Look up (registering with a default name) or rename this browser profile, under the current epoch."
+    },
+    "WebConsoleTimeDeviceResponse": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebConsoleTimeDevice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tracking": {
+          "$ref": "#/definitions/WebConsoleTimeTracking"
+        }
+      },
+      "required": [
+        "device",
+        "tracking"
+      ],
+      "additionalProperties": false,
+      "description": "`device` is null when the console already keeps the maximum number of devices."
     },
     "WebConsoleTimeOmitted": {
       "type": "object",
@@ -14672,6 +14743,35 @@
             "additionalProperties": false
           }
         },
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "seconds": {
+                "type": "number"
+              },
+              "deviceId": {
+                "type": "number",
+                "description": "Opaque per-console number; not the browser's key."
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deviceId",
+              "name",
+              "seconds"
+            ]
+          },
+          "description": "Console scope only (empty otherwise): each named browser profile's own active time, counted once across its tabs and retries. Profiles used at the same moment each count it, so these can add up to more than the total."
+        },
+        "unattributedDeviceSeconds": {
+          "type": "number",
+          "description": "Console scope only: time from browsers that could not keep a device key, or beyond the device limit."
+        },
         "omitted": {
           "type": "object",
           "properties": {
@@ -14683,12 +14783,16 @@
             },
             "conversations": {
               "$ref": "#/definitions/WebConsoleTimeOmitted"
+            },
+            "devices": {
+              "$ref": "#/definitions/WebConsoleTimeOmitted"
             }
           },
           "required": [
             "agents",
             "projects",
-            "conversations"
+            "conversations",
+            "devices"
           ],
           "additionalProperties": false,
           "description": "Rows beyond the list caps, with their exact total."
@@ -14712,6 +14816,8 @@
         "agents",
         "projects",
         "conversations",
+        "devices",
+        "unattributedDeviceSeconds",
         "omitted"
       ],
       "additionalProperties": false
@@ -14843,7 +14949,7 @@
         "on",
         "paused"
       ],
-      "description": "Opt-in console time tracking. Console-wide on the console host, never per person: every browser and device that reaches the console shares one state and one history. `epoch` fences buffered activity across pause, resume and clear; `serverTime` lets a browser stamp activity on the server's clock."
+      "description": "Opt-in console time tracking. Console-wide on the console host, never per person: every browser and device that reaches the console shares one state and one history. `epoch` fences buffered activity across pause, resume and clear; `serverTime` lets a browser stamp activity on the server's clock. Browser profiles may be named devices (a random key kept in that profile's site storage); a device is a browser profile, never a person."
     },
     "WebConsoleTimeTracking": {
       "type": "object",
@@ -15167,7 +15273,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6423-6460-src_api-contract.ts-6398-6461-src_api-contract.ts-6369-6462-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6559-6596-src_api-contract.ts-6534-6597-src_api-contract.ts-6505-6598-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
       "anyOf": [
         {
           "type": "object",
@@ -15218,7 +15324,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6519-6549-src_api-contract.ts-6494-6550-src_api-contract.ts-6462-6551-src_api-contract.ts-495-12917-src_api-contract.ts-0-12918>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6655-6685-src_api-contract.ts-6630-6686-src_api-contract.ts-6598-6687-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
       "anyOf": [
         {
           "type": "object",

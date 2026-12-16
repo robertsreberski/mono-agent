@@ -1,7 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 
-import type { WebConsoleTimeAction, WebConsoleTimeTracking } from "../../src/contracts";
+import type { WebConsoleTimeAction, WebConsoleTimeDevice, WebConsoleTimeTracking } from "../../src/contracts";
 import { api, ApiError } from "./api";
+import { ensureConsoleTimeDeviceKey, forgetConsoleTimeDeviceKey, readConsoleTimeDeviceKey } from "./console-time-device";
 import { ConsoleTimeRecorder, type ConsoleTimeClock } from "./console-time-recorder";
 import { serverNow } from "./server-clock";
 
@@ -24,16 +25,32 @@ const REFRESH_MIN_MS = 60_000;
 const BACKOFF_MS = [15_000, 60_000, 300_000] as const;
 const INPUT_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
 
+/** This browser profile as a named device. */
+export type ConsoleTimeThisDevice =
+  /** Tracking is off, or paused before this browser ever had a key. */
+  | { readonly status: "none" }
+  | { readonly status: "pending" }
+  | ({ readonly status: "named" } & WebConsoleTimeDevice)
+  /** Site storage is blocked: this browser's time counts, unattributed. */
+  | { readonly status: "unavailable" }
+  /** The console already keeps the maximum number of devices. */
+  | { readonly status: "limit" };
+
 export interface ConsoleTimeTrackingStatus {
   /** The last authoritative state, or null before the first answer. */
   readonly tracking: WebConsoleTimeTracking | null;
   /** The latest read failed; the state shown (if any) may be out of date. */
   readonly failed: boolean;
+  readonly device: ConsoleTimeThisDevice;
 }
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
-let status: ConsoleTimeTrackingStatus = { tracking: null, failed: false };
+let status: ConsoleTimeTrackingStatus = { tracking: null, failed: false, device: { status: "none" } };
+/** Device answers apply only for the newest lookup or rename. */
+let deviceSeq = 0;
+/** The epoch this browser's device was last resolved under. */
+let deviceEpoch: string | null = null;
 let requestSeq = 0;
 let appliedSeq = 0;
 /** Changes whenever an owner action starts or ends; observations from across it are dropped. */
@@ -61,11 +78,80 @@ function apply(next: WebConsoleTimeTracking): void {
   stale = false;
   refreshFailures = 0;
   refreshRetryAt = 0;
-  status = { tracking: next, failed: false };
+  status = { ...status, tracking: next, failed: false };
   const epoch = next.state === "on" ? next.epoch ?? null : null;
   if (epoch !== recorder.epoch) { failures = 0; retryAt = 0; }
   recorder.setEpoch(epoch);
+  syncDevice(next);
   notify();
+}
+
+function setDevice(seq: number, device: ConsoleTimeThisDevice): void {
+  if (seq !== deviceSeq) return;
+  status = { ...status, device };
+  notify();
+}
+
+/**
+ * Keep this browser's device in step with the state: no key while off (an
+ * existing one is forgotten), a key created once tracking is on, and its
+ * current name looked up once per epoch.
+ */
+function syncDevice(next: WebConsoleTimeTracking): void {
+  if (next.state === "off" || next.epoch === undefined) {
+    deviceSeq += 1;
+    deviceEpoch = null;
+    forgetConsoleTimeDeviceKey();
+    if (status.device.status !== "none") status = { ...status, device: { status: "none" } };
+    return;
+  }
+  if (deviceEpoch === next.epoch) return; // resolved, or a lookup is in flight
+  deviceEpoch = next.epoch;
+  const seq = ++deviceSeq;
+  const epoch = next.epoch;
+  const create = next.state === "on";
+  if (status.device.status === "none") status = { ...status, device: { status: "pending" } };
+  void (async () => {
+    const stored = create ? await ensureConsoleTimeDeviceKey() : readConsoleTimeDeviceKey();
+    if (stored === null && !create) { setDevice(seq, { status: "none" }); return; }
+    if (stored === null || stored === "unavailable") { setDevice(seq, { status: "unavailable" }); return; }
+    try {
+      const answer = await api.consoleTimeDevice({ epoch, device: stored });
+      setDevice(seq, answer.device === null ? { status: "limit" } : { status: "named", ...answer.device });
+    } catch {
+      // Unknown for now: the next state answer under this epoch asks again.
+      if (seq === deviceSeq) deviceEpoch = null;
+    }
+  })();
+}
+
+/** The key sent with activity: read at each flush, so every tab converges on the stored one. */
+function deviceKeyForActivity(): string | undefined {
+  const key = readConsoleTimeDeviceKey();
+  return typeof key === "string" && key !== "unavailable" ? key : undefined;
+}
+
+/**
+ * Rename this browser profile for all its retained time. Fenced by the
+ * current epoch on the service; a lookup answer still in flight cannot
+ * overwrite the new name here.
+ */
+export async function renameConsoleTimeDevice(name: string): Promise<WebConsoleTimeDevice | null> {
+  const tracking = status.tracking;
+  const key = deviceKeyForActivity();
+  if (tracking === null || tracking.state === "off" || tracking.epoch === undefined || key === undefined) {
+    throw new Error("This browser has no device to rename.");
+  }
+  const seq = ++deviceSeq;
+  try {
+    const answer = await api.consoleTimeDevice({ epoch: tracking.epoch, device: key, name });
+    setDevice(seq, answer.device === null ? { status: "limit" } : { status: "named", ...answer.device });
+    return answer.device;
+  } catch (error) {
+    if (seq === deviceSeq) deviceEpoch = null;
+    if (error instanceof ApiError && error.status === 409) void refreshConsoleTimeTracking(true);
+    throw error;
+  }
 }
 
 interface Ticket { readonly seq: number; readonly generation: number }
@@ -128,7 +214,9 @@ export async function flushConsoleTime(options: { readonly keepalive?: boolean }
   const ticket = observe();
   const run = (async (): Promise<FlushOutcome> => {
     try {
-      adoptObservation(await api.recordConsoleTime({ epoch: batch.epoch, segments: batch.segments }, options.keepalive === true), ticket);
+      const device = deviceKeyForActivity();
+      adoptObservation(await api.recordConsoleTime({ epoch: batch.epoch, ...(device === undefined ? {} : { device }), segments: batch.segments },
+        options.keepalive === true), ticket);
       if (batch.epoch === recorder.epoch) { failures = 0; retryAt = 0; }
       return "sent";
     } catch (error) {
@@ -159,17 +247,17 @@ export async function flushConsoleTime(options: { readonly keepalive?: boolean }
 }
 
 /**
- * Send everything captured up to now, including the open stretch and time
- * captured while an earlier flush was in flight, within `deadlineMs`.
+ * Send what was captured up to this call, within `deadlineMs`: join a flush
+ * already in flight, then send once more for the time captured meanwhile
+ * (the open stretch included). At most one new request, so activity that
+ * continues during the round trip never makes it repeat.
  */
 export async function drainConsoleTime(deadlineMs = DRAIN_DEADLINE_MS): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, deadlineMs); });
   const work = (async () => {
-    for (let round = 0; round < 8 && recorder.hasActivity; round += 1) {
-      const outcome = await flushConsoleTime();
-      if (outcome !== "sent" && outcome !== "joined") return;
-    }
+    if (inflight !== null) await inflight;
+    if (recorder.hasActivity) await flushConsoleTime();
   })();
   try { await Promise.race([work, deadline]); } finally { clearTimeout(timer); }
 }
@@ -274,7 +362,9 @@ export function useConsoleTimeRecorder(threadId: string | null, connected: boole
 
 /** Test seam: fresh module state with an injected clock. */
 export function resetConsoleTimeTracker(nextClock?: ConsoleTimeClock): void {
-  status = { tracking: null, failed: false };
+  status = { tracking: null, failed: false, device: { status: "none" } };
+  deviceSeq = 0;
+  deviceEpoch = null;
   requestSeq = 0;
   appliedSeq = 0;
   actionGeneration = 0;

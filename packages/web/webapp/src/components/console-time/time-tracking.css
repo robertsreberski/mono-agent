@@ -51,6 +51,14 @@
 .time-report-list ul { margin: 0; padding: 0; list-style: none; }
 .time-report-list li + li { border-top: 1px solid var(--line); }
 .time-report-row { box-sizing: border-box; width: 100%; gap: var(--settings-space-3); padding-inline: 0; color: inherit; background: transparent; border: 0; border-radius: 0; font: inherit; text-align: left; cursor: pointer; }
+.time-report-row.is-static { cursor: default; }
+@media (hover: hover) { .time-report-row.is-static:hover { background: transparent; } }
+.time-device { display: flex; flex-direction: column; gap: var(--settings-space-2); }
+.time-device-form { display: flex; flex-direction: column; gap: var(--settings-space-1); }
+.time-device-label { color: var(--text-soft); font-size: var(--settings-type-help); font-weight: 600; }
+.time-device-row { display: flex; flex-wrap: wrap; gap: var(--settings-space-2); }
+.time-device-row .settings-input { flex: 1 1 14em; min-width: 0; max-width: 24em; }
+.time-device-overlap { margin: 0; }
 .time-report-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 @media (hover: hover) { .time-report-row:hover { background: var(--surface-hover); } }
 .time-report-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

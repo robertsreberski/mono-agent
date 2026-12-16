@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WebConsoleTimeReport, WebConsoleTimeTracking } from "../../../../src/contracts";
 import { api, parseConsoleTimeReport } from "../../api";
+import { CONSOLE_TIME_DEVICE_STORAGE_KEY } from "../../console-time-device";
 import { consoleTimeRecorderForTest, resetConsoleTimeTracker, useConsoleTimeRecorder } from "../../console-time-tracker";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
 import { capabilityConsoleStore as store } from "../../test/capability-console-store";
@@ -46,6 +47,9 @@ const model = [
     title: `Short note ${String(index + 1)}`, archived: false, perDay: 60 })),
 ] as const;
 const OTHER_PER_DAY = 900;
+/** The fictional service's devices; this browser is device 2. */
+const DEVICES: { deviceId: number; name: string; share: number }[] = [];
+const resetDevices = () => DEVICES.splice(0, DEVICES.length, { deviceId: 2, name: "Kitchen laptop", share: 0.7 }, { deviceId: 1, name: "Pocket phone", share: 0.4 });
 const LIST_CAP = 5;
 const daySeconds = (perDay: number, date: string) => Math.round(perDay * WEEK[Math.floor(Date.parse(`${date}T00:00:00Z`) / 86_400_000) % 7]! / 10 / 5) * 5;
 function report(query: Record<string, string>): WebConsoleTimeReport {
@@ -91,7 +95,12 @@ function report(query: Record<string, string>): WebConsoleTimeReport {
     agents: query.projectId || query.threadId ? [] : group(row => row.sourceId).map(([sourceId, entry]) => ({ sourceId, label: AGENTS[sourceId]!, seconds: entry.seconds, unassignedSeconds: entry.unassigned })),
     projects: query.projectId || query.threadId ? [] : group(row => row.projectId).map(([projectId, entry]) => ({ projectId, sourceId: entry.sourceId, name: PROJECTS[projectId]!, seconds: entry.seconds })),
     conversations: query.threadId ? [] : listed,
-    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: rest.length, seconds: rest.reduce((sum, row) => sum + row.seconds, 0) } },
+    // Two named browser profiles that overlap a little, as a laptop and a phone used together do.
+    devices: consoleScope ? DEVICES.map(device => ({ deviceId: device.deviceId, name: device.name,
+      seconds: dayRows.reduce((sum, day) => sum + Math.round(day.seconds * device.share / 5) * 5, 0) })).sort((a, b) => b.seconds - a.seconds) : [],
+    unattributedDeviceSeconds: 0,
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: rest.length, seconds: rest.reduce((sum, row) => sum + row.seconds, 0) },
+      devices: { count: 0, seconds: 0 } },
   };
 }
 
@@ -101,6 +110,11 @@ async function open(width: number, height: number, state: WebConsoleTimeTracking
   const reads = vi.spyOn(api, "consoleTimeReport").mockImplementation(async (query) => report(query as Record<string, string>));
   serve(tracking(state));
   vi.spyOn(api, "consoleTimeTracking").mockImplementation(async () => serverState);
+  vi.spyOn(api, "consoleTimeDevice").mockImplementation(async (input) => {
+    const device = DEVICES[0]!;
+    if (input.name !== undefined) device.name = input.name;
+    return { device: { deviceId: device.deviceId, name: device.name }, tracking: serverState };
+  });
   return { reads, view: render(<CapabilityBrowserPreview width={width} synthetic initialLeaf="time-tracking" />) };
 }
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -144,17 +158,18 @@ function expectReadableChart() {
   expect(bars.reduce((sum, value) => sum + value, 0)).toBeGreaterThanOrEqual(chart.width * 0.74);
   expect(Math.min(...bars)).toBeGreaterThanOrEqual(2);
 }
-async function frame(name: string, width: number) {
+async function frame(name: string, width: number, anchor?: HTMLElement) {
   await settled();
   expectWithinWidth(width);
   if (!shots) return;
   await commands.parkPointer();
-  document.querySelector<HTMLElement>(".settings-content")!.scrollTop = 0;
+  const content = document.querySelector<HTMLElement>(".settings-content")!;
+  content.scrollTop = anchor === undefined ? 0 : anchor.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop - 16;
   await settled();
   await page.screenshot({ path: `${shots}/console-time-${width}-${name}.png` });
 }
 
-beforeEach(() => resetConsoleTimeTracker());
+beforeEach(() => { resetConsoleTimeTracker(); resetDevices(); localStorage.removeItem(CONSOLE_TIME_DEVICE_STORAGE_KEY); });
 afterEach(() => { cleanup(); Object.assign(store, baselineStore); vi.restoreAllMocks(); });
 
 describe("console time tracking settings", () => {
@@ -165,12 +180,15 @@ describe("console time tracking settings", () => {
     expect(screen.getByText(/cannot tell people apart/u)).toBeVisible();
     expect(screen.queryByRole("button", { name: /Turn off and delete/u })).toBeNull();
     expect(api.consoleTimeReport).not.toHaveBeenCalled();
+    expect(localStorage.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY)).toBeNull(); // no device key before opt-in
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await frame("off-explained", width);
     const enable = vi.spyOn(api, "changeConsoleTimeTracking").mockImplementation(async () => serve(tracking("on")));
     fireEvent.click(screen.getByRole("button", { name: "Turn on time tracking" }));
     await waitFor(() => expect(enable).toHaveBeenCalledWith("enable", false));
     expect(await screen.findByRole("button", { name: "Pause" })).toBeVisible();
+    expect(await screen.findByLabelText("Device name")).toHaveValue("Kitchen laptop");
+    expect(localStorage.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY)).toMatch(/"key":"[0-9a-f]{32}"/u);
   });
 
   it.each([[1440, 1500], [390, 2000]] as const)("shows a populated report with ranges, drill-down and accessible values at %spx", async (width, height) => {
@@ -182,6 +200,13 @@ describe("console time tracking settings", () => {
     await waitFor(() => expect(document.querySelectorAll(".time-report-bar")).toHaveLength(7));
     expect(screen.getByText("Other console time")).toBeVisible();
     expect(screen.getByText(/^7 more not listed · \d+m$/u)).toBeVisible();
+    // By device: both browser profiles, this one marked, with the overlap explained.
+    const devices = within(screen.getByText("By device").parentElement!);
+    expect(devices.getAllByRole("listitem").map(item => item.querySelector(".time-report-row-title")?.textContent)).toEqual(["Kitchen laptop", "Pocket phone"]);
+    expect(devices.getByText("This browser")).toBeVisible();
+    expect(devices.queryByRole("button")).toBeNull(); // no device filter
+    expect(screen.getByText(/devices can add up to more than the total/u)).toBeVisible();
+    expect(screen.getByLabelText("Device name")).toHaveValue("Kitchen laptop");
     for (const scroller of document.querySelectorAll<HTMLElement>(".settings-content")) expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
     expectReadableChart();
     // The figures reconcile: agents and conversation lists add up to the conversation total.
@@ -190,6 +215,7 @@ describe("console time tracking settings", () => {
     expect(weekly.agents.reduce((sum, row) => sum + row.seconds, 0)).toBe(weekly.totals.conversationSeconds);
     expect(weekly.conversations.reduce((sum, row) => sum + row.seconds, 0) + weekly.omitted.conversations.seconds).toBe(weekly.totals.conversationSeconds);
     await frame("report-7-days", width);
+    await frame("devices-7-days", width, screen.getByText("By device").parentElement!);
     fireEvent.click(screen.getByText("Daily values"));
     expect(screen.getByRole("table")).toBeVisible();
     // Drill down: agent → project → conversation, and back through the breadcrumb.
@@ -256,6 +282,21 @@ describe("console time tracking settings", () => {
     expect(document.querySelector(".time-report-totals dd")!.textContent).not.toBe(todayTotal);
   });
 
+  it("shows nothing stale when returning to an earlier range whose new request fails", async () => {
+    const { reads } = await open(1440, 1400);
+    await waitFor(() => expect(document.querySelector(".time-report-totals")).not.toBeNull()); // Today loaded
+    reads.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("radio", { name: "7 days" }));
+    expect(await screen.findByText(/The time report could not be loaded/u)).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "Today" }));
+    await waitFor(() => expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ days: "1" }), expect.anything()));
+    expect(await screen.findByText(/The time report could not be loaded/u)).toBeVisible();
+    expect(document.querySelector(".time-report-totals")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(document.querySelector(".time-report-totals")).not.toBeNull());
+    expect(screen.queryByText(/The time report could not be loaded/u)).toBeNull();
+  });
+
   it("drops a slow answer for an earlier range and refuses a malformed report", async () => {
     const { reads } = await open(1440, 1400);
     await waitFor(() => expect(document.querySelector(".time-report-totals")).not.toBeNull());
@@ -283,7 +324,8 @@ describe("console time tracking settings", () => {
     serve(cleared);
     reads.mockImplementation(async (query) => ({ ...report(query as Record<string, string>), tracking: cleared, totals: { seconds: 0, conversationSeconds: 0, otherSeconds: 0 },
       days: report(query as Record<string, string>).days.map(day => ({ ...day, seconds: 0, conversationSeconds: 0, otherSeconds: 0 })), agents: [], projects: [], conversations: [],
-      omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } } }));
+      devices: [], unattributedDeviceSeconds: 0,
+      omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 }, devices: { count: 0, seconds: 0 } } }));
     const reportsBefore = reads.mock.calls.length, statesBefore = vi.mocked(api.consoleTimeTracking).mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByText("No active time recorded for this range.")).toBeVisible();
@@ -330,6 +372,45 @@ function Recorder({ threadId }: { readonly threadId: string | null }) {
   useConsoleTimeRecorder(threadId, true);
   return <button type="button">Somewhere in the console</button>;
 }
+
+describe("this browser as a named device", () => {
+  it("renames this browser, relabels its earlier time in the report and refuses unusable names", async () => {
+    const { reads } = await open(1440, 1400);
+    const input = await screen.findByLabelText("Device name");
+    await waitFor(() => expect(input).toHaveValue("Kitchen laptop"));
+    await waitFor(() => expect(document.querySelector(".time-report-totals")).not.toBeNull());
+    fireEvent.change(input, { target: { value: "x".repeat(41) } });
+    expect(screen.getByText(/Use 1 to 40 characters/u)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Rename" })).toBeDisabled();
+    fireEvent.change(input, { target: { value: "Bell\u0007" } });
+    expect(screen.getByRole("button", { name: "Rename" })).toBeDisabled();
+    fireEvent.change(input, { target: { value: "  Kitchen   tablet " } });
+    const before = reads.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(api.consoleTimeDevice).toHaveBeenLastCalledWith(expect.objectContaining({ epoch: EPOCH, name: "Kitchen tablet" })));
+    expect(await screen.findByText(/This browser is now “Kitchen tablet”, including its earlier time/u)).toBeVisible();
+    expect(vi.mocked(api.consoleTimeDevice).mock.calls.at(-1)![0].device).toMatch(/^[0-9a-f]{32}$/u);
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(before));
+    const devices = await waitFor(() => within(screen.getByText("By device").parentElement!));
+    await waitFor(() => expect(devices.getByText("Kitchen tablet")).toBeVisible());
+  });
+
+  it("explains a browser that cannot keep a device key and still shows its time as unnamed browsers", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });
+    const { reads } = await open(390, 1600);
+    reads.mockImplementation(async (query) => ({ ...report(query as Record<string, string>), devices: [{ deviceId: 1, name: "Pocket phone", seconds: 600 }],
+      unattributedDeviceSeconds: 1_800 }));
+    expect(await screen.findByText(/can’t keep a device key/u)).toBeVisible();
+    expect(screen.queryByLabelText("Device name")).toBeNull();
+    const devices = within((await screen.findByText("By device")).parentElement!);
+    expect(devices.getByText("Unnamed browsers")).toBeVisible();
+    expect(devices.queryByText("This browser")).toBeNull();
+    await settled();
+    expectWithinWidth(390);
+    expect(api.consoleTimeDevice).not.toHaveBeenCalled();
+  });
+});
 
 describe("console time recorder in a real browser", () => {
   it("counts trusted clicks and keys but not dispatched or programmatic events", async () => {

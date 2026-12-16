@@ -545,11 +545,24 @@ used, overall and per conversation. It is off until you turn it on.
   new conversation later reuses its id.
 - **Who it covers:** one record for the whole console. Every browser and device
   that opens this console shares the setting and the history, and anyone who can
-  open the console can read it. Tabs or devices in use at the same moment count
-  once; the record cannot tell people apart.
+  open the console can read it, device names included. Tabs or devices in use at
+  the same moment count once in the total; the record cannot tell people apart.
+- **Named devices:** each browser profile is a device. Once tracking is on, it
+  keeps a random key in this site's storage (removed when tracking is turned
+  off; never read from the hardware, the browser or the network) and starts as
+  **Browser N**. Name it under **This browser**, for example "Kitchen laptop";
+  a rename also relabels its earlier time. Another browser, another profile, a
+  private window or clearing this site's data is a new device. A browser whose
+  site storage is blocked keeps counting in the total, shown as **Unnamed
+  browsers**, as is time beyond the 64-device limit. **By device** in the report
+  shows each profile's own time for the range; devices used at the same moment
+  each count it, so devices can add up to more than the total.
 - **What is stored:** on the console host, in its owner-private state, for 90
-  days: which 5-second slots of each minute were active and which conversation
-  was on screen. No messages, titles, clicks, keystrokes or device identifiers.
+  days: which 5-second slots of each minute were active, which conversation was
+  on screen, and on which device, plus each device's name and a salted hash of
+  its key. No messages, titles, clicks or keystrokes. Deleting history deletes
+  every device name and changes the salt, so a browser's old key cannot be
+  matched to anything after the deletion.
   Minutes older than 90 days drop out of every report (and of `web time`) at
   once; the running console deletes them from the file in its hourly cleanup, so
   a stopped console keeps them on disk until it next runs.
@@ -562,8 +575,8 @@ daily chart; **Open conversation** goes there. **Pause** stops recording and
 keeps history; **Resume** continues. **Delete history…** deletes all recorded time
 and leaves tracking as it is; **Turn off and delete history…** does both. Both
 ask for confirmation. `mono-agent web time [--date YYYY-MM-DD] [--days 1-90]
-[--json]` prints the same report from the console host's state, read-only and
-without the service running. `mono-agent web reset --all --yes` also removes it.
+[--json]` prints the same report, devices included, from the console host's
+state, read-only and without the service running. `mono-agent web reset --all --yes` also removes it.
 Schema 51 adds the history tables; back up stopped state before upgrading, as an
 older console refuses the upgraded database.
 

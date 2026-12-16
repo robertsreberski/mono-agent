@@ -1992,6 +1992,8 @@ export interface WebUsageAnalytics extends WebUsageAnalyticsQuery {
  * person: every browser and device that reaches the console shares one state
  * and one history. `epoch` fences buffered activity across pause, resume and
  * clear; `serverTime` lets a browser stamp activity on the server's clock.
+ * Browser profiles may be named devices (a random key kept in that profile's
+ * site storage); a device is a browser profile, never a person.
  */
 export type WebConsoleTimeState = "off" | "on" | "paused";
 export interface WebConsoleTimeTracking {
@@ -2021,7 +2023,25 @@ export interface WebConsoleTimeSegment {
 }
 export interface WebConsoleTimeActivity {
   readonly epoch: string;
+  /** This browser profile's random device key (32 lowercase hex); absent when it cannot keep one. */
+  readonly device?: string;
   readonly segments: readonly WebConsoleTimeSegment[];
+}
+/** Look up (registering with a default name) or rename this browser profile, under the current epoch. */
+export interface WebConsoleTimeDeviceRequest {
+  readonly epoch: string;
+  readonly device: string;
+  readonly name?: string;
+}
+export interface WebConsoleTimeDevice {
+  /** Opaque per-console number; not the browser's key. */
+  readonly deviceId: number;
+  readonly name: string;
+}
+/** `device` is null when the console already keeps the maximum number of devices. */
+export interface WebConsoleTimeDeviceResponse {
+  readonly device: WebConsoleTimeDevice | null;
+  readonly tracking: WebConsoleTimeTracking;
 }
 /** Inclusive local end date, a day count and the viewer's IANA zone; at most one scope filter. */
 export interface WebConsoleTimeQuery {
@@ -2078,8 +2098,21 @@ export interface WebConsoleTimeReport {
     readonly archived: boolean;
     readonly seconds: number;
   }[];
+  /**
+   * Console scope only (empty otherwise): each named browser profile's own
+   * active time, counted once across its tabs and retries. Profiles used at
+   * the same moment each count it, so these can add up to more than the total.
+   */
+  readonly devices: readonly (WebConsoleTimeDevice & { readonly seconds: number })[];
+  /** Console scope only: time from browsers that could not keep a device key, or beyond the device limit. */
+  readonly unattributedDeviceSeconds: number;
   /** Rows beyond the list caps, with their exact total. */
-  readonly omitted: { readonly agents: WebConsoleTimeOmitted; readonly projects: WebConsoleTimeOmitted; readonly conversations: WebConsoleTimeOmitted };
+  readonly omitted: {
+    readonly agents: WebConsoleTimeOmitted;
+    readonly projects: WebConsoleTimeOmitted;
+    readonly conversations: WebConsoleTimeOmitted;
+    readonly devices: WebConsoleTimeOmitted;
+  };
 }
 
 /*
