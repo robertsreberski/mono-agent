@@ -329,12 +329,16 @@ it("strips static detached replay from outgoing handoff and incoming preparation
 });
 
 /** Both producers reject: no prior summary makes the free checkpoint unfit, so the intent ends pending. */
-async function pendingSwitch(f: Awaited<ReturnType<typeof fixture>>, delivery = "switch-to-B") {
+async function requestPendingSwitch(f: Awaited<ReturnType<typeof fixture>>, delivery: string) {
   f.faux.setResponses([text("Fictional malformed summary"), text("Fictional malformed summary")]);
   const result = await f.makeHarness("B", true).run(f.request(delivery, "Fictional switch request", { metadata: { web: { model: "faux:B" } } }));
   expect(result.failure?.kind).toBe("handoff_pending");
-  const owner = await f.store.beginProviderSessionPreparation("fictional", `inspect-${delivery}`); const pending = (await owner.read()).pending; await owner.abort();
-  return pending!;
+}
+
+async function pendingSwitch(f: Awaited<ReturnType<typeof fixture>>, delivery = "switch-to-B") {
+  await requestPendingSwitch(f, delivery);
+  const owner = await f.store.beginProviderSessionPreparation("fictional", `inspect-${delivery}`);
+  try { return (await owner.read()).pending!; } finally { await owner.abort(); }
 }
 const switchFiles = async (f: Awaited<ReturnType<typeof fixture>>) => (await readdir(join(f.historyRoot, ".model-switches"))).sort();
 
@@ -368,8 +372,13 @@ it("an explicit message back to the source model abandons a pending switch stora
 });
 
 it("a pending switch keeps accepting explicit messages beyond 32 authorizations", async () => {
-  const f = await fixture(); await f.seed(); await pendingSwitch(f, "authorization-0");
-  for (let index = 1; index <= 32; index++) await pendingSwitch(f, `authorization-${index}`);
+  const f = await fixture(); await f.seed();
+  // Check each actual refusal and its billing without acquiring a separate
+  // preparation lease just to discard a snapshot of the growing ledger.
+  for (let index = 0; index <= 32; index++) {
+    await requestPendingSwitch(f, `authorization-${index}`);
+    expect(f.transport).toHaveBeenCalledTimes(1 + (index + 1) * 2);
+  }
   f.faux.setResponses([text(summary), text("Fictional B reply after many messages")]);
   const result = await f.makeHarness("B", true).run(f.request("authorization-33", "Fictional switch request", { metadata: { web: { model: "faux:B" } } }));
   expect(result.failure).toBeUndefined(); expect(result.text).toBe("Fictional B reply after many messages");
