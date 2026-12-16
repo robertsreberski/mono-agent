@@ -389,22 +389,26 @@ and earlier versions refuse the file rather than run the profile natively.
     "enabled": true,
     "antigravity": { "command": "/absolute/path/to/agy", "roots": ["/absolute/worktrees"] },
     "models": [
-      { "name": "hydrogen-low", "model": "@antigravity-cli", "antigravityModel": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (low)", "default": true },
-      { "name": "hydrogen-medium", "model": "@antigravity-cli", "antigravityModel": "gemini-4-hydrogen-medium" }
+      { "name": "hydrogen", "model": "@antigravity-cli", "antigravityModel": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen",
+        "antigravityEfforts": { "low": "gemini-4-hydrogen-low", "medium": "gemini-4-hydrogen-medium", "high": "gemini-4-hydrogen-high" } },
+      { "name": "example", "model": "@antigravity-cli", "antigravityModel": "example-model-1" }
     ],
     "definitions": [{
       "name": "gemini-builder",
       "description": "Implements a well-specified change in the given folder.",
       "promptPath": "prompts/gemini-builder.md",
       "model": "@antigravity-cli",
-      "antigravityMode": "accept-edits"
+      "antigravityMode": "accept-edits",
+      "antigravityDefault": "hydrogen",
+      "effort": "high"
     }, {
       "name": "gemini-reader",
       "description": "Reads a folder and answers questions about it.",
       "promptPath": "prompts/gemini-reader.md",
       "model": "@antigravity-cli",
       "antigravityMode": "read-only",
-      "antigravityChoices": ["hydrogen-medium"]
+      "antigravityChoices": ["hydrogen"],
+      "effort": "low"
     }]
   }
 }
@@ -417,8 +421,9 @@ each launch. `mono-agent doctor` reports the command source, rates and any
 skipped-permissions profile without running `agy`.
 
 **Approved models.** A `subagents.models` row with model `"@antigravity-cli"`
-approves one Antigravity model: a `name`, an `antigravityModel`, an optional
-`label`, and at most one row marked `"default": true`; at most 32 such rows.
+approves one Antigravity model: a `name`, an `antigravityModel` and an optional
+`label`; at most 32 such rows. A row has no default and no effort: `default`
+on such a row is refused.
 `antigravityModel` is an exact `agy` model ID, used exactly as written, or,
 with `antigravityEfforts`, a model `agy models` lists at several efforts, each
 mapped to the exact ID that runs it, for example
@@ -426,8 +431,10 @@ mapped to the exact ID that runs it, for example
 mapping is what the model supports, not a setting: the shared choice has no
 effort. They share the name space of built-in model choices but are never
 built-in routes, and a built-in profile can't use them. A profile uses all of
-them, or `antigravityChoices` names a subset, and `antigravityDefault` picks
-its default (else the shared default). Its own `effort` is its default effort,
+them, or `antigravityChoices` names a subset. A profile that can use one model
+runs it by default; one that can use several must name its default with
+`antigravityDefault`, never taken from the list order, so approving a second
+model asks each profile that uses all of them to pick one. Its own `effort` is its default effort,
 among those its default model supports (else that model's lowest), so two
 profiles can share one model at different efforts. A profile can instead pin
 one exact `antigravityModel`; without either it runs Antigravity's own default

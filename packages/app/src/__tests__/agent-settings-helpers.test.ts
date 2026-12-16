@@ -333,15 +333,24 @@ it("saves shared Antigravity CLI model choices once, discloses skipped permissio
   };
   const choice = (effort: string, extra: Record<string, unknown> = {}) => ({ name: `hydrogen-${effort}`, model: "@antigravity-cli", antigravityModel: `gemini-4-hydrogen-${effort}`, ...extra });
   const before = await read();
-  const plan = await f.edit([
-    { kind: "rows", field: "subagents.models", rows: [{ cells: choice("low", { label: "Gemini 4 Hydrogen (low)", default: true }) }, { cells: choice("medium") }] },
+  const edits = (builder: Record<string, unknown>, extra: Record<string, unknown> = {}) => [
+    { kind: "rows", field: "subagents.models", rows: [{ cells: choice("low", { label: "Gemini 4 Hydrogen (low)", ...extra }) }, { cells: choice("medium") }] },
     { kind: "rows", field: "subagents.definitions", rows: [{ handle: before.profiles[0]!.handle, cells: {} },
-      { cells: { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli" } },
+      { cells: { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", ...builder } },
+      { cells: { name: "fast", description: "Fictional quick helper.", prompt: "Be quick.", model: "@antigravity-cli", antigravityChoices: ["hydrogen-medium"], antigravityMode: "skip-permissions" } }] },
+  ] as const satisfies readonly SettingsV2Edit[];
+  // A profile that can use both models must pick its default; none is taken from the list order, and a shared mark is refused.
+  expect(await f.edit(edits({}))).toMatchObject({ kind: "blocked" });
+  await expect(f.edit(edits({ antigravityDefault: "hydrogen-low" }, { default: true }))).rejects.toThrow(/Invalid agent settings request/u);
+  const plan = await f.edit([
+    { kind: "rows", field: "subagents.models", rows: [{ cells: choice("low", { label: "Gemini 4 Hydrogen (low)" }) }, { cells: choice("medium") }] },
+    { kind: "rows", field: "subagents.definitions", rows: [{ handle: before.profiles[0]!.handle, cells: {} },
+      { cells: { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", antigravityDefault: "hydrogen-low" } },
       { cells: { name: "fast", description: "Fictional quick helper.", prompt: "Be quick.", model: "@antigravity-cli", antigravityChoices: ["hydrogen-medium"], antigravityMode: "skip-permissions" } }] },
   ]);
   expect(plan).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]) });
   await f.save(plan);
-  expect((await f.file()).subagents.models).toEqual([choice("low", { label: "Gemini 4 Hydrogen (low)", default: true }), choice("medium")]);
+  expect((await f.file()).subagents.models).toEqual([choice("low", { label: "Gemini 4 Hydrogen (low)" }), choice("medium")]);
   const saved = await read();
   expect(saved.models.map((row) => row.cells.antigravityModel)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"]);
   // Removing a choice a profile names is refused before anything is written.

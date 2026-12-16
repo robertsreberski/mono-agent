@@ -129,7 +129,7 @@ try {
   const tools = (definition = {}) => {
     // One model approved with just the pinned effort and its listed sibling (each its exact listed ID); the profile defaults to the pinned effort.
     const choices = sibling === undefined ? undefined : [{ name: "smoke-family", model: "@antigravity-cli", antigravityModel: variant.family,
-      antigravityEfforts: { [variant.effort]: model, [switchEffort]: sibling }, default: true }];
+      antigravityEfforts: { [variant.effort]: model, [switchEffort]: sibling } }];
     const config = resolveJsonMonoAgentConfig({ cwd: root, json: { ...base,
       subagents: { enabled: true, antigravity: { command, roots: [work] }, ...(choices === undefined ? {} : { models: choices }), definitions: [{ name: "antigravity-smoke", description: "Synthetic smoke helper.",
         prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "read-only",

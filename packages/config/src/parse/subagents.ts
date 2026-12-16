@@ -165,9 +165,12 @@ function readSubagentInstancesConfig(value: unknown, cwd: string): NonNullable<M
   };
 }
 
-type PendingCliChoice = MonoAgentAntigravityChoice & { readonly default?: true };
+type PendingCliChoice = MonoAgentAntigravityChoice;
 
 /** Antigravity CLI usage is priced automatically from the model that ran; the manual rate key never shipped. */
+/** Each profile picks its own default Antigravity model; the shared default mark never shipped. */
+const SHARED_DEFAULT_REMOVED = "default is not supported on an Antigravity CLI model choice: each profile picks its own default model with antigravityDefault (needed only when it can use several). Remove it.";
+
 const RATES_REMOVED = "antigravityRates is no longer supported: Antigravity CLI usage is priced automatically from the model each turn runs, or shown as unknown. Remove it.";
 
 /**
@@ -226,14 +229,14 @@ function readSubagentModels(
   });
   // A profile inherits every Antigravity CLI choice, and an instance keeps at most 32.
   if (cli.length > 32) throw invalidSubagents("models lists more than 32 Antigravity CLI choices.");
-  if (cli.filter((choice) => choice.default === true).length > 1) throw invalidSubagents("models marks more than one Antigravity CLI choice as default.");
   return { ...(native.length > 0 || cli.length === 0 ? { models: native } : {}), cli };
 }
 
 function readCliChoice(record: Record<string, unknown>, subject: string, names: Set<string>, ids: Set<string>, reserved: ReadonlySet<string>): PendingCliChoice {
   for (const key of Object.keys(record)) {
     if (key === "antigravityRates") throw invalidSubagents(`${subject} ${RATES_REMOVED}`);
-    if (!["name", "model", "antigravityModel", "antigravityEfforts", "label", "default"].includes(key)) throw invalidSubagents(`${subject} contains unknown field "${key}".`);
+    if (key === "default") throw invalidSubagents(`${subject} ${SHARED_DEFAULT_REMOVED}`);
+    if (!["name", "model", "antigravityModel", "antigravityEfforts", "label"].includes(key)) throw invalidSubagents(`${subject} contains unknown field "${key}".`);
   }
   if (typeof record.name !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/u.test(record.name)) {
     throw invalidSubagents(`${subject} name must be lowercase kebab-case, 1-40 characters: an Antigravity CLI choice needs one.`);
@@ -256,7 +259,6 @@ function readCliChoice(record: Record<string, unknown>, subject: string, names: 
     const wrong = entries.find(([effort, exact]) => { const variant = antigravityModelVariant(exact as string); return variant !== undefined && variant.effort !== effort; });
     if (wrong !== undefined) throw invalidSubagents(`${subject} antigravityEfforts maps "${wrong[0]}" to ${wrong[1]}, which runs at "${antigravityModelVariant(wrong[1] as string)!.effort}".`);
   }
-  if (record.default !== undefined && record.default !== true) throw invalidSubagents(`${subject} default can only be true.`);
   if (reserved.has(record.name)) throw invalidSubagents(`${subject} name "${record.name}" collides with a subagent name.`);
   if (names.has(record.name)) throw invalidSubagents(`${subject} duplicate model name "${record.name}".`);
   const efforts = mapped === undefined ? undefined : Object.fromEntries(ANTIGRAVITY_EFFORT_ORDER.flatMap((effort) => Object.hasOwn(mapped as object, effort) ? [[effort, (mapped as Record<string, string>)[effort]!]] : []));
@@ -266,8 +268,7 @@ function readCliChoice(record: Record<string, unknown>, subject: string, names: 
   if (twice !== undefined) throw invalidSubagents(`${subject} duplicate Antigravity model ID "${twice}".`);
   names.add(record.name); for (const exact of approved) ids.add(exact);
   return { name: record.name, model: id, ...(record.label === undefined ? {} : { label: (record.label as string).trim() }),
-    ...(efforts === undefined ? {} : { efforts }),
-    ...(record.default === true ? { default: true as const } : {}) };
+    ...(efforts === undefined ? {} : { efforts }) };
 }
 
 function readInlineSubagentsConfig(value: unknown): MonoAgentInlineSubagentsConfig {
@@ -459,7 +460,7 @@ function resolveDefinition(
   entry: PendingDefinition,
   aliases: ReadonlyMap<string, RuntimeModelReference>,
   defaults: MonoAgentSubagentDefinitionDefaults | undefined,
-  cli: readonly (MonoAgentAntigravityChoice & { readonly default?: true })[],
+  cli: readonly MonoAgentAntigravityChoice[],
 ): MonoAgentSubagentConfig {
   const { modelText, modelObject, path: _path, antigravityPending, ...rest } = entry;
   if (modelText !== undefined && cli.some((choice) => choice.name === modelText)) {
@@ -480,12 +481,11 @@ function resolveDefinition(
         if (found === undefined) throw invalidSubagents(`${subject} antigravityChoices names "${choiceName}", which is not an Antigravity model choice.`);
         return found;
       });
-      const sharedDefault = cli.find((choice) => choice.default === true);
-      const fallback = defaultChoice !== undefined ? allowed.find((choice) => choice.name === defaultChoice)
-        : sharedDefault !== undefined && allowed.includes(sharedDefault) ? sharedDefault : allowed.length === 1 ? allowed[0] : undefined;
+      // The profile alone chooses its default model: its only model, else the one it names. Never list order or a shared mark.
+      const fallback = defaultChoice !== undefined ? allowed.find((choice) => choice.name === defaultChoice) : allowed.length === 1 ? allowed[0] : undefined;
       if (fallback === undefined) {
         throw invalidSubagents(defaultChoice !== undefined ? `${subject} antigravityDefault "${defaultChoice}" is not one of its Antigravity model choices.`
-          : `${subject} has several Antigravity model choices and none is its default; set antigravityDefault or mark a shared default.`);
+          : `${subject} can use ${allowed.length} Antigravity CLI models (${allowed.map((choice) => choice.name).join(", ")}); set antigravityDefault to the one it runs when a call names none.`);
       }
       // The profile owns its default effort, within what its default model supports (else that model's lowest).
       const efforts = antigravityChoiceEfforts(fallback);
@@ -493,7 +493,7 @@ function resolveDefinition(
         throw invalidSubagents(`${subject} effort "${effort}" isn't supported by its default Antigravity model ${fallback.name} (${efforts!.join(", ")}); choose one of those or remove effort.`);
       }
       antigravity = { mode: pinned.mode, model: antigravityChoiceModel(fallback, fallback.efforts === undefined ? undefined : effort)!,
-        choices: allowed.map(({ default: _default, ...choice }) => choice) };
+        choices: allowed.map((choice) => ({ ...choice })) };
     }
     // A model whose ID names its effort runs at exactly that effort.
     const variant = antigravity.model === undefined ? undefined : antigravityModelVariant(antigravity.model);

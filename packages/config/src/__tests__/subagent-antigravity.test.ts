@@ -71,10 +71,10 @@ describe("Antigravity CLI profiles", () => {
 
   it("defines Antigravity model choices once and lets each profile inherit, restrict or pick its default", () => {
     const models = [{ name: "fable", model: "google:gemini-2.5-pro" },
-      { name: "hydrogen-low", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (low)", default: true },
+      { name: "hydrogen-low", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (low)" },
       { name: "hydrogen-medium", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "gemini-4-hydrogen-medium" },
       { name: "example", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" }];
-    const config = load({ models, definitions: [cli(), profile("narrow", { model: ANTIGRAVITY_CLI_ROUTE, antigravityChoices: ["hydrogen-medium", "example"], antigravityDefault: "example", effort: "high" }),
+    const config = load({ models, definitions: [cli({ antigravityDefault: "hydrogen-low" }), profile("narrow", { model: ANTIGRAVITY_CLI_ROUTE, antigravityChoices: ["hydrogen-medium", "example"], antigravityDefault: "example", effort: "high" }),
       profile("plain", { model: "fable" })] }).subagents!;
     // CLI choices never become built-in aliases.
     expect(config.models).toEqual([{ name: "fable", model: expect.objectContaining({ reference: "google:gemini-2.5-pro" }) }]);
@@ -89,14 +89,19 @@ describe("Antigravity CLI profiles", () => {
     expect(() => load({ models, definitions: [cli({ antigravityChoices: ["fable"] })] })).toThrow(/not an Antigravity model choice/u);
     expect(() => load({ models, definitions: [cli({ antigravityDefault: "example", antigravityChoices: ["hydrogen-low"] })] })).toThrow(/antigravityDefault/u);
     expect(() => load({ models, definitions: [cli({ antigravityModel: "example-model-1", antigravityChoices: ["example"] })] })).toThrow(/pins antigravityModel/u);
-    expect(() => load({ models, definitions: [cli({ effort: "high" })] })).toThrow(/conflicts with its default Antigravity model gemini-4-hydrogen-low/u);
-    expect(() => load({ models: models.map(({ default: _default, ...choice }: Record<string, unknown>) => choice), definitions: [cli()] })).toThrow(/none is its default/u);
+    expect(() => load({ models, definitions: [cli({ antigravityDefault: "hydrogen-low", effort: "high" })] })).toThrow(/conflicts with its default Antigravity model gemini-4-hydrogen-low/u);
+    // Each profile picks its own default: never the list order, and no shared mark exists.
+    expect(() => load({ models, definitions: [cli()] })).toThrow(/can use 3 Antigravity CLI models \(hydrogen-low, hydrogen-medium, example\); set antigravityDefault/u);
+    expect(() => load({ models: [{ ...models[1], default: true }], definitions: [cli()] })).toThrow(/default is not supported on an Antigravity CLI model choice: each profile picks its own default model/u);
+    expect(() => load({ models: [{ ...models[1], default: false }] })).toThrow(/default is not supported/u);
+    // A profile restricted to one model runs it without naming a default.
+    expect(load({ models, definitions: [cli({ antigravityChoices: ["example"] })] }).subagents?.definitions?.[0]?.antigravity?.model).toBe("example-model-1");
     expect(() => load({ models: [...models, { name: "again", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" }] })).toThrow(/duplicate Antigravity model ID/u);
     expect(() => load({ models: [{ name: "bad", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "x", label: "evil\u0007" }] })).toThrow(/label/u);
     expect(() => load({ models: [{ model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" }] })).toThrow(/needs one/u);
     // At most 32 Antigravity CLI choices, so an inheriting profile never holds more than a persistent instance keeps.
-    const many = (count: number) => Array.from({ length: count }, (_, i) => ({ name: `cli-${i}`, model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: `example-model-${i}`, ...(i === 0 ? { default: true } : {}) }));
-    expect(load({ models: many(32), definitions: [cli()] }).subagents?.definitions?.[0]?.antigravity?.choices).toHaveLength(32);
+    const many = (count: number) => Array.from({ length: count }, (_, i) => ({ name: `cli-${i}`, model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: `example-model-${i}` }));
+    expect(load({ models: many(32), definitions: [cli({ antigravityDefault: "cli-0" })] }).subagents?.definitions?.[0]?.antigravity?.choices).toHaveLength(32);
     expect(() => load({ models: many(33), definitions: [cli()] })).toThrow(/more than 32 Antigravity CLI choices/u);
     // The single pin keeps working alongside shared choices.
     expect(load({ models, definitions: [cli({ antigravityModel: "other-model" })] }).subagents?.definitions?.[0]?.antigravity)
@@ -105,13 +110,13 @@ describe("Antigravity CLI profiles", () => {
 
   it("approves a model listed at several efforts once, keeps each effort's exact ID, and lets each profile own its default effort", () => {
     const efforts = { medium: "gemini-4-hydrogen-medium", low: "gemini-4-hydrogen-low", high: "gemini-4-hydrogen-high" };
-    const hydrogen = { name: "hydrogen", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "gemini-4-hydrogen", antigravityEfforts: efforts, label: "Gemini 4 Hydrogen", default: true };
+    const hydrogen = { name: "hydrogen", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "gemini-4-hydrogen", antigravityEfforts: efforts, label: "Gemini 4 Hydrogen" };
     const exact = { name: "example", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" };
-    const config = load({ models: [hydrogen, exact], definitions: [cli(), profile("quick", { model: ANTIGRAVITY_CLI_ROUTE, effort: "low" }),
-      profile("deep", { model: ANTIGRAVITY_CLI_ROUTE, effort: "high" }), profile("narrow", { model: ANTIGRAVITY_CLI_ROUTE, antigravityChoices: ["example"] })] }).subagents!;
+    const config = load({ models: [hydrogen, exact], definitions: [cli({ antigravityDefault: "hydrogen" }), profile("quick", { model: ANTIGRAVITY_CLI_ROUTE, antigravityDefault: "hydrogen", effort: "low" }),
+      profile("deep", { model: ANTIGRAVITY_CLI_ROUTE, antigravityDefault: "hydrogen", effort: "high" }), profile("narrow", { model: ANTIGRAVITY_CLI_ROUTE, antigravityChoices: ["example"] })] }).subagents!;
     // Efforts keep their order; nothing else about effort lives on the shared choice.
     expect(config.antigravityChoices?.[0]).toEqual({ name: "hydrogen", model: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen",
-      efforts: { low: "gemini-4-hydrogen-low", medium: "gemini-4-hydrogen-medium", high: "gemini-4-hydrogen-high" }, default: true });
+      efforts: { low: "gemini-4-hydrogen-low", medium: "gemini-4-hydrogen-medium", high: "gemini-4-hydrogen-high" } });
     // Two profiles share the one saved model at different default efforts; without one, its lowest.
     expect(config.definitions?.[0]?.antigravity?.model).toBe("gemini-4-hydrogen-low");
     expect(config.definitions?.[1]).toMatchObject({ effort: "low", antigravity: { model: "gemini-4-hydrogen-low" } });

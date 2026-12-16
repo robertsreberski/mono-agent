@@ -63,7 +63,8 @@ it("accepts an Antigravity model's efforts only as distinct known efforts mapped
   for (const bad of [[], ["low"], ["=example-nova-low"], ["low="], ["ultra=example-nova-low"], ["low=example nova"], ["low=example-nova-low=x"],
     ["low=example-nova-low", "low=example-nova-high"], ["low=example-nova-low", "high=example-nova-low"], "low=example-nova-low", [7]]) {
     expect(() => row(bad)).toThrow();
-  }
+  }  // No shared default mark: each profile picks its own default model.
+  expect(() => parseSettingsV2Edit({ kind: "rows", field: "subagents.models", rows: [{ cells: { name: "nova", model: "@antigravity-cli", antigravityModel: "example-nova", default: true } }] })).toThrow();
 });
 
 

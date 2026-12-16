@@ -761,11 +761,6 @@
                     "minLength": 1,
                     "maxLength": 80,
                     "description": "With model \"@antigravity-cli\": display label."
-                  },
-                  "default": {
-                    "type": "boolean",
-                    "const": true,
-                    "description": "With model \"@antigravity-cli\": the one shared default Antigravity CLI choice."
                   }
                 }
               }
@@ -874,7 +869,7 @@
                   "antigravityDefault": {
                     "type": "string",
                     "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
-                    "description": "With model \"@antigravity-cli\": the model choice used when a call names none; default the shared default choice."
+                    "description": "With model \"@antigravity-cli\": the model choice used when a call names none. Required when the profile can use several Antigravity CLI models; with one, that one."
                   },
                   "allowedTools": {
                     "type": "array",
@@ -1063,7 +1058,7 @@
                       "antigravityDefault": {
                         "type": "string",
                         "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
-                        "description": "With model \"@antigravity-cli\": the model choice used when a call names none; default the shared default choice."
+                        "description": "With model \"@antigravity-cli\": the model choice used when a call names none. Required when the profile can use several Antigravity CLI models; with one, that one."
                       },
                       "allowedTools": {
                         "type": "array",

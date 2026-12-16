@@ -520,9 +520,9 @@ describe("Antigravity usage decomposition", () => {
 
 describe("Antigravity CLI model choices, per-call route and modes", () => {
   const H = (effort: string) => ({ name: `hydrogen-${effort}`, model: "@antigravity-cli", antigravityModel: `gemini-4-hydrogen-${effort}` });
-  const models = [{ name: "fable", model: "google:gemini-2.5-pro" }, { ...H("low"), label: "Gemini 4 Hydrogen (low)", default: true }, H("medium"),
+  const models = [{ name: "fable", model: "google:gemini-2.5-pro" }, { ...H("low"), label: "Gemini 4 Hydrogen (low)" }, H("medium"),
     { name: "example", model: "@antigravity-cli", antigravityModel: "gemini-2.5-flash" }];
-  const chooser = { name: "builder", description: "Implements a fictional change.", prompt: "You are Morgan's fictional builder.", model: "@antigravity-cli" };
+  const chooser = { name: "builder", description: "Implements a fictional change.", prompt: "You are Morgan's fictional builder.", model: "@antigravity-cli", antigravityDefault: "hydrogen-low" };
   const narrow = { name: "narrow", description: "Fictional narrow helper.", prompt: "Help narrowly.", model: "@antigravity-cli", antigravityChoices: ["hydrogen-medium", "example"], antigravityDefault: "example" };
   const native = { name: "native", description: "Built-in helper.", prompt: "Help." };
   const argOf = (argv: readonly string[], flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
@@ -561,11 +561,11 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
   it("offers a model listed at several efforts as one choice, with each profile's own default effort and separate per-call effort", async () => {
     const f = await setup();
     const listed = { low: "gemini-4-hydrogen-low", medium: "gemini-4-hydrogen-medium", high: "gemini-4-hydrogen-high" };
-    const family = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: listed, label: "Gemini 4 Hydrogen", default: true };
+    const family = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: listed, label: "Gemini 4 Hydrogen" };
     const grouped = [{ name: "fable", model: "google:gemini-2.5-pro" }, family, { name: "example", model: "@antigravity-cli", antigravityModel: "gemini-2.5-flash" }];
     // Two profiles share the one saved model at different default efforts.
-    const quick = { ...chooser, name: "quick", effort: "low" };
-    const deep = { ...chooser, name: "deep", effort: "high" };
+    const quick = { ...chooser, name: "quick", antigravityDefault: "hydrogen", effort: "low" };
+    const deep = { ...chooser, name: "deep", antigravityDefault: "hydrogen", effort: "high" };
     const { agent, manage } = f.tools(f.rebuild({ models: grouped, definitions: [quick, deep] }));
     expect(agent.description).toContain("model: one of hydrogen (efforts low/medium/high; default, at low), example; effort within that model");
     expect(agent.description).toContain("model: one of hydrogen (efforts low/medium/high; default, at high), example; effort within that model");
@@ -610,9 +610,9 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     const hydrogenEfforts = { low: "gemini-4-hydrogen-low", medium: "gemini-4-hydrogen-medium", high: "gemini-4-hydrogen-high", xhigh: "gemini-4-hydrogen-xhigh" };
     // A fictional model whose IDs aren't a verified family: only its saved mapping says which ID runs which effort.
     const novaEfforts = { low: "example-nova-low", medium: "example-nova-medium", high: "example-nova-high" };
-    const hydrogen = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: hydrogenEfforts, default: true };
+    const hydrogen = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: hydrogenEfforts };
     const nova = { name: "nova", model: "@antigravity-cli", antigravityModel: "example-nova", antigravityEfforts: novaEfforts, label: "Example Nova" };
-    const mapper = { ...chooser, name: "mapper", effort: "xhigh" };
+    const mapper = { ...chooser, name: "mapper", antigravityDefault: "hydrogen", effort: "xhigh" };
     const { agent, manage } = f.tools(f.rebuild({ models: [hydrogen, nova], definitions: [mapper] }));
     // Nova doesn't support the profile's xhigh, so it starts at its lowest.
     await agent.execute("n1", { name: "mapper", prompt: "Start.", persist: true, id: "nova-1", model: "nova" });

@@ -307,7 +307,7 @@ export interface MonoAgentSubagentsConfig {
   readonly definitionDefaults?: MonoAgentSubagentDefinitionDefaults;
   readonly inline?: MonoAgentInlineSubagentsConfig;
   /** Approved Antigravity CLI models (`subagents.models` rows with model `@antigravity-cli`); never native routes. */
-  readonly antigravityChoices?: readonly (MonoAgentAntigravityChoice & { readonly default?: true })[];
+  readonly antigravityChoices?: readonly MonoAgentAntigravityChoice[];
   /** Agent-wide Antigravity CLI settings; JSON-only. */
   readonly antigravity?: {
     /** Absolute path of the `agy` executable; absent searches the service PATH at each launch. */
