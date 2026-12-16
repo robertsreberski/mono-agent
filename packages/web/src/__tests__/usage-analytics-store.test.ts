@@ -117,22 +117,31 @@ describe("indexed usage analytics store", () => {
       await expect(f.store.usageAnalytics("fictional", query, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
     } finally { f.db.close(); }
   });
-  it("refuses over-budget rows/bytes instead of presenting incomplete top rankings", async () => {
-    const f = await fixture();
-    try {
-      const large = "x".repeat(1024 * 1024);
-      const insert = f.db.prepare("INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status) VALUES(?,?,'assistant',?, ?,?,'running')");
-      f.db.exec("BEGIN");
-      for (let i = 0; i < 65; i++) insert.run(`large-${i}`, f.first.id, JSON.stringify([{ type: "text", text: large }]), "2026-10-25T12:00:00.000Z", "2026-10-25T12:00:00.000Z");
-      f.db.exec("COMMIT");
-      await expect(f.store.usageAnalytics("fictional", query)).rejects.toMatchObject({ code: "usage_range_too_large", status: 413 });
-      f.db.exec("DELETE FROM messages");
-      f.db.prepare(`INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status)
-        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100001)
-        SELECT 'row-'||i,?,'assistant','[]','2026-10-25T12:00:00.000Z','2026-10-25T12:00:00.000Z','running' FROM n`).run(f.first.id);
-      await expect(f.store.usageAnalytics("fictional", query)).rejects.toMatchObject({ code: "usage_range_too_large" });
-    } finally { f.db.close(); }
-  }, 20_000);
+  describe("refuses over-budget rows/bytes instead of presenting incomplete top rankings", () => {
+    it("rejects 65 large messages that exceed the byte limit alone", async () => {
+      const f = await fixture();
+      try {
+        const partsJson = JSON.stringify([{ type: "text", text: "x".repeat(1024 * 1024) }]);
+        const at = "2026-10-25T12:00:00.000Z";
+        const insert = f.db.prepare(`INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status)
+          VALUES(?,?,'assistant',?,?,?,'running')`);
+        f.db.exec("BEGIN");
+        for (let i = 0; i < 65; i++) insert.run(`large-${i}`, f.first.id, partsJson, at, at);
+        f.db.exec("COMMIT");
+        await expect(f.store.usageAnalytics("fictional", query)).rejects.toMatchObject({ code: "usage_range_too_large", status: 413 });
+      } finally { f.db.close(); }
+    }, 20_000);
+
+    it("rejects 100001 small messages that exceed the row limit alone", async () => {
+      const f = await fixture();
+      try {
+        f.db.prepare(`INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status)
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100001)
+          SELECT 'row-'||i,?,'assistant','[]','2026-10-25T12:00:00.000Z','2026-10-25T12:00:00.000Z','running' FROM n`).run(f.first.id);
+        await expect(f.store.usageAnalytics("fictional", query)).rejects.toMatchObject({ code: "usage_range_too_large", status: 413 });
+      } finally { f.db.close(); }
+    }, 20_000);
+  });
 });
 
 it("keeps NUL-bearing conversation and project labels in usage analytics", async () => {
