@@ -128,14 +128,12 @@ async function bounded<T>(stage: string, operation: Promise<T>): Promise<T> {
 
 /**
  * The whole fixture is one Vitest command, so a hosted timeout names no line.
- * Name the step and keep Playwright's message and call log, without URLs
- * (ports, extension ids), local paths or request data.
+ * Only include fixed labels and event counts. Playwright call logs and
+ * assertion messages may contain URLs, request data or local paths.
  */
 function describeEmbedFailure(step: string, totalMs: number, stepMs: number, error: unknown, facts?: string): string {
-  const detail = (error instanceof Error ? error.message : String(error))
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`)]*/giu, "<url>")
-    .replace(/(?:\/[\w.@+-]+){2,}\/?/gu, "<path>")
-    .split("\n").slice(0, 8).join("\n").slice(0, 800);
+  const detail = error instanceof Error && error.name === "TimeoutError" ? "timeout"
+    : error instanceof Error && error.name === "AssertionError" ? "assertion failed" : "operation failed";
   return `Extension embed failed at "${step}" (${String(stepMs)}ms in step, ${String(totalMs)}ms total${facts ? `; ${facts}` : ""}): ${detail}`;
 }
 
