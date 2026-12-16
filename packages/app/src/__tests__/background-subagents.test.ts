@@ -39,8 +39,8 @@ const queuedStopProofs: Promise<unknown>[] = [];
 // Full-package runs overlap this file with physical crash, compiler, and app
 // fixtures. Durable publication plus wake settlement has repeatedly taken
 // 7-9s under that load, while the same path completes quickly in isolation.
-// Timeout-fence cases also wait 1500ms + 5100ms of deadline and grace before
-// delivery, so a 9s budget leaves too little headroom under contention.
+// Real-clock timeout cases can also spend 1500ms on the deadline plus
+// 5000ms of tool grace or 5100ms of process-job grace before delivery.
 const DURABLE_DELIVERY_TIMEOUT_MS = 15_000;
 afterEach(async () => {
   vi.useRealTimers();

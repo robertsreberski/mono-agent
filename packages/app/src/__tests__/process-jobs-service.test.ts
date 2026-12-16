@@ -2260,9 +2260,14 @@ describe("process job service", () => {
 
       failNextMutation = true;
       completion.resolve(processResult({ stdout: "saturated completion\n" }));
-      expect(await failed.promise).toMatchObject({
-        jobId: started.jobId, state: "failed", lastError: { code: "process_job_store_error" },
-      });
+      const guard = setTimeout(() => failed.reject(new Error(
+        `Timed out waiting for the failed surface projection for ${started.jobId} after complete.persist failed at saturation`,
+      )), 15_000);
+      try {
+        expect(await failed.promise).toMatchObject({
+          jobId: started.jobId, state: "failed", lastError: { code: "process_job_store_error" },
+        });
+      } finally { clearTimeout(guard); }
 
       expect(healthChanges).toContainEqual(expect.objectContaining({
         state: "degraded",

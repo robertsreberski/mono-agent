@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +91,10 @@ registerHooks({resolve(s,c,n){if(s.includes('cli-commands')||s==='@mono-agent/co
       for (const name of ["contracts", "turn", "conversation"]) {
         await symlink(fileURLToPath(new URL(`../../../${name}`, import.meta.url)), join(modules, name), "dir");
       }
+      // A broken sandbox import only warns in preflight. Load the staged
+      // worker dependency independently, without probing sandbox availability.
+      const workerRequire = createRequire(join(app, "dist/doctor/host-native-worker.js"));
+      expect(workerRequire("../service/sandbox/sandbox-manager.js").sandboxRuntimeStatus).toBeTypeOf("function");
       const memory = join(modules, "memory");
       await mkdir(memory);
       await writeFile(join(memory, "package.json"), JSON.stringify({ name: "@mono-agent/memory", type: "module", exports: { "./store": "./store.js" } }));
