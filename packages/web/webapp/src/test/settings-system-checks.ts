@@ -85,3 +85,23 @@ export function expectSelectChevron(select: HTMLElement) {
   drawn();
   if (before instanceof HTMLElement) before.focus(); else select.blur();
 }
+
+/**
+ * Hosted Linux has neither Inter nor a system UI face: text falls back to
+ * Liberation Sans and Liberation Mono, which are narrower and sit differently
+ * on the line than the fonts on a developer machine. Arial and Courier New
+ * have the same metrics as those two and exist on macOS and Windows (on Linux
+ * fontconfig maps them to the Liberation faces), so a geometry check can run
+ * under the fallback metrics anywhere. Returns the function that restores the
+ * console's own fonts.
+ */
+export function applyMetricFallbackFonts() {
+  const root = document.documentElement;
+  root.style.setProperty("font-family", "Arial, sans-serif");
+  root.style.setProperty("--font-mono", '"Courier New", monospace');
+  return restoreConsoleFonts;
+}
+export function restoreConsoleFonts() {
+  document.documentElement.style.removeProperty("font-family");
+  document.documentElement.style.removeProperty("--font-mono");
+}

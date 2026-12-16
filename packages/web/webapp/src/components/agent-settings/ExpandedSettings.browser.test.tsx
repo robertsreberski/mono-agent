@@ -6,6 +6,7 @@ import { api, ApiError } from "../../api";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
 import { capabilitySnapshot, capabilityActions, eligibleCronActions, eligibleCronSnapshot } from "../../test/capability-fixtures";
 import { fixtureSettings } from "../../test/agent-settings-fixture";
+import { applyMetricFallbackFonts, restoreConsoleFonts } from "../../test/settings-system-checks";
 import "../../styles.css";
 
 declare module "@vitest/browser/context" { interface BrowserCommands { parkPointer(): Promise<void> } }
@@ -124,7 +125,7 @@ const show = (name: string, parent: string) => {
   row.scrollIntoView({ block: "start", behavior: "instant" });
   return within(row);
 };
-afterEach(async () => { cleanup(); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+afterEach(async () => { cleanup(); restoreConsoleFonts(); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 
 /**
  * The scripted scenarios below drive dozens of real interactions each
@@ -1331,10 +1332,15 @@ function expectRowsContained(list: HTMLElement) {
   }
 }
 
-it.each([[1440, "light"], [1440, "dark"], [390, "light"]] as const)("Webhook endpoints B3b2b rows, sources, the built-in endpoint, destinations and Review in the real shell at %ipx %s", async (width, color) => {
+// The last two rows repeat the scenario in Arial and Courier New, whose metrics are those of the Liberation
+// fallbacks a hosted Linux browser uses: a row's alignment must not depend on one font's ascent or width.
+it.each([[1440, "light", ""], [1440, "dark", ""], [390, "light", ""], [1440, "dark", " in metric-compatible fallback fonts"], [390, "light", " in metric-compatible fallback fonts"]] as const)("Webhook endpoints B3b2b rows, sources, the built-in endpoint, destinations and Review in the real shell at %ipx %s%s", async (width, scheme, fonts) => {
+  if (fonts) applyMetricFallbackFonts();
+  // Evidence frames of the fallback run are named apart from the console's own.
+  const color = fonts ? `${scheme}-fallback-fonts` : scheme;
   await commands.prepareCapabilityScreenshots(true);
   await page.viewport(width, 900);
-  await commands.emulateColorScheme(color);
+  await commands.emulateColorScheme(scheme);
   await commands.emulateReducedMotion("reduce");
   vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
   vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);

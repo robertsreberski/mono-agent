@@ -172,8 +172,10 @@
 .settings-page-section + .settings-page-section { padding-top: var(--settings-space-5); border-top: 1px solid var(--line); }
 .settings-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--settings-space-4); }
 .settings-page-section .settings-section-head { display: block; }
-/* The lead sentence of a page: body size, reading measure. */
-.settings-section-summary { max-width: 68ch; margin: 0; color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); font-variant-numeric: tabular-nums; text-wrap: pretty; }
+/* The lead sentence of a page: body size, reading measure. `ch` follows the font in use, and a narrow
+   fallback face makes 68ch shorter than the form column under it, so the lead would stop short of the
+   fields it introduces. The measure is therefore never less than the form's own width. */
+.settings-section-summary { max-width: max(68ch, var(--settings-form-width)); margin: 0; color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); font-variant-numeric: tabular-nums; text-wrap: pretty; }
 .settings-section-summary .is-warning { color: var(--warning); }
 .settings-section-actions { display: flex; flex-direction: column; align-items: flex-end; gap: var(--settings-space-1); flex: none; }
 .settings-section-actions-row { display: flex; align-items: center; gap: var(--settings-space-2); }

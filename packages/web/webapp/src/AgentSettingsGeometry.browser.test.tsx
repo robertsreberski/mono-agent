@@ -8,12 +8,13 @@ import { fixtureCatalog, fixtureSettings } from "./test/agent-settings-fixture";
 import { capabilityActions, capabilitySnapshot } from "./test/capability-fixtures";
 import { expectFallbackActions, expectFallbackNames } from "./test/agent-settings-geometry";
 import { expandCapability } from "./test/capability-tree-queries";
+import { applyMetricFallbackFonts, restoreConsoleFonts } from "./test/settings-system-checks";
 import "./styles.css";
 
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
 declare module "@vitest/browser/context" { interface BrowserCommands { mockEvergreenPreview(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; tapSettingsInputBand(): Promise<void> } }
 const baseline = { ...store };
-afterEach(async () => { Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+afterEach(async () => { restoreConsoleFonts(); Object.assign(store, baseline); vi.restoreAllMocks(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
 const shots = import.meta.env.VITE_AGENT_SETTINGS_SHOTS as string | undefined;
 // A short but genuine catalog label keeps all four controls on one phone line
 // without changing the model picker treatment to fit the measurement card.
@@ -241,7 +242,10 @@ for (const width of [1440, 390]) it(`paints the sticky draft card above its fade
   }
 });
 
-for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with their page at ${width}px`, async () => {
+// Each width runs twice: in the console's own fonts, and in Arial and Courier New, whose metrics are those of the
+// Liberation fallbacks a hosted Linux browser uses. Alignment is a property of the layout, not of one font's widths.
+for (const fallbackFonts of [false, true]) for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with their page at ${width}px${fallbackFonts ? " in metric-compatible fallback fonts" : ""}`, async () => {
+  if (fallbackFonts) applyMetricFallbackFonts();
   await commands.prepareCapabilityScreenshots(true);
   await commands.emulateColorScheme("dark");
   await commands.emulateReducedMotion("reduce");
@@ -306,7 +310,7 @@ for (const width of [320, 440, 560, 901, 1440]) it(`aligns Settings fields with 
       if (width === 1440) expect(field.width).toBeLessThanOrEqual(360);
     }
     expect(content.scrollWidth).toBeLessThanOrEqual(content.clientWidth);
-    if (shots && coarse === phone) await page.screenshot({ path: `${shots}/${width}-${leaf}.png` });
+    if (shots && coarse === phone) await page.screenshot({ path: `${shots}/${width}-${leaf}${fallbackFonts ? "-fallback-fonts" : ""}.png` });
     if (leaf === "console" && !coarse && width === 1440) {
       content.querySelector<HTMLInputElement>("#console-name")!.focus();
       await userEvent.tab();

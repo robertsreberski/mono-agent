@@ -286,12 +286,15 @@
    only when nothing is left to give; the file follows the path, and in a narrow page takes its own line. */
 .cap-endpoint-list .cap-item-row > .cap-item-summary, .cap-endpoint-list .cap-item-row.is-locked > .cap-item-summary { flex-wrap: wrap; overflow-wrap: normal; }
 .cap-endpoint-list .cap-source-chip { flex: none; }
-.cap-endpoint-facts { flex: 1 1 0; min-width: min(100%, 12rem); display: flex; align-items: baseline; }
-.cap-endpoint-line { flex: 0 1000 auto; min-width: 0; display: flex; align-items: baseline; }
+/* The path is mono and a step smaller than the answer and the file beside it. Baselines of two faces
+   sit where each font's ascent puts them, which moves the boxes apart by a different amount in every
+   font. The row is aligned by its boxes instead: each part is centred on the line it shares. */
+.cap-endpoint-facts { flex: 1 1 0; min-width: min(100%, 12rem); display: flex; align-items: center; }
+.cap-endpoint-line { flex: 0 1000 auto; min-width: 0; display: flex; align-items: center; }
 .cap-endpoint-line > code { flex: 0 1000 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cap-endpoint-sep { flex: none; white-space: pre; }
 .cap-endpoint-rest { flex: none; }
-.cap-endpoint-file { flex: none; max-width: 50%; min-width: 0; display: flex; align-items: baseline; }
+.cap-endpoint-file { flex: none; max-width: 50%; min-width: 0; display: flex; align-items: center; }
 .cap-endpoint-file > .cap-cron-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cap-endpoint-list .cap-endpoint-note { margin-inline-start: 0; }
 .cap-diff-after { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; }
