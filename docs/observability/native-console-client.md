@@ -200,11 +200,14 @@ saved preset is not proof the agent still advertises its model.
 `PATCH /api/v1/agents/:id/run-presets` (host origin, like pin and run defaults)
 takes exactly `{ "action": "star" | "unstar", "preset": { model, effort, context1M } }`
 and returns `{ agent }`. Tuples are compared exactly; starring an existing one
-and unstarring an absent one are successful no-ops. Malformed bodies answer
-`400 invalid_request`; an undiscovered agent `404 agent_not_found`; a ninth
-distinct star `409 run_preset_limit`. A new star needs a reachable agent
-(`409 agent_offline`) that advertises the exact model in its shortlist or
-current catalog (`400 invalid_model`), the effort (`400 invalid_effort`) and,
+and unstarring an absent one are successful no-ops. A body that isn't valid
+JSON, or is a bare JSON value such as `null`, answers `400 invalid_json`, as
+on every JSON route. A JSON body of the wrong shape answers
+`400 invalid_request`. An undiscovered agent answers `404 agent_not_found`
+and a ninth distinct star `409 run_preset_limit`. A new star needs a reachable
+agent (`409 agent_offline`) that advertises the exact model in its shortlist,
+or the canonical `<provider>:<model>` reference of a row in its current
+catalog (`400 invalid_model`), the effort (`400 invalid_effort`) and,
 for `true`, a 1M window (`400 invalid_context_1m`). Unstar works offline.
 A real change emits the payload-less `agents.changed`; re-read bootstrap
 instead of merging an older response over a newer list. An older server

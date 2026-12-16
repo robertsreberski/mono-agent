@@ -1177,6 +1177,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         ...(input.model === undefined ? {} : { model: input.model }),
         ...(input.effort === undefined ? {} : { effort: input.effort }),
         ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+        // Parsed above and honoured by the service; a draft's window choice
+        // (1M or explicit Standard) must survive creation, null included.
+        ...(input.context1M === undefined ? {} : { context1M: input.context1M }),
       }) });
     } catch (error) {
       next(error);

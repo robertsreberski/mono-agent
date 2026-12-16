@@ -616,6 +616,39 @@ describe("web HTTP server", () => {
     expect(await json(createdB)).toMatchObject({ thread: { runModel: null, runEffort: null } });
   });
 
+  it("forwards an explicit draft window choice when creating a conversation, against the opposite web default", async () => {
+    const ref = "openai-codex:gpt-6.1-sol";
+    const upstream = operatorFetch();
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await upstream(input, init);
+      if (!String(input).endsWith("/v1/info")) return response;
+      const info = await response.json() as Record<string, unknown>;
+      return Response.json({ ...info, model: ref, models: [ref],
+        modelOptions: { [ref]: { supportsContext1M: true, context1M: false, effortLevels: ["low", "high"], reasoning: true } } });
+    }) as typeof fetch;
+    const { baseUrl } = await start({ host: "127.0.0.1", fetchImpl });
+    const mutation = { "content-type": "application/json", origin: baseUrl };
+    const defaults = (context1M: boolean) => fetch(`${baseUrl}/api/v1/agents/agent-one/run-defaults`, {
+      method: "PUT", headers: mutation, body: JSON.stringify({ model: null, effort: null, context1M }),
+    });
+    const create = (body: Record<string, unknown>) => fetch(`${baseUrl}/api/v1/threads`, {
+      method: "POST", headers: mutation, body: JSON.stringify({ sourceId: "agent-one", ...body }),
+    });
+
+    // Web default Standard; the draft chose 1M.
+    expect((await defaults(false)).status).toBe(200);
+    const oneM = await create({ model: ref, effort: "high", context1M: true });
+    expect(oneM.status).toBe(201);
+    expect(await json(oneM)).toMatchObject({ thread: { runModel: ref, runEffort: "high", runContext1M: true } });
+    // Web default 1M; the draft chose explicit Standard.
+    expect((await defaults(true)).status).toBe(200);
+    const standard = await create({ model: ref, effort: null, context1M: false });
+    expect(standard.status).toBe(201);
+    expect(await json(standard)).toMatchObject({ thread: { runModel: ref, runContext1M: false } });
+    // Omitted still inherits the web default.
+    expect(await json(await create({}))).toMatchObject({ thread: { runContext1M: true } });
+  });
+
   it("stars and unstars run presets with strict request validation and bootstrap consistency", async () => {
     const { baseUrl } = await start({ host: "127.0.0.1" });
     const mutation = { "content-type": "application/json", origin: baseUrl };
@@ -641,6 +674,12 @@ describe("web HTTP server", () => {
       const response = await patch(body);
       expect(response.status, JSON.stringify(body)).toBe(400);
       expect(await json(response)).toMatchObject({ error: { code: "invalid_request" } });
+    }
+    // The documented split: unparsable JSON or a bare JSON value is invalid_json.
+    for (const raw of ["null", "{not json", "7"]) {
+      const response = await fetch(`${baseUrl}/api/v1/agents/agent-one/run-presets`, { method: "PATCH", headers: mutation, body: raw });
+      expect(response.status, raw).toBe(400);
+      expect(await json(response)).toMatchObject({ error: { code: "invalid_json" } });
     }
     const unadvertised = await patch({ action: "star", preset: { ...preset, model: "fictional:never-advertised" } });
     expect(unadvertised.status).toBe(400);

@@ -1899,9 +1899,9 @@ export class WebStore {
         throw new WebConsoleError("agent_not_found", "The selected agent is no longer available.", 404);
       }
       const key = agentRunPresetsSettingKey(sourceId);
-      const row = this.database.prepare("SELECT value FROM settings WHERE key = ?").get(key) as unknown as
-        { value: string } | undefined;
-      const current = decodeRunPresets(row?.value);
+      // The transactional read above already decoded the stored list through
+      // the shared SQLite text path; a second raw read could disagree with it.
+      const current = agent.runPresets ?? [];
       const present = current.some((entry) => sameRunPreset(entry, preset));
       if (action === "star" ? present : !present) return { agent, changed: false };
       let next: WebRunPreset[];

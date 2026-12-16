@@ -1249,6 +1249,9 @@ describe("WebService", () => {
       // The catalog admits a model only once this process advertised it.
       rejects({ model: "provider:catalog:model", effort: "low", context1M: false }, "invalid_model");
       await service.agentModels("agent-one", { provider: "provider", limit: 50 });
+      // The bare provider-local alias is admitted for existing selections, but
+      // a star needs the exact canonical reference the browser can verify.
+      rejects({ model: "catalog:model", effort: "low", context1M: false }, "invalid_model");
       const catalog = { model: "provider:catalog:model", effort: "low", context1M: false };
       expect(service.patchAgentRunPresets("agent-one", { action: "star", preset: catalog }).runPresets).toContainEqual(catalog);
       rejects({ model: ref, effort: "ultra", context1M: false }, "invalid_effort");

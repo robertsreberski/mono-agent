@@ -809,6 +809,12 @@ describe("WebStore", () => {
     expect(store.getAgent("atlas")?.runPresets).toEqual([]);
     // Editing over a corrupt value starts from what decodes.
     expect(store.updateAgentRunPresets("atlas", "star", preset(2)).agent.runPresets).toEqual([preset(2)]);
+    // A value stored as bytes reads the same in the projection and the edit.
+    raw.prepare("UPDATE settings SET value = CAST(value AS BLOB) WHERE key = 'agent_run_presets:atlas'").run();
+    expect(store.getAgent("atlas")?.runPresets).toEqual([preset(2)]);
+    expect(store.updateAgentRunPresets("atlas", "star", preset(3)).agent.runPresets).toEqual([preset(2), preset(3)]);
+    raw.prepare("UPDATE settings SET value = CAST(value AS BLOB) WHERE key = 'agent_run_presets:atlas'").run();
+    expect(store.updateAgentRunPresets("atlas", "unstar", preset(2))).toMatchObject({ changed: true, agent: { runPresets: [preset(3)] } });
     raw.close();
     store.close();
   });

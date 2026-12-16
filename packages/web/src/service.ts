@@ -609,6 +609,8 @@ interface CatalogModelRecord {
   readonly source: "page" | "shortlist";
   readonly efforts: readonly string[] | undefined;
   readonly advertisement?: EffortAdvertisement;
+  /** A page row's canonical `<provider>:<model>` reference, under every alias it is admitted by. */
+  readonly canonical?: string;
 }
 
 /** One agent generation's admitted refs. See `reconcileModelCatalogCache`. */
@@ -2348,6 +2350,9 @@ export class WebService {
     const { agent, changed } = this.store.updateAgentRunPresets(sourceId, input.action, preset, (current) => {
       if (this.connections.get(sourceId) === undefined || current.status === "offline") {
         throw new WebConsoleError("agent_offline", "This agent is offline. Reconnect it before starring a preset.", 409);
+      }
+      if (!this.presetModelAdvertised(sourceId, current, preset.model)) {
+        throw new WebConsoleError("invalid_model", "This agent did not advertise the selected model.", 400);
       }
       this.validateModelAndEffort(sourceId, current, preset.model, preset.effort ?? undefined, true);
       // Standard is the only window a model without 1M support has, so only a
@@ -6162,16 +6167,17 @@ export class WebService {
     const exactCanonical = new Set(exactTargets?.flatMap((target) => target.kind === "canonical" ? [JSON.stringify([target.provider, target.modelId])] : []));
     const exactBare = new Set(exactTargets?.flatMap((target) => target.kind === "bare" ? [target.modelId] : []));
     const refs = page.models.flatMap((model) => {
-      const record: CatalogModelRecord = {
-        source: "page",
-        efforts: advertisedEffortLevels(model),
-        advertisement: model,
-      };
       // The wire carries provider-local ids while every selection surface
       // speaks the canonical `<provider>:<model>` reference. Admit both, or a
       // turn is judged against metadata the page did advertise but under a
       // name nothing ever asks for.
       const reference = model.provider ? `${model.provider}:${model.id}` : model.id;
+      const record: CatalogModelRecord = {
+        source: "page",
+        efforts: advertisedEffortLevels(model),
+        advertisement: model,
+        canonical: reference,
+      };
       if (exactTargets !== undefined && !exactCanonical.has(JSON.stringify([model.provider, model.id]))
         && !exactBare.has(model.id)) return [];
       const entries: (readonly [string, CatalogModelRecord])[] = [[model.id, record]];
@@ -6301,6 +6307,17 @@ export class WebService {
     // Tier 3: syntactic `<provider>:<model>` floor. Existing per-conversation
     // selections retain this compatibility path; durable web defaults do not.
     return modelPassesSyntacticFloor(model);
+  }
+
+  /**
+   * A star names a model by its exact reference: a configured shortlist ref,
+   * or the canonical `<provider>:<model>` of a row this generation's catalog
+   * advertised. The bare provider-local alias the cache also admits (for
+   * existing selections) is not a reference the browser can verify or apply.
+   */
+  private presetModelAdvertised(sourceId: string, agent: WebAgentSummary, model: string): boolean {
+    if (agent.models === undefined ? model === agent.defaultModel : agent.models.includes(model)) return true;
+    return this.modelCatalogCache.get(sourceId)?.models.get(model)?.canonical === model;
   }
 
   private modelStrictlyAdmitted(sourceId: string, agent: WebAgentSummary, model: string): boolean {
