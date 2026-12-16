@@ -877,6 +877,13 @@ export const checkChromeExtension: BrowserCommand<[]> = async (context) => {
   const inspectComposer = async (page: Page, view: Page | FrameLocator, name: string) => {
     const input = view.getByRole("combobox", { name: "Message" });
     const tools = view.getByRole("button", { name: "Add files and tools" });
+    if (view !== page) {
+      // A background side panel can still report the previous iframe width
+      // after setViewportSize. Take the baseline only at the requested size.
+      const target = page.viewportSize()!.width;
+      await until(`console frame at ${target}px before measuring ${name}`, () =>
+        input.evaluate((_, expected) => window.innerWidth === expected, target), 3000);
+    }
     const width = (await input.boundingBox())!.width;
     await composerShot(page, `${name}-idle`);
     await tools.click();
