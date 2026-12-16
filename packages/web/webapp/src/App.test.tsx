@@ -392,10 +392,11 @@ describe("App mobile screens", () => {
       const save = vi.spyOn(api, "saveAgentSettings").mockRejectedValue(new ApiError("Unconfirmed", 502, "agent_settings_outcome_unknown"));
       const unload = () => fireEvent(window, new Event("beforeunload", { cancelable: true }));
       render(<App />);
-      await editName();
+      const changes = await editName();
       expect(unload()).toBe(false);
-      fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-      const submit = await screen.findByRole("button", { name: "Save only" });
+      fireEvent.click(within(changes).getByRole("button", { name: "Review changes" }));
+      const review = await screen.findByRole("dialog");
+      const submit = await within(review).findByRole("button", { name: "Save only" });
       await waitFor(() => expect(submit).toBeEnabled());
       fireEvent.click(submit);
       await screen.findByText("Save not confirmed.");
