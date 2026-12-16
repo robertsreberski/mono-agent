@@ -84,6 +84,7 @@ import { Composer } from "./components/Composer";
 import { AssistantMessage, SystemMessage, UserMessage } from "./components/Messages";
 import { ProcessJobStack } from "./components/ProcessJobStack";
 import { Dashboard } from "./components/dashboard/Dashboard";
+import { projectRunPresets } from "./components/run-presets";
 
 // `importOriginal` so `ApiError` stays the REAL class: the store branches on
 // `instanceof ApiError` and on its status to tell a server that refused a
@@ -103,6 +104,7 @@ vi.mock("./api", async (importOriginal) => ({
     patchAgent: vi.fn(),
     setAgentRunDefaults: vi.fn(),
     clearAgentRunDefaults: vi.fn(),
+    patchAgentRunPresets: vi.fn(),
     agentSkills: vi.fn(),
     agentModels: vi.fn(),
     startTurn: vi.fn(),
@@ -1426,6 +1428,236 @@ describe("ConsoleStoreProvider integration", () => {
     vi.mocked(api.createThread).mockResolvedValue(thread("created-1m", "alpha", { runModel: ref, runContext1M: false }));
     await act(async () => { await store.current.createThread(); });
     expect(api.createThread).toHaveBeenLastCalledWith("alpha", { model: ref, context1M: false, effort: null }, expect.any(AbortSignal), undefined);
+  });
+
+  describe("starred run presets", () => {
+    const ref = "openai-codex:gpt-6.1-sol";
+    const steady = "atlas:steady";
+    // Fictional agent whose configured default runs on 1M.
+    const presetAgent = (overrides: Partial<AgentSummary> = {}) => agent("alpha", {
+      defaultModel: ref, models: [ref, steady], modelOptions: {
+        [ref]: { supportsContext1M: true, context1M: true, reasoning: true, effortLevels: ["low", "high"] },
+        [steady]: { reasoning: true, effortLevels: ["low"] },
+      },
+      runSettings: { config: { model: ref, context1M: true }, override: null,
+        effective: { model: ref, modelSource: "config", effortSource: "config", context1M: true, context1MSource: "config" } },
+      runPresets: [],
+      ...overrides,
+    });
+
+    it("applies one to a conversation as one queued PATCH, with Undo and failure rollback", async () => {
+      const existing = thread("preset-thread", "alpha", { runModel: null, runEffort: null, runContext1M: null });
+      localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+      localStorage.setItem(SELECTED_THREADS_STORAGE_KEY, JSON.stringify({ alpha: existing.id }));
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent()], [existing]));
+      vi.mocked(api.thread).mockResolvedValue({ thread: existing, messages: [] });
+      let release!: (value: ThreadSummary) => void;
+      vi.mocked(api.patchThread).mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+      const store = await renderStore();
+      await waitFor(() => expect(store.current.selectedThread?.id).toBe(existing.id));
+      // Inherited 1M from the agent's configuration.
+      expect(store.current.context1M).toBe(true);
+      const revision = store.current.runOverrideRevision;
+      const previous = store.current.runOverride;
+
+      let applied = false;
+      act(() => { applied = store.current.applyRunPreset({ model: ref, effort: "high", context1M: false }); });
+      expect(applied).toBe(true);
+      expect(store.current.runOverrideRevision).toBe(revision + 1);
+      // All three fields change together, optimistically, and explicit
+      // Standard overrides the inherited 1M.
+      expect([store.current.model, store.current.effort, store.current.context1M]).toEqual([ref, "high", false]);
+      await waitFor(() => expect(api.patchThread).toHaveBeenCalledTimes(1));
+      expect(api.patchThread).toHaveBeenCalledWith(existing.id, { model: ref, effort: "high", context1M: false }, expect.any(AbortSignal));
+      await act(async () => { release({ ...existing, runModel: ref, runEffort: "high", runContext1M: false, revision: existing.revision + 1 }); });
+      expect(store.current.runOverride).toEqual({ model: ref, effort: "high", context1M: false });
+
+      // Undo restores the previous authored state as one write.
+      vi.mocked(api.patchThread).mockResolvedValueOnce({ ...existing, revision: existing.revision + 2 });
+      act(() => store.current.restoreRunOverride(previous));
+      await waitFor(() => expect(api.patchThread).toHaveBeenLastCalledWith(existing.id, { model: null, effort: null, context1M: null }, expect.any(AbortSignal)));
+      await waitFor(() => expect(store.current.context1M).toBe(true));
+      expect(api.patchThread).toHaveBeenCalledTimes(2);
+
+      // A rejected apply drops its intent and keeps the server's state.
+      vi.mocked(api.patchThread).mockRejectedValueOnce(new ApiError("This agent did not advertise the selected effort for this model.", 400, "invalid_effort"));
+      act(() => { store.current.applyRunPreset({ model: steady, effort: "low", context1M: null }); });
+      await waitFor(() => expect(store.current.actionError).toMatch(/selected effort/u));
+      expect([store.current.model, store.current.effort, store.current.context1M]).toEqual(["", "", true]);
+      expect(api.patchThread).toHaveBeenCalledTimes(3);
+      expect(api.setAgentRunDefaults).not.toHaveBeenCalled();
+    });
+
+    it("sets a draft's fields together and refuses a tuple creation would normalize", async () => {
+      localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent()], []));
+      const store = await renderStore();
+      const revision = store.current.runOverrideRevision;
+      act(() => { expect(store.current.applyRunPreset({ model: steady, effort: "low", context1M: null })).toBe(true); });
+      expect([store.current.model, store.current.effort, store.current.context1M]).toEqual([steady, "low", undefined]);
+      expect(store.current.runOverrideRevision).toBe(revision + 1);
+
+      let refused = true;
+      act(() => { refused = !store.current.applyRunPreset({ model: steady, effort: "high", context1M: null }); });
+      expect(refused).toBe(true);
+      expect(store.current.effort).toBe("low");
+      expect(store.current.runOverrideRevision).toBe(revision + 1);
+      expect(store.current.actionError).toMatch(/can't run/u);
+
+      act(() => { store.current.applyRunPreset({ model: ref, effort: null, context1M: false }); });
+      expect([store.current.model, store.current.effort, store.current.context1M]).toEqual([ref, "", false]);
+      vi.mocked(api.createThread).mockResolvedValue(thread("created-preset", "alpha", { runModel: ref, runContext1M: false }));
+      await act(async () => { await store.current.createThread(); });
+      expect(api.createThread).toHaveBeenLastCalledWith("alpha", { model: ref, effort: null, context1M: false }, expect.any(AbortSignal), undefined);
+      expect(api.patchThread).not.toHaveBeenCalled();
+    });
+
+    it("creates a draft from a star with an explicit null effort instead of the inherited web default", async () => {
+      localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+      const star = { model: steady, effort: null, context1M: false };
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent({
+        runPresets: [star],
+        runSettings: { config: { model: ref, context1M: true }, override: { effort: "low" },
+          effective: { model: ref, modelSource: "config", effort: "low", effortSource: "override", context1M: true, context1MSource: "config" } },
+      })], []));
+      const store = await renderStore();
+      act(() => store.current.setModel(steady));
+      // Only the model is authored; the effort still inherits the web default.
+      expect(store.current.runOverride).toMatchObject({ model: steady });
+      expect(store.current.runOverride).not.toHaveProperty("effort");
+      const project = () => projectRunPresets({ agent: store.current.selectedAgent, catalog: store.current.catalogByProvider,
+        authored: store.current.runOverride, draft: store.current.selectedThread === null, now: Date.now(), ttlMs: 60_000 })![0]!;
+      expect(project().authored).toBe(false);
+      act(() => { expect(store.current.applyRunPreset(project().application!)).toBe(true); });
+      expect(project().authored).toBe(true);
+      vi.mocked(api.createThread).mockResolvedValue(thread("created-null-effort", "alpha", { runModel: steady }));
+      await act(async () => { await store.current.createThread(); });
+      expect(api.createThread).toHaveBeenLastCalledWith("alpha", { model: steady, effort: null }, expect.any(AbortSignal), undefined);
+    });
+
+    it("never lets a run-defaults answer roll back a newer star list", async () => {
+      const swift = { model: ref, effort: "high", context1M: true };
+      localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent({ runPresets: [swift] })], []));
+      const store = await renderStore();
+      const savedDefaults = presetAgent({ runPresets: [], runSettings: { config: { model: ref, context1M: true }, override: { model: steady },
+        effective: { model: steady, modelSource: "override", effortSource: "config" } } });
+      // Answer with no newer list in between: only runSettings is merged.
+      vi.mocked(api.setAgentRunDefaults).mockResolvedValueOnce(savedDefaults);
+      await act(async () => { await store.current.setAgentRunDefaults("alpha", steady, null); });
+      expect(store.current.selectedAgent?.runSettings.override).toEqual({ model: steady });
+      expect(store.current.selectedAgent?.runPresets).toEqual([swift]);
+
+      // A delayed answer after another device's star reached this tab.
+      let answer!: (value: AgentSummary) => void;
+      vi.mocked(api.clearAgentRunDefaults).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      let pending!: Promise<void>;
+      act(() => { pending = store.current.clearAgentRunDefaults("alpha"); });
+      const other = { model: steady, effort: null, context1M: false };
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent({ runPresets: [swift, other] })], []));
+      act(() => FakeEventSource.latest?.emit("agents.changed", {
+        id: "event-other-star", version: 1, type: "agents.changed", at: "2026-08-14T08:00:00.000Z",
+      }));
+      await waitFor(() => expect(store.current.selectedAgent?.runPresets).toEqual([swift, other]));
+      await act(async () => { answer(presetAgent({ runPresets: [] })); await pending; });
+      expect(store.current.selectedAgent?.runPresets).toEqual([swift, other]);
+    });
+
+    it("keeps the newer agent list when the initial bootstrap answers after an event-driven one", async () => {
+      const swift = { model: ref, effort: "high", context1M: true };
+      localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+      let releaseInitial!: (value: ReturnType<typeof bootstrap>) => void;
+      vi.mocked(api.bootstrap)
+        .mockImplementationOnce(() => new Promise((resolve) => { releaseInitial = resolve; }))
+        .mockResolvedValue(bootstrap([presetAgent({ runPresets: [swift] })], []));
+      let current: Store | undefined;
+      render(<ConsoleStoreProvider><StoreProbe onChange={(store) => { current = store; }} /></ConsoleStoreProvider>);
+      await waitFor(() => expect(FakeEventSource.latest).toBeDefined());
+      act(() => FakeEventSource.latest?.emit("agents.changed", {
+        id: "event-before-initial", version: 1, type: "agents.changed", at: "2026-08-14T08:00:00.000Z",
+      }));
+      await waitFor(() => expect(api.bootstrap).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+      await waitFor(() => expect(current?.selectedAgent?.runPresets).toEqual([swift]));
+      await act(async () => { releaseInitial(bootstrap([presetAgent({ runPresets: [] })], [])); });
+      await waitFor(() => expect(current?.loading).toBe(false));
+      expect(current?.selectedAgent?.runPresets).toEqual([swift]);
+    });
+
+    for (const [label, staleAgents] of [["an older list without it", ["alpha"]], ["an empty older list", []]] as const) {
+      it(`keeps an agent selected from the newer list when a stale bootstrap carries ${label}`, async () => {
+        localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+        let releaseInitial!: (value: ReturnType<typeof bootstrap>) => void;
+        const beta = agent("beta", { status: "online" });
+        vi.mocked(api.bootstrap)
+          .mockImplementationOnce(() => new Promise((resolve) => { releaseInitial = resolve; }))
+          .mockResolvedValue(bootstrap([presetAgent(), beta], []));
+        let current: Store | undefined;
+        render(<ConsoleStoreProvider><StoreProbe onChange={(store) => { current = store; }} /></ConsoleStoreProvider>);
+        await waitFor(() => expect(FakeEventSource.latest).toBeDefined());
+        // A newly connected agent arrives through an event-driven read.
+        act(() => FakeEventSource.latest?.emit("agents.changed", {
+          id: "event-membership", version: 1, type: "agents.changed", at: "2026-08-14T08:00:00.000Z",
+        }));
+        await waitFor(() => expect(current?.agents.map((item) => item.sourceId)).toEqual(["alpha", "beta"]), { timeout: 3_000 });
+        act(() => current!.selectAgent("beta"));
+        await waitFor(() => expect(current?.selectedAgentId).toBe("beta"));
+        // The mount read, issued first, answers last with the old membership.
+        await act(async () => {
+          releaseInitial(bootstrap(staleAgents.map((id) => id === "alpha" ? presetAgent() : agent(id)), []));
+        });
+        await waitFor(() => expect(current?.loading).toBe(false));
+        expect(current?.agents.map((item) => item.sourceId)).toEqual(["alpha", "beta"]);
+        expect(current?.selectedAgentId).toBe("beta");
+        expect(localStorage.getItem(SELECTED_AGENT_STORAGE_KEY)).toBe("beta");
+      });
+    }
+
+    it("stars through the server and reconciles with another device on agents.changed", async () => {
+      const swift = { model: ref, effort: "high", context1M: true };
+      const plain = { model: steady, effort: null, context1M: false };
+      const third = { model: ref, effort: "low", context1M: false };
+      localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent()], []));
+      const store = await renderStore();
+      expect(store.current.selectedAgent?.runPresets).toEqual([]);
+
+      vi.mocked(api.patchAgentRunPresets).mockResolvedValueOnce(presetAgent({ runPresets: [swift] }));
+      vi.mocked(api.bootstrap).mockClear().mockResolvedValue(bootstrap([presetAgent({ runPresets: [swift] })], []));
+      await act(async () => { await store.current.setAgentRunPreset("alpha", "star", swift); });
+      expect(api.patchAgentRunPresets).toHaveBeenCalledWith("alpha", { action: "star", preset: swift });
+      expect(store.current.selectedAgent?.runPresets).toEqual([swift]);
+      // The bootstrap stays the authority after a local write.
+      await waitFor(() => expect(api.bootstrap).toHaveBeenCalled());
+
+      // Another device stars; the payload-less event re-reads the list.
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent({ runPresets: [swift, plain] })], []));
+      act(() => FakeEventSource.latest?.emit("agents.changed", {
+        id: "event-other-device", version: 1, type: "agents.changed", at: "2026-08-14T08:00:00.000Z",
+      }));
+      await waitFor(() => expect(store.current.selectedAgent?.runPresets).toEqual([swift, plain]));
+
+      // An answer older than a list this tab has already seen is not applied.
+      let answer!: (value: AgentSummary) => void;
+      vi.mocked(api.patchAgentRunPresets).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      let pending!: Promise<void>;
+      act(() => { pending = store.current.setAgentRunPreset("alpha", "unstar", swift); });
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent({ runPresets: [plain, third] })], []));
+      act(() => FakeEventSource.latest?.emit("agents.changed", {
+        id: "event-newer", version: 1, type: "agents.changed", at: "2026-08-14T08:00:01.000Z",
+      }));
+      await waitFor(() => expect(store.current.selectedAgent?.runPresets).toEqual([plain, third]));
+      await act(async () => { answer(presetAgent({ runPresets: [plain] })); await pending; });
+      expect(store.current.selectedAgent?.runPresets).toEqual([plain, third]);
+
+      // A server without the route: the failure surfaces and the bootstrap
+      // (with no `runPresets` at all) replaces the advertised capability.
+      vi.mocked(api.patchAgentRunPresets).mockRejectedValueOnce(new ApiError("Not found.", 404, "not_found"));
+      vi.mocked(api.bootstrap).mockResolvedValue(bootstrap([presetAgent({ runPresets: undefined })], []));
+      await act(async () => {
+        await expect(store.current.setAgentRunPreset("alpha", "star", swift)).rejects.toThrow("Not found.");
+      });
+      await waitFor(() => expect(store.current.selectedAgent?.runPresets).toBeUndefined());
+    });
   });
 
   it("sends authored draft run choices atomically with thread creation", async () => {

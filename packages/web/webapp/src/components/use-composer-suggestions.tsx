@@ -37,9 +37,12 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   // `typed` marks a slash the user typed inline: never removed on dismissal.
   const [menu, setMenu] = useState<{ start: number; from: number; trailing: boolean; typed?: true }>();
   const [highlight, setHighlight] = useState<{ key: string; id: string }>();
+  // A star refused while its catalog is revalidated keeps the highlight: the
+  // ordinary model row beside it must never be what the next Enter applies.
+  const [revalidating, setRevalidating] = useState<{ key: string; id: string }>();
   const [literals, setLiterals] = useState<readonly number[]>([]);
   useLayoutEffect(() => { setLiterals([]); setMenu(undefined); }, [context.scope]);
-  const dismiss = () => { setEditing(undefined); setMenu(undefined); setHighlight(undefined); };
+  const dismiss = () => { setEditing(undefined); setMenu(undefined); setHighlight(undefined); setRevalidating(undefined); };
   const localEdit = (next: string, origin: ComposerEditOrigin = "typed") => {
     const programmatic = origin !== "typed";
     // Only arm the edited line. Moving the caret into a restored or pasted
@@ -47,6 +50,7 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const caret = inputRef.current?.getSelection().end ?? next.length;
     const localLine = next.lastIndexOf("\n", caret - 1) + 1;
     setHighlight(undefined);
+    setRevalidating(undefined);
     // A dismissed slash can survive in the unchanged prefix or suffix,
     // but replacing a selection with a new slash must activate the new one.
     if (literals.length) setLiterals(literals.flatMap(start => {
@@ -124,8 +128,16 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
   }
   const key = queryKey(query);
   const enabled = rows.filter(row => !row.disabled);
-  const active = (highlight?.key === key ? enabled.find(row => row.id === highlight.id) : undefined)
-    ?? (query?.command && !query.query.trim() ? enabled.find(row => row.argument?.current) : undefined)
+  // While it is checked the star is disabled and nothing else is active;
+  // once verified it is active again. Arrow keys choose something else.
+  const waiting = revalidating?.key === key ? rows.find(row => row.id === revalidating.id) : undefined;
+  const active = waiting ? (waiting.disabled ? undefined : waiting)
+    : (highlight?.key === key ? enabled.find(row => row.id === highlight.id) : undefined)
+    // The current MODEL row keeps the initial highlight; a current star is
+    // the fallback, so stars above it never move where navigation starts.
+    ?? (query?.command && !query.query.trim()
+      ? enabled.find(row => row.argument?.current && !row.argument.preset) ?? enabled.find(row => row.argument?.current)
+      : undefined)
     ?? (requirePick ? undefined : enabled[0]);
   // A single unknown argument is likely a typo. Keep it pending until
   // explicitly dismissed; unmatched multi-word prose stays sendable.
@@ -167,6 +179,12 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const row = confirmedSuggestion(latest.current.context, context.scope, query, rowId);
     if (!row) return;
     const { command, argument } = row;
+    // Checked BEFORE the token is replaced: a star whose catalog evidence
+    // expired is revalidated while the command stays typed and listed.
+    if (argument?.preset && latest.current.actions.presetReady?.(argument.value) === false) {
+      setRevalidating({ key, id: rowId });
+      return;
+    }
     const { start, end } = query;
     const drill = !argument && !!command.arguments && !command.optionalArgument;
     // Toggling a checklist choice keeps its list open with the filter cleared.
@@ -191,7 +209,9 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
       if (toggle) setHighlight({ key: queryKey({ ...query, end: start + replacement.length, query: "" }), id: rowId });
       else return;
     }
-    if (query.trigger !== "$" && !(argument?.current && !query.query.trim())) command.execute(latest.current.actions, argument);
+    // A current star may only match inherited values; applying it still
+    // authors them, and the route refuses one that is already authored.
+    if (query.trigger !== "$" && !(argument?.current && !argument.preset && !query.query.trim())) command.execute(latest.current.actions, argument);
   }
   function confirmEnter() {
     if (!visible) return false;
@@ -202,6 +222,8 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     if (!visible || event.isComposing || event.keyCode === 229) return false;
     if (event.key === "Tab") {
       if (!event.shiftKey && active) { confirm(active.id); return true; }
+      // Tab must not dismiss the typed command while its star is checked.
+      if (!event.shiftKey && waiting) return true;
       dismissToken();
       return false;
     }
@@ -211,14 +233,16 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
       const step = event.key === "ArrowDown" ? 1 : -1;
       const index = active ? enabled.indexOf(active) : step > 0 ? -1 : 0;
       const next = enabled[(index + step + enabled.length) % enabled.length];
-      if (next) setHighlight({ key, id: next.id });
+      if (next) { setRevalidating(undefined); setHighlight({ key, id: next.id }); }
       return true;
     }
     if (event.key !== "Enter" || event.shiftKey && !(event.ctrlKey || event.metaKey)) return false;
     if (event.ctrlKey || event.metaKey) return pending;
     return event.repeat ? pending || !!active : confirmEnter();
   }
-  const activeIndex = active ? rows.indexOf(active) : -1;
+  // A star being checked stays the visible highlight even while disabled.
+  const shown = active ?? waiting;
+  const activeIndex = shown ? rows.indexOf(shown) : -1;
   const aria = {
     "aria-expanded": !!visible,
     "aria-controls": visible ? id : undefined,

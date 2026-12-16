@@ -49,6 +49,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/agents/:id/logo/:digest", "NoBody", "Binary", [200, 304]),
   route("PUT", "/agents/:id/run-defaults", "ApiPutRunDefaults", "ApiAgent"),
   route("DELETE", "/agents/:id/run-defaults", "NoBody", "ApiAgent"),
+  route("PATCH", "/agents/:id/run-presets", "ApiPatchRunPresets", "ApiAgent"),
   route("POST", "/agents/:id/provider-usage/refresh", "ApiEmpty", "ApiProviderUsage", [200], "exact", { queryType: "ApiProviderQuery" }),
   route("GET", "/agents/:id/credentials", "NoBody", "ApiCredentials", [200], "exact"),
   route("POST", "/agents/:id/credentials/save", "ApiCredentialSave", "ApiCredentialSaved", [200], "exact"),

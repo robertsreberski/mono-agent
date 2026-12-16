@@ -997,6 +997,23 @@ facts. Their terminal row follows the consumed wake chronologically, with
 launch-adjacent placement only as a fallback when no wake marker was retained;
 ordinary adjacent same-tool calls retain their existing clustering.
 
+The picker lists **starred presets** above the models in the same scroller.
+**Star current** saves the conversation's effective model, effort and window
+for the agent through `PATCH /api/v1/agents/:id/run-presets`. It is offered only
+while that tuple isn't starred. The star equal to the effective tuple, inherited
+or chosen, is marked current, and it is removed from its own row. The console
+keeps up to 8 per agent under `agent_run_presets:<sourceId>` in its SQLite
+`settings` table, reported as `runPresets` on each agent summary. Every device
+on the console shares them. **Apply** sends one ordinary thread `PATCH` with
+all three fields, or sets a draft's choices together, with the composer's
+**Undo**. Applying a current star whose values are only inherited still sets
+them on the conversation. It never sends a message or changes agent defaults. Apply waits while
+a response or manual compaction runs, and **Star current** waits until the
+model's window support is known. Stars whose model,
+effort or 1M window can't be confirmed stay visible with the reason and a
+**Remove** button. They are hidden in authored `editor` mode, in **New
+conversations** settings, and when an older server omits `runPresets`.
+
 The picker is labelled **Next turn**. The conversation header carries no run
 attribution. Below an assistant message, a route marker appears only when that
 run deviated from its request: a fallback, a recorded route transition or
@@ -1124,6 +1141,11 @@ keeps the surrounding draft and never sends it.
   effort or context window. For eight seconds after a change, **Undo** can
   restore the previous overrides. Hovering over the confirmation or focusing
   **Undo** pauses the timer. Settings are unavailable during a response.
+- `/model` lists the agent's starred presets first, filtered by model,
+  effort or window. Choosing one applies its model, effort and window
+  together as one change with the same **Undo**. Unavailable stars show why
+  and can't be chosen. Without a typed filter, the highlight still starts on
+  the current model.
 - `/context` shows usage and cost. `/window` chooses Standard or 1M on
   supported models. `/reset` returns to inherited settings. `/compact` uses
   the context display’s manual compaction action when available.
@@ -2367,6 +2389,7 @@ OperatorInfo
 OperatorTurnInput
 OperatorTurnResult
 PatchWebAgentInput
+PatchWebAgentRunPresetsInput
 PatchWebConsoleAppearance
 PatchWebProjectInput
 PatchWebTagInput
@@ -2499,6 +2522,7 @@ WebQuote
 WebRestartProposalAvailability
 WebRunAttribution
 WebRunExecution
+WebRunPreset
 WebRunRetry
 WebRunSelection
 WebRunSettingSource

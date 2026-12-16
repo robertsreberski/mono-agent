@@ -22,7 +22,7 @@ import { useConsoleStore } from "../console-store";
 import { runningManualCompaction } from "../manual-compaction";
 import { insertSkillReference, isUsableSkill } from "../skill-discovery";
 import { isConversationId } from "../conversation-references";
-import type { CommandContext, ConversationActions } from "../composer-commands";
+import type { CommandActions, CommandContext, ConversationActions } from "../composer-commands";
 import { useComposerRoutes } from "./composer-routes";
 import { useComposerSuggestions } from "./use-composer-suggestions";
 import { useRunControls } from "./run-controls";
@@ -42,6 +42,8 @@ import type { TagSettingsState } from "./tag/TagSettingsSheet";
 export interface ComposerRunControls {
   readonly run: ReturnType<typeof useRunControls>;
   readonly display?: ReturnType<typeof useContextDisplayController>;
+  /** The composer's route feedback, so a picker-applied star gets the same Undo. */
+  readonly route?: CommandActions["route"];
 }
 interface ComposerProps {
   readonly conversation?: ConversationActions;
@@ -264,7 +266,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
       && !unattachedRecording && !incompleteRecording && !recorded?.busy && !recorded?.pending && !recorded?.notesBlocked && !adapter?.publishing(),
     hasContext: !!run?.usage, canCompact: !!run?.compactThreadId, compacting: compacting || !!display?.busy,
     hasSettings: !!run?.hasSettings, hasOverride: !!run?.hasRunOverride,
-    models: run?.selectorModels ?? [], model: store.model, effort: store.effort, context1M: store.context1M,
+    models: run?.selectorModels ?? [], ...(run?.presets ? { presets: run.presets.rows } : {}), model: store.model, effort: store.effort, context1M: store.context1M,
     overriddenEffort: store.runOverride?.effort ?? (selectedThread ? undefined : selectedAgent?.runSettings?.effective.effort),
     overriddenWindow: store.runOverride?.context1M !== undefined || selectedThread
       ? store.runOverride?.context1M : selectedAgent?.runSettings?.effective.context1M,
@@ -298,6 +300,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
       browser: access.chooseBrowser,
       computer: access.chooseComputer,
       route: routes.route,
+      presetReady: id => run?.presets?.ready(id) ?? false,
       context: () => display?.changeOpen(true),
       compact: () => { void display?.compact(); },
       stop: () => { void store.cancelTurn("user-stop").catch(() => undefined); },
@@ -381,7 +384,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
               />}
             </div>
             <div className="composer-actions">
-              {Settings && run && <Settings run={run} display={display} />}
+              {Settings && run && <Settings run={run} display={display} route={routes.route} />}
                 <button type="submit"
                   className="composer-send"
                   aria-label="Send message"

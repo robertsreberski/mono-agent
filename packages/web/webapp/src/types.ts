@@ -37,6 +37,7 @@ export type ModelOption = Wire.WebModelOption;
 export type RunSettingSource = Wire.WebRunSettingSource;
 export type AgentRunSettings = Wire.WebAgentRunSettings;
 export type AgentSummary = Wire.WebAgentSummary;
+export type RunPreset = Wire.WebRunPreset;
 export type RestartOperation = Wire.WebAgentRestartOperation;
 export type HostUpdateView = Wire.WebHostUpdateView;
 export type HostUpdateCheckResult = Wire.WebHostUpdateCheckResult;

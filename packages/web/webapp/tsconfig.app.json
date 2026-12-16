@@ -34,6 +34,7 @@
         "src",
         "../src/mcp-app-document.ts",
         "../src/effort-ladder.ts",
+        "../src/run-presets.ts",
         "../src/message-cost.ts",
         "../src/cost-wire.ts",
         "../src/thread-usage.ts",

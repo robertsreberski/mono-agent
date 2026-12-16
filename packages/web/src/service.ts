@@ -80,6 +80,7 @@ import {
   type PatchWebProjectInput,
   type PatchWebThreadInput,
   type PutWebAgentRunSettingsInput,
+  type PatchWebAgentRunPresetsInput,
   type StartWebTurnInput,
   type StartWebSubmissionInput,
   type StartWebComposerSubmissionInput,
@@ -608,6 +609,8 @@ interface CatalogModelRecord {
   readonly source: "page" | "shortlist";
   readonly efforts: readonly string[] | undefined;
   readonly advertisement?: EffortAdvertisement;
+  /** A page row's canonical `<provider>:<model>` reference, under every alias it is admitted by. */
+  readonly canonical?: string;
 }
 
 /** One agent generation's admitted refs. See `reconcileModelCatalogCache`. */
@@ -2332,6 +2335,32 @@ export class WebService {
     const updated = this.store.setAgentRunOverride(sourceId, this.supportsContext1M(sourceId, agent, input.model ?? undefined) ? input : { ...input, context1M: null });
     this.emit("agents.changed");
     return this.decorateProjectedCapabilities(updated);
+  }
+
+  /**
+   * Star or unstar one run preset. A NEW star needs a reachable agent and the
+   * same strict admission run defaults use -- the configured shortlist or this
+   * process's current catalog, never the syntactic floor -- plus the shared
+   * effort and 1M checks. Unstarring needs only a discovered agent, so a
+   * preset whose model went away can still be removed while it is offline.
+   * `agents.changed` follows the commit, and only a real change.
+   */
+  patchAgentRunPresets(sourceId: string, input: PatchWebAgentRunPresetsInput): WebAgentSummary {
+    const { preset } = input;
+    const { agent, changed } = this.store.updateAgentRunPresets(sourceId, input.action, preset, (current) => {
+      if (this.connections.get(sourceId) === undefined || current.status === "offline") {
+        throw new WebConsoleError("agent_offline", "This agent is offline. Reconnect it before starring a preset.", 409);
+      }
+      if (!this.presetModelAdvertised(sourceId, current, preset.model)) {
+        throw new WebConsoleError("invalid_model", "This agent did not advertise the selected model.", 400);
+      }
+      this.validateModelAndEffort(sourceId, current, preset.model, preset.effort ?? undefined, true);
+      // Standard is the only window a model without 1M support has, so only a
+      // 1M request needs the model's advertisement.
+      this.validateContext1M(sourceId, current, preset.model, preset.context1M ? true : null);
+    });
+    if (changed) this.emit("agents.changed");
+    return this.decorateProjectedCapabilities(agent);
   }
 
   clearAgentRunDefaults(sourceId: string): WebAgentSummary {
@@ -6138,16 +6167,17 @@ export class WebService {
     const exactCanonical = new Set(exactTargets?.flatMap((target) => target.kind === "canonical" ? [JSON.stringify([target.provider, target.modelId])] : []));
     const exactBare = new Set(exactTargets?.flatMap((target) => target.kind === "bare" ? [target.modelId] : []));
     const refs = page.models.flatMap((model) => {
-      const record: CatalogModelRecord = {
-        source: "page",
-        efforts: advertisedEffortLevels(model),
-        advertisement: model,
-      };
       // The wire carries provider-local ids while every selection surface
       // speaks the canonical `<provider>:<model>` reference. Admit both, or a
       // turn is judged against metadata the page did advertise but under a
       // name nothing ever asks for.
       const reference = model.provider ? `${model.provider}:${model.id}` : model.id;
+      const record: CatalogModelRecord = {
+        source: "page",
+        efforts: advertisedEffortLevels(model),
+        advertisement: model,
+        canonical: reference,
+      };
       if (exactTargets !== undefined && !exactCanonical.has(JSON.stringify([model.provider, model.id]))
         && !exactBare.has(model.id)) return [];
       const entries: (readonly [string, CatalogModelRecord])[] = [[model.id, record]];
@@ -6168,8 +6198,12 @@ export class WebService {
       // whatever is held -- including replacing a ladder with silence, which
       // is how a re-fetched catalog heals a model whose grades changed. The
       // shortlist seed only records admission and must never shadow a page.
+      // A row's canonical reference outranks another row's bare alias that
+      // happens to spell the same string (`atlas`+`swift` against `grove`+
+      // `atlas:swift`): whichever page arrived last must not decide it.
       // Re-setting an existing key leaves its eviction position alone.
-      if (record.source === "page") entries.set(ref, record);
+      const aliasOverCanonical = known.canonical === ref && record.canonical !== ref;
+      if (record.source === "page" && !aliasOverCanonical) entries.set(ref, record);
       return;
     }
     entries.set(ref, record);
@@ -6277,6 +6311,17 @@ export class WebService {
     // Tier 3: syntactic `<provider>:<model>` floor. Existing per-conversation
     // selections retain this compatibility path; durable web defaults do not.
     return modelPassesSyntacticFloor(model);
+  }
+
+  /**
+   * A star names a model by its exact reference: a configured shortlist ref,
+   * or the canonical `<provider>:<model>` of a row this generation's catalog
+   * advertised. The bare provider-local alias the cache also admits (for
+   * existing selections) is not a reference the browser can verify or apply.
+   */
+  private presetModelAdvertised(sourceId: string, agent: WebAgentSummary, model: string): boolean {
+    if (agent.models === undefined ? model === agent.defaultModel : agent.models.includes(model)) return true;
+    return this.modelCatalogCache.get(sourceId)?.models.get(model)?.canonical === model;
   }
 
   private modelStrictlyAdmitted(sourceId: string, agent: WebAgentSummary, model: string): boolean {

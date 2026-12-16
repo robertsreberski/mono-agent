@@ -143,8 +143,9 @@ export function ComposerTriggerPopover({ id, query, rows, notice, active, confir
               }
             }}
             onClick={() => { if (!disabled) confirm(key); }}>
+            {/* A star row keeps its command's tint but shows the star glyph. */}
             <span className="composer-trigger-item-icon" data-command-icon={argument?.icon ?? command.icon} data-tag-color={argument?.color}>
-              <Icon name={argument?.icon ?? command.icon} size={16} />
+              <Icon name={argument?.icon ?? (argument?.preset ? "star" : command.icon)} size={16} />
             </span>
             <span className="composer-trigger-item-copy">
               <strong>{label}</strong>

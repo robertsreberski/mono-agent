@@ -101,6 +101,7 @@ import type {
   MessageDelta,
   MessagePart,
   ProjectSummary,
+  RunPreset,
   RunState,
   SkillRegistryState,
   StartTurnInput,
@@ -111,12 +112,14 @@ import type {
   WebMessage,
 } from "./types";
 import {
+  CATALOG_TTL_MS,
   effectiveModelForAgent,
   effortLevelsForAgentModel,
   findCatalogModel,
   inheritedEffortForModel,
   providerOfModel,
 } from "./components/model-catalog";
+import type { RunPresetApplication } from "./components/run-presets";
 
 export { holdsToolCall, mergeToolCallPart } from "./thread-cache";
 
@@ -245,6 +248,13 @@ interface ConsoleStoreValue {
   readonly runOverride: Partial<StoredRunPreference>;
   readonly runOverrideRevision: number;
   readonly restoreRunOverride: (previous: Partial<StoredRunPreference>) => void;
+  /**
+   * Applies one starred preset's model, effort and window to this conversation
+   * as ONE change: one queued PATCH for an existing conversation, or the draft's
+   * preferences together. Never sends a message or touches agent defaults.
+   * Returns false when the draft refuses it (nothing changed).
+   */
+  readonly applyRunPreset: (application: RunPresetApplication) => boolean;
   readonly modelOptions: readonly string[];
   readonly effortOptions: readonly string[];
   readonly catalogByProvider: ProviderCatalog;
@@ -364,6 +374,8 @@ interface ConsoleStoreValue {
   readonly updateAgentLogo: (sourceId: string, previousUrl: string | undefined, file: File | null) => Promise<void>;
   readonly setAgentRunDefaults: (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => Promise<void>;
   readonly clearAgentRunDefaults: (sourceId: string) => Promise<void>;
+  /** Star or unstar one preset for an agent; rejects with the server's reason. */
+  readonly setAgentRunPreset: (sourceId: string, action: "star" | "unstar", preset: RunPreset) => Promise<void>;
   readonly listThreadReferences: () => readonly ThreadSummary[];
   readonly resolveThreadReference: (threadId: string) => ThreadSummary | undefined;
   readonly selectThread: (threadId: string) => void;
@@ -687,16 +699,7 @@ export const SELECTED_AGENT_STORAGE_KEY = "mono-agent.web.selected-agent";
 export const SELECTED_THREADS_STORAGE_KEY = "mono-agent.web.selected-threads";
 /** Bounded catalog walk: 5 x 100 rows is well past any advertised cap. */
 const CATALOG_PAGE_LIMIT = 5;
-/**
- * How long a fetched provider catalog is trusted before the next request for
- * it refetches. Nothing pushes a catalog change, and a page is only a snapshot
- * of what one agent process served at one moment: pulling an Ollama model or
- * editing local-provider config changes it under a process that never
- * restarts, so `AgentSummary.generation` cannot see it. Until this, a loaded
- * provider was never re-read at all for the life of the tab, and one tab kept
- * offering grades a second tab had already made the server reject.
- */
-export const CATALOG_TTL_MS = 60_000;
+export { CATALOG_TTL_MS };
 
 export const RUN_PREFERENCES_STORAGE_KEY = "mono-agent.web.run-preferences";
 export const preferenceKeyForThread = (sourceId: string, threadId: string | null): string =>
@@ -2202,6 +2205,18 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   const dischargeInitialStreamSyncRef = useRef<() => void>(() => undefined);
   /** Whether this store is still mounted. See `scheduleRefresh`. */
   const mountedRef = useRef(true);
+  /** Advances on every applied bootstrap; orders a run-preset answer against it. */
+  const agentListEpochRef = useRef(0);
+  /**
+   * Issuance order of bootstrap reads across BOTH request paths (the mount or
+   * retry read and the serialized refresh), and the newest one whose agent
+   * list has landed. An older read that answers late keeps the newer list.
+   */
+  const bootstrapIssueSeqRef = useRef(0);
+  const appliedAgentListSeqRef = useRef(0);
+  // The agent list the newest applied bootstrap carried: what a stale answer
+  // resolves the selection against, so it can neither switch nor clear it.
+  const acceptedAgentListRef = useRef<Bootstrap["agents"] | null>(null);
   /**
    * A selection this store RESTORED rather than the operator making it.
    *
@@ -3034,7 +3049,15 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     });
   }, []);
 
-  const applyBootstrap = useCallback((rawNext: Bootstrap, issuedAt: number, archived: boolean, observedProjects: typeof projectsByAgent, observedTags: typeof tagsByAgent, compactionStamp: number) => {
+  const applyBootstrap = useCallback((rawNext: Bootstrap, issuedAt: number, archived: boolean, observedProjects: typeof projectsByAgent, observedTags: typeof tagsByAgent, compactionStamp: number, issueSeq: number) => {
+    // Only the agent list is ordered here: it is the one part a later
+    // `agents.changed` read describes wholesale (stars, pins, presence).
+    const staleAgents = issueSeq < appliedAgentListSeqRef.current;
+    if (!staleAgents) {
+      appliedAgentListSeqRef.current = issueSeq;
+      agentListEpochRef.current += 1;
+      acceptedAgentListRef.current = rawNext.agents;
+    }
     // BEFORE anything is read off the current selection: what a different
     // console left behind is not a selection to keep.
     discardOtherHostData(rawNext.console.hostName);
@@ -3046,6 +3069,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // one on every SSE event, including the one the delete itself produced.
     const next: Bootstrap = {
       ...rawNext,
+      // Membership (handoff, selection, fallback) is judged by the accepted
+      // list, never by the stale one this answer happens to carry.
+      agents: staleAgents ? acceptedAgentListRef.current ?? rawNext.agents : rawNext.agents,
       threads: admitThreads(removedThreadsRef.current,
         rawNext.threads, issuedAt).map(row => compactionOrderRef.current.accept(row, compactionStamp)),
     };
@@ -3067,7 +3093,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // The resolved agent's projects land with the snapshot, archived included.
     if (next.projectsSourceId !== null) mergeTagListing(next.projectsSourceId, next.tags ?? [], observedTags);
     if (next.projectsSourceId !== null) mergeProjectListing(next.projectsSourceId, next.projects, observedProjects);
-    setBootstrap(next);
+    setBootstrap(staleAgents ? (current) => ({ ...next, agents: current?.agents ?? next.agents }) : next);
     // The listing is a SERVER SUMMARY for every conversation in it, so it
     // CONFIRMS the ones this tab is already holding -- and that is all it is
     // asked to do. `confirmListed` inserts nothing for an id the cache does not
@@ -3271,8 +3297,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       const projectionSeq = ++activeThreadsSeqRef.current;
       const observedTags = tagsByAgentRef.current;
       const observedProjects = projectsByAgentRef.current;
+      const issueSeq = ++bootstrapIssueSeqRef.current;
       const next = await boundedRequest((signal) => api.bootstrap(signal, scope), THREAD_READ_TIMEOUT_MS);
-      applyBootstrap(next, issuedAt, scope.archived === true, observedProjects, observedTags, compactionStamp);
+      applyBootstrap(next, issuedAt, scope.archived === true, observedProjects, observedTags, compactionStamp, issueSeq);
       acceptActiveThreads(next.activeThreads, projectionSeq, compactionStamp);
       applyConnection("live");
     } catch (loadError) {
@@ -3788,6 +3815,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         : threadCacheRef.current.get(refreshThreadId)?.etag;
       const observedTags = tagsByAgentRef.current;
       const observedProjects = projectsByAgentRef.current;
+      const issueSeq = scope.bootstrap ? ++bootstrapIssueSeqRef.current : 0;
       const [nextBootstrap, nextDetail] = await Promise.all([
         scope.bootstrap
           ? boundedRequest((signal) => api.bootstrap(signal, bucket), THREAD_READ_TIMEOUT_MS)
@@ -3800,7 +3828,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           : Promise.resolve(null),
       ]);
       if (nextBootstrap !== null) {
-        applyBootstrap(nextBootstrap, issuedAt, bucket.archived === true, observedProjects, observedTags, compactionStamp);
+        applyBootstrap(nextBootstrap, issuedAt, bucket.archived === true, observedProjects, observedTags, compactionStamp, issueSeq);
         acceptActiveThreads(nextBootstrap.activeThreads, projectionSeq, compactionStamp);
       }
       if (nextDetail === NOT_MODIFIED) {
@@ -6495,12 +6523,23 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     return operation;
   }, [beginOperatorSelection, connection, publishDetail, setActionError, setNavigationScope]);
 
-  const applyAgentUpdate = useCallback((agent: AgentSummary) => {
+  /**
+   * A run-defaults answer says what THAT write committed, and only about run
+   * settings. It never replaces the rest of the summary (stars, pins, logo),
+   * and once a newer agent list has reached this tab it is not applied at
+   * all: the bootstrap that list came from, or the reconcile scheduled here,
+   * is the authority.
+   */
+  const applyRunSettingsUpdate = useCallback((agent: AgentSummary, epoch: number) => {
+    if (agentListEpochRef.current !== epoch) {
+      scheduleRefreshRef.current({ bootstrap: true });
+      return;
+    }
     setBootstrap((current) => current === null
       ? current
       : {
           ...current,
-          agents: current.agents.map((item) => item.sourceId === agent.sourceId ? agent : item),
+          agents: current.agents.map((item) => item.sourceId === agent.sourceId ? { ...item, runSettings: agent.runSettings } : item),
         });
   }, []);
 
@@ -6516,14 +6555,38 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [connection]);
 
   const setAgentRunDefaults = useCallback(async (sourceId: string, model: string | null, effort: string | null, context1M?: boolean | null) => {
+    const epoch = agentListEpochRef.current;
     const agent = await api.setAgentRunDefaults(sourceId, { model, effort, ...(context1M === undefined ? {} : { context1M }) });
-    applyAgentUpdate(agent);
-  }, [applyAgentUpdate]);
+    applyRunSettingsUpdate(agent, epoch);
+  }, [applyRunSettingsUpdate]);
 
   const clearAgentRunDefaults = useCallback(async (sourceId: string) => {
+    const epoch = agentListEpochRef.current;
     const agent = await api.clearAgentRunDefaults(sourceId);
-    applyAgentUpdate(agent);
-  }, [applyAgentUpdate]);
+    applyRunSettingsUpdate(agent, epoch);
+  }, [applyRunSettingsUpdate]);
+
+  const setAgentRunPreset = useCallback(async (sourceId: string, action: "star" | "unstar", preset: RunPreset) => {
+    const epoch = agentListEpochRef.current;
+    try {
+      const agent = await api.patchAgentRunPresets(sourceId, { action, preset });
+      // The answer is the list as THIS write committed it. Another device can
+      // have starred since, so it is applied only while no newer agent list
+      // reached this tab, and only its presets: never a whole older summary.
+      if (agentListEpochRef.current === epoch && agent.runPresets !== undefined) {
+        const runPresets = agent.runPresets;
+        setBootstrap((current) => current === null ? current : {
+          ...current,
+          agents: current.agents.map((item) => item.sourceId === sourceId ? { ...item, runPresets } : item),
+        });
+      }
+    } finally {
+      // Success or failure, the bootstrap is the authority: it converges on
+      // other devices' edits and drops the stars a server without the route
+      // (an older console behind a stale tab) never had.
+      loadAgents();
+    }
+  }, [loadAgents]);
 
   const fetchThreadSummary = useCallback(async (threadId: string): Promise<ThreadSummary> => {
     const known = threads.find((candidate) => candidate.id === threadId) ??
@@ -7503,6 +7566,34 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
   }, [patchThreadOverride, preferenceKey, selectedThread]);
   const resetRunOverride = useCallback(() => restoreRunOverride({}), [restoreRunOverride]);
 
+  const applyRunPreset = useCallback((application: RunPresetApplication): boolean => {
+    if (!selectedAgentId || !preferenceKey) return false;
+    const { model: nextModel, effort: nextEffort, context1M: nextContext } = application;
+    if (!selectedThread) {
+      // A draft is checked by the same rule thread creation uses, so a tuple
+      // that would be normalized on the way to the server is refused instead.
+      const catalog = Object.fromEntries(Object.entries(catalogByProvider).map(([provider, state]) => [provider, state.models]));
+      const checked = validateRunPreference(selectedAgent, { model: nextModel, effort: nextEffort ?? "", context1M: nextContext },
+        [...selectedAgent?.providers?.map((provider) => provider.id) ?? [], ...Object.keys(catalogByProvider)], catalog);
+      if (checked.model !== nextModel || checked.effort !== (nextEffort ?? "") || (checked.context1M ?? null) !== nextContext) {
+        setActionError("This starred preset can't run on this agent right now.");
+        return false;
+      }
+    }
+    setRunOverrideRevision(revision => revision + 1);
+    if (selectedThread) {
+      // One PATCH, one override revision, through the same queue and pending
+      // intent as every other run-setting write. Three setters would each
+      // re-derive the others from the model they replace.
+      void patchThreadOverride({ model: nextModel, effort: nextEffort, context1M: nextContext });
+      return true;
+    }
+    setModelByContext((current) => ({ ...current, [preferenceKey]: nextModel }));
+    setEffortByContext((current) => ({ ...current, [preferenceKey]: nextEffort ?? "" }));
+    setContext1MByContext((current) => ({ ...current, [preferenceKey]: nextContext }));
+    return true;
+  }, [catalogByProvider, patchThreadOverride, preferenceKey, selectedAgent, selectedAgentId, selectedThread]);
+
   const setContext1M = useCallback((enabled: boolean) => {
     if (!preferenceKey || !selectedAgentId || contextAdvertisement?.supportsContext1M !== true) return;
     setRunOverrideRevision(revision => revision + 1);
@@ -7860,6 +7951,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       runOverride,
       runOverrideRevision,
       restoreRunOverride,
+      applyRunPreset,
       modelOptions,
       effortOptions,
       catalogByProvider,
@@ -7908,6 +8000,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       latestAgentRestart: api.latestAgentRestart,
       setAgentRunDefaults,
       clearAgentRunDefaults,
+      setAgentRunPreset,
       updateAgentLogo,
       listThreadReferences,
       resolveThreadReference,
@@ -7961,6 +8054,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       bootstrap,
       cancelTurn,
       clearAgentRunDefaults,
+      setAgentRunPreset,
       updateAgentLogo,
       connection,
       createThread,
@@ -8011,6 +8105,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       runOverride,
       runOverrideRevision,
       restoreRunOverride,
+      applyRunPreset,
       skillRegistry,
       branchAction,
       renameThread,

@@ -96,12 +96,27 @@ function baseStore(detail: ThreadDetail): Record<string, unknown> {
 }
 
 /** The store's next-turn selection, without any measurement of its own. */
-function Harness({ detail, initial }: { readonly detail: ThreadDetail; readonly initial: boolean }) {
+function Harness({ detail, initial, presets }: {
+  readonly detail: ThreadDetail; readonly initial: boolean;
+  readonly presets?: { readonly apply: ReturnType<typeof vi.fn>; readonly runPresets: NonNullable<typeof synthAgent.runPresets> };
+}) {
   const [context1M, setContext1M] = useState(initial);
   const [model, setModel] = useState(ref);
+  const [revision, setRevision] = useState(0);
+  const selectedAgent = presets ? { ...synthAgent, runPresets: presets.runPresets } : synthAgent;
   storeMock.current = {
     ...baseStore(detail), model, effectiveModel: model, setModel,
     context1M: model === ref ? context1M : undefined, setContext1M,
+    ...(presets ? {
+      selectedAgent, agents: [selectedAgent], runOverride: { model }, runOverrideRevision: revision, restoreRunOverride: vi.fn(),
+      setAgentRunPreset: vi.fn().mockResolvedValue(undefined),
+      applyRunPreset: (application: { readonly context1M: boolean | null }) => {
+        presets.apply(application);
+        if (application.context1M !== null) setContext1M(application.context1M);
+        setRevision((value) => value + 1);
+        return true;
+      },
+    } : {}),
   };
   return <WebRuntimeProvider><div style={{ width: "100vw", minHeight: "200px", paddingTop: 480 }}>
     <Composer runSettings={RunSettings} notice={<ModelChangeNotice />} />
@@ -165,6 +180,30 @@ for (const [label, width, height] of [["desktop", 1280, 820], ["phone", 390, 844
       expect(document.querySelector("[data-slot=model-selector-context-badge]")).toBeNull();
       expect(contextTrigger()).toHaveAttribute("data-state", "current");
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    });
+
+    it("applies a Standard star over an inherited 1M as one explicit change", async () => {
+      await page.viewport(width, height);
+      apiMock.threadUsage.mockResolvedValue(totals);
+      const apply = vi.fn();
+      render(<Harness detail={usedDetail(measured(272_000))} initial presets={{ apply, runPresets: [
+        { model: ref, effort: "high", context1M: false },
+        { model: other, effort: null, context1M: true },
+      ] }} />);
+      expect(document.querySelector("[data-slot=model-selector-context-badge]")).toHaveTextContent("1M");
+      await userEvent.click(runTrigger());
+      const starred = await screen.findByRole("region", { name: "Starred" });
+      // A 1M star on a model without 1M support stays listed, with its reason.
+      const stale = screen.getByRole("button", { name: "Apply Synthetic standard model · Default effort · 1M" });
+      expect(stale).toHaveAttribute("aria-disabled", "true");
+      expect(stale).toHaveAccessibleDescription("1M no longer available");
+      await shot(`context-1m-switch-${label}-starred-synthetic`);
+      await userEvent.click(screen.getByRole("button", { name: "Apply Synthetic GPT · High · Standard" }));
+      // Explicit Standard (false), not "clear the override" (null).
+      expect(apply).toHaveBeenCalledExactlyOnceWith({ model: ref, effort: "high", context1M: false });
+      await waitFor(() => expect(starred).not.toBeInTheDocument());
+      expect(document.querySelector("[data-slot=model-selector-context-badge]")).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent("Starred: Synthetic GPT · High · Standard");
     });
 
     it("keeps a capped 1M result truthful and drops the choice on an unsupported model", async () => {

@@ -2,6 +2,7 @@ import { branchTitleProblem } from "./branches";
 import type { ComposerRange } from "./composer-input";
 import type { IconName } from "./components/Icon";
 import type { ModelSelectorOption } from "./components/model-catalog";
+import type { RunPresetRow } from "./components/run-presets";
 import { inMarkdownLiteral } from "./conversation-references";
 import { detectSkillQuery, rankSkills } from "./skill-discovery";
 import { relativeTime } from "./components/time";
@@ -37,6 +38,8 @@ export interface CommandContext {
   readonly hasSettings: boolean;
   readonly hasOverride: boolean;
   readonly models: readonly ModelSelectorOption[];
+  /** Starred presets, offered first by `/model`. Absent on an older server. */
+  readonly presets?: readonly RunPresetRow[];
   readonly model: string;
   readonly effort: string;
   readonly context1M?: boolean | null;
@@ -60,6 +63,8 @@ export interface CommandArgument {
   readonly disabled?: string;
   readonly reset?: string;
   readonly availability?: SkillInfo["availability"];
+  /** A starred preset: `value` is its preset id, never a model id. */
+  readonly preset?: true;
 }
 export interface ConversationActions {
   readonly copyFeedback?: "Copied" | "Copy failed" | null;
@@ -83,7 +88,13 @@ export interface CommandActions {
   tags?: TagActions;
   /** The conversation menu's branch action, with an optional title. */
   fork?(title?: string): void;
-  route(id: "model" | "effort" | "window" | "reset", choice?: CommandArgument): void;
+  /** Answers false when a star was refused (nothing changed). */
+  route(id: "model" | "effort" | "window" | "reset" | "preset", choice?: CommandArgument): boolean | void;
+  /**
+   * Whether a starred preset can be applied now. False keeps the typed
+   * command and the list open (its catalog evidence is being revalidated).
+   */
+  presetReady?(presetId: string): boolean;
   context(): void;
   compact(): void;
   stop(): void;
@@ -138,7 +149,17 @@ const idle = (ctx: CommandContext): Availability => ctx.running ? duringRun
   : ctx.compacting ? { disabled: "Available after compaction" } : "enabled";
 const route = (ctx: CommandContext): Availability => !ctx.hasSettings ? "hidden" : idle(ctx);
 
+function presetArguments(ctx: CommandContext, query: string): CommandArgument[] {
+  return ranked(ctx.presets ?? [], query, row => [row.name, row.preset.model, row.detail, row.preset.effort ?? ""]).map(row => ({
+    value: row.id, label: row.name, current: row.current, disabled: row.problem, preset: true,
+    detail: `Starred · ${row.detail}`,
+  }));
+}
 function modelArguments(ctx: CommandContext, query: string): CommandArgument[] {
+  // Stars first: one choice that sets model, effort and window together.
+  return [...presetArguments(ctx, query), ...modelRowArguments(ctx, query)];
+}
+function modelRowArguments(ctx: CommandContext, query: string): CommandArgument[] {
   return ranked(ctx.models, query, row => [row.name, row.id, row.providerLabel ?? "", row.provider ?? ""]).map(row => {
     const resets = [];
     if (ctx.overriddenEffort && !row.efforts.some(item => item.id === ctx.overriddenEffort)) resets.push("effort");
@@ -242,7 +263,7 @@ export const renameConversation: Definition = {
 
 export const commands: readonly Definition[] = [
   { ...slash, group: "settings", id: "model", label: "Choose model", aliases: ["route"], icon: "spark", syntax: "Type a name to filter, e.g. /model sonnet",
-    availability: route, arguments: modelArguments, execute: (actions, arg) => actions.route("model", arg) },
+    availability: route, arguments: modelArguments, execute: (actions, arg) => actions.route(arg?.preset ? "preset" : "model", arg) },
   { ...slash, group: "settings", id: "effort", label: "Reasoning effort", aliases: ["thinking"], icon: "bulb", syntax: "Type a name to filter, e.g. /effort high",
     availability: ctx => route(ctx) !== "enabled" ? route(ctx) : selected(ctx)?.efforts.length ? "enabled" : { disabled: "Not supported by this model" },
     arguments: effortArguments, execute: (actions, arg) => actions.route("effort", arg) },

@@ -1787,6 +1787,29 @@ The run-settings control marks whether the conversation is running on the agent'
 default or on a choice made here, and while an override is in force the picker
 offers to reset back to the agent default. It uses a searchable model picker with the selected model's supported reasoning-effort choices in the same popover. Configured models use their configured display name when present and otherwise use the running agent's catalog name. A persisted catalog-only selection stays visible by its canonical reference when lazy provider metadata is absent, fails, or omits that model. While no metadata describes that model at all, its current effort and the shared compatibility ladder the agent accepts remain controllable, without reverting to the agent default; once exact metadata loads it supplies the catalog display name and the advertised ladder, which may narrow, keep, or remove those choices. A model choice applies immediately but leaves the picker open so effort can be chosen next; the explicit **Close** action finishes the interaction. The running agent captures those capabilities at startup from configured/local Pi metadata and Pi's built-in catalog, which covers every bundled provider (Anthropic, GitHub Copilot, OpenAI Codex, OpenCode-Go, and more). If that snapshot marks a model as reasoning-capable but cannot confirm its exact levels, the picker hides the effort control entirely, default row included, instead of substituting the global effort ladder. Silence is different from that claim: older agents that omit per-model metadata retain the global ladder for protocol compatibility. On narrow screens the picker becomes a full-width bottom sheet so every advertised effort level remains reachable without overflowing the viewport. **Default model** delegates model selection to the agent. The default effort names the effective configured value, such as **Default · High**; when the agent leaves that choice to its provider, the control says **Default · Provider** instead of guessing a level. Choosing either default clears the conversation override.
 
+**Starred presets** sit above the models in the same scrolling list. **Star
+current** saves the conversation's effective model, reasoning effort and context
+window for this agent, even when they are inherited. Once they are starred,
+that star is marked current and the action disappears; remove the star with
+its own **Remove** button. The current mark follows the effective settings, so
+a star equal to inherited settings is marked too, and applying it sets those
+values on the conversation explicitly. Up to 8 stars are kept per agent in the console's SQLite
+database, so every device using this console sees the same list, in the order
+they were starred. Applying a star sets all three on the current conversation as
+one change, with the same **Undo** as `/model`; it never sends a message and
+never changes the agent's defaults or **New conversations** settings. A star
+whose model this agent no longer advertises (by exact ID in its configured list
+or a loaded provider catalog), whose effort or 1M window is no longer offered,
+whose catalog can't be checked yet, or whose agent is offline stays listed with
+the reason and can still be removed. Apply waits while a response or a manual
+compaction is running. A star whose catalog check has expired is checked again
+instead of being applied, and the picker or `/model` stays open meanwhile.
+**Star current** waits until this tab knows the model's context-window support,
+so it never saves a 1M conversation as Standard. Search covers stars by model, effort and
+window; provider filters apply only to the model list. Stars are not offered
+when editing fallback routes or **New conversations** defaults, and an older
+console server that does not report stars shows none.
+
 The picker is labelled **Next turn** because it is not evidence about the run
 already on screen. The conversation header carries no run attribution. Below an
 assistant message, the server-owned route marker appears only when that run

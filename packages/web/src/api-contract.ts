@@ -18,6 +18,7 @@ export interface WebApiDtos {
   readonly ApiAgent: { readonly agent: W.WebAgentSummary };
   readonly ApiPatchAgent: W.PatchWebAgentInput;
   readonly ApiPutRunDefaults: W.PutWebAgentRunSettingsInput;
+  readonly ApiPatchRunPresets: W.PatchWebAgentRunPresetsInput;
   readonly ApiCredentials: W.WebCredentialSnapshot;
   readonly ApiCredentialSave: W.WebCredentialSaveRequest;
   readonly ApiCredentialRetry: W.WebCredentialRequest;

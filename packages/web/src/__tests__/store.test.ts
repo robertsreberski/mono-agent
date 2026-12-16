@@ -733,6 +733,129 @@ describe("WebStore", () => {
     reopened.close();
   });
 
+  it("keeps starred run presets per agent across rename, removal, reappearance and reopen", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent("atlas"), agent("grove")]);
+    const swift = { model: "fictional:swift", effort: "high", context1M: true };
+    const steady = { model: "fictional:steady", effort: null, context1M: false };
+
+    expect(store.getAgent("atlas")?.runPresets).toEqual([]);
+    expect(store.updateAgentRunPresets("atlas", "star", swift)).toMatchObject({ changed: true, agent: { runPresets: [swift] } });
+    expect(store.updateAgentRunPresets("atlas", "star", steady).agent.runPresets).toEqual([swift, steady]);
+    // Idempotent both ways, and exact-tuple identity: a different window is a different preset.
+    expect(store.updateAgentRunPresets("atlas", "star", { ...swift }).changed).toBe(false);
+    expect(store.updateAgentRunPresets("atlas", "unstar", { ...swift, context1M: false }).changed).toBe(false);
+    // Agent isolation.
+    expect(store.getAgent("grove")?.runPresets).toEqual([]);
+
+    // Store-owned like a pin: an identical discovery pass is not a change, and
+    // a rename keeps the presets under the same source id.
+    expect(store.replaceAgents([agent("atlas"), agent("grove")])).toBe(false);
+    expect(store.replaceAgents([{ ...agent("atlas"), label: "Atlas renamed" }, agent("grove")])).toBe(true);
+    expect(store.getAgent("atlas")).toMatchObject({ label: "Atlas renamed", runPresets: [swift, steady] });
+
+    // Removal hides them and refuses edits; reappearance restores them.
+    store.replaceAgents([agent("grove")]);
+    expect(store.getAgent("atlas")).toBeUndefined();
+    expect(() => store.updateAgentRunPresets("atlas", "unstar", swift))
+      .toThrowError(expect.objectContaining({ code: "agent_not_found" }));
+    expect([...store.retainedStoppedAgentSourceIds()]).not.toContain("atlas");
+    store.replaceAgents([agent("atlas"), agent("grove")]);
+    expect(store.getAgent("atlas")?.runPresets).toEqual([swift, steady]);
+    store.close();
+
+    const reopened = await WebStore.open({ stateDir });
+    expect(reopened.listAgents().find((entry) => entry.sourceId === "atlas")?.runPresets).toEqual([swift, steady]);
+    expect(reopened.updateAgentRunPresets("atlas", "unstar", swift).agent.runPresets).toEqual([steady]);
+    expect(reopened.updateAgentRunPresets("atlas", "unstar", steady)).toMatchObject({ changed: true, agent: { runPresets: [] } });
+    reopened.close();
+    // An emptied list deletes its setting instead of storing `[]`.
+    const inspected = new DatabaseSync(join(stateDir, "state.sqlite"), { readOnly: true });
+    expect(inspected.prepare("SELECT COUNT(*) AS count FROM settings WHERE key GLOB 'agent_run_presets:*'").get())
+      .toMatchObject({ count: 0 });
+    inspected.close();
+  });
+
+  it("caps starred presets, admits only new ones and decodes stored values defensively", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    store.replaceAgents([agent("atlas")]);
+    const preset = (index: number) => ({ model: `fictional:model-${index}`, effort: null, context1M: false });
+    for (let index = 0; index < 8; index += 1) store.updateAgentRunPresets("atlas", "star", preset(index));
+    expect(() => store.updateAgentRunPresets("atlas", "star", preset(8)))
+      .toThrowError(expect.objectContaining({ code: "run_preset_limit", status: 409 }));
+    // A retry of an existing star at the cap is still a no-op, and is not re-admitted.
+    const admit = vi.fn(() => { throw new Error("must not run"); });
+    expect(store.updateAgentRunPresets("atlas", "star", preset(3), admit).changed).toBe(false);
+    expect(admit).not.toHaveBeenCalled();
+    // A rejected admission writes nothing.
+    store.updateAgentRunPresets("atlas", "unstar", preset(0));
+    expect(() => store.updateAgentRunPresets("atlas", "star", preset(9), () => {
+      throw new WebConsoleError("invalid_model", "Not advertised.", 400);
+    })).toThrowError(expect.objectContaining({ code: "invalid_model" }));
+    expect(store.getAgent("atlas")?.runPresets).toHaveLength(7);
+
+    const raw = new DatabaseSync(store.paths.database);
+    raw.prepare("UPDATE settings SET value = ? WHERE key = 'agent_run_presets:atlas'").run(JSON.stringify([
+      preset(1), preset(1), { model: " padded", effort: null, context1M: false }, { model: "fictional:x", effort: "", context1M: false },
+      { model: "fictional:y", effort: null, context1M: "yes" }, { model: "fictional:z", effort: null, context1M: false, extra: 1 }, 7, null,
+    ]));
+    expect(store.getAgent("atlas")?.runPresets).toEqual([preset(1)]);
+    raw.prepare("UPDATE settings SET value = '{not json' WHERE key = 'agent_run_presets:atlas'").run();
+    expect(store.getAgent("atlas")?.runPresets).toEqual([]);
+    // Editing over a corrupt value starts from what decodes.
+    expect(store.updateAgentRunPresets("atlas", "star", preset(2)).agent.runPresets).toEqual([preset(2)]);
+    // A value stored as bytes reads the same in the projection and the edit.
+    raw.prepare("UPDATE settings SET value = CAST(value AS BLOB) WHERE key = 'agent_run_presets:atlas'").run();
+    expect(store.getAgent("atlas")?.runPresets).toEqual([preset(2)]);
+    expect(store.updateAgentRunPresets("atlas", "star", preset(3)).agent.runPresets).toEqual([preset(2), preset(3)]);
+    raw.prepare("UPDATE settings SET value = CAST(value AS BLOB) WHERE key = 'agent_run_presets:atlas'").run();
+    expect(store.updateAgentRunPresets("atlas", "unstar", preset(2))).toMatchObject({ changed: true, agent: { runPresets: [preset(3)] } });
+    raw.close();
+    store.close();
+  });
+
+  it("reads and writes starred presets inside one transaction against another writer", async () => {
+    // A second connection in a second process takes the write lock and stars
+    // a different tuple. A read outside BEGIN IMMEDIATE would see the old list
+    // and write it back without that star.
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent("atlas")]);
+    const first = { model: "fictional:swift", effort: "low", context1M: false };
+    const other = { model: "fictional:steady", effort: null, context1M: false };
+    const mine = { model: "fictional:swift", effort: "high", context1M: false };
+    store.updateAgentRunPresets("atlas", "star", first);
+    const child = spawn(process.execPath, ["-e", `
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(process.argv[1], { timeout: 5000 });
+      db.exec("PRAGMA journal_mode = WAL");
+      db.exec("BEGIN IMMEDIATE");
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'agent_run_presets:atlas'").run(process.argv[2]);
+      console.log("held");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+      db.exec("COMMIT");
+      db.close();
+    `, join(stateDir, "state.sqlite"), JSON.stringify([first, other])], { stdio: ["ignore", "pipe", "pipe"] });
+    const stderr: Buffer[] = [];
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    const exited = new Promise<number | null>((resolve) => { child.on("exit", resolve); });
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.on("data", (chunk: Buffer) => { if (chunk.toString("utf8").includes("held")) resolve(); });
+      child.on("exit", () => { reject(new Error(`the contending writer exited early: ${Buffer.concat(stderr).toString("utf8")}`)); });
+    });
+    const result = store.updateAgentRunPresets("atlas", "star", mine);
+    expect(await exited).toBe(0);
+    expect(result.agent.runPresets).toEqual([first, other, mine]);
+    store.close();
+  });
+
   it("persists permanently agent-bound threads, structured messages, and archive state", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

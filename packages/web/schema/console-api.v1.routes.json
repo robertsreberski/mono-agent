@@ -219,6 +219,17 @@
       "originPolicy": "host"
     },
     {
+      "method": "PATCH",
+      "path": "/api/v1/agents/:id/run-presets",
+      "requestType": "ApiPatchRunPresets",
+      "responseType": "ApiAgent",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/agents/:id/provider-usage/refresh",
       "requestType": "ApiEmpty",

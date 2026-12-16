@@ -54,6 +54,7 @@ import {
   type PatchWebProjectInput,
   type PatchWebThreadInput,
   type PutWebAgentRunSettingsInput,
+  type PatchWebAgentRunPresetsInput,
   type StartWebLiveInputInput,
   type StartWebTurnInput,
   type StartWebSubmissionInput,
@@ -66,7 +67,9 @@ import {
   type WebMessagePart,
   type WebTheme,
   type WebThreadListScope,
+  type WebRunPreset,
 } from "./contracts.js";
+import { runPresetProblem } from "./run-presets.js";
 import { errorCode, resolveWebErrorResponse, WebConsoleError } from "./errors.js";
 import {
   collectKnownWebSecrets,
@@ -703,6 +706,15 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     }
   });
 
+  app.patch("/api/v1/agents/:id/run-presets", (req, res, next) => {
+    try {
+      const input = parsePatchAgentRunPresets(req.body);
+      res.status(200).json({ agent: service.patchAgentRunPresets(pathParam(req.params.id), input) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.delete("/api/v1/agents/:id/run-defaults", (req, res, next) => {
     try {
       res.status(200).json({ agent: service.clearAgentRunDefaults(pathParam(req.params.id)) });
@@ -1165,6 +1177,9 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         ...(input.model === undefined ? {} : { model: input.model }),
         ...(input.effort === undefined ? {} : { effort: input.effort }),
         ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+        // Parsed above and honoured by the service; a draft's window choice
+        // (1M or explicit Standard) must survive creation, null included.
+        ...(input.context1M === undefined ? {} : { context1M: input.context1M }),
       }) });
     } catch (error) {
       next(error);
@@ -2480,6 +2495,17 @@ function parsePutAgentRunSettings(value: unknown): PutWebAgentRunSettingsInput {
     throw invalidBody("Choose a model or effort override, or use Revert to config.");
   }
   return { model, effort, ...(context1M === undefined ? {} : { context1M }) };
+}
+
+function parsePatchAgentRunPresets(value: unknown): PatchWebAgentRunPresetsInput {
+  const body = requireRecord(value);
+  const unknown = Object.keys(body).filter((key) => key !== "action" && key !== "preset");
+  if (unknown.length > 0) throw invalidBody(`Unknown run-presets field: ${unknown[0]}.`);
+  if (body.action !== "star" && body.action !== "unstar") throw invalidBody("action must be star or unstar.");
+  const problem = runPresetProblem(body.preset);
+  if (problem !== undefined) throw invalidBody(problem);
+  const preset = body.preset as WebRunPreset;
+  return { action: body.action, preset: { model: preset.model, effort: preset.effort, context1M: preset.context1M } };
 }
 
 function parsePatchAgent(value: unknown): PatchWebAgentInput {

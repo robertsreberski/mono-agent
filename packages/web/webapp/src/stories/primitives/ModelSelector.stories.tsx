@@ -1,5 +1,5 @@
 import { userEvent, within } from "storybook/test";
-import { selectorModels, smallSelectorModels } from "../../components/assistant-ui/ModelSelector.fixtures";
+import { fewSelectorPresetRows, selectorModels, selectorPresetState, selectorPresets, smallSelectorModels, unstarredPresetRows } from "../../components/assistant-ui/ModelSelector.fixtures";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ModelSelector } from "../../components/assistant-ui/ModelSelector";
 import { waitForOverlay } from "../overlay-play";
@@ -45,3 +45,10 @@ export const LoadingProvider: Story = {
 };
 
 export const SmallCatalog: Story = { ...DenseCatalog, args: { ...DenseCatalog.args!, models: smallSelectorModels, value: "atlas:standard", effort: "low" } };
+
+/** The cap: eight fictional starred presets above the dense catalog, one degraded and one current. */
+export const StarredDegraded: Story = { ...DenseCatalog, args: { ...DenseCatalog.args!, ...selectorPresetState, presets: selectorPresets() } };
+/** Three stars, one whose model went away, one matching the current settings. */
+export const StarredFew: Story = { ...DenseCatalog, args: { ...DenseCatalog.args!, ...selectorPresetState, presets: selectorPresets({ rows: fewSelectorPresetRows }) } };
+/** At the cap with the current settings unstarred: the action explains itself. */
+export const StarredAtCap: Story = { ...DenseCatalog, args: { ...DenseCatalog.args!, ...selectorPresetState, presets: selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "8 of 8 starred · remove one first" }) } };

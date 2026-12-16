@@ -1623,3 +1623,349 @@ it("filters grouped commands without dividers and shows the typed /wake alias", 
   }
   expect(store.sendSubmission).not.toHaveBeenCalled();
 });
+
+it("offers starred presets first in /model and applies one as a single change with Undo", async () => {
+  const starredOwner = { ...owner, runPresets: [
+    { model: second, effort: "high", context1M: false },
+    { model: first, effort: "xhigh", context1M: true },
+    { model: "sample:retired-preset", effort: null, context1M: false },
+  ] };
+  const apply = vi.fn();
+  const { fill, input, store, update } = mount({ selectedAgent: starredOwner, agents: [starredOwner],
+    applyRunPreset: apply, setAgentRunPreset: vi.fn().mockResolvedValue(undefined) });
+  apply.mockImplementation((application: { model: string; effort: string | null; context1M: boolean | null }) => {
+    update({ model: application.model, effectiveModel: application.model, effort: application.effort ?? "",
+      context1M: application.context1M ?? undefined, runOverrideRevision: 1,
+      runOverride: { model: application.model, effort: application.effort ?? "", context1M: application.context1M } });
+    return true;
+  });
+  await fill("Plan beds\n/model ");
+  const options = await screen.findAllByRole("option");
+  expect(options[0]).toHaveTextContent("Sonnet");
+  expect(options[0]).toHaveTextContent("Starred · High · Standard");
+  // The authored settings equal the second star, so it reads as current.
+  expect(options[1]).toHaveTextContent("Starred · Extra high · 1M");
+  expect(options[2]).toHaveTextContent("Couldn't verify model");
+  expect(options[2]).toHaveAttribute("aria-disabled", "true");
+  // Navigation still starts on the current MODEL row, below the stars.
+  const highlighted = () => document.getElementById(input.getAttribute("aria-activedescendant")!);
+  expect(highlighted()).not.toHaveTextContent("Starred");
+  expect(highlighted()).toHaveTextContent("Atlas");
+  await capture("model-starred-presets-synthetic");
+
+  await fill("Plan beds\n/model son");
+  const star = await screen.findByRole("option", { name: /Sonnet.*Starred/u });
+  expect(input).toHaveAttribute("aria-activedescendant", star.id);
+  if (touch) await commands.tapSuggestion();
+  else await userEvent.keyboard("{Enter}");
+  // One apply with the whole tuple; never the model setter, never a send.
+  expect(apply).toHaveBeenCalledExactlyOnceWith({ model: second, effort: "high", context1M: null });
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("Plan beds");
+  expect(screen.getByRole("status")).toHaveTextContent("Starred: Sonnet · High · Standard");
+  await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(store.restoreRunOverride).toHaveBeenCalledWith(previous);
+
+  // A disabled star cannot be confirmed by keyboard: Enter and Tab on a
+  // query that matches only it apply nothing, set no model and send nothing.
+  vi.mocked(store.setModel).mockClear();
+  await fill("/model retired");
+  expect(await screen.findByRole("option", { name: /retired-preset/u })).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Tab}");
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("/model retired");
+});
+
+const compactionRunning = { status: "running" as const, trigger: "manual" as const, startedAt: "2026-09-28T10:00:00Z" };
+const canopy = "sample:canopy";
+const canopyRow = { id: "canopy", name: "Canopy", provider: "sample", providerLabel: "Garden", reasoning: true,
+  effortLevels: ["low", "high"], supportsContext1M: true as const };
+
+it("blocks star Apply in the picker and /model while a manual compaction runs", async () => {
+  const starredOwner = { ...owner, runPresets: [{ model: second, effort: "low", context1M: false }] };
+  const apply = vi.fn().mockReturnValue(true);
+  const { fill, store } = mount({ selectedAgent: starredOwner, agents: [starredOwner],
+    selectedThread: { ...selected, compaction: compactionRunning }, applyRunPreset: apply,
+    setAgentRunPreset: vi.fn().mockResolvedValue(undefined) });
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  const button = within(popup).getByRole("button", { name: "Apply Sonnet · Low · Standard" });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).toHaveAccessibleDescription("Available after compaction");
+  fireEvent.click(button);
+  expect(screen.getByRole("dialog")).toBe(popup);
+  await userEvent.keyboard("{Escape}");
+  await fill("/model son");
+  expect(await screen.findByRole("option", { name: /Sonnet.*Starred/u })).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Enter}");
+  expect(apply).not.toHaveBeenCalled();
+  expect(store.setModel).not.toHaveBeenCalled();
+});
+
+it("blocks star Apply while this tab's compaction request is still pending", async () => {
+  let finish!: (value: Awaited<ReturnType<typeof api.compactThread>>) => void;
+  vi.mocked(api.compactThread).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const starredOwner = { ...owner, runPresets: [{ model: second, effort: "low", context1M: false }] };
+  const apply = vi.fn().mockReturnValue(true);
+  const { fill } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
+    setAgentRunPreset: vi.fn().mockResolvedValue(undefined) });
+  await fill("/compact");
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(api.compactThread).toHaveBeenCalledTimes(1));
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  const button = within(popup).getByRole("button", { name: "Apply Sonnet · Low · Standard" });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(button);
+  expect(apply).not.toHaveBeenCalled();
+  await act(async () => { finish({ status: "succeeded", operationId: "summary", trigger: "manual" }); });
+});
+
+it("waits for a cold catalog before starring a 1M conversation's settings", async () => {
+  const setPreset = vi.fn().mockResolvedValue(undefined);
+  const thread1M = { ...selected, runModel: canopy, runEffort: "high", runContext1M: true };
+  const starredOwner = { ...owner, runPresets: [] };
+  const { update } = mount({ selectedAgent: starredOwner, agents: [starredOwner], selectedThread: thread1M,
+    model: canopy, effectiveModel: canopy, effort: "high", effectiveEffort: "high", context1M: undefined,
+    runOverride: { model: canopy, effort: "high", context1M: true }, applyRunPreset: vi.fn(), setAgentRunPreset: setPreset,
+    catalogByProvider: { sample: { status: "loading", models: [] } } });
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  expect(within(popup).getByRole("button", { name: "Star current" })).toBeDisabled();
+  expect(within(popup).getByText("Checking this model's details…")).toBeVisible();
+  // The page arrives: the window is now known to be 1M, and that is what is starred.
+  update({ context1M: true, catalogByProvider: { sample: { status: "loaded", fetchedAt: Date.now(), models: [canopyRow] } } });
+  const star = within(popup).getByRole("button", { name: "Star current" });
+  await waitFor(() => expect(star).toBeEnabled());
+  await userEvent.click(star);
+  expect(setPreset).toHaveBeenCalledExactlyOnceWith(owner.sourceId, "star", { model: canopy, effort: "high", context1M: true });
+  // Starred now: no header action; the row marked current carries Remove.
+  const nowStarred = { ...starredOwner, runPresets: [{ model: canopy, effort: "high", context1M: true }] };
+  update({ selectedAgent: nowStarred, agents: [nowStarred] });
+  await waitFor(() => expect(within(popup).queryByRole("button", { name: /Star current|Unstar/u })).toBeNull());
+  await userEvent.click(within(popup).getByRole("button", { name: "Remove star: Canopy · High · 1M" }));
+  expect(setPreset).toHaveBeenLastCalledWith(owner.sourceId, "unstar", { model: canopy, effort: "high", context1M: true });
+  expect(setPreset).toHaveBeenCalledTimes(2);
+});
+
+it("revalidates an expired catalog star instead of closing the picker or swallowing /model", async () => {
+  const fetchedAt = Date.now();
+  const star = { model: canopy, effort: "low", context1M: false };
+  const starredOwner = { ...owner, runPresets: [star] };
+  const apply = vi.fn().mockReturnValue(true);
+  const ensure = vi.fn().mockResolvedValue(undefined);
+  const { fill, input } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
+    setAgentRunPreset: vi.fn().mockResolvedValue(undefined), ensureProviderCatalog: ensure,
+    catalogByProvider: { sample: { status: "loaded", fetchedAt, models: [canopyRow] } } });
+  await fill("/model canopy");
+  const option = await screen.findByRole("option", { name: /Canopy.*Starred · Low · Standard/u });
+  expect(option).not.toHaveAttribute("aria-disabled", "true");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(fetchedAt + 61_000);
+  try {
+    ensure.mockClear();
+    await userEvent.keyboard("{Enter}");
+    // Not applied, not swallowed: the command stays typed and listed while
+    // the provider's page is fetched again.
+    expect(apply).not.toHaveBeenCalled();
+    expect(ensure).toHaveBeenCalledWith("sample");
+    expect(composerValue(input)).toBe("/model canopy");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    // The picker stays open on the same refusal.
+    await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+    const popup = await screen.findByRole("dialog");
+    ensure.mockClear();
+    await userEvent.click(within(popup).getByRole("button", { name: "Apply Canopy · Low · Standard" }));
+    expect(apply).not.toHaveBeenCalled();
+    expect(ensure).toHaveBeenCalledWith("sample");
+    expect(screen.getByRole("dialog")).toBe(popup);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("marks an inherited tuple's star current, removes it from that row, and can still author it", async () => {
+  const inheritedStar = { model: first, effort: "low", context1M: false };
+  const otherStar = { model: first, effort: "low", context1M: true };
+  const setPreset = vi.fn().mockResolvedValue(undefined);
+  const apply = vi.fn().mockReturnValue(false);
+  const starredOwner = { ...owner, runPresets: [otherStar, inheritedStar] };
+  const inheritedThread = { ...selected, runModel: null, runEffort: null, runContext1M: null };
+  // Nothing authored: Atlas · Low · Standard all come from the agent.
+  mount({ selectedAgent: starredOwner, agents: [starredOwner], selectedThread: inheritedThread,
+    model: "", effort: "", context1M: false, effectiveModel: first, effectiveEffort: "low", hasRunOverride: false,
+    runOverride: {}, applyRunPreset: apply, setAgentRunPreset: setPreset });
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  // The header is hidden exactly because this row is the current one.
+  expect(within(popup).queryByRole("button", { name: /Star current|Unstar/u })).toBeNull();
+  const marked = within(popup).getAllByRole("button", { name: /^Apply .*, current$/u });
+  expect(marked.map((button) => button.getAttribute("aria-label"))).toEqual(["Apply Atlas · Low · Standard, current"]);
+  expect(within(popup).getByRole("button", { name: "Apply Atlas · Low · 1M" })).toBeInTheDocument();
+  // Applying an inherited match still writes it explicitly (not a no-op).
+  await userEvent.click(marked[0]!);
+  expect(apply).toHaveBeenCalledExactlyOnceWith(inheritedStar);
+  // Its own Remove is the way to unstar it.
+  await userEvent.click(within(popup).getByRole("button", { name: "Remove star: Atlas · Low · Standard" }));
+  expect(setPreset).toHaveBeenCalledExactlyOnceWith(owner.sourceId, "unstar", inheritedStar);
+});
+
+// A display name unrelated to the id: only the name matches the typed query.
+const unrelatedRow = { ...canopyRow, id: "v1" };
+for (const [naming, row, model] of [["id-like name", canopyRow, canopy], ["unrelated id", unrelatedRow, "sample:v1"]] as const)
+for (const outcome of ["loaded", "error"] as const) {
+  it(`keeps a revalidating /model star highlighted, never its plain model row (${naming}, ${outcome})`, async () => {
+    const fetchedAt = Date.now();
+    const star = { model, effort: "low", context1M: false };
+    const starredOwner = { ...owner, runPresets: [star] };
+    const apply = vi.fn().mockReturnValue(true);
+    const ensure = vi.fn();
+    const { fill, input, store, update } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
+      setAgentRunPreset: vi.fn().mockResolvedValue(undefined), ensureProviderCatalog: ensure,
+      catalogByProvider: { sample: { status: "loaded", fetchedAt, models: [row] } } });
+    await fill("/model canopy");
+    // Stars come first. While unverified a star shows its reason instead of
+    // its detail, under the name the held page gave it.
+    const starOption = () => screen.getAllByRole("option")[0]!;
+    const plain = () => screen.getAllByRole("option")[1]!;
+    await waitFor(() => expect(starOption()).toHaveTextContent("Starred · Low · Standard"));
+    expect(plain()).not.toHaveTextContent("Starred");
+    // The store's real transition: the page is refetched with its rows held.
+    ensure.mockImplementation(() => { update({ catalogByProvider: { sample: { status: "loading", models: [row] } } }); });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(fetchedAt + 61_000);
+    try {
+      await userEvent.keyboard("{Enter}");
+      expect(ensure).toHaveBeenCalledWith("sample");
+      // Checking: the star is disabled but still the highlighted row, and the
+      // plain Canopy model beside it is not what Enter or Tab would pick.
+      await waitFor(() => expect(starOption()).toHaveAttribute("aria-disabled", "true"));
+      expect(starOption()).toHaveTextContent(/^Canopy/u);
+      expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
+      await userEvent.keyboard("{Enter}");
+      await userEvent.keyboard("{Tab}");
+      expect(store.setModel).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+      expect(composerValue(input)).toBe("/model canopy");
+      expect(screen.getByRole("listbox")).toBeInTheDocument();
+      if (outcome === "loaded") {
+        update({ catalogByProvider: { sample: { status: "loaded", fetchedAt: Date.now(), models: [row] } } });
+        await waitFor(() => expect(starOption()).not.toHaveAttribute("aria-disabled", "true"));
+        expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
+        await userEvent.keyboard("{Enter}");
+        // The tuple, not just the model.
+        expect(apply).toHaveBeenCalledExactlyOnceWith(star);
+        expect(store.setModel).not.toHaveBeenCalled();
+      } else {
+        update({ catalogByProvider: { sample: { status: "error", models: [row] } } });
+        await waitFor(() => expect(starOption()).toHaveTextContent("Couldn't verify model"));
+        await userEvent.keyboard("{Enter}");
+        expect(apply).not.toHaveBeenCalled();
+        expect(store.setModel).not.toHaveBeenCalled();
+        expect(composerValue(input)).toBe("/model canopy");
+        // Explicit navigation still reaches the plain model.
+        await userEvent.keyboard("{ArrowDown}");
+        expect(input).toHaveAttribute("aria-activedescendant", plain().id);
+        await userEvent.keyboard("{Enter}");
+        expect(store.setModel).toHaveBeenCalledExactlyOnceWith(model);
+        expect(apply).not.toHaveBeenCalled();
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
+
+it("revalidates and applies a star from a /model typed mid-sentence, keeping the prose and its Undo", async () => {
+  const fetchedAt = Date.now();
+  // A display name unrelated to the id, so only the held name keeps it listed.
+  const row = { ...canopyRow, id: "v1" };
+  const star = { model: "sample:v1", effort: "low", context1M: false };
+  const starredOwner = { ...owner, runPresets: [star] };
+  const ensure = vi.fn();
+  const apply = vi.fn();
+  const { input, fill, store, update } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
+    setAgentRunPreset: vi.fn().mockResolvedValue(undefined), ensureProviderCatalog: ensure,
+    catalogByProvider: { sample: { status: "loaded", fetchedAt, models: [row] } } });
+  apply.mockImplementation(() => { update({ model: "sample:v1", effectiveModel: "sample:v1", effort: "low", runOverrideRevision: 1 }); return true; });
+  await fill("Plan the beds  today");
+  composerEditor(input).setSelection({ start: 14, end: 14 });
+  await userEvent.keyboard("/model canopy");
+  const starOption = () => screen.getAllByRole("option")[0]!;
+  await waitFor(() => expect(starOption()).toHaveTextContent("Starred · Low · Standard"));
+  expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
+  ensure.mockImplementation(() => { update({ catalogByProvider: { sample: { status: "loading", models: [row] } } }); });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(fetchedAt + 61_000);
+  try {
+    await userEvent.keyboard("{Enter}");
+    // Refused while checked: the inline token stays, the star stays chosen.
+    await waitFor(() => expect(starOption()).toHaveAttribute("aria-disabled", "true"));
+    expect(starOption()).toHaveTextContent(/^Canopy/u);
+    expect(input).toHaveAttribute("aria-activedescendant", starOption().id);
+    expect(composerValue(input)).toBe("Plan the beds /model canopy today");
+    await userEvent.keyboard("{Enter}");
+    expect(apply).not.toHaveBeenCalled();
+    expect(store.setModel).not.toHaveBeenCalled();
+    update({ catalogByProvider: { sample: { status: "loaded", fetchedAt: Date.now(), models: [row] } } });
+    await waitFor(() => expect(starOption()).not.toHaveAttribute("aria-disabled", "true"));
+    await userEvent.keyboard("{Enter}");
+  } finally {
+    clock.mockRestore();
+  }
+  // The whole tuple, only the typed token removed, and the same Undo.
+  expect(apply).toHaveBeenCalledExactlyOnceWith(star);
+  expect(store.setModel).not.toHaveBeenCalled();
+  expect(composerValue(input)).toBe("Plan the beds  today");
+  expect(composerEditor(input).getSelection()).toMatchObject({ start: 14, end: 14 });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent("Starred: Canopy · Low · Standard");
+  await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(store.restoreRunOverride).toHaveBeenCalledExactlyOnceWith(previous);
+  expect(store.sendSubmission).not.toHaveBeenCalled();
+});
+
+it("applies a star from the picker through the same route feedback and hides stars on an older server", async () => {
+  const starredOwner = { ...owner, runPresets: [{ model: second, effort: "low", context1M: false }] };
+  const apply = vi.fn();
+  const setPreset = vi.fn().mockResolvedValue(undefined);
+  const { update } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply, setAgentRunPreset: setPreset });
+  apply.mockImplementation(() => { update({ model: second, effectiveModel: second, effort: "low", context1M: undefined, runOverrideRevision: 1 }); return true; });
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  // The current settings (Atlas · Extra high · 1M) are not starred yet.
+  await userEvent.click(within(popup).getByRole("button", { name: "Star current" }));
+  expect(setPreset).toHaveBeenCalledWith(owner.sourceId, "star", { model: first, effort: "xhigh", context1M: true });
+  await userEvent.click(within(popup).getByRole("button", { name: "Apply Sonnet · Low · Standard" }));
+  expect(apply).toHaveBeenCalledExactlyOnceWith({ model: second, effort: "low", context1M: null });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByRole("status")).toHaveTextContent("Starred: Sonnet · Low · Standard");
+  expect(screen.getByRole("button", { name: "Undo" })).toBeVisible();
+
+  // No `runPresets` field: an older server. No stars anywhere, manual controls intact.
+  update({ selectedAgent: owner, agents: [owner] });
+  await userEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const plain = await screen.findByRole("dialog");
+  expect(within(plain).queryByRole("region", { name: "Starred" })).toBeNull();
+  expect(within(plain).getByRole("combobox", { name: "Search models" })).toBeVisible();
+});
+
+it("records no feedback for a refused star, so a later write never inherits its Undo", async () => {
+  const starredOwner = { ...owner, runPresets: [{ model: second, effort: "low", context1M: false }] };
+  const apply = vi.fn().mockReturnValue(false);
+  const { fill, store } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
+    setAgentRunPreset: vi.fn().mockResolvedValue(undefined) });
+  await fill("/model son");
+  await screen.findByRole("option", { name: /Sonnet.*Starred/u });
+  await userEvent.keyboard("{Enter}");
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  await fill("/effort hi");
+  await userEvent.keyboard("{Enter}");
+  expect(store.setEffort).toHaveBeenCalledWith("high");
+  expect(screen.getByRole("status")).toHaveTextContent("Effort: High");
+  expect(screen.getByRole("status")).not.toHaveTextContent("Starred");
+});
