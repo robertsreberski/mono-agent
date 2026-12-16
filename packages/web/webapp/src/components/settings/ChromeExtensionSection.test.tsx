@@ -429,6 +429,27 @@ describe("answers that arrive late, fail, or belong to another connection", () =
     expect(statusRead).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a test started as soon as its button appears", async () => {
+    const { test } = mockConsole(localPackage(), connected());
+    test.mockResolvedValue(testResult());
+    // Click on the first DOM commit that offers the test, before passive effects run.
+    const observer = new MutationObserver(() => {
+      const button = screen.queryByRole("button", { name: "Test connection" });
+      if (button === null) return;
+      observer.disconnect();
+      button.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      await open();
+    } finally {
+      observer.disconnect();
+    }
+    expect(test).toHaveBeenCalledTimes(1);
+    expect(test.mock.calls[0]![0]?.aborted).toBe(false);
+    expect(await screen.findByRole("list", { name: "Connection test" })).toBeInTheDocument();
+  });
+
   it("drops a connection test's result when the connection changes, from the first render with the new one, even within the same millisecond", async () => {
     const { test } = mockConsole(localPackage(), connected());
     test.mockResolvedValue(testResult());

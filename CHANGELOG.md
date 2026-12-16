@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix **Test connection** in Chrome extension settings losing its result if
+  you click the button as soon as it appears.
 - Show web chat Browser steps as a quieter activity feed: each row leads with
   its outcome, such as **Clicked “Continue”**, and the Chrome session card has
   a flat tab list with its summary shown once.

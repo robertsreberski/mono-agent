@@ -1,6 +1,6 @@
 import type { AgentSummary } from "../../types";
 import { BrowserAgentCheck, BROWSER_SETUP } from "./BrowserAgentCheck";
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { api, ApiError } from "../../api";
 import { useSharedChromeStatus } from "../../shared-chrome";
@@ -226,7 +226,9 @@ function useConnectionTest(identity: string | undefined, generation: string): {
 } {
   const [state, setState] = useState<{ readonly generation: string; readonly busy: boolean; readonly outcome: TestOutcome | null } | null>(null);
   const request = useRef<AbortController | null>(null);
-  useEffect(() => {
+  // Reset before the new button can be clicked. A passive effect can abort
+  // a test already started for this generation.
+  useLayoutEffect(() => {
     request.current?.abort();
     request.current = null;
     setState(null);
