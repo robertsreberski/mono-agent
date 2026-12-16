@@ -13,9 +13,15 @@
   actions line up on one grid in Capabilities and the Subagents profile
   sheet, and the grid stacks by the page's own width, so a narrow desktop
   split no longer squeezes or overflows. Checkboxes draw "not set" as a
-  neutral dash. Editing, permissions, drafts, Review and confirmations are
-  unchanged. Storybook adds **Foundations → Settings system** as the
-  reference.
+  neutral dash. A touchscreen laptop gets the touch sizes too. Labels and the
+  values you set now lead each page: status words such as "Configured" and
+  the "Use default" action on every field are quieter. The unsaved-changes
+  bar keeps its whole status ("2 unsaved changes · 1 to fix") on a phone and
+  in a narrow pane, and rows no longer show through under it. A selected
+  segment is clearly marked in dark mode. In Windows high contrast, on, off,
+  not-set, selected and focused states each keep a visible mark. Editing,
+  permissions, drafts, Review and confirmations are unchanged. Storybook adds
+  **Foundations → Settings system** as the reference.
 - Add **Settings → Subagents** to the web console, after Providers. See at a
   glance whether delegation, inline and persistent subagents are on, how many
   run at once and what limits that, how long each run may take, and the

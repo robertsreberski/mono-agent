@@ -128,6 +128,12 @@ const emulateReducedMotion: BrowserCommand<["reduce" | "no-preference" | null]> 
   await context.page.emulateMedia({ reducedMotion });
 };
 
+/** Windows High Contrast and its relatives: the system palette replaces authored colours. */
+const emulateForcedColors: BrowserCommand<["active" | "none" | null]> = async (context, forcedColors) => {
+  if (context.provider.name !== "playwright") throw new Error("emulateForcedColors requires Playwright");
+  await context.page.emulateMedia({ forcedColors });
+};
+
 const emulateColorScheme: BrowserCommand<[EmulatedColorScheme]> = async (context, colorScheme) => {
   if (context.provider.name !== "playwright") {
     throw new Error(`emulateColorScheme requires Playwright, received ${context.provider.name}`);
@@ -414,6 +420,18 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
             userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/153.0.0.0 Mobile Safari/537.36" },
         },
+        // A touchscreen laptop: the primary pointer is a mouse (fine, hover) and a
+        // coarse pointer is also present. Playwright's `hasTouch` makes the primary
+        // pointer coarse, so the pointer types are set in Blink directly
+        // (PointerType: coarse = 2, fine = 4; HoverType: hover = 2).
+        {
+          browser: "chromium",
+          name: "chromium-hybrid",
+          include: ["src/SettingsDesignSystem.browser.test.tsx"],
+          exclude: ["src/**/!(SettingsDesignSystem).browser.test.tsx"],
+          launch: { args: ["--blink-settings=primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=2"] },
+          context: { viewport: { width: 1440, height: 1000 }, hasTouch: false },
+        },
         // Instance include patterns merge with the suite's include; explicitly
         // exclude other files so only the touch regressions get a second context.
         {
@@ -425,7 +443,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

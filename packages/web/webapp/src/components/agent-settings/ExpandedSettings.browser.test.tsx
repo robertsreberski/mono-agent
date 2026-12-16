@@ -162,6 +162,49 @@ beforeAll(async () => {
   }
 }, 30_000);
 
+// Chips wrap in a desktop split and on a tablet. Each remover is drawn at 28px
+// and reaches 44px through a transparent band, so a chip directly under another
+// must leave both bands whole: a tap at the edge of one never removes the other.
+it.runIf(matchMedia("(any-pointer: coarse), (hover: none)").matches)("keeps the 44px remove targets of wrapped tokens apart at 901px", async () => {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(901, 844);
+  await commands.emulateReducedMotion("reduce");
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => fixture(group));
+  render(<CapabilityBrowserPreview width={901} editable settingsGroups={["delegation", "tools", "sandbox"]} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const add = show("sandbox", "tools-web").getByRole<HTMLInputElement>("textbox", { name: "Add a host" });
+  const hosts = ["aaaaaaaaaaaaaaaa.example", "bbbbbbbbbbbbbbbb.example", "cccccccccccccccc.example", "dddddddddddddddd.example", "eeeeeeeeeeeeeeee.example"];
+  for (const host of hosts) { fireEvent.change(add, { target: { value: host } }); fireEvent.keyDown(add, { key: "Enter" }); }
+  const list = add.closest<HTMLElement>(".cap-tokens")!;
+  const removers = await waitFor(() => { const found = Array.from(list.querySelectorAll<HTMLElement>(".cap-token-remove")); expect(found).toHaveLength(hosts.length + 1); return found; });
+  list.scrollIntoView({ block: "center" });
+  // The state under test: chips on more than one line, with removers stacked in the same column.
+  const boxes = removers.map((remover) => remover.getBoundingClientRect());
+  expect(getComputedStyle(list).display).toBe("flex");
+  expect(new Set(boxes.map((box) => Math.round(box.top))).size).toBeGreaterThan(1);
+  expect(boxes.some((box, index) => boxes.some((other, at) => at !== index && Math.abs(other.left - box.left) < 28 && Math.abs(other.top - box.top) > 1)), "a remover directly under another").toBe(true);
+  const stolen: string[] = [];
+  removers.forEach((remover, index) => {
+    const box = boxes[index]!, band = getComputedStyle(remover, "::after");
+    const reach = -(parseFloat(band.top) || 0);
+    expect(box.height + 2 * reach, "a 44px target").toBeGreaterThanOrEqual(44);
+    // Every point of the 44px square belongs to this remover or to nothing that acts.
+    for (const x of [box.left - reach + 1.5, box.left + box.width / 2, box.right + reach - 1.5]) for (const y of [box.top - reach + 1.5, box.top + box.height / 2, box.bottom + reach - 1.5]) {
+      const owner = document.elementFromPoint(x, y)?.closest("button, input, select, a, summary, label.cap-tap");
+      if (owner !== remover) stolen.push(`${remover.getAttribute("aria-label")} at ${Math.round(x - box.left)},${Math.round(y - box.top)} → ${owner?.getAttribute("aria-label") ?? owner?.tagName ?? "nothing"}`);
+    }
+  });
+  expect(stolen, "points of one remove target that reach another control").toEqual([]);
+  // A tap at the lower edge of the first target removes the first host, and only that one.
+  const first = removers[1]!, target = boxes[1]!;
+  (document.elementFromPoint(target.left + target.width / 2, target.bottom + 6.5) as HTMLElement).click();
+  await waitFor(() => expect(first).not.toBeInTheDocument());
+  expect(Array.from(list.querySelectorAll("code")).map((code) => code.textContent)).toEqual(["example.com", ...hosts.slice(1)]);
+}, SCRIPTED_SCENARIO_TIMEOUT_MS);
+
 it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "light", 844]] as const)("edits real negotiated controls and reviews a composed change at %ipx %s (height %i)", async (width, color, height) => {
   const tall = height === 844;
   const take = (name: string, anchor?: Element | null) => shot(name, width, color, anchor);

@@ -58,7 +58,9 @@
 .usage-legend i { width: 12px; height: 8px; border-radius: 2px; flex: none; }
 .usage-legend span { font-size: 10px; }
 .usage-bucket-select { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 12px; margin: 16px 0; }
-.usage-bucket-select select { max-width: 100%; padding: 8px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.usage-bucket-select select { max-width: 100%; padding: 8px; color: var(--text); background-color: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+/* A Settings select draws its chevron in the trailing padding. */
+.usage-bucket-select select.settings-select { padding-inline-end: 28px; }
 .usage-table-scroll { max-width: 100%; overflow-x: auto; margin: 12px 0; }
 .usage-content table { width: 100%; border-collapse: collapse; font-size: 11px; text-align: left; font-variant-numeric: tabular-nums; }
 .usage-content caption { text-align: left; color: var(--text-soft); padding-bottom: 10px; }
@@ -128,7 +130,7 @@
 @container embedded-usage (max-width: 600px) {
   .settings-page .usage-content :is(.usage-quota-grid, .usage-rankings) { grid-template-columns: minmax(0, 1fr); }
 }
-@media (pointer: coarse), (hover: none) {
+@media (any-pointer: coarse), (hover: none) {
   /* Range chips stay compact (32px) and reach 44px through the Settings hit
      band. Reserve both bands when the range wraps; leave commit and paging
      buttons full-height. */

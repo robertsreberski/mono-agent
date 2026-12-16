@@ -35,3 +35,53 @@ export function expectReadableType() {
   }
   expect(small, "text below the Settings type floor").toEqual([]);
 }
+
+/** Touch density: any device that can be touched, whatever its primary pointer. The one query every Settings touch rule uses. */
+export const TOUCH_QUERY = "(any-pointer: coarse), (hover: none)";
+export const touchDensity = () => matchMedia(TOUCH_QUERY).matches;
+
+/** A computed colour as 0–1 sRGB channels; `color-mix()` results serialise as `color(srgb r g b)`. */
+function channels(value: string) {
+  const numbers = (value.match(/-?[\d.]+(?:e-?\d+)?/gu) ?? []).map(Number);
+  return value.startsWith("color(") ? numbers.slice(0, 3) : numbers.slice(0, 3).map((channel) => channel / 255);
+}
+const luminance = (value: string) => {
+  const [r, g, b] = channels(value).map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+};
+/** WCAG contrast ratio of two opaque computed colours. */
+export function contrast(first: string, second: string) {
+  const [light, dark] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (light! + 0.05) / (dark! + 0.05);
+}
+
+/**
+ * A bare Settings select draws its own chevron as a background image in its
+ * trailing padding. A state or a nested surface may change the fill colour,
+ * never the image or the room it is drawn in.
+ */
+export function expectSelectChevron(select: HTMLElement) {
+  expect(select.matches("select.settings-select:not(.cap-select)"), describeNode(select)).toBe(true);
+  const drawn = () => {
+    const style = getComputedStyle(select);
+    expect(style.appearance, describeNode(select)).toBe("none");
+    expect(style.backgroundImage, describeNode(select)).toContain("svg");
+    expect(style.backgroundRepeat).toBe("no-repeat");
+    expect(parseFloat(style.backgroundSize)).toBeGreaterThanOrEqual(14);
+    // 14px glyph + 8px inset, clear of the value.
+    expect(parseFloat(style.paddingRight), describeNode(select)).toBeGreaterThanOrEqual(24);
+    // Not hair-thin, and in a tone that reads on the field: at least 3:1 against its fill.
+    const stroke = decodeURIComponent(style.backgroundImage).match(/stroke='(#[0-9a-f]{6})'/u)?.[1];
+    expect(Number(decodeURIComponent(style.backgroundImage).match(/stroke-width='([\d.]+)'/u)?.[1])).toBeGreaterThanOrEqual(2);
+    expect(stroke).toBeDefined();
+    const probe = document.createElement("i"); probe.style.color = stroke!; select.parentElement!.append(probe);
+    const tone = getComputedStyle(probe).color; probe.remove();
+    expect(contrast(tone, style.backgroundColor), `${stroke} on ${style.backgroundColor}`).toBeGreaterThanOrEqual(3);
+  };
+  drawn();
+  const before = document.activeElement;
+  select.focus();
+  expect(select).toHaveFocus();
+  drawn();
+  if (before instanceof HTMLElement) before.focus(); else select.blur();
+}

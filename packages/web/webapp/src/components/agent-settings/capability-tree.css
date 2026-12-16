@@ -3,9 +3,11 @@
    and buttons come from settings-system.css; this file only lays them out. */
 
 /* ---- 1. Status line ----------------------------------------------------- */
-.capability-report-status { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--settings-space-3); }
-.capability-report-status p { max-width: 560px; margin: 0; color: var(--text-soft); font-size: var(--settings-type-body); line-height: var(--settings-leading); }
-.capability-report-status strong { color: var(--text); font-weight: 600; }
+/* When the page was checked, and what a check does not prove: a note beside
+   its one action, at every width. It informs; it does not lead the page. */
+.capability-report-status { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-4); }
+.capability-report-status p { max-width: 560px; margin: 0; color: var(--text-muted); font-size: var(--settings-type-help); line-height: var(--settings-leading); }
+.capability-report-status strong { color: var(--text-soft); font-weight: 600; }
 .capability-report-status button { flex: none; }
 
 /* ---- 2. Tree: groups, nodes, disclosures -------------------------------- */
@@ -25,6 +27,9 @@
 .cap-tree details[open] > summary > .cap-tree-chevron { transform: rotate(90deg); }
 .cap-nodes { padding-block: 2px var(--settings-space-2); }
 .cap-node > summary { min-height: 52px; align-items: flex-start; padding-block: var(--settings-space-2); }
+/* An open node is the task in hand: it stands clear of the closed rows around it. */
+.cap-node[open] { padding-bottom: var(--settings-space-3); }
+.cap-node[open] + .cap-node, .cap-node + .cap-node[open] { margin-top: var(--settings-space-2); }
 /* The chevron and the state word sit on the title's line. */
 .cap-node > summary > .cap-tree-chevron { margin-top: calc((var(--settings-type-title) * 1.3 - 12px) / 2); }
 .cap-node-copy { flex: 1; min-width: 0; }
@@ -33,11 +38,11 @@
 .cap-node-copy .settings-row-note { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cap-body > .cap-next { display: block; padding-block: var(--settings-space-1) var(--settings-space-2); }
 .cap-next strong { color: var(--text); font-weight: 650; }
-.cap-tree-state { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: calc(var(--settings-type-title) * 1.3); color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 600; line-height: 1.3; }
+/* A state word is metadata: quiet until it asks for something. */
+.cap-tree-state { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: calc(var(--settings-type-title) * 1.3); color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 400; line-height: 1.3; }
 .cap-tree-state i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
-.cap-tree-state.is-active { color: var(--accent); }
-.cap-tree-state:is(.is-configured, .is-checked) { color: var(--text-soft); }
-.cap-tree-state:is(.is-attention, .is-pending, .is-waiting) { color: var(--warning); }
+.cap-tree-state.is-active { color: var(--accent); font-weight: 600; }
+.cap-tree-state:is(.is-attention, .is-pending, .is-waiting) { color: var(--warning); font-weight: 600; }
 @media (hover: hover) {
   .cap-tree :is(.cap-group, .cap-node) > summary:hover, .cap-tree .cap-manual > summary:hover { background: var(--surface-hover); }
 }
@@ -80,6 +85,9 @@
 .cap-edit { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .cap-edit-line { min-width: 0; min-height: var(--settings-control-height); display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2); color: var(--text-muted); font-size: var(--settings-type-help); }
 .cap-field-aside { justify-content: flex-end; color: var(--text-muted); font-size: var(--settings-type-help); }
+/* "Use default" is offered on every field, so it stays in the background until it is wanted. */
+:is(.cap-field-aside, .cap-v2-aside) > .settings-button.is-ghost { color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 500; }
+:is(.cap-field-aside, .cap-v2-aside) > .settings-button.is-ghost:is(:hover, :focus-visible):not(:disabled) { color: var(--text); }
 /* Dirty: one amber dot in the gutter, at the label's line. */
 .cap-editor-field.is-dirty::before, .cap-v2-cell[data-dirty] > :is(label:not(.cap-tap), strong)::before, .cap-list li[data-dirty]::before, .cap-web-chain[data-dirty]::before {
   content: ""; position: absolute; inset-inline-start: -18px; top: calc(var(--settings-row-padding) + (var(--settings-control-height) - 7px) / 2); width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--panel);
@@ -295,15 +303,23 @@
 .cap-trigger-folder .settings-row-note > p + p { margin-top: var(--settings-space-1); }
 
 /* ---- 5. Draft bar, recovery, apply status ------------------------------- */
-.cap-savebar-dock { position: sticky; bottom: 12px; z-index: 3; margin-top: var(--settings-space-1); }
-/* Fade the scrolled content behind the card, not on top of its border or shadow. */
-.cap-savebar-dock::before {
-  content: ""; position: absolute; inset: -22px 0 -12px; z-index: -1;
-  background: linear-gradient(to bottom, transparent, var(--panel) 15px); pointer-events: none;
-}
+/* The bar is a card docked over the page, like the composer. Its dock owns
+   everything from the card down to the edge of the page: rows scroll out of
+   sight behind it instead of showing through under the card. Above it they
+   fade, so no row is cut by a hard line. */
+.cap-savebar-dock { position: sticky; bottom: calc(-1 * var(--settings-content-end)); z-index: 3; margin: var(--settings-space-1) -8px calc(-1 * var(--settings-content-end)); padding: 0 8px max(var(--settings-space-4), env(safe-area-inset-bottom)); background: var(--panel); }
+.cap-savebar-dock::before { content: ""; position: absolute; inset: auto 0 100%; height: 24px; background: linear-gradient(to bottom, transparent, var(--panel)); pointer-events: none; }
 .cap-savebar { position: relative; }
-.cap-savebar .settings-savebar-text { min-width: 0; }
-.cap-save-branches { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Which sections changed: supporting detail that takes the room left over and never pushes the count or the actions. */
+.cap-save-branches { flex: 1 1 0; min-width: 0; contain: inline-size; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A phone, or a pane as narrow as one: the status has its own line, and the
+   primary action takes the width beside Discard. */
+@container settings (max-width: 560px) {
+  .cap-editor .cap-savebar { padding: 10px; row-gap: 10px; }
+  .cap-savebar > .settings-savebar-text { flex-basis: 100%; padding-inline: var(--settings-space-1); font-size: var(--settings-type-help); }
+  .cap-savebar > .settings-button.is-primary { flex: 1 1 auto; }
+  .cap-savebar.is-saved > .cap-restart-link { margin-inline-end: auto; padding-inline-start: var(--settings-space-1); }
+}
 .cap-restart-link { font-size: var(--settings-type-help); color: var(--accent); font-weight: 600; }
 .cap-recovery { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--settings-space-1) var(--settings-space-3); }
 .cap-recovery > :is(h2, p) { grid-column: 1; }
@@ -416,7 +432,6 @@
   .cap-editor-field.is-dirty::before, .cap-v2-cell[data-dirty] > :is(label:not(.cap-tap), strong)::before { top: calc(var(--settings-row-padding) + (28px - 7px) / 2); }
 }
 @media (max-width: 900px) {
-  .capability-report-status { flex-direction: column; }
   .cap-group ~ .cap-group { margin-top: 0; padding-top: 0; }
   .cap-node-copy .settings-row-note { white-space: normal; }
 }
@@ -441,13 +456,7 @@
   .cap-review .cap-change, .cap-effect-category, .cap-review .cap-effective { grid-template-columns: minmax(0, 1fr); }
   .cap-review-actions > button { flex: 1; min-height: 44px; }
   .cap-save-details summary { padding-block: 13px; }
-  /* Beside two touch buttons the count wraps instead of being cut. */
-  .cap-savebar .settings-savebar-text { align-items: flex-start; line-height: 1.3; white-space: normal; }
-  .cap-savebar .settings-savebar-text > .settings-dot { margin-top: 0.5em; }
   .cap-savebar .cap-restart-link { max-width: 100%; }
-  .cap-save-branches { display: none; }
-  .cap-savebar.is-saved { flex-wrap: wrap; justify-content: flex-end; row-gap: var(--settings-space-1); }
-  .cap-savebar.is-saved .settings-savebar-text { flex-basis: 100%; }
   .cap-editor .cap-select.is-add { width: 100%; }
   .cap-token-entry .cap-text-wrap, .cap-item-summary .cap-text-wrap { flex: 1; width: auto; }
   .cap-item-body { margin-inline-start: 0; padding-left: 10px; }
@@ -460,7 +469,7 @@
 }
 
 /* ---- 8. Touch ----------------------------------------------------------- */
-@media (hover: none), (pointer: coarse) {
+@media (any-pointer: coarse), (hover: none) {
   .cap-group > summary, .cap-manual > summary, .cap-preflight > summary { min-height: var(--settings-hit-height); }
   .cap-node > summary { min-height: 56px; }
   .cap-guide-link, .cap-restart-link { display: inline-flex; align-items: center; min-height: var(--settings-hit-height); }
@@ -479,7 +488,7 @@
   .cap-editor .cap-recovery, .cap-editor .cap-savebar { min-height: var(--settings-hit-height); }
   .cap-listener-controls { row-gap: var(--settings-space-3); }
 }
-@media (hover: none), (pointer: coarse) {
+@media (any-pointer: coarse), (hover: none) {
   /* Side by side, a touch label is centred on its 44px control. */
   @container settings (min-width: 701px) {
     .cap-editor-field .cap-field-key, .cap-v2-cell > label:not(.cap-tap), .cap-v2-cell > strong, .cap-field-aside, .cap-v2-cell > :is(.cap-revert, .cap-v2-aside) { min-height: var(--settings-hit-height); }

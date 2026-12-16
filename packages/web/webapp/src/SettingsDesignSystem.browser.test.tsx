@@ -5,7 +5,7 @@ import type { SettingsLeaf } from "./mobile-history";
 import { CapabilityBrowserPreview } from "./test/CapabilityBrowserPreview";
 import { capabilityConsoleStore as store } from "./test/capability-console-store";
 import { expandCapability } from "./test/capability-tree-queries";
-import { describeNode, expectReadableType, surfaces, visible } from "./test/settings-system-checks";
+import { contrast, describeNode, expectReadableType, surfaces, TOUCH_QUERY, touchDensity, visible } from "./test/settings-system-checks";
 import { groups, mock } from "./test/subagents-settings-fixture";
 import { SettingsSystemCatalog } from "./test/SettingsSystemCatalog";
 import "./styles.css";
@@ -14,28 +14,38 @@ import "./styles.css";
  * The Settings design system, measured on the real Settings screen with
  * fictional data ("Atlas", twelve invented profiles). It pins the scale the
  * system promises, not one page's pixels:
- *   - one control height per pointer (32px fine, 44px coarse) and 16px touch
- *     control type, so a phone never zooms into a field;
+ *   - one control height per pointer (32px fine, 44px touch) and 16px touch
+ *     control type, so a phone never zooms into a field. Touch is any device
+ *     that can be touched: the `chromium-hybrid` project runs this file as a
+ *     touchscreen laptop (mouse primary, coarse pointer present);
  *   - no text below 11px, and no help text below 12px;
  *   - no horizontal overflow from 320px to 1440px, including the narrow
  *     desktop split;
  *   - a visible focus treatment for every field family, and 44px targets on
  *     touch that do not cover each other.
+ *   - every state still drawn in forced colours, and a sticky bar or footer
+ *     whose words and actions fit at 320px.
  * `VITE_SETTINGS_DESIGN_SHOTS=<absolute dir>` also writes labelled evidence
- * frames at 1440px (fine pointer) and 390px (coarse pointer), light and dark.
+ * frames at 1440px (fine pointer) and 390px (coarse pointer), light and dark,
+ * plus the narrow unsaved states at 320px.
  */
 vi.mock("./console-store", async () => import("./test/capability-console-store"));
-declare module "@vitest/browser/context" { interface BrowserCommands { mockEvergreenPreview(): Promise<void>; parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void> } }
+declare module "@vitest/browser/context" { interface BrowserCommands { emulateForcedColors(value: "active" | "none" | null): Promise<void>; mockEvergreenPreview(): Promise<void>; parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void> } }
 
 const shots = import.meta.env.VITE_SETTINGS_DESIGN_SHOTS as string | undefined;
 const baselineStore = { ...store };
-const coarse = () => matchMedia("(pointer: coarse)").matches;
+/** Touch density: a phone, a tablet, or a laptop with a touchscreen. */
+const coarse = touchDensity;
+/** A phone context: the primary pointer is a finger, and the viewport is narrow. */
+const phone = () => matchMedia("(pointer: coarse)").matches;
+/** A touchscreen laptop: mouse and hover first, with a finger available. */
+const hybrid = () => coarse() && !phone();
 const controlHeight = () => (coarse() ? 44 : 32);
 type Scheme = "light" | "dark";
 
 afterEach(async () => {
   cleanup(); Object.assign(store, baselineStore); vi.restoreAllMocks(); localStorage.clear();
-  await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null);
+  await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); await commands.emulateForcedColors(null);
 });
 
 async function open(leaf: SettingsLeaf | null, width: number, height: number, scheme: Scheme = "light") {
@@ -48,9 +58,9 @@ async function open(leaf: SettingsLeaf | null, width: number, height: number, sc
   Object.assign(store, { bootstrap: { ...store.bootstrap, console: { ...identity, appearance: { name: identity.displayName, theme: identity.theme } } } });
   return render(<CapabilityBrowserPreview width={width} editable synthetic initialLeaf={leaf as SettingsLeaf} settingsGroups={groups} />);
 }
-/** Evidence is written once per width: 1440px by the fine pointer, 390px by the touch context. */
-async function shot(name: string, width: number, scheme: Scheme) {
-  if (!shots || (width !== 1440 && width !== 390) || (width === 390) !== coarse()) return;
+/** Evidence is written once per width: 1440px by the fine pointer, 390px (and the named 320px states) by the phone context. */
+async function shot(name: string, width: number, scheme: Scheme, narrow = false) {
+  if (!shots || hybrid() || (width !== 1440 && width !== 390 && !(narrow && width === 320)) || (width <= 390) !== phone()) return;
   await commands.parkPointer();
   await page.screenshot({ path: `${shots}/${width}-${scheme}-${name}.png` });
 }
@@ -119,12 +129,95 @@ function expectTouchTargets(root: ParentNode = document) {
   }
   expect(missed, "touch targets shorter than 44px or covered by a neighbour").toEqual([]);
 }
+/**
+ * The sticky unsaved bar. Its status sentence is whole and on one line, its
+ * actions are inside it and beside nothing they could cover, and the dock
+ * under it owns the page down to the edge, so no row shows through.
+ */
+function expectSaveBar(bar: HTMLElement, sentence: RegExp) {
+  const frame = bar.getBoundingClientRect();
+  const text = bar.querySelector<HTMLElement>(".settings-savebar-text")!;
+  const box = text.getBoundingClientRect();
+  expect(text.textContent).toMatch(sentence);
+  expect(text.scrollWidth, "status is not cut").toBeLessThanOrEqual(text.clientWidth + 1);
+  const lines = new Set<number>();
+  const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    // The list of changed sections is supporting detail and may shorten; the count may not.
+    if (!node.textContent?.trim() || node.parentElement!.closest(".cap-save-branches")) continue;
+    const range = document.createRange(); range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) {
+      expect(rect.left, node.textContent).toBeGreaterThanOrEqual(box.left - 0.5);
+      expect(rect.right, node.textContent).toBeLessThanOrEqual(Math.min(box.right, frame.right) + 0.5);
+      lines.add(Math.round(rect.top + rect.height / 2));
+    }
+  }
+  expect(lines.size, "the status sentence stays on one line").toBe(1);
+  const actions = Array.from(bar.querySelectorAll<HTMLElement>("button"));
+  expect(actions.map((action) => action.textContent)).toEqual(["Discard", "Review changes"]);
+  for (const action of actions) {
+    const rect = action.getBoundingClientRect();
+    expect(rect.height, action.textContent ?? "").toBe(controlHeight());
+    expect(rect.left, action.textContent ?? "").toBeGreaterThanOrEqual(frame.left);
+    expect(rect.right, action.textContent ?? "").toBeLessThanOrEqual(frame.right + 0.5);
+    expect(action.scrollWidth, `${action.textContent} label`).toBeLessThanOrEqual(action.clientWidth + 1);
+    expect(rect.left >= box.right - 0.5 || rect.top >= box.bottom - 0.5, `${action.textContent} beside or under the status`).toBe(true);
+  }
+  expect(actions[1]!.getBoundingClientRect().left).toBeGreaterThanOrEqual(actions[0]!.getBoundingClientRect().right);
+  const dock = bar.closest<HTMLElement>(".cap-savebar-dock")!;
+  const port = dock.closest<HTMLElement>(".settings-content")!.getBoundingClientRect();
+  expect(dock.getBoundingClientRect().bottom, "the dock reaches the edge of the page").toBeGreaterThanOrEqual(port.bottom - 0.5);
+  expect(frame.bottom, "the bar is in view").toBeLessThanOrEqual(port.bottom + 0.5);
+  const leaks: string[] = [];
+  for (const x of [frame.left + 6, frame.left + frame.width / 2, frame.right - 6]) for (let y = frame.top + 2; y < port.bottom - 1; y += 5) {
+    const hit = document.elementFromPoint(x, y);
+    if (hit && !dock.contains(hit)) leaks.push(`${describeNode(hit)} at ${Math.round(x)},${Math.round(y - frame.top)}`);
+  }
+  expect(leaks, "rows showing through or under the bar").toEqual([]);
+}
 function expectSystem(width: number) {
   expectNoOverflow(width);
   expectReadableType();
 }
 
-const widths = [[320, 720], [360, 780], [390, 844], [901, 800], [1100, 800], [1440, 1000]] as const;
+const allWidths = [[320, 720], [360, 780], [390, 844], [901, 800], [1100, 800], [1440, 1000]] as const;
+// A touchscreen laptop is a desktop: it runs the desktop widths at touch density.
+const widths = allWidths.filter(([width]) => !hybrid() || width > 900);
+
+describe("touch density", () => {
+  it("is decided by one query in every Settings stylesheet", () => {
+    // A rule that sizes for touch must apply to a touchscreen laptop too. `(hover: none)` alone is allowed: it only clears stuck hover styles.
+    const settingsRule = /\.(settings-|cap-|sa-|browser-data|appearance-|usage-|capability-|connect-chrome|host-update-(?!indicator))/u;
+    const found: string[] = [], wrong: string[] = [];
+    const walk = (rules: CSSRuleList, media: string[]) => {
+      for (const rule of rules) {
+        if (rule instanceof CSSMediaRule) walk(rule.cssRules, [...media, rule.conditionText]);
+        else if (rule instanceof CSSStyleRule) {
+          const touch = media.filter((condition) => /pointer:\s*coarse/u.test(condition));
+          if (!touch.length || !settingsRule.test(rule.selectorText)) continue;
+          found.push(rule.selectorText);
+          if (!touch.every((condition) => condition.replace(/\s+/gu, " ") === TOUCH_QUERY)) wrong.push(`${touch.join(" / ")} { ${rule.selectorText} }`);
+        } else if ("cssRules" in rule) walk((rule as CSSGroupingRule).cssRules, media);
+      }
+    };
+    for (const sheet of document.styleSheets) walk(sheet.cssRules, []);
+    expect(found.length).toBeGreaterThan(20);
+    expect(wrong, "Settings touch rules that would skip a touchscreen laptop").toEqual([]);
+  });
+
+  it.runIf(hybrid())("treats a touchscreen laptop as touch: mouse first, 44px controls", async () => {
+    expect(matchMedia("(pointer: fine)").matches && matchMedia("(hover: hover)").matches && matchMedia("(any-pointer: coarse)").matches).toBe(true);
+    await open("capabilities", 1440, 1000);
+    const identity = await expandCapability("identity");
+    const name = within(identity).getByRole<HTMLInputElement>("textbox", { name: "Name" });
+    expect(name.getBoundingClientRect().height).toBe(44);
+    expect(getComputedStyle(name).fontSize).toBe("16px");
+    // Hover still works: this device has a mouse.
+    const resting = getComputedStyle(name).borderTopColor;
+    await userEvent.hover(name);
+    await waitFor(() => expect(getComputedStyle(name).borderTopColor).not.toBe(resting));
+  });
+});
 
 describe("capabilities: a densely populated form", () => {
   it.each(widths)("keeps one control scale, readable type and no overflow at %ipx", async (width, height) => {
@@ -159,18 +252,33 @@ describe("capabilities: a densely populated form", () => {
     expectTouchTargets(document.querySelector(".settings-page")!);
     const scroller = document.querySelector<HTMLElement>(".settings-content")!;
     scroller.scrollTop = 0;
-    await shot("capabilities-dense-form-unsaved", width, "light");
+    const bar = screen.getByRole("region", { name: "Unsaved changes" });
+    expectSaveBar(bar, /^1 unsaved change/u);
+    await shot("capabilities-dense-form-unsaved", width, "light", true);
     scroller.scrollTop += tools.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+    expectSaveBar(bar, /^1 unsaved change/u);
     await shot("capabilities-tools-tokens", width, "light");
-    if (width === 1440 || width === 390) {
-      await commands.emulateColorScheme("dark");
-      scroller.scrollTop = 0;
-      await shot("capabilities-dense-form-unsaved", width, "dark");
-    }
+    await commands.emulateColorScheme("dark");
+    await shot("capabilities-tools-tokens", width, "dark");
+    scroller.scrollTop = 0;
+    await shot("capabilities-dense-form-unsaved", width, "dark", true);
+    // The longest status: a count and what must be fixed before Review.
+    fireEvent.change(within(identity).getByRole("textbox", { name: "Name" }), { target: { value: " " } });
+    await userEvent.click(within(bar).getByRole("button", { name: "Review changes" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Back to edits" }));
+    const blocked = await screen.findByRole("region", { name: "Unsaved changes" });
+    await waitFor(() => expect(blocked).toHaveTextContent("1 unsaved change · 1 to fix"));
+    scroller.scrollTop = 0;
+    expectSaveBar(blocked, /^1 unsaved change · 1 to fix/u);
+    expectNoOverflow(width);
+    expectTouchTargets(blocked);
+    await shot("capabilities-unsaved-with-issue", width, "dark", true);
+    await commands.emulateColorScheme("light");
+    await shot("capabilities-unsaved-with-issue", width, "light", true);
   });
 
   it("shows a deliberate state for focus, invalid, default and disabled fields", async () => {
-    const width = coarse() ? 390 : 1440;
+    const width = phone() ? 390 : 1440;
     await open("capabilities", width, 1000);
     const identity = await expandCapability("identity");
     const sessions = await expandCapability("sessions");
@@ -192,6 +300,14 @@ describe("capabilities: a densely populated form", () => {
     name.blur();
     const danger = getComputedStyle(name).borderTopColor;
     expect(danger).not.toBe(restingBorder);
+    // The danger hairline stays while the pointer is over the field on the way to fixing it.
+    if (!phone()) {
+      await userEvent.hover(name);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(name.matches(":hover")).toBe(true);
+      expect(getComputedStyle(name).borderTopColor).toBe(danger);
+      await commands.parkPointer();
+    }
     // Default / inherited: an unset checkbox is the neutral dash, not an accent tick.
     const mixed = Array.from(sessions.querySelectorAll<HTMLInputElement>("input[type=checkbox]")).find((box) => box.indeterminate);
     if (mixed) {
@@ -202,7 +318,7 @@ describe("capabilities: a densely populated form", () => {
       expect(getComputedStyle(mixed, "::before").width).not.toBe("auto");
     }
     // Keyboard: Tab walks the form in order and each stop is a drawn control.
-    if (!coarse()) {
+    if (!phone()) {
       name.focus();
       const stops: Element[] = [];
       for (let i = 0; i < 8; i += 1) {
@@ -227,6 +343,13 @@ describe("subagents: overview, setup, profile sheet and review", () => {
     expectControlScale();
     expectTouchTargets(document.querySelector(".settings-page")!);
     document.querySelector<HTMLElement>(".settings-content")!.scrollTop = 0;
+    // A tile's action is said on one line at every width, at the control height.
+    const shortcut = screen.getByRole("button", { name: "Set up background…" });
+    expect(shortcut.getBoundingClientRect().height).toBe(controlHeight());
+    expect(shortcut.scrollWidth).toBeLessThanOrEqual(shortcut.clientWidth + 1);
+    await commands.emulateColorScheme("dark");
+    await shot("subagents-overview", width, "dark");
+    await commands.emulateColorScheme("light");
     await shot("subagents-overview", width, "light");
     // Setup: the background disclosure, opened from the summary.
     await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
@@ -235,6 +358,9 @@ describe("subagents: overview, setup, profile sheet and review", () => {
     expectSystem(width);
     expectControlScale();
     setup.scrollIntoView({ block: "start" });
+    await commands.emulateColorScheme("dark");
+    await shot("subagents-setup", width, "dark");
+    await commands.emulateColorScheme("light");
     await shot("subagents-setup", width, "light");
     // Profile sheet: portalled outside the page, on the same scale.
     await userEvent.click(screen.getByRole("button", { name: /^researcher/u }));
@@ -258,16 +384,63 @@ describe("subagents: overview, setup, profile sheet and review", () => {
     expectTouchTargets(sheet);
     body.scrollTop = 0;
     await shot("subagents-profile-sheet", width, "light");
-    if (width === 1440 || width === 390) {
-      await commands.emulateColorScheme("dark");
-      await shot("subagents-profile-sheet", width, "dark");
-      body.scrollTop = body.scrollHeight;
-      await shot("subagents-profile-sheet-end", width, "dark");
-      await commands.emulateColorScheme("light");
+    // A selected segment is unmistakable in both palettes: a lighter key with an edge, on a darker track.
+    for (const scheme of ["light", "dark"] as const) {
+      await commands.emulateColorScheme(scheme);
+      const track = sheet.querySelector<HTMLElement>(".sa-segmented")!;
+      const selected = track.querySelector<HTMLElement>("label.is-selected")!, resting = track.querySelector<HTMLElement>("label:not(.is-selected)")!;
+      // The palette swap lands a frame after the emulation call returns.
+      await waitFor(() => expect(contrast(getComputedStyle(resting).color, getComputedStyle(track).backgroundColor)).toBeGreaterThanOrEqual(4.5));
+      const key = getComputedStyle(selected), well = getComputedStyle(track).backgroundColor;
+      expect(getComputedStyle(resting).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(contrast(key.backgroundColor, well), `${scheme} key ${key.backgroundColor} on track ${well}`).toBeGreaterThanOrEqual(scheme === "dark" ? 1.5 : 1.1);
+      expect(key.boxShadow, scheme).not.toBe("none");
+      expect(Number(key.fontWeight)).toBeGreaterThan(Number(getComputedStyle(resting).fontWeight));
+      expect(contrast(key.color, key.backgroundColor)).toBeGreaterThanOrEqual(7);
+      expect(contrast(getComputedStyle(resting).color, well)).toBeGreaterThanOrEqual(4.5);
     }
+    await commands.emulateColorScheme("dark");
+    await shot("subagents-profile-sheet", width, "dark");
+    body.scrollTop = body.scrollHeight;
+    await shot("subagents-profile-sheet-end", width, "dark");
+    body.scrollTop = 0;
+    await commands.emulateColorScheme("light");
     // Keyboard: focus stays inside the sheet and Escape (or Back on a phone) returns it to the row.
     for (let i = 0; i < 6; i += 1) await userEvent.tab();
     expect(sheet.contains(document.activeElement)).toBe(true);
+  });
+
+  it.each(widths.filter(([width]) => width <= 390 || width === 901))("fits Remove, Revert and Done in the sheet after an edit at %ipx", async (width, height) => {
+    await open("subagents", width, height);
+    await userEvent.click(await screen.findByRole("button", { name: /^researcher/u }));
+    const sheet = await screen.findByRole("dialog", { name: "researcher" });
+    fireEvent.change(within(sheet).getByRole("textbox", { name: "When to use" }), { target: { value: "Finds sources and cites each one." } });
+    await within(sheet).findByRole("button", { name: "Revert" });
+    const foot = sheet.querySelector<HTMLElement>(".sa-sheet-foot")!;
+    const frame = foot.getBoundingClientRect(), pad = parseFloat(getComputedStyle(foot).paddingLeft);
+    const actions = within(foot).getAllByRole("button");
+    expect(actions.map((action) => action.textContent)).toEqual(["Remove profile", "Revert", "Done"]);
+    const rects = actions.map((action) => action.getBoundingClientRect());
+    rects.forEach((rect, index) => {
+      const label = actions[index]!.textContent ?? "";
+      expect(rect.left, label).toBeGreaterThanOrEqual(frame.left + pad - 0.5);
+      expect(rect.right, label).toBeLessThanOrEqual(Math.min(frame.right - pad, innerWidth) + 0.5);
+      expect(rect.height, label).toBe(controlHeight());
+      expect(actions[index]!.scrollWidth, `${label} label`).toBeLessThanOrEqual(actions[index]!.clientWidth + 1);
+      for (const other of rects.slice(index + 1)) expect(rect.right <= other.left + 0.5 || rect.bottom <= other.top + 0.5, `${label} clear of the next action`).toBe(true);
+    });
+    // The footer is whole and in view, and the last field still scrolls clear of it.
+    expect(frame.bottom).toBeLessThanOrEqual(innerHeight + 0.5);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    const body = sheet.querySelector<HTMLElement>(".sa-sheet-body")!;
+    body.scrollTop = body.scrollHeight;
+    expect(body.lastElementChild!.getBoundingClientRect().bottom).toBeLessThanOrEqual(foot.getBoundingClientRect().top + 0.5);
+    body.scrollTop = 0;
+    expectTouchTargets(foot);
+    await commands.emulateColorScheme("dark");
+    await shot("subagents-profile-sheet-edited", width, "dark", true);
+    await commands.emulateColorScheme("light");
+    await shot("subagents-profile-sheet-edited", width, "light", true);
   });
 });
 
@@ -291,8 +464,8 @@ describe("the other leaves and their dialogs", () => {
   });
 
   it("draws the phone directory and the desktop directory from the same rows", async () => {
-    const width = coarse() ? 390 : 1440;
-    await open(coarse() ? null : "new-conversations", width, 844);
+    const width = phone() ? 390 : 1440;
+    await open(phone() ? null : "new-conversations", width, 844);
     const directory = screen.getByRole("navigation", { name: "Settings" });
     for (const toggle of within(directory).getAllByRole("button", { expanded: false })) if (toggle.classList.contains("settings-scope-toggle")) fireEvent.click(toggle);
     const rows = within(directory).getAllByRole("button").filter((row) => row.classList.contains("settings-leaf"));
@@ -302,7 +475,7 @@ describe("the other leaves and their dialogs", () => {
     expectTouchTargets(directory);
     directory.querySelector<HTMLElement>(".settings-directory-scroll")!.scrollTop = 0;
     await shot("directory", width, "light");
-    if (!coarse()) {
+    if (!phone()) {
       rows[0]!.focus();
       await userEvent.tab();
       expect(document.activeElement).toBe(rows[1]);
@@ -311,7 +484,7 @@ describe("the other leaves and their dialogs", () => {
   });
 
   it("opens the cache confirmation on the same scale, with the safe action focused", async () => {
-    const width = coarse() ? 390 : 1440;
+    const width = phone() ? 390 : 1440;
     await open("browser-data", width, 844);
     await userEvent.click(await screen.findByRole("button", { name: "Clear cache…" }));
     const dialog = await screen.findByRole("alertdialog");
@@ -331,9 +504,9 @@ describe("the other leaves and their dialogs", () => {
 describe("the visual reference", () => {
   // The Storybook page (Foundations → Settings system) is held to the same scale it documents.
   it.each(["controls", "rows", "surfaces", "tokens"] as const)("draws the %s specimens on the system", async (part) => {
-    const width = coarse() ? 390 : 1440;
+    const width = phone() ? 390 : 1440;
     await commands.prepareCapabilityScreenshots(true);
-    await page.viewport(width, coarse() ? 1900 : 1500);
+    await page.viewport(width, phone() ? 1900 : 1500);
     await commands.emulateColorScheme("light");
     await commands.emulateReducedMotion("reduce");
     render(<SettingsSystemCatalog part={part} />);
@@ -359,7 +532,13 @@ describe("the visual reference", () => {
         expect(chips[0]!.getBoundingClientRect().height).toBeLessThanOrEqual(controlHeight());
       }
       // A segmented choice moves with the arrow keys, like any radio group.
-      if (!coarse()) {
+      // The unsaved dot hangs in the field gutter, inside the page: never cut by its edge.
+      const changed = document.querySelector<HTMLElement>(".cap-v2-cell[data-dirty] > label")!;
+      const dot = getComputedStyle(changed, "::before");
+      const dotLeft = changed.closest(".cap-v2-cell")!.getBoundingClientRect().left + parseFloat(dot.left);
+      expect(dot.content).not.toBe("none");
+      expect(dotLeft).toBeGreaterThanOrEqual(document.querySelector(".settings-content")!.getBoundingClientRect().left + 4);
+      if (!phone()) {
         screen.getByRole("radio", { name: "Shared (6)" }).focus();
         await userEvent.keyboard("{ArrowRight}");
         expect(screen.getByRole("radio", { name: "Own list" })).toBeChecked();
@@ -368,5 +547,120 @@ describe("the visual reference", () => {
     if (part !== "tokens") expectTouchTargets();
     await shot(`reference-${part}`, width, "light");
     if (part === "controls") { await commands.emulateColorScheme("dark"); await shot(`reference-${part}`, width, "dark"); }
+  });
+});
+
+describe("forced colours", () => {
+  // Windows High Contrast replaces fills and drops shadows. Every state that was a fill or a ring is redrawn in system colours.
+  const fill = (element: Element, pseudo?: string) => getComputedStyle(element, pseudo).backgroundColor;
+  /** Unfilled: transparent, whatever colour the system reports under the zero alpha. */
+  const clear = (value: string) => /^rgba\(.*, 0\)$/u.test(value);
+  const canvas = () => { const probe = document.createElement("i"); probe.style.cssText = "forced-color-adjust:none;background:Canvas"; document.body.append(probe); const value = fill(probe); probe.remove(); return value; };
+  async function force(scheme: Scheme) {
+    await commands.emulateColorScheme(scheme);
+    await commands.emulateForcedColors("active");
+    await commands.emulateReducedMotion("reduce");
+    expect(matchMedia("(forced-colors: active)").matches).toBe(true);
+  }
+
+  it.each(["dark", "light"] as const)("draws on, off, mixed, selected and focus marks on the reference (%s)", async (scheme) => {
+    const width = phone() ? 390 : 1440;
+    await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(width, phone() ? 1900 : 1500);
+    await force(scheme);
+    render(<SettingsSystemCatalog part="controls" />);
+    const page_ = canvas();
+    // Checkbox: a tick on a filled box, an empty outlined box, and a dash.
+    const on = screen.getByRole<HTMLInputElement>("checkbox", { name: "On" }), off = screen.getByRole<HTMLInputElement>("checkbox", { name: "Off" }), mixed = screen.getByRole<HTMLInputElement>("checkbox", { name: /Not set/u });
+    for (const box of [on, off, mixed]) expect(getComputedStyle(box).getPropertyValue("forced-color-adjust")).toBe("none");
+    expect(getComputedStyle(on, "::before").transform).toBe("matrix(1, 0, 0, 1, 0, 0)");
+    expect(contrast(fill(on, "::before"), fill(on)), "tick on its box").toBeGreaterThanOrEqual(4.5);
+    expect(contrast(fill(on), page_), "checked box on the page").toBeGreaterThanOrEqual(3);
+    expect(getComputedStyle(off, "::before").transform).toBe("matrix(0, 0, 0, 0, 0, 0)");
+    expect(fill(off)).toBe(page_);
+    expect(contrast(getComputedStyle(off).borderTopColor, page_), "empty box edge").toBeGreaterThanOrEqual(4.5);
+    expect(mixed.indeterminate).toBe(true);
+    expect(getComputedStyle(mixed, "::before").transform).toBe("none");
+    expect(getComputedStyle(mixed, "::before").height).toBe("2px");
+    expect(contrast(fill(mixed, "::before"), fill(mixed)), "dash on its box").toBeGreaterThanOrEqual(4.5);
+    expect(fill(mixed)).not.toBe(fill(on));
+    // Keyboard focus: an outline, because the ring was a shadow.
+    const text = screen.getByRole("textbox", { name: "Text" });
+    const expectOutline = (stop: Element) => {
+      const style = getComputedStyle(stop);
+      expect(style.outlineStyle, describeNode(stop)).toBe("solid");
+      expect(parseFloat(style.outlineWidth)).toBeGreaterThanOrEqual(2);
+      expect(contrast(style.outlineColor, page_), describeNode(stop)).toBeGreaterThanOrEqual(3);
+    };
+    text.focus();
+    expectOutline(text);
+    await userEvent.tab();
+    expect(document.activeElement).not.toBe(text);
+    expectOutline(document.activeElement!);
+    off.focus(); await userEvent.keyboard(" ");
+    expect(off).toBeChecked();
+    expect(off.matches(":focus-visible")).toBe(true);
+    expect(getComputedStyle(off).outlineStyle).toBe("solid");
+    expect(contrast(getComputedStyle(off).outlineColor, page_)).toBeGreaterThanOrEqual(3);
+    expect(fill(off)).toBe(fill(on));
+    // Segmented: the selected segment is a system highlight, and focus is an outline around it.
+    const shared = screen.getByRole("radio", { name: "Shared (6)" }), own = screen.getByRole("radio", { name: "Own list" });
+    const key = shared.closest("label")!, rest = own.closest("label")!;
+    expect(contrast(fill(key), page_), "selected segment").toBeGreaterThanOrEqual(3);
+    expect(contrast(getComputedStyle(key).color, fill(key)), "selected label").toBeGreaterThanOrEqual(4.5);
+    expect(clear(fill(rest))).toBe(true);
+    shared.focus(); await userEvent.keyboard("{ArrowRight}");
+    expect(own).toBeChecked();
+    expect(contrast(fill(rest), page_), "selection follows the arrow key").toBeGreaterThanOrEqual(3);
+    expect(getComputedStyle(rest).outlineStyle).toBe("solid");
+    expect(contrast(getComputedStyle(rest).outlineColor, page_)).toBeGreaterThanOrEqual(3);
+    // Switch: on is a highlighted track; off is an outlined track with a visible thumb.
+    const toggle = screen.getByRole("switch"), track = toggle.querySelector<HTMLElement>(".settings-switch")!, thumb = track.querySelector<HTMLElement>(".settings-switch-thumb")!;
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    const onTrack = fill(track);
+    expect(contrast(onTrack, page_)).toBeGreaterThanOrEqual(3);
+    expect(contrast(fill(thumb), onTrack)).toBeGreaterThanOrEqual(4.5);
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(fill(track)).toBe(page_);
+    expect(getComputedStyle(track).boxShadow).not.toBe("none");
+    expect(contrast(fill(thumb), page_)).toBeGreaterThanOrEqual(4.5);
+    // The unsaved dot keeps a colour.
+    expect(contrast(fill(document.querySelector(".cap-v2-cell[data-dirty] > label")!, "::before"), page_)).toBeGreaterThanOrEqual(3);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await shot(`forced-colors-reference-controls`, width, scheme);
+  });
+
+  it("marks the chosen theme, the chosen mode and the current page in the product", async () => {
+    const width = phone() ? 390 : 1440;
+    await force("dark");
+    // Appearance: custom radios drawn as swatch buttons.
+    let view = await open("console", width, 900, "dark");
+    await commands.emulateForcedColors("active");
+    await screen.findByRole("textbox", { name: /Console name/u });
+    const page_ = canvas();
+    const themes = Array.from(view.container.querySelectorAll<HTMLElement>(".appearance-swatches label"));
+    expect(themes.length).toBeGreaterThanOrEqual(2);
+    const chosen = themes.filter((label) => label.querySelector<HTMLInputElement>("input")!.checked);
+    expect(chosen).toHaveLength(1);
+    expect(contrast(fill(chosen[0]!), page_), "chosen theme").toBeGreaterThanOrEqual(3);
+    expect(contrast(getComputedStyle(chosen[0]!).color, fill(chosen[0]!))).toBeGreaterThanOrEqual(4.5);
+    for (const label of themes.filter((label) => !chosen.includes(label))) expect(clear(fill(label)) || fill(label) === page_, "other themes are unfilled").toBe(true);
+    // A colour sample keeps its colour: it is content.
+    expect(new Set(themes.map((label) => fill(label.querySelector(".appearance-swatch")!))).size).toBeGreaterThan(1);
+    if (!phone()) {
+      const current = screen.getByRole("navigation", { name: "Settings" }).querySelector<HTMLElement>('.settings-leaf[aria-current="page"]')!;
+      expect(contrast(fill(current), page_), "current page row").toBeGreaterThanOrEqual(3);
+      expect(contrast(getComputedStyle(current).color, fill(current))).toBeGreaterThanOrEqual(4.5);
+    }
+    await shot("forced-colors-console", width, "dark");
+    view.unmount(); cleanup();
+    // Data & cache: a product segmented control.
+    view = await open("browser-data", width, 900, "dark");
+    await commands.emulateForcedColors("active");
+    const mode = await waitFor(() => { const selected = view.container.querySelector<HTMLElement>(".browser-data-modes .wake-segment.is-selected"); expect(selected).not.toBeNull(); return selected!; });
+    expect(contrast(fill(mode), page_), "chosen mode").toBeGreaterThanOrEqual(3);
+    expect(contrast(getComputedStyle(mode).color, fill(mode))).toBeGreaterThanOrEqual(4.5);
+    for (const other of view.container.querySelectorAll<HTMLElement>(".browser-data-modes .wake-segment:not(.is-selected)")) expect(clear(fill(other)) || fill(other) === page_).toBe(true);
   });
 });

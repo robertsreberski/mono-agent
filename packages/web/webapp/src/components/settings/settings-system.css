@@ -14,9 +14,12 @@
    Rules of the system
    1. Two densities, chosen by the pointer and never by the window:
         fine    32px controls, 13px text, 12px help
-        coarse  44px controls, 16px control text (no input zoom), 13px help
-      A drawn control is its own hit target. Only compact chips, text links
-      and token removers extend a transparent band to 44px.
+        touch   44px controls, 16px control text (no input zoom), 13px help
+      Touch is any device that can be touched: `(any-pointer: coarse)` or
+      `(hover: none)`. That covers a phone, a tablet and a touchscreen laptop
+      whose primary pointer is a mouse. Every touch rule in Settings uses
+      this one query. A drawn control is its own hit target. Only compact
+      chips, text links and token removers extend a transparent band to 44px.
    2. Type has five steps (page, title, body, help, meta). Nothing set in
       this scale is smaller than 11px, and help text is never below 12px.
    3. A field row is label | control | aside. The label is centred on the
@@ -28,6 +31,11 @@
       disabled are states of that look, not separate designs.
    5. Surfaces stay flat. Hairlines separate rows; a bordered card is used
       only for a list of objects or a summary, never around a single field.
+   6. One thing leads. Titles, labels and the values people set are full
+      strength; status words, counts, "Use default" and notes are muted and
+      regular weight. Only a warning, an error or an unsaved mark takes a tone.
+   7. No state is a fill alone. In forced colours (section 16) every on, off,
+      mixed, selected and focused state is redrawn in system colours.
 
    Visual reference: Storybook → Foundations → Settings system.
    Imported first by styles.css, so component styles that load earlier
@@ -80,8 +88,25 @@
   --settings-warning-line: color-mix(in srgb, var(--warning) 28%, var(--line));
   --settings-danger-fill: color-mix(in srgb, var(--danger) 8%, var(--surface-raised));
   --settings-danger-line: color-mix(in srgb, var(--danger) 30%, var(--line));
+  /* A segmented choice: the selected segment is a raised key on a recessed track. */
+  --settings-segment-track: var(--surface-subtle);
+  --settings-segment-fill: var(--surface-raised);
+  --settings-segment-ring: 0 0 0 1px var(--line-strong), var(--shadow-sm);
+  /* Glyphs of 14px and less are drawn heavier than the 24px icon grid's 1.7. */
+  --settings-glyph-stroke: 2.2;
+  /* The page's bottom padding; a sticky bar reaches through it to the edge. */
+  --settings-content-end: 48px;
 }
-@media (pointer: coarse), (hover: none) {
+/* In the dark palette the raised surface is darker than the subtle one, so a
+   raised key would sink into its track. The track goes down, the key comes up. */
+@media (prefers-color-scheme: dark) {
+  :where(.settings-workspace, .settings-screen, .settings-page, .settings-surface) {
+    --settings-segment-track: var(--app-bg);
+    --settings-segment-fill: color-mix(in srgb, var(--text) 16%, var(--surface-subtle));
+    --settings-segment-ring: 0 0 0 1px color-mix(in srgb, var(--text) 26%, var(--surface-subtle));
+  }
+}
+@media (any-pointer: coarse), (hover: none) {
   :where(.settings-workspace, .settings-screen, .settings-page, .settings-surface) {
     --settings-type-page: 17px;
     --settings-type-title: 16px;
@@ -141,7 +166,7 @@
 :is(.settings-screen, .settings-agent-name, .settings-page-section, .settings-section-title):focus-visible { outline: 0; }
 
 /* ---- 3. Page: one scrollport, one column ------------------------------- */
-.settings-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--settings-space-5) clamp(17px, 4vw, 32px) 48px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.settings-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--settings-space-5) clamp(17px, 4vw, 32px) var(--settings-content-end); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .settings-pane { max-width: var(--settings-measure); margin-inline: auto; display: flex; flex-direction: column; gap: var(--settings-space-5); }
 .settings-page-section { display: flex; flex-direction: column; gap: var(--settings-space-4); min-width: 0; outline: 0; }
 .settings-page-section + .settings-page-section { padding-top: var(--settings-space-5); border-top: 1px solid var(--line); }
@@ -247,17 +272,24 @@
 :is(.settings-input, .settings-textarea, .cap-input) { width: 100%; }
 :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select)::placeholder { color: var(--text-muted); opacity: 1; }
 @media (hover: hover) {
-  :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select):hover:not(:disabled, :focus, [readonly]) { border-color: var(--settings-field-line-hover); }
+  :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select):hover:not(:disabled, :focus, [readonly], [aria-invalid="true"]) { border-color: var(--settings-field-line-hover); }
 }
-:is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select):is(:focus, :focus-visible) { outline: 0; background: var(--surface-raised); border-color: var(--accent); box-shadow: var(--settings-focus-ring); }
+/* States change the fill colour only: a bare select keeps its chevron image. */
+:is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select):is(:focus, :focus-visible) { outline: 0; background-color: var(--surface-raised); border-color: var(--accent); box-shadow: var(--settings-focus-ring); }
 :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select)[aria-invalid="true"] { border-color: var(--danger); }
 :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select)[aria-invalid="true"]:is(:focus, :focus-visible) { border-color: var(--danger); box-shadow: var(--settings-danger-ring); }
 :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select):disabled { opacity: 0.6; cursor: not-allowed; }
-:is(.settings-input, .cap-input)[readonly]:not([aria-invalid]) { color: var(--text-soft); background: transparent; }
+:is(.settings-input, .cap-input)[readonly]:not([aria-invalid]) { color: var(--text-soft); background-color: transparent; }
 .settings-textarea { height: auto; min-height: 72px; padding: 8px var(--settings-control-pad); line-height: 1.5; resize: vertical; }
 :is(.settings-select, .cap-select) { appearance: none; padding-inline-end: 28px; cursor: pointer; text-overflow: ellipsis; }
 /* A bare select draws its own chevron; a wrapped one is given an icon. */
-.settings-select:not(.cap-select) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237b837d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; background-size: 14px; }
+.settings-select:not(.cap-select) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23565d58' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; background-size: 14px; }
+/* The image cannot read a colour token: the dark palette gets its own --text-soft. */
+@media (prefers-color-scheme: dark) {
+  .settings-select:not(.cap-select) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b5bbb5' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); }
+}
+/* Small glyphs inside controls: chevrons and removers. */
+:is(.settings-screen, .settings-surface) :is(.cap-select-chevron, .cap-tree-chevron, .cap-token-remove > svg, .model-selector__chevron) { stroke-width: var(--settings-glyph-stroke); }
 :is(.settings-input, .cap-input).is-number { width: 84px; font-variant-numeric: tabular-nums; }
 :is(.settings-input, .cap-input).is-narrow { width: 52px; padding-inline: 4px; text-align: center; }
 :is(.settings-input, .cap-input)[type="number"] { appearance: textfield; }
@@ -303,7 +335,7 @@
 .settings-switch:disabled, .settings-switch[data-disabled] { opacity: 0.55; cursor: progress; }
 
 /* 7d. Segmented choice: a short, exclusive set shown all at once. */
-:is(.settings-segmented, .sa-segmented, .browser-data-modes) { box-sizing: border-box; display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; max-width: 100%; min-height: var(--settings-control-height); padding: 2px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--settings-control-radius); }
+:is(.settings-segmented, .sa-segmented, .browser-data-modes) { box-sizing: border-box; display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; max-width: 100%; min-height: var(--settings-control-height); padding: 2px; background: var(--settings-segment-track); border: 1px solid var(--line); border-radius: var(--settings-control-radius); }
 :is(.settings-segmented, .sa-segmented) > label, :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment {
   position: relative; min-width: 0; min-height: 0; display: inline-flex; align-items: center; justify-content: center; padding: 0 var(--settings-space-3);
   color: var(--text-soft); background: transparent; border: 0; border-radius: calc(var(--settings-control-radius) - 3px); cursor: pointer;
@@ -312,7 +344,7 @@
 @media (hover: hover) {
   :is(.settings-segmented, .sa-segmented) > label:hover:not(.is-selected), :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment:hover:not(.is-selected) { color: var(--text); }
 }
-:is(.settings-segmented, .sa-segmented) > label.is-selected, :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment.is-selected { color: var(--text); background: var(--surface-raised); box-shadow: var(--shadow-sm); font-weight: 600; }
+:is(.settings-segmented, .sa-segmented) > label.is-selected, :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment.is-selected { color: var(--text); background: var(--settings-segment-fill); box-shadow: var(--settings-segment-ring); font-weight: 650; }
 :is(.settings-segmented, .sa-segmented) > label > input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 :is(.settings-segmented, .sa-segmented) > label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 :is(.settings-segmented, .sa-segmented) > label:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
@@ -320,12 +352,12 @@
 /* 7e. Tokens: one removable value each. */
 .cap-tokens { max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .cap-tokens > p { flex: 1 0 100%; margin: 0; }
-.cap-token { box-sizing: border-box; height: var(--settings-compact-height); min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 2px; padding: 0 3px 0 10px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--settings-type-help); font-weight: 600; }
+.cap-token { box-sizing: border-box; height: var(--settings-compact-height); min-width: 0; max-width: 100%; display: inline-flex; align-items: center; gap: 2px; padding: 0 3px 0 10px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--settings-type-help); font-weight: 550; }
 .cap-token code { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .cap-token small { margin-inline-start: var(--settings-space-1); color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 500; white-space: nowrap; }
 /* Kept as written, but not something the agent recognises. */
 .cap-token.is-retained { color: var(--text-soft); background: transparent; border-style: dashed; }
-.cap-token-remove { position: relative; width: 22px; height: 22px; flex: none; display: grid; place-items: center; padding: 0; color: var(--text-muted); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.cap-token-remove { position: relative; width: 22px; height: 22px; flex: none; display: grid; place-items: center; padding: 0; color: var(--text-soft); background: none; border: 0; border-radius: 6px; cursor: pointer; }
 .cap-token-remove::after { content: ""; position: absolute; inset: calc(var(--settings-hit-inset) * 2); }
 .cap-token-remove:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
 .cap-token-entry { min-width: 0; display: inline-flex; align-items: center; gap: 6px; }
@@ -358,16 +390,15 @@
 .settings-notice.is-danger, .settings-notice.cap-error { color: var(--danger); background: var(--settings-danger-fill); border-color: var(--settings-danger-line); }
 
 /* ---- 10. Save bar ------------------------------------------------------- */
-.settings-savebar { display: flex; align-items: center; gap: var(--settings-space-2); padding: 8px 8px 8px 14px; background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: var(--settings-card-radius); box-shadow: var(--shadow-sm); }
-.settings-page-section .settings-savebar { flex-wrap: wrap; }
-.settings-savebar-text { min-width: 0; flex: 1; display: flex; align-items: center; gap: var(--settings-space-2); overflow: hidden; color: var(--text-soft); font-size: var(--settings-type-body); text-overflow: ellipsis; white-space: nowrap; }
-.settings-savebar-text b { color: var(--text); font-weight: 650; }
+/* The status is never squeezed or cut. Beside its actions when the whole
+   sentence fits; otherwise it takes its own line and the actions wrap under
+   it, at the trailing edge. */
+.settings-savebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--settings-space-2); padding: 8px 8px 8px 14px; background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: var(--settings-card-radius); box-shadow: var(--shadow-sm); }
+.settings-savebar-text { min-width: 0; flex: 1 1 auto; display: flex; align-items: baseline; gap: var(--settings-space-2); color: var(--text); font-size: var(--settings-type-body); font-weight: 550; line-height: 1.35; }
+.settings-savebar-text > :is(.settings-dot, svg) { flex: none; align-self: center; }
+.settings-savebar-text b { color: var(--text-muted); font-weight: 400; }
 .settings-savebar.is-error { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
-.settings-savebar.is-error .settings-savebar-text { color: var(--danger); white-space: normal; }
-@media (max-width: 350px) {
-  .settings-savebar-text { flex-basis: 100%; }
-  .settings-savebar { justify-content: flex-end; }
-}
+.settings-savebar.is-error .settings-savebar-text { color: var(--danger); }
 
 /* ---- 11. Dialogs -------------------------------------------------------- */
 :is(.browser-cache-backdrop, .cap-confirm-backdrop, .cap-review-backdrop) { position: fixed; inset: 0; z-index: 110; background: rgba(7, 10, 8, 0.42); backdrop-filter: blur(6px); }
@@ -407,7 +438,7 @@
 .settings-provider-flow-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--settings-space-2); }
 .settings-provider-flow form { display: grid; gap: var(--settings-space-2); }
 .settings-provider-flow label { font-size: var(--settings-type-help); font-weight: 500; }
-.settings-provider-flow :is(input, textarea, select) { background: var(--surface-raised); }
+.settings-provider-flow :is(input, textarea, select) { background-color: var(--surface-raised); }
 .settings-provider-flow form .settings-button { justify-self: start; }
 .settings-screen .provider-device-code { font-family: var(--font-mono); font-size: var(--settings-type-title); font-weight: 600; letter-spacing: 0.1em; background: var(--surface-raised); border: 1px solid var(--line); }
 
@@ -422,7 +453,8 @@
   .settings-region { grid-area: auto; position: fixed; inset: 0; width: 100%; height: 100dvh; z-index: 45; }
   .settings-screen { --gutter-left: max(17px, env(safe-area-inset-left)); --gutter-right: max(17px, env(safe-area-inset-right)); }
   .settings-header { min-height: 58px; padding-block: max(7px, var(--status-bar-inset)) 7px; }
-  .settings-content { padding: var(--settings-space-4) var(--gutter-right) max(32px, env(safe-area-inset-bottom)) var(--gutter-left); }
+  :where(.settings-workspace, .settings-screen, .settings-page, .settings-surface) { --settings-content-end: max(32px, env(safe-area-inset-bottom)); }
+  .settings-content { padding: var(--settings-space-4) var(--gutter-right) var(--settings-content-end) var(--gutter-left); }
   .settings-pane { max-width: none; gap: 20px; }
   .settings-agent-tile { display: none; }
   .settings-section-head { flex-direction: column; gap: 10px; }
@@ -454,7 +486,7 @@
 }
 
 /* ---- 15. Touch: the drawn box is the target ----------------------------- */
-@media (hover: none), (pointer: coarse) {
+@media (any-pointer: coarse), (hover: none) {
   /* Header tiles keep a 36px look inside a 44px box. */
   .settings-header-actions .icon-button { width: 44px; height: 44px; padding: 4px; background-clip: content-box; border-radius: 12px; }
   .settings-hit, .settings-provider-head, .settings-related-link, .settings-group > button.settings-row { min-height: var(--settings-hit-height); }
@@ -467,7 +499,10 @@
   :is(.settings-checkbox, .cap-checkbox input):indeterminate::before { width: 10px; height: 2px; }
   :is(.settings-input, .cap-input).is-number { width: 96px; }
   .cap-token-remove { width: 28px; height: 28px; }
+  .cap-token-remove > svg { width: 14px; height: 14px; }
   .cap-token-remove::after { inset: -8px; }
+  /* A wrapped chip sits under another: 32px drawn + 12px keeps two 44px remove bands apart. */
+  .cap-tokens { row-gap: var(--settings-space-3); }
   /* A segment is 6px shorter than its track; its radio covers the whole track height. */
   :is(.settings-segmented, .sa-segmented) > label > input { inset: -3px 0; }
   :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment input { top: -3px; height: calc(100% + 6px); }
@@ -476,4 +511,41 @@
   .settings-region { animation: none; }
   :is(.settings-button, .settings-switch, .settings-switch-thumb, .settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select, .settings-checkbox, .cap-checkbox input) { transition: none; }
   :is(.settings-segmented, .sa-segmented) > label, .browser-data-modes .wake-segment { transition: none; }
+}
+
+/* ---- 16. Forced colours -------------------------------------------------
+   The system palette replaces every authored colour and drops box shadows,
+   so a state drawn as a fill or a ring would disappear. Each one is redrawn
+   here in system colours: Highlight for on and selected, CanvasText for
+   outlines and marks, and an outline for keyboard focus. */
+@media (forced-colors: active) {
+  :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select):is(:focus, :focus-visible),
+  :is(.settings-screen, .settings-surface) .model-selector__trigger:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+  /* The danger tone is gone: an invalid field keeps a heavier edge beside its message. */
+  :is(.settings-input, .settings-select, .settings-textarea, .cap-input, .cap-select)[aria-invalid="true"] { border-width: 2px; }
+  :is(.settings-checkbox, .cap-checkbox input) { forced-color-adjust: none; background: Canvas; border-color: CanvasText; }
+  :is(.settings-checkbox, .cap-checkbox input)::before { background: HighlightText; }
+  :is(.settings-checkbox, .cap-checkbox input):checked { background: Highlight; border-color: Highlight; }
+  :is(.settings-checkbox, .cap-checkbox input):indeterminate { background: Canvas; border-color: CanvasText; }
+  :is(.settings-checkbox, .cap-checkbox input):indeterminate::before { background: CanvasText; }
+  :is(.settings-checkbox, .cap-checkbox input):disabled { border-color: GrayText; opacity: 1; }
+  :is(.settings-checkbox, .cap-checkbox input):focus-visible { outline: 2px solid CanvasText; outline-offset: 2px; }
+  .settings-switch { forced-color-adjust: none; background: Canvas; box-shadow: inset 0 0 0 1px CanvasText; }
+  .settings-switch-thumb { background: CanvasText; }
+  .settings-switch[data-checked] { background: Highlight; box-shadow: inset 0 0 0 1px Highlight; }
+  .settings-switch[data-checked] .settings-switch-thumb { background: HighlightText; box-shadow: none; }
+  :is(.settings-segmented, .sa-segmented) > label.is-selected, :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment.is-selected,
+  .settings-page .appearance-swatches label:has(:checked), .settings-leaf[aria-current="page"], .settings-leaf[aria-current="page"] * {
+    forced-color-adjust: none; color: HighlightText; background: Highlight; border-color: Highlight; box-shadow: none;
+  }
+  .settings-leaf[aria-current="page"] * { background: transparent; }
+  :is(.settings-segmented, .sa-segmented) > label:has(input:focus-visible), :is(.settings-screen, .settings-surface) .browser-data-modes .wake-segment:has(input:focus-visible),
+  .settings-page .appearance-swatches label:has(:focus-visible) { outline: 2px solid CanvasText; outline-offset: 2px; }
+  /* A colour sample is content, not decoration. */
+  .settings-page .appearance-swatch { forced-color-adjust: none; }
+  /* Unsaved and attention marks are dots: they keep a system colour. */
+  .settings-dot, .cap-tree-state i,
+  .cap-editor-field.is-dirty::before, .cap-v2-cell[data-dirty] > :is(label:not(.cap-tap), strong)::before, .cap-list li[data-dirty]::before, .cap-web-chain[data-dirty]::before {
+    forced-color-adjust: none; background: Highlight; box-shadow: 0 0 0 2px Canvas;
+  }
 }

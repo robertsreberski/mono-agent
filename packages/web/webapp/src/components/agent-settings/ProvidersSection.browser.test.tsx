@@ -8,7 +8,7 @@ import { discardSettingsDraft, setSettingsDraft } from "../../settings-drafts";
 import { UsageAnalyticsView } from "../usage-analytics/UsageAnalyticsView";
 import { usageAnalyticsFixture } from "../../test/usage-analytics-fixtures";
 import type { AgentSummary, ProviderAuthSessionSnapshot } from "../../types";
-import { expectReadableType } from "../../test/settings-system-checks";
+import { expectReadableType, expectSelectChevron } from "../../test/settings-system-checks";
 import "../../styles.css";
 
 declare module "@vitest/browser/context" {
@@ -105,6 +105,8 @@ describe("settings provider density", () => {
     const prompt = await screen.findByRole("combobox", { name: "Choose a sign-in route" });
     expect(prompt.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     expect(getComputedStyle(prompt).fontSize).toBe("16px");
+    // Inside the sign-in panel the field is raised; its chevron is still drawn, at rest and in focus.
+    expectSelectChevron(prompt);
     expectTouchTarget(prompt);
     fireEvent.change(prompt, { target: { value: "example" } });
     expect(prompt).toHaveValue("example");

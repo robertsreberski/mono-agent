@@ -224,7 +224,7 @@ li[data-state="interrupted"] > .host-update-run-icon { box-shadow: inset 0 0 0 2
   .host-update-highlight summary { --highlight-pad: 13px; min-height: 44px; }
   .host-update-run-time { display: none; }
 }
-@media (hover: none), (pointer: coarse) {
+@media (any-pointer: coarse), (hover: none) {
   .host-update-history summary, .host-update-commit-disclosure > summary, .host-update-install > summary { min-height: 44px; }
   .host-update-highlight summary { --highlight-pad: 13px; min-height: 44px; }
 }

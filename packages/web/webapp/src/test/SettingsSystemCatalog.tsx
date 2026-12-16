@@ -29,7 +29,7 @@ function useTokens(names: readonly string[]) {
   useEffect(() => {
     const read = () => { if (probe.current) { const style = getComputedStyle(probe.current); setValues(Object.fromEntries(names.map((name) => [name, style.getPropertyValue(`--settings-${name}`).trim()]))); } };
     read();
-    const coarse = matchMedia("(pointer: coarse), (hover: none)");
+    const coarse = matchMedia("(any-pointer: coarse), (hover: none)");
     coarse.addEventListener("change", read);
     return () => coarse.removeEventListener("change", read);
   }, [names]);
@@ -57,7 +57,7 @@ export function SettingsSystemCatalog({ part = "all" }: { readonly part?: "all" 
   return <div className="settings-screen settings-page" data-leaf="reference" style={{ height: "auto", minHeight: "100vh", overflow: "visible" }}>
     <header className="settings-header"><div className="settings-title-block"><span className="eyebrow">Foundations · fictional data</span><h1 className="settings-agent-name">Settings system</h1></div></header>
     <main className="settings-content" style={{ overflow: "visible" }}><div className="settings-pane cap-editor" ref={probe}>
-      <p className="settings-section-summary">One scale and one set of primitives for the Settings directory, every leaf, and the dialogs and sheets they open. Two densities, chosen by the pointer: 32px controls and 13px text with a mouse, 44px controls and 16px field text on touch. Switch the Storybook viewport or emulate touch to see the second.</p>
+      <p className="settings-section-summary">One scale and one set of primitives for the Settings directory, every leaf, and the dialogs and sheets they open. Two densities, chosen by the pointer: 32px controls and 13px text with a mouse, 44px controls and 16px field text on anything that can be touched, including a touchscreen laptop. Emulate touch to see the second; emulate forced colours to see every state redrawn in system colours.</p>
 
       {show("tokens") && <>
         <Specimen title="Type" note="Five reading steps plus control, action and code. Nothing is set below 11px; help text is never below 12px.">
@@ -78,7 +78,8 @@ export function SettingsSystemCatalog({ part = "all" }: { readonly part?: "all" 
 
       {show("controls") && <>
         <Specimen title="Fields" note="One field for text, numbers, secrets, selects and long text: subtle fill, strong hairline, the composer's raised fill and accent ring on focus. Tab through the row to see focus; hover needs a mouse.">
-          <div className="cap-v2">
+          {/* As in the product, fields sit in a node body: its inset is the gutter the unsaved dot hangs in. */}
+          <div className="cap-body"><div className="cap-v2">
             <div className="cap-v2-cell"><label htmlFor="ss-text">Text</label><div><label className="cap-tap cap-text-wrap"><input id="ss-text" className="cap-drawn cap-input" defaultValue="Atlas Research" /></label><p className="settings-row-note">Resting. Notes sit under the control, on its left edge.</p></div><div className="cap-v2-aside"><button type="button" className="settings-button is-ghost">Use default</button></div></div>
             <div className="cap-v2-cell"><label htmlFor="ss-default">Default</label><div><label className="cap-tap cap-text-wrap"><input id="ss-default" className="cap-drawn cap-input" placeholder="Atlas" /></label><p className="settings-row-note">Unset: the placeholder shows the value in effect, and the aside says Default.</p></div><div className="cap-v2-aside">Default</div></div>
             <div className="cap-v2-cell" data-dirty><label htmlFor="ss-dirty">Changed</label><div><label className="cap-tap cap-text-wrap"><input id="ss-dirty" className="cap-drawn cap-input" defaultValue="Atlas Field Notes" /></label><p className="settings-row-note">Saved: <b>Atlas</b> <button type="button" className="cap-revert">Revert</button></p></div><div className="cap-v2-aside"><button type="button" className="settings-button is-ghost">Use default</button></div></div>
@@ -88,7 +89,7 @@ export function SettingsSystemCatalog({ part = "all" }: { readonly part?: "all" 
             <div className="cap-v2-cell"><label htmlFor="ss-number">Number and unit</label><div><div className="cap-duration"><label className="cap-tap"><input id="ss-number" className="cap-drawn cap-input is-number" inputMode="numeric" defaultValue="45" /></label><label className="cap-tap"><select className="cap-drawn cap-select" aria-label="Unit" defaultValue="minutes"><option>seconds</option><option>minutes</option><option>hours</option></select><Icon className="cap-select-chevron" name="arrow-down" size={14} /></label></div></div><div className="cap-v2-aside" /></div>
             <div className="cap-v2-cell"><label htmlFor="ss-select">Select</label><div><label className="cap-tap"><select id="ss-select" className="cap-drawn cap-select" defaultValue="daily"><option value="none">Off</option><option value="daily">Daily</option></select><Icon className="cap-select-chevron" name="arrow-down" size={14} /></label></div><div className="cap-v2-aside" /></div>
             <div className="cap-v2-cell"><label htmlFor="ss-area">Long text</label><div><textarea id="ss-area" className="settings-textarea" rows={3} defaultValue="Checks a finished draft and lists each mistake with a fix." /></div><div className="cap-v2-aside" /></div>
-          </div>
+          </div></div>
         </Specimen>
         <Specimen title="Choices" note="A checkbox has three drawn states: off, on, and the neutral dash for a value that is not set. A segmented control shows a short exclusive set at once; a switch applies immediately.">
           <div className="cap-v2">

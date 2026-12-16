@@ -3044,7 +3044,7 @@ Settings system** is the visual reference; it renders the product's own
 classes, and `SettingsDesignSystem.browser.test.tsx` holds both the reference
 and the real screen to the scale.
 
-| Token (`--settings-…`) | Fine pointer | Coarse pointer or no hover | Used for |
+| Token (`--settings-…`) | Fine pointer | Touch | Used for |
 | --- | --- | --- | --- |
 | `type-page` | 16px | 17px | Page, dialog and sheet titles |
 | `type-title` | 14px | 16px | Section, capability and object titles |
@@ -3061,10 +3061,15 @@ and the real screen to the scale.
 Decisions the system makes:
 
 - **Density follows the pointer, never the window.** A narrow desktop window
-  keeps 32px controls; a touch laptop gets 44px ones. A drawn control is its
-  own touch target. Only compact chips, text actions (Revert, Why?, a stacked
-  field's Use default) and token removers extend a transparent band to 44px,
-  and tests check that no band covers a neighbour.
+  keeps 32px controls. Touch means any device that can be touched:
+  `@media (any-pointer: coarse), (hover: none)`. That is a phone, a tablet,
+  and a touchscreen laptop whose primary pointer is a mouse. Every touch rule
+  in a Settings stylesheet uses exactly this query, and a test reads the
+  loaded stylesheets to hold them to it. A drawn control is its own touch
+  target. Only compact chips, text actions (Revert, Why?, a stacked field's
+  Use default) and token removers extend a transparent band to 44px. Wrapped
+  token chips keep a 12px row gap on touch, so two stacked 44px remove
+  targets never share a point.
 - **One field.** Text, number, secret, select, long text and the model picker
   share a `--surface-subtle` fill and `--line-strong` hairline, and take the
   composer's raised fill, accent hairline and soft ring on focus. Invalid
@@ -3081,6 +3086,31 @@ Decisions the system makes:
   progress (provider sign-in, background setup); never around a single field.
 - **Type floor.** Nothing in Settings is set below 11px, and nothing read as
   a sentence below 12px. Uppercase is reserved for overlines.
+- **One thing leads.** Titles, labels and the values people set are full
+  strength. Status words (`Configured`, `Checks passed`), counts, the
+  `Use default` action offered on every field, and notes are muted and
+  regular weight. Only a warning, an error or an unsaved mark takes a tone.
+- **The unsaved bar is a docked card, like the composer.** Its status
+  sentence (`2 unsaved changes · 1 to fix`) is never squeezed or cut: it sits
+  beside Discard and Review changes when the whole sentence fits, and takes
+  its own line above them when it does not. In a pane of 560px or less it
+  always has its own line and Review changes takes the width beside Discard.
+  The list of changed sections is supporting detail and may shorten. The dock
+  under the card is opaque to the edge of the page, so rows scroll out of
+  sight behind it rather than showing through under the bar.
+- **A selected segment is a raised key on a recessed track.** In the dark
+  palette `--surface-raised` is darker than `--surface-subtle`, so the system
+  has its own `--settings-segment-track`, `-fill` and `-ring` tokens there.
+- **No state is a fill alone.** Under `forced-colors: active` the system
+  palette replaces authored colours and drops shadows. Checkbox on, off and
+  not set, the switch, selected segments, the chosen theme, the current
+  directory row, unsaved dots and keyboard focus are each redrawn in system
+  colours (`Highlight`, `CanvasText`) or as an outline.
+- **Small glyphs are not hair-thin.** Chevrons and removers of 14px and less
+  are drawn with a 2.2 stroke instead of the icon grid's 1.7. A bare
+  `settings-select` draws its chevron as a background image; states and
+  nested panels change `background-color` only, so the chevron survives
+  focus, the provider sign-in panel and Usage analytics.
 - **Portals carry the scale.** A dialog, sheet or menu rendered outside the
   page adds `settings-surface` to its popup so it resolves the same tokens.
 
@@ -3090,8 +3120,16 @@ setup, shared settings, model choices, profile sheet); Capabilities (tree,
 field grid, lists, tokens, fallback routes, credentials, draft bar, recovery,
 Review); Restart & status; About; Appearance; Chrome extension; Data & cache;
 Notifications; the discard, clear-cache and undo dialogs. States drawn and
-tested: rest, hover (fine pointer only), focus-visible, active, disabled,
-read-only, invalid, changed, default/not set, destructive, selected.
+tested: rest, focus-visible, disabled, read-only, invalid (including under
+hover), changed, default/not set, selected, and each of these marks in forced
+colours. Hover, active and destructive are drawn; hover is asserted on fields
+only.
+
+`vitest.browser.config.ts` runs `SettingsDesignSystem.browser.test.tsx` in
+three contexts: `chromium` (mouse), `chromium-touch` (phone) and
+`chromium-hybrid` (a touchscreen laptop: fine primary pointer with hover, and
+a coarse pointer present). The hybrid context runs the desktop widths and
+expects the touch scale.
 
 Exceptions, on purpose:
 
@@ -3105,7 +3143,8 @@ Exceptions, on purpose:
   trigger is drawn as a Settings field.
 
 For labelled evidence frames at 1440px (fine pointer) and 390px (coarse
-pointer), light and dark, from fictional fixtures:
+pointer), light and dark, plus the narrow unsaved states at 320px and the
+forced-colours reference, from fictional fixtures:
 
 ```sh
 VITE_SETTINGS_DESIGN_SHOTS=/absolute/dir pnpm --dir packages/web/webapp exec \

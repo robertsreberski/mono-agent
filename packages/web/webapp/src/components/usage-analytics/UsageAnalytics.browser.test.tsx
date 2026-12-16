@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agent } from "../../test/fixtures";
+import { expectSelectChevron } from "../../test/settings-system-checks";
 import { jitteredQuotaHistoryFixture, usageAnalyticsFixture } from "../../test/usage-analytics-fixtures";
 import "../../styles.css";
 
@@ -69,6 +70,7 @@ describe("usage analytics", () => {
       await page.viewport(390, 1900);
       document.querySelector(".usage-content")!.scrollTop = 0;
     }
+    expectSelectChevron(screen.getByRole("combobox", { name: "Inspect bucket" }));
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Inspect bucket" }), "12");
     expect(screen.getByRole("table", { name: /Model breakdown/ })).toBeVisible();
     const codex = screen.getByRole("article", { name: "Codex quota history" });

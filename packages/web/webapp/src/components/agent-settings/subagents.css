@@ -75,20 +75,23 @@
 .sa-setup-head p { margin: 0; }
 .sa-setup-controls { display: flex; flex-wrap: wrap; gap: var(--settings-space-3) 20px; }
 .sa-setup-controls > label { display: grid; gap: 6px; color: var(--text-soft); font-size: var(--settings-type-body); font-weight: 500; }
-.sa-setup :is(.cap-select, .cap-input) { background: var(--surface-raised); }
+.sa-setup :is(.cap-select, .cap-input) { background-color: var(--surface-raised); }
 .sa-setup-lines, .sa-setup-notes, .sa-setup-blockers { display: grid; gap: var(--settings-space-1); max-width: 600px; margin: 0; padding: 0; list-style: none; font-size: var(--settings-type-body); line-height: var(--settings-leading); }
 .sa-setup-notes { font-size: var(--settings-type-help); }
-.sa-setup-lines li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: baseline; gap: var(--settings-space-2); padding: var(--settings-space-2) var(--settings-space-3); background: var(--surface); border-radius: 8px; font-variant-numeric: tabular-nums; }
+/* What setup will draft: rows on the panel, not boxes inside it. */
+.sa-setup-lines { gap: 0; border-block: 1px solid var(--line-strong); }
+.sa-setup-lines li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: baseline; gap: var(--settings-space-2); padding: var(--settings-space-2) 0; font-variant-numeric: tabular-nums; }
+.sa-setup-lines li + li { border-top: 1px solid var(--line-strong); }
 .sa-setup-notes li { padding-left: 14px; color: var(--text-soft); text-indent: -10px; }
 .sa-setup-notes li::before { content: "–"; display: inline-block; width: 10px; text-indent: 0; }
 .sa-setup-blockers li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-2) var(--settings-space-3); padding: var(--settings-space-2) var(--settings-space-3); color: var(--warning); background: var(--settings-warning-fill); border: 1px solid var(--settings-warning-line); border-radius: 8px; }
 .sa-setup-blockers li .settings-button { color: var(--text); }
 .sa-setup > .settings-button.is-primary { justify-self: start; }
 .sa-ready { display: flex; align-items: center; gap: 6px; color: var(--success); }
-.sa-states { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--settings-space-2); margin: 0; }
-.sa-states > div { padding: 10px var(--settings-space-3); background: var(--surface); border-radius: 8px; }
+.sa-states { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--settings-space-2); margin: 0; }
+.sa-states { padding-top: var(--settings-space-3); border-top: 1px solid var(--line-strong); }
 .sa-states dt { color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
-.sa-states dd { margin: var(--settings-space-1) 0 0; font-size: var(--settings-type-body); }
+.sa-states dd { margin: 2px 0 0; color: var(--text); font-size: var(--settings-type-body); font-weight: 600; }
 .sa-field > label { display: flex; align-items: center; gap: 6px; }
 .sa-model-list { display: grid; gap: var(--settings-space-2); margin: 0; padding: 0; list-style: none; }
 .sa-model-list li { display: grid; grid-template-columns: minmax(6em, 10em) minmax(0, 1fr) auto; align-items: center; gap: var(--settings-space-1) var(--settings-space-3); }
@@ -146,6 +149,7 @@
 .sa-chip small { color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 400; }
 .sa-chip.is-blocked { color: var(--text-muted); border-style: dashed; }
 .sa-sheet-foot { display: flex; align-items: center; gap: var(--settings-space-2); flex: none; padding: var(--settings-space-3) 20px calc(var(--settings-space-3) + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--panel); }
+.sa-sheet-foot { flex-wrap: wrap; }
 .sa-sheet-foot .is-primary { margin-left: auto; min-width: 96px; }
 
 /* The page follows its pane, not the window: a compact desktop split is as
@@ -156,6 +160,7 @@
   .sa-profile-facts { grid-column: 1; justify-content: flex-start; max-width: none; }
   .sa-profile-chevron { grid-column: 2; grid-row: 1 / span 2; }
 }
+/* A phone: one fact per row, so its action is said on one line. */
 @container settings (max-width: 560px) {
   .sa-tile { padding: var(--settings-space-3) 14px 14px; }
   .sa-tile-value { font-size: var(--settings-type-title); }
@@ -170,8 +175,14 @@
   .sa-choice-actions { grid-column: 2; }
   .sa-setup-lines li { grid-template-columns: minmax(0, 1fr) auto auto auto; }
 }
+@container settings (max-width: 440px) {
+  .sa-summary { grid-template-columns: minmax(0, 1fr); }
+  .sa-summary .sa-tile-actions > .settings-button:not(.is-ghost) { flex: none; }
+}
 @media (max-width: 560px) {
   .sa-sheet-head, .sa-sheet-foot { padding-inline: 17px; }
+  /* Done is the way out: it takes the room beside the other actions, or its own row when three do not fit. */
+  .sa-sheet-foot .is-primary { flex: 1 1 96px; }
   .sa-sheet-body { padding-inline: 17px; }
   /* A phone field: its label above, the control across the column. */
   .sa-sheet-field { grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -183,7 +194,7 @@
   .sa-sheet input[type="number"].cap-input { width: 100%; }
   .sa-segmented { justify-self: stretch; }
 }
-@media (hover: none), (pointer: coarse) {
+@media (any-pointer: coarse), (hover: none) {
   /* "Why?" ends a note with an action under it: its band grows upwards, over the note's own text. */
   .sa-link::after { content: ""; position: absolute; inset: -24px -6px -3px; }
   .sa-sheet-head > .icon-button { width: var(--settings-hit-height); height: var(--settings-hit-height); }
