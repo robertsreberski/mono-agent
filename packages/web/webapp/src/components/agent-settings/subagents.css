@@ -284,6 +284,9 @@
 .sa-pick-row > .settings-chip { margin-inline-start: auto; }
 
 @container settings (max-width: 560px) {
+  /* A new model's editable name takes its own full-width line; default and remove follow under it. */
+  .sa-agy-row-head:has(> .cap-text-wrap) { flex-wrap: wrap; }
+  .sa-agy-row-head > .cap-text-wrap { flex: 1 1 100%; max-width: none; }
   .sa-agy-fields > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .sa-agy-fields dd > :is(.cap-text-wrap, .model-selector__trigger) { width: 100%; }
   .sa-agy-toolbar > .settings-button { flex: 1 1 auto; justify-content: center; }

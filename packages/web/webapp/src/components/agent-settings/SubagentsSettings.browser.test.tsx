@@ -501,7 +501,12 @@ it.each([[1440, 1500], [390, 2000]] as const)("approves Antigravity CLI models o
   expect(discover).toHaveBeenCalledOnce();
   expect(within(listed).getAllByText("Approved")).toHaveLength(2);
   await userEvent.click(within(listed).getByRole("button", { name: "Add gemini-4-hydrogen-high" }));
-  expect(within(listed).getAllByText("Approved")).toHaveLength(3);
+  // Added in the draft is not approved yet: it says so, and can't be added twice.
+  expect(within(listed).getAllByText("Approved")).toHaveLength(2);
+  const high = within(listed).getByText("gemini-4-hydrogen-high").closest("li")!;
+  expect(high).toHaveTextContent("Added · not saved");
+  expect(within(high).queryByRole("button")).toBeNull();
+  expect(within(listed).getByRole("button", { name: "Add gemini-4-hydrogen-xhigh" })).toBeEnabled();
   expect(within(cli).getByRole("radio", { name: "Default: gemini-4-hydrogen-high" })).not.toBeChecked();
   section.getByRole("heading", { name: "Antigravity CLI models" }).scrollIntoView({ block: "start" });
   await shot("antigravity-models", width);
@@ -528,6 +533,28 @@ it.each([[1440, 1500], [390, 2000]] as const)("approves Antigravity CLI models o
   await shot("antigravity-profile-choices", width);
   await commands.emulateColorScheme("dark");
   await shot("antigravity-profile-choices-dark", width);
+});
+
+it("shows a saved model removed in the draft as still approved until Review", async () => {
+  const models = v([...(cliModels.state === "value" ? cliModels.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
+    { handle: handle(94), cells: { name: "hydrogen-xhigh", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen-xhigh" } }]);
+  const profiles = v([{ handle: handle(43), cells: { name: "quick-reader", description: "Reads fictional notes quickly.", prompt: { bytes: 400, digest: "d".repeat(12) }, model: "@antigravity-cli",
+    antigravityMode: "read-only", antigravityChoices: ["hydrogen-medium"] } }]);
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": profiles, "subagents.models": models, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue({ version: 2, process: { pid: 1, startedAt: "2026-01-02T03:04:05.000Z" }, status: "ok", checkedAt: "2026-01-02T03:04:05.000Z",
+    models: ["low", "medium", "xhigh"].map((effort) => ({ id: `gemini-4-hydrogen-${effort}` })) } as never);
+  await open(1440, 1400);
+  const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("Model choices"))!;
+  details.open = true;
+  const section = within(details);
+  await userEvent.click(section.getByRole("button", { name: "Remove hydrogen-xhigh" }));
+  await userEvent.click(section.getByRole("button", { name: "List models from Antigravity CLI" }));
+  const listed = await section.findByRole("group", { name: "Models agy lists" });
+  const row = (id: string) => within(listed).getAllByText(id)[0]!.closest("li")!;
+  expect(row("gemini-4-hydrogen-xhigh")).toHaveTextContent("Removing · not saved");
+  expect(within(row("gemini-4-hydrogen-xhigh")).queryByRole("button")).toBeNull();
+  expect(row("gemini-4-hydrogen-low")).toHaveTextContent("Approved");
+  expect(section.getByText(/under the same sandbox as its own commands, or none when that sandbox is off/u)).toBeInTheDocument();
 });
 
 it("keeps a profile's explicit Antigravity CLI constraints while editing, and Revert brings back the saved ones", async () => {

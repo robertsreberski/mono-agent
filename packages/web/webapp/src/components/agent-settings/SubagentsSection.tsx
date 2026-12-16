@@ -457,7 +457,9 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
     discover().then((result) => { setDiscovered(result); announce(result.status === "ok" ? `Antigravity CLI listed ${result.models.length} models.` : "Antigravity CLI models are unavailable."); },
       () => { setDiscovered("error"); announce("Antigravity CLI models couldn’t be listed."); });
   };
-  const approvedIds = new Set(rows.filter(({ cells }) => isAntigravityChoice(cells)).map(({ cells }) => cells.antigravityModel));
+  // Approved means saved; a model added or removed in this draft says so until Review saves it.
+  const savedIds = new Set(stored.filter(({ cells }) => isAntigravityChoice(cells)).map(({ cells }) => cells.antigravityModel));
+  const draftIds = new Set(rows.filter(({ cells }) => isAntigravityChoice(cells)).map(({ cells }) => cells.antigravityModel));
   const names = new Set(rows.map(({ cells }) => cells.name));
   const approve = (model: { readonly id: string; readonly label?: string }) => {
     let name = antigravityChoiceName(model.id);
@@ -561,16 +563,20 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
         {discover && <button type="button" className="settings-button cap-drawn" disabled={locked || discovered === "loading"} aria-describedby={`${id}-agy-list-note`} onClick={refresh}>
           <Icon name="refresh" size={14} className={discovered === "loading" ? "sa-spin" : undefined} />{discovered === "loading" ? "Listing models…" : typeof discovered === "object" ? "List again" : "List models from Antigravity CLI"}</button>}
       </div>
-      {discover && <p id={`${id}-agy-list-note`} className="settings-row-note">Listing asks this agent to run its own <code>agy models</code>, inside its sandbox. It never approves anything.</p>}
+      {discover && <p id={`${id}-agy-list-note`} className="settings-row-note">Listing asks this agent to run its own <code>agy models</code> under the same sandbox as its own commands, or none when that sandbox is off. It never approves anything.</p>}
       {discovered === "error" && <p className="settings-notice" role="alert">The agent couldn’t list Antigravity CLI models. Approved models and models added by ID still work.</p>}
       {typeof discovered === "object" && (discovered.status === "unavailable"
         ? <p className="settings-notice" role="alert">Antigravity CLI models are unavailable ({discovered.reason === "not-found" ? "agy isn’t installed for this agent" : discovered.reason === "timeout" ? "agy didn’t answer in time" : discovered.reason === "sandbox" ? "this agent’s sandbox can’t run it now" : discovered.reason === "invalid-output" ? "its list couldn’t be read" : "agy failed"}). Approved models and models added by ID still work.</p>
         : <div className="sa-agy-discovered" role="group" aria-label="Models agy lists">
           <p className="settings-row-note">{discovered.models.length} listed by this agent’s agy at {new Date(discovered.checkedAt).toLocaleTimeString()}. Add one to approve it when you save through Review.</p>
           <ul>{discovered.models.map((model) => {
-            const approved = approvedIds.has(model.id);
-            return <li key={model.id} className={approved ? "is-approved" : undefined}><span className="sa-pick-text"><span>{model.label ?? model.id}</span><code>{model.id}</code></span>
-              {approved ? <span className="settings-chip is-accent"><Icon name="check" size={12} strokeWidth={2.4} />Approved</span>
+            const saved = savedIds.has(model.id);
+            const drafted = draftIds.has(model.id);
+            const state = saved && drafted ? "approved" : drafted ? "added" : saved ? "removed" : "new";
+            return <li key={model.id} className={`is-${state}`}><span className="sa-pick-text"><span>{model.label ?? model.id}</span><code>{model.id}</code></span>
+              {state === "approved" ? <span className="settings-chip is-accent"><Icon name="check" size={12} strokeWidth={2.4} />Approved</span>
+                : state === "added" ? <span className="settings-chip is-warning" title="Added in this draft; approved when you save through Review.">Added · not saved</span>
+                : state === "removed" ? <span className="settings-chip is-warning" title="Removed in this draft; still approved until you save through Review.">Removing · not saved</span>
                 : <button type="button" className="settings-button is-ghost cap-drawn" aria-label={`Add ${model.id}`} disabled={locked || cliFull} onClick={() => approve(model)}><Icon name="new" size={14} />Add</button>}</li>;
           })}</ul>
         </div>)}
