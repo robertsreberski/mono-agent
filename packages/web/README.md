@@ -1004,7 +1004,9 @@ keeps up to 8 per agent under `agent_run_presets:<sourceId>` in its SQLite
 `settings` table, reported as `runPresets` on each agent summary. Every device
 on the console shares them. **Apply** sends one ordinary thread `PATCH` with
 all three fields, or sets a draft's choices together, with the composer's
-**Undo**. It never sends a message or changes agent defaults. Stars whose model,
+**Undo**. It never sends a message or changes agent defaults. Apply waits while
+a response or manual compaction runs, and **Star current** waits until the
+model's window support is known. Stars whose model,
 effort or 1M window can't be confirmed stay visible with the reason and a
 **Remove** button. They are hidden in authored `editor` mode, in **New
 conversations** settings, and when an older server omits `runPresets`.

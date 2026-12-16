@@ -1798,7 +1798,11 @@ never changes the agent's defaults or **New conversations** settings. A star
 whose model this agent no longer advertises (by exact ID in its configured list
 or a loaded provider catalog), whose effort or 1M window is no longer offered,
 whose catalog can't be checked yet, or whose agent is offline stays listed with
-the reason and can still be removed. Search covers stars by model, effort and
+the reason and can still be removed. Apply waits while a response or a manual
+compaction is running. A star whose catalog check has expired is checked again
+instead of being applied, and the picker or `/model` stays open meanwhile.
+**Star current** waits until this tab knows the model's context-window support,
+so it never saves a 1M conversation as Standard. Search covers stars by model, effort and
 window; provider filters apply only to the model list. Stars are not offered
 when editing fallback routes or **New conversations** defaults, and an older
 console server that does not report stars shows none.

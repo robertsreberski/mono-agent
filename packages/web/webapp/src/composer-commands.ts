@@ -88,7 +88,13 @@ export interface CommandActions {
   tags?: TagActions;
   /** The conversation menu's branch action, with an optional title. */
   fork?(title?: string): void;
-  route(id: "model" | "effort" | "window" | "reset" | "preset", choice?: CommandArgument): void;
+  /** Answers false when a star was refused (nothing changed). */
+  route(id: "model" | "effort" | "window" | "reset" | "preset", choice?: CommandArgument): boolean | void;
+  /**
+   * Whether a starred preset can be applied now. False keeps the typed
+   * command and the list open (its catalog evidence is being revalidated).
+   */
+  presetReady?(presetId: string): boolean;
   context(): void;
   compact(): void;
   stop(): void;

@@ -171,6 +171,9 @@ export function useComposerSuggestions({ inputRef, text, selection, context, act
     const row = confirmedSuggestion(latest.current.context, context.scope, query, rowId);
     if (!row) return;
     const { command, argument } = row;
+    // Checked BEFORE the token is replaced: a star whose catalog evidence
+    // expired is revalidated while the command stays typed and listed.
+    if (argument?.preset && latest.current.actions.presetReady?.(argument.value) === false) return;
     const { start, end } = query;
     const drill = !argument && !!command.arguments && !command.optionalArgument;
     // Toggling a checklist choice keeps its list open with the filter cleared.

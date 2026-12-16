@@ -21,12 +21,14 @@ export type ModelSelectorPresets = {
   readonly rows: readonly RunPresetRow[];
   /** The current settings are already a star: the action becomes Unstar. */
   readonly starred: boolean;
-  /** Why the current settings cannot be starred (shown, never silent). */
+  /** Why Star/Unstar current is unavailable (shown, never silent). */
   readonly starBlocked?: string;
+  /** Why no star can be applied right now; every Apply is disabled with it. */
+  readonly applyBlocked?: string;
   readonly onToggleCurrent: () => Promise<void>;
   readonly onRemove: (preset: RunPreset) => Promise<void>;
-  /** Applies a valid row; the picker closes afterwards. */
-  readonly onApply: (row: RunPresetRow) => void;
+  /** Applies a valid row. True closes the picker; false keeps it open. */
+  readonly onApply: (row: RunPresetRow) => boolean;
 };
 
 const failure = (error: unknown) => error instanceof Error && error.message.trim() ? error.message : "Couldn't update stars. Try again.";
@@ -304,14 +306,17 @@ export function ModelSelector({
         <h3 id={presetHeadingId} className="model-selector__presets-heading">Starred</h3>
         <button type="button" className="model-selector__star" aria-pressed={presets.starred}
           aria-busy={presetBusy === "star" || undefined}
-          disabled={disabled || presetBusy !== null || (!presets.starred && presets.starBlocked !== undefined)}
+          disabled={disabled || presetBusy !== null || presets.starBlocked !== undefined}
           onClick={() => runPresetAction("star", presets.onToggleCurrent)}>
           <Icon name="star" size={14} fill={presets.starred ? "currentColor" : "none"} />
           {presetBusy === "star" ? "Saving…" : presets.starred ? "Unstar current" : "Star current"}
         </button>
       </div>
-      {!presets.starred && presets.starBlocked !== undefined && (
+      {presets.starBlocked !== undefined && (
         <p className="model-selector__preset-note">{presets.starBlocked}</p>
+      )}
+      {presets.applyBlocked !== undefined && presets.rows.length > 0 && (
+        <p className="model-selector__preset-note" id={`${presetReasonId}-blocked`}>{presets.applyBlocked}</p>
       )}
       {presetError?.id === "star" && <p className="model-selector__preset-error" role="alert">{presetError.message}</p>}
       {presets.rows.length === 0 && query.trim().length === 0 && (
@@ -321,17 +326,17 @@ export function ModelSelector({
         {presetRows.map((row, index) => {
           const reasonId = `${presetReasonId}-${index}`;
           const unavailable = row.problem !== undefined;
+          const blocked = presets.applyBlocked !== undefined;
           return (
             <li key={row.id} className="model-selector__preset" data-current={row.current || undefined}
               data-unavailable={unavailable || undefined}>
               <button type="button" className="model-selector__preset-apply"
                 aria-label={`Apply ${row.label}${row.current ? ", current" : ""}`}
-                aria-disabled={disabled || unavailable || presetBusy !== null || undefined}
-                aria-describedby={unavailable ? reasonId : undefined}
+                aria-disabled={disabled || unavailable || blocked || presetBusy !== null || undefined}
+                aria-describedby={unavailable ? reasonId : blocked ? `${presetReasonId}-blocked` : undefined}
                 onClick={() => {
-                  if (disabled || unavailable || presetBusy !== null) return;
-                  presets.onApply(row);
-                  closeSelector();
+                  if (disabled || unavailable || blocked || presetBusy !== null) return;
+                  if (presets.onApply(row)) closeSelector();
                 }}>
                 <Icon name="star" size={14} fill="currentColor" />
                 <span className="model-selector__item-copy">

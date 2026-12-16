@@ -74,11 +74,14 @@ export function useComposerRoutes(store: ReturnType<typeof useConsoleStore>, con
     const change = { scope: context.scope, revision: store.runOverrideRevision + 1, previous: store.runOverride,
       effectiveModel: run.effectiveModel, label };
     if (id === "preset") {
-      // One change for all three fields. A refused or already-current star
-      // changes nothing, so it records no feedback that a later, unrelated
-      // write could otherwise adopt as its own Undo.
-      if (arg && run.presets?.apply(arg.value)) setLast(change);
-      return;
+      // The guards `/model` shows, enforced here too: the picker reaches this
+      // path directly. One change for all three fields. A refused or
+      // already-current star changes nothing, so it records no feedback that
+      // a later, unrelated write could otherwise adopt as its own Undo.
+      if (!arg || context.running || context.compacting || !context.settled) return false;
+      if (!run.presets?.apply(arg.value)) return false;
+      setLast(change);
+      return true;
     }
     setLast(change);
     if (id === "reset") run.resetRunOverride();

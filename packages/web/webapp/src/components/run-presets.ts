@@ -101,6 +101,12 @@ export interface ProjectRunPresetsInput {
   readonly agent: AgentSummary | null;
   readonly catalog: RunPresetCatalog;
   readonly authored: RunPresetAuthored;
+  /**
+   * A conversation not created yet. Its ABSENT fields inherit the agent's
+   * web defaults, so only an authored value can match a star; on an existing
+   * conversation absence already means "no override".
+   */
+  readonly draft?: boolean;
   readonly now: number;
   readonly ttlMs: number;
 }
@@ -109,7 +115,7 @@ export interface ProjectRunPresetsInput {
  * Every starred preset with its live verdict, in star order. `undefined` when
  * the server predates presets (the field is absent): hide stars entirely.
  */
-export function projectRunPresets({ agent, catalog, authored, now, ttlMs }: ProjectRunPresetsInput): readonly RunPresetRow[] | undefined {
+export function projectRunPresets({ agent, catalog, authored, draft = false, now, ttlMs }: ProjectRunPresetsInput): readonly RunPresetRow[] | undefined {
   if (agent === null || agent.runPresets === undefined) return undefined;
   return agent.runPresets.map((preset) => {
     const found = advertisement(agent, catalog, preset.model, now, ttlMs);
@@ -119,6 +125,7 @@ export function projectRunPresets({ agent, catalog, authored, now, ttlMs }: Proj
     const supports1M = (agent.modelOptions?.[preset.model] ?? catalogModel)?.supportsContext1M === true;
     const authoredContext = authored.context1M ?? null;
     const current = authored.model === preset.model
+      && (!draft || authored.effort !== undefined)
       && (authored.effort || null) === preset.effort
       && (supports1M ? authoredContext === preset.context1M : authoredContext === null && !preset.context1M);
     let problem: string | undefined;
@@ -158,4 +165,27 @@ export function currentRunPreset(
 ): RunPreset | undefined {
   if (effectiveModel === "") return undefined;
   return { model: effectiveModel, effort: effectiveEffort === "" ? null : effectiveEffort, context1M: context1M === true };
+}
+
+/**
+ * Why the conversation's effective settings can't be starred yet. A star
+ * records the window too, and with no advertisement for the effective model
+ * this tab cannot tell a 1M selection from Standard: a cold catalog is not
+ * evidence the model is Standard-only.
+ */
+export function runPresetTargetProblem(
+  agent: AgentSummary,
+  catalog: RunPresetCatalog,
+  model: string,
+): string | undefined {
+  if (agent.modelOptions?.[model] !== undefined) return undefined;
+  for (const state of Object.values(catalog)) {
+    if (state.models.some((entry) => catalogModelReference(entry) === model)) return undefined;
+  }
+  // An agent that predates per-model metadata has nothing more to tell.
+  if (agent.modelOptions === undefined && (agent.models ?? []).includes(model)) return undefined;
+  const state = catalog[providerOfModel(model)];
+  return state === undefined || state.status === "loading"
+    ? "Checking this model's details…"
+    : "This model's details aren't available";
 }

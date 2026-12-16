@@ -7,6 +7,7 @@ import {
   currentRunPreset,
   projectRunPresets,
   runPresetMatches,
+  runPresetTargetProblem,
   sameRunPreset,
   type RunPresetCatalog,
 } from "./run-presets";
@@ -29,9 +30,10 @@ const groveModel: CatalogModel = { id: "catalog-model", name: "Grove Catalog", p
 const loaded = (models: readonly CatalogModel[], fetchedAt = now - 1_000): RunPresetCatalog => ({ grove: { status: "loaded", models, fetchedAt } });
 const project = (runPresets: readonly { model: string; effort: string | null; context1M: boolean }[], options: {
   readonly catalog?: RunPresetCatalog; readonly authored?: Record<string, unknown>; readonly status?: "online" | "offline";
+  readonly draft?: boolean;
 } = {}) => projectRunPresets({
   agent: { ...owner, runPresets, ...(options.status ? { status: options.status } : {}) },
-  catalog: options.catalog ?? {}, authored: options.authored ?? {}, now, ttlMs,
+  catalog: options.catalog ?? {}, authored: options.authored ?? {}, now, ttlMs, ...(options.draft ? { draft: true } : {}),
 });
 
 describe("starred run preset projection", () => {
@@ -91,6 +93,24 @@ describe("starred run preset projection", () => {
     expect(project([preset], { authored: { model: oneM, effort: "high" } })![0]?.current).toBe(false);
     expect(project([preset], { authored: {} })![0]?.current).toBe(false);
     expect(project([{ model: plain, effort: null, context1M: false }], { authored: { model: plain, effort: "" } })![0]?.current).toBe(true);
+  });
+
+  it("never treats a draft's inherited effort as an authored null", () => {
+    const preset = { model: plain, effort: null, context1M: false };
+    // On a draft an absent effort inherits the web default; only "" is null.
+    expect(project([preset], { draft: true, authored: { model: plain } })![0]?.current).toBe(false);
+    expect(project([preset], { draft: true, authored: { model: plain, effort: "" } })![0]?.current).toBe(true);
+    // On an existing conversation absence already means no effort override.
+    expect(project([preset], { authored: { model: plain } })![0]?.current).toBe(true);
+  });
+
+  it("knows the effective window only once the model's advertisement is in hand", () => {
+    expect(runPresetTargetProblem(owner, {}, oneM)).toBeUndefined();
+    expect(runPresetTargetProblem(owner, {}, catalogOnly)).toBe("Checking this model's details…");
+    expect(runPresetTargetProblem(owner, { grove: { status: "loading", models: [] } }, catalogOnly)).toBe("Checking this model's details…");
+    expect(runPresetTargetProblem(owner, loaded([groveModel]), catalogOnly)).toBeUndefined();
+    expect(runPresetTargetProblem(owner, loaded([]), catalogOnly)).toBe("This model's details aren't available");
+    expect(runPresetTargetProblem(owner, { grove: { status: "error", models: [] } }, catalogOnly)).toBe("This model's details aren't available");
   });
 
   it("searches by model name and id, effort and window", () => {

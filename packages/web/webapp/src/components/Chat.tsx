@@ -311,19 +311,28 @@ export function RunSettings({ run, display, route }: ComposerRunControls) {
     showModelChangeHint, presets,
   } = run;
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const selectorPresets = useMemo<ModelSelectorPresets | undefined>(() => presets && {
-    rows: presets.rows,
-    starred: presets.starred,
-    ...(presets.starBlocked === undefined ? {} : { starBlocked: presets.starBlocked }),
-    onToggleCurrent: presets.toggleCurrent,
-    onRemove: presets.remove,
-    // Through the composer's route feedback when there is one, so a star
-    // applied here offers the same Undo as `/model`.
-    onApply: (row) => {
-      if (route) route("preset", { value: row.id, label: row.name, detail: `Starred · ${row.detail}`, preset: true });
-      else presets.apply(row.id);
-    },
-  }, [presets, route]);
+  // A compaction this tab requested blocks a star exactly as `/model` does.
+  const compactionPending = display?.busy === true;
+  const selectorPresets = useMemo<ModelSelectorPresets | undefined>(() => {
+    if (!presets) return undefined;
+    const applyBlocked = presets.applyBlocked ?? (compactionPending ? "Available after compaction" : undefined);
+    return {
+      rows: presets.rows,
+      starred: presets.starred,
+      ...(presets.starBlocked === undefined ? {} : { starBlocked: presets.starBlocked }),
+      ...(applyBlocked === undefined ? {} : { applyBlocked }),
+      onToggleCurrent: presets.toggleCurrent,
+      onRemove: presets.remove,
+      // Through the composer's route feedback when there is one, so a star
+      // applied here offers the same Undo as `/model`. False keeps the picker
+      // open: the row now explains itself (for example while revalidating).
+      onApply: (row) => {
+        if (applyBlocked !== undefined || !presets.ready(row.id)) return false;
+        if (route) return route("preset", { value: row.id, label: row.name, detail: `Starred · ${row.detail}`, preset: true }) === true;
+        return presets.apply(row.id);
+      },
+    };
+  }, [compactionPending, presets, route]);
 
   return (
     <div className="model-controls" aria-label="Next turn settings">

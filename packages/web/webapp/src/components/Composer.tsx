@@ -300,6 +300,7 @@ function ComposerBody({ runSettings: Settings, notice, run, display, conversatio
       browser: access.chooseBrowser,
       computer: access.chooseComputer,
       route: routes.route,
+      presetReady: id => run?.presets?.ready(id) ?? false,
       context: () => display?.changeOpen(true),
       compact: () => { void display?.compact(); },
       stop: () => { void store.cancelTurn("user-stop").catch(() => undefined); },

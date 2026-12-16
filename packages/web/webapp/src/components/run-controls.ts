@@ -14,6 +14,7 @@ import {
 import {
   currentRunPreset,
   projectRunPresets,
+  runPresetTargetProblem,
   sameRunPreset,
   WEB_MAX_RUN_PRESETS,
   type RunPresetRow,
@@ -26,14 +27,22 @@ export interface RunPresetControls {
   /** The conversation's effective settings as a star, when it has a model. */
   readonly target?: RunPreset;
   readonly starred: boolean;
-  /** Why starring the current settings is unavailable. */
+  /** Why the Star/Unstar current action is unavailable. */
   readonly starBlocked?: string;
+  /** Why no star can be applied right now (a response or compaction owns the run). */
+  readonly applyBlocked?: string;
   /** Stars (or, when already starred, unstars) the current settings. */
   readonly toggleCurrent: () => Promise<void>;
   readonly remove: (preset: RunPreset) => Promise<void>;
   /**
-   * Re-checks the row against the current catalog and applies it as one
-   * change. Returns false when it was refused or is already current.
+   * Whether the row can be applied NOW, against a fresh projection. A row
+   * whose catalog evidence expired starts revalidation and answers false, so
+   * the caller keeps its surface (and the typed command) instead of acting.
+   */
+  readonly ready: (rowId: string) => boolean;
+  /**
+   * Re-checks the row and applies it as one change. Returns false when it was
+   * refused, blocked or is already current.
    */
   readonly apply: (rowId: string) => boolean;
 }
@@ -211,45 +220,71 @@ export function useRunControls() {
     for (const provider of providers) void ensureProviderCatalog(provider);
   }, [agentProviders, ensureProviderCatalog, modelOptions, runPresets]);
 
+  const isDraft = selectedThread === null;
   // One projection for the picker and `/model`. Recomputed at activation too:
   // a catalog page can expire between render and click.
   const projectPresets = useCallback(() => projectRunPresets({
     agent: selectedAgent,
     catalog: catalogByProvider ?? {},
     authored: runOverride ?? {},
+    draft: isDraft,
     now: Date.now(),
     ttlMs: CATALOG_TTL_MS,
-  }), [catalogByProvider, runOverride, selectedAgent]);
+  }), [catalogByProvider, isDraft, runOverride, selectedAgent]);
   const presetRows = useMemo(projectPresets, [projectPresets]);
   const presetTarget = currentRunPreset(effectiveModel, effectiveEffort, context1M);
   const presetTargetKey = presetTarget === undefined ? "" : JSON.stringify(presetTarget);
+  // The same guards `/model` applies: a running turn owns its model, and a
+  // manual compaction must finish before the next turn's settings move.
+  const applyBlocked = selectedThread?.runState.status === "running" ? "Available after this response"
+    : runningManualCompaction(selectedThread) ? "Available after compaction" : undefined;
+  const targetProblem = selectedAgent === null || effectiveModel === ""
+    ? undefined : runPresetTargetProblem(selectedAgent, catalogByProvider ?? {}, effectiveModel);
   const presets = useMemo<RunPresetControls | undefined>(() => {
     if (presetRows === undefined || selectedAgent === null || runPresets === undefined) return undefined;
     const sourceId = selectedAgent.sourceId;
     const target: RunPreset | undefined = presetTargetKey === "" ? undefined : JSON.parse(presetTargetKey) as RunPreset;
     const starred = target !== undefined && runPresets.some((preset) => sameRunPreset(preset, target));
-    const starBlocked = starred ? undefined
-      : target === undefined ? "Choose a model first"
-        : selectedAgent.status === "offline" ? "Agent offline"
-          : runPresets.length >= WEB_MAX_RUN_PRESETS ? `${WEB_MAX_RUN_PRESETS} of ${WEB_MAX_RUN_PRESETS} starred · remove one first`
-            : undefined;
+    // An unresolved window blocks BOTH directions: the tuple it would name
+    // could be the wrong star.
+    const starBlocked = target === undefined ? "Choose a model first"
+      : targetProblem !== undefined ? targetProblem
+        : starred ? undefined
+          : selectedAgent.status === "offline" ? "Agent offline"
+            : runPresets.length >= WEB_MAX_RUN_PRESETS ? `${WEB_MAX_RUN_PRESETS} of ${WEB_MAX_RUN_PRESETS} starred · remove one first`
+              : undefined;
+    const ready = (rowId: string): boolean => {
+      const row = projectPresets()?.find((candidate) => candidate.id === rowId);
+      if (row === undefined) return false;
+      if (row.application !== undefined) return true;
+      // Expired or missing catalog evidence: ask for it again rather than
+      // leaving a stale "available" row that silently does nothing.
+      if (row.problem === "Checking model…" || row.problem === "Couldn't verify model") {
+        void ensureProviderCatalog(providerOfModel(row.preset.model));
+      }
+      return false;
+    };
     return {
       rows: presetRows,
       ...(target === undefined ? {} : { target }),
       starred,
       ...(starBlocked === undefined ? {} : { starBlocked }),
+      ...(applyBlocked === undefined ? {} : { applyBlocked }),
       toggleCurrent: async () => {
-        if (target === undefined || (!starred && starBlocked !== undefined)) return;
+        if (target === undefined || starBlocked !== undefined) return;
         await setAgentRunPreset(sourceId, starred ? "unstar" : "star", target);
       },
       remove: (preset) => setAgentRunPreset(sourceId, "unstar", preset),
+      ready,
       apply: (rowId) => {
+        if (applyBlocked !== undefined || !ready(rowId)) return false;
         const row = projectPresets()?.find((candidate) => candidate.id === rowId);
         if (row?.application === undefined || row.current) return false;
         return applyRunPreset(row.application);
       },
     };
-  }, [applyRunPreset, presetRows, presetTargetKey, projectPresets, runPresets, selectedAgent, setAgentRunPreset]);
+  }, [applyBlocked, applyRunPreset, ensureProviderCatalog, presetRows, presetTargetKey, projectPresets, runPresets, selectedAgent,
+    setAgentRunPreset, targetProblem]);
 
   const requestProvider = useCallback(
     (provider: string) => {

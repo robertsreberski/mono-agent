@@ -34,9 +34,14 @@ const presetRow = (model: string, name: string, effort: string | null, context1M
   return options.problem !== undefined ? { ...row, problem: options.problem } : { ...row, application: { model, effort, context1M } };
 };
 
-/** The cap: eight fictional stars, one current and one whose model went away. */
+/**
+ * The cap: eight fictional stars, one whose model went away and one current.
+ * The current one matches the selector state the fixtures render with
+ * (`selectorPresetState`), so the picker never shows a contradiction.
+ */
+export const selectorPresetState = { value: "atlas:standard", effort: "medium", context1M: true } as const;
 export const selectorPresetRows: readonly RunPresetRow[] = [
-  presetRow("atlas:standard", "Atlas Standard", "high", true, { current: true }),
+  presetRow("atlas:standard", "Atlas Standard", "medium", true, { current: true }),
   presetRow("grove:fast", "Grove Fast", "low", false),
   presetRow("harbor:pro", "Harbor Pro", "xhigh", true),
   presetRow("juniper:compact", "Juniper Compact", null, false),
@@ -46,6 +51,9 @@ export const selectorPresetRows: readonly RunPresetRow[] = [
   presetRow("summit:fast", "Summit Fast", "minimal", false),
 ];
 
+/** The same stars when the selector shows settings none of them names. */
+export const unstarredPresetRows: readonly RunPresetRow[] = selectorPresetRows.map((row) => ({ ...row, current: false }));
+
 /** Three stars with one degraded: the representative phone/desktop state. */
 export const fewSelectorPresetRows: readonly RunPresetRow[] = [
   selectorPresetRows[0]!, selectorPresetRows[1]!, selectorPresetRows[4]!,
@@ -53,6 +61,6 @@ export const fewSelectorPresetRows: readonly RunPresetRow[] = [
 
 export const selectorPresets = (overrides: Partial<ModelSelectorPresets> = {}): ModelSelectorPresets => ({
   rows: selectorPresetRows, starred: true,
-  onToggleCurrent: async () => {}, onRemove: async () => {}, onApply: () => {},
+  onToggleCurrent: async () => {}, onRemove: async () => {}, onApply: () => true,
   ...overrides,
 });

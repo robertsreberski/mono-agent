@@ -4,13 +4,14 @@ import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import "../../styles.css";
 import { ModelSelector, type ModelSelectorPresets } from "./ModelSelector";
-import { fewSelectorPresetRows, selectorModels, selectorPresetRows, selectorPresets, smallSelectorModels } from "./ModelSelector.fixtures";
+import { fewSelectorPresetRows, selectorModels, selectorPresetRows, selectorPresetState, selectorPresets, smallSelectorModels, unstarredPresetRows } from "./ModelSelector.fixtures";
 
 function Example({ settings = false, middle = false, small = false, presets, editor = false }: {
   settings?: boolean; middle?: boolean; small?: boolean; presets?: ModelSelectorPresets; editor?: boolean;
 }) {
-  const [value, setValue] = useState(small ? "atlas:standard" : "");
-  const [effort, setEffort] = useState(small ? "low" : "medium");
+  // With stars, the selector shows the settings the "current" star names.
+  const [value, setValue] = useState(small ? "atlas:standard" : presets ? selectorPresetState.value : "");
+  const [effort, setEffort] = useState(small ? "low" : presets ? selectorPresetState.effort : "medium");
   const [context, setContext] = useState(true);
   return <div className={settings ? "settings-screen" : "composer-actions"}
     style={{ position: "fixed", left: 16, right: 16, ...(middle ? { top: "50%" } : settings ? { top: 100 } : { bottom: 20 }) }}>
@@ -335,52 +336,115 @@ it.each([[390, 844], [1280, 800]] as const)("captures starred presets with one d
 
 it("applies a valid star, keeps an unavailable one inert with its reason, and removes either", async () => {
   await page.viewport(390, 844);
-  const onApply = vi.fn();
+  const onApply = vi.fn().mockReturnValue(true);
   const onRemove = vi.fn().mockResolvedValue(undefined);
   render(<Example presets={selectorPresets({ onApply, onRemove })} />);
   const trigger = screen.getByRole("button", { name: "Model and reasoning effort" });
+  // The selector state matches the star marked current (fixture consistency).
+  expect(trigger).toHaveTextContent("Atlas Standard");
+  expect(trigger).toHaveTextContent("Medium");
   fireEvent.click(trigger);
-  let popup = await screen.findByRole("dialog");
+  const popup = await screen.findByRole("dialog");
   const degraded = selectorPresetRows[4]!;
   const inert = within(popup).getByRole("button", { name: `Apply ${degraded.label}` });
   expect(inert).toHaveAttribute("aria-disabled", "true");
   expect(inert).toHaveAccessibleDescription("Model no longer available");
-  // Focusable so its reason is announced, but activation does nothing.
   fireEvent.click(inert);
-  inert.focus();
-  await userEvent.keyboard("{Enter}");
   expect(onApply).not.toHaveBeenCalled();
-  expect(screen.getByRole("dialog")).toBeInTheDocument();
   await userEvent.click(within(popup).getByRole("button", { name: `Remove star: ${degraded.label}` }));
-  expect(onRemove).toHaveBeenCalledWith(degraded.preset);
-  // The current star is labelled as such.
+  expect(onRemove).toHaveBeenCalledExactlyOnceWith(degraded.preset);
   expect(within(popup).getByRole("button", { name: `Apply ${selectorPresetRows[0]!.label}, current` })).toBeInTheDocument();
   const valid = selectorPresetRows[1]!;
   await userEvent.click(within(popup).getByRole("button", { name: `Apply ${valid.label}` }));
-  expect(onApply).toHaveBeenCalledWith(valid);
+  expect(onApply).toHaveBeenCalledExactlyOnceWith(valid);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(trigger).toHaveFocus());
-  // Keyboard: Tab from search reaches the star action, then Apply and Remove.
-  trigger.focus();
-  await userEvent.keyboard("{ArrowDown}");
-  popup = await screen.findByRole("dialog");
-  await waitFor(() => expect(within(popup).getByRole("combobox", { name: "Search models" })).toHaveFocus());
-  let reached: string[] = [];
-  for (let step = 0; step < 14 && reached.length < 3; step += 1) {
+});
+
+it("activates star buttons by keyboard without ever selecting cmdk's highlighted model", async () => {
+  await page.viewport(1280, 800);
+  const onApply = vi.fn().mockReturnValue(true);
+  const onRemove = vi.fn().mockResolvedValue(undefined);
+  render(<Example presets={selectorPresets({ onApply, onRemove })} />);
+  const trigger = screen.getByRole("button", { name: "Model and reasoning effort" });
+  const before = trigger.textContent;
+  const open = async () => {
+    trigger.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    const popup = await screen.findByRole("dialog");
+    const search = within(popup).getByRole("combobox", { name: "Search models" });
+    await waitFor(() => expect(search).toHaveFocus());
+    // Move cmdk's highlight AWAY from the selected model, so an Enter that
+    // leaked to cmdk would visibly change the selection.
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    const highlighted = popup.querySelector('[cmdk-item][data-selected="true"]');
+    expect(highlighted).not.toBeNull();
+    expect(highlighted).not.toHaveAttribute("data-model-selected");
+    return popup;
+  };
+  const tabTo = async (name: string) => {
+    for (let step = 0; step < 40; step += 1) {
+      await userEvent.tab();
+      if (document.activeElement?.getAttribute("aria-label") === name) return document.activeElement as HTMLElement;
+    }
+    throw new Error(`Tab never reached ${name}`);
+  };
+
+  // Enter and Space on the disabled star: nothing applies, the picker stays.
+  let popup = await open();
+  const degraded = selectorPresetRows[4]!;
+  await tabTo(`Apply ${degraded.label}`);
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard(" ");
+  expect(onApply).toHaveBeenCalledTimes(0);
+  expect(screen.getByRole("dialog")).toBe(popup);
+  expect(trigger.textContent).toBe(before);
+
+  // Tab order reaches the star action, Apply and Remove; Enter on Remove.
+  const current = selectorPresetRows[0]!;
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  popup = await open();
+  const order: string[] = [];
+  for (let step = 0; step < 40 && order.length < 3; step += 1) {
     await userEvent.tab();
     const name = document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "";
-    if (/^(Unstar current|Apply Atlas Standard|Remove star: Atlas Standard)/u.test(name)) reached = [...reached, name];
+    if (name === "Unstar current" || name === `Apply ${current.label}, current` || name === `Remove star: ${current.label}`) order.push(name);
   }
-  expect(reached.map((name) => name.split(" ")[0])).toEqual(["Unstar", "Apply", "Remove"]);
+  expect(order).toEqual(["Unstar current", `Apply ${current.label}, current`, `Remove star: ${current.label}`]);
   await userEvent.keyboard("{Enter}");
-  expect(onRemove).toHaveBeenLastCalledWith(selectorPresetRows[0]!.preset);
-  // Enter on a preset button never falls through to cmdk's highlighted model.
-  expect(trigger).toHaveTextContent("Default · Atlas Standard");
-  const apply = within(popup).getByRole("button", { name: `Apply ${valid.label}` });
-  apply.focus();
+  expect(onRemove).toHaveBeenCalledExactlyOnceWith(current.preset);
+  expect(trigger.textContent).toBe(before);
+
+  // Enter on a valid Apply: exactly one more apply, and cmdk did not act.
+  const valid = selectorPresetRows[1]!;
+  await tabTo(`Apply ${valid.label}`);
   await userEvent.keyboard("{Enter}");
-  expect(onApply).toHaveBeenLastCalledWith(valid);
-  expect(trigger).toHaveTextContent("Default · Atlas Standard");
+  expect(onApply).toHaveBeenCalledExactlyOnceWith(valid);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(trigger.textContent).toBe(before);
+});
+
+it("keeps the picker open with no Apply while a star is refused or blocked", async () => {
+  await page.viewport(390, 844);
+  const onApply = vi.fn().mockReturnValue(false);
+  const { rerender } = render(<Example presets={selectorPresets({ onApply })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
+  const popup = await screen.findByRole("dialog");
+  const valid = selectorPresetRows[1]!;
+  // Refused at activation (for example expired catalog evidence): stays open.
+  await userEvent.click(within(popup).getByRole("button", { name: `Apply ${valid.label}` }));
+  expect(onApply).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("dialog")).toBe(popup);
+  // Blocked by compaction: every Apply is disabled and explains why.
+  rerender(<Example presets={selectorPresets({ onApply, applyBlocked: "Available after compaction" })} />);
+  const blocked = within(popup).getByRole("button", { name: `Apply ${valid.label}` });
+  expect(blocked).toHaveAttribute("aria-disabled", "true");
+  expect(blocked).toHaveAccessibleDescription("Available after compaction");
+  fireEvent.click(blocked);
+  expect(onApply).toHaveBeenCalledTimes(1);
+  // Remove stays available.
+  expect(within(popup).getByRole("button", { name: `Remove star: ${valid.label}` })).toBeEnabled();
 });
 
 it("searches stars by model, effort and window, and leaves provider chips to the model list", async () => {
@@ -408,7 +472,7 @@ it("shows star pending, failure and the cap in place", async () => {
   await page.viewport(390, 844);
   let reject!: (error: Error) => void;
   const onToggleCurrent = vi.fn(() => new Promise<void>((_resolve, rejectWith) => { reject = rejectWith; }));
-  const { rerender } = render(<Example presets={selectorPresets({ rows: fewSelectorPresetRows, starred: false, onToggleCurrent })} />);
+  const { rerender } = render(<Example presets={selectorPresets({ rows: unstarredPresetRows.slice(0, 3), starred: false, onToggleCurrent })} />);
   fireEvent.click(screen.getByRole("button", { name: "Model and reasoning effort" }));
   const popup = await screen.findByRole("dialog");
   await userEvent.click(within(popup).getByRole("button", { name: "Star current" }));
@@ -418,7 +482,13 @@ it("shows star pending, failure and the cap in place", async () => {
   reject(new Error("This agent is offline. Reconnect it before starring a preset."));
   expect(await within(popup).findByRole("alert")).toHaveTextContent("This agent is offline");
   expect(within(popup).getByRole("button", { name: "Star current" })).toBeEnabled();
-  rerender(<Example presets={selectorPresets({ starred: false, starBlocked: "8 of 8 starred · remove one first" })} />);
+  rerender(<Example presets={selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "8 of 8 starred · remove one first" })} />);
+  expect(within(popup).getByRole("button", { name: "Star current" })).toBeDisabled();
+  // An unresolved window blocks the action in both directions.
+  rerender(<Example presets={selectorPresets({ starred: true, starBlocked: "Checking this model's details…" })} />);
+  expect(within(popup).getByRole("button", { name: "Unstar current" })).toBeDisabled();
+  expect(within(popup).getByText("Checking this model's details…")).toBeVisible();
+  rerender(<Example presets={selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "8 of 8 starred · remove one first" })} />);
   expect(within(popup).getByRole("button", { name: "Star current" })).toBeDisabled();
   expect(within(popup).getByText("8 of 8 starred · remove one first")).toBeVisible();
 });
