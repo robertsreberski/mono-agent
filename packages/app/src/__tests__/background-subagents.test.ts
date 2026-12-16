@@ -1489,11 +1489,21 @@ describe("managed detached production execution", () => {
         await (await f.registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication);
       },
     });
-    const run = vi.fn(() => provider.promise);
+    const providerEntered = deferred<void>();
+    const run = vi.fn(() => { providerEntered.resolve(); return provider.promise; });
     let shutdown: Promise<void> | undefined;
     try {
+      // Do not spend the durable wake budget waiting for the tool timeout
+      // and its grace period, or let the deadline preempt provider admission.
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const receipt = await tools(f, run, { timeoutMs: 1500 }).agent.execute("entered-publication", { persist: true, background: true, id: "helper", prompt: "work" });
-      await vi.waitFor(async () => expect((await f.service.get(receipt.details.jobId))?.wake.state).toBe("delivered"), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
+      await withinDurableDelivery(providerEntered.promise, "managed provider entry");
+      const reporting = processJobSettlement(f.service, receipt.details.jobId);
+      await vi.advanceTimersByTimeAsync(1_500 + 5_000);
+      await withinDurableDelivery(reporting, "timeout reporting with the provider still running");
+      vi.useRealTimers();
+      const job = await done(f.service, receipt.details.jobId);
+      expect(job).toMatchObject({ state: "timed_out", childStillBusy: true, wake: { state: "delivered" } });
       provider.resolve({ text: "late settlement starts publication" });
       await entered.promise; // Real registry transaction owns its lock and is at its actual write boundary.
       shutdown = f.service.stop().then(() => { stopped = true; });
@@ -1507,7 +1517,7 @@ describe("managed detached production execution", () => {
       expect(run).toHaveBeenCalledOnce(); expect(f.wake).toHaveBeenCalledOnce();
       // The incomplete publication stays recoverable; do not drop P to make shutdown pass.
       expect((await f.store.get(receipt.details.jobId))?.subagentOwnership).toMatchObject({ owner: { settlement: "settled" }, publication: { state: "pending" } });
-    } finally { release.resolve(); provider.resolve({ text: "cleanup" }); await shutdown; }
+    } finally { vi.useRealTimers(); release.resolve(); provider.resolve({ text: "cleanup" }); await shutdown; }
   }, 25_000);
 
   it.each(["retained", "job-removed", "registry-removed", "degraded"])("G01/G04/G06: live managed provider cannot regain write authority after same-process reopen (%s)", async (mode) => {
@@ -1606,20 +1616,29 @@ describe("managed detached production execution", () => {
     }
   }, 18_000);
 
-  it.each(["changed-root", "missing-job", "registry-reset"])("G03/G04: actual managed certificate remains fenced after %s without recreating historical state", async (mode) => {
-    const f = await managedFixture(undefined, {}, true); const root = resolve(f.root, "children"); let held = false;
-    let identity: import("../subagents/subagent-registry-ownership.js").SubagentOwnerIdentity | undefined;
+  function holdManagedCertificate(f: Awaited<ReturnType<typeof managedFixture>>, root: string) {
+    const held = deferred<import("../subagents/subagent-registry-ownership.js").SubagentOwnerIdentity>();
     f.service.bindManagedSubagents!({ root,
       verify: async (owner) => (await f.registry.open(owner.conversationId, { existingOnly: true })).verifyOwner(owner),
       publish: async (phase, publication) => {
-        identity = publication.identity;
-        if (phase === "finalize") { held = true; throw new Error("hold settled certificate before durable finalization"); }
+        if (phase === "finalize") {
+          held.resolve(publication.identity);
+          throw new Error("hold settled certificate before durable finalization");
+        }
         await (await f.registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication);
       },
     });
+    return held.promise;
+  }
+
+  it.each(["changed-root", "missing-job", "registry-reset"])("G03/G04: actual managed certificate remains fenced after %s without recreating historical state", async (mode) => {
+    const f = await managedFixture(undefined, {}, true);
+    const root = resolve(f.root, "children");
+    const held = holdManagedCertificate(f, root);
     const run = vi.fn(async () => ({ text: "settled once, not an authority bypass" }));
     const receipt = await tools(f, run).agent.execute("old-store", { persist: true, background: true, id: "helper", prompt: "work" });
-    await vi.waitFor(() => expect(held).toBe(true), { timeout: 5000 });
+    const identity = await withinDurableDelivery(held, "managed release certificate");
+    expect(identity.jobId).toBe(receipt.details.jobId);
     expect((await f.store.get(receipt.details.jobId))?.subagentOwnership).toMatchObject({ owner: { settlement: "settled" }, publication: { receiptPending: true } });
     await f.service.stop();
     const stateDir = mode === "changed-root" ? resolve(f.root, "new-jobs") : f.store.stateDir;
@@ -1637,7 +1656,7 @@ describe("managed detached production execution", () => {
       publish: async (phase, publication) => (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication),
     });
     if (mode === "registry-reset") {
-      expect(await reopened.resolveSubagentOwner!(identity!)).toMatchObject({ state: "released", receiptPending: true });
+      expect(await reopened.resolveSubagentOwner!(identity)).toMatchObject({ state: "released", receiptPending: true });
       const instances = await registry.open(origin.conversationId);
       const denied = vi.fn(); const next = tools({ ...f, instances, service: reopened }, denied);
       for (const id of ["helper", "replacement"]) await expect(next.agent.execute(`reset-${id}`, { id, persist: true, background: true, prompt: "must not run" })).rejects.toThrow("subagent_ownership_held");
@@ -1648,7 +1667,7 @@ describe("managed detached production execution", () => {
     }
     // A missing job is an orphan verdict, never a release/publication receipt.
     // This already-confirmed but unacknowledged registry certificate stays held.
-    expect(await reopened.resolveSubagentOwner!(identity!)).toEqual(mode === "missing-job"
+    expect(await reopened.resolveSubagentOwner!(identity)).toEqual(mode === "missing-job"
       ? { state: "orphaned", identity } : { state: "unavailable" });
     const instances = await registry.open(origin.conversationId, { existingOnly: true });
     const denied = vi.fn(); const next = tools({ ...f, instances, service: reopened }, denied);
@@ -1658,23 +1677,20 @@ describe("managed detached production execution", () => {
     await expect(next.send.execute("continue", { id: "helper", message: "must not run", background: true })).rejects.toThrow("subagent_owner_unavailable");
     await expect(next.agent.execute("replace", { id: "replacement", persist: true, background: true, prompt: "must not run" })).rejects.toThrow("subagent_owner_unavailable");
     expect(resolveOwner).toHaveBeenCalledWith(identity);
-    expect(await instances.get("helper")).toMatchObject({ status: "idle", incarnation: identity!.instanceIncarnation });
+    expect(await instances.get("helper")).toMatchObject({ status: "idle", incarnation: identity.instanceIncarnation });
     expect(await store.list()).toEqual([]); expect(denied).not.toHaveBeenCalled(); expect(run).toHaveBeenCalledOnce(); expect(f.wake).not.toHaveBeenCalled();
     if (mode === "changed-root") await expect(stat(f.store.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
-  }, 10_000);
+  });
 
   it("G03: a corrupt matching job keeps the retained registry certificate fenced without opening a fallback root", async () => {
-    const f = await managedFixture(undefined, {}, true); const root = resolve(f.root, "children"); let held = false;
-    f.service.bindManagedSubagents!({ root,
-      verify: async (owner) => (await f.registry.open(owner.conversationId, { existingOnly: true })).verifyOwner(owner),
-      publish: async (phase, publication) => {
-        if (phase === "finalize") { held = true; throw new Error("retain unacknowledged certificate"); }
-        await (await f.registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication);
-      },
-    });
+    const f = await managedFixture(undefined, {}, true);
+    const root = resolve(f.root, "children");
+    const held = holdManagedCertificate(f, root);
     const run = vi.fn(async () => ({ text: "settled once" }));
     const receipt = await tools(f, run).agent.execute("corrupt-owner", { persist: true, background: true, id: "helper", prompt: "work" });
-    await vi.waitFor(() => expect(held).toBe(true), { timeout: 5000 }); await f.service.stop();
+    const identity = await withinDurableDelivery(held, "managed release certificate");
+    expect(identity.jobId).toBe(receipt.details.jobId);
+    await f.service.stop();
     services.splice(services.indexOf(f.service), 1);
     const recordPath = resolve(f.store.recordsDir, `${receipt.details.jobId}.json`);
     await writeFile(recordPath, "{\"schemaVersion\":1,\"corrupt\":true}\n", { mode: 0o600 });
@@ -1688,7 +1704,7 @@ describe("managed detached production execution", () => {
     await expect(instances.create({ ...spec, id: "replacement" })).rejects.toMatchObject({ code: "subagent_owner_unavailable" });
     expect(await instances.get("helper")).toMatchObject({ status: "idle", recoveryBlocked: true });
     expect(run).toHaveBeenCalledOnce(); expect(f.wake).not.toHaveBeenCalled(); await expect(stat(fallbackRoot)).rejects.toMatchObject({ code: "ENOENT" });
-  }, 10_000);
+  });
 
   it.each(["ordinary", "late-provider"])("F1: drains queued managed work after %s publication releases capacity", async (mode) => {
     const f = await managedFixture(undefined, { maxQueued: 1, maxActivePerConversation: 3, maxQueueAgeMs: 10_000 });
