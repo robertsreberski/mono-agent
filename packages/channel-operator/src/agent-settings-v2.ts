@@ -4,8 +4,8 @@ export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
 export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
 export const SETTINGS_V2_MAX_ROWS = 32;
 export const SETTINGS_V2_PROMPT_BYTES = 8 * 1024;
-export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel | "cron" | "webhook-endpoints" | "trigger-folders";
-export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints", "trigger-folders"] as const satisfies readonly SettingsV2Group[];
+export type SettingsV2Group = "delegation" | "tools" | "sandbox" | "web" | "providers" | SettingsV2CredentialChannel | "cron" | "webhook-endpoints" | "trigger-folders" | "helpers";
+export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints", "trigger-folders", "helpers"] as const satisfies readonly SettingsV2Group[];
 export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
 
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
@@ -152,6 +152,16 @@ export const SETTINGS_V2_FIELDS = {
   "webhook.endpoints": ["webhook-endpoints", "webhook", { keys: webhookEndpoints, ordered: false }],
   "cron.dir": ["trigger-folders", "cron", "path"],
   "webhook.dir": ["trigger-folders", "webhook", "path"],
+  // Shared saved-profile values: written as `subagents.definitions: { defaults, profiles }`.
+  "subagents.definitions.defaults.model": ["helpers", "profile-defaults", "model"],
+  "subagents.definitions.defaults.effort": ["helpers", "profile-defaults", AGENT_SETTINGS_EFFORTS],
+  "subagents.definitions.defaults.allowedTools": ["helpers", "profile-defaults", "tools"],
+  "subagents.definitions.defaults.disallowedTools": ["helpers", "profile-defaults", "tools"],
+  "subagents.definitions.defaults.mcpServers": ["helpers", "profile-defaults", "servers"],
+  // The only typed ProcessJobs keys. Shared with background commands; every other key stays in the file.
+  "processJobs.enabled": ["helpers", "background-jobs", "boolean"],
+  "processJobs.maxActivePerConversation": ["helpers", "background-jobs", "positive"],
+  "processJobs.maxConcurrent": ["helpers", "background-jobs", "positive"],
 } as const;
 export type SettingsV2Field = keyof typeof SETTINGS_V2_FIELDS;
 export type SettingsV2Capability = typeof SETTINGS_V2_FIELDS[SettingsV2Field][1];
@@ -181,7 +191,7 @@ export type SettingsV2Edit = { readonly kind: "unset"; readonly field: SettingsV
 export type SettingsV2Value = { readonly state: "unset" | "invalid" } | { readonly state: "oversized"; readonly count: number }
   | { readonly state: "value"; readonly value: SettingsV2Scalar | readonly SettingsV2Row[] };
 const activationCodes = ["needs-token", "needs-both-tokens", "needs-audience", "setup-unfinished", "save-not-confirmed", "credential-fence-unreadable", "durable-env-unavailable"] as const;
-const reasons = ["path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large", "environment", ...activationCodes, "cron-legacy", "endpoint-legacy"] as const;
+const reasons = ["platform-unsupported", "path-platform-unsupported","protection-off", "desktop-unavailable", "needs-bujo", "needs-agent-tools", "needs-mcp-file", "mcp-unavailable", "credential-bound", "opaque-value", "collection-too-large", "environment", ...activationCodes, "cron-legacy", "endpoint-legacy"] as const;
 const targets = ["memory", "tool-policy", "sandbox", "mcp"] as const;
 export interface SettingsV2Unavailable { readonly code: typeof reasons[number]; readonly target?: typeof targets[number] }
 /** Verified Markdown inventory and source for one start. Environment values are not reflected. */
@@ -209,6 +219,32 @@ export interface SettingsV2Sandbox {
   readonly fallback: "fail-closed" | "unsafe-host-process";
   readonly retainedJobs: number;
 }
+/** Read-only ProcessJobs facts for the Helpers group. Never paths, never the private store. */
+export interface SettingsV2BackgroundLimits {
+  readonly enabled: boolean;
+  readonly maxActivePerConversation: number;
+  readonly maxConcurrent: number;
+  /** JSON-only trusted-host posture (`processJobs.unsafeAllowUnprotectedState`). */
+  readonly unprotectedState: boolean;
+}
+export interface SettingsV2BackgroundProjection {
+  /** Whether this host and the saved routes can run background work at all. */
+  readonly support: "supported" | "platform-unsupported" | "routes-not-pi-native" | "invalid";
+  /** What the saved file asks for; absent when the saved block can't be read. */
+  readonly saved?: SettingsV2BackgroundLimits & {
+    /** Explicit `processJobs.maxRuntimeMs`; absent means each helper run uses its own budget plus settlement. */
+    readonly maxRuntimeMs?: number;
+    readonly maxQueued: number;
+    readonly maxQueueAgeMs: number;
+    readonly maxChainDepth: number;
+  };
+  /** Native protection the saved file requires for job storage; never probed. */
+  readonly protection?: { readonly required: boolean; readonly retainedRoots: number; /** The ProcessJobs registry is unusable: commands and turns are refused. */ readonly blocked?: true };
+  readonly defaults: { readonly maxActivePerConversation: number; readonly maxConcurrent: number };
+  readonly caps: { readonly maxActivePerConversation: number; readonly maxConcurrent: number };
+  /** What this running process loaded. `unknown` whenever it is not proven. */
+  readonly loaded: { readonly state: "off" | "running" | "degraded" | "unknown" } & Partial<SettingsV2BackgroundLimits>;
+}
 export interface SettingsV2Inventory {
   readonly knownTools: readonly string[];
   readonly callableTools: readonly string[];
@@ -229,6 +265,8 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   readonly listener?: SettingsV2ListenerProjection;
   readonly cron?: SettingsV2CronProjection;
   readonly endpoints?: SettingsV2EndpointProjection;
+  /** Present only on the Helpers group. */
+  readonly background?: SettingsV2BackgroundProjection;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
   | { readonly kind: "credential-reconcile"; readonly card: SettingsV2CredentialChannel; readonly choice: "finish" | "keep-disabled" | "confirm-stored-tokens" }
@@ -266,6 +304,11 @@ export const SETTINGS_V2_EFFECTS = {
   "folder-jobs-added": ["execution", "cron"], "folder-jobs-removed": ["execution", "cron"],
   "folder-endpoints-stopped": ["execution", "endpoints"],
   "other-config-restored": ["execution", "settings"],
+  // Helpers-scoped: always carried with `channel: "helpers"`, so earlier readers never receive them.
+  "background-enabled": ["execution", "background-jobs"], "background-disabled": ["execution", "background-jobs"],
+  "background-capacity-expanded": ["execution", "background-jobs"],
+  "background-protection-required": ["protection", "background-jobs"], "background-protection-removed": ["protection", "background-jobs"],
+  "background-unprotected-state": ["protection", "background-jobs"],
 } as const;
 export type SettingsV2EffectCode = keyof typeof SETTINGS_V2_EFFECTS;
 type SettingsV2WebDestination = "searxng" | "ollama" | "codex" | "keyless" | "duckduckgo" | "startpage" | "parallel" | "local";
@@ -340,6 +383,17 @@ export function settingsV2EndpointsNegotiated(value: string | undefined): boolea
 export function settingsV2EndpointsScope<T extends readonly SettingsV2Group[] | undefined>(groups: T, supported: boolean): T {
   return supported || groups === undefined ? groups : groups.filter((group) => group !== "webhook-endpoints") as unknown as T;
 }
+/**
+ * Opt in to the Helpers group: shared saved-profile values, the typed ProcessJobs
+ * keys and their Review effects. Callers without it never receive those, and
+ * cannot edit profiles, model choices or activation once the file uses
+ * `{ defaults, profiles }` or a model choice name.
+ */
+export const SETTINGS_V2_HELPERS_HEADER = "X-Mono-Agent-Settings-Helpers";
+export const SETTINGS_V2_HELPERS_HEADER_VALUE = "1";
+export function settingsV2HelpersNegotiated(value: string | undefined): boolean {
+  return value === SETTINGS_V2_HELPERS_HEADER_VALUE;
+}
 /** Opt in to the trigger-folder fields and their start-specific Review data. */
 export const SETTINGS_V2_TRIGGER_FOLDERS_HEADER = "X-Mono-Agent-Settings-Trigger-Folders";
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
@@ -381,9 +435,13 @@ interface SettingsV2ReviewBody extends SettingsV2Envelope {
   readonly restartUnavailable?: "mcp-binding-changed" | "prompt-binding-changed" | "browser-binding-changed" | "credential-setup-unfinished";
 }
 export type SettingsV2Preview = SettingsV2ReviewBody & ({ readonly kind: "ready"; readonly receipt: string; readonly expiresAt: string } | { readonly kind: "no-op" | "blocked" });
+export interface SettingsV2ReadOptions {
+  /** The caller negotiated the Helpers group and its file semantics. */
+  readonly helpers?: boolean;
+}
 export interface SettingsV2Service {
   readonly groups: readonly SettingsV2Group[];
-  read(group: SettingsV2Group): Promise<SettingsV2Snapshot>;
+  read(group: SettingsV2Group, options?: SettingsV2ReadOptions): Promise<SettingsV2Snapshot>;
   preview(input: SettingsV2PreviewInput): Promise<SettingsV2Preview>;
   save(input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
   saveAndRestart?(input: SettingsV2RestartInput, context: AgentSettingsSaveAndRestartContext): Promise<SettingsV2RestartResult>;
@@ -424,7 +482,7 @@ export type SettingsV2CredentialChannel = SettingsV2Channel | SettingsV2Listener
 export const SETTINGS_V2_CREDENTIAL_CHANNELS = ["telegram", "slack", "webhook", "openai-api"] as const;
 export const isSettingsV2Listener = (group: string): group is SettingsV2Listener => group === "webhook" || group === "openai-api";
 /** Effects name the group whose review scope they belong to. */
-export type SettingsV2EffectScope = SettingsV2CredentialChannel | "cron" | "webhook-endpoints";
+export type SettingsV2EffectScope = SettingsV2CredentialChannel | "cron" | "webhook-endpoints" | "helpers";
 export type SettingsV2CronSource = "environment" | "folder" | "legacy";
 /** A row the console cannot edit. Only identity, file and schedule are projected; never the prompt or a command. */
 export interface SettingsV2CronRow {
@@ -735,7 +793,7 @@ function folderBinding(raw: unknown, field: SettingsV2Field): SettingsV2FolderBi
   return { managed, ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}), ...(r.outside === true ? { outside: true } : {}) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -766,6 +824,8 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   const cron = r.cron === undefined ? undefined : cronProjection(r.cron);
   if ((r.endpoints !== undefined) !== (group === "webhook-endpoints")) return invalid();
   const endpoints = r.endpoints === undefined ? undefined : endpointProjection(r.endpoints);
+  if ((r.background !== undefined) !== (group === "helpers")) return invalid();
+  const background = r.background === undefined ? undefined : backgroundProjection(r.background);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
   const mcpServers = entries(r.mcpServers).map((value) => {
     const row = object(value, ["name", "transport"]);
@@ -777,9 +837,31 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     ...(channelSetup === undefined ? {} : { channelSetup }),
     ...(r.loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs: milliseconds(r.loadedTelegramPollWatchdogMs, telegramPollWatchdogMaxMs) }),
     ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }),
+    ...(background === undefined ? {} : { background }),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 const bool = (raw: unknown): boolean => typeof raw === "boolean" ? raw : invalid();
+const bounded = (raw: unknown, max: number, min = 1): number => { const value = integer(raw, min); return value > max ? invalid() : value; };
+function backgroundLimits(raw: Record<string, unknown>, partial: boolean): Partial<SettingsV2BackgroundLimits> {
+  const read = <T>(key: string, parse: (value: unknown) => T) => raw[key] === undefined && partial ? {} : { [key]: parse(raw[key]) };
+  return { ...read("enabled", bool), ...read("maxActivePerConversation", (v) => bounded(v, 8)), ...read("maxConcurrent", (v) => bounded(v, 32)),
+    ...read("unprotectedState", bool) } as Partial<SettingsV2BackgroundLimits>;
+}
+function backgroundProjection(raw: unknown): SettingsV2BackgroundProjection {
+  const r = object(raw, ["support", "saved", "protection", "defaults", "caps", "loaded"]);
+  const pair = (value: unknown) => { const v = object(value, ["maxActivePerConversation", "maxConcurrent"]); return { maxActivePerConversation: bounded(v.maxActivePerConversation, 8), maxConcurrent: bounded(v.maxConcurrent, 32) }; };
+  const savedRaw = r.saved === undefined ? undefined : object(r.saved, ["enabled", "maxActivePerConversation", "maxConcurrent", "unprotectedState", "maxRuntimeMs", "maxQueued", "maxQueueAgeMs", "maxChainDepth"]);
+  const saved = savedRaw === undefined ? undefined : { ...backgroundLimits(savedRaw, false) as SettingsV2BackgroundLimits,
+    ...(savedRaw.maxRuntimeMs === undefined ? {} : { maxRuntimeMs: bounded(savedRaw.maxRuntimeMs, 86_400_000) }),
+    maxQueued: bounded(savedRaw.maxQueued, 64), maxQueueAgeMs: bounded(savedRaw.maxQueueAgeMs, 3_600_000), maxChainDepth: bounded(savedRaw.maxChainDepth, 64) };
+  const protectionRaw = r.protection === undefined ? undefined : object(r.protection, ["required", "retainedRoots", "blocked"]);
+  const loadedRaw = object(r.loaded, ["state", "enabled", "maxActivePerConversation", "maxConcurrent", "unprotectedState"]);
+  return { support: choice(r.support, ["supported", "platform-unsupported", "routes-not-pi-native", "invalid"] as const),
+    ...(saved === undefined ? {} : { saved }),
+    ...(protectionRaw === undefined ? {} : { protection: { required: bool(protectionRaw.required), retainedRoots: bounded(protectionRaw.retainedRoots, 64, 0), ...(protectionRaw.blocked === undefined ? {} : { blocked: yes(protectionRaw.blocked) }) } }),
+    defaults: pair(r.defaults), caps: pair(r.caps),
+    loaded: { state: choice(loadedRaw.state, ["off", "running", "degraded", "unknown"] as const), ...backgroundLimits(loadedRaw, true) } };
+}
 function listenerPort(raw: unknown, min = 0): number {
   const value = integer(raw, min);
   return value <= 65535 ? value : invalid();
@@ -905,10 +987,12 @@ export function parseSettingsV2Effects(raw: unknown): SettingsV2Effect[] {
     const endpointCode = SETTINGS_V2_EFFECTS[code][1] === "endpoints";
     // Results, model routes and volume are shared by scheduled jobs and Webhook endpoints.
     const triggerCode = code === "notification-destination-changed" || code === "trigger-route-changed" || code === "trigger-volume-changed";
-    const b3 = SETTINGS_V2_EFFECTS[code][1] === "channels" || cronCode || endpointCode;
+    const backgroundCode = SETTINGS_V2_EFFECTS[code][1] === "background-jobs";
+    const b3 = SETTINGS_V2_EFFECTS[code][1] === "channels" || cronCode || endpointCode || backgroundCode;
     if (b3 !== (r.channel !== undefined) || !b3 && [r.names, r.before, r.after, r.label].some((item) => item !== undefined)) return invalid();
     const listenerCode = code === "listener-exposure-changed" || code === "listener-auth-changed" || code === "channel-retention-changed" || code === "webhook-run-limit-changed";
-    const channel: SettingsV2EffectScope | undefined = b3 ? choice<SettingsV2EffectScope>(r.channel, triggerCode ? ["cron", "webhook-endpoints"] : cronCode ? ["cron"]
+    if (backgroundCode && [r.names, r.before, r.after, r.label, r.count, r.start].some((item) => item !== undefined)) return invalid();
+    const channel: SettingsV2EffectScope | undefined = b3 ? choice<SettingsV2EffectScope>(r.channel, backgroundCode ? ["helpers"] : triggerCode ? ["cron", "webhook-endpoints"] : cronCode ? ["cron"]
       : endpointCode ? ["webhook-endpoints"] : code === "interaction-starts-run" ? ["telegram", "slack", "cron", "webhook-endpoints"]
       : code === "channel-activation" || code === "attachment-budget-changed" || listenerCode ? SETTINGS_V2_CREDENTIAL_CHANNELS : ["telegram", "slack"]) : undefined;
     const start = r.start === undefined ? undefined : choice(r.start, ["managed", "shell"] as const);
@@ -1066,8 +1150,8 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
 }
 
 export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, string>> = {
-  "delegation-expanded": "Helpers can do more work or use more tools after this change.",
-  "child-lifetime-expanded": "The agent can keep more persistent helpers or continue them for more turns.",
+  "delegation-expanded": "Subagents can do more work or use more tools after this change.",
+  "child-lifetime-expanded": "The agent can keep more persistent subagents or continue them for more turns.",
   "tools-expanded": "More built-in tools are allowed by the agent’s policy.",
   "desktop-enabled": "The desktop driver can operate the local screen with the permissions it already has.",
   "mcp-exposure": "External MCP servers can supply tools to the agent or its helpers.",
@@ -1123,4 +1207,10 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "folder-jobs-removed": "Jobs stop loading from the jobs folder.",
   "folder-endpoints-stopped": "Webhook endpoints stop accepting requests.",
   "other-config-restored": "The earlier file also restores settings outside this editor. Inspect the file in the owner terminal if you need to verify those changes.",
+  "background-enabled": "Subagents, background commands and background peer calls can keep running after a reply and wake the conversation that started them. Limits are shared by every conversation.",
+  "background-disabled": "Background subagents and background commands are no longer offered after restart. Storage kept from earlier background work stays as it is.",
+  "background-capacity-expanded": "More background work can run at once. The limits are shared by subagents and background commands in every conversation.",
+  "background-protection-required": "Commands and turns need native protection so job storage stays private. Without a working sandbox, commands and turns are refused instead of running unprotected.",
+  "background-protection-removed": "Job storage is no longer protected by native sandboxing; the model and its tools can read job state.",
+  "background-unprotected-state": "UNSAFE trusted-host setting: job state and the operator secret are readable by the model and its tools. Change it only in the agent folder.",
 };

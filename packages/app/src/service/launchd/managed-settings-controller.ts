@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { helpersInverseRefused } from "../../setup/settings-helpers.js";
 import { record as jsonRecord } from "../../setup/agent-settings-registry.js";
 import { listenerGroups, listenerSectionChanged } from "../../setup/settings-listener-policy.js";
 import { readLoadedTriggerProof } from "../background/loaded-trigger-proof.js";
@@ -401,6 +402,8 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         if (!matchActiveInputs(durable.snapshot, inputs)) return NO_RECOVERY("target_changed");
         const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
+        // A console restore never changes the trusted-host gate, and needs Helpers review for ProcessJobs and hidden profile semantics.
+        if (!owner && helpersInverseRefused(inputs.active, inputs.priorJson, groups.includes("helpers"))) return NO_RECOVERY("owner_restore_only");
         if (version === 2) {
           const report = await withConfigCandidate(inputs.prior, (path) => restoreValidation(current, path, durable, assessment));
           if (!report.structurallyValid) return NO_RECOVERY("prior_invalid");
@@ -440,6 +443,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const durable = await captureForRestore(current, observed);
         const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
+        if (!owner && helpersInverseRefused(inputs.active, inputs.priorJson, groups.includes("helpers"))) return NO_RECOVERY("owner_restore_only");
         const expected = token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups]);
         if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
           // Still refused. A receipt this controller issued, whose bound Automations

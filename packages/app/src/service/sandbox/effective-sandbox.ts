@@ -2,7 +2,7 @@ import type { MonoAgentConfig } from "@mono-agent/config";
 import { describeSandboxEffectiveState, resolveSandboxEffectiveState } from "@mono-agent/turn/host/sandbox";
 import { type SandboxEffectiveState, type SandboxEngine, type SandboxPolicy } from "@mono-agent/turn/host/types";
 
-import { loadProcessJobsSettings } from "../../process-jobs/process-jobs-config.js";
+import { loadProcessJobsSettings, type ProcessJobsSettings } from "../../process-jobs/process-jobs-config.js";
 import {
   attestProcessJobsRootRegistrySnapshot,
   failedProcessJobsRootRegistryProtection,
@@ -43,13 +43,30 @@ export function effectiveSandboxBoundary(input: {
   };
 }
 
+/** Saved ProcessJobs intent reported by an inspection. */
+export interface InspectedProcessJobs {
+  readonly enabled: boolean;
+  /** The validated JSON-only trusted-host posture is in force. */
+  readonly unprotectedState: boolean;
+  readonly maxActivePerConversation: number;
+  readonly maxConcurrent: number;
+  readonly maxQueued: number;
+  readonly maxQueueAgeMs: number;
+  readonly maxChainDepth: number;
+  /** Explicit `processJobs.maxRuntimeMs` only. */
+  readonly maxRuntimeMs?: number;
+}
+export type SandboxBoundaryInspection = ReturnType<typeof effectiveSandboxBoundary> & { readonly jobs?: InspectedProcessJobs };
+
 /** Operator inspection only: never bootstrap a store or register a root. */
 export async function inspectEffectiveSandboxBoundary(config: MonoAgentConfig, input: {
   readonly cwd: string;
   readonly configPath: string;
   readonly env: Record<string, string | undefined>;
-}) {
-  const settings = await loadProcessJobsSettings(input);
+  /** ProcessJobs settings this process loaded at start; otherwise the saved file is read. */
+  readonly settings?: ProcessJobsSettings;
+}): Promise<SandboxBoundaryInspection> {
+  const settings = input.settings ?? await loadProcessJobsSettings(input);
   let registry = await loadProcessJobsRootRegistryProtection(input.cwd, config.runtime.workspace);
   if (registry.kind !== "failed") {
     try {
@@ -60,13 +77,26 @@ export async function inspectEffectiveSandboxBoundary(config: MonoAgentConfig, i
   }
   const posture = resolveProcessJobsProtectionPosture({ settings, registry, coreConfig: config });
   const startupProtectionRequired = settings.enabled && posture.kind === "inactive";
-  return effectiveSandboxBoundary({
-    config,
-    posture,
-    protectedRoots: startupProtectionRequired ? [settings.stateDir] : processJobsProtectionPolicyRoots(registry),
-    startupProtectionRequired,
-    registeredRootCount: registry.kind === "ready" ? registry.roots.length : 0,
-  });
+  return {
+    ...effectiveSandboxBoundary({
+      config,
+      posture,
+      protectedRoots: startupProtectionRequired ? [settings.stateDir] : processJobsProtectionPolicyRoots(registry),
+      startupProtectionRequired,
+      registeredRootCount: registry.kind === "ready" ? registry.roots.length : 0,
+    }),
+    // Saved ProcessJobs intent for Review. Read-only: nothing is registered or probed.
+    jobs: {
+      enabled: settings.enabled,
+      unprotectedState: posture.suppressSyntheticSandbox,
+      maxActivePerConversation: settings.maxActivePerConversation,
+      maxConcurrent: settings.maxConcurrent,
+      maxQueued: settings.maxQueued,
+      maxQueueAgeMs: settings.maxQueueAgeMs,
+      maxChainDepth: settings.maxChainDepth,
+      ...(settings.nativeSubagentRuntimeFromRequest === true ? {} : { maxRuntimeMs: settings.maxRuntimeMs }),
+    },
+  };
 }
 
 export async function effectiveSandboxReport(

@@ -203,19 +203,14 @@ export interface MonoAgentConfigJson extends SettingsJson {
       readonly enabled?: boolean;
       readonly allowedTools?: readonly string[];
     };
-    readonly definitions?: readonly {
-      readonly name?: string;
-      readonly description?: string;
-      readonly prompt?: string;
-      readonly promptPath?: string;
-      readonly model?: MonoAgentModelSelectionJson;
-      readonly effort?: string;
-      readonly allowedTools?: readonly string[];
-      readonly disallowedTools?: readonly string[];
-      readonly mcpServers?: readonly string[];
-      readonly maxTurns?: number;
-      readonly timeoutMs?: number;
-    }[];
+    /**
+     * Saved profiles: the original array, or the opt-in object form whose
+     * `defaults` apply to every profile. Earlier readers refuse the object form.
+     */
+    readonly definitions?: readonly MonoAgentSubagentDefinitionJson[] | {
+      readonly defaults?: MonoAgentSubagentDefinitionDefaultsJson;
+      readonly profiles: readonly MonoAgentSubagentDefinitionJson[];
+    };
   };
   readonly concurrency?: {
     readonly maxConcurrentRuns?: number;
@@ -337,3 +332,28 @@ export interface MonoAgentConfigJson extends SettingsJson {
   };
   readonly providers?: MonoAgentProvidersJson;
 }
+
+/** One saved profile. A string `model` may name a `subagents.models` choice. */
+export type MonoAgentSubagentDefinitionJson = {
+  readonly name?: string;
+  readonly description?: string;
+  readonly prompt?: string;
+  readonly promptPath?: string;
+  readonly model?: MonoAgentModelSelectionJson;
+  readonly effort?: string;
+  readonly allowedTools?: readonly string[];
+  readonly disallowedTools?: readonly string[];
+  readonly mcpServers?: readonly string[];
+  readonly maxTurns?: number;
+  readonly timeoutMs?: number;
+};
+
+/** Shared values for saved profiles; own values replace them, blocked tools add up. */
+export type MonoAgentSubagentDefinitionDefaultsJson = {
+  /** A model reference or a `subagents.models` choice name (string only). */
+  readonly model?: string;
+  readonly effort?: string;
+  readonly allowedTools?: readonly string[];
+  readonly disallowedTools?: readonly string[];
+  readonly mcpServers?: readonly string[];
+};

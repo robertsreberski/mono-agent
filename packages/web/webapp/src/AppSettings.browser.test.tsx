@@ -329,6 +329,42 @@ describe("settings screen navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
     await waitFor(() => expect(storeMock.setConversationVisible).toHaveBeenLastCalledWith(true));
   });
+  it("closes a Subagents profile sheet with phone Back before leaving the page, keeping its draft and focus", async () => {
+    await page.viewport(390, 844);
+    const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("../../../channel-operator/src/agent-settings-v2.js");
+    const process = { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" };
+    vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ version: 2, process, revision: "a".repeat(64), group, undo: "missing",
+      fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: id === "subagents.enabled" ? { state: "value" as const, value: true }
+        : id === "subagents.definitions" ? { state: "value" as const, value: [{ handle: "1".repeat(64), cells: { name: "reviewer", description: "Checks a fictional draft.", prompt: { bytes: 40, digest: "d".repeat(12) } } }] }
+        : { state: "unset" as const } })),
+      knownTools: ["Read", "Grep"], callableTools: ["Read"], toolEvidence: "policy" as const, peers: [], mcpServers: [],
+      ...(group === "helpers" ? { background: { support: "supported" as const, defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" as const } } } : {}) }));
+    storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true }, status: "online", agentSettingsV2Groups: ["delegation", "tools"], agentSettingsV2Helpers: true }) as never;
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings gear" }));
+    fireEvent.click(document.querySelector<HTMLElement>('[data-settings-leaf="subagents"]')!);
+    await screen.findByRole("heading", { name: "Profiles" });
+    const leafPosition = position();
+    fireEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+    const dialog = await screen.findByRole("dialog", { name: "reviewer" });
+    expect(position()).toBe(leafPosition + 1);
+    fireEvent.change(within(dialog).getByLabelText("When to use"), { target: { value: "Checks a fictional draft twice." } });
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(position()).toBe(leafPosition);
+    expect(screen.getByRole("heading", { name: "Subagents", level: 1 })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: /^reviewer/u })).toHaveFocus());
+    expect(screen.getByRole("button", { name: /^reviewer/u })).toHaveTextContent("Edited");
+    // Done also returns through history, not past the page.
+    fireEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "reviewer" })).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(position()).toBe(leafPosition));
+    expect(screen.getByRole("heading", { name: "Subagents", level: 1 })).toBeVisible();
+    // The next Back leaves the page.
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Profiles" })).toBeNull());
+  });
   it("closes in one Back and restores the page with Forward", async () => {
     await page.viewport(390, 844);
     const start = position();

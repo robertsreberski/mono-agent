@@ -10,9 +10,9 @@ import { ALLOW_ALL_TOOLS, EFFORT_LEVELS } from "../enums.js";
 
 import type {
   EffortLevel,
-  MonoAgentConfig,
   MonoAgentInlineSubagentsConfig,
   MonoAgentSubagentConfig,
+  MonoAgentSubagentDefinitionDefaults,
   MonoAgentSubagentModelChoice,
   MonoAgentSubagentsConfig,
 } from "../types.js";
@@ -39,8 +39,12 @@ export function readSubagentsConfig(
     return undefined;
   }
   const record = parsed;
-  const definitions = readSubagentDefinitions(record.definitions, cwd);
-  const models = readSubagentModels(record.models, definitions);
+  const container = readDefinitionsContainer(record.definitions);
+  const pending = readSubagentDefinitions(container?.profiles, cwd, container?.form ?? "array");
+  const models = readSubagentModels(record.models, pending);
+  const aliases = new Map((models ?? []).flatMap((choice) => choice.name === undefined ? [] : [[choice.name, choice.model] as const]));
+  const defaults = container?.defaults === undefined ? undefined : readDefinitionDefaults(container.defaults, aliases);
+  const definitions = pending?.map((entry) => resolveDefinition(entry, aliases, defaults));
   return {
     ...(record.providerRetryBudgetMs === undefined ? {} : { providerRetryBudgetMs: readSubagentInteger(record.providerRetryBudgetMs, "providerRetryBudgetMs", 0, 180_000) }),
     ...(record.enabled === undefined ? {} : { enabled: readSubagentBoolean(record.enabled, "enabled") }),
@@ -50,10 +54,32 @@ export function readSubagentsConfig(
     ...(record.commandTimeoutMs === undefined ? {} : { commandTimeoutMs: readSubagentInteger(record.commandTimeoutMs, "commandTimeoutMs", 1, Number.MAX_SAFE_INTEGER) }),
     ...(record.maxTurns === undefined ? {} : { maxTurns: readSubagentInteger(record.maxTurns, "maxTurns", 1, 400) }),
     ...(definitions === undefined ? {} : { definitions }),
+    ...(defaults === undefined ? {} : { definitionDefaults: defaults }),
     ...(models === undefined ? {} : { models }),
     ...(record.inline === undefined ? {} : { inline: readInlineSubagentsConfig(record.inline) }),
     ...(record.instances === undefined ? {} : { instances: readSubagentInstancesConfig(record.instances, cwd) }),
   };
+}
+
+/**
+ * `definitions` is either the original array of profiles or the opt-in object
+ * `{ defaults, profiles }`. The object form is deliberately not an array: every
+ * earlier reader requires an array here and refuses the whole file, so a
+ * shared tool, model or deny setting can never be silently dropped by an older
+ * loader.
+ */
+function readDefinitionsContainer(value: unknown): { readonly form: "array" | "object"; readonly profiles: readonly unknown[]; readonly defaults?: unknown } | undefined {
+  if (value === undefined) return undefined;
+  if (Array.isArray(value)) return { form: "array", profiles: value };
+  if (value === null || typeof value !== "object") {
+    throw invalidSubagents("definitions must be an array of profiles or an object with profiles and optional defaults.");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "defaults" && key !== "profiles") throw invalidSubagents(`definitions contains unknown field "${key}"; use defaults and profiles.`);
+  }
+  if (!Array.isArray(record.profiles)) throw invalidSubagents("definitions.profiles must be an array.");
+  return { form: "object", profiles: record.profiles, ...(record.defaults === undefined ? {} : { defaults: record.defaults }) };
 }
 
 function readSubagentInstancesConfig(value: unknown, cwd: string): NonNullable<MonoAgentSubagentsConfig["instances"]> {
@@ -80,7 +106,7 @@ function readSubagentInstancesConfig(value: unknown, cwd: string): NonNullable<M
 
 function readSubagentModels(
   value: unknown,
-  definitions: readonly MonoAgentSubagentConfig[] | undefined,
+  definitions: readonly { readonly name: string }[] | undefined,
 ): readonly MonoAgentSubagentModelChoice[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) throw invalidSubagents("models must be an array.");
@@ -144,18 +170,25 @@ function readInlineSubagentsConfig(value: unknown): MonoAgentInlineSubagentsConf
   };
 }
 
+type PendingDefinition = Omit<MonoAgentSubagentConfig, "model"> & {
+  /** String spelling, resolved after `models` so it may name a model choice. */
+  readonly modelText?: string;
+  /** Object `{model, context1M}` pins are always full references, never aliases. */
+  readonly modelObject?: boolean;
+  readonly path: string;
+};
+
 function readSubagentDefinitions(
-  value: unknown,
+  value: readonly unknown[] | undefined,
   cwd: string,
-): readonly MonoAgentSubagentConfig[] | undefined {
+  form: "array" | "object",
+): readonly PendingDefinition[] | undefined {
   if (value === undefined) {
     return undefined;
   }
-  if (!Array.isArray(value)) {
-    throw invalidSubagents("definitions must be an array.");
-  }
   const seen = new Set<string>();
   return value.map((entry, index) => {
+    const path = form === "array" ? `subagents.definitions[${index}]` : `subagents.definitions.profiles[${index}]`;
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
       throw invalidSubagents(`definition ${index + 1} must be an object.`);
     }
@@ -181,43 +214,117 @@ function readSubagentDefinitions(
     const allowedTools = readSubagentTools(record.allowedTools, subject, "allowedTools");
     const disallowedTools = readSubagentTools(record.disallowedTools, subject, "disallowedTools");
     const mcpServers = readSubagentTools(record.mcpServers, subject, "mcpServers");
-    // `"*"` would hand a subagent every built-in including shell and writes.
-    // Widening a helper's reach must be an explicit, enumerated decision.
-    if (allowedTools?.includes(ALLOW_ALL_TOOLS)) {
-      throw invalidSubagents(`definition "${name}" cannot use the ${ALLOW_ALL_TOOLS} wildcard; list the tools it needs.`);
-    }
-    if (allowedTools?.some((tool) => tool === "Agent" || tool === "AgentManage")) {
-      throw invalidSubagents(`definition "${name}" cannot allow Agent or AgentManage; subagents never spawn subagents or continue other instances.`);
-    }
+    rejectWideningTools(allowedTools, subject);
+    const modelText = record.model === undefined ? undefined : readModelSelection(record.model, `${path}.model`);
     return {
       name,
       description,
+      path,
       ...(hasPrompt ? { prompt: String(record.prompt).trim() } : {}),
       ...(hasPromptPath ? { promptPath: readPath(String(record.promptPath), cwd) } : {}),
-      ...(record.model === undefined ? {} : { model: parseSubagentModel(readModelSelection(record.model, `subagents.definitions[${index}].model`), name) }),
+      ...(modelText === undefined ? {} : { modelText, ...(typeof record.model === "string" ? {} : { modelObject: true }) }),
       ...(record.effort === undefined ? {} : {
-        effort: readChoice<EffortLevel>(String(record.effort), `subagents.definitions[${index}].effort`, EFFORT_LEVELS, "medium", invalidJson),
+        effort: readChoice<EffortLevel>(String(record.effort), `${path}.effort`, EFFORT_LEVELS, "medium", invalidJson),
       }),
       ...(allowedTools === undefined ? {} : { allowedTools }),
       ...(disallowedTools === undefined ? {} : { disallowedTools }),
       ...(mcpServers === undefined ? {} : { mcpServers }),
       ...(record.maxTurns === undefined ? {} : { maxTurns: readSubagentInteger(record.maxTurns, `definition "${name}" maxTurns`, 1, 400) }),
       ...(record.timeoutMs === undefined ? {} : { timeoutMs: readSubagentInteger(record.timeoutMs, `definition "${name}" timeoutMs`, 1_000, 14_400_000) }),
-    } satisfies MonoAgentSubagentConfig;
+    };
   });
 }
 
-function parseSubagentModel(value: unknown, name: string): MonoAgentConfig["runtime"]["model"] {
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw invalidSubagents(`definition "${name}" model must be a model reference string.`);
+// `"*"` would hand a subagent every built-in including shell and writes.
+// Widening a helper's reach must be an explicit, enumerated decision.
+function rejectWideningTools(allowedTools: readonly string[] | undefined, subject: string): void {
+  if (allowedTools?.includes(ALLOW_ALL_TOOLS)) {
+    throw invalidSubagents(`${subject} cannot use the ${ALLOW_ALL_TOOLS} wildcard; list the tools it needs.`);
   }
+  if (allowedTools?.some((tool) => tool === "Agent" || tool === "AgentManage")) {
+    throw invalidSubagents(`${subject} cannot allow Agent or AgentManage; subagents never spawn subagents or continue other instances.`);
+  }
+}
+
+/** Shared values for saved profiles only; authored and general-purpose helpers never read them. */
+function readDefinitionDefaults(value: unknown, aliases: ReadonlyMap<string, RuntimeModelReference>): MonoAgentSubagentDefinitionDefaults {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw invalidSubagents("definitions.defaults must be an object.");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!["model", "effort", "allowedTools", "disallowedTools", "mcpServers"].includes(key)) {
+      throw invalidSubagents(`definitions.defaults contains unknown field "${key}".`);
+    }
+  }
+  const subject = "definitions.defaults";
+  if (record.model !== undefined && typeof record.model !== "string") {
+    throw invalidSubagents("definitions.defaults model must be a model choice name or a model reference string.");
+  }
+  const allowedTools = readSubagentTools(record.allowedTools, subject, "allowedTools");
+  const disallowedTools = readSubagentTools(record.disallowedTools, subject, "disallowedTools");
+  const mcpServers = readSubagentTools(record.mcpServers, subject, "mcpServers");
+  rejectWideningTools(allowedTools, subject);
+  return {
+    ...(record.model === undefined ? {} : { model: resolveModelText(record.model as string, aliases, subject, false) }),
+    ...(record.effort === undefined ? {} : {
+      effort: readChoice<EffortLevel>(String(record.effort), "subagents.definitions.defaults.effort", EFFORT_LEVELS, "medium", invalidJson),
+    }),
+    ...(allowedTools === undefined ? {} : { allowedTools }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools }),
+    ...(mcpServers === undefined ? {} : { mcpServers }),
+  };
+}
+
+/**
+ * Own model, effort, tools and servers replace the shared value; blocked tools
+ * add up, so a profile can never drop a shared block. An explicit empty
+ * `allowedTools` keeps meaning the read-only default set.
+ */
+function resolveDefinition(
+  entry: PendingDefinition,
+  aliases: ReadonlyMap<string, RuntimeModelReference>,
+  defaults: MonoAgentSubagentDefinitionDefaults | undefined,
+): MonoAgentSubagentConfig {
+  const { modelText, modelObject, path: _path, ...rest } = entry;
+  const model = modelText === undefined ? defaults?.model : resolveModelText(modelText, aliases, `definition "${entry.name}"`, modelObject === true);
+  const effort = entry.effort ?? defaults?.effort;
+  const allowedTools = entry.allowedTools ?? defaults?.allowedTools;
+  const mcpServers = entry.mcpServers ?? defaults?.mcpServers;
+  const disallowedTools = entry.disallowedTools === undefined && defaults?.disallowedTools === undefined
+    ? undefined : [...new Set([...(defaults?.disallowedTools ?? []), ...(entry.disallowedTools ?? [])])];
+  const { effort: _effort, allowedTools: _allowed, disallowedTools: _denied, mcpServers: _servers, maxTurns, timeoutMs, ...identity } = rest;
+  return {
+    ...identity,
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+    ...(allowedTools === undefined ? {} : { allowedTools }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools }),
+    ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(maxTurns === undefined ? {} : { maxTurns }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  } satisfies MonoAgentSubagentConfig;
+}
+
+/**
+ * A colon-free string names a `subagents.models` choice; anything else is a
+ * full runtime reference. Model references always carry a colon, so the two
+ * never overlap. Object pins are references only.
+ */
+function resolveModelText(value: string, aliases: ReadonlyMap<string, RuntimeModelReference>, subject: string, objectForm: boolean): RuntimeModelReference {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw invalidSubagents(`${subject} model must be a model reference string.`);
+  }
+  const alias = !objectForm && !value.includes(":") ? aliases.get(value) : undefined;
+  if (alias !== undefined) return alias;
   try {
     return parseMonoRuntimeModelReference(value);
   } catch (error) {
     const reason = modelReferenceReason(error);
+    const choice = !objectForm && !value.includes(":") ? " or a subagents.models choice name" : "";
     throw new MonoAgentConfigError(
       "invalid_model_reference",
-      `subagents definition "${name}" model \`${modelReferenceEcho(value)}\` is not a valid runtime model reference: ${reason}`,
+      `subagents ${subject} model \`${modelReferenceEcho(value)}\` is not a valid runtime model reference${choice}: ${reason}`,
       { path: "subagents", reason },
     );
   }

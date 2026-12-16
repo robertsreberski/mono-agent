@@ -488,6 +488,8 @@ MonoAgentConfigError
 MonoAgentConfigJson
 MonoAgentMemoryEmbeddingsJson
 MonoAgentRuntimeFallbackJson
+MonoAgentSubagentDefinitionDefaultsJson
+MonoAgentSubagentDefinitionJson
 RENAMED_TOOL_NAMES
 assertNoRetiredMonoAgentConfig
 buildMonoAgentConfigView

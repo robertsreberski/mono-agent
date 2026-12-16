@@ -202,6 +202,15 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
     const definitions = subagents.definitions;
     if (Array.isArray(definitions)) {
       definitions.forEach((definition, index) => check(definition, `subagents.definitions[${index}]`, "definition"));
+    } else {
+      // The `{ defaults, profiles }` form: shared tools are profile policy too.
+      const container = jsonContainer(definitions);
+      if (container !== undefined) {
+        check(container.defaults, "subagents.definitions.defaults", "definition");
+        if (Array.isArray(container.profiles)) {
+          container.profiles.forEach((definition, index) => check(definition, `subagents.definitions.profiles[${index}]`, "definition"));
+        }
+      }
     }
   }
   return { history, renamed };

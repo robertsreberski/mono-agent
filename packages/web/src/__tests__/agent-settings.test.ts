@@ -519,3 +519,113 @@ it("forwards folder negotiation at both hops and binds it to compound restore sc
     expect(restore).toHaveBeenLastCalledWith("atlas", expect.any(String), confirm.receipt, 2, claim ? ["webhook", "trigger-folders"] : ["webhook"]);
   }
 });
+
+it("advertises Helpers apart from the groups older consoles read and fingerprints it", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const claim = { version: 2, groups: ["delegation", "tools", "helpers"] };
+  const service = await WebService.create({ stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [discovered()],
+    fetchImpl: async () => Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: claim } }) });
+  try {
+    await service.refreshAgents();
+    const summary = service.patchAgent("agent-one", { pinned: false });
+    expect(summary.agentSettingsV2Groups).toEqual(["delegation", "tools"]);
+    expect(summary.agentSettingsV2Helpers).toBe(true);
+  } finally { await service.stop(); }
+});
+
+it("negotiates Helpers per browser request at both Web hops and scopes restore", async () => {
+  const { registerAgentSettingsRoutes } = await import("../agent-settings-routes.js");
+  const { SETTINGS_V2_HELPERS_HEADER: header, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("@mono-agent/channel-operator/client");
+  const common = { process: processIdentity, version: 2, revision: "a".repeat(64) };
+  const background = { support: "supported", defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
+  const snapshot = (group: string) => ({ ...common, group, undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })), ...(group === "helpers" ? { background } : {}) });
+  const preview = { ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] };
+  let expectedHeader: string | null = "1";
+  const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    expect(new Headers(init?.headers).get(header)).toBe(expectedHeader);
+    return Response.json(init?.method === "GET" ? snapshot(String(input).split("/").at(-1)!) : preview);
+  });
+  const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl });
+  const settingsV2 = vi.fn((_source: string, ...call: import("../operator-client.js").SettingsV2Call) => client.settingsV2(...call));
+  const restoreReview = vi.fn(async () => ({ status: "ready", version: 2, receipt: "b".repeat(64), effects: [] }));
+  const handlers = new Map<string, Function[]>();
+  const app = { get: (path: string, ...steps: Function[]) => handlers.set(path, steps), post: (path: string, ...steps: Function[]) => handlers.set(path, steps), use: vi.fn() };
+  registerAgentSettingsRoutes(app as unknown as import("express").Express, { settingsV2, managedSettingsRestoreReviewV2: restoreReview, managedSettingsRestore: vi.fn() } as unknown as WebService, new Set(), () => undefined);
+  async function request(route: string, group: string, claim: boolean, body?: unknown) {
+    const req = { params: { id: "atlas", group, operationId: "12345678-1234-4234-8234-123456789012" }, method: body === undefined ? "GET" : "POST", body,
+      get: (name: string) => claim && name === header ? "1" : undefined };
+    const steps = handlers.get(`/api/v1/agents/:id/agent-settings/v2/${route}`)!;
+    const [vary, handle] = body === undefined ? steps.slice(-2) : steps.slice(-3, -1);
+    const res = { type: vi.fn().mockReturnThis(), vary: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn(), json: vi.fn() };
+    const output = new Promise<unknown>((resolve) => {
+      res.send.mockImplementation((text: string) => resolve(JSON.parse(text)));
+      res.json.mockImplementation((error: unknown) => resolve(error));
+      vary!(req, res, () => handle!(req, res));
+    });
+    expect(res.vary).toHaveBeenCalledWith(header);
+    return await output;
+  }
+  // A cached earlier bundle never reads Helpers, and its delegation reads go out without the header.
+  expect(await request(":group", "helpers", false)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expectedHeader = null;
+  expect(await request(":group", "delegation", false)).toMatchObject({ group: "delegation" });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation");
+  expectedHeader = "1";
+  expect(await request(":group", "helpers", true)).toMatchObject({ group: "helpers", background: { support: "supported" } });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "helpers", false, true);
+  const edit = { ...common, groups: ["delegation", "helpers"], intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.enabled", value: true }] } };
+  expect(await request("preview", "", false, edit)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expectedHeader = null;
+  await request("preview", "", false, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["delegation"] }));
+  expectedHeader = "1";
+  await request("preview", "", true, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["delegation", "helpers"] }), false, true);
+  await request("operations/:operationId/restore-preview", "", false, { groups: ["delegation", "helpers"] });
+  expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["delegation"]);
+  await request("operations/:operationId/restore-preview", "", true, { groups: ["delegation", "helpers"] });
+  expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["delegation", "helpers"]);
+});
+
+it("forwards the Helpers header through the real server and service only for a browser that sent it", async () => {
+  const root = await temporaryRoot(); roots.push(root);
+  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header } = await import("@mono-agent/channel-operator/client");
+  const revision = "f".repeat(64);
+  const background = { support: "supported", defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
+  const bodies: unknown[] = [];
+  const forward = vi.fn(async (url: string, _negotiated: string | null) => {
+    const group = ["delegation", "helpers"].find((item) => url.endsWith(`/${item}`));
+    return group === undefined ? Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] })
+      : Response.json({ version: 2, process: processIdentity, revision, group, undo: "requires-v2-review",
+        fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })),
+        ...(group === "helpers" ? { background } : {}), peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
+  });
+  const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+    discoverImpl: async () => [discovered()], fetchImpl: async (url, init) => String(url).endsWith("/info")
+      ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: { version: 2, groups: ["delegation", "tools", "helpers"] } } })
+      : (init?.body === undefined ? undefined : bodies.push(JSON.parse(String(init.body))), forward(String(url), new Headers(init?.headers).get(header))) });
+  try {
+    const origin = new URL(web.url).origin, base = `${web.url}api/v1/agents/agent-one/agent-settings/v2`;
+    const get = (group: string, negotiated: boolean) => fetch(`${base}/${group}`, { headers: { Origin: origin, ...(negotiated ? { [header]: "1" } : {}) } });
+    const post = (body: unknown, negotiated: boolean) => fetch(`${base}/preview`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...(negotiated ? { [header]: "1" } : {}) }, body: JSON.stringify(body) });
+    const hidden = await get("helpers", false);
+    expect(hidden.status).toBe(501);
+    expect(hidden.headers.get("vary")).toContain(header);
+    expect(forward).not.toHaveBeenCalled();
+    const read = await get("helpers", true);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ group: "helpers", background: { support: "supported", loaded: { state: "unknown" } } });
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/helpers$/u), "1");
+    expect((await get("delegation", false)).status).toBe(200);
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/delegation$/u), null);
+    const edit = { version: 2, process: processIdentity, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.enabled", value: true }] } };
+    const calls = forward.mock.calls.length;
+    expect((await post(edit, false)).status).toBe(501);
+    expect(forward.mock.calls.length).toBe(calls);
+    expect((await post({ ...edit, groups: ["delegation", "helpers", "telegram"] }, true)).status).toBe(200);
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/preview$/u), "1");
+    // An agent claiming Helpers but no channel group still receives the review scope, intersected with its claim.
+    expect(bodies.at(-1)).toMatchObject({ groups: ["delegation", "helpers"] });
+  } finally { await web.stop(); }
+});

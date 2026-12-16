@@ -1,0 +1,316 @@
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Group, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
+import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
+import { probes } from "./settings-probe-recorder.js";
+import { trustedTestScratch } from "./trusted-test-scratch.js";
+import { buildProviderModelCatalog } from "../providers/provider-model-catalog.js";
+import { configuredRuntimeModels } from "../composition/runtime-routes.js";
+import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
+import { loadProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
+import { createAgentSettingsService } from "../setup/agent-settings.js";
+import { helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "../setup/settings-helpers.js";
+import { loadedBackground } from "../host/app-controller-channels.js";
+
+const roots: string[] = [];
+afterEach(async () => {
+  expect(probes.splice(0)).toEqual([]);
+  await Promise.all(roots.splice(0).map((cwd) => rm(cwd, { force: true, recursive: true })));
+});
+const model = "openai-codex:gpt-6.1-terra";
+const HELPERS: readonly SettingsV2Group[] = ["delegation", "tools", "sandbox", "helpers"];
+const profile = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: `${name} work.`, prompt: "Work carefully.", ...extra });
+
+type Inspect = typeof inspectEffectiveSandboxBoundary;
+async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackground, inspect: Inspect = inspectEffectiveSandboxBoundary, base: Record<string, unknown> = { tools: { allowedTools: ["*"] } }, policy: Record<string, unknown> = {}) {
+  const cwd = trustedTestScratch(".helpers-settings-"); roots.push(cwd);
+  const configPath = join(cwd, "mono-agent.config.json");
+  const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, ...base, ...extra };
+  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  await writeFile(join(cwd, "IDENTITY.md"), "# Atlas\n", { mode: 0o600 });
+  const resolved = resolveJsonMonoAgentConfig({ cwd, json: config });
+  const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(resolved.runtime), providers: resolveConfiguredProviders(resolved).entries });
+  const service = createAgentSettingsService({ cwd, configPath, env: { HOME: cwd, PATH: cwd }, loaded: resolved, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
+    ...(loaded === undefined ? {} : { readBackground: () => loaded }),
+    log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspect, ...policy } });
+  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[]) => {
+    const { version, process, revision } = await service.v2.read("delegation");
+    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }));
+  };
+  const edit = (edits: readonly SettingsV2Edit[], groups: readonly SettingsV2Group[] | undefined = HELPERS) => review({ kind: "edit", basic: [], edits }, groups);
+  const save = async (plan: SettingsV2Preview) => {
+    if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
+    return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
+  };
+  const file = async () => JSON.parse(await readFile(configPath, "utf8")) as Record<string, any>;
+  const original = await readFile(configPath, "utf8");
+  const text = () => readFile(configPath, "utf8");
+  return { service, review, edit, save, file, cwd, original, text, configPath };
+}
+
+const objectForm = { enabled: true, models: [{ name: "fable", model }], definitions: { defaults: { model: "fable", allowedTools: ["Read", "Bash"] }, profiles: [profile("reviewer", { maxTurns: 30 })] } };
+
+it("projects saved and loaded background facts separately, without paths or probes", async () => {
+  const f = await fixture({ processJobs: { enabled: true, maxActivePerConversation: 6, maxRuntimeMs: 1_800_000 } }, { state: "off", enabled: false, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false });
+  const helpers = parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true }));
+  expect(helpers.background).toEqual({
+    support: "supported",
+    saved: { enabled: true, maxActivePerConversation: 6, maxConcurrent: 8, unprotectedState: false, maxRuntimeMs: 1_800_000, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 },
+    protection: { required: true, retainedRoots: 0 },
+    defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 },
+    // Saved is not loaded: this process still runs without background work.
+    loaded: { state: "off", enabled: false, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false },
+  });
+  expect(JSON.stringify(helpers)).not.toContain(f.cwd);
+  const unknown = await fixture();
+  expect(parseSettingsV2Snapshot(await unknown.service.v2.read("helpers", { helpers: true })).background).toMatchObject({ saved: { enabled: false }, loaded: { state: "unknown" } });
+});
+
+it("hides profile semantics from callers that did not negotiate Helpers and keeps unrelated edits", async () => {
+  const f = await fixture({ subagents: objectForm });
+  const old = parseSettingsV2Snapshot(await f.service.v2.read("delegation"));
+  for (const id of ["subagents.definitions", "subagents.models"] as const) {
+    expect(old.fields.find((field) => field.id === id)).toEqual({ id, saved: { state: "invalid" }, unavailable: { code: "opaque-value" } });
+  }
+  const capable = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true }));
+  expect(capable.fields.find((field) => field.id === "subagents.definitions")?.saved).toMatchObject({ state: "value", value: [{ cells: { name: "reviewer" } }] });
+  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [] }], ["delegation"])).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "subagents.definitions" }] });
+  expect(await f.edit([{ kind: "set", field: "subagents.maxTurns", value: 50 }], ["delegation"])).toMatchObject({ kind: "ready" });
+  await expect(f.edit([{ kind: "set", field: "processJobs.enabled", value: true }], ["delegation"])).rejects.toMatchObject({ code: "agent_settings_unsupported" });
+});
+
+it("refuses activation by an earlier caller when the file uses Helpers semantics, but not by a capable one", async () => {
+  const disabled = { ...objectForm, enabled: false };
+  for (const subagents of [disabled, { enabled: false, models: [{ name: "fable", model }], definitions: [profile("reviewer", { model: "fable" })] }]) {
+    const f = await fixture({ subagents });
+    expect(await f.review({ kind: "subagents-enable" }, ["delegation", "tools"])).toMatchObject({ kind: "blocked", issues: [{ code: "inapplicable", field: "subagents.enabled" }] });
+    expect(await f.review({ kind: "subagents-enable" }, HELPERS)).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  }
+  const plain = await fixture({ subagents: { enabled: false, definitions: [profile("reviewer")] } });
+  expect(await plain.review({ kind: "subagents-enable" }, ["delegation", "tools"])).toMatchObject({ kind: "ready" });
+});
+
+it("opts into shared defaults explicitly, keeps rows and unknown keys, and returns to the array", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer", { maxTurns: 30 })] } });
+  expect(await f.edit([{ kind: "set", field: "subagents.maxTurns", value: 50 }])).toMatchObject({ kind: "ready" });
+  const widen = await f.edit([{ kind: "set", field: "subagents.definitions.defaults.allowedTools", value: ["Read", "Bash"] }]);
+  expect(widen).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]),
+    changes: [{ field: "subagents.definitions.defaults.allowedTools", before: { state: "unset" }, after: { state: "value", value: ["Read", "Bash"] } }] });
+  await f.save(widen);
+  expect((await f.file()).subagents.definitions).toEqual({ defaults: { allowedTools: ["Read", "Bash"] }, profiles: [profile("reviewer", { maxTurns: 30 })] });
+  // Logical rows edit `profiles` and keep the object form.
+  const rows = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true })).fields.find((field) => field.id === "subagents.definitions")!.saved;
+  const handle = rows.state === "value" && Array.isArray(rows.value) ? (rows.value[0] as { handle: string }).handle : "";
+  await f.save(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { description: "Reviews a diff." } }, { cells: profile("researcher") }] }]));
+  expect((await f.file()).subagents.definitions).toEqual({ defaults: { allowedTools: ["Read", "Bash"] },
+    profiles: [profile("reviewer", { maxTurns: 30, description: "Reviews a diff." }), profile("researcher")] });
+  await f.save(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.allowedTools" }]));
+  expect((await f.file()).subagents.definitions).toEqual([profile("reviewer", { maxTurns: 30, description: "Reviews a diff." }), profile("researcher")]);
+});
+
+it("checks a changed shared model against the loaded catalog", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  expect(await f.edit([{ kind: "set", field: "subagents.definitions.defaults.model", value: "anthropic:claude-unlisted-9" }]))
+    .toMatchObject({ kind: "blocked", issues: [{ code: "model-unavailable", field: "subagents.definitions.defaults.model" }] });
+  expect(await f.edit([{ kind: "set", field: "subagents.definitions.defaults.model", value: model }])).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-model-changed" }]) });
+});
+
+it("refuses widening shared grants at the field", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  for (const tool of ["*", "Agent", "AgentManage"]) {
+    expect(await f.edit([{ kind: "set", field: "subagents.definitions.defaults.allowedTools", value: ["Read", tool] }]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "subagents.definitions.defaults.allowedTools" }] });
+  }
+});
+
+it("types only the shared ProcessJobs keys, discloses shared effects and bounds the caps", async () => {
+  const f = await fixture({ subagents: { enabled: true } });
+  const enable = await f.edit([{ kind: "set", field: "processJobs.enabled", value: true }, { kind: "set", field: "processJobs.maxActivePerConversation", value: 8 }]);
+  expect(enable).toMatchObject({ kind: "ready" });
+  expect(enable.effects).toEqual(expect.arrayContaining([{ code: "background-enabled", channel: "helpers" }, { code: "background-protection-required", channel: "helpers" }]));
+  await f.save(enable);
+  expect((await f.file()).processJobs).toEqual({ enabled: true, maxActivePerConversation: 8 });
+  expect(await f.edit([{ kind: "set", field: "processJobs.maxConcurrent", value: 12 }])).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "background-capacity-expanded", channel: "helpers" }]) });
+  for (const [field, value] of [["processJobs.maxActivePerConversation", 9], ["processJobs.maxConcurrent", 33]] as const) {
+    expect(await f.edit([{ kind: "set", field, value }])).toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field }] });
+  }
+  // Undo needs Helpers in scope; with it, the inverse is fully disclosed.
+  expect(await f.review({ kind: "undo" }, ["delegation"])).toMatchObject({ kind: "blocked", issues: [{ code: "undo-unavailable" }] });
+  expect(await f.review({ kind: "undo" }, HELPERS)).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "background-disabled", channel: "helpers" }]) });
+  const disable = await f.edit([{ kind: "unset", field: "processJobs.enabled" }, { kind: "unset", field: "processJobs.maxActivePerConversation" }]);
+  await f.save(disable);
+  expect((await f.file())).not.toHaveProperty("processJobs");
+});
+
+it("never lets a console inverse change the trusted-host gate and gates hidden ProcessJobs or profile semantics", () => {
+  const plain = { subagents: { enabled: true, definitions: [profile("a")] } };
+  expect(helpersInverseRefused({ processJobs: { enabled: true } }, { processJobs: { enabled: true, unsafeAllowUnprotectedState: true } }, true)).toBe(true);
+  expect(helpersInverseRefused({ processJobs: { enabled: true, unsafeAllowUnprotectedState: true } }, { processJobs: { enabled: true } }, true)).toBe(true);
+  expect(helpersInverseRefused({ processJobs: { enabled: true } }, {}, false)).toBe(true);
+  expect(helpersInverseRefused({ processJobs: { enabled: true } }, {}, true)).toBe(false);
+  expect(helpersInverseRefused({ subagents: objectForm }, { subagents: { ...objectForm, enabled: false } }, false)).toBe(true);
+  expect(helpersInverseRefused({ subagents: objectForm, runtime: { maxTurns: 2 } }, { subagents: objectForm }, false)).toBe(false);
+  expect(helpersInverseRefused(plain, { subagents: { ...plain.subagents, enabled: false } }, false)).toBe(false);
+  expect(usesHelperSemantics(plain)).toBe(false);
+  expect(usesHelperSemantics({ subagents: { definitions: [profile("a", { model: "fable" })] } })).toBe(true);
+  expect(usesHelperSemantics({ subagents: { definitions: [profile("a", { model: { model: "fable" } })] } })).toBe(false);
+});
+
+it("reads loaded background state from startup state only, never as off when unproven", () => {
+  const settings = { enabled: true, maxActivePerConversation: 6, maxConcurrent: 8, unsafeAllowUnprotectedState: false } as never;
+  const posture = { suppressSyntheticSandbox: false } as never;
+  expect(loadedBackground({ preparedProcessJobs: undefined, processJobsService: undefined, processJobsDegradation: undefined })).toEqual({ state: "unknown" });
+  expect(loadedBackground({ preparedProcessJobs: undefined, processJobsService: undefined, processJobsDegradation: { stateDir: "x", reason: "y" } })).toEqual({ state: "degraded" });
+  const prepared = { settings, protectionPosture: posture };
+  expect(loadedBackground({ preparedProcessJobs: prepared, processJobsService: undefined, processJobsDegradation: undefined })).toMatchObject({ state: "unknown", maxActivePerConversation: 6 });
+  expect(loadedBackground({ preparedProcessJobs: prepared, processJobsService: { health: { state: "degraded" } } as never, processJobsDegradation: undefined })).toMatchObject({ state: "degraded" });
+  expect(loadedBackground({ preparedProcessJobs: prepared, processJobsService: { health: { state: "ok" } } as never, processJobsDegradation: undefined })).toMatchObject({ state: "running", enabled: true });
+  expect(loadedBackground({ preparedProcessJobs: { settings: { ...(settings as object), enabled: false } as never, protectionPosture: posture }, processJobsService: undefined, processJobsDegradation: undefined })).toMatchObject({ state: "off" });
+});
+
+it("checks the shared grant field exactly: blocking Agent or AgentManage for profiles is allowed", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  const deny = await f.edit([{ kind: "set", field: "subagents.definitions.defaults.disallowedTools", value: ["Agent", "AgentManage", "Bash"] }]);
+  expect(deny).toMatchObject({ kind: "ready" });
+  await f.save(deny);
+  expect((await f.file()).subagents.definitions).toEqual({ defaults: { disallowedTools: ["Agent", "AgentManage", "Bash"] }, profiles: [profile("reviewer")] });
+  expect(await f.edit([{ kind: "set", field: "subagents.definitions.defaults.allowedTools", value: ["Read", "AgentManage"] }]))
+    .toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "subagents.definitions.defaults.allowedTools" }] });
+});
+
+// The edits the console's background setup drafts (see the webapp's
+// subagents-model): only what differs from the effective value.
+const setup8x4h = [
+  { kind: "set", field: "subagents.enabled", value: true },
+  { kind: "set", field: "subagents.maxConcurrent", value: 8 },
+  { kind: "set", field: "processJobs.enabled", value: true },
+  { kind: "set", field: "processJobs.maxActivePerConversation", value: 8 },
+] as const satisfies readonly SettingsV2Edit[];
+
+it("applies the background setup to a fresh agent, discloses every shared effect and undoes the combination exactly", async () => {
+  const f = await fixture();
+  const plan = await f.edit(setup8x4h);
+  expect(plan).toMatchObject({ kind: "ready" });
+  expect(plan.effects).toEqual(expect.arrayContaining([{ code: "delegation-expanded" }, { code: "background-enabled", channel: "helpers" },
+    { code: "background-protection-required", channel: "helpers" }]));
+  expect(plan.effects).not.toContainEqual({ code: "background-unprotected-state", channel: "helpers" });
+  await f.save(plan);
+  const saved = await f.file();
+  expect(saved.subagents).toEqual({ enabled: true, maxConcurrent: 8 });
+  expect(saved.processJobs).toEqual({ enabled: true, maxActivePerConversation: 8 });
+  expect(() => resolveJsonMonoAgentConfig({ cwd: f.cwd, json: saved })).not.toThrow();
+  // Saved is not loaded: without a startup readback the running state stays unknown.
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true })).background).toMatchObject({ saved: { enabled: true, maxActivePerConversation: 8 }, protection: { required: true }, loaded: { state: "unknown" } });
+  // Undo of the combined save is refused without Helpers, and restores the exact file with it.
+  expect(await f.review({ kind: "undo" }, ["delegation", "tools"])).toMatchObject({ kind: "blocked", issues: [{ code: "undo-unavailable" }] });
+  const undo = await f.review({ kind: "undo" }, HELPERS);
+  expect(undo).toMatchObject({ kind: "ready" });
+  expect(undo.effects).toEqual(expect.arrayContaining([{ code: "background-disabled", channel: "helpers" }]));
+  await f.save(undo);
+  expect(await f.text()).toBe(f.original);
+});
+
+it("applies the background setup to a restrictive agent by appending the delegation tools, never removing a deny", async () => {
+  const f = await fixture({ subagents: { enabled: false, maxPerTurn: 2 } }, undefined, inspectEffectiveSandboxBoundary,
+    { tools: { allowedTools: ["Read", "Grep"], disallowedTools: ["Bash"] }, sandbox: { mode: "native", network: { mode: "none" } } });
+  const plan = await f.edit([...setup8x4h, { kind: "set", field: "tools.allowedTools", value: ["Read", "Grep", "Agent", "AgentManage"] }]);
+  expect(plan).toMatchObject({ kind: "ready" });
+  expect(plan.effects).toEqual(expect.arrayContaining([{ code: "tools-expanded" }, { code: "background-enabled", channel: "helpers" }]));
+  // Configured native protection now also guards the job storage: disclosed, not assumed.
+  expect(plan.effects).toContainEqual({ code: "background-protection-required", channel: "helpers" });
+  await f.save(plan);
+  const saved = await f.file();
+  expect(saved.tools).toEqual({ allowedTools: ["Read", "Grep", "Agent", "AgentManage"], disallowedTools: ["Bash"] });
+  // The low start budget is the user's own setting: setup never changes it.
+  expect(saved.subagents).toEqual({ enabled: true, maxPerTurn: 2, maxConcurrent: 8 });
+  const resolved = resolveJsonMonoAgentConfig({ cwd: f.cwd, json: saved });
+  expect(resolved.subagents?.maxPerTurn).toBe(2);
+});
+
+const boundary = (patch: Partial<Awaited<ReturnType<Inspect>>>): Inspect => async (config, input) => ({ ...await inspectEffectiveSandboxBoundary(config, input), ...patch });
+
+it("reports a failed root registry as blocked protection, never as removed", async () => {
+  const f = await fixture({ subagents: { enabled: true } }, { state: "degraded" }, boundary({ blocked: true, processJobsRequired: true, retainedRootCount: 0 }));
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true })).background)
+    .toMatchObject({ support: "supported", protection: { required: true, retainedRoots: 0, blocked: true }, loaded: { state: "degraded" } });
+  const plan = await f.edit([{ kind: "set", field: "processJobs.enabled", value: true }]);
+  expect(plan.effects).toContainEqual({ code: "background-enabled", channel: "helpers" });
+  expect(plan.effects).not.toContainEqual({ code: "background-protection-removed", channel: "helpers" });
+});
+
+it("never claims a working sandbox engine: protection is required but unprobed, with a missing engine or not", async () => {
+  // Nothing in inspection or Review starts the engine; afterEach asserts no child process ran.
+  const f = await fixture({ subagents: { enabled: true }, processJobs: { enabled: true } }, { state: "running", enabled: true, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false });
+  const read = parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true }));
+  expect(read.background?.protection).toEqual({ required: true, retainedRoots: 0 });
+  expect(Object.keys(read.background ?? {}).sort()).toEqual(["caps", "defaults", "loaded", "protection", "saved", "support"]);
+  const off = await fixture({ subagents: { enabled: true } });
+  const plan = await off.edit([{ kind: "set", field: "processJobs.enabled", value: true }]);
+  expect(plan.effects).toContainEqual({ code: "background-protection-required", channel: "helpers" });
+});
+
+it("keeps the trusted-host posture JSON-only: disabling before first start is refused, retained roots keep it disclosed", async () => {
+  const unsafe = { sandbox: { mode: "off" }, processJobs: { enabled: true, unsafeAllowUnprotectedState: true } };
+  const fresh = await fixture({ subagents: { enabled: true }, ...unsafe });
+  expect(parseSettingsV2Snapshot(await fresh.service.v2.read("helpers", { helpers: true })).background)
+    .toMatchObject({ saved: { enabled: true, unprotectedState: true }, protection: { required: false, retainedRoots: 0 } });
+  // No roots were ever retained: the gate alone, with jobs off, is an invalid file, and Review says so.
+  expect(await fresh.edit([{ kind: "set", field: "processJobs.enabled", value: false }])).toMatchObject({ kind: "blocked" });
+  expect(await fresh.edit([{ kind: "set", field: "processJobs.enabled", value: false }])).toMatchObject({ issues: [{ code: "candidate-invalid" }] });
+  // Roots retained from earlier runs stay unprotected under the gate; the read discloses both facts.
+  const retained = await fixture({ subagents: { enabled: true }, ...unsafe }, undefined, boundary({ retainedRootCount: 2 }));
+  expect(parseSettingsV2Snapshot(await retained.service.v2.read("helpers", { helpers: true })).background)
+    .toMatchObject({ saved: { unprotectedState: true }, protection: { required: false, retainedRoots: 2 } });
+  // The gate has no field: a crafted edit naming it fails before Review.
+  await expect(retained.edit([{ kind: "set", field: "processJobs.unsafeAllowUnprotectedState" as never, value: false }])).rejects.toBeDefined();
+});
+
+it("separates a save from what the running agent loaded", async () => {
+  const f = await fixture({ subagents: { enabled: true } }, { state: "off", enabled: false, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false });
+  await f.save(await f.edit([{ kind: "set", field: "processJobs.enabled", value: true }, { kind: "set", field: "processJobs.maxConcurrent", value: 12 }]));
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true })).background).toMatchObject({
+    saved: { enabled: true, maxConcurrent: 12 }, loaded: { state: "off", enabled: false, maxConcurrent: 8 } });
+});
+
+it("keeps the running sandbox read on what this process loaded after a Save-only background change", async () => {
+  // The running process started with jobs off, native protection and host fallback, and no engine.
+  const sandbox = { mode: "native", fallback: "unsafe-host-process", unsafeAllowHostProcess: true, network: { mode: "none" } };
+  const startup = await loadProcessJobsSettings({ cwd: process.cwd(), configPath: join(process.cwd(), "absent.config.json") });
+  const f = await fixture({ subagents: { enabled: true }, sandbox }, undefined, inspectEffectiveSandboxBoundary, { tools: { allowedTools: ["*"] } },
+    { loadedSandbox: () => ({ engineAvailable: false }), loadedProcessJobs: () => startup });
+  const before = parseSettingsV2Snapshot(await f.service.v2.read("sandbox")).sandbox;
+  expect(before).toMatchObject({ effective: "unsafe-host-process" });
+  await f.save(await f.edit([{ kind: "set", field: "processJobs.enabled", value: true }]));
+  // Saved, not loaded: the running fallback is still the host, not a fail-closed job sandbox.
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("sandbox")).sandbox).toMatchObject({ effective: "unsafe-host-process" });
+  // The saved facts still show the new requirement.
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("helpers", { helpers: true })).background).toMatchObject({ saved: { enabled: true }, protection: { required: true } });
+});
+
+it("refuses an earlier console that would introduce a model choice name, enabled or not", async () => {
+  for (const enabled of [true, false]) {
+    const f = await fixture({ subagents: { enabled, models: [{ name: "fable", model }], definitions: [profile("reviewer", { model })] } });
+    const rows = parseSettingsV2Snapshot(await f.service.v2.read("delegation")).fields.find((field) => field.id === "subagents.definitions")!.saved;
+    const handle = rows.state === "value" && Array.isArray(rows.value) ? (rows.value[0] as { handle: string }).handle : "";
+    expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { model: "fable" } }] }], ["delegation", "tools"]))
+      .toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "subagents.definitions" }] });
+    // A console with Helpers may write it.
+    expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { model: "fable" } }] }])).toMatchObject({ kind: "ready" });
+  }
+});
+
+it("discloses restored skill access when a shared ReadSkill block is removed, forward and as Undo", async () => {
+  const f = await fixture({ context: { identityPath: "IDENTITY.md", skillsRoot: "skills", skillDisclosure: "index" }, subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  const block = await f.edit([{ kind: "set", field: "subagents.definitions.defaults.disallowedTools", value: ["ReadSkill"] }]);
+  expect(block.effects ?? []).not.toContainEqual({ code: "delegation-expanded" });
+  await f.save(block);
+  const undo = await f.review({ kind: "undo" }, HELPERS);
+  expect(undo).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  expect(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.disallowedTools" }])).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+  // The legacy spelling counts the same.
+  await f.save(undo);
+  const legacy = await f.edit([{ kind: "set", field: "subagents.definitions.defaults.disallowedTools", value: ["read_skill"] }]);
+  await f.save(legacy);
+  expect(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.disallowedTools" }])).toMatchObject({ effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+});

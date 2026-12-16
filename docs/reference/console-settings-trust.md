@@ -85,5 +85,15 @@ or re-attest the referenced files. MCP pickers use the running agent's loaded
 inventory when available; other edits do not depend on that inventory. Managed
 restart still checks its durable startup inputs and freezes their exact bytes.
 
+Background work settings (Settings → Subagents) are reviewed from the saved
+file's actual protection before and after the change, including storage kept
+from earlier runs. Review says when native protection becomes required for job
+storage, when it is removed, and when the JSON-only trusted-host posture comes
+into force. It reports the number of retained storage folders, never their
+paths, and never starts or probes the sandbox engine. An agent or console that
+doesn't offer these settings can't read or change them: its Undo or managed
+restore of a change that touches them is refused, and no console path writes
+or restores `processJobs.unsafeAllowUnprotectedState`.
+
 For the edit and recovery workflow, see [Reviewing delegation, tools, and
 sandbox settings](/observability/web-console/#reviewing-delegation-tools-and-sandbox-settings).

@@ -153,12 +153,7 @@ beforeAll(async () => {
     render(<CapabilityBrowserPreview width={1440} editable settingsGroups={["delegation", "tools", "sandbox"]} />);
     await screen.findByText("What Atlas can do and how it is configured.");
     const helpers = show("subagents", "delegation-background");
-    fireEvent.click(await helpers.findByRole("button", { name: "researcher" }));
-    const picker = helpers.getAllByRole("button", { name: "Model" })[0]!;
-    await userEvent.click(picker);
-    (await screen.findByRole("combobox", { name: "Search models" })).focus();
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "false"));
+    await helpers.findByRole("link", { name: "Open Subagents" });
   } finally {
     cleanup();
     vi.restoreAllMocks();
@@ -220,91 +215,11 @@ it.each([[1440, "light", 900], [390, "light", 900], [1440, "dark", 900], [390, "
   vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
   render(<CapabilityBrowserPreview width={width} editable settingsGroups={["delegation", "tools", "sandbox"]} />);
   await screen.findByText("What Atlas can do and how it is configured.");
+  // Profiles, model choices and limits moved to Settings → Subagents
+  // (SubagentsSettings.browser.test.tsx); Capabilities summarizes and links there.
   const helpers = show("subagents", "delegation-background");
-  fireEvent.click(await helpers.findByRole("button", { name: "researcher" }));
-  const prompt = helpers.getByLabelText("Inline prompt");
-  expect(prompt).toHaveValue("");
-  fireEvent.change(prompt, { target: { value: "界".repeat(2_736) } });
-  expect(prompt).toHaveValue("");
-  const picker = helpers.getAllByRole("button", { name: "Model" })[0]!;
-  expect(picker).toHaveTextContent("Atlas Fast");
-  await userEvent.click(picker);
-  await userEvent.click(await screen.findByText("Atlas Mini"));
-  await waitFor(() => expect(picker).toHaveTextContent("Atlas Mini"));
-  await userEvent.click(await screen.findByText("Atlas Fast", { selector: ".model-selector__item-name" }));
-  await waitFor(() => expect(picker).toHaveTextContent("Atlas Fast"));
-  // The portal's initial-focus handoff is asynchronous. Dispatch Escape from
-  // inside it, not from whichever element happened to be focused this frame.
-  const search = await screen.findByRole("combobox", { name: "Search models" });
-  search.focus();
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "false"));
-  expect(helpers.getAllByRole("button", { name: "Model" })[1]).toHaveTextContent("grove:fast");
-  expect(helpers.getByRole("checkbox", { name: /Delegation/ })).toBeChecked();
-  const limits = helpers.getByText("Limits");
-  fireEvent.click(limits);
-  expect(helpers.getByRole("combobox", { name: "Helper timeout unit" })).toHaveValue("hours");
-  const timeout = helpers.getByLabelText("Helper timeout");
-  expect(timeout).toHaveAttribute("placeholder", "4");
-  const max = helpers.getByRole("spinbutton", { name: "Concurrent helpers" });
-  for (const invalid of ["-1", "1.5"]) {
-    fireEvent.change(max, { target: { value: invalid } });
-    expect(max).toHaveValue(null);
-  }
-  fireEvent.change(helpers.getByRole("combobox", { name: "Helper timeout unit" }), { target: { value: "minutes" } });
-  expect(timeout).toHaveAttribute("placeholder", "240");
-  fireEvent.change(timeout, { target: { value: "2.5" } });
-  fireEvent.blur(timeout);
-  expect(timeout).toHaveValue("2.5");
-  fireEvent.click(helpers.getByRole("button", { name: "Use default for Helper timeout" }));
-  expect(timeout).toHaveValue("");
-  fireEvent.click(helpers.getByText("Inline helpers", { selector: "summary" }));
-  const inline = helpers.getByRole("checkbox", { name: /Inline helpers/ });
-  expect(inline).toBePartiallyChecked();
-  fireEvent.click(inline);
-  expect(inline).toBeChecked();
-  fireEvent.click(helpers.getByRole("button", { name: "Use default for Inline helpers" }));
-  expect(inline).toBePartiallyChecked();
-  const ceiling = within(inline.closest("details")!).getByRole("combobox", { name: "Add a tool" });
-  expect(within(ceiling).queryByRole("option", { name: "AgentManage" })).toBeNull();
-  expect(within(ceiling).queryByRole("option", { name: "AskParent" })).toBeNull();
-  expect(helpers.getByRole("button", { name: "Remove Agent, configured but ineffective" })).toBeVisible();
-  expect(helpers.getByRole("button", { name: "Remove TelegramSendFile, configured but ineffective" })).toBeVisible();
-  fireEvent.click(helpers.getByText("Inline helpers", { selector: "summary" }));
-  fireEvent.click(limits);
-  await waitFor(() => expect(screen.queryByText("Atlas Mini")).toBeNull());
-  expect(helpers.queryByRole("button", { name: "Move researcher up" })).toBeNull();
-  expect(helpers.getByRole("button", { name: "Move deep up" })).toBeEnabled();
-  document.getElementById("capability-subagents")?.scrollIntoView({ behavior: "instant", block: "start" });
-  await regular("01-profiles-and-models");
-  fireEvent.click(helpers.getByRole("button", { name: "researcher" }));
-  const modelChoices = helpers.getByRole("region", { name: "Model choices" });
-  const contexts = within(modelChoices).getAllByRole("combobox", { name: "Context" });
-  expect(getComputedStyle(contexts[0]!).fontWeight).toBe("400");
-  expect(Math.abs(contexts[0]!.getBoundingClientRect().left - contexts[1]!.getBoundingClientRect().left)).toBeLessThan(2);
-  await regular("01c-model-choices", modelChoices);
-  fireEvent.click(helpers.getByRole("button", { name: "Add model choice" }));
-  const newModel = helpers.getByRole("button", { name: "Remove New model choice" });
-  const newModelRow = newModel.closest(".cap-item-row")!;
-  expect(within(newModelRow as HTMLElement).getByText("New model choice")).toBeVisible();
-  await regular("01c-model-choices-new", modelChoices);
-  fireEvent.click(newModel);
-  fireEvent.click(helpers.getByRole("button", { name: "Remove deep" }));
-  fireEvent.click(helpers.getByRole("button", { name: "Restore deep" }));
-  await waitFor(() => expect(within(modelChoices).getAllByRole("button", { name: "Model" })[1]).toHaveFocus());
-  fireEvent.click(helpers.getByRole("button", { name: "Remove reviewer" }));
-  fireEvent.click(helpers.getByRole("button", { name: "Add profile" }));
-  if (width === 390 && matchMedia("(pointer: coarse)").matches) {
-    const name = helpers.getByRole("textbox", { name: /^Name$/ });
-    await waitFor(() => expect(name).toHaveFocus());
-    name.blur();
-    await commands.tapSettingsInputBand();
-    expect(name).toHaveFocus();
-  }
-  helpers.getByRole("button", { name: "Restore reviewer" }).scrollIntoView({ block: "center", behavior: "instant" });
-  await regular("08-row-states");
-  fireEvent.click(helpers.getByRole("button", { name: "Remove New profile" }));
-  fireEvent.click(helpers.getByRole("button", { name: "Restore reviewer" }));
+  expect(await helpers.findByRole("link", { name: "Open Subagents" })).toBeVisible();
+  expect(helpers.queryByRole("button", { name: "Add profile" })).toBeNull();
   const peers = show("peers", "delegation-background");
   const offlineReason = await peers.findByText(/Kept as configured/);
   expect(offlineReason).toBeVisible();

@@ -3,6 +3,7 @@ import { expandedNodes, expandedTitles } from "./ExpandedSettings";
 import type { FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import { editorGroups, knownLoadedDifferent, settingLabels } from "./agent-settings-presentation";
 import { type AgentSettingsEditor } from "./use-agent-settings-editor";
+import { availability, capacity, ownedBySubagents, profileRows, reader, shortDuration } from "./subagents-model";
 import type { AgentSummary, WebCapabilityActionsSnapshot, WebCapabilitySetupSnapshot, WebCredentialSaveRequest } from "../../types";
 
 export type CapabilityCard = WebCapabilitySetupSnapshot["cards"][number];
@@ -28,7 +29,7 @@ export type CapabilityField = { readonly id: string; readonly label: string } & 
 type ReportedField = Pick<Extract<CapabilityField, { disposition: "read-only" }>, "value" | "provenance" | "modelRef">;
 
 type Guide = readonly [title: string, href: `/${string}/`];
-export type CapabilityLink = "providers" | "new-conversations" | "console" | "browser-data" | "automations";
+export type CapabilityLink = "providers" | "new-conversations" | "console" | "browser-data" | "automations" | "subagents";
 export interface CapabilityNode {
   readonly id: string;
   readonly label: string;
@@ -72,7 +73,7 @@ const inventory: readonly { readonly id: string; readonly label: string; readonl
   ] },
   { id: "delegation-background", label: "Delegation & background", nodes: [
     node("subagents", "Subagents", "Lets the agent delegate work to helpers.", [action("subagents-enable"), read("caps", "Delegation limits"), terminal("profiles", "Profiles and tool policy")], ["Subagent setup", "/programmatic/multi-agent/"]),
-    node("persistent-subagents", "Persistent subagents", "Named helpers that keep their own conversations.", [read("limits", "Limits"), terminal("root", "Storage location")], ["Subagent setup", "/programmatic/multi-agent/"]),
+    node("persistent-subagents", "Persistent subagents", "Named subagents that keep their own conversations.", [read("limits", "Limits"), terminal("root", "Storage location")], ["Subagent setup", "/programmatic/multi-agent/"]),
     node("shell-jobs", "Background shell jobs", "Long commands that keep running between turns.", [read("limits", "Job limits"), terminal("protection", "Protection and storage")], ["Background job setup", "/tools/background-process-jobs/"]),
     node("peers", "Peers", "Other agents this one may message.", [terminal("peers", "Peer connections")], ["Multi-agent setup", "/programmatic/multi-agent/"]),
   ] },
@@ -192,6 +193,9 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
       nodes.splice(1, 0, { id: "files-history", label: "Files and history", purpose: "Folders the file tools may use, and access to earlier conversations.", fields: [], state: "configured" });
     }
     return { ...group, nodes: nodes.map((node): CapabilityNode => {
+      // Subagents has its own page: Capabilities summarizes and links, never a second editor.
+      if (group.id === "delegation-background" && (node.id === "subagents" || node.id === "persistent-subagents" || node.id === "shell-jobs")
+        && editor.groups.some(({ group: name }) => name === "delegation")) return subagentsLink(node, editor);
       const capability = (Object.keys(expandedNodes) as SettingsV2Capability[]).find((key) => expandedNodes[key] === node.id);
       if (!capability) return node;
       const failedGroup = capability === "telegram" || capability === "slack" || capability === "cron" || isSettingsV2Listener(capability) ? capability : capability === "provider-definitions" ? "providers" : capability === "web-search" || capability === "web-fetch" ? "web"
@@ -226,4 +230,27 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
           ...(capability === "computer-use" ? [{ disposition: "terminal" as const, id: "permissions", label: "System permissions" }] : [])] };
     }) };
   });
+}
+
+function subagentsLink(node: CapabilityNode, editor: AgentSettingsEditor): CapabilityNode {
+  const r = reader({ groups: editor.groups, expanded: editor.expanded });
+  const background = editor.groups.find(({ group }) => group === "helpers")?.background;
+  const available = availability(r, background, "The agent");
+  const cap = capacity(r, background, available);
+  const profiles = profileRows(r, editor.expanded).rows.length;
+  const dirty = Object.keys(editor.expanded).filter((field) => field !== "peers" && ownedBySubagents(field as Parameters<typeof ownedBySubagents>[0])
+    && (node.id === "shell-jobs" ? field.startsWith("processJobs.") : node.id === "persistent-subagents" ? field.startsWith("subagents.instances.") : !field.startsWith("processJobs.") && !field.startsWith("subagents.instances."))).length;
+  const count = `${profiles} ${profiles === 1 ? "profile" : "profiles"}`;
+  const purpose = node.id === "subagents" ? !available.delegation ? `Off · ${count}`
+      : cap.mode === "off" ? `On · ${count} · none can start: Agent isn’t allowed` : cap.mode === "unknown" ? `On · ${count} · tool policy not read`
+      : `On · ${profiles} ${profiles === 1 ? "profile" : "profiles"} · up to ${cap.atOnce} ${cap.mode === "background" ? "in the background" : "per reply"} · ${shortDuration(cap.run.ms)} per run`
+    : node.id === "persistent-subagents" ? cap.kept.enabled ? `On · up to ${cap.kept.perConversation} per conversation`
+      : available.persistent === "blocked" ? "Set, but can’t run: needs Agent and AgentManage" : available.persistent === "unknown" ? "Tool policy not read" : "Off"
+    : available.background === "on" ? `Background work on · ${String(r.value("processJobs.maxConcurrent") ?? background?.defaults.maxConcurrent ?? 8)} across the agent`
+    : available.background === "off" ? "Background work off" : available.background === "blocked" ? "Background work blocked: job storage unusable" : node.purpose;
+  const { next: _next, disclosure: _disclosure, ...rest } = node;
+  return { ...rest, purpose, state: node.id === "subagents" ? available.delegation ? "configured" : "disabled" : node.state,
+    fields: node.id === "shell-jobs" ? node.fields.filter((field) => field.disposition !== "expanded") : [],
+    links: ["subagents"], linksNote: node.id === "shell-jobs" ? "Shared background limits are set in Subagents → Background and limits." : "Profiles, limits and background work are set in Subagents.",
+    ...(dirty ? { rollup: `${dirty} unsaved` } : {}) };
 }

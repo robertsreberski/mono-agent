@@ -641,6 +641,8 @@ SETTINGS_V2_ENDPOINTS_HEADER_VALUE
 SETTINGS_V2_FIELDS
 SETTINGS_V2_FIELD_IDS
 SETTINGS_V2_GROUPS
+SETTINGS_V2_HELPERS_HEADER
+SETTINGS_V2_HELPERS_HEADER_VALUE
 SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
@@ -648,6 +650,8 @@ SETTINGS_V2_RESPONSE_BYTES
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
+SettingsV2BackgroundLimits
+SettingsV2BackgroundProjection
 SettingsV2Capability
 SettingsV2Change
 SettingsV2Channel
@@ -688,6 +692,7 @@ SettingsV2Preview
 SettingsV2PreviewInput
 SettingsV2Projection
 SettingsV2Prompt
+SettingsV2ReadOptions
 SettingsV2RestartInput
 SettingsV2RestartResult
 SettingsV2Row
@@ -768,6 +773,7 @@ settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
+settingsV2HelpersNegotiated
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel
@@ -866,6 +872,8 @@ SETTINGS_V2_ENDPOINTS_HEADER_VALUE
 SETTINGS_V2_FIELDS
 SETTINGS_V2_FIELD_IDS
 SETTINGS_V2_GROUPS
+SETTINGS_V2_HELPERS_HEADER
+SETTINGS_V2_HELPERS_HEADER_VALUE
 SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
@@ -873,6 +881,8 @@ SETTINGS_V2_RESPONSE_BYTES
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
+SettingsV2BackgroundLimits
+SettingsV2BackgroundProjection
 SettingsV2Capability
 SettingsV2Change
 SettingsV2Channel
@@ -913,6 +923,7 @@ SettingsV2Preview
 SettingsV2PreviewInput
 SettingsV2Projection
 SettingsV2Prompt
+SettingsV2ReadOptions
 SettingsV2RestartInput
 SettingsV2RestartResult
 SettingsV2Row
@@ -971,6 +982,7 @@ settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
+settingsV2HelpersNegotiated
 settingsV2Rows
 settingsV2WatchdogView
 settingsV2WebBackendLabel

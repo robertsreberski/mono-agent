@@ -22,6 +22,7 @@ import { NewConversationsSection } from "./NewConversationsSection";
 import { ActiveProviderIds } from "./AddProvider";
 import { ProviderSetup } from "./ProviderSetup";
 import { ProvidersSection } from "./ProvidersSection";
+import { SubagentsSection, subagentsBadgeCount } from "./SubagentsSection";
 import { checkTerminal } from "./provider-auth-presentation";
 import { useRestartOwner } from "./RestartOwner";
 import { useProviderAuth } from "./use-provider-auth";
@@ -60,6 +61,7 @@ const scopeKeys = { Agent: "agent", Console: "console", "This browser": "this-br
 const leaves = {
   "new-conversations": { scope: "Agent", title: "New conversations", summary: "The model and effort new conversations start with. Existing conversations keep theirs." },
   providers: { scope: "Agent", title: "Providers", summary: "Provider setup, sign-in and subscription usage for this agent." },
+  subagents: { scope: "Agent", title: "Subagents", summary: "Subagents this agent can start, what they may use, and how many run at once." },
   usage: { scope: "Agent", title: "Usage analytics", summary: "Review quota history, model usage and conversation costs for this agent." },
   capabilities: { scope: "Agent", title: "Capabilities", summary: null },
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },
@@ -71,7 +73,7 @@ const leaves = {
   "browser-data": { scope: "This browser", title: "Data & cache", summary: "Choose how much this browser loads and keeps. Applies to this device only." },
   "browser-notifications": { scope: "This browser", title: "Notifications", summary: "Choose whether this browser receives notifications. Applies to this device only." },
 } as const satisfies Record<SettingsLeaf, { scope: Scope; title: string; summary: string | null }>;
-const agentItems = ["new-conversations", "providers", "usage"] as const;
+const agentItems = ["new-conversations", "providers", "subagents", "usage"] as const;
 const advancedItems = ["capabilities", "agent", "agent-about"] as const;
 const consoleItems = ["console", "chrome-extension", "updates", "console-about"] as const;
 const browserItems = ["browser-data", "browser-notifications"] as const;
@@ -86,7 +88,7 @@ function NavBadge({ badge }: { badge: SettingsBadge }) {
   return <span className={`settings-nav-badge is-${badge.tone}`}>{badge.text}</span>;
 }
 function RelatedSettingsLink({ sourceId, leaf, children, onNavigate }: {
-  readonly sourceId: string; readonly leaf: "providers" | "usage" | "new-conversations" | "console" | "browser-data"; readonly children: string;
+  readonly sourceId: string; readonly leaf: "providers" | "usage" | "new-conversations" | "console" | "browser-data" | "subagents"; readonly children: string;
   readonly onNavigate: (leaf: SettingsLeaf) => void;
 }) {
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -124,7 +126,8 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const agent = target === undefined ? null : store.selectedAgent?.sourceId === target
     ? store.selectedAgent : store.agents?.find(item => item.sourceId === target) ?? null;
   const editingProviders = section === "providers" && agent?.agentSettingsV2Groups?.includes("providers") === true;
-  const localEditor = useAgentSettingsEditor(agent, (section === "capabilities" || editingProviders) && settingsEditor === undefined, target, compound);
+  const editingSubagents = section === "subagents" && agent?.agentSettingsV2Groups?.includes("delegation") === true;
+  const localEditor = useAgentSettingsEditor(agent, (section === "capabilities" || editingProviders || editingSubagents) && settingsEditor === undefined, target, compound);
   const editor = settingsEditor ?? localEditor;
   // Refresh after a confirmed file-only write. The latest status endpoint
   // suppresses verified history for a superseded config; the operation remains
@@ -132,7 +135,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const refreshCompound = compound.refresh;
   const fileOnlyWrite = editor.complete?.kind === "saved" || editor.complete?.kind === "undone";
   useEffect(() => { if (fileOnlyWrite) void refreshCompound(); }, [fileOnlyWrite, editor.settled, refreshCompound]);
-  const settingsCatalog = useSettingsCatalog(agent, editor, section === "capabilities" && editor.snapshot !== undefined);
+  const settingsCatalog = useSettingsCatalog(agent, editor, (section === "capabilities" || section === "subagents") && editor.snapshot !== undefined);
   const candidates = store.agents ?? [];
   const selectableAgents = agent && !candidates.some(item => item.sourceId === agent.sourceId) ? [agent, ...candidates] : candidates;
   const lastResolved = useRef<Pick<AgentSummary, "sourceId" | "label"> | null>(null);
@@ -209,7 +212,7 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const providerBadge = providerSettingsBadge(agent, provider?.statusRead === "ready" ? provider.status : null);
   const updatesBadge = updateSettingsBadge(useHostUpdate());
   const settingsReconnect = compound.currentReconnect;
-  const editorPage = section === "capabilities" || section === "providers";
+  const editorPage = section === "capabilities" || section === "providers" || section === "subagents";
   const applyPage = editorPage || section === "agent";
   const superseded = fileOnlyWrite && settingsReconnect === "verified";
   const reconciling = editorPage && editor.flight && (compound.status?.save.kind === "unknown" || settingsReconnect === "verified");
@@ -217,7 +220,9 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
   const compoundNotice = showApply && settingsReconnect !== "verified";
   const settingsBadge: SettingsBadge | undefined = compound.waiting ? { text: "Applying", tone: "accent" }
     : compound.status !== undefined && settingsReconnect !== "verified" ? settingsWarning("Needs attention") : undefined;
+  const subagentCounts = subagentsBadgeCount(editor);
   const badges: Partial<Record<SettingsLeaf, SettingsBadge | undefined>> = {
+    ...(compound.waiting ? {} : subagentCounts.issues ? { subagents: settingsWarning(`${subagentCounts.issues} to fix`) } : subagentCounts.drafts ? { subagents: settingsWarning("Unsaved") } : {}),
     providers: compound.waiting ? undefined : providerBadge,
     updates: updatesBadge,
     agent: settingsBadge,
@@ -407,6 +412,9 @@ export function AgentSettingsScreen({ section, intent = 0, layout, onClose, onNo
           {section === "providers" && agent && !compound.waiting && !(compoundNotice && agent.status === "offline") && <section className="settings-page-section">
             <ProviderSetup key={providerKey} agent={agent} editor={editor} catalog={settingsCatalog} navigate={navigate} compound={compound.save} runningCount={runningCountFor(agent, store.activeThreads)} />
             {provider ? <ProvidersSection agent={agent} controller={provider} compact={mobile || narrowPane} /> : <p className="settings-row-note">Loading provider status…</p>}
+          </section>}
+          {section === "subagents" && agent && !compound.waiting && <section className="settings-page-section" data-settings-target="subagents">
+            <SubagentsSection key={agent.sourceId} agent={agent} editor={editor} catalog={settingsCatalog} navigate={navigate} compound={compound.save} runningCount={runningCountFor(agent, store.activeThreads)} mobile={mobile} />
           </section>}
           {section === "agent" && agent && !compound.waiting && (restart ? <AgentSection agent={agent} restart={restart} runningCount={agent.status === "offline" ? undefined : runningCountFor(agent, store.activeThreads)} /> : <p className="settings-row-note">Checking restart status…</p>)}
           {agent && <CapabilitiesSection key={JSON.stringify([agent.sourceId, compound.verifiedId])} applying={compound.waiting} active={section === "capabilities"} agent={agent} session={capabilitySession} restart={capabilityRestart} anchor={capabilityAnchor} editor={editor} catalog={settingsCatalog} compound={compound.save} managedNotice={compoundNotice} runningCount={runningCountFor(agent, store.activeThreads)} restartLink={() => navigate("agent")}

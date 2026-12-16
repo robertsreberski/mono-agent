@@ -1,0 +1,423 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { commands, page, userEvent } from "@vitest/browser/context";
+import { afterEach, expect, it, vi } from "vitest";
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, parseSettingsV2PreviewInput, type SettingsV2BackgroundProjection, type SettingsV2Field, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { api } from "../../api";
+import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
+import { capabilityActions, capabilitySnapshot } from "../../test/capability-fixtures";
+import { fixtureSettings } from "../../test/agent-settings-fixture";
+import "../../styles.css";
+
+declare module "@vitest/browser/context" { interface BrowserCommands { parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void> } }
+vi.mock("../../console-store", async () => import("../../test/capability-console-store"));
+
+// Simulated state "atlas-fictional": a fictional agent named Atlas with twelve
+// fictional profiles, two model choices, shared profile settings, background
+// work saved off, a fresh tool policy and no sandbox block. No real data.
+const baseline = fixtureSettings();
+const shots = import.meta.env.VITE_SUBAGENTS_SHOTS as string | undefined;
+const v = (value: unknown) => ({ state: "value", value }) as SettingsV2Value;
+const handle = (n: number) => n.toString(16).padStart(64, "0");
+const names: readonly [string, string, string?][] = [
+  ["reviewer", "Checks a finished draft for mistakes before it is sent.", "fable"],
+  ["researcher", "Finds and cites reliable sources for a question."],
+  ["planner", "Breaks a large request into ordered steps.", "sprint"],
+  ["editor", "Tightens wording and fixes tone."],
+  ["translator", "Translates replies, keeping names and units.", "morgan:mini"],
+  ["summarizer", "Summarizes long threads into a short brief."],
+  ["scheduler", "Proposes meeting times from a calendar export."],
+  ["archivist", "Files finished work into the right folder."],
+  ["tester", "Runs the test suite and reports failures."],
+  ["designer", "Sketches layout options for a page."],
+  ["analyst", "Reads spreadsheets and explains the numbers."],
+  ["courier", "Prepares a handoff note for another agent."],
+];
+const profiles = names.map(([name, description, model], i) => ({ handle: handle(i + 1), cells: {
+  name, description, ...(i % 3 === 1 ? { promptPath: `prompts/${name}.md` } : { prompt: { bytes: 600 + i * 137, digest: "d".repeat(12) } }),
+  ...(model ? { model } : {}), ...(i === 1 ? { allowedTools: ["Read", "Grep", "WebFetch"], timeoutMs: 1_800_000 } : {}), ...(i === 3 ? { disallowedTools: ["WebFetch"] } : {}),
+} }));
+const background = (patch: Partial<SettingsV2BackgroundProjection> = {}): SettingsV2BackgroundProjection => ({ support: "supported",
+  saved: { enabled: false, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 },
+  protection: { required: false, retainedRoots: 0 }, defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 },
+  loaded: { state: "off", enabled: false, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false }, ...patch });
+const saved: Partial<Record<SettingsV2Field, SettingsV2Value>> = {
+  "subagents.enabled": v(true),
+  "subagents.definitions": v(profiles),
+  "subagents.models": v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, { handle: handle(91), cells: { name: "sprint", model: "harbor:deep" } }]),
+  "subagents.definitions.defaults.model": v("fable"),
+  "subagents.definitions.defaults.allowedTools": v(["Read", "Grep", "Glob", "WebFetch", "WebSearch", "Bash"]),
+  "subagents.definitions.defaults.disallowedTools": v(["Exec"]),
+  "tools.allowedTools": v(["*"]),
+};
+function fixture(group: SettingsV2Group, jobs = background(), extra: Partial<Record<SettingsV2Field, SettingsV2Value>> = {}): SettingsV2Snapshot {
+  return { version: 2, process: baseline.process, revision: baseline.revision, group, undo: "requires-v2-review",
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: extra[id] ?? saved[id] ?? { state: "unset" } })),
+    knownTools: ["Read", "Grep", "Glob", "Bash", "Exec", "WebFetch", "WebSearch", "Agent", "AgentManage"], callableTools: ["Read"], toolEvidence: "policy", peers: [], mcpServers: [{ name: "harbor-docs", transport: "stdio" }],
+    ...(group === "helpers" ? { background: jobs } : {}),
+    ...(group === "sandbox" ? { sandbox: { configured: "omitted" as const, effective: "off" as const, network: "all" as const, fallback: "fail-closed" as const, retainedJobs: 0 } } : {}) };
+}
+const groups: SettingsV2Group[] = ["delegation", "tools", "sandbox", "helpers"];
+function mock(read: (group: SettingsV2Group) => Promise<SettingsV2Snapshot> = async (group) => fixture(group)) {
+  vi.spyOn(api, "agentSettings").mockResolvedValue(baseline);
+  vi.spyOn(api, "capabilitySetup").mockResolvedValue(capabilitySnapshot);
+  vi.spyOn(api, "capabilityActions").mockResolvedValue(capabilityActions);
+  vi.spyOn(api, "latestAgentRestart").mockResolvedValue(null);
+  return vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => read(group));
+}
+afterEach(async () => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); await commands.emulateColorScheme(null); await commands.emulateReducedMotion(null); });
+async function open(width: number, height: number, settingsGroups = groups) {
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(width, height);
+  await commands.emulateColorScheme("light");
+  await commands.emulateReducedMotion("reduce");
+  render(<CapabilityBrowserPreview width={width} editable initialLeaf="subagents" settingsGroups={settingsGroups} />);
+  await screen.findByRole("heading", { name: "Profiles" });
+}
+const coarse = () => matchMedia("(pointer: coarse)").matches;
+async function shot(name: string, width: number) {
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  const pane = document.querySelector(".settings-content");
+  if (pane) expect(pane.scrollWidth).toBeLessThanOrEqual(pane.clientWidth + 1);
+  if (shots && (width === 390) === coarse()) { await commands.parkPointer(); await page.screenshot({ path: `${shots}/${width}-subagents-${name}.png` }); }
+}
+
+it.each([[1440, 1200], [390, 1400]] as const)("shows a compact summary, searchable profiles and New profile above the fold at %ipx", async (width, height) => {
+  mock();
+  await open(width, height);
+  const summary = screen.getByRole("region", { name: "At a glance" });
+  expect(within(summary).getByText("Up to 5 per reply")).toBeVisible();
+  expect(within(summary).getByText(/No background subagents: background work is off/u)).toBeVisible();
+  expect(within(summary).getByText(/Inline subagents on · persistent on/u)).toBeVisible();
+  expect(within(summary).getByText("Up to 4 hours")).toBeVisible();
+  expect(within(summary).getByText("No sandbox set, as saved")).toBeVisible();
+  const create = screen.getByRole("button", { name: "New profile" });
+  expect(create.getBoundingClientRect().bottom).toBeLessThan(width === 390 ? 844 : 900);
+  expect(create).toHaveClass("is-primary");
+  const list = screen.getByRole("list", { name: "Profiles" });
+  expect(within(list).getAllByRole("button")).toHaveLength(12);
+  expect(within(list).getByRole("button", { name: /reviewer/u })).toHaveTextContent("fable");
+  // Facts mark only what a profile sets itself.
+  expect(within(list).getByRole("button", { name: /researcher/u }).querySelector(".sa-fact.is-own")).toHaveTextContent("3 tools");
+  expect(within(list).getByRole("button", { name: /editor/u }).querySelector(".sa-fact.is-own")).toBeNull();
+  // Saved instructions are never shown, only their size.
+  expect(list.textContent).not.toMatch(/digest|dddd/u);
+  // Disclosures stay closed: one summary, one list, then progressive detail.
+  expect([...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].map((d) => [d.querySelector("summary")?.firstChild?.nextSibling?.textContent, d.open]))
+    .toEqual([["Background and limits", false], ["Shared profile settings", false], ["Model choices", false], ["What subagents inherit", false]]);
+  await shot("overview", width);
+  const search = screen.getByRole("searchbox", { name: "Search profiles" });
+  await userEvent.type(search, "trans");
+  expect(within(list).getAllByRole("button")).toHaveLength(1);
+  await userEvent.clear(search);
+  await userEvent.type(search, "zzz");
+  expect(within(list).getByText(/No profile matches/u)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Why?" }));
+  const why = screen.getByRole("region", { name: "What limits subagents at once" });
+  expect(within(why).getByText(/configured ceiling, not a promise of free slots/u)).toBeVisible();
+});
+
+it.each([[1440, 1100], [390, 844]] as const)("edits a profile in an accessible sheet, keeps the draft, and returns focus at %ipx", async (width, height) => {
+  mock();
+  await open(width, height);
+  const row = screen.getByRole("button", { name: /^reviewer/u });
+  await userEvent.click(row);
+  const dialog = await screen.findByRole("dialog", { name: "reviewer" });
+  await waitFor(() => expect(within(dialog).getByRole("heading", { name: "reviewer" })).toHaveFocus());
+  const rect = dialog.getBoundingClientRect();
+  if (width === 390) expect([rect.left, rect.width]).toEqual([0, 390]);
+  else expect(rect.width).toBe(560);
+  expect(within(dialog).getByText("Fixed after the first save.", { exact: false })).toBeVisible();
+  const instructions = within(dialog).getByRole("textbox", { name: "Instructions" });
+  expect(instructions).toHaveValue("");
+  expect(instructions).toHaveAttribute("placeholder", "Saved instructions are hidden. Enter text to replace them.");
+  expect(within(dialog).getByText(/600 bytes saved/u)).toBeVisible();
+  expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("choice:fable");
+  // Effective tools mark the shared source and the agent-wide block.
+  const tools = within(dialog).getByLabelText("Tools this subagent can use");
+  expect(tools).toHaveTextContent("Bash");
+  fireEvent.change(within(dialog).getByLabelText("When to use"), { target: { value: "Checks a finished draft and lists each mistake with a fix." } });
+  fireEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" }));
+  // Keyboard stays inside the dialog.
+  for (let i = 0; i < 25; i += 1) await userEvent.tab();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  await shot("profile-sheet", width);
+  if (width === 390) {
+    // Browser Back closes the sheet before leaving the page.
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("heading", { name: "Profiles" })).toBeVisible();
+  } else {
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  }
+  await waitFor(() => expect(screen.getByRole("button", { name: /^reviewer/u })).toHaveFocus());
+  expect(screen.getByRole("button", { name: /^reviewer/u })).toHaveTextContent("Edited");
+  expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change");
+  // Removing a saved profile offers Restore until saved.
+  await userEvent.click(screen.getByRole("button", { name: /^planner/u }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "planner" })).getByRole("button", { name: "Remove profile" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+  expect(await screen.findByRole("button", { name: /^planner/u })).toBeVisible();
+});
+
+it.each([[1440, 1500], [390, 1700]] as const)("sets up eight background subagents for four hours each and reviews every shared effect at %ipx", async (width, height) => {
+  mock();
+  let reviewed: ReturnType<typeof parseSettingsV2PreviewInput> | undefined;
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const input = parseSettingsV2PreviewInput(raw);
+    reviewed = input;
+    return { version: 2, process: input.process, revision: input.revision, kind: "ready", intent: "edit", expiresAt: new Date(Date.now() + 300_000).toISOString(), receipt: "a".repeat(64),
+      issues: [], warnings: [], basicIssues: [], basicChanges: [],
+      effects: [{ code: "delegation-expanded" }, { code: "background-enabled", channel: "helpers" }, { code: "background-capacity-expanded", channel: "helpers" }, { code: "background-protection-required", channel: "helpers" }],
+      changes: [{ field: "subagents.maxConcurrent", before: { state: "unset" }, after: v(8) }, { field: "processJobs.enabled", before: { state: "unset" }, after: v(true) },
+        { field: "processJobs.maxActivePerConversation", before: { state: "unset" }, after: v(8) }] };
+  });
+  await open(width, height);
+  // The setup is one step from the summary, before the profile list.
+  const shortcut = screen.getByRole("button", { name: "Set up background…" });
+  expect(shortcut.compareDocumentPosition(screen.getByRole("list", { name: "Profiles" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await userEvent.click(shortcut);
+  const disclosure = document.getElementById("subagents-background")!.closest("details")!;
+  expect(disclosure.open).toBe(true);
+  const setup = within(disclosure);
+  await waitFor(() => expect(setup.getByRole("combobox", { name: "Room for" })).toHaveFocus());
+  expect(setup.getByRole("combobox", { name: "Room for" })).toHaveValue("8");
+  expect(setup.getByText(/Room for is a target, not a cap/u)).toBeVisible();
+  expect(setup.getByRole("combobox", { name: "Each run up to" })).toHaveValue("14400000");
+  const lines = setup.getByRole("list", { name: "Changes setup drafts" });
+  expect(within(lines).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "Subagents at once per reply5→8", "Background workOff→On", "Background work per conversation4→8"]);
+  expect(setup.getByText(/researcher keeps its own 30 minutes per run/u)).toBeVisible();
+  expect(setup.getByText("Loaded at start")).toBeVisible();
+  // The tile summary for the four shared limits names the binding one only after drafting.
+  disclosure.scrollIntoView({ block: "start" });
+  await shot("setup", width);
+  fireEvent.click(setup.getByRole("button", { name: "Draft 3 changes" }));
+  expect(setup.getByText(/Drafted\. Review changes below/u)).toBeVisible();
+  expect(screen.getByRole("region", { name: "At a glance" })).toHaveTextContent("Up to 8 in the background");
+  // A draft is never shown as saved protection.
+  expect(screen.getByRole("region", { name: "At a glance" })).toHaveTextContent("No sandbox set, as saved");
+  expect(screen.getByRole("region", { name: "At a glance" })).toHaveTextContent("Your unsaved changes may change this");
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const review = await screen.findByRole("dialog", { name: "Review 3 changes" });
+  expect(reviewed?.groups).toContain("helpers");
+  expect(reviewed?.intent).toMatchObject({ kind: "edit", edits: expect.arrayContaining([{ kind: "set", field: "processJobs.enabled", value: true }]) });
+  for (const text of [/keep running after a reply/u, /More background work can run at once/u, /need native protection/u]) expect(within(review).getAllByText(text).length).toBeGreaterThan(0);
+  expect(within(review).getAllByText("Background work").length).toBeGreaterThan(0);
+  await shot("review", width);
+});
+
+it("keeps background and shared settings read-only for an earlier agent, and pauses profile edits when the shared read fails", async () => {
+  mock();
+  await open(1440, 1000, ["delegation", "tools", "sandbox"]);
+  expect(screen.getByText(/doesn’t offer shared profile settings or background work/u)).toBeVisible();
+  cleanup();
+  mock(async (group) => { if (group === "helpers") throw new Error("fictional failure"); return fixture(group); });
+  await open(1440, 1000);
+  expect(await screen.findByText("Shared profile settings couldn’t be read.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "New profile" })).toBeDisabled();
+});
+
+it("shows unprotected job storage as a warning from the saved posture, never as live readiness", async () => {
+  mock(async (group) => fixture(group, background({ saved: { enabled: true, maxActivePerConversation: 8, maxConcurrent: 8, unprotectedState: true, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 },
+    loaded: { state: "running", enabled: true, maxActivePerConversation: 8, maxConcurrent: 8, unprotectedState: true } }), { "processJobs.enabled": v(true), "processJobs.maxActivePerConversation": v(8) }));
+  await open(1440, 1000);
+  const summary = screen.getByRole("region", { name: "At a glance" });
+  expect(within(summary).getByText("Unprotected job storage")).toBeVisible();
+  expect(within(summary).getByText("Up to 5 in the background")).toBeVisible();
+  expect(summary.textContent).not.toMatch(/ready|available now/iu);
+});
+
+it("links Capabilities to Subagents instead of a second editor", async () => {
+  mock();
+  await commands.prepareCapabilityScreenshots(true);
+  await page.viewport(1440, 1000);
+  render(<CapabilityBrowserPreview width={1440} editable initialLeaf="capabilities" settingsGroups={groups} />);
+  await screen.findByText("What Atlas can do and how it is configured.");
+  const group = document.getElementById("capability-group-delegation-background") as HTMLDetailsElement;
+  if (!group.open) group.querySelector("summary")!.click();
+  const node = document.getElementById("capability-subagents") as HTMLDetailsElement;
+  await waitFor(() => expect(node.querySelector("summary")).toHaveTextContent("12 profiles"));
+  node.querySelector("summary")!.click();
+  await waitFor(() => expect(within(node).getByRole("link", { name: "Open Subagents" })).toBeVisible());
+  expect(within(node).queryByRole("button", { name: "Add profile" })).not.toBeInTheDocument();
+});
+
+it("guides rather than overwrites persistent subagents turned off, and lets delegation be turned off", async () => {
+  mock(async (group) => fixture(group, background({ saved: { enabled: true, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 } }),
+    { "subagents.instances.enabled": v(false), "processJobs.enabled": v(true) }));
+  await open(1440, 1100);
+  const summary = screen.getByRole("region", { name: "At a glance" });
+  expect(within(summary).getByText("Up to 5 per reply")).toBeVisible();
+  expect(within(summary).getByText(/No background subagents: persistent subagents are off/u)).toBeVisible();
+  expect(within(summary).getByText(/Inline subagents on · persistent off/u)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
+  const setup = within(document.getElementById("subagents-background")!.closest("details")!);
+  const blockers = setup.getByRole("list", { name: "What stops setup" });
+  expect(blockers).toHaveTextContent("Persistent subagents are off, as set");
+  expect(setup.queryByRole("button", { name: /^Draft/u })).toBeNull();
+  // Nothing is drafted until the user chooses the separate fix.
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  await userEvent.click(within(blockers).getByRole("button", { name: "Turn on persistent subagents" }));
+  expect(setup.queryByRole("list", { name: "What stops setup" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change");
+  expect(setup.getByRole("button", { name: "Draft 2 changes" })).toBeVisible();
+  // Delegation can be turned off and back.
+  await userEvent.click(within(summary).getByRole("button", { name: "Turn off" }));
+  expect(within(summary).getByText("None")).toBeVisible();
+  expect(within(summary).getByText("Draft")).toBeVisible();
+  await userEvent.click(within(summary).getByRole("button", { name: "Revert" }));
+  expect(within(summary).queryByText("Draft")).toBeNull();
+});
+
+it("tells no Agent (nothing starts) from no AgentManage (one-off subagents only), and claims nothing from an unreadable block list", async () => {
+  const openInherit = () => { const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("What subagents inherit"))!; details.open = true; return within(details); };
+  mock(async (group) => fixture(group, background(), { "tools.disallowedTools": v(["AgentManage"]) }));
+  await open(1440, 1100);
+  let summary = within(screen.getByRole("region", { name: "At a glance" }));
+  expect(summary.getByText("Up to 5 per reply")).toBeVisible();
+  expect(summary.getByText(/Inline subagents on · persistent blocked \(AgentManage is blocked: only one-off subagents run, while the reply waits\)/u)).toBeVisible();
+  expect(openInherit().getByText(/Configured, but not offered now: persistent subagents can’t run/u)).toBeVisible();
+  // The profile sheet shows AskParent as configured but not usable.
+  await userEvent.click(screen.getByRole("button", { name: /reviewer/u }));
+  const sheet = await screen.findByRole("dialog", { name: "reviewer" });
+  expect(within(sheet).getByText("persistent subagents can’t run now")).toBeVisible();
+  cleanup();
+  mock(async (group) => fixture(group, background(), { "tools.allowedTools": v(["Read", "AgentManage"]) }));
+  await open(1440, 1100);
+  summary = within(screen.getByRole("region", { name: "At a glance" }));
+  expect(summary.getByText("None")).toBeVisible();
+  expect(summary.getByText("Can’t start")).toBeVisible();
+  expect(summary.getByText("Turned on, but no subagent can start: Agent isn’t on the tool list for Atlas.")).toBeVisible();
+  expect(summary.getByText("Atlas’s tool list doesn’t allow Agent, so no subagent can start.")).toBeVisible();
+  expect(document.getElementById("subagents-background")).toHaveTextContent("No subagent can start");
+  cleanup();
+  mock(async (group) => fixture(group, background(), { "tools.disallowedTools": { state: "oversized", count: 300 } }));
+  await open(1440, 1100);
+  summary = within(screen.getByRole("region", { name: "At a glance" }));
+  expect(summary.getByText("Not known")).toBeVisible();
+  expect(summary.queryByText(/per reply|in the background/u)).toBeNull();
+  expect(openInherit().getByText(/Couldn’t be read here, so nothing is assumed/u)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
+  const setup = within(document.getElementById("subagents-background")!.closest("details")!);
+  expect(setup.getByRole("list", { name: "What stops setup" })).toHaveTextContent("tool policy couldn’t be read");
+  expect(setup.queryByRole("button", { name: /^Draft/u })).toBeNull();
+});
+
+it("names what still limits setup instead of claiming success, and tells saved from drafted values", async () => {
+  const ready = { "subagents.maxConcurrent": v(8), "processJobs.enabled": v(true), "processJobs.maxActivePerConversation": v(8) };
+  const jobs = background({ saved: { enabled: true, maxActivePerConversation: 8, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 } });
+  const setupOf = async () => { await userEvent.click(screen.getByRole("button", { name: "Set up background…" })); return within(document.getElementById("subagents-background")!.closest("details")!); };
+  mock(async (group) => fixture(group, jobs, ready));
+  await open(1440, 1100);
+  let setup = await setupOf();
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent("Saved settings already allow room for 8 at once, 4 hours per run.");
+  cleanup();
+  mock(async (group) => fixture(group, jobs, { ...ready, "subagents.maxPerTurn": v(2) }));
+  await open(1440, 1100);
+  setup = await setupOf();
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent("Saved settings allow up to 2 at once, not 8 for 4 hours.");
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent(/Starts per reply is 2/u);
+  expect(setup.queryByText(/already allow/u)).toBeNull();
+  cleanup();
+  mock(async (group) => fixture(group, background({ saved: { ...jobs.saved!, maxRuntimeMs: 1_800_000 } }), ready));
+  await open(1440, 1100);
+  setup = await setupOf();
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent(/Saved settings allow up to 8 at once, about .+ per run, not 8 for 4 hours\./u);
+  cleanup();
+  // Values only the draft supplies are never called saved.
+  mock();
+  await open(1440, 1100);
+  expect(document.getElementById("subagents-background")).toHaveTextContent("Background off");
+  setup = await setupOf();
+  for (const field of ["subagents.maxConcurrent", "processJobs.maxActivePerConversation"]) {
+    const input = document.getElementById(`subagent-setting-${field}-input`) as HTMLInputElement;
+    await userEvent.clear(input); await userEvent.type(input, "8");
+  }
+  await userEvent.click(setup.getByRole("checkbox", { name: "Background work" }));
+  expect(setup.getByRole("status", { name: "Setup result" })).toHaveTextContent("Your unsaved changes already allow room for 8 at once, 4 hours per run. Save them for this to apply.");
+});
+
+it("keeps model choice context, order and picker keyboard control, and reviews them", async () => {
+  mock();
+  let reviewed: ReturnType<typeof parseSettingsV2PreviewInput> | undefined;
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    reviewed = parseSettingsV2PreviewInput(raw);
+    return { version: 2, process: reviewed.process, revision: reviewed.revision, kind: "blocked", intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] };
+  });
+  await open(1440, 1100);
+  const details = document.getElementById("subagents-models")!.closest("details")!;
+  fireEvent.click(details.querySelector("summary")!);
+  const models = within(details);
+  expect(models.getByText(/offered choices by name; the order here is only the file’s order/u)).toBeVisible();
+  // A used choice can't be removed.
+  expect(models.getByRole("button", { name: "Remove fable" })).toBeDisabled();
+  expect(models.getByRole("button", { name: "Move fable up" })).toBeDisabled();
+  fireEvent.change(models.getByRole("combobox", { name: "Context for sprint" }), { target: { value: "true" } });
+  await userEvent.click(models.getByRole("button", { name: "Move sprint up" }));
+  await waitFor(() => expect(models.getByRole("button", { name: "Move sprint up" })).toBeDisabled());
+  expect([...details.querySelectorAll(".sa-choice-name")].map((node) => node.textContent)).toEqual(["sprint", "fable"]);
+  const picker = models.getByRole("button", { name: "Model for fable" });
+  await userEvent.click(picker);
+  const search = await screen.findByRole("combobox", { name: "Search models" });
+  search.focus();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "false"));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(reviewed).toBeDefined());
+  expect(reviewed!.intent).toMatchObject({ kind: "edit", edits: [{ kind: "rows", field: "subagents.models", rows: [{ handle: handle(91), cells: { context1M: true } }, { handle: handle(90), cells: {} }] }] });
+});
+
+it("keeps the instruction byte limit, inherited limits, duration units and the inline ceiling's ineffective entries", async () => {
+  mock(async (group) => fixture(group, background(), { "subagents.inline.allowedTools": v(["Read", "Agent", "TelegramSendFile"]) }));
+  await open(1440, 1100);
+  // Global limits: change the unit, a value and back to the default.
+  await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
+  const limits = within(document.getElementById("subagents-background")!.closest("details")!);
+  const time = limits.getByLabelText("Time per run");
+  expect(time).toHaveAttribute("placeholder", "4");
+  fireEvent.change(limits.getByRole("combobox", { name: "Time per run unit" }), { target: { value: "minutes" } });
+  expect(time).toHaveAttribute("placeholder", "240");
+  fireEvent.change(time, { target: { value: "90" } });
+  fireEvent.blur(time);
+  expect(time).toHaveValue("90");
+  fireEvent.change(limits.getByRole("spinbutton", { name: "Model turns per run" }), { target: { value: "50" } });
+  fireEvent.click(limits.getByText("Inline subagents", { selector: "summary" }));
+  expect(limits.getByRole("button", { name: "Remove Agent, configured but ineffective" })).toBeVisible();
+  expect(limits.getByRole("button", { name: "Remove TelegramSendFile, configured but ineffective" })).toBeVisible();
+  expect(within(limits.getByRole("combobox", { name: "Add a tool" })).queryByRole("option", { name: "AgentManage" })).toBeNull();
+  // A profile inherits the drafted limits.
+  await userEvent.click(screen.getByRole("button", { name: /^editor/u }));
+  const dialog = await screen.findByRole("dialog", { name: "editor" });
+  expect(within(dialog).getByText(/Uses Atlas’s time per run: 1 hour 30 minutes\./u)).toBeVisible();
+  expect(within(dialog).getByRole("spinbutton", { name: "Model turns" })).toHaveAttribute("placeholder", "50");
+  const prompt = within(dialog).getByRole("textbox", { name: "Instructions" });
+  fireEvent.change(prompt, { target: { value: "界".repeat(2_736) } });
+  expect(prompt).toHaveValue("");
+  fireEvent.change(prompt, { target: { value: "界".repeat(2_730) } });
+  expect(within(dialog).getByText(/8,190 of 8,192 bytes/u)).toBeVisible();
+  // Profile tools never offer what no subagent may have.
+  fireEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" }));
+  const add = within(dialog).getAllByRole("combobox", { name: "Add a tool" })[0]!;
+  expect(within(add).queryByRole("option", { name: "Agent" })).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+it("locks shared settings, model choices and activation that depend on unreadable profiles", async () => {
+  mock(async (group) => {
+    const snapshot = fixture(group, background(), { "subagents.enabled": v(false) });
+    return { ...snapshot, fields: snapshot.fields.map((field) => field.id === "subagents.definitions" ? { id: field.id, saved: { state: "invalid" as const }, unavailable: { code: "opaque-value" as const } } : field) };
+  });
+  await open(1440, 1000);
+  expect(screen.getByText(/The saved profiles can’t be shown safely here/u)).toBeVisible();
+  expect(screen.getByRole("button", { name: "New profile" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Turn on delegation…" })).toBeDisabled();
+  fireEvent.click(document.getElementById("subagents-shared")!);
+  expect(screen.getByRole("combobox", { name: "Model" })).toBeDisabled();
+  fireEvent.click(document.getElementById("subagents-models")!);
+  expect(screen.getByRole("button", { name: "Add model choice" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
+  expect(screen.getByRole("list", { name: "What stops setup" })).toHaveTextContent("The saved profiles can’t be read here");
+});

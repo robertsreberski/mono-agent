@@ -11,6 +11,8 @@ export type {
   MonoAgentMemoryEmbeddingsJson,
   MonoAgentRuntimeFallbackJson,
   MonoAgentConfigJson,
+  MonoAgentSubagentDefinitionDefaultsJson,
+  MonoAgentSubagentDefinitionJson,
 } from "./json-types.js";
 export {
   ALLOW_ALL_TOOLS,

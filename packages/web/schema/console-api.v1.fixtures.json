@@ -2068,6 +2068,233 @@
       }
     },
     {
+      "name": "settings-v2-helpers",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "helpers",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fields": [
+          {
+            "id": "subagents.definitions.defaults.model",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.definitions.defaults.effort",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.definitions.defaults.allowedTools",
+            "saved": {
+              "state": "value",
+              "value": [
+                "Read",
+                "Grep"
+              ]
+            }
+          },
+          {
+            "id": "subagents.definitions.defaults.disallowedTools",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.definitions.defaults.mcpServers",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "processJobs.enabled",
+            "saved": {
+              "state": "value",
+              "value": true
+            }
+          },
+          {
+            "id": "processJobs.maxActivePerConversation",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "processJobs.maxConcurrent",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "background": {
+          "support": "supported",
+          "saved": {
+            "enabled": true,
+            "maxActivePerConversation": 4,
+            "maxConcurrent": 8,
+            "unprotectedState": false,
+            "maxQueued": 8,
+            "maxQueueAgeMs": 300000,
+            "maxChainDepth": 4
+          },
+          "protection": {
+            "required": true,
+            "retainedRoots": 1
+          },
+          "defaults": {
+            "maxActivePerConversation": 4,
+            "maxConcurrent": 8
+          },
+          "caps": {
+            "maxActivePerConversation": 8,
+            "maxConcurrent": 32
+          },
+          "loaded": {
+            "state": "off",
+            "enabled": false,
+            "maxActivePerConversation": 4,
+            "maxConcurrent": 8,
+            "unprotectedState": false
+          }
+        },
+        "undo": "requires-v2-review",
+        "knownTools": [
+          "Read",
+          "Grep"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-helpers-preview-input",
+      "type": "ApiSettingsV2PreviewInput",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "groups": [
+          "delegation",
+          "tools",
+          "helpers"
+        ],
+        "intent": {
+          "kind": "edit",
+          "basic": [],
+          "edits": [
+            {
+              "kind": "set",
+              "field": "processJobs.maxActivePerConversation",
+              "value": 8
+            },
+            {
+              "kind": "set",
+              "field": "subagents.definitions.defaults.model",
+              "value": "fable"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "settings-v2-helpers-effects",
+      "type": "ApiSettingsV2Preview",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "intent": "edit",
+        "kind": "ready",
+        "changes": [
+          {
+            "field": "processJobs.maxActivePerConversation",
+            "before": {
+              "state": "unset"
+            },
+            "after": {
+              "state": "value",
+              "value": 8
+            }
+          }
+        ],
+        "basicChanges": [],
+        "basicIssues": [],
+        "warnings": [],
+        "effects": [
+          {
+            "code": "background-enabled",
+            "channel": "helpers"
+          },
+          {
+            "code": "background-capacity-expanded",
+            "channel": "helpers"
+          },
+          {
+            "code": "background-protection-required",
+            "channel": "helpers"
+          },
+          {
+            "code": "background-protection-removed",
+            "channel": "helpers"
+          },
+          {
+            "code": "background-unprotected-state",
+            "channel": "helpers"
+          },
+          {
+            "code": "background-disabled",
+            "channel": "helpers"
+          }
+        ],
+        "issues": [],
+        "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": "2030-01-02T12:05:00.000Z"
+      }
+    },
+    {
+      "name": "agent-helpers-claim",
+      "type": "ApiAgent",
+      "value": {
+        "agent": {
+          "sourceId": "agent-example",
+          "label": "Example agent",
+          "status": "online",
+          "supportsAttachments": false,
+          "runSettings": {
+            "config": {},
+            "override": null,
+            "effective": {
+              "modelSource": "config",
+              "effortSource": "config"
+            }
+          },
+          "updatedAt": "2030-01-02T12:00:00.000Z",
+          "agentSettingsV2Groups": [
+            "delegation",
+            "tools"
+          ],
+          "agentSettingsV2Helpers": true
+        }
+      }
+    },
+    {
       "name": "settings-v2-trigger-folders",
       "type": "ApiSettingsV2Snapshot",
       "value": {

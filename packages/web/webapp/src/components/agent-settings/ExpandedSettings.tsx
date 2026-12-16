@@ -17,19 +17,25 @@ export const expandedTitles: Record<SettingsV2Capability, string> = {
   subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
   "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
+  "profile-defaults": "Shared profile settings", "background-jobs": "Background work",
 };
 export const expandedNodes: Record<SettingsV2Capability, string> = {
   telegram: "telegram", slack: "slack", webhook: "webhook", "openai-api": "openai-api", cron: "cron",
   subagents: "subagents", "subagent-instances": "persistent-subagents", peers: "peers", "tool-policy": "built-in-tools",
   "files-history": "files-history", mcp: "mcp", "computer-use": "desktop-control", sandbox: "sandbox",
   "web-search": "web-search", "web-fetch": "web-fetch", "provider-definitions": "provider-definitions",
+  "profile-defaults": "subagents", "background-jobs": "shell-jobs",
 };
 export const expandedLabels: Record<SettingsV2Field, string> = {
   "subagents.enabled": "Delegation", "subagents.definitions": "Profiles", "subagents.models": "Model choices",
-  "subagents.maxConcurrent": "Concurrent helpers", "subagents.maxPerTurn": "Helpers per turn", "subagents.timeoutMs": "Helper timeout",
-  "subagents.commandTimeoutMs": "Command timeout", "subagents.maxTurns": "Helper turn limit", "subagents.providerRetryBudgetMs": "Retry budget",
-  "subagents.inline.enabled": "Inline helpers", "subagents.inline.allowedTools": "Inline tool ceiling", "subagents.instances.enabled": "Persistent helpers",
-  "subagents.instances.maxPerConversation": "Per conversation", "subagents.instances.idleTtlMs": "Idle time kept", "subagents.instances.maxTurns": "Turn limit",
+  "subagents.maxConcurrent": "Subagents at once per reply", "subagents.maxPerTurn": "Starts per reply", "subagents.timeoutMs": "Time per run",
+  "subagents.commandTimeoutMs": "Command time", "subagents.maxTurns": "Model turns per run", "subagents.providerRetryBudgetMs": "Provider retry budget",
+  "subagents.inline.enabled": "Inline subagents", "subagents.inline.allowedTools": "Inline tool ceiling", "subagents.instances.enabled": "Persistent subagents",
+  "subagents.instances.maxPerConversation": "Persistent per conversation", "subagents.instances.idleTtlMs": "Persistent kept while idle", "subagents.instances.maxTurns": "Turns per persistent subagent",
+  "subagents.definitions.defaults.model": "Shared model", "subagents.definitions.defaults.effort": "Shared effort",
+  "subagents.definitions.defaults.allowedTools": "Shared tools", "subagents.definitions.defaults.disallowedTools": "Shared blocked tools",
+  "subagents.definitions.defaults.mcpServers": "Shared MCP servers", "processJobs.enabled": "Background work",
+  "processJobs.maxActivePerConversation": "Background work per conversation", "processJobs.maxConcurrent": "Background work across the agent",
   peers: "Peers", "tools.allowedTools": "Allowed tools", "tools.disallowedTools": "Always blocked",
   "tools.filesystem.readableRoots": "File tools can read", "tools.filesystem.writableRoots": "File tools can write",
   "tools.conversationSearch.datedSnippets": "Dated snippets", "tools.conversationRead.enabled": "Read other conversations",
@@ -104,11 +110,12 @@ const choices: Readonly<Record<string, string>> = { native: "Native sandbox", of
   any: "Every message", mention: "Mentions and replies", listen: "Mentions, replies and context", inherit: "Same as the group",
   "producing-conversation": "Only to the conversation that asked", "run-output": "Only files the run produced",
   ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible" };
-const reasons: Record<SettingsV2Unavailable["code"], string> = {
+export const reasons: Record<SettingsV2Unavailable["code"], string> = {
+  "platform-unsupported": "Background work isn’t available on Windows.",
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
   "protection-off": "Kept, but not applied while Protection is Off.", "desktop-unavailable": "Not available on this host. CuaDriver needs macOS or Windows.",
   "needs-bujo": "Needs BuJo memory.",
-  "needs-agent-tools": "Needs the Agent and AgentManage tools. Allow both before starting persistent helpers.",
+  "needs-agent-tools": "Needs the Agent and AgentManage tools. Allow both before starting persistent subagents.",
   "needs-mcp-file": "Attach a trusted MCP configuration file first, then restart to load its servers.",
   "mcp-unavailable": "The running agent has not reported this file’s server inventory. Other settings can still be saved.",
   "credential-bound": "Locked while a key is bound. Detach it in the owner terminal and restart before changing the address.",
@@ -141,10 +148,10 @@ function textDraft(input: HTMLInputElement): string | number | undefined {
   return Number.isSafeInteger(input.valueAsNumber) && input.valueAsNumber >= 0 ? input.valueAsNumber : undefined;
 }
 /* B1a control metrics: one drawn height, a 44px coarse band, 16px touch type. */
-const Select = ({ className, ...props }: ComponentProps<"select">) => <SelectWrap><select {...props} className={`cap-drawn cap-select${className ? ` ${className}` : ""}`} /></SelectWrap>;
-const Text = ({ className, ...props }: ComponentProps<"input">) => <label className={`cap-tap${props.type === "number" ? "" : " cap-text-wrap"}`} onClick={activateBand}>
+export const Select = ({ className, ...props }: ComponentProps<"select">) => <SelectWrap><select {...props} className={`cap-drawn cap-select${className ? ` ${className}` : ""}`} /></SelectWrap>;
+export const Text = ({ className, ...props }: ComponentProps<"input">) => <label className={`cap-tap${props.type === "number" ? "" : " cap-text-wrap"}`} onClick={activateBand}>
   <input {...props} className={`cap-drawn cap-input${props.type === "number" ? " is-number" : ""}${className ? ` ${className}` : ""}`} /></label>;
-const More = ({ title, count, children, summaryId }: { readonly summaryId?: string; readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
+export const More = ({ title, count, children, summaryId }: { readonly summaryId?: string; readonly title: string; readonly count: string; readonly children: ReactNode }) => <details className="cap-manual cap-editor-more cap-v2-advanced">
   <summary id={summaryId}><Icon name="chevron" size={12} className="cap-tree-chevron" />{title} <small>{count}</small></summary>{children}</details>;
 const Reason = ({ text }: { readonly text: string }) => { const cut = text.indexOf(". "); return cut < 0 ? <strong>{text}</strong> : <><strong>{text.slice(0, cut + 1)}</strong>{" "}{text.slice(cut + 2)}</>; };
 function ChannelTokenTerminalRepair({ channel, environment }: { readonly channel: "telegram" | "slack"; readonly environment: string }) {
@@ -160,7 +167,7 @@ export function ChannelTokenStartWarning({ channel, environment, canClear }: { r
 function ChannelTerminalRow({ id, label, children }: { readonly id?: string; readonly label: string; readonly children: ReactNode }) {
   return <div id={id} className="cap-v2-cell cap-channel-terminal"><strong>{label}</strong><p className="settings-row-note">{children}</p><Terminal /></div>;
 }
-function Checkbox({ id, value, disabled, describe, defaultOn = false, set, action, accessibleName }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
+export function Checkbox({ id, value, disabled, describe, defaultOn = false, set, action, accessibleName }: { readonly id: string; readonly value?: unknown; readonly disabled: boolean;
   readonly describe?: string; readonly defaultOn?: boolean; readonly action?: string | undefined; readonly accessibleName?: string; readonly set: (value: boolean) => void }) {
   const ref = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => { if (ref.current) ref.current.indeterminate = value === undefined; }, [value]);
@@ -170,7 +177,7 @@ function Checkbox({ id, value, disabled, describe, defaultOn = false, set, actio
     <span>{action ?? (value === undefined ? `Default · ${defaultOn ? "On" : "Off"}` : value ? "On" : "Off")}</span>
   </label>;
 }
-function Duration({ id, label, value, defaultMs, disabled, describe, set }: { readonly id: string; readonly label: string; readonly value?: unknown;
+export function Duration({ id, label, value, defaultMs, disabled, describe, set }: { readonly id: string; readonly label: string; readonly value?: unknown;
   readonly defaultMs?: number; readonly disabled: boolean; readonly describe?: string; readonly set: (value: number | undefined) => void }) {
   const [preferred, choose] = useState<DurationUnit>();
   const [typing, type] = useState<string>();
@@ -214,7 +221,7 @@ const pollWatchdogDisplay = (ms: number) => ms === 0 ? "Off" : durationDisplay(m
 const defaultPollWatchdogMs = 120_000;
 const durationDefaults: Partial<Record<SettingsV2Field, number>> = { "telegram.pollWatchdogMs": defaultPollWatchdogMs, "webhook.retentionMs": 300_000, "webhook.maxRunMs": 1_200_000, "subagents.timeoutMs": 14_400_000, "subagents.instances.idleTtlMs": 86_400_000, "subagents.commandTimeoutMs": 1_800_000,
   "tools.mcpCallTimeoutMs": 120_000, "tools.mcpCallMaxTotalTimeoutMs": 2_700_000 };
-function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
+export function Tokens({ value, set, options, noun, disabled, describe, ineffective, accepts }: { readonly value: readonly string[]; readonly set: (value: readonly string[]) => void;
   readonly options?: readonly string[]; readonly accepts?: (name: string) => boolean; readonly ineffective?: (name: string) => boolean; readonly noun: string; readonly disabled: boolean; readonly describe?: string }) {
   const [entry, setEntry] = useState("");
   const [announcement, announce] = useState("");
@@ -293,7 +300,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
   const List = type.ordered ? "ol" : "ul";
   const cancelled = stored.filter((row) => !rows.some(({ handle }) => row.handle === handle));
   return <section className={`cap-list${flatTopic ? " cap-topic-list" : ""}`} aria-label={expandedLabels[field.id]} aria-describedby={describe}>
-    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{channelRow?.note ?? (profile ? `Named helpers ${label} can start.` : `Shown in this order when ${label} delegates.`)}</span></header>}
+    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{channelRow?.note ?? (profile ? `Named subagents ${label} can start.` : `Shown in this order when ${label} delegates.`)}</span></header>}
     <List>
       {rows.map((row, index) => {
         const key = rowKey(row, index);
@@ -1486,7 +1493,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     </> : capability === "subagents" ? <>{fields.filter(({ id }) => ["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id)).map(render)}
       {resolved("subagents.enabled") !== true && <button className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0 || !editor.groups.some((group) => group.group === "tools")} onClick={() => void editor.reviewChanges("subagents-enable")}>Turn on delegation…</button>}
       <More title="Limits" count="6 settings">{fields.filter(({ id }) => !["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id) && !id.includes(".inline.")).map(render)}</More>
-      <More title="Inline helpers" count="2 settings">{fields.filter(({ id }) => id.includes(".inline.")).map(render)}</More></>
+      <More title="Inline subagents" count="2 settings">{fields.filter(({ id }) => id.includes(".inline.")).map(render)}</More></>
       : capability === "provider-definitions" ? <>{fields.filter(({ id }) => id === "providers").map(render)}
         <More title="Pi request options" count={`${fields.length - 1} settings`}>{fields.filter(({ id }) => id !== "providers").map(render)}</More></>
       : capability === "web-search" ? <>{visibleSearchFields.filter(({ id }) => id === "tools.web.search.backend" || id === "tools.web.search.searxng.endpoint").map(render)}
@@ -1502,10 +1509,10 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
 const headings = { execution: "Execution and access", protection: "Protection and network", audience: "Who receives data", model: "Model use and cost" } as const;
 const effectCopy = (label: string) => ({
   "tools-expanded": [`${label} can call more tools.`],
-  "delegation-expanded": ["Helpers can do more.", "They can run more at once, for longer, or with more tools."],
-  "child-lifetime-expanded": [`${label} can keep more persistent helpers,`, "or keep them going for more turns."],
+  "delegation-expanded": ["Subagents can do more.", "They can run more at once, for longer, or with more tools."],
+  "child-lifetime-expanded": [`${label} can keep more persistent subagents,`, "or keep them going for more turns."],
   "desktop-enabled": [`${label} can control this computer’s screen,`, "with the permissions the driver already has."],
-  "mcp-exposure": ["More outside tool servers can offer tools", `to ${label} or its helpers.`],
+  "mcp-exposure": ["More outside tool servers can offer tools", `to ${label} or its subagents.`],
   "history-access": [`${label} can read more of your earlier conversations`, "in owner web conversations."],
   "file-access-expanded": ["File tools can reach more folders."],
   "sandbox-defaults": ["This turns the sandbox on.", "Unless you change them, commands get no network and stop if the sandbox can’t start."],
@@ -1516,7 +1523,7 @@ const effectCopy = (label: string) => ({
   "peer-alias-retained": ["Earlier peer conversations stay where they are.", "Removing or renaming a peer does not move or delete them."],
   "mcp-context": ["More tool servers receive request details", "or can report follow-up work."],
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
-  "delegation-model-changed": ["Helpers may use a different model.", "Usage and cost can change with it."],
+  "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
   "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
   "search-audience": ["Search queries reach a different destination or order."],
@@ -1558,6 +1565,12 @@ const effectCopy = (label: string) => ({
   "folder-jobs-removed": [SETTINGS_V2_EFFECT_TEXT["folder-jobs-removed"]],
   "folder-endpoints-stopped": [SETTINGS_V2_EFFECT_TEXT["folder-endpoints-stopped"]],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
+  "background-enabled": [SETTINGS_V2_EFFECT_TEXT["background-enabled"]],
+  "background-disabled": [SETTINGS_V2_EFFECT_TEXT["background-disabled"]],
+  "background-capacity-expanded": [SETTINGS_V2_EFFECT_TEXT["background-capacity-expanded"]],
+  "background-protection-required": [SETTINGS_V2_EFFECT_TEXT["background-protection-required"]],
+  "background-protection-removed": [SETTINGS_V2_EFFECT_TEXT["background-protection-removed"]],
+  "background-unprotected-state": [SETTINGS_V2_EFFECT_TEXT["background-unprotected-state"]],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
 const jobNames = (names: readonly string[] | undefined, count: number | undefined) => {
   const listed = names ?? [];
@@ -1669,7 +1682,7 @@ const endpointEffect = (label: string, { start, code, count, names, targets, rou
   }
 };
 const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, runLimit, pollWatchdog, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
-  const name = channel === undefined ? "Channel" : channel === "webhook-endpoints" ? "Webhook" : expandedTitles[channel];
+  const name = channel === undefined ? "Channel" : channel === "webhook-endpoints" ? "Webhook" : channel === "helpers" ? "Background work" : expandedTitles[channel];
   const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? `${address}, port ${port}` : `port ${port}`;
   const audience = channel === "telegram" ? "chats" : "channels";
   const listed = `${count ?? 0} listed ${count === 1 ? audience.slice(0, -1) : audience}`;
@@ -1744,7 +1757,7 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
             "notification-destination-changed": "The configured result destination changes.", "trigger-route-changed": "The configured model route changes.",
             "endpoint-path-changed": "The configured endpoint path changes.", "endpoint-mode-changed": "The configured answer mode changes.",
           } as Partial<Record<SettingsV2Effect["code"], string>>)[code];
-          return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}:${effect.start ?? ""}`}><strong>{configured ?? title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{channel === "webhook-endpoints" ? "Webhook" : expandedTitles[channel]}{effect.start === "shell" ? " · This run only" : effect.start === "managed" ? " · Next managed start" : ""}</small></li>;
+          return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}:${effect.start ?? ""}`}><strong>{configured ?? title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{channel === "webhook-endpoints" ? "Webhook" : channel === "helpers" ? "Background work" : expandedTitles[channel]}{effect.start === "shell" ? " · This run only" : effect.start === "managed" ? " · Next managed start" : ""}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : capability === "endpoints" ? "Webhook" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;

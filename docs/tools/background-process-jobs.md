@@ -219,6 +219,21 @@ already owned host and do not invoke a provider themselves. Lower-level
 root-agnostic unless an app-owned caller supplies the protection policy and
 route gate.
 
+### In the web console
+
+**Settings → Subagents → Background and limits** edits `processJobs.enabled`,
+`maxActivePerConversation` and `maxConcurrent` for agents that offer them, and
+shows the other keys read-only. Review names every shared effect before a save:
+background work turned on or off, more capacity shared with background commands
+and every conversation, native protection now required for job storage (with
+turns and commands refused if the sandbox can't start), protection removed, and
+the trusted-host posture below coming into force. The page keeps three values
+apart: what the file says, what the running agent loaded at start, and your
+unsaved draft. It never starts or probes the sandbox engine, and a loaded value
+is not a claim that a slot or sandbox is free. `maxRuntimeMs`, the queue,
+storage, retention and `unsafeAllowUnprotectedState` stay in the agent folder;
+no console path writes or restores the trusted-host gate, including Undo.
+
 ## Unsafe trusted-host posture
 
 `processJobs.unsafeAllowUnprotectedState: true` is a JSON-only escape hatch for

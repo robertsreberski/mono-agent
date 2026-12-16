@@ -27,6 +27,51 @@ identity, separate from managed agents and foreground Node. For an existing
 managed console, use `mono-agent web restart` to migrate. Prior `node` privacy
 grants do not transfer. See [macOS privacy identities](/reference/setup-security/#macos-privacy-identity-for-managed-services).
 
+## Subagents
+
+**Settings → Agent → Subagents**, after Providers, is where subagents are set
+up. It opens with a short summary: whether delegation is on (with **Turn off**
+or **Turn on delegation…**) and whether inline and persistent subagents are on;
+how many run at once, per reply or in the background, and which limit decides
+that; how long each run may take; and the protection subagents inherit, as
+saved. **Set up background…** jumps to the setup before the profile list.
+Below it, search the saved profiles or start a **New profile**. Each profile
+opens in a panel (a full page on a phone, where Back closes it first) for its
+description, instructions written here or kept in a file, model choice or a
+specific model, effort, tools and MCP servers (shared or its own), and time and
+turn limits, showing the values it inherits. Saved instructions are never
+shown; the panel and Review give only their size. Removing a profile can be
+undone until you save.
+
+Further detail stays folded. **Background and limits** sets up background
+subagents for a chosen count and time per run and drafts only the settings that
+must change. The count is room to aim for in one conversation, not a cap:
+setup raises lower limits and never lowers a higher one, and if a setting it
+leaves alone (such as a low starts-per-reply budget or a job runtime cap) still
+limits, it says what you'd actually get instead of reporting success.
+Background subagents are persistent subagents, so they need delegation, the
+`Agent` and `AgentManage` tools for the agent, persistent subagents and usable
+background work. Without `Agent` the summary shows that no subagent can start;
+without `AgentManage`, only one-off subagents run while the reply waits. If the
+agent's tool lists can't be read, the page makes no claim either way. Setup
+never removes a blocked tool and never turns persistent subagents back on by
+itself: it says what stops it and offers **Turn on persistent subagents** as a
+separate choice. It also names profiles that keep their own time per run, and
+stops if background job storage can't be used. Background work protects its
+storage with the native sandbox; the trusted-host exception is never set from
+the console (see
+[Unsafe trusted-host posture](../tools/background-process-jobs.md#unsafe-trusted-host-posture)).
+**Shared profile settings**, **Model choices** (with
+context and order) and **What subagents inherit** follow, along with what is
+still set in the agent folder. Saved values, what the running agent loaded at
+start, and unsaved edits are shown apart, and nothing claims a free slot or a
+working sandbox. Edits join the same draft as Capabilities and use its Review,
+Save and Undo. An agent version without shared settings and background work
+shows them read-only. If the profiles or shared settings can't be read, the
+settings that depend on them and turning delegation on are locked rather than
+guessed. Capabilities summarizes **Subagents**, **Persistent subagents** and
+**Background shell jobs** and links here.
+
 ## Reviewing delegation, tools, and sandbox settings
 
 In **Settings → Agent → Advanced → Capabilities**, expand the capability to
@@ -37,10 +82,9 @@ when the Console can verify managed restart and recovery. Changed MCP or
 prompt file bindings and newly activated or changed browser bindings require
 Save only.
 
-- **Delegation:** named profiles use either an inline prompt or a trusted
-  existing prompt file. Inline replacement text isn't echoed in Review. Model
-  choices show their saved order. Removing or renaming a peer alias leaves
-  existing peer threads under their old alias.
+- **Delegation:** profiles, model choices and limits are edited in
+  **Subagents** (above). Peers stay here. Removing or renaming a peer alias
+  leaves existing peer threads under their old alias.
 - **Tools:** Default is distinct from an explicitly empty list. Deny rules
   take precedence for built-ins. Unrecognized existing tokens remain in the
   file until removed. Bind a trusted MCP file and edit the supported selectors
@@ -525,7 +569,9 @@ Inspecting a memory tier doesn't select it for the agent.
 
 On supporting agents, eligible rows still offer **Enable Memory Lite…** and
 **Enable cron controls…**. **Turn on delegation…** reviews Subagents and any
-required `Agent` allow entry before saving. **Configuration recovery**, below
+required `Agent` allow entry before saving; on agents that offer the
+**Subagents** settings page it sits in that page's summary, and Capabilities
+links there. **Configuration recovery**, below
 the groups, offers **Undo last console save…** while the save fence holds.
 The tree doesn't accept arbitrary config patches. Older agents with read-only
 discovery retain manual guidance; versions that don't report capabilities show
@@ -828,8 +874,10 @@ delegation sets `subagents.enabled: true` and appends `Agent` only to a
 restrictive explicit `tools.allowedTools` list; an omitted or `"*"` policy is
 left alone, and deny rules and profiles are never removed. It refuses when the
 policy denies Agent or when no `subagents` block is configured; zero definitions
-still allow general-purpose delegation. The **Subagents** row in **Delegation & background** hosts the action, separate
-from **Tools & web**. Tools, webhook and other rows remain read-only except for
+still allow general-purpose delegation. On agents that offer **Settings →
+Subagents**, the action is in that page's summary and the **Subagents** row in
+**Delegation & background** links there. On earlier agents, that row hosts the
+action, separate from **Tools & web**. Tools, webhook and other rows remain read-only except for
 the credential fields described above.
 
 **Saved** is not **Active**. Managed agents reuse the existing Restart confirmation
