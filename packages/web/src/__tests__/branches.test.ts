@@ -320,6 +320,36 @@ describe("conversation branches", () => {
     } finally { await operator.stop(); }
   });
 
+  it("settles by receipt when the preview owner is revoked during fork dispatch", async () => {
+    const text = "Fictional summary under a former owner";
+    const receipt = { bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") };
+    const bearer = randomUUID(), instance = randomUUID(), receiptKey = Buffer.alloc(32, 7).toString("base64url");
+    let current = true;
+    const isCurrent = vi.fn(async () => current);
+    const operator = await startTuiAdapter({ port: 0, compactionPreviewBearer: bearer, compactionPreviewProof: { instance, receiptKey },
+      info: { build: { version: "1.2.3", commit: "a".repeat(40) } },
+      responder: { respond: async () => ({ text: "Unused" }), getCompactionPreview: async () => undefined,
+        forkContext: async () => {
+          current = false;
+          return { status: "committed", text, ...receipt, accounting: { input: 12, output: 4, cacheRead: 0, cacheWrite: 0, costUsd: null } };
+        } },
+    });
+    try {
+      const { service } = await setup({ fetchImpl: fetch, discoverImpl: async () => [fakeDiscoveredAgent({
+        source: { ...fakeDiscoveredAgent().source, pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() },
+        baseUrl: operator.baseUrl, compactionPreviewCredential: { instance, receiptKey, bearer, endpoint: operator.baseUrl, isCurrent },
+      })] });
+      const child = service.createBranch(seed(service));
+      await vi.waitFor(() => expect(watch(service, child.id).branch?.state).toBe("ready"));
+      expect(isCurrent).toHaveNthResolvedWith(1, true);
+      expect(isCurrent).toHaveNthResolvedWith(2, false);
+      const snapshot = service.branchContext(child.id)!;
+      expect(snapshot.receipt).toEqual(receipt);
+      expect(snapshot).not.toHaveProperty("summaryText");
+      expect(snapshot.text).not.toContain(text);
+    } finally { await operator.stop(); }
+  });
+
   it("accepts an old operator's receipt using the anchor cutoff and copied parent model, never a second import", async () => {
     const onContextImport = vi.fn();
     const accounting = { input: 20, output: 4, cacheRead: 0, cacheWrite: 0, costUsd: null };

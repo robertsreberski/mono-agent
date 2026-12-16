@@ -957,6 +957,9 @@ export class OperatorClient {
         const signature = response.headers.get(COMPACTION_PREVIEW_RECEIPT_HEADER);
         if (challenge && (!proof || signature && bearerTokensEqual(signature, compactionPreviewReceipt(
           proof.receiptKey, proof.instance, challenge, parentConversationId, `fork:${request.childConversationId}`, raw)))) return body;
+        // Attestation gates the optional preview, not the already validated fork receipt.
+        const { text: _text, ...receipt } = body;
+        return receipt;
       }
     } catch (error) {
       if (signal?.aborted) throw error;

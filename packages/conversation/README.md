@@ -1090,8 +1090,9 @@ fork marker distinguishes it from a plain import; retention reserves the pair
 before choosing recent messages. Later compaction does not replace canonical
 history. Cold replay includes both rows as untrusted evidence. The stored key
 binds the caller's key, logical parent, boundary and exact extra text in one
-digest. Matching retries return the committed summary text and digest, not a
-new draft; other requests conflict. Reset or removal removes that proof.
+digest. Matching retries return the original digest and, when valid for owner
+display, the committed summary text. They never substitute a new draft.
+Other requests conflict. Reset or removal removes that proof.
 With daily rollover, the pair and retry proof belong to the child day bucket
 selected at request time.
 A retry after rollover targets the new bucket and can incur another charge.

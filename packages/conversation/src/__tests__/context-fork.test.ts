@@ -87,6 +87,18 @@ it("forks only committed history during a live parent turn, without joining its 
   expect((await store.load(parent)).at(-1)?.content).toBe("Later answer");
 });
 
+it("commits and recovers a lone-surrogate summary by receipt without changing the saved text", async () => {
+  const { harness, store, summarize } = await fixture();
+  await store.append(parent, [{ role: "user", content: "Example" }]);
+  const original = "Fictional summary \ud800";
+  const receipt = { bytes: Buffer.byteLength(original), sha256: createHash("sha256").update(original).digest("hex") };
+  summarize.mockResolvedValueOnce({ ...ready, text: original });
+  expect(await harness.forkContext!(parent, request)).toStrictEqual({ status: "committed", ...receipt, accounting });
+  expect(await harness.forkContext!(parent, request)).toStrictEqual({ status: "duplicate", ...receipt, accounting: null });
+  expect((await store.load(child)).map(message => message.content)).toEqual([AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, original]);
+  expect(summarize).toHaveBeenCalledOnce();
+});
+
 it("preserves the fork pair through retention, manual compaction and cold replay", async () => {
   const { harness, store, run, options, source } = await fixture();
   await harness.run(turn(parent, "Earlier evidence"));

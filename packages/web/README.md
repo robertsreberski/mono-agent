@@ -517,8 +517,10 @@ bump the parent. A bounded parent identity prefix travels with each child turn.
   handles and approvals do not transfer. The console saves the receipt and,
   with the private preview credential, the agent-written summary (up to
   32 KiB) in the branch operation, not in searchable messages. A duplicate
-  confirms success and can recover the same summary. The console never
-  imports it again or receives the parent history.
+  confirms success and can recover the same summary. If owner access expires
+  or the preview signature fails verification, a valid receipt still confirms
+  the fork without storing the text. The console never imports the summary
+  again or receives the parent history.
 - `transcript` (default without `contextFork`) imports up to 32 KiB through the connected agent's
   context-import capability. The explicit copy includes a verified retained
   checkpoint when advertised at the boundary, plus recent completed prose.
