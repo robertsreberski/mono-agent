@@ -5,7 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import type { Page } from "playwright";
+import type { Page, Request, Response } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 import { readComposerLine, typeComposerLine } from "./composer-browser";
 import {
@@ -126,6 +126,19 @@ async function bounded<T>(stage: string, operation: Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * The whole fixture is one Vitest command, so a hosted timeout names no line.
+ * Name the step and keep Playwright's message and call log, without URLs
+ * (ports, extension ids), local paths or request data.
+ */
+function describeEmbedFailure(step: string, totalMs: number, stepMs: number, error: unknown, facts?: string): string {
+  const detail = (error instanceof Error ? error.message : String(error))
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`)]*/giu, "<url>")
+    .replace(/(?:\/[\w.@+-]+){2,}\/?/gu, "<path>")
+    .split("\n").slice(0, 8).join("\n").slice(0, 800);
+  return `Extension embed failed at "${step}" (${String(stepMs)}ms in step, ${String(totalMs)}ms total${facts ? `; ${facts}` : ""}): ${detail}`;
+}
+
 /** A small PNG of a fictional "Save" button, drawn in the extension page. */
 const PICK_SCRIPT = `async ({ consoleOrigin }) => {
   const canvas = new OffscreenCanvas(180, 56);
@@ -213,6 +226,15 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
   });
   browser.setDefaultTimeout(10_000);
   const plain = await chromium.launch();
+  const started = Date.now();
+  let step = "create the fixture conversation";
+  let stepStarted = started;
+  let stepFacts: (() => string) | undefined;
+  const enter = (name: string, facts?: () => string): void => {
+    step = name;
+    stepStarted = Date.now();
+    stepFacts = facts;
+  };
   try {
     const created = await fetch(`${base}/api/v1/threads`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { "content-type": "application/json" },
       body: JSON.stringify({ sourceId: "alpha" }) });
@@ -222,6 +244,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     //    shell headers carry the extension-only frame-ancestors.
     let normalUnchanged = true;
     for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+      enter(`normal console at ${String(width)}x${String(height)}`);
       const normal = await plain.newContext({ viewport: { width, height }, deviceScaleFactor: 1, isMobile: width < 600, hasTouch: width < 600, colorScheme: "light", reducedMotion: "reduce" });
       const tab = await normal.newPage();
       tab.setDefaultTimeout(10_000);
@@ -239,6 +262,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     }
 
     // 2. An extension the server does not name cannot frame the console.
+    enter("unknown extension is refused a frame");
     const stranger = await browser.newPage();
     const [violation] = await Promise.all([
       stranger.waitForEvent("console", (message) => message.text().includes("frame-ancestors")),
@@ -255,6 +279,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     const panelUrl = `chrome-extension://${CHROME_EXTENSION_ID}/sidepanel.html?console=${encodeURIComponent(base)}`;
     const frame = panel.frameLocator("#console");
     const send = frame.getByRole("button", { name: "Send message" });
+    enter("pinned panel loads with a held Chrome status");
     await withPendingPanelStatus(panel, base, panelUrl, async () => {
       const input = frame.getByRole("combobox", { name: "Message" });
       await typeComposerLine(input, "Review this page");
@@ -266,9 +291,12 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     const consoleFrame = await (await panel.locator("#console").elementHandle())?.contentFrame();
     if (!consoleFrame) throw new Error("The side panel has no console frame");
     // A function predicate, not a string: extension pages forbid eval.
+    enter("console announces its context");
     await panel.waitForFunction(() => (globalThis as unknown as { __fromConsole: { type: string; threadId?: unknown }[] }).__fromConsole
       .some((message) => message.type === "mono-agent/context" && typeof message.threadId === "string"));
+    enter("pick screenshot and post");
     await bounded("pick screenshot and post", panel.evaluate(`(${PICK_SCRIPT})({ consoleOrigin: ${JSON.stringify(base)} })`));
+    enter("picked attachments upload");
     const chips = frame.locator(".composer-attachments .attachment-chip");
     await chips.nth(1).waitFor();
     // Upload progress is part of each chip's accessible name until it completes.
@@ -276,10 +304,12 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await frame.locator('.composer-attachments .attachment-chip[aria-label="image attachment"]').waitFor();
     await frame.locator('.composer-attachments .attachment-chip[aria-label="document attachment"]').waitFor();
     const embeddedAttachments = await chips.locator(".attachment-name").allInnerTexts();
+    enter("type the draft beside the picks");
     await typeComposerLine(frame.getByRole("combobox", { name: "Message" }), "The save button overlaps the footer on narrow screens.");
     if (shots) await panel.screenshot({ path: join(shots, "sidepanel-400x800-picked-element.png"), animations: "disabled" });
     const embeddedAfterRoute = await consoleFrame.evaluate('document.documentElement.dataset.embed === "sidepanel"') === true;
     // The MCP App proxy is framed by the console, which is framed by the extension.
+    enter("MCP App proxy frame loads");
     const proxyFramed = await bounded("MCP proxy frame load", consoleFrame.evaluate(`(async () => {
       const doc = document;
       const proxy = doc.createElement("iframe");
@@ -291,6 +321,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     })()`)) === true;
     // A verified panel alone isn't enough: this extension has no relay and
     // this older operator has no browser support. The pick stays an ordinary draft.
+    enter("tools menu before send");
     await frame.getByRole("button", { name: "Add files and tools" }).click();
     const upload = frame.getByRole("menuitem", { name: "Upload files" });
     await upload.waitFor();
@@ -300,12 +331,25 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     assert.equal(await chips.count(), 2);
     await upload.press("Escape");
     await upload.waitFor({ state: "hidden" });
-    const [submitted] = await Promise.all([
-      panel.waitForResponse(item => item.url().endsWith("/composer-submissions")),
-      send.click(),
+    // Both waits settle before reporting, so a failure says whether Send was
+    // clicked and whether the submission left the console or was answered.
+    const isSubmission = (item: Request | Response): boolean => item.url().endsWith("/composer-submissions");
+    const submissions = { requests: 0, responses: 0, failed: 0 };
+    let sendClick = "pending";
+    panel.on("request", item => { if (isSubmission(item)) submissions.requests++; });
+    panel.on("response", item => { if (isSubmission(item)) submissions.responses++; });
+    panel.on("requestfailed", item => { if (isSubmission(item)) submissions.failed++; });
+    enter("send the picked draft once", () => `Send click ${sendClick}; submission requests ${String(submissions.requests)}, responses ${String(submissions.responses)}, failed ${String(submissions.failed)}`);
+    const [answered, clicked] = await Promise.allSettled([
+      panel.waitForResponse(isSubmission),
+      send.click().then(() => { sendClick = "done"; }, (error: unknown) => { sendClick = "failed"; throw error; }),
     ]);
+    if (clicked.status === "rejected") throw clicked.reason;
+    if (answered.status === "rejected") throw answered.reason;
+    const submitted = answered.value;
     assert.equal(submitted.request().postDataJSON().browserMode, "off");
     assert.equal(submitted.request().headers()["x-mono-browser-instance"], undefined);
+    enter("agent reply and sent image");
     await frame.getByRole("main").getByText("Noted the picked button.").waitFor();
     assert.equal(turns.length, 1);
     assert.equal(turns[0]?.browserIntent, undefined);
@@ -317,6 +361,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     const sentAttachmentTypes = (sent ?? []).map((attachment) => attachment.mimeType ?? attachment.contentType ?? "unknown");
     const messageTypes = [...new Set(await panel.evaluate('window.__fromConsole.map((message) => message.type)') as string[])];
     if (shots) await panel.screenshot({ path: join(shots, "sidepanel-400x800-sent.png"), animations: "disabled" });
+    enter("console frame reload");
     // Route writes drop the query. Finish this same-document navigation before
     // listening so it can't satisfy the reload check for the new document.
     await consoleFrame.evaluate('history.replaceState(history.state, "", "/")');
@@ -327,6 +372,7 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     await consoleFrame.waitForLoadState("load");
     await frame.locator("#root > *").first().waitFor();
     // A cached conversation cannot supply a ready Chrome connection on reload.
+    enter("tools menu after reload");
     await frame.getByRole("button", { name: "Add files and tools" }).click();
     await upload.waitFor();
     assert.equal(await choice.count(), 0);
@@ -339,19 +385,32 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
     //    extension. After a restart that also allows the development id, the
     //    embedded navigation still reaches the fresh shell instead of replaying
     //    the precached policy.
+    enter("service worker answers a normal reload");
     const tab = await browser.newPage();
     await tab.goto(base);
     await bounded("service worker readiness", tab.evaluate("navigator.serviceWorker.ready.then(() => true)"));
     const replayed = await tab.reload();
     assert.equal(replayed?.fromServiceWorker(), true, "A normal reload is answered by the service worker");
     await tab.close();
+    enter("server restart with another extension allowed");
     await bounded("server stop before policy change", server.stop());
     server = await start({ MONO_AGENT_WEB_EXTENSION_IDS: devId });
     const dev = await browser.newPage();
-    const [shellResponse] = await Promise.all([
-      dev.waitForResponse((response) => response.url().startsWith(`${base}/?embed=sidepanel`)),
-      dev.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`),
+    const isShell = (item: Request | Response): boolean => item.url().startsWith(`${base}/?embed=sidepanel`);
+    const shells = { requests: 0, responses: 0, fromWorker: 0, failed: 0 };
+    let panelLoad = "pending";
+    dev.on("request", item => { if (isShell(item)) shells.requests++; });
+    dev.on("response", item => { if (isShell(item)) { shells.responses++; if (item.fromServiceWorker()) shells.fromWorker++; } });
+    dev.on("requestfailed", item => { if (isShell(item)) shells.failed++; });
+    enter("fresh shell after policy change", () => `panel load ${panelLoad}; embedded shell requests ${String(shells.requests)}, responses ${String(shells.responses)} (${String(shells.fromWorker)} from the worker), failed ${String(shells.failed)}`);
+    const [shellAnswered, panelLoaded] = await Promise.allSettled([
+      dev.waitForResponse(isShell),
+      dev.goto(`chrome-extension://${devId}/sidepanel.html?console=${encodeURIComponent(base)}`)
+        .then(() => { panelLoad = "done"; }, (error: unknown) => { panelLoad = "failed"; throw error; }),
     ]);
+    if (panelLoaded.status === "rejected") throw panelLoaded.reason;
+    if (shellAnswered.status === "rejected") throw shellAnswered.reason;
+    const shellResponse = shellAnswered.value;
     await dev.frameLocator("#console").getByRole("button", { name: /^Alpha Agent, online/u }).first().waitFor();
     const freshShellAfterPolicyChange = !shellResponse.fromServiceWorker()
       && (shellResponse.headers()["content-security-policy"] ?? "").includes(`chrome-extension://${devId}`);
@@ -368,6 +427,9 @@ export const checkExtensionEmbed: BrowserCommand<[]> = async (context) => {
       freshShellAfterPolicyChange,
       normalUnchanged,
     } satisfies ExtensionEmbedResult;
+  } catch (error) {
+    const now = Date.now();
+    throw new Error(describeEmbedFailure(step, now - started, now - stepStarted, error, stepFacts?.()));
   } finally {
     await bounded("fixture teardown", Promise.all([browser.close(), plain.close(), server?.stop()]));
     await rm(root, { recursive: true, force: true });
