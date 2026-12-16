@@ -470,6 +470,23 @@ describe("answers that arrive late, fail, or belong to another connection", () =
     await waitFor(() => expect(screen.queryByRole("list", { name: "Connection test" })).toBeNull());
   });
 
+  it("aborts a pending connection test on replacement and ignores its late answer", async () => {
+    const { test } = mockConsole(localPackage(), connected());
+    let answer!: (result: TestResult) => void;
+    test.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await open();
+    await act(async () => { screen.getByRole("button", { name: "Test connection" }).click(); });
+    const signal = test.mock.calls[0]![0];
+    expect(signal?.aborted).toBe(false);
+    push(connected({}, { replacedAt: ["2030-01-02T10:02:00.000Z"] }));
+    expect(signal?.aborted).toBe(true);
+    // Wait until the replacement can show a result before delivering the old one.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test connection" })).toBeEnabled());
+    await act(async () => { answer(testResult()); });
+    expect(screen.queryByRole("list", { name: "Connection test" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("sets aside a test answered by another copy with the same connection time", async () => {
     const { test } = mockConsole(localPackage(), connected());
     test.mockResolvedValue(testResult({ build: OTHER }));
