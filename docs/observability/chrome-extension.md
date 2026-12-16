@@ -323,10 +323,11 @@ The message box’s Stop cancels the entire response.
 - Every action stays in order in **Activity**, including checks, failed
   steps and handoffs. Each row leads with what happened, such as
   **Clicked “Continue”**, and marks isolated, failed or interrupted steps.
-  While a step runs, the row can show the agent’s short reason for it; the
-  console shows that only when it repeats nothing typed or chosen in the
-  response and holds no address, code or quoted text, and otherwise names
-  the action. Summaries omit typed values. The compact card remains
+  While a step runs, it may show the agent’s reason instead, such as
+  **Checking delivery options…**, but only when that reason is a short
+  phrase made entirely of everyday words from a fixed list and repeats no
+  word typed, chosen or waited for, or from an address’s path or query, in
+  that response. Otherwise it names the action. Summaries omit typed values. The compact card remains
   while this chat’s Chrome group has tabs. An isolated browser closes with
   the response; its finished summary disappears on the next turn.
 

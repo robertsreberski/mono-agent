@@ -10,7 +10,7 @@ import type { SandboxPolicy } from "@mono-agent/turn/host/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AGENT_BROWSER_INPUT_SCHEMA } from "../request-tools/agent-entry.js";
-import { BROWSER_ACTIONS, BROWSER_INPUT_SCHEMA, browserCommands, browserSummary, validateBrowserInput, type BrowserInput } from "../request-tools/browser-actions.js";
+import { BROWSER_ACTIONS, BROWSER_INPUT_SCHEMA, browserCommands, browserStepInput, browserSummary, validateBrowserInput, type BrowserInput } from "../request-tools/browser-actions.js";
 import { BROWSER_SCHEMAS } from "../request-tools/shared-browser.js";
 import { parseBatch, type BrowserCliOptions } from "../request-tools/browser-cli.js";
 import { createBrowserTool, type SharedChromeAccess } from "../request-tools/browser-tool.js";
@@ -163,12 +163,11 @@ describe("Browser actions", () => {
     for (const step of steps) {
       const withDescription = { ...step, description };
       for (const schema of [BROWSER_INPUT_SCHEMA, BROWSER_SCHEMAS.Browser]) expect(schema.parse(withDescription)).toEqual(withDescription);
-      const validated = validateBrowserInput(withDescription);
-      expect(validated).not.toHaveProperty("description");
-      expect(validated).toEqual(validateBrowserInput(step));
-      // Command parity: the same agent-browser commands with or without a description.
-      expect(browserCommands(validated, "/tmp/shot.png")).toEqual(browserCommands(validateBrowserInput(step), "/tmp/shot.png"));
-      expect(JSON.stringify(browserCommands(validated, "/tmp/shot.png"))).not.toContain("elsewhere");
+      // Validation answers as it did without one; the step to run is the call without it.
+      expect(browserStepInput(validateBrowserInput(withDescription))).toEqual(validateBrowserInput(step));
+      expect(browserStepInput(withDescription)).toEqual(step);
+      expect(browserCommands(browserStepInput(withDescription), "/tmp/shot.png")).toEqual(browserCommands(step, "/tmp/shot.png"));
+      expect(JSON.stringify(browserCommands(browserStepInput(withDescription), "/tmp/shot.png"))).not.toContain("elsewhere");
     }
     expect(AGENT_BROWSER_INPUT_SCHEMA.parse({ action: "snapshot", browser: "isolated", description: "Reading the page" })).toMatchObject({ description: "Reading the page" });
     // Bounded, typed, and the schema stays strict about everything else.
@@ -181,7 +180,7 @@ describe("Browser actions", () => {
     // A description never makes an invalid step valid.
     expect(() => validateBrowserInput({ action: "click", description: "Clicking continue" })).toThrow(/needs ref/u);
     expect(() => validateBrowserInput({ action: "click", ref: "@e1", url: "https://x.example/", description: "Clicking" })).toThrow(/does not take url/u);
-    expect(BROWSER_INPUT_SCHEMA.shape.description.description).toMatch(/present-participle.*never the arguments.*Never sent to the browser/su);
+    expect(BROWSER_INPUT_SCHEMA.shape.description.description).toMatch(/present-participle.*never the arguments.*never sent to the browser/su);
   });
 
   it("summarises outcomes from roles, names and titles, never from typed values", () => {
@@ -314,6 +313,34 @@ describe("Browser tool, isolated", () => {
     const allowlist = { mode: "workspace-write", tempRoot: root, network: { mode: "allowlist", allowlist: ["docs.example"] } } as unknown as SandboxPolicy;
     expect((await tool(undefined, { sandboxPolicy: allowlist }).call({ action: "open", url: "https://shop.example/", browser: "isolated" })).structuredContent.error)
       .toEqual({ code: "sandbox_blocks_url" });
+  });
+
+  it("sends agent-browser exactly the same batches with or without descriptions", async () => {
+    // Refs as the agent wrote them: only actions on an element gain "@"; wait keeps "e2" as before.
+    const sequence: BrowserInput[] = [
+      { action: "open", url: "https://shop.example/checkout" }, { action: "snapshot" }, { action: "fill", ref: "e1", text: "fictional value" },
+      { action: "wait", ref: "e2" }, { action: "select", ref: "e4", values: ["Express"] }, { action: "press", key: "Enter" },
+      { action: "scroll", direction: "down" }, { action: "get_text", ref: "e1" }, { action: "click", ref: "e2" },
+    ];
+    const batches = async (described: boolean): Promise<string[]> => {
+      const browser = tool();
+      for (const step of sequence) {
+        const call: BrowserInput = { ...step, browser: "isolated" };
+        const answer = await browser.call(described ? { ...call, description: "Checking the fictional purpose marker" } : call);
+        expect(answer.structuredContent, step.action).toMatchObject({ ok: true });
+        expect(JSON.stringify(answer)).not.toContain("purpose marker");
+      }
+      await browser.close();
+      const log = (await readFile(join(root, "batches.log"), "utf8")).trim().split("\n");
+      await rm(join(root, "batches.log"));
+      return log;
+    };
+    const plain = await batches(false);
+    const described = await batches(true);
+    expect(described).toEqual(plain);
+    expect(described.join("\n")).not.toContain("purpose marker");
+    expect(plain).toContain(JSON.stringify([["wait", "e2"], ["get", "url"], ["get", "title"]]));
+    expect(plain).toContain(JSON.stringify([["get", "url"], ["get", "attr", "@e1", "type"], ["get", "attr", "@e1", "autocomplete"]]));
   });
 
   it("reports a missing agent-browser plainly", async () => {

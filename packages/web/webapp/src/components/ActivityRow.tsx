@@ -116,9 +116,13 @@ export function ActivityRow({
   readonly children?: ReactNode;
 }) {
   const expandable = children !== undefined && children !== null && children !== false;
-  const meta = <>
+  const tags = <>
     {badge !== undefined && <span className="activity-row-badge">{badge}</span>}
     {failed !== undefined && <span className="failed-tag">{failed}</span>}
+  </>;
+  const meta = <>
+    {/* A browser step keeps its tags together, so a phone can move them under the outcome. */}
+    {variant === "browser" ? (badge !== undefined || failed !== undefined) && <span className="activity-row-tags">{tags}</span> : tags}
     {duration !== undefined && <span className="activity-row-time">{duration}</span>}
   </>;
   const line = <>

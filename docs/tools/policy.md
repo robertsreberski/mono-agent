@@ -213,9 +213,10 @@ continuation and other channel turns do not get this agent-started access.
   the sandbox, so the host signals no process by a pid found there and keeps
   a screenshot only as a fresh, single-link PNG of at most 5 MB. The console
   shows each step in Activity. Any action can carry an optional
-  `description` (at most 100 characters): a short reason the console may
-  show while the step runs, after its own checks. It is never sent to the
-  browser or returned in the answer. Each answer keeps a small structured outcome
+  `description` (at most 100 characters), a short reason for the step. The
+  tool drops it before running the step: it is never sent to `agent-browser`
+  or returned in the answer. The console shows it only as described in
+  [the Chrome extension guide](../observability/chrome-extension.md). Each answer keeps a small structured outcome
   for the browser card even when its page text or image
   is too large to keep whole (an app-owned tool's `_meta`
   `"mono-agent/retain-structured-content": true`, honoured only for private

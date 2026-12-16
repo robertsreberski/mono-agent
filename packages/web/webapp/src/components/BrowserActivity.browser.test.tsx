@@ -52,7 +52,7 @@ const browserCall = (id: string, args: Record<string, unknown>, structuredResult
 
 const PURPOSE = "Confirming the delivery choice";
 
-function turn(status: "running" | "complete", options: { readonly handoff?: boolean; readonly isolated?: boolean; readonly handoffTarget?: string; readonly working?: boolean; readonly description?: string } = {}): WebMessage {
+function turn(status: "running" | "complete", options: { readonly handoff?: boolean; readonly isolated?: boolean; readonly handoffTarget?: string; readonly working?: boolean; readonly description?: string; readonly isolatedShot?: boolean } = {}): WebMessage {
   const startedAt = new Date(Date.now() - 42_000).toISOString();
   return {
     id: `fictional-${status}`, threadId, turnId: "turn", role: "assistant", status,
@@ -72,6 +72,8 @@ function turn(status: "running" | "complete", options: { readonly handoff?: bool
       ] : []),
       ...(options.isolated === true ? [browserCall("b-iso", { action: "open", url: "https://docs.example/delivery", browser: "isolated" },
         step("open", "Opened “Delivery options”", { browser: "isolated", tab: { title: "Delivery options", host: "docs.example" }, tabCount: undefined, platform: undefined }))] : []),
+      ...(options.isolatedShot === true ? [browserCall("b-iso-shot", { action: "screenshot", browser: "isolated" },
+        step("screenshot", "Took a screenshot", { browser: "isolated", tab: { title: "Delivery options", host: "docs.example" }, tabCount: undefined, platform: undefined }))] : []),
       ...(options.handoff === true ? [{ type: "tool-call" as const, toolCallId: "b-handoff", toolName: "mcp__mono-agent-shared-browser__BrowserHandoff",
         args: { reason: REASON, ...(options.handoffTarget === undefined ? {} : { targetId: options.handoffTarget }) },
         status: status === "running" ? "running" as const : "complete" as const,
@@ -386,7 +388,17 @@ describe("Browser activity feed", () => {
     const rights = Array.from(document.querySelectorAll(".activity-row-time"), time => Math.round(time.getBoundingClientRect().right));
     expect(rights.length).toBeGreaterThan(4);
     expect(new Set(rights).size).toBe(1);
+    // Quiet tonal surfaces: no framing edge or shadow around the feed or the session.
     expect(getComputedStyle(session()).boxShadow).toBe("none");
+    expect(getComputedStyle(session()).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(session()).borderLeftColor).toBe("rgba(0, 0, 0, 0)");
+    const feed = browserRows()[0]!.closest(".activity-root")!;
+    expect(getComputedStyle(feed).borderLeftColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(feed).backgroundColor).not.toBe(getComputedStyle(document.body).backgroundColor);
+    // The outcome reads in primary ink at a readable size.
+    const label = getComputedStyle(browserRows()[0]!.querySelector(".activity-row-label")!);
+    expect(label.fontSize).toBe("12.5px");
+    expect(label.color).toBe(getComputedStyle(read.querySelector(".activity-row-label")!).color);
 
     // The session card says what is happening once, and the open details do not repeat it.
     await waitFor(() => expect(session().querySelector(".browser-summary")).toHaveTextContent(`${PURPOSE}… · Example Shop checkout · shop.example`));
@@ -404,11 +416,14 @@ describe("Browser activity feed", () => {
     noTypedText();
     await capture("feed-desktop-running");
 
-    // A purpose that repeats a typed value, or carries an address, falls back to the verb.
-    for (const description of ["Entering the morgan-private details", "Opening https://shop.example/account?session=fictional-token"]) {
+    // Outside the vocabulary, or repeating a typed, chosen or address token (here
+    // "checkout" from the address path and "a" from a typed value): the verb, on both surfaces.
+    for (const description of ["Opening account with token violetorchid", "Opening the checkout", "Checking a cart",
+      "Opening https://shop.example/account?session=fictional-token"]) {
       view.rerender(<Conversation message={turn("running", { working: true, description })} />);
       await waitFor(() => expect(visibleText(browserRows().at(-1)!)).toBe("Clicking…"));
-      expect(document.body).not.toHaveTextContent(/morgan|account\?/iu);
+      await waitFor(() => expect(session().querySelector(".browser-summary")).toHaveTextContent(/^Clicking… · /u));
+      expect(document.body).not.toHaveTextContent(/violetorchid|token|account|the checkout|a cart/iu);
     }
     noTypedText();
 
@@ -453,6 +468,71 @@ describe("Browser activity feed", () => {
     expect(Array.from(dialog.querySelectorAll(".browser-note")).filter(node => node.textContent?.includes(PURPOSE))).toHaveLength(1);
     expect(within(dialog).getByRole("button", { name: "Stop browser for this response" })).toBeVisible();
     await capture(`feed-phone-${width}-sheet`);
+  });
+
+  it("shows the whole session summary when the desktop card is open", async () => {
+    await page.viewport(1280, 900);
+    mockConsole(working());
+    const title = "Example Shop checkout with a deliberately long synthetic title that keeps going past the width of the card header";
+    vi.spyOn(api, "browserThread").mockResolvedValue({ ...detail, tabs: [{ ...detail.tabs[0]!, title }, detail.tabs[1]!] });
+    render(<Conversation message={turn("running", { working: true })} />);
+    await card();
+    await userEvent.click(details());
+    const summary = () => document.querySelector<HTMLElement>(".browser-card .browser-summary")!;
+    await waitFor(() => expect(summary()).toHaveTextContent(title));
+    // Its only copy on this surface: wrapped, never cut off.
+    expect(document.querySelectorAll(".browser-card .browser-note")).toHaveLength(0);
+    expect(summary().scrollWidth).toBeLessThanOrEqual(summary().clientWidth + 1);
+    expect(summary().getBoundingClientRect().height).toBeGreaterThan(24);
+    await capture("feed-desktop-long-summary");
+  });
+
+  it.each([320, 360])("keeps an isolated step's tags and duration clear at %ipx", async width => {
+    await page.viewport(width, 720);
+    if (width === 360) { await commands.emulateColorScheme("dark"); themed = true; }
+    setSidePanelEmbedForTests(width === 320);
+    mockConsole(status({ groups: [], handoffs: [] }));
+    render(<Conversation message={turn("running", { isolated: true, isolatedShot: true })} />);
+    expect(await card()).toHaveTextContent("Isolated browser");
+    await waitFor(() => expect(browserRows()).toHaveLength(7));
+    const row = browserRows().at(-1)!;
+    expect(visibleText(row)).toBe("Took a screenshot");
+    expect(within(row).getByText("Isolated")).toBeVisible();
+    expect(within(row).getByText("Image kept")).toBeVisible();
+    const label = row.querySelector<HTMLElement>(".activity-row-label")!.getBoundingClientRect();
+    const tags = row.querySelector<HTMLElement>(".activity-row-tags")!.getBoundingClientRect();
+    const time = row.querySelector<HTMLElement>(".activity-row-time")!;
+    // The outcome keeps the width; the tags sit under it; the duration is whole and in its column.
+    expect(label.width).toBeGreaterThan(width / 2);
+    expect(tags.top).toBeGreaterThanOrEqual(label.bottom - 1);
+    expect(time).toHaveTextContent("900ms");
+    expect(time.scrollWidth).toBeLessThanOrEqual(time.clientWidth);
+    for (const each of browserRows()) {
+      const box = each.querySelector<HTMLElement>(".activity-row-label")!;
+      expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth + 1);
+      expect(each.getBoundingClientRect().right).toBeLessThanOrEqual(width);
+    }
+    const rights = Array.from(document.querySelectorAll(".activity-row.is-browser .activity-row-time"), node => Math.round(node.getBoundingClientRect().right));
+    expect(new Set(rights).size).toBe(1);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    noTypedText();
+    await capture(`isolated-phone-${width}`);
+  });
+
+  it("reads the same in the dark desktop theme", async () => {
+    await page.viewport(1280, 1000);
+    await commands.emulateColorScheme("dark"); themed = true;
+    mockConsole(working());
+    render(<Conversation message={turn("running", { working: true })} />);
+    await card();
+    await waitFor(() => expect(browserRows()).toHaveLength(7));
+    await waitFor(() => expect(document.querySelector(".browser-card .browser-summary")).toHaveTextContent(`${PURPOSE}… · Example Shop checkout`));
+    await userEvent.click(details());
+    await screen.findByRole("list", { name: "Tabs in this conversation's group" });
+    const feed = browserRows()[0]!.closest(".activity-root")!;
+    expect(getComputedStyle(feed).backgroundColor).not.toBe(getComputedStyle(document.body).backgroundColor);
+    noTypedText();
+    await capture("feed-desktop-dark");
   });
 
   it("holds the running mark still when motion is reduced", async () => {

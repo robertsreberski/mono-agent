@@ -4,9 +4,10 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { api, ApiError } from "../api";
 import {
-  browserCardModel, browserLabel, browserHost, browserCallView, browserTypedValues, chromeLabel,
+  browserCardModel, browserLabel, browserHost, browserCallView, chromeLabel,
   type BrowserActivityData, type BrowserCallView,
 } from "../browser-activity";
+import { browserPrivateTokens } from "../browser-intent";
 import { useConsoleStore } from "../console-store";
 import type { AgentAccess, ThreadSummary, ThreadDetail as ChatDetail } from "../types";
 import { isSidePanelEmbed } from "../extension-bridge";
@@ -226,15 +227,15 @@ function sessionCalls(thread: ThreadSummary, detail: ChatDetail | null): Browser
   const turn = thread.runState.id ?? (thread.runState.status !== "running" ? messages.at(-1)?.turnId : undefined);
   if (!turn) return [];
   const own = messages.filter(message => message.role === "assistant" && message.turnId === turn && message.threadId === thread.id);
-  // A purpose may repeat nothing typed anywhere in the response.
-  const typed = browserTypedValues(own.flatMap(message => message.parts.filter(part => part.type === "tool-call")));
+  // A purpose may repeat nothing typed, chosen or addressed in the response.
+  const private_ = browserPrivateTokens(own.flatMap(message => message.parts.filter(part => part.type === "tool-call")));
   const calls: BrowserCallView[] = [];
   for (let i = own.length - 1; i >= 0 && calls.length < 24; i--) {
     const message = own[i]!;
     for (let j = message.parts.length - 1; j >= 0 && calls.length < 24; j--) {
       const part = message.parts[j]!;
       if (part.type !== "tool-call") continue;
-      const call = browserCallView(part, typed);
+      const call = browserCallView(part, private_);
       if (call) calls.push(call);
     }
   }
@@ -353,7 +354,7 @@ function SessionCard({ view, feed, live, stop, openSettings }: Settings & {
     {openSettings && shared && <button type="button" className="browser-link" onClick={() => { close(); openSettings(); }}>Chrome settings</button>}
   </>;
   const tone = handoff ? "needs-you" : state === "You're driving" ? "you-driving" : end || state === "Disconnected" ? "disconnected" : active ? "working" : "quiet";
-  return <section className={`browser-card is-${tone}`} aria-label="Browser session">
+  return <section className={`browser-card is-${tone}${open && !narrow ? " is-open" : ""}`} aria-label="Browser session">
     <div className="browser-card-head">
       <button type="button" className="browser-toggle" aria-label={`${where}: details`} aria-expanded={open} aria-haspopup={narrow ? "dialog" : undefined} onClick={() => setOpen(!open)}>
         <Icon name="globe" size={16} className="browser-card-icon" />

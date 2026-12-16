@@ -5,7 +5,7 @@ import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
 
 import { splitRequestScopedModelText } from "../mcp/request-scoped-mcp.js";
 import {
-  ACTING, BROWSER_ERROR_TEXT, BrowserActionError, browserCommands, browserSummary, cleanLabel, hostOf, NAVIGATING, REF_ACTIONS, stepKind,
+  ACTING, BROWSER_ERROR_TEXT, BrowserActionError, browserCommands, browserStepInput, browserSummary, cleanLabel, hostOf, NAVIGATING, REF_ACTIONS, stepKind,
   validateBrowserInput,
   type BrowserInput, type BrowserKind, type BrowserStepInput, type BrowserStepResult, type RefInfo,
 } from "./browser-actions.js";
@@ -120,12 +120,13 @@ export function createBrowserTool(options: BrowserToolOptions): { readonly call:
     let platform: string | undefined;
     try {
       if (kind !== options.mode) return fail("browser_mode_mismatch");
-      // The step to perform: refs normalised, and the display-only
-      // `description` gone, so it never reaches agent-browser or an answer.
-      const action = validateBrowserInput(input);
-      for (const value of [...(action.action === "fill" || action.action === "type" ? [action.text] : []), ...(action.values ?? [])]) {
+      validateBrowserInput(input);
+      for (const value of [...(input.action === "fill" || input.action === "type" ? [input.text] : []), ...(input.values ?? [])]) {
         if (value !== undefined && value.trim().length >= 2 && typed.size < 256) typed.add(value.trim());
       }
+      // The display-only `description` goes here, so it never reaches agent-browser or an answer.
+      const step = browserStepInput(input);
+      const action = REF_ACTIONS.has(step.action) && step.ref !== undefined && !step.ref.startsWith("@") ? { ...step, ref: `@${step.ref}` } : step;
       if (closed || options.turnSignal.aborted) throw new BrowserActionError("shared_browser_revoked", "This turn has ended.");
       if (kind === "shared" && options.shared === undefined) {
         throw new BrowserActionError("shared_chrome_unavailable", `Reason: ${options.unavailableReason ?? "shared_browser_unavailable"}.`);

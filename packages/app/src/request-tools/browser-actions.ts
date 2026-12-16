@@ -61,9 +61,10 @@ export const BROWSER_INPUT_SCHEMA = z.object({
   load: z.enum(["load", "domcontentloaded", "networkidle"]).optional(),
   interactive: z.boolean().optional().describe("snapshot: only interactive elements (default true)."),
   description: z.string().max(BROWSER_DESCRIPTION_MAX).optional().describe(
-    "Optional, any action: why you are taking this step, as a short present-participle phrase the user sees while it runs, "
-    + "such as \"Checking delivery options\" or \"Opening the order history\". Describe the purpose, never the arguments: "
-    + "no typed text, chosen values, URLs, names, numbers, codes or other personal details. Never sent to the browser.",
+    "Optional, any action: why you are taking this step, as a short present-participle phrase in plain everyday words "
+    + "(at most eight), such as \"Checking delivery options\" or \"Opening the order history\". Describe the purpose, never the arguments: "
+    + "no typed text, chosen values, URLs, names, numbers, codes or other personal details. Shown to the user only while the step runs, "
+    + "and only when it passes the console's checks; never sent to the browser.",
   ),
 }).strict();
 
@@ -107,12 +108,8 @@ export class BrowserActionError extends Error {
   }
 }
 
-/**
- * Validate the combination of fields for the action; values are already
- * schema-bounded. The answer is the step to perform: its display-only
- * `description` is dropped here, so nothing that runs the step can read it.
- */
-export function validateBrowserInput(input: BrowserInput): BrowserStepInput {
+/** Validate the combination of fields for the action; values are already schema-bounded. */
+export function validateBrowserInput(input: BrowserInput): BrowserInput {
   const spec = FIELDS[input.action];
   const allowed = new Set<string>(["action", "browser", "description", ...spec.required, ...(spec.optional ?? [])]);
   for (const key of Object.keys(input)) {
@@ -132,15 +129,17 @@ export function validateBrowserInput(input: BrowserInput): BrowserStepInput {
     const modes = [input.ref, input.text, input.ms, input.load].filter((value) => value !== undefined).length;
     if (modes !== 1) throw new BrowserActionError("invalid_browser_action", "wait takes exactly one of ref, text, ms or load.");
   }
-  const step = browserStepInput(input);
-  return step.ref === undefined ? step : { ...step, ref: step.ref.startsWith("@") ? step.ref : `@${step.ref}` };
+  return input.ref === undefined ? input : { ...input, ref: input.ref.startsWith("@") ? input.ref : `@${input.ref}` };
 }
 
 /** A Browser call without its display-only `description`. */
 export type BrowserStepInput = Omit<BrowserInput, "description">;
 
-/** The step a call asks for, without the display-only `description`. */
-function browserStepInput(input: BrowserInput): BrowserStepInput {
+/**
+ * The step a call asks for: the same fields, without the display-only
+ * `description`, so nothing that runs the step can read it.
+ */
+export function browserStepInput(input: BrowserInput): BrowserStepInput {
   const { description: _description, ...step } = input;
   return step;
 }
