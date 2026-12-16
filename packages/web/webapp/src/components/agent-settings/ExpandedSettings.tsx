@@ -14,7 +14,7 @@ import { Icon } from "../Icon";
 
 export const expandedTitles: Record<SettingsV2Capability, string> = {
   telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs",
-  subagents: "Subagents", "subagent-instances": "Kept helpers", peers: "Peers", "tool-policy": "Built-in tools",
+  subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
   "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
   "profile-defaults": "Shared profile settings", "background-jobs": "Background work",
@@ -28,10 +28,10 @@ export const expandedNodes: Record<SettingsV2Capability, string> = {
 };
 export const expandedLabels: Record<SettingsV2Field, string> = {
   "subagents.enabled": "Delegation", "subagents.definitions": "Profiles", "subagents.models": "Model choices",
-  "subagents.maxConcurrent": "Helpers at once per reply", "subagents.maxPerTurn": "Starts per reply", "subagents.timeoutMs": "Time per run",
+  "subagents.maxConcurrent": "Subagents at once per reply", "subagents.maxPerTurn": "Starts per reply", "subagents.timeoutMs": "Time per run",
   "subagents.commandTimeoutMs": "Command time", "subagents.maxTurns": "Model turns per run", "subagents.providerRetryBudgetMs": "Provider retry budget",
-  "subagents.inline.enabled": "Helpers it describes itself", "subagents.inline.allowedTools": "Their tool ceiling", "subagents.instances.enabled": "Kept helpers",
-  "subagents.instances.maxPerConversation": "Kept per conversation", "subagents.instances.idleTtlMs": "Kept while idle", "subagents.instances.maxTurns": "Turns per kept helper",
+  "subagents.inline.enabled": "Inline subagents", "subagents.inline.allowedTools": "Inline tool ceiling", "subagents.instances.enabled": "Persistent subagents",
+  "subagents.instances.maxPerConversation": "Persistent per conversation", "subagents.instances.idleTtlMs": "Persistent kept while idle", "subagents.instances.maxTurns": "Turns per persistent subagent",
   "subagents.definitions.defaults.model": "Shared model", "subagents.definitions.defaults.effort": "Shared effort",
   "subagents.definitions.defaults.allowedTools": "Shared tools", "subagents.definitions.defaults.disallowedTools": "Shared blocked tools",
   "subagents.definitions.defaults.mcpServers": "Shared MCP servers", "processJobs.enabled": "Background work",
@@ -115,7 +115,7 @@ export const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
   "protection-off": "Kept, but not applied while Protection is Off.", "desktop-unavailable": "Not available on this host. CuaDriver needs macOS or Windows.",
   "needs-bujo": "Needs BuJo memory.",
-  "needs-agent-tools": "Needs the Agent and AgentManage tools. Allow both before starting persistent helpers.",
+  "needs-agent-tools": "Needs the Agent and AgentManage tools. Allow both before starting persistent subagents.",
   "needs-mcp-file": "Attach a trusted MCP configuration file first, then restart to load its servers.",
   "mcp-unavailable": "The running agent has not reported this file’s server inventory. Other settings can still be saved.",
   "credential-bound": "Locked while a key is bound. Detach it in the owner terminal and restart before changing the address.",
@@ -1493,7 +1493,7 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
     </> : capability === "subagents" ? <>{fields.filter(({ id }) => ["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id)).map(render)}
       {resolved("subagents.enabled") !== true && <button className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0 || !editor.groups.some((group) => group.group === "tools")} onClick={() => void editor.reviewChanges("subagents-enable")}>Turn on delegation…</button>}
       <More title="Limits" count="6 settings">{fields.filter(({ id }) => !["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id) && !id.includes(".inline.")).map(render)}</More>
-      <More title="Inline helpers" count="2 settings">{fields.filter(({ id }) => id.includes(".inline.")).map(render)}</More></>
+      <More title="Inline subagents" count="2 settings">{fields.filter(({ id }) => id.includes(".inline.")).map(render)}</More></>
       : capability === "provider-definitions" ? <>{fields.filter(({ id }) => id === "providers").map(render)}
         <More title="Pi request options" count={`${fields.length - 1} settings`}>{fields.filter(({ id }) => id !== "providers").map(render)}</More></>
       : capability === "web-search" ? <>{visibleSearchFields.filter(({ id }) => id === "tools.web.search.backend" || id === "tools.web.search.searxng.endpoint").map(render)}
@@ -1509,8 +1509,8 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
 const headings = { execution: "Execution and access", protection: "Protection and network", audience: "Who receives data", model: "Model use and cost" } as const;
 const effectCopy = (label: string) => ({
   "tools-expanded": [`${label} can call more tools.`],
-  "delegation-expanded": ["Helpers can do more.", "They can run more at once, for longer, or with more tools."],
-  "child-lifetime-expanded": [`${label} can keep more persistent helpers,`, "or keep them going for more turns."],
+  "delegation-expanded": ["Subagents can do more.", "They can run more at once, for longer, or with more tools."],
+  "child-lifetime-expanded": [`${label} can keep more persistent subagents,`, "or keep them going for more turns."],
   "desktop-enabled": [`${label} can control this computer’s screen,`, "with the permissions the driver already has."],
   "mcp-exposure": ["More outside tool servers can offer tools", `to ${label} or its helpers.`],
   "history-access": [`${label} can read more of your earlier conversations`, "in owner web conversations."],

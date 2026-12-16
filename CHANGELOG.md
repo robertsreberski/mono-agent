@@ -6,12 +6,13 @@
   and per message (10 files maximum), to updated local agents. Older agents
   keep their existing file types and limits.
 - Add **Settings → Subagents** to the web console, after Providers. See at a
-  glance how many helpers run at once and what limits that, how long each run
-  may take, and the protection helpers inherit. Search, add, edit and remove
-  profiles in a panel that opens full screen on a phone. Set up background
-  helpers by choosing how many and for how long: only the needed changes are
-  drafted, and Review lists every shared effect first. Capabilities now links
-  here.
+  glance whether delegation, inline and persistent subagents are on, how many
+  run at once and what limits that, how long each run may take, and the
+  protection they inherit. Search, add, edit and remove profiles in a panel
+  that opens full screen on a phone. Set up background subagents by choosing
+  how many and for how long: only the needed changes are drafted, anything
+  that stops them is named, and Review lists every shared effect first.
+  Capabilities now links here.
 - Share a model, effort, tools, blocked tools and MCP servers across saved
   subagent profiles with the opt-in `subagents.definitions: { defaults,
   profiles }` form. A profile's own values replace shared ones and blocked

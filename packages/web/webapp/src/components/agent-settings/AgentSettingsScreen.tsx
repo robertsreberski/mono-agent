@@ -61,7 +61,7 @@ const scopeKeys = { Agent: "agent", Console: "console", "This browser": "this-br
 const leaves = {
   "new-conversations": { scope: "Agent", title: "New conversations", summary: "The model and effort new conversations start with. Existing conversations keep theirs." },
   providers: { scope: "Agent", title: "Providers", summary: "Provider setup, sign-in and subscription usage for this agent." },
-  subagents: { scope: "Agent", title: "Subagents", summary: "Helpers this agent can start, what they may use, and how many run at once." },
+  subagents: { scope: "Agent", title: "Subagents", summary: "Subagents this agent can start, what they may use, and how many run at once." },
   usage: { scope: "Agent", title: "Usage analytics", summary: "Review quota history, model usage and conversation costs for this agent." },
   capabilities: { scope: "Agent", title: "Capabilities", summary: null },
   agent: { scope: "Agent", title: "Restart & status", summary: "Restart this agent and review its latest operation." },

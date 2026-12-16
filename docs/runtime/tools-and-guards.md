@@ -103,7 +103,7 @@ instead of the shared list. `defaults.allowedTools` can't list `*`, `Agent` or
 such as `"fable"`, names a `subagents.models` choice; full references and
 `{ "model": …, "context1M": … }` pins work as before. Naming a model directly
 in a profile does not add it to `subagents.models`, but every listed choice is
-also one the agent may pick for any helper at call time, or for a kept helper
+also one the agent may pick for any helper at call time, or for a persistent subagent
 through `AgentManage`. Agent versions before this layout refuse the object form
 and choice names with a validation error rather than ignoring them.
 
@@ -111,9 +111,9 @@ and choice names with a validation error rather than ignoring them.
 `subagents.maxConcurrent` (default 5, at most 10) and `subagents.maxPerTurn`
 starts (default 20), in the background or not. Background helpers in one
 conversation are also bounded by `processJobs.maxActivePerConversation`
-(default 4, at most 8), kept helpers per conversation
+(default 4, at most 8), persistent subagents per conversation
 (`subagents.instances.maxPerConversation`, default 8; idle ones count until
-closed, and a full set refuses a new kept helper instead of queueing it), and
+closed, and a full set refuses a new one instead of queueing it), and
 free agent-wide slots under `processJobs.maxConcurrent` (default 8, at most 32),
 which background commands and every other conversation share. Extra background
 work waits in a queue of 8 for up to 5 minutes, then fails. Each run ends at its
@@ -122,7 +122,9 @@ time limit (`subagents.timeoutMs` or a profile's `timeoutMs`, default and at mos
 explicit `processJobs.maxRuntimeMs`, whichever comes first. For eight
 background helpers of up to four hours on a fresh agent, set
 `subagents.maxConcurrent: 8`, `processJobs.enabled: true` and
-`processJobs.maxActivePerConversation: 8`. Background work requires native
+`processJobs.maxActivePerConversation: 8`. Background subagents are persistent:
+they also need `subagents.instances.enabled` left on and both `Agent` and
+`AgentManage` allowed for the agent. Background work requires native
 protection for its storage; see
 [Background process jobs](../tools/background-process-jobs.md).
 

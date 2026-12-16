@@ -4,7 +4,7 @@ import { SETTINGS_V2_FIELDS, SETTINGS_V2_PROMPT_BYTES, type SettingsV2Issue, typ
 import { Icon } from "../Icon";
 import { RoutePicker, type SettingsCatalog } from "./AgentSettingsField";
 import { Duration, Select, Text, Tokens, expandedIssueContent } from "./ExpandedSettings";
-import { NEVER_FOR_HELPERS, PROFILE_NAME, READ_ONLY_TOOLS, SUBAGENT_DEFAULTS, changeCell, humanDuration, type ProfileView, type SharedDefaults } from "./subagents-model";
+import { PROFILE_NAME, READ_ONLY_TOOLS, changeCell, humanDuration, neverForProfiles, type ProfileView, type SharedDefaults } from "./subagents-model";
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const efforts = SETTINGS_V2_FIELDS["subagents.definitions.defaults.effort"][2];
@@ -14,11 +14,13 @@ const SHEET_STATE = "monoAgentSubagentSheet";
  * One profile, edited in place in the shared draft. A dialog on desktop and a
  * full-screen page on a phone, where browser Back closes it first.
  */
-export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, choices, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, persist, onClose }: {
+export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, choices, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, inherited, persist, onClose }: {
   readonly profile: ProfileView; readonly index: number; readonly rows: readonly SettingsV2RowEdit[]; readonly stored: readonly SettingsV2Row[];
   readonly shared: SharedDefaults; readonly label: string; readonly choices: readonly string[]; readonly catalog: SettingsCatalog;
   readonly locked: boolean; readonly mobile: boolean; readonly promptFileUnavailable: boolean; readonly knownTools: readonly string[]; readonly servers: readonly string[];
   readonly names: readonly string[]; readonly issues: readonly SettingsV2Issue[];
+  /** The run limits this profile inherits, draft-aware. */
+  readonly inherited: { readonly timeoutMs: number; readonly maxTurns: number };
   readonly persist: (rows: readonly SettingsV2RowEdit[]) => void; readonly onClose: (announcement?: string) => void;
 }) {
   const id = useId();
@@ -37,7 +39,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const name = typeof cells.name === "string" ? cells.name : "";
   const fixedName = saved !== undefined && typeof saved.cells.name === "string";
   const nameProblem = !fixedName && name !== "" && !PROFILE_NAME.test(name) ? "Use lowercase letters, digits and hyphens, up to 40 characters." : names.includes(name) && name !== "" ? "Another profile already has this name." : undefined;
-  const helperTools = knownTools.filter((tool) => !NEVER_FOR_HELPERS.includes(tool as "Agent"));
+  const helperTools = knownTools.filter((tool) => !neverForProfiles(tool));
   const inline = typeof cells.prompt === "string" ? cells.prompt : "";
   const close = useRef(onClose); close.current = onClose;
   // Phone: a history entry for the sheet, so Back closes it before leaving the page.
@@ -88,7 +90,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             <div className="sa-sheet-field"><label htmlFor={`${id}-description`}>When to use</label>
               <div><textarea id={`${id}-description`} rows={2} maxLength={512} disabled={locked} value={typeof cells.description === "string" ? cells.description : ""} placeholder="Reviews a finished draft for mistakes."
                 onChange={(event) => { if (bytes(event.currentTarget.value) <= 512) set("description", event.currentTarget.value || null); }} />
-                <p className="settings-row-note">{label} reads this to decide when to start this helper.</p></div></div>
+                <p className="settings-row-note">{label} reads this to decide when to start this subagent.</p></div></div>
           </section>
           <section className="sa-sheet-group" aria-labelledby={`${id}-instructions`}><h3 id={`${id}-instructions`}>Instructions</h3>
             <div className="sa-segmented" role="radiogroup" aria-label="Instructions source">
@@ -97,7 +99,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             </div>
             {promptMode === "prompt" ? <div className="sa-sheet-field is-wide"><label htmlFor={`${id}-prompt`} className="sr-only">Instructions</label>
               <div><textarea id={`${id}-prompt`} rows={6} disabled={locked} maxLength={SETTINGS_V2_PROMPT_BYTES} value={inline}
-                placeholder={profile.instructions.kind === "inline-saved" ? "Saved instructions are hidden. Enter text to replace them." : "What should this helper do, and how should it report back?"}
+                placeholder={profile.instructions.kind === "inline-saved" ? "Saved instructions are hidden. Enter text to replace them." : "What should this subagent do, and how should it report back?"}
                 onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) set("prompt", event.currentTarget.value || null); }} />
                 <p className="settings-row-note">{inline ? `${bytes(inline).toLocaleString()} of ${SETTINGS_V2_PROMPT_BYTES.toLocaleString()} bytes.` : profile.instructions.kind === "inline-saved" ? `${profile.instructions.bytes.toLocaleString()} bytes saved. The console never shows saved instructions; Review shows only their size.` : "Review shows the size, not the text."} Keep long instructions in a Markdown file in the agent folder.</p></div></div>
               : <div className="sa-sheet-field"><label htmlFor={`${id}-path`}>File</label><div><Text id={`${id}-path`} disabled={locked || promptFileUnavailable} maxLength={512} placeholder="prompts/reviewer.md" value={typeof cells.promptPath === "string" ? cells.promptPath : ""}
@@ -124,14 +126,15 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
           <section className="sa-sheet-group" aria-labelledby={`${id}-tools`}><h3 id={`${id}-tools`}>Tools</h3>
             <div className="sa-segmented" role="radiogroup" aria-label="Tools source">
               {([["shared", shared.allowedTools ? `Shared (${shared.allowedTools.length})` : "Read-only set"], ["own", "Own list"]] as const).map(([mode, text]) => <label key={mode} className={toolsMode === mode ? "is-selected" : undefined}>
-                <input type="radio" name={`${id}-tools-mode`} checked={toolsMode === mode} disabled={locked} onChange={() => { setToolsMode(mode); set("allowedTools", mode === "shared" ? null : profile.tools.source === "read-only" ? [...READ_ONLY_TOOLS] : [...profile.tools.value]); }} />{text}</label>)}
+                <input type="radio" name={`${id}-tools-mode`} checked={toolsMode === mode} disabled={locked} onChange={() => { setToolsMode(mode); set("allowedTools", mode === "shared" ? null : profile.tools.entries.filter((entry) => entry.reason !== "persistent" && entry.reason !== "never").map(({ name }) => name)); }} />{text}</label>)}
             </div>
-            {toolsMode === "own" && <Tokens value={ownTools ?? []} options={helperTools} noun="tool" disabled={locked} set={(list) => set("allowedTools", list)} />}
-            <div className="sa-effective" aria-label="Tools this helper can use">{profile.tools.value.map((tool) => {
-              const blocked = profile.blocked.find((item) => item.name === tool);
-              return <span key={tool} className={`sa-chip${blocked ? " is-blocked" : ""}`}>{blocked ? <s>{tool}</s> : tool}<small>{blocked ? blocked.source === "agent" ? `blocked for ${label}` : `blocked · ${blocked.source}` : profile.tools.source === "read-only" ? "read-only set" : profile.tools.source}</small></span>;
+            {toolsMode === "own" && <Tokens value={ownTools ?? []} options={helperTools} ineffective={neverForProfiles} noun="tool" disabled={locked} set={(list) => set("allowedTools", list)} />}
+            <div className="sa-effective" aria-label={toolsMode === "own" ? "Blocked or added for this subagent" : "Tools this subagent can use"}>{(toolsMode === "own" ? profile.tools.entries.filter((entry) => !entry.usable || entry.reason === "persistent") : profile.tools.entries).map((entry) => {
+              const why = entry.reason === "never" ? "never for subagents" : entry.reason === "agent" ? `blocked for ${label}` : entry.reason === "persistent" ? "persistent subagents only"
+                : entry.reason ? `blocked · ${entry.reason}` : profile.tools.source === "read-only" ? "read-only set" : profile.tools.source;
+              return <span key={entry.name} className={`sa-chip${entry.usable ? "" : " is-blocked"}`}>{entry.usable ? entry.name : <s>{entry.name}</s>}<small>{why}</small></span>;
             })}</div>
-            {profile.tools.source === "read-only" && <p className="settings-row-note">Without a shared or own list, a profile gets the read-only set: {READ_ONLY_TOOLS.join(", ")}.</p>}
+            {profile.tools.source === "read-only" && <p className="settings-row-note">Without a shared or own list, a profile (or one with an empty list) gets the read-only set: {READ_ONLY_TOOLS.join(", ")}.</p>}
             <div className="sa-sheet-field"><label>Also block</label><div><Tokens value={blockedOwn} options={knownTools} noun="tool" disabled={locked} set={(list) => set("disallowedTools", list.length ? list : null)} />
               <p className="settings-row-note">{shared.disallowedTools?.length ? `Shared blocks always apply too: ${shared.disallowedTools.join(", ")}.` : "Shared blocks and tools blocked for the agent always apply too."}</p></div></div>
           </section>
@@ -143,12 +146,13 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             {serversMode === "own" && <Tokens value={ownServers ?? []} options={servers} noun="server" disabled={locked} set={(list) => set("mcpServers", list)} />}
           </section>
           <section className="sa-sheet-group" aria-labelledby={`${id}-limits`}><h3 id={`${id}-limits`}>Limits</h3>
-            <div className="sa-sheet-field"><label htmlFor={`${id}-timeout`}>Time per run</label><div><Duration id={`${id}-timeout`} label="Time per run" value={cells.timeoutMs} defaultMs={SUBAGENT_DEFAULTS.timeoutMs} disabled={locked} set={(ms) => set("timeoutMs", ms ?? null)} />
-              <p className="settings-row-note">{typeof cells.timeoutMs === "number" ? `Own: ${humanDuration(cells.timeoutMs)}.` : "Uses the shared run time."} At most 4 hours.</p></div></div>
-            <div className="sa-sheet-field"><label htmlFor={`${id}-turns`}>Model turns</label><div><Text id={`${id}-turns`} type="number" min={1} max={400} step={1} disabled={locked} placeholder={String(SUBAGENT_DEFAULTS.maxTurns)} value={typeof cells.maxTurns === "number" ? cells.maxTurns : ""}
-              onChange={(event) => { const raw = event.currentTarget.valueAsNumber; if (event.currentTarget.value === "") set("maxTurns", null); else if (Number.isSafeInteger(raw) && raw >= 1 && raw <= 400) set("maxTurns", raw); }} /></div></div>
+            <div className="sa-sheet-field"><label htmlFor={`${id}-timeout`}>Time per run</label><div><Duration id={`${id}-timeout`} label="Time per run" value={cells.timeoutMs} defaultMs={inherited.timeoutMs} disabled={locked} set={(ms) => set("timeoutMs", ms ?? null)} />
+              <p className="settings-row-note">{typeof cells.timeoutMs === "number" ? `Own: ${humanDuration(cells.timeoutMs)}.` : `Uses ${label}’s time per run: ${humanDuration(inherited.timeoutMs)}.`} At most 4 hours.</p></div></div>
+            <div className="sa-sheet-field"><label htmlFor={`${id}-turns`}>Model turns</label><div><Text id={`${id}-turns`} type="number" min={1} max={400} step={1} disabled={locked} placeholder={String(inherited.maxTurns)} aria-describedby={`${id}-turns-note`} value={typeof cells.maxTurns === "number" ? cells.maxTurns : ""}
+              onChange={(event) => { const raw = event.currentTarget.valueAsNumber; if (event.currentTarget.value === "") set("maxTurns", null); else if (Number.isSafeInteger(raw) && raw >= 1 && raw <= 400) set("maxTurns", raw); }} />
+              <p id={`${id}-turns-note`} className="settings-row-note">{typeof cells.maxTurns === "number" ? "Own limit." : `Uses ${label}’s limit: ${inherited.maxTurns}.`}</p></div></div>
           </section>
-          <p className="settings-row-note">Kept helpers keep the profile they started with until they are closed.</p>
+          <p className="settings-row-note">Persistent subagents keep the profile they started with until they are closed.</p>
         </div>
         <footer className="sa-sheet-foot">
           <button type="button" className="settings-button is-danger" disabled={locked} onClick={remove}>Remove profile</button>

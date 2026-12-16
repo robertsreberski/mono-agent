@@ -3,7 +3,7 @@ import { expandedNodes, expandedTitles } from "./ExpandedSettings";
 import type { FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import { editorGroups, knownLoadedDifferent, settingLabels } from "./agent-settings-presentation";
 import { type AgentSettingsEditor } from "./use-agent-settings-editor";
-import { capacity, ownedBySubagents, profileRows, reader, shortDuration } from "./subagents-model";
+import { availability, capacity, ownedBySubagents, profileRows, reader, shortDuration } from "./subagents-model";
 import type { AgentSummary, WebCapabilityActionsSnapshot, WebCapabilitySetupSnapshot, WebCredentialSaveRequest } from "../../types";
 
 export type CapabilityCard = WebCapabilitySetupSnapshot["cards"][number];
@@ -235,15 +235,18 @@ export function expandedCapabilityGroups(groups: ReturnType<typeof capabilityGro
 function subagentsLink(node: CapabilityNode, editor: AgentSettingsEditor): CapabilityNode {
   const r = reader({ groups: editor.groups, expanded: editor.expanded });
   const background = editor.groups.find(({ group }) => group === "helpers")?.background;
-  const cap = capacity(r, background);
+  const available = availability(r, background, "The agent");
+  const cap = capacity(r, background, available);
   const profiles = profileRows(r, editor.expanded).rows.length;
   const dirty = Object.keys(editor.expanded).filter((field) => field !== "peers" && ownedBySubagents(field as Parameters<typeof ownedBySubagents>[0])
     && (node.id === "shell-jobs" ? field.startsWith("processJobs.") : node.id === "persistent-subagents" ? field.startsWith("subagents.instances.") : !field.startsWith("processJobs.") && !field.startsWith("subagents.instances."))).length;
-  const purpose = node.id === "subagents" ? `${cap.delegation ? "On" : "Off"} · ${profiles} ${profiles === 1 ? "profile" : "profiles"} · up to ${cap.atOnce} at once · ${shortDuration(cap.run.ms)} per run`
-    : node.id === "persistent-subagents" ? cap.kept.enabled ? `Up to ${cap.kept.perConversation} kept per conversation` : "Off"
-    : cap.background ? `Background work on · ${background?.saved?.maxConcurrent ?? "?"} across the agent` : node.purpose;
+  const purpose = node.id === "subagents" ? cap.mode === "off" ? `Off · ${profiles} ${profiles === 1 ? "profile" : "profiles"}`
+      : `On · ${profiles} ${profiles === 1 ? "profile" : "profiles"} · up to ${cap.atOnce} ${cap.mode === "background" ? "in the background" : "per reply"} · ${shortDuration(cap.run.ms)} per run`
+    : node.id === "persistent-subagents" ? cap.kept.enabled ? `On · up to ${cap.kept.perConversation} per conversation` : "Off"
+    : available.background === "on" ? `Background work on · ${String(r.value("processJobs.maxConcurrent") ?? background?.defaults.maxConcurrent ?? 8)} across the agent`
+    : available.background === "off" ? "Background work off" : node.purpose;
   const { next: _next, disclosure: _disclosure, ...rest } = node;
-  return { ...rest, purpose, state: node.id === "subagents" ? cap.delegation ? "configured" : "disabled" : node.state,
+  return { ...rest, purpose, state: node.id === "subagents" ? available.delegation ? "configured" : "disabled" : node.state,
     fields: node.id === "shell-jobs" ? node.fields.filter((field) => field.disposition !== "expanded") : [],
     links: ["subagents"], linksNote: node.id === "shell-jobs" ? "Shared background limits are set in Subagents → Background and limits." : "Profiles, limits and background work are set in Subagents.",
     ...(dirty ? { rollup: `${dirty} unsaved` } : {}) };

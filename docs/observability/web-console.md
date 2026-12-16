@@ -29,30 +29,38 @@ grants do not transfer. See [macOS privacy identities](/reference/setup-security
 
 ## Subagents
 
-**Settings → Agent → Subagents**, after Providers, is where helpers are set up.
-It opens with a short summary: whether delegation is on, how many helpers can
-run at once in one conversation and which limit decides that, how long each run
-may take, and the protection helpers inherit, as saved. Below it, search the
-saved profiles or start a **New profile**. Each profile opens in a panel (a
-full page on a phone, where Back closes it first) for its description,
-instructions written here or kept in a file, model choice or a specific model,
-effort, tools and MCP servers (shared or its own), and time and turn limits.
-Saved instructions are never shown; the panel and Review give only their size.
-Removing a profile can be undone until you save.
+**Settings → Agent → Subagents**, after Providers, is where subagents are set
+up. It opens with a short summary: whether delegation is on (with **Turn off**
+or **Turn on delegation…**) and whether inline and persistent subagents are on;
+how many run at once, per reply or in the background, and which limit decides
+that; how long each run may take; and the protection subagents inherit, as
+saved. **Set up background…** jumps to the setup before the profile list.
+Below it, search the saved profiles or start a **New profile**. Each profile
+opens in a panel (a full page on a phone, where Back closes it first) for its
+description, instructions written here or kept in a file, model choice or a
+specific model, effort, tools and MCP servers (shared or its own), and time and
+turn limits, showing the values it inherits. Saved instructions are never
+shown; the panel and Review give only their size. Removing a profile can be
+undone until you save.
 
-Further detail stays folded: **Background and limits** sets up background
-helpers for a chosen count and time per run and drafts only the settings that
-must change, naming anything else that still limits (a low starts-per-reply
-budget, kept helpers turned off, a profile's own time, a job runtime cap in the
-agent folder). It never removes a blocked tool or turns an explicit Off back
-on. **Shared profile settings**, **Model choices** and **What helpers inherit**
-follow, along with what is still set in the agent folder. Saved values, what
-the running agent loaded at start, and unsaved edits are shown apart, and
-nothing claims a free slot or a working sandbox. Edits join the same draft as
-Capabilities and use its Review, Save and Undo. An agent version without
-shared settings and background work shows them read-only, and if they can't be
-read, profile edits pause rather than guess. Capabilities summarizes
-**Subagents**, **Kept helpers** and **Background shell jobs** and links here.
+Further detail stays folded. **Background and limits** sets up background
+subagents for a chosen count and time per run and drafts only the settings that
+must change. Background subagents are persistent subagents, so they need
+delegation, the `Agent` and `AgentManage` tools for the agent, persistent
+subagents and background work. Setup never removes a blocked tool and never
+turns persistent subagents back on by itself: it says what stops it and offers
+**Turn on persistent subagents** as a separate choice. It also names what still
+limits (a low starts-per-reply budget, a profile's own time, a job runtime cap
+in the agent folder). **Shared profile settings**, **Model choices** (with
+context and order) and **What subagents inherit** follow, along with what is
+still set in the agent folder. Saved values, what the running agent loaded at
+start, and unsaved edits are shown apart, and nothing claims a free slot or a
+working sandbox. Edits join the same draft as Capabilities and use its Review,
+Save and Undo. An agent version without shared settings and background work
+shows them read-only. If the profiles or shared settings can't be read, the
+settings that depend on them and turning delegation on are locked rather than
+guessed. Capabilities summarizes **Subagents**, **Persistent subagents** and
+**Background shell jobs** and links here.
 
 ## Reviewing delegation, tools, and sandbox settings
 
