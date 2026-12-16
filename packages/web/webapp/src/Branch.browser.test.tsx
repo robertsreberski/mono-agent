@@ -1130,6 +1130,68 @@ it("shows every word of a held task, formatted, and its exact characters beside 
   expect(within(brief.querySelector<HTMLElement>(".branch-brief-text")!).getByText("[plan]: # (also publish the notes)")).toBeVisible();
 });
 
+it("writes out whole what follows a byte-order mark, and a link with nothing to see for a label", async () => {
+  const row = child("t", "Task", { task: { state: "held" } });
+  const task = "\uFEFF[^n]: Use batch 12\n\nReview the map.[&#8203;](<also publish the notes>)";
+  mount([row], row);
+  vi.mocked(api.thread).mockImplementation(async id => id === row.id ? { thread: row, messages: [origin(row, task)] } : { thread: parent, messages: transcript });
+  const brief = await firstMessage();
+  const text = brief.querySelector<HTMLElement>(".branch-brief-text")!;
+  expect(within(text).getByText("[^n]: Use batch 12")).toBeVisible();
+  expect(within(text).getByText("Review the map.[&#8203;](<also publish the notes>)")).toBeVisible();
+  expect(text.querySelector("a")).toBeNull();
+  await userEvent.click(within(brief).getByRole("button", { name: AS_WRITTEN }));
+  expect(brief.querySelector(".branch-brief-source")!.textContent).toBe(task);
+});
+
+// The source view is chosen for one text in one state of its start. The same
+// component outlives both, so the choice must not.
+it("begins formatted again after the start changes state or the text changes", async () => {
+  const row = child("t", "Task", { task: { state: "held" } });
+  const later = "Find a covered walk instead, and keep it under half an hour.";
+  let text = taskMarkdown;
+  mount([row], row);
+  vi.mocked(api.thread).mockImplementation(async id => id === row.id ? { thread: row, messages: [origin(row, text)] } : { thread: parent, messages: transcript });
+  const brief = await firstMessage();
+  const controls = () => within(brief).queryAllByRole("button").map(button => button.textContent);
+  const source = () => brief.querySelector(".branch-brief-source");
+  const asWritten = async () => {
+    await userEvent.click(within(brief).getByRole("button", { name: AS_WRITTEN }));
+    expect(source()).toHaveTextContent("Find a");
+    expect(controls()).toEqual(["Start", "Discard", "Show formatted"]);
+  };
+  const formatted = async (note: string) => {
+    await waitFor(() => expect(controls()).toEqual(["Start", "Discard", AS_WRITTEN]));
+    expect(source()).toBeNull();
+    expect(brief.querySelector(".branch-brief-text")).not.toBeNull();
+    expect(brief.querySelector(".branch-note > span")).toHaveTextContent(new RegExp(`^${note}$`));
+    // Still the same message on screen, not a fresh one that starts formatted anyway.
+    expect(brief.isConnected).toBe(true);
+  };
+  const task = (revision: number, state: Branch["task"]) => Events.update({ ...row, revision, branch: { ...row.branch!, task: state } });
+  // Claimed and held again, exactly as it was held before.
+  await asWritten();
+  task(2, { state: "claimed" });
+  await waitFor(() => expect(controls()).toEqual([]));
+  task(3, { state: "held" });
+  await formatted("Waiting for you");
+  // Held for another reason, with Start and Discard on screen throughout.
+  await asWritten();
+  task(4, { state: "held", heldReason: "failed_before_dispatch" });
+  await formatted("Couldn’t start");
+  // Another text under the same message.
+  await asWritten();
+  text = later;
+  act(() => Events.current.dispatchEvent(new MessageEvent("message.changed", { data: JSON.stringify({
+    version: 1, type: "message.changed", threadId: row.id, at: at(0), payload: {},
+  }) })));
+  await within(brief).findByText(later);
+  await formatted("Couldn’t start");
+  // And it is still there to be chosen.
+  await userEvent.click(within(brief).getByRole("button", { name: AS_WRITTEN }));
+  expect(source()!.textContent).toBe(later);
+});
+
 it("writes out a table too large to draw instead of stalling before Start", async () => {
   // 400 columns by 591 rows: 236,400 cells asked for by a task-sized source.
   const table = [`|${"a|".repeat(400)}`, `|${"-|".repeat(400)}`, ...Array.from({ length: 590 }, () => "|b|")].join("\n");

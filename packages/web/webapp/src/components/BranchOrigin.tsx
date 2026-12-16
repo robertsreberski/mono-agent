@@ -100,7 +100,9 @@ function useStartNote(turn: boolean | undefined) {
     setBusy(true);
     void branchAction(selectedThread.id, { kind: "task", action }).catch(() => undefined).finally(() => setBusy(false));
   };
-  return { note, busy, undecided, start: undecided && held && branch.state === "ready" ? () => act("start") : undefined, discard: () => act("cancel") };
+  // Everything the line and its controls are drawn from, as one value.
+  const phase = [task, branch.task.heldReason, branch.state, undecided].join(":");
+  return { note, busy, undecided, phase, start: undecided && held && branch.state === "ready" ? () => act("start") : undefined, discard: () => act("cancel") };
 }
 
 /**
@@ -125,11 +127,15 @@ function BranchBrief({ parentId, message, started, turn }: {
   parentId: string; message: string; started?: boolean; turn?: boolean;
 }) {
   const { resolveThreadReference } = useConsoleStore();
-  const [written, setWritten] = useState(false);
   const state = useStartNote(turn);
   const title = resolveThreadReference(parentId)?.title;
-  // The control leaves with the decision, and the source view with the control.
-  const source = written && state?.undecided === true;
+  // "Show as written" belongs to one text in one state of its start. A new
+  // text, a claim or a start that comes back held begins formatted again,
+  // rather than reopening a view chosen for something else.
+  const shown = `${state?.phase ?? ""}\n${message}`;
+  const [view, setView] = useState({ shown, written: false });
+  if (view.shown !== shown) setView({ shown, written: false });
+  const source = view.shown === shown && view.written && state?.undecided === true;
   return <section className="branch-brief"
     aria-label={`Message from the agent in the parent conversation${started ? ", started by you" : ""}`}>
     <p className="branch-brief-from">
@@ -152,7 +158,7 @@ function BranchBrief({ parentId, message, started, turn }: {
           <button type="button" disabled={state.busy} onClick={state.discard}>Discard</button>
         </span>
         <span className="branch-actions branch-view">
-          <button type="button" onClick={() => setWritten(!source)}>{source ? "Show formatted" : "Show as written"}</button>
+          <button type="button" onClick={() => setView({ shown, written: !source })}>{source ? "Show formatted" : "Show as written"}</button>
         </span>
       </>}
     </div>}

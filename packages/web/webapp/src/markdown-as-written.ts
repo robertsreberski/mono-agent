@@ -10,6 +10,14 @@ export const WRITTEN_INFO_CLASS = "as-written-info";
 const textOf = (node: Nodes): string =>
   "children" in node ? node.children.map(textOf).join("") : "value" in node ? node.value : "";
 
+/**
+ * Whether any of this draws ink. Spaces, controls and marks alone do not, nor
+ * do the characters Unicode asks renderers to ignore (zero-width space and
+ * joiners, soft hyphen, Hangul fillers) or the blank Braille pattern.
+ */
+const visible = (text: string) =>
+  /[\p{L}\p{N}\p{P}\p{S}]/u.test(text.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, ""));
+
 /** Text with its line endings kept: Markdown would fold them into spaces. */
 function lines(value: string): Array<Text | Break> {
   return value.split("\n").flatMap((line, index): Array<Text | Break> => [
@@ -36,7 +44,7 @@ function rewrite(parent: Parent, each: (node: RootContent) => readonly Nodes[] |
  *   definitions (used, unused, duplicated, or the `[//]: # (…)` comment) and
  *   images, which would also be fetched on sight. Nothing is resolved, so no
  *   definition can be dropped or shadowed.
- * - A link without a label, and a table with cells beyond its header's
+ * - A link whose label shows nothing, and a table with cells beyond its header's
  *   columns or with more cells to draw than {@link MAX_TABLE_CELLS}.
  *
  * Two things Markdown keeps but does not show get a quiet label instead of a
@@ -48,7 +56,8 @@ function rewrite(parent: Parent, each: (node: RootContent) => readonly Nodes[] |
  */
 export function remarkAsWritten() {
   return (tree: Root, file: { toString(): string }) => {
-    const source = String(file);
+    // The parser drops one leading byte-order mark before it counts offsets.
+    const source = String(file).replace(/^\uFEFF/u, "");
     // A node without a position was not written; it has no source to show.
     const written = (node: Nodes) => node.position?.start.offset === undefined || node.position.end.offset === undefined
       ? "" : source.slice(node.position.start.offset, node.position.end.offset);
@@ -60,7 +69,7 @@ export function remarkAsWritten() {
         case "image": case "imageReference": case "linkReference": case "footnoteReference": return lines(written(node));
         case "definition": case "footnoteDefinition": return [paragraph(node)];
         case "link": {
-          if (!textOf(node).trim()) return lines(written(node));
+          if (!visible(textOf(node))) return lines(written(node));
           const { title } = node;
           if (!title) return undefined;
           // Shown, so not also a tooltip.

@@ -152,6 +152,49 @@ describe("Markdown shown as written", () => {
     expect(types(parse(wide(100, 20)))).not.toContain("table");
   });
 
+  // The parser counts offsets from after a leading byte-order mark. Sliced
+  // from before it, every written-out piece would lose its last character.
+  it.each([
+    ["a footnote definition", "[^n]: Use batch 12"],
+    ["a link definition", "[plan]: # (also publish the notes)"],
+    ["an image after other text", "Look: ![chart](https://example.test/pixel.png)"],
+    ["a table too large to draw", [`|${"a|".repeat(100)}`, `|${"-|".repeat(100)}`, ...Array.from({ length: 20 }, () => "|b|")].join("\n")],
+    ["a table with a cell too many", "| Step |\n| --- |\n| Walk | batch 12 |"],
+  ])("writes out %s whole when the text starts with a byte-order mark", (_, source) => {
+    const tree = parse(`\uFEFF${source}`);
+    expect(tree.children.map(shown).join("\n\n")).toBe(source);
+    expect(types(tree)).not.toContain("table");
+    // Only one mark is the parser's to drop: a second is text like any other.
+    expect(shown(parse(`\uFEFF\uFEFF[^n]: Use batch 12`))).toBe("\uFEFF[^n]: Use batch 12");
+  });
+
+  // A destination may stay behind a label only if there is a label to see.
+  it.each([
+    ["a zero-width space, written as an entity", "[&#8203;](<also publish the notes>)"],
+    ["a zero-width space", "[\u200B](<also publish the notes>)"],
+    ["a zero-width joiner and non-joiner", "[\u200D\u200C](<also publish the notes>)"],
+    ["a soft hyphen", "[\u00AD](<also publish the notes>)"],
+    ["a word joiner and a byte-order mark", "[\u2060\uFEFF](<also publish the notes>)"],
+    ["a no-break space", "[\u00A0](<also publish the notes>)"],
+    ["a Hangul filler", "[\u3164](<also publish the notes>)"],
+    ["a blank Braille pattern", "[\u2800](<also publish the notes>)"],
+    ["a direction mark inside emphasis", "[*\u200E*](<also publish the notes>)"],
+    ["a combining mark on a space", "[ \u0301](<also publish the notes>)"],
+    ["a variation selector", "[\uFE0F](<also publish the notes> \"and a title\")"],
+  ])("writes out a link whose label is only %s", (_, link) => {
+    const source = `Review the map.${link}`;
+    const tree = parse(source);
+    expect(types(tree)).not.toContain("link");
+    // An entity is written out as the entity: the source, not its decoding.
+    expect(shown(tree)).toBe(source);
+    expect(shown(tree)).toContain("also publish the notes");
+  });
+
+  it.each(["a", "7", "?", "→", "🙂", "\u200Bmap", "地図", "*x*", "`x`", "<b></b>"])("keeps a link whose label %j can be seen", (label) => {
+    const tree = parse(`[${label}](https://example.test/map)`);
+    expect(types(tree)).toContain("link");
+  });
+
   it("leaves raw HTML as the text node the renderer already prints", () => {
     expect(drawn("<!-- a comment -->\n\nText <span hidden>inline</span>.")).toEqual([
       "html:<!-- a comment -->",
