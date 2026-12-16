@@ -117,7 +117,7 @@ export async function runRestoreSettings(path: string, terminal: RestoreSettings
       } as Partial<Record<SettingsV2Effect["code"], string>>)[effect.code];
       const message = effect.code === "ollama-credential-required" && effect.strict === true
         ? "Web search is unavailable until a key is bound." : SETTINGS_V2_EFFECT_TEXT[effect.code];
-      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs", "webhook-endpoints": "Webhook endpoints" } as const;
+      const channels = { telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs", "webhook-endpoints": "Webhook endpoints", helpers: "Background work" } as const;
       const start = effect.start === "managed" ? " · Next managed start" : effect.start === "shell" ? " · This run only" : "";
       if (effect.channel === "webhook-endpoints") {
         const lead = effect.code === "interaction-starts-run" ? "A Webhook endpoint can start work." : effect.code === "notification-destination-changed" ? "Webhook endpoint results go to a different destination."

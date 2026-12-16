@@ -298,6 +298,19 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
         || widerRoots(oldFlow.policy?.writableRoots ?? [], flow.policy.writableRoots ?? []) || add(flow.policy.denyWrite, oldFlow.policy.denyWrite)))) emit("sandbox-weakened");
     if (widerNetwork(current.network, sandbox.network, oldFlow.policy?.network.allowlist ?? [], flow.policy?.network.allowlist ?? [])) emit("network-expanded");
   }
+  if (flow && oldFlow) {
+    // ProcessJobs is shared by helpers, background commands and peer calls, so
+    // every effect names the Helpers scope; earlier readers never receive them.
+    const helpers = (code: SettingsV2EffectCode) => effects.set(code, { code, channel: "helpers" });
+    const jobs = flow.jobs, oldJobs = oldFlow.jobs;
+    if (jobs?.enabled && !oldJobs?.enabled) helpers("background-enabled");
+    if (oldJobs?.enabled && !jobs?.enabled) helpers("background-disabled");
+    if (jobs?.enabled && oldJobs?.enabled && (jobs.maxActivePerConversation > oldJobs.maxActivePerConversation || jobs.maxConcurrent > oldJobs.maxConcurrent)) helpers("background-capacity-expanded");
+    // Before/after protection, including roots retained from earlier generations.
+    if (flow.processJobsRequired && !oldFlow.processJobsRequired) helpers("background-protection-required");
+    if (oldFlow.processJobsRequired && !flow.processJobsRequired && (flow.retainedRootCount > 0 || jobs?.enabled)) helpers("background-protection-removed");
+    if (jobs?.unprotectedState && (jobs.enabled || flow.retainedRootCount > 0) && !(oldJobs?.unprotectedState && (oldJobs.enabled || oldFlow.retainedRootCount > 0))) helpers("background-unprotected-state");
+  }
   const oldPeers = Object.entries(before.peers ?? {}), peers = Object.entries(after.peers ?? {});
   if (peers.some(([alias, row]) => before.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-audience");
   if (oldPeers.some(([alias, row]) => after.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-alias-retained");

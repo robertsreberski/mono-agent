@@ -91,6 +91,19 @@ it.each([
   expect(f.controller.restoreForOwner).not.toHaveBeenCalled();
 });
 
+it("prints Helpers-scoped background effects with their shared scope", async () => {
+  const f = fixture();
+  f.controller.previewOwnerRestore.mockResolvedValueOnce({ id: "save-fixture", sourceId: "source-fixture", configPath: "/fictional/config.json", review: {
+    status: "ready", version: 2, effects: [{ code: "background-enabled", channel: "helpers" }, { code: "background-unprotected-state", channel: "helpers" }],
+    receipt: "fictional-preview", savedAt: "2026-03-01T10:00:00.000Z", expiresAt: "2026-03-01T10:05:00.000Z",
+  } });
+  f.terminal.confirm.mockResolvedValueOnce("cancel");
+  expect(await runRestoreSettings("fixture.json", f.terminal)).toBe(1);
+  expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("keep running after a reply"));
+  expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("UNSAFE trusted-host setting"));
+  expect(f.terminal.output).toHaveBeenCalledWith(expect.stringContaining("Background work."));
+});
+
 it("prints Scheduled jobs effects with named per-job values and no prompt or command text", async () => {
   const f = fixture();
   const schedule = (name: string, before: string, after: string) => ({ name, before: { expression: before, timezone: "Europe/Rome" }, after: { expression: after, timezone: "UTC" } });

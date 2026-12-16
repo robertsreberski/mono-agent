@@ -1,0 +1,85 @@
+import { isDeepStrictEqual as equal } from "node:util";
+import type { SettingsV2BackgroundProjection } from "@mono-agent/channel-operator";
+import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
+import type { SettingsJson } from "@mono-agent/contracts";
+import { configuredProcessJobsRoutesOnlyPiNative } from "../composition/runtime-routes.js";
+import { PROCESS_JOBS_CAPS, PROCESS_JOBS_DEFAULTS } from "../process-jobs/process-jobs-config.js";
+import type { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
+import { lookup, record } from "./agent-settings-registry.js";
+
+/** What the running agent loaded for ProcessJobs; `unknown` unless proven. */
+export type LoadedBackground = SettingsV2BackgroundProjection["loaded"];
+
+const DEFINITIONS = "subagents.definitions";
+const profileRows = (raw: unknown): readonly unknown[] | undefined => Array.isArray(raw) ? raw
+  : Array.isArray(record(raw)?.profiles) ? record(raw)!.profiles as readonly unknown[] : undefined;
+
+/**
+ * The file uses meaning an earlier console can't show: shared profile defaults
+ * (`definitions: { defaults, profiles }`) or a profile model written as a
+ * model choice name. Such a console may then neither read nor edit profiles or
+ * model choices, nor activate delegation.
+ */
+export function usesHelperSemantics(json: SettingsJson): boolean {
+  const raw = lookup(json, DEFINITIONS);
+  if (raw !== undefined && !Array.isArray(raw)) return true;
+  return (profileRows(raw) ?? []).some((row) => {
+    const model = record(row)?.model;
+    return typeof model === "string" && !model.includes(":");
+  });
+}
+
+/**
+ * A console restore (Undo or managed restore) of `prior` over `active`:
+ * - never changes the JSON-only trusted-host gate, for any console;
+ * - otherwise needs the Helpers group in review scope when it changes the typed
+ *   ProcessJobs keys, or the profiles, model choices, delegation activation or
+ *   tool policy of a file using Helpers semantics.
+ * The owner terminal restore is not a console path and is not refused here.
+ */
+export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, negotiated: boolean): boolean {
+  if (!equal(lookup(active, "processJobs.unsafeAllowUnprotectedState"), lookup(prior, "processJobs.unsafeAllowUnprotectedState"))) return true;
+  if (negotiated) return false;
+  if (!equal(lookup(active, "processJobs"), lookup(prior, "processJobs"))) return true;
+  if (!usesHelperSemantics(active) && !usesHelperSemantics(prior)) return false;
+  return !equal(lookup(active, "subagents"), lookup(prior, "subagents"))
+    || !equal(lookup(active, "tools.allowedTools"), lookup(prior, "tools.allowedTools"))
+    || !equal(lookup(active, "tools.disallowedTools"), lookup(prior, "tools.disallowedTools"));
+}
+
+/** Saved ProcessJobs facts plus the running agent's own; no probing, no registration. */
+export async function helpersBackgroundProjection(input: {
+  readonly json: SettingsJson;
+  readonly cwd: string;
+  readonly configPath: string;
+  readonly env: Record<string, string | undefined>;
+  readonly platform: NodeJS.Platform;
+  readonly inspect: typeof inspectEffectiveSandboxBoundary;
+  readonly loaded: LoadedBackground | undefined;
+}): Promise<SettingsV2BackgroundProjection> {
+  const base = {
+    defaults: { maxActivePerConversation: PROCESS_JOBS_DEFAULTS.maxActivePerConversation, maxConcurrent: PROCESS_JOBS_DEFAULTS.maxConcurrent },
+    caps: { maxActivePerConversation: PROCESS_JOBS_CAPS.maxActivePerConversation, maxConcurrent: PROCESS_JOBS_CAPS.maxConcurrent },
+    loaded: input.loaded ?? { state: "unknown" as const },
+  };
+  let saved;
+  try {
+    const config = resolveJsonMonoAgentConfig({ cwd: input.cwd, json: input.json });
+    const boundary = await input.inspect(config, { cwd: input.cwd, configPath: input.configPath, env: input.env });
+    const jobs = boundary.jobs;
+    if (jobs === undefined) throw new Error("ProcessJobs inspection unavailable.");
+    saved = {
+      support: input.platform === "win32" ? "platform-unsupported" as const
+        : configuredProcessJobsRoutesOnlyPiNative(config) ? "supported" as const : "routes-not-pi-native" as const,
+      saved: {
+        enabled: jobs.enabled, maxActivePerConversation: jobs.maxActivePerConversation, maxConcurrent: jobs.maxConcurrent,
+        unprotectedState: jobs.unprotectedState, maxQueued: jobs.maxQueued, maxQueueAgeMs: jobs.maxQueueAgeMs, maxChainDepth: jobs.maxChainDepth,
+        ...(jobs.maxRuntimeMs === undefined ? {} : { maxRuntimeMs: jobs.maxRuntimeMs }),
+      },
+      protection: { required: boundary.processJobsRequired || boundary.blocked, retainedRoots: Math.min(64, boundary.retainedRootCount), ...(boundary.blocked ? { blocked: true as const } : {}) },
+    };
+  } catch {
+    return { support: "invalid", ...base };
+  }
+  return { ...saved, ...base };
+}

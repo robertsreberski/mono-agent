@@ -40,6 +40,8 @@ import type { ContinuationServiceHandle } from "../continuations/continuation-se
 import type { NotifyDeliveryResult } from "../channels/types.js";
 import type { NotifyDestination } from "../delivery/notify-destinations.js";
 import type { ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
+import type { ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
+import type { LoadedBackground } from "../setup/settings-helpers.js";
 import { createProviderAuthObservationTracker, type ProviderAuthObservationTracker } from "../providers/provider-auth-observations.js";
 import { createProviderAuthOperator } from "../providers/provider-auth-operator.js";
 import { locateBundledAgentBrowser } from "../request-tools/bundled-agent-browser.js";
@@ -72,6 +74,7 @@ export interface ChannelsControllerPort {
   readonly processJobsService: ProcessJobsServiceHandle | undefined;
   readonly processJobsDegradation: { readonly stateDir: string; readonly reason: string } | undefined;
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
+  readonly preparedProcessJobs?: { readonly settings: ProcessJobsSettings; readonly protectionPosture: ProcessJobsProtectionPosture } | undefined;
   readonly providerAuthObservations?: ProviderAuthObservationTracker;
   readonly restartAuthority?: TuiRestartAuthority | undefined;
   readonly canWriteCredentials?: (() => boolean) | undefined;
@@ -420,6 +423,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         ...(controller.triggerConfigs === undefined ? {} : { managedTriggerInputs: true }),
         ...(credentialSetup === undefined ? {} : { readCredentialShadow: credentialSetup.readStartupShadow }),
         readCredentialPending: () => credentialPendingByChannel(controller.configPath),
+        readBackground: () => loadedBackground(controller),
         readTelegramPollWatchdog: () => loadedTelegramPollWatchdog(controller),
         readListener: (group) => loadedListener(controller, group),
         readNotifyDestinations: () => controller.listNotifyDestinations(),
@@ -654,4 +658,20 @@ export function activeTransports(controller: ChannelsControllerPort): readonly s
     }
   }
   return transports;
+}
+
+/**
+ * What this process loaded for ProcessJobs, from its own startup state only.
+ * A store that is not proven running is `unknown` or `degraded`, never "off".
+ */
+export function loadedBackground(controller: Pick<ChannelsControllerPort, "preparedProcessJobs" | "processJobsService" | "processJobsDegradation">): LoadedBackground {
+  const prepared = controller.preparedProcessJobs;
+  if (prepared === undefined) return controller.processJobsDegradation === undefined ? { state: "unknown" } : { state: "degraded" };
+  const { settings, protectionPosture } = prepared;
+  const limits = { enabled: settings.enabled, maxActivePerConversation: settings.maxActivePerConversation, maxConcurrent: settings.maxConcurrent,
+    unprotectedState: protectionPosture.suppressSyntheticSandbox };
+  if (!settings.enabled) return { state: "off", ...limits };
+  const service = controller.processJobsService;
+  if (service !== undefined) return { state: service.health.state === "ok" ? "running" : "degraded", ...limits };
+  return { state: controller.processJobsDegradation === undefined ? "unknown" : "degraded", ...limits };
 }

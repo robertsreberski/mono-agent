@@ -9,6 +9,7 @@ import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
 import { isWebhookPathPattern, normalizeWebhookEndpointConfig } from "@mono-agent/trigger-webhook";
 import { channelSavedValue } from "./settings-channel-policy.js";
 import { settingsProviderRows } from "./settings-provider-rows.js";
+import { usesHelperSemantics } from "./settings-helpers.js";
 
 const searxng = "tools.web.search.searxng.endpoint";
 const legacySearxng = "tools.web.search.endpoint";
@@ -43,8 +44,22 @@ const invalid: SettingsV2Value = { state: "invalid" };
 const valued = (value: unknown) => ({ state: "value", value });
 const oversized = (count: number): SettingsV2Value => ({ state: "oversized", count });
 const arrayRows = (raw: unknown): readonly unknown[] | undefined => Array.isArray(raw) ? raw : undefined;
+const DEFINITIONS = "subagents.definitions";
+const DEFAULTS = "subagents.definitions.defaults.";
+const isDefaultsField = (id: SettingsV2Field) => id.startsWith(DEFAULTS);
+/** Logical profile rows: the array form itself, or `profiles` of `{ defaults, profiles }`. */
+const profileRows = (raw: unknown): readonly unknown[] | undefined => Array.isArray(raw) ? raw
+  : record(raw) !== undefined && Array.isArray(record(raw)!.profiles) ? record(raw)!.profiles as readonly unknown[] : undefined;
 const rowsOf = (id: SettingsV2Field, raw: unknown): readonly unknown[] | undefined => id === "peers"
-  ? record(raw) && Object.entries(record(raw)!).map(([alias, row]) => ({ ...record(row), alias })) : arrayRows(raw);
+  ? record(raw) && Object.entries(record(raw)!).map(([alias, row]) => ({ ...record(row), alias })) : id === DEFINITIONS ? profileRows(raw) : arrayRows(raw);
+/** Replace `before` with `after` under the settings writer's deep-merge patch. */
+function replacement(before: unknown, after: unknown): SettingsJsonValue | undefined {
+  const a = record(before), b = record(after);
+  if (a === undefined || b === undefined) return after as SettingsJsonValue | undefined;
+  return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((key) => [key, Object.hasOwn(b, key) ? replacement(a[key], b[key]) : undefined])) as SettingsJsonValue;
+}
+const WIDENING_TOOLS = new Set(["*", "Agent", "AgentManage"]);
+const JOB_CAPS: Partial<Record<SettingsV2Field, number>> = { "processJobs.maxActivePerConversation": 8, "processJobs.maxConcurrent": 32 };
 const rowOf = (id: SettingsV2Field, raw: unknown) => id === "subagents.models" && typeof raw === "string" ? { model: raw } : record(raw);
 /** Keys a Cron row may carry that the console neither shows nor edits, but discloses elsewhere. */
 const CRON_PROJECTED_KEYS = new Set(["preflight", "preflightTimeoutMs"]);
@@ -94,6 +109,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
   function value(id: SettingsV2Field, json: SettingsJson, rev: string, handles?: readonly string[], loaded?: MonoAgentConfig): SettingsV2Value {
     const kind = SETTINGS_V2_FIELDS[id][2];
     let raw: unknown = channelSavedValue(id, json);
+    if (id === DEFINITIONS && raw !== undefined && !Array.isArray(raw)) raw = profileRows(raw) ?? raw;
     if (id === "providers.piNative.piMaxRetries" && typeof raw === "string" && /^\d+$/u.test(raw.trim())) raw = Number(raw);
     if (id === "providers") return providers.value(raw, rev, loaded);
     if (id === searxng) {
@@ -134,12 +150,17 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
     } else if (Array.isArray(raw) && raw.length > SETTINGS_V2_MAX_ROWS) return oversized(raw.length);
     try { return parseSettingsV2Value(id, valued(raw)); } catch { return invalid; }
   }
-  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform): SettingsV2Projection {
+  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean } = {}): SettingsV2Projection {
+    // An earlier console would show inherited values as its own defaults.
+    if ((id === DEFINITIONS || id === "subagents.models") && options.helpers !== true && usesHelperSemantics(json)) {
+      return { id, saved: invalid, unavailable: { code: "opaque-value" } };
+    }
     const saved = value(id, json, rev, undefined, loaded);
     const unavailable: SettingsV2Projection["unavailable"] = saved.state === "oversized" ? { code: "collection-too-large" }
       : saved.state === "invalid" && id !== "sandbox.fallback" ? { code: "opaque-value" }
       : id === ollama && hostedKeyBound(json, loaded) ? { code: "credential-bound" }
       : platform === "win32" && pathField(id) ? { code: "path-platform-unsupported" }
+      : platform === "win32" && SETTINGS_V2_FIELDS[id][1] === "background-jobs" ? { code: "platform-unsupported" }
       : desktopFields.has(id) && !desktopSupported ? { code: "desktop-unavailable" }
       : protectedFields.has(id) && lookup(json, "sandbox.mode") === "off" ? { code: "protection-off", target: "sandbox" }
       : id === "tools.conversationSearch.datedSnippets" && (loaded.memory?.mode !== "bujo" || loaded.memory.backend !== "bujo") ? { code: "needs-bujo", target: "memory" }
@@ -149,13 +170,16 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       : undefined;
     return { id, saved, ...(id === "subagents.definitions" && platform === "win32" ? { promptPathUnavailable: "path-platform-unsupported" as const } : {}), ...(id === "sandbox.denyWrite" ? { defaultTokens: DEFAULT_SANDBOX_DENY_WRITE } : {}), ...(unavailable === undefined ? {} : { unavailable }) };
   }
-  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform) {
+  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean } = {}) {
     const patch: MutableJson = {};
     const issues: SettingsV2Issue[] = [];
     let providerModelHandles: ReadonlyMap<string, readonly string[]> | undefined;
     const changed = new Map<SettingsV2Field, readonly string[] | undefined>();
     const issue = (field: SettingsV2Field, code: SettingsV2Issue["code"]) => { issues.push({ field, code }); };
     const desktopOff = edits.some((edit) => edit.field === "tools.computerUse.backend" && edit.kind === "unset");
+    // Profiles and shared defaults are one `subagents.definitions` value, composed after the loop.
+    let profilesNext: { readonly rows: readonly SettingsJsonValue[] | undefined } | undefined;
+    const defaultsNext = new Map<string, SettingsJsonValue | undefined>();
     for (const edit of edits) {
       if (desktopOff && edit.field === "tools.computerUse.command") {
         if (edit.kind !== "unset") issue(edit.field, "inapplicable");
@@ -163,11 +187,12 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       }
       const id = edit.field;
       const kind = SETTINGS_V2_FIELDS[id][2];
-      const previous = lookup(json, id);
-      const prior = project(id, json, rev, loaded, desktopSupported, platform);
+      const previous = id === DEFINITIONS ? profileRows(lookup(json, id)) ?? lookup(json, id) : lookup(json, id);
+      const prior = project(id, json, rev, loaded, desktopSupported, platform, options);
       if (prior.unavailable?.code === "path-platform-unsupported" && edit.kind !== "unset" && !(id === "tools.web.fetch.render" && edit.kind === "set" && edit.value === "never")) { issue(id, "path-platform-unsupported"); continue; }
       if (prior.unavailable?.code === "credential-bound") { issue(id, "credential-bound"); continue; }
       if (prior.unavailable?.code === "desktop-unavailable" && edit.kind !== "unset") { issue(id, "inapplicable"); continue; }
+      if (prior.unavailable?.code === "platform-unsupported" && edit.kind !== "unset") { issue(id, "inapplicable"); continue; }
       if (prior.saved.state === "oversized") { issue(id, "collection-too-large"); continue; }
       if (prior.saved.state === "invalid" && id !== "sandbox.fallback") { issue(id, "invalid-value"); continue; }
       if (id === "providers") {
@@ -261,6 +286,17 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
         }, id);
         if (lost !== undefined) { issues.push({ field: id, code: unknownSetting[id], key: lost }); continue; }
       }
+      if (isDefaultsField(id) && id.endsWith("allowedTools") && Array.isArray(next) && next.some((tool) => WIDENING_TOOLS.has(String(tool)))) { issue(id, "invalid-value"); continue; }
+      const cap = JOB_CAPS[id];
+      if (cap !== undefined && next !== undefined && (typeof next !== "number" || next < 1 || next > cap)) { issue(id, "invalid-value"); continue; }
+      if (id === DEFINITIONS) {
+        if (!equal(previous ?? [], next ?? [])) { profilesNext = { rows: next as readonly SettingsJsonValue[] | undefined }; changed.set(id, handles); }
+        continue;
+      }
+      if (isDefaultsField(id)) {
+        if (!equal(previous, next)) { defaultsNext.set(id.slice(DEFAULTS.length), next); changed.set(id, handles); }
+        continue;
+      }
       if (equal(previous, next) && prior.saved.state !== "invalid" && !(id === searxng && lookup(json, legacySearxng) !== undefined)) continue;
       if (id === searxng && lookup(json, legacySearxng) !== undefined) set(patch, legacySearxng, undefined);
       if (id === "tools.computerUse.backend" && next === undefined) {
@@ -268,6 +304,26 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       } else set(patch, id, next);
       if (id === "sandbox.fallback") set(patch, "sandbox.unsafeAllowHostProcess", next === "unsafe-host-process" ? true : undefined);
       changed.set(id, handles);
+    }
+    if (profilesNext !== undefined || defaultsNext.size > 0) {
+      const raw = lookup(json, DEFINITIONS);
+      const container = record(raw);
+      const profiles = profilesNext !== undefined ? profilesNext.rows ?? [] : profileRows(raw) ?? [];
+      const defaults: MutableJson = { ...record(container?.defaults) };
+      for (const [key, next] of defaultsNext) { if (next === undefined) delete defaults[key]; else defaults[key] = next; }
+      const hasDefaults = Object.keys(defaults).length > 0;
+      // The object form is chosen only by setting a shared default; removing the
+      // last one returns to the array. Unrelated profile edits keep the form.
+      const object = defaultsNext.size > 0 ? hasDefaults : container !== undefined;
+      const value: SettingsJsonValue | undefined = object ? { ...container, ...(hasDefaults ? { defaults } : {}), profiles } as SettingsJsonValue
+        : profiles.length > 0 || profilesNext?.rows !== undefined ? profiles as SettingsJsonValue : undefined;
+      if (object && !hasDefaults && container !== undefined) delete (value as MutableJson).defaults;
+      if (!equal(raw, value)) set(patch, DEFINITIONS, replacement(raw, value));
+    }
+    if ([...changed.keys()].some((field) => field.startsWith("processJobs."))) {
+      const jobs = record(lookup(mergeSettingsJsonPatch(json, patch), "processJobs"));
+      // An empty block would still count as configured ProcessJobs.
+      if (jobs && !Object.keys(jobs).length) set(patch, "processJobs", undefined);
     }
     if ([...changed.keys()].some((field) => field.startsWith("telegram.quietHours."))) {
       const quiet = record(lookup(mergeSettingsJsonPatch(json, patch), "telegram.quietHours"));

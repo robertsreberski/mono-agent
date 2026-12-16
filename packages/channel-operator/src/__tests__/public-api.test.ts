@@ -33,7 +33,9 @@ describe("operator-adapter public API", () => {
   it("exposes the same B2b claim and provider model row contracts from root and client", () => {
     const model: SettingsV2ModelRow = { handle: "1".repeat(64), cells: { name: "small" } };
     const edit: SettingsV2ModelRowEdit = { handle: model.handle, cells: { "pricing.input_per_million": 0.1 } };
-    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints", "trigger-folders"] });
+    expect(operatorAdapter.SETTINGS_V2_CLAIM).toEqual({ version: 2, groups: ["delegation", "tools", "sandbox", "web", "providers", "telegram", "slack", "webhook", "openai-api", "cron", "webhook-endpoints", "trigger-folders", "helpers"] });
+    expect(client.SETTINGS_V2_HELPERS_HEADER).toBe("X-Mono-Agent-Settings-Helpers");
+    expect(client.settingsV2HelpersNegotiated).toBe(operatorAdapter.settingsV2HelpersNegotiated);
     expect(client.SETTINGS_V2_CLAIM).toBe(operatorAdapter.SETTINGS_V2_CLAIM);
     expect(client.CREDENTIAL_LISTENERS_HEADER).toBe(operatorAdapter.CREDENTIAL_LISTENERS_HEADER);
     expect(client.isSettingsV2Listener).toBe(operatorAdapter.isSettingsV2Listener);

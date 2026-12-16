@@ -253,6 +253,8 @@ export interface WebAgentSummary {
   readonly agentSettingsV2Cron?: true;
   /** The Webhook endpoints settings group; requested with `X-Mono-Agent-Settings-Webhook-Endpoints: 1`. */
   readonly agentSettingsV2WebhookEndpoints?: true;
+  /** The agent offers the Helpers group: shared profile defaults and typed ProcessJobs limits. */
+  readonly agentSettingsV2Helpers?: true;
   readonly supportsCredentialSetup?: true;
   readonly supportsProviderUsage?: true;
   readonly supportsProviderUsageRefresh?: true;

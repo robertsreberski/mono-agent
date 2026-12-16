@@ -17,12 +17,14 @@ export const expandedTitles: Record<SettingsV2Capability, string> = {
   subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
   "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
+  "profile-defaults": "Shared profile settings", "background-jobs": "Background work",
 };
 export const expandedNodes: Record<SettingsV2Capability, string> = {
   telegram: "telegram", slack: "slack", webhook: "webhook", "openai-api": "openai-api", cron: "cron",
   subagents: "subagents", "subagent-instances": "persistent-subagents", peers: "peers", "tool-policy": "built-in-tools",
   "files-history": "files-history", mcp: "mcp", "computer-use": "desktop-control", sandbox: "sandbox",
   "web-search": "web-search", "web-fetch": "web-fetch", "provider-definitions": "provider-definitions",
+  "profile-defaults": "subagents", "background-jobs": "shell-jobs",
 };
 export const expandedLabels: Record<SettingsV2Field, string> = {
   "subagents.enabled": "Delegation", "subagents.definitions": "Profiles", "subagents.models": "Model choices",
@@ -30,6 +32,10 @@ export const expandedLabels: Record<SettingsV2Field, string> = {
   "subagents.commandTimeoutMs": "Command timeout", "subagents.maxTurns": "Helper turn limit", "subagents.providerRetryBudgetMs": "Retry budget",
   "subagents.inline.enabled": "Inline helpers", "subagents.inline.allowedTools": "Inline tool ceiling", "subagents.instances.enabled": "Persistent helpers",
   "subagents.instances.maxPerConversation": "Per conversation", "subagents.instances.idleTtlMs": "Idle time kept", "subagents.instances.maxTurns": "Turn limit",
+  "subagents.definitions.defaults.model": "Shared model", "subagents.definitions.defaults.effort": "Shared effort",
+  "subagents.definitions.defaults.allowedTools": "Shared tools", "subagents.definitions.defaults.disallowedTools": "Shared blocked tools",
+  "subagents.definitions.defaults.mcpServers": "Shared MCP servers", "processJobs.enabled": "Background work",
+  "processJobs.maxActivePerConversation": "Background work per conversation", "processJobs.maxConcurrent": "Background work across the agent",
   peers: "Peers", "tools.allowedTools": "Allowed tools", "tools.disallowedTools": "Always blocked",
   "tools.filesystem.readableRoots": "File tools can read", "tools.filesystem.writableRoots": "File tools can write",
   "tools.conversationSearch.datedSnippets": "Dated snippets", "tools.conversationRead.enabled": "Read other conversations",
@@ -105,6 +111,7 @@ const choices: Readonly<Record<string, string>> = { native: "Native sandbox", of
   "producing-conversation": "Only to the conversation that asked", "run-output": "Only files the run produced",
   ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible" };
 const reasons: Record<SettingsV2Unavailable["code"], string> = {
+  "platform-unsupported": "Background work isn’t available on Windows.",
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
   "protection-off": "Kept, but not applied while Protection is Off.", "desktop-unavailable": "Not available on this host. CuaDriver needs macOS or Windows.",
   "needs-bujo": "Needs BuJo memory.",
@@ -1558,6 +1565,12 @@ const effectCopy = (label: string) => ({
   "folder-jobs-removed": [SETTINGS_V2_EFFECT_TEXT["folder-jobs-removed"]],
   "folder-endpoints-stopped": [SETTINGS_V2_EFFECT_TEXT["folder-endpoints-stopped"]],
   "other-config-restored": ["Undo also restores settings this page does not show.", "Check the file in the owner terminal if you need to see them."],
+  "background-enabled": [SETTINGS_V2_EFFECT_TEXT["background-enabled"]],
+  "background-disabled": [SETTINGS_V2_EFFECT_TEXT["background-disabled"]],
+  "background-capacity-expanded": [SETTINGS_V2_EFFECT_TEXT["background-capacity-expanded"]],
+  "background-protection-required": [SETTINGS_V2_EFFECT_TEXT["background-protection-required"]],
+  "background-protection-removed": [SETTINGS_V2_EFFECT_TEXT["background-protection-removed"]],
+  "background-unprotected-state": [SETTINGS_V2_EFFECT_TEXT["background-unprotected-state"]],
 } satisfies Record<SettingsV2Effect["code"], readonly [string, string?]>);
 const jobNames = (names: readonly string[] | undefined, count: number | undefined) => {
   const listed = names ?? [];
@@ -1669,7 +1682,7 @@ const endpointEffect = (label: string, { start, code, count, names, targets, rou
   }
 };
 const channelEffect = (label: string, { channel, code, count, names, before, after, address, port, mb, retention, runLimit, pollWatchdog, label: parameter }: SettingsV2Effect, changes: readonly SettingsV2Change[]) => {
-  const name = channel === undefined ? "Channel" : channel === "webhook-endpoints" ? "Webhook" : expandedTitles[channel];
+  const name = channel === undefined ? "Channel" : channel === "webhook-endpoints" ? "Webhook" : channel === "helpers" ? "Background work" : expandedTitles[channel];
   const socket = port === undefined ? undefined : port === 0 ? `${address ? `${address}, ` : ""}automatic port` : address ? `${address}, port ${port}` : `port ${port}`;
   const audience = channel === "telegram" ? "chats" : "channels";
   const listed = `${count ?? 0} listed ${count === 1 ? audience.slice(0, -1) : audience}`;
@@ -1744,7 +1757,7 @@ export function SettingsEffects({ effects, label, changes = [], undo = false, ba
             "notification-destination-changed": "The configured result destination changes.", "trigger-route-changed": "The configured model route changes.",
             "endpoint-path-changed": "The configured endpoint path changes.", "endpoint-mode-changed": "The configured answer mode changes.",
           } as Partial<Record<SettingsV2Effect["code"], string>>)[code];
-          return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}:${effect.start ?? ""}`}><strong>{configured ?? title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{channel === "webhook-endpoints" ? "Webhook" : expandedTitles[channel]}{effect.start === "shell" ? " · This run only" : effect.start === "managed" ? " · Next managed start" : ""}</small></li>;
+          return <li key={`${code}:${channel}:${effect.removed ? "removed" : ""}:${effect.start ?? ""}`}><strong>{configured ?? title ?? lead}</strong>{detail ? ` ${detail}` : ""} <small>{channel === "webhook-endpoints" ? "Webhook" : channel === "helpers" ? "Background work" : expandedTitles[channel]}{effect.start === "shell" ? " · This run only" : effect.start === "managed" ? " · Next managed start" : ""}</small></li>;
         }
         return <li key={code}><strong>{lead}</strong>{order && order.length > 1 ? ` Next, if needed: ${order.slice(1).map(settingsV2WebBackendLabel).join(", then ")}.` : copy[code][1] ? ` ${copy[code][1]}` : null}{count === undefined ? "" : ` (${count} ${count === 1 ? "folder" : "folders"})`} <small>{capability === "settings" || capability === "channels" ? "Config file" : capability === "endpoints" ? "Webhook" : expandedTitles[capability]}</small></li>;
       })}{basic?.[heading]?.map((row, i) => <li key={i}>{row}</li>)}</ul></div>;

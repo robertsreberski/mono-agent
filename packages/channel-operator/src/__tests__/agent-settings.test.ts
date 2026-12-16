@@ -489,3 +489,51 @@ it("bounds folder projections and restricts folder start markers to their scope"
   expect(parseSettingsV2Preview({ ...blocked, issues: [issue] })).toMatchObject({ issues: [issue] });
   expect(() => parseSettingsV2Preview({ ...blocked, issues: [{ ...issue, field: "webhook.endpoints" }] })).toThrow();
 });
+
+it("serves the Helpers group, its projection and scoped effects only to negotiated callers", async () => {
+  const { registerAgentSettingsRoutes } = await import("../tui/agent-settings-routes.js");
+  const { SETTINGS_V2_HELPERS_HEADER: header, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, parseSettingsV2Snapshot, parseSettingsV2Effects } = await import("../agent-settings-v2.js");
+  const handlers = new Map<string, Function>();
+  const transport = { use: vi.fn(), get: (path: string, handler: Function) => handlers.set(path, handler),
+    post: (path: string, ...steps: Function[]) => handlers.set(path, steps.at(-2)!) };
+  const common = { process: processIdentity, version: 2, revision };
+  const background = { support: "supported", saved: { enabled: false, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 },
+    protection: { required: false, retainedRoots: 0 }, defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
+  const helpersSnapshot = { ...common, group: "helpers", fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "helpers").map((id) => ({ id, saved: { state: "unset" } })),
+    undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy", background };
+  expect(parseSettingsV2Snapshot(helpersSnapshot)).toEqual(helpersSnapshot);
+  expect(() => parseSettingsV2Snapshot({ ...helpersSnapshot, background: undefined })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...helpersSnapshot, background: { ...background, saved: { ...background.saved, maxActivePerConversation: 9 } } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...helpersSnapshot, background: { ...background, stateDir: "/private" } })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...helpersSnapshot, background: { ...background, loaded: { state: "off", unprotectedState: "no" } } })).toThrow();
+  // Helpers effects always name their scope, so earlier filters can drop them.
+  expect(parseSettingsV2Effects([{ code: "background-enabled", channel: "helpers" }])).toEqual([{ code: "background-enabled", channel: "helpers" }]);
+  expect(() => parseSettingsV2Effects([{ code: "background-enabled" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "background-enabled", channel: "cron" }])).toThrow();
+  expect(() => parseSettingsV2Effects([{ code: "delegation-expanded", channel: "helpers" }])).toThrow();
+  // The JSON-only trusted-host gate has no field id.
+  expect(() => parseSettingsV2Edit({ kind: "set", field: "processJobs.unsafeAllowUnprotectedState", value: true })).toThrow();
+  const read = vi.fn(async (group: string) => group === "helpers" ? helpersSnapshot : { ...common, group: "delegation",
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "delegation").map((id) => ({ id, saved: { state: "unset" } })),
+    undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy" });
+  const preview = vi.fn(async () => ({ ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] }));
+  registerAgentSettingsRoutes(transport as unknown as import("express").Express, "", { v2: { groups: ["delegation", "helpers"], read, preview } } as unknown as import("../agent-settings.js").AgentSettingsService);
+  async function call(route: string, group: string, claim: boolean, body?: unknown) {
+    const req = { params: { group }, body, get: (name: string) => claim && name === header ? "1" : undefined };
+    const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
+    await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
+    return res;
+  }
+  expect((await call(":group", "helpers", false)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  expect((await call(":group", "helpers", true)).vary).toHaveBeenCalledWith(header);
+  await call(":group", "delegation", false);
+  expect(read).toHaveBeenLastCalledWith("delegation", { helpers: false });
+  await call(":group", "delegation", true);
+  expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true });
+  const edit = { ...common, groups: ["delegation", "helpers"], intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.enabled", value: true }] } };
+  expect((await call("preview", "", false, edit)).json).toHaveBeenCalledWith({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
+  await call("preview", "", false, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation"] }));
+  await call("preview", "", true, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }));
+});
