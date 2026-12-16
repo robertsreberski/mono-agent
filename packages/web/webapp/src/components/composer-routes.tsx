@@ -71,12 +71,17 @@ export function useComposerRoutes(store: ReturnType<typeof useConsoleStore>, con
     const label = arg ? `${prefix}: ${arg.label}${arg.preset ? ` · ${arg.detail.replace(/^Starred · /u, "")}` : ""}${reset}` : prefix;
     // These are optimistic selections, not a claim that a PATCH has landed.
     // Any other toolbar write or failed request advances the store revision.
-    setLast({ scope: context.scope, revision: store.runOverrideRevision + 1, previous: store.runOverride,
-      effectiveModel: run.effectiveModel, label });
+    const change = { scope: context.scope, revision: store.runOverrideRevision + 1, previous: store.runOverride,
+      effectiveModel: run.effectiveModel, label };
+    if (id === "preset") {
+      // One change for all three fields. A refused or already-current star
+      // changes nothing, so it records no feedback that a later, unrelated
+      // write could otherwise adopt as its own Undo.
+      if (arg && run.presets?.apply(arg.value)) setLast(change);
+      return;
+    }
+    setLast(change);
     if (id === "reset") run.resetRunOverride();
-    // One change for all three fields; a refused or already-current star
-    // leaves the revision alone, so no feedback or Undo is offered for it.
-    else if (arg && id === "preset") run.presets?.apply(arg.value);
     else if (arg && id === "model") run.setModel(arg.value);
     else if (arg && id === "effort") run.setEffort(arg.value);
     else if (arg && id === "window") run.setContext1M(arg.value === "1M");

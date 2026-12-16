@@ -1698,3 +1698,20 @@ it("applies a star from the picker through the same route feedback and hides sta
   expect(within(plain).queryByRole("region", { name: "Starred" })).toBeNull();
   expect(within(plain).getByRole("combobox", { name: "Search models" })).toBeVisible();
 });
+
+it("records no feedback for a refused star, so a later write never inherits its Undo", async () => {
+  const starredOwner = { ...owner, runPresets: [{ model: second, effort: "low", context1M: false }] };
+  const apply = vi.fn().mockReturnValue(false);
+  const { fill, store } = mount({ selectedAgent: starredOwner, agents: [starredOwner], applyRunPreset: apply,
+    setAgentRunPreset: vi.fn().mockResolvedValue(undefined) });
+  await fill("/model son");
+  await screen.findByRole("option", { name: /Sonnet.*Starred/u });
+  await userEvent.keyboard("{Enter}");
+  expect(apply).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  await fill("/effort hi");
+  await userEvent.keyboard("{Enter}");
+  expect(store.setEffort).toHaveBeenCalledWith("high");
+  expect(screen.getByRole("status")).toHaveTextContent("Effort: High");
+  expect(screen.getByRole("status")).not.toHaveTextContent("Starred");
+});
