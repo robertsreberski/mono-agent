@@ -40,7 +40,7 @@ const step = (fields) => write({ event: "step_update", step_update: { conversati
 const init = () => {
   if (scenario.noInit) return;
   write({ event: "init", conversation_id: initConversation, init: { model: scenario.initModel === null ? undefined : scenario.initModel ?? model, cwd: process.cwd(), tools: ["view_file"],
-    permission_mode: scenario.permissionMode ?? "request-review" } });
+    permission_mode: scenario.permissionMode ?? (argv.includes("--dangerously-skip-permissions") ? "always-proceed" : "request-review") } });
   if (scenario.earlyStep) step({ step_index: 0, state: "DONE", step_type: "agent_response", usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, total_tokens: 2 } });
 };
 if (scenario.initDelayMs) setTimeout(init, scenario.initDelayMs);
@@ -64,10 +64,13 @@ process.stdin.on("end", () => {
     if (scenario.raw) for (const line of scenario.raw) write(line);
     else {
       let index = 1;
+      // Like the read-only probe: a write denied by the session's deny rules settles in ERROR.
+      const denied = JSON.parse(argv[argv.indexOf("--settings") + 1] ?? "{}").permissions?.deny ?? [];
       for (const tool of scenario.steps ?? []) {
         const step_index = index++;
+        const refused = tool.name === "write_file" && denied.includes("write_file(*)");
         step({ step_index, state: "ACTIVE", step_type: "tool", tool_name: tool.name, tool_info: { name: tool.name, parameters: { path: "/fictional/secret-path" } } });
-        step({ step_index, state: "DONE", step_type: "tool", tool_name: tool.name, tool_info: { name: tool.name, parameters: {}, output: "fictional output" },
+        step({ step_index, state: refused || tool.state === "ERROR" ? "ERROR" : "DONE", step_type: "tool", tool_name: tool.name, tool_info: { name: tool.name, parameters: {}, output: "fictional output" },
           ...(tool.error ? { error_message: "fictional step error" } : {}) });
       }
       if (scenario.errorStep) step({ step_index: index++, state: "DONE", step_type: "error_message", error_message: "fictional transient error" });

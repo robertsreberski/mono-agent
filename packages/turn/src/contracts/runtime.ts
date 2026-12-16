@@ -409,18 +409,34 @@ export type RuntimeSubagentDefinition = {
   timeoutMs?: number;
   /**
    * Present when the operator routed this saved profile through the official
-   * Antigravity CLI. The host runs it; the child has no built-in tools, never
-   * inherits the parent's route and refuses call-time model or effort.
+   * Antigravity CLI. The host runs it; the child has no built-in tools and
+   * never inherits the parent's route. A call may pick only among `choices`.
    */
   antigravity?: RuntimeAntigravityProfile;
 };
 
-export type RuntimeAntigravityProfile = {
-  /** Passed as `agy --model`; absent uses Antigravity's own default. */
-  model?: string;
-  mode: "default" | "accept-edits" | "plan";
-  /** Model reference whose published rates price the child's measured usage. */
+export type RuntimeAntigravityChoice = {
+  /** Name a call uses (`model`), shared with built-in model choice names. */
+  name: string;
+  /** The exact `agy --model` ID. */
+  model: string;
+  label?: string;
+  /** Model reference whose published rates price this choice's usage. */
   rates?: RuntimeModelRef;
+};
+
+export type RuntimeAntigravityProfile = {
+  /**
+   * The `agy --model` to run: the profile's default, or on an instance its
+   * last selected choice. Absent uses Antigravity's own default.
+   */
+  model?: string;
+  /** Operator-only; never selectable per call. */
+  mode: "read-only" | "accept-edits" | "auto" | "skip-permissions";
+  /** Model reference whose published rates price a single pinned model's usage. */
+  rates?: RuntimeModelRef;
+  /** Approved choices a call may select; absent when the profile pins one model or none. */
+  choices?: ReadonlyArray<RuntimeAntigravityChoice>;
 };
 
 /**
@@ -528,6 +544,10 @@ export type RuntimeSubagentRecoveryRequest = {
 export type RuntimeSubagentRoute = {
   model?: RuntimeModelRef;
   effort?: string;
+  /** Antigravity CLI instances only, as persisted: the exact approved `agy --model` ID this and later turns run. */
+  antigravityModel?: string;
+  /** Antigravity CLI instances only, as a call names it: the approved model choice name. Never persisted. */
+  antigravityChoice?: string;
 };
 
 /**

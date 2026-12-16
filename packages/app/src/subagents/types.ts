@@ -17,7 +17,8 @@ interface InstanceDefinition {
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
   /** Operator route through the Antigravity CLI; see `antigravity-cli.ts`. */
-  readonly antigravity?: { readonly model?: string; readonly mode: "default" | "accept-edits" | "plan"; readonly rates?: RuntimeModelReference };
+  readonly antigravity?: { readonly model?: string; readonly mode: "read-only" | "accept-edits" | "auto" | "skip-permissions"; readonly rates?: RuntimeModelReference;
+    readonly choices?: readonly { readonly name: string; readonly model: string; readonly label?: string; readonly rates?: RuntimeModelReference }[] };
 }
 
 export interface SubagentQuestion { question: string; options?: string[] }
@@ -83,7 +84,7 @@ export interface SubagentRecoveryInspection {
 export interface InstanceSpec { verification?: SubagentVerificationDeclaration; id?: string; name: string; systemPrompt: string; definition: InstanceDefinition }
 
 /** A new route for the turn being admitted, persisted on the stored definition so later continuations inherit it. */
-export interface InstanceRoute { model?: RuntimeModelReference; effort?: string }
+export interface InstanceRoute { model?: RuntimeModelReference; effort?: string; /** Antigravity CLI instances: an approved exact model ID. */ antigravityModel?: string }
 
 export interface InstanceOutcome { status: string; certifiedTimeout?: true; continuity?: { turnToken: string; state: "retained" | "lost" | "unknown" }; closeAfterSuccess?: boolean; failureKind?: "session_continuity_lost"; usage?: Partial<InstanceUsage>; answerHead?: string; question?: SubagentQuestion }
 

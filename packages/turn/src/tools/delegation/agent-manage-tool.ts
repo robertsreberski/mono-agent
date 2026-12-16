@@ -14,6 +14,9 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
   // Same admission as Agent's `model`: the property exists only when the host
   // configured call-time choices, so the schema is self-describing.
   const models = [...(subagents.models ?? [])].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  // Antigravity CLI choices share the `model` input; the instance's own profile decides which apply.
+  const cliChoices = [...new Set((subagents.definitions ?? []).flatMap((definition) => definition?.antigravity?.choices?.map((choice) => choice.name) ?? []))].sort();
+  const modelNames = [...models.map((choice) => choice.name), ...cliChoices];
   return {
     name: "AgentManage", label: "AgentManage",
     description: "Manage a persistent subagent instance created by Agent with persist: true — continue it, run it detached, stop a detached turn, inspect its recovery state, or close it. Instance ids appear in Agent results and the Session envelope. One mode per call:"
@@ -38,8 +41,9 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         ack: { type: "string", maxLength: 128, description: "Acknowledgement token from the inspect evidence; authorizes one continuation and requires message." },
         effort: { type: "string", enum: [...EFFORT_LEVELS],
           description: "Run this continuation and every later one at this reasoning effort instead of the instance's retained one; requires message. The child keeps its full prior context." },
-        ...(models.length === 0 ? {} : { model: { type: "string", enum: models.map((choice) => choice.name),
-          description: `Run this continuation and every later one on this model instead of the instance's retained one; requires message. The child keeps its full prior context. Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.` } }),
+        ...(modelNames.length === 0 ? {} : { model: { type: "string", enum: modelNames,
+          description: `Run this continuation and every later one on this model instead of the instance's retained one; requires message. The child keeps its full prior context.${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
+            + (cliChoices.length === 0 ? "" : ` An Antigravity CLI instance takes only its own profile's Antigravity choices (${cliChoices.join(", ")}) and keeps the same conversation.`) } }),
       },
     },
     async execute(callId: string, params: { id: string; message?: string; close?: boolean; stop?: boolean; steer?: string; description?: string; background?: boolean; inspect?: boolean; ack?: string; model?: string; effort?: string; }, signal?: AbortSignal) {
@@ -62,14 +66,16 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         throw new Error("Error: model and effort only apply to a continuation with message.");
       }
       const override = params.model === undefined ? undefined : models.find((choice) => choice.name === params.model);
-      if (params.model !== undefined && override === undefined) {
-        throw new Error(`Error: unknown model "${params.model}". Choices: ${models.map((choice) => choice.name).join(", ") || "none configured"}.`);
+      const cliChoice = params.model !== undefined && override === undefined && cliChoices.includes(params.model) ? params.model : undefined;
+      if (params.model !== undefined && override === undefined && cliChoice === undefined) {
+        throw new Error(`Error: unknown model "${params.model}". Choices: ${modelNames.join(", ") || "none configured"}.`);
       }
       if (params.effort !== undefined && !EFFORT_LEVELS.includes(params.effort)) {
         throw new Error(`Error: unknown effort "${params.effort}". Choices: ${EFFORT_LEVELS.join(", ")}.`);
       }
-      const route = override === undefined && params.effort === undefined ? undefined
-        : { ...(override === undefined ? {} : { model: override.model }), ...(params.effort === undefined ? {} : { effort: params.effort }) };
+      const route = override === undefined && cliChoice === undefined && params.effort === undefined ? undefined
+        : { ...(override === undefined ? {} : { model: override.model }), ...(cliChoice === undefined ? {} : { antigravityChoice: cliChoice }),
+          ...(params.effort === undefined ? {} : { effort: params.effort }) };
       if (params.ack !== undefined && (typeof params.ack !== "string" || !params.ack || params.ack.length > 128 || params.message === undefined || !instances.checkAcknowledgement)) throw new Error("Error: ack requires a recovery-capable instance and a message.");
       const acknowledgement: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest | undefined = params.ack === undefined ? undefined : { ack: params.ack, message: params.message!,
         ...(params.background === undefined ? {} : { background: params.background }), ...(params.close === undefined ? {} : { close: params.close }),

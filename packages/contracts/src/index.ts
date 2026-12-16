@@ -377,3 +377,5 @@ export { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "./subagent-tool
 
 export { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, isAgentContextForkRequest, isAgentContextForkResult } from "./context-fork.js";
 export type { AgentContextForkRequest, AgentContextForkResult, AgentContextForkAccounting } from "./context-fork.js";
+
+export { ANTIGRAVITY_MODEL_ID, antigravityModelVariant, antigravityVariantId } from "./antigravity.js";

@@ -22,14 +22,16 @@ const profileRows = (raw: unknown): readonly unknown[] | undefined => Array.isAr
  */
 /** A saved profile routed through Antigravity CLI, or carrying its cells. */
 export function usesAntigravitySemantics(json: SettingsJson): boolean {
+  const models = lookup(json, "subagents.models");
   return (profileRows(lookup(json, DEFINITIONS)) ?? []).some((row) => record(row)?.model === "@antigravity-cli"
-    || ["antigravityModel", "antigravityMode", "antigravityRates"].some((key) => record(row)?.[key] !== undefined));
+    || ["antigravityModel", "antigravityMode", "antigravityRates", "antigravityChoices", "antigravityDefault"].some((key) => record(row)?.[key] !== undefined))
+    || (Array.isArray(models) && models.some((row) => record(row)?.model === "@antigravity-cli"));
 }
 
-/** A console that did not negotiate Antigravity CLI cells may not change profiles while either side uses them. */
+/** A console that did not negotiate Antigravity CLI cells may not change profiles or model choices while either side uses them. */
 export function antigravityEditRefused(active: SettingsJson, next: SettingsJson, negotiated: boolean): boolean {
   return !negotiated && (usesAntigravitySemantics(active) || usesAntigravitySemantics(next))
-    && !equal(lookup(active, DEFINITIONS), lookup(next, DEFINITIONS));
+    && (!equal(lookup(active, DEFINITIONS), lookup(next, DEFINITIONS)) || !equal(lookup(active, "subagents.models"), lookup(next, "subagents.models")));
 }
 
 export function usesHelperSemantics(json: SettingsJson): boolean {

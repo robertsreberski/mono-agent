@@ -10,9 +10,11 @@ export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as c
 
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
   allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration",
-  // With model "@antigravity-cli": Antigravity's own model ID, mode and the rates that price its usage.
-  antigravityModel: "text", antigravityMode: ["default", "accept-edits", "plan"], antigravityRates: "model" } as const;
-const models = { name: "id", model: "model", context1M: "boolean" } as const;
+  // With model "@antigravity-cli": a pinned model ID and its rates, or approved model choices and a default, and the mode.
+  antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"], antigravityRates: "model",
+  antigravityChoices: "tools", antigravityDefault: "id" } as const;
+// A choice with model "@antigravity-cli" is an approved Antigravity CLI model: exact ID, label, rates, shared default.
+const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", label: "text", antigravityRates: "model", default: "boolean" } as const;
 const peers = { alias: "id", sourceId: "peer" } as const;
 const searchBackends = ["searxng", "ollama", "codex", "keyless", "duckduckgo", "startpage", "parallel", "local"] as const;
 const fetchProviders = ["local", "parallel"] as const;
@@ -283,7 +285,7 @@ export type SettingsV2RestartInput = Omit<AgentSettingsSaveAndRestartInput, "ver
 export type SettingsV2RestartResult = Omit<AgentSettingsSaveAndRestartResult, "version"> & SettingsV2Envelope;
 export const SETTINGS_V2_EFFECTS = {
   "delegation-expanded": ["execution", "subagents"], "child-lifetime-expanded": ["execution", "subagent-instances"],
-  "antigravity-cli": ["execution", "subagents"],
+  "antigravity-cli": ["execution", "subagents"], "antigravity-skip-permissions": ["protection", "subagents"],
   "tools-expanded": ["execution", "tool-policy"], "desktop-enabled": ["execution", "computer-use"],
   "mcp-exposure": ["execution", "mcp"], "history-access": ["execution", "files-history"],
   "file-access-expanded": ["protection", "files-history"], "sandbox-defaults": ["protection", "sandbox"],
@@ -1172,6 +1174,7 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
 export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, string>> = {
   "delegation-expanded": "Subagents can do more work or use more tools after this change.",
   "antigravity-cli": "A subagent runs in Antigravity CLI: Google's agent uses its own tools and your Antigravity permission rules in its working folder, and receives its instructions and tasks under your Google account.",
+  "antigravity-skip-permissions": "UNSAFE: a subagent runs in Antigravity CLI with permission checks skipped. It can edit files, run commands and use web and MCP tools without asking, limited only by this agent's sandbox when it is on, its working folder and your Antigravity deny rules. Antigravity's own terminal sandbox is not a guarantee.",
   "child-lifetime-expanded": "The agent can keep more persistent subagents or continue them for more turns.",
   "tools-expanded": "More built-in tools are allowed by the agent’s policy.",
   "desktop-enabled": "The desktop driver can operate the local screen with the permissions it already has.",

@@ -1,5 +1,6 @@
 import { addInstanceUsage, isInstanceUsage } from "./usage.js";
 import { EFFORT_LEVELS } from "@mono-agent/config";
+import { ANTIGRAVITY_MODEL_ID, antigravityModelVariant } from "@mono-agent/contracts";
 import type { SubagentQuestion, SubagentInstance, SubagentRecoverySubject, SubagentRecoveryFacts, SubagentRecoveryInspection, InstanceRoute, InstanceRegistryHandle } from "./types.js";
 import { isSubagentVerificationTarget, type SubagentVerificationTarget, type SubagentVerificationDeclaration } from "./subagent-verification-observer.js";
 import { newSubagentRecoveryBinding, isSubagentRecoveryBinding, issueRecoveryAcknowledgement, checkRecoveryAcknowledgement, consumeRecoveryAcknowledgement, rebindConsumedAcknowledgement, recoveryToken, type SubagentRecoveryBinding, type SubagentRecoveryAcknowledgement } from "./subagent-recovery-binding.js";
@@ -21,6 +22,8 @@ interface PreProviderState {
   turnToken: string;
   model: RuntimeModelReference | null;
   effort: string | null;
+  /** Antigravity CLI instances: the model selected before this turn. */
+  antigravityModel?: string | null;
   recovery?: SubagentRecoveryFence;
   recoveryBinding?: SubagentRecoveryBinding;
 }
@@ -66,9 +69,25 @@ function validModelReference(value: unknown): value is RuntimeModelReference {
  * stays reversible until durable owner settlement proves the provider started.
  */
 function applyRoute(record: StoredSubagentInstance, route: InstanceRoute | undefined): void {
-  if (!route || (route.model === undefined && route.effort === undefined)) return;
-  // The operator owns an Antigravity instance's route; the tool refuses earlier, this keeps the record honest.
-  if (record.definition.antigravity !== undefined) throw new Error("An Antigravity CLI instance keeps its operator route.");
+  if (!route || (route.model === undefined && route.effort === undefined && route.antigravityModel === undefined)) return;
+  const antigravity = record.definition.antigravity;
+  if (antigravity !== undefined) {
+    // Only an approved model of the instance's own profile, at its own effort; never a built-in route or a mode.
+    if (route.model !== undefined) throw new Error("An Antigravity CLI instance takes no built-in model route.");
+    const model = route.antigravityModel ?? antigravity.model;
+    const approved = antigravity.choices === undefined ? model === antigravity.model : antigravity.choices.some((choice) => choice.model === model);
+    if (!approved || (model !== undefined && !ANTIGRAVITY_MODEL_ID.test(model))) throw new Error("Subagent route must be one of the instance's approved Antigravity CLI models.");
+    const variant = model === undefined ? undefined : antigravityModelVariant(model);
+    const effort = route.effort ?? record.definition.effort;
+    if (effort !== undefined && (!ANTIGRAVITY_EFFORTS.includes(effort) || (variant !== undefined && effort !== variant.effort))) {
+      throw new Error("Subagent route effort does not fit its Antigravity CLI model.");
+    }
+    const { effort: _effort, ...definition } = record.definition;
+    record.definition = { ...definition, ...(effort === undefined ? {} : { effort }),
+      antigravity: { ...antigravity, ...(model === undefined ? {} : { model }) } };
+    return;
+  }
+  if (route.antigravityModel !== undefined) throw new Error("Only an Antigravity CLI instance takes an Antigravity model route.");
   if (route.model !== undefined && !validModelReference(route.model)) throw new Error("Subagent route model must be a runtime model reference.");
   if (route.effort !== undefined && (typeof route.effort !== "string" || !(EFFORT_LEVELS as readonly string[]).includes(route.effort))) {
     throw new Error(`Subagent route effort must be one of ${EFFORT_LEVELS.join(", ")}.`);
@@ -78,13 +97,24 @@ function applyRoute(record: StoredSubagentInstance, route: InstanceRoute | undef
     ...(route.effort === undefined ? {} : { effort: route.effort }) };
 }
 
-/** An Antigravity CLI definition carries only its operator route: no built-in model, tools, servers or turns. */
+const ANTIGRAVITY_EFFORTS: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * An Antigravity CLI definition carries its operator authorization (mode,
+ * approved choices or a pin, rates) and its current route (`model`, `effort`):
+ * no built-in model, tools, servers or turns.
+ */
 function validAntigravityDefinition(d: Record<string, unknown>): boolean {
   const a = d.antigravity;
-  if (!object(a) || !keys(a, ["model", "mode", "rates"]) || !["default", "accept-edits", "plan"].includes(String(a.mode))) return false;
-  if (a.model !== undefined && (typeof a.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(a.model))) return false;
+  if (!object(a) || !keys(a, ["model", "mode", "rates", "choices"]) || !["read-only", "accept-edits", "auto", "skip-permissions"].includes(String(a.mode))) return false;
+  if (a.model !== undefined && (typeof a.model !== "string" || !ANTIGRAVITY_MODEL_ID.test(a.model))) return false;
   if (a.rates !== undefined && !validModelReference(a.rates)) return false;
-  if (d.effort !== undefined && !["none", "low", "medium", "high", "xhigh", "max"].includes(String(d.effort))) return false;
+  if (a.choices !== undefined && (!Array.isArray(a.choices) || a.choices.length === 0 || a.choices.length > 32 || a.rates !== undefined
+    || !a.choices.every((choice: unknown) => object(choice) && keys(choice, ["name", "model", "label", "rates"]) && typeof choice.name === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/u.test(choice.name)
+      && typeof choice.model === "string" && ANTIGRAVITY_MODEL_ID.test(choice.model) && (choice.label === undefined || (typeof choice.label === "string" && choice.label.length <= 80))
+      && (choice.rates === undefined || validModelReference(choice.rates)))
+    || !a.choices.some((choice: Record<string, unknown>) => choice.model === a.model))) return false;
+  if (d.effort !== undefined && !ANTIGRAVITY_EFFORTS.includes(String(d.effort))) return false;
   return ["model", "allowedTools", "disallowedTools", "mcpServerNames", "maxTurns"].every((key) => d[key] === undefined);
 }
 
@@ -96,6 +126,11 @@ function restoreNeverStarted(record: StoredSubagentInstance): void {
     record.definition = { ...definition,
       ...(prior.model === null ? {} : { model: structuredClone(prior.model) }),
       ...(prior.effort === null ? {} : { effort: prior.effort }) };
+    // A never-started Antigravity turn also gives back the model it had selected.
+    if (definition.antigravity !== undefined && prior.antigravityModel !== undefined) {
+      const { model: _selected, ...antigravity } = definition.antigravity;
+      record.definition = { ...record.definition, antigravity: { ...antigravity, ...(prior.antigravityModel === null ? {} : { model: prior.antigravityModel }) } };
+    }
     if (prior.recovery) record.recovery = structuredClone(prior.recovery);
     else delete record.recovery;
     if (prior.recoveryBinding) record.recoveryBinding = structuredClone(prior.recoveryBinding);
@@ -107,7 +142,8 @@ function restoreNeverStarted(record: StoredSubagentInstance): void {
 function validRecord(value: unknown, conversationId: string, sessionsRoot: string): value is StoredSubagentInstance {
   if (!object(value) || !keys(value, ["id", "conversationId", "name", "systemPrompt", "definition", "sessionId", "sessionsRoot", "status", "turns", "usage", "createdAt", "updatedAt", "lastStatus", "lastAnswerHead", "pendingQuestion", "reservation", "incarnation", "activeTurn", "recovery", "ownerLink", "ownerReceipt", "recoveryBinding", "verificationTarget", "createdForAdmission", "preProvider"])) return false;
   if (value.preProvider !== undefined && (!object(value.preProvider)
-    || !keys(value.preProvider, ["turnToken", "model", "effort", "recovery", "recoveryBinding"])
+    || !keys(value.preProvider, ["turnToken", "model", "effort", "antigravityModel", "recovery", "recoveryBinding"])
+    || value.preProvider.antigravityModel !== undefined && value.preProvider.antigravityModel !== null && (typeof value.preProvider.antigravityModel !== "string" || !ANTIGRAVITY_MODEL_ID.test(value.preProvider.antigravityModel))
     || !isSubagentUuid(value.preProvider.turnToken)
     || value.preProvider.model !== null && !validModelReference(value.preProvider.model)
     || value.preProvider.effort !== null && (typeof value.preProvider.effort !== "string" || !(EFFORT_LEVELS as readonly string[]).includes(value.preProvider.effort))
@@ -695,6 +731,7 @@ export function createSubagentInstanceRegistry(options: {
             record.preProvider = { turnToken: token,
               model: record.definition.model ? structuredClone(record.definition.model) : null,
               effort: record.definition.effort ?? null,
+              ...(record.definition.antigravity === undefined ? {} : { antigravityModel: record.definition.antigravity.model ?? null }),
               ...(record.recovery ? { recovery: structuredClone(record.recovery) } : {}),
               ...(record.recoveryBinding ? { recoveryBinding: structuredClone(record.recoveryBinding) } : {}) };
           }

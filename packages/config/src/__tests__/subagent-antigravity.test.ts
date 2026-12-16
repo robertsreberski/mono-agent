@@ -23,7 +23,7 @@ describe("Antigravity CLI profiles", () => {
   it("defaults the mode and ignores shared built-in settings", () => {
     const definitions = load({ definitions: { defaults: { model: "openai-codex:gpt-5.5", effort: "xhigh", allowedTools: ["Read"], mcpServers: ["docs"] },
       profiles: [cli(), profile("plain")] } }).subagents?.definitions;
-    expect(definitions?.[0]).toEqual({ name: "builder", description: "builder work.", prompt: "Do it.", antigravity: { mode: "default" } });
+    expect(definitions?.[0]).toEqual({ name: "builder", description: "builder work.", prompt: "Do it.", antigravity: { mode: "auto" } });
     expect(definitions?.[1]).toMatchObject({ effort: "xhigh", allowedTools: ["Read"] });
   });
 
@@ -43,7 +43,8 @@ describe("Antigravity CLI profiles", () => {
     }
     expect(() => load({ definitions: [cli({ maxTurns: 3 })] })).toThrow(/remove maxTurns/u);
     expect(() => load({ definitions: [cli({ effort: "ultra" })] })).toThrow(/effort for Antigravity CLI/u);
-    expect(() => load({ definitions: [cli({ antigravityMode: "auto" })] })).toThrow(/antigravityMode/u);
+    // The earlier draft's modes are not silently upgraded.
+    for (const mode of ["plan", "default", "turbo"]) expect(() => load({ definitions: [cli({ antigravityMode: mode })] })).toThrow(/antigravityMode/u);
     expect(() => load({ definitions: [cli({ antigravityModel: "--dangerously-skip-permissions" })] })).toThrow(/antigravityModel/u);
     expect(() => load({ definitions: [profile("plain", { antigravityMode: "plan" })] })).toThrow(/without model/u);
     expect(() => load({ definitions: { defaults: { model: ANTIGRAVITY_CLI_ROUTE }, profiles: [profile("plain")] } })).toThrow(/per profile/u);
@@ -57,7 +58,49 @@ describe("Antigravity CLI profiles", () => {
     expect(load({ definitions: [cli()] }, { tools: { disallowedTools: ["TelegramSendMessage"] } }).subagents?.definitions).toHaveLength(1);
   });
 
+  it("honors blocked writes, commands and web access only in read-only mode", () => {
+    for (const tool of ["Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"]) {
+      expect(load({ definitions: [cli({ antigravityMode: "read-only" })] }, { tools: { disallowedTools: [tool] } }).subagents?.definitions).toHaveLength(1);
+      expect(() => load({ definitions: [cli({ antigravityMode: "accept-edits" })] }, { tools: { disallowedTools: [tool] } })).toThrow(/cannot honor/u);
+    }
+    expect(() => load({ definitions: [cli({ antigravityMode: "read-only" })] }, { tools: { disallowedTools: ["Read"] } })).toThrow(/cannot honor blocked tools Read/u);
+    expect(load({ definitions: [cli({ antigravityMode: "skip-permissions" })] }).subagents?.definitions?.[0]?.antigravity).toEqual({ mode: "skip-permissions" });
+  });
+
+  it("defines Antigravity model choices once and lets each profile inherit, restrict or pick its default", () => {
+    const models = [{ name: "fable", model: "google:gemini-2.5-pro" },
+      { name: "hydrogen-low", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (low)", default: true },
+      { name: "hydrogen-medium", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "gemini-4-hydrogen-medium" },
+      { name: "example", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1", antigravityRates: "fable" }];
+    const config = load({ models, definitions: [cli(), profile("narrow", { model: ANTIGRAVITY_CLI_ROUTE, antigravityChoices: ["hydrogen-medium", "example"], antigravityDefault: "example", effort: "high" }),
+      profile("plain", { model: "fable" })] }).subagents!;
+    // CLI choices never become built-in aliases.
+    expect(config.models).toEqual([{ name: "fable", model: expect.objectContaining({ reference: "google:gemini-2.5-pro" }) }]);
+    expect(config.antigravityChoices?.map((choice) => choice.name)).toEqual(["hydrogen-low", "hydrogen-medium", "example"]);
+    expect(config.definitions?.[0]?.antigravity).toEqual({ mode: "auto", model: "gemini-4-hydrogen-low", choices: [
+      { name: "hydrogen-low", model: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (low)" }, { name: "hydrogen-medium", model: "gemini-4-hydrogen-medium" },
+      { name: "example", model: "example-model-1", rates: expect.objectContaining({ reference: "google:gemini-2.5-pro" }) }] });
+    expect(config.definitions?.[1]?.antigravity).toMatchObject({ model: "example-model-1", choices: [{ name: "hydrogen-medium" }, { name: "example" }] });
+    // No crossover, no ambiguity, no in-use removal, no conflicting effort.
+    expect(() => load({ models, definitions: [profile("plain", { model: "hydrogen-low" })] })).toThrow(/is an Antigravity CLI model choice/u);
+    expect(() => load({ models, definitions: [cli({ antigravityChoices: ["missing"] })] })).toThrow(/not an Antigravity model choice/u);
+    expect(() => load({ models, definitions: [cli({ antigravityChoices: ["fable"] })] })).toThrow(/not an Antigravity model choice/u);
+    expect(() => load({ models, definitions: [cli({ antigravityDefault: "example", antigravityChoices: ["hydrogen-low"] })] })).toThrow(/antigravityDefault/u);
+    expect(() => load({ models, definitions: [cli({ antigravityModel: "example-model-1", antigravityChoices: ["example"] })] })).toThrow(/pins antigravityModel/u);
+    expect(() => load({ models, definitions: [cli({ antigravityRates: "fable" })] })).toThrow(/on each Antigravity model choice/u);
+    expect(() => load({ models, definitions: [cli({ effort: "high" })] })).toThrow(/conflicts with its default Antigravity model gemini-4-hydrogen-low/u);
+    expect(() => load({ models: models.map(({ default: _default, ...choice }: Record<string, unknown>) => choice), definitions: [cli()] })).toThrow(/none is its default/u);
+    expect(() => load({ models: [...models, { name: "again", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" }] })).toThrow(/duplicate Antigravity model ID/u);
+    expect(() => load({ models: [{ name: "bad", model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "x", label: "evil\u0007" }] })).toThrow(/label/u);
+    expect(() => load({ models: [{ model: ANTIGRAVITY_CLI_ROUTE, antigravityModel: "example-model-1" }] })).toThrow(/needs one/u);
+    // The single pin keeps working alongside shared choices.
+    expect(load({ models, definitions: [cli({ antigravityModel: "other-model", antigravityRates: "fable" })] }).subagents?.definitions?.[0]?.antigravity)
+      .toEqual({ mode: "auto", model: "other-model", rates: expect.objectContaining({ reference: "google:gemini-2.5-pro" }) });
+  });
+
   it("reads only absolute, unprobed agent-wide settings", () => {
+    expect(load({ antigravity: { deny: ["read_file(/fictional/secrets)", "command(git push)"] } }).subagents?.antigravity).toEqual({ deny: ["read_file(/fictional/secrets)", "command(git push)"] });
+    expect(() => load({ antigravity: { deny: ["rm -rf"] } })).toThrow(/deny rules/u);
     expect(load({ antigravity: { command: "/opt/example/agy", roots: ["/work/a", "/work/a/"] } }).subagents?.antigravity)
       .toEqual({ command: "/opt/example/agy", roots: ["/work/a"] });
     expect(() => load({ antigravity: { command: "agy" } })).toThrow(/absolute/u);

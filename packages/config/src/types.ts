@@ -201,15 +201,29 @@ export interface MonoAgentSubagentConfig {
   readonly antigravity?: MonoAgentAntigravityProfile;
 }
 
-export type AntigravityMode = "default" | "accept-edits" | "plan";
+export type AntigravityMode = "read-only" | "accept-edits" | "auto" | "skip-permissions";
+
+/** One approved Antigravity CLI model: a `subagents.models` row with model `@antigravity-cli`. */
+export interface MonoAgentAntigravityChoice {
+  /** The name a call or profile uses to pick it; shared with built-in model choice names. */
+  readonly name: string;
+  /** The exact `agy --model` ID. */
+  readonly model: string;
+  /** Display label, for example from `agy models`; never trusted as an ID. */
+  readonly label?: string;
+  /** Model whose published rates price this choice's usage. */
+  readonly rates?: RuntimeModelReference;
+}
 
 /** Operator-owned Antigravity CLI settings of one saved profile. */
 export interface MonoAgentAntigravityProfile {
-  /** Passed as `agy --model`; absent uses Antigravity's own default. */
+  /** The `agy --model` used when a call names none: the profile's pin or its default choice. Absent uses Antigravity's own default. */
   readonly model?: string;
   readonly mode: AntigravityMode;
-  /** Model whose published rates price this profile's measured usage (`antigravityRates`). */
+  /** Model whose published rates price a single pinned model's usage (`antigravityRates`). */
   readonly rates?: RuntimeModelReference;
+  /** The approved choices a call may pick from; absent when the profile pins one model or none. */
+  readonly choices?: readonly MonoAgentAntigravityChoice[];
 }
 
 /**
@@ -294,12 +308,16 @@ export interface MonoAgentSubagentsConfig {
   /** Present only when the file uses the `{ defaults, profiles }` form with defaults. */
   readonly definitionDefaults?: MonoAgentSubagentDefinitionDefaults;
   readonly inline?: MonoAgentInlineSubagentsConfig;
+  /** Approved Antigravity CLI models (`subagents.models` rows with model `@antigravity-cli`); never native routes. */
+  readonly antigravityChoices?: readonly (MonoAgentAntigravityChoice & { readonly default?: true })[];
   /** Agent-wide Antigravity CLI settings; JSON-only. */
   readonly antigravity?: {
     /** Absolute path of the `agy` executable; absent searches the service PATH at each launch. */
     readonly command?: string;
     /** Absolute folders an Antigravity child may work in. Default: the agent workspace. */
     readonly roots?: readonly string[];
+    /** Extra deny rules (`action(target)`) every Antigravity child gets with the read-only rules. */
+    readonly deny?: readonly string[];
   };
 }
 

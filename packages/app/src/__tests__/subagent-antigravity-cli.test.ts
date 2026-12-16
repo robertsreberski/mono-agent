@@ -211,7 +211,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect((await f.calls())).toHaveLength(1);
     // A changed mode is permission drift for a running conversation: refused, nothing runs.
     await f.tools().agent.execute("c1b", { name: "builder", prompt: "Start.", persist: true, id: "drift-2" });
-    const widened = f.rebuild({ definitions: [{ ...profile, antigravityMode: "plan" }] });
+    const widened = f.rebuild({ definitions: [{ ...profile, antigravityMode: "auto" }] });
     const drifted = await f.tools(widened).manage.execute("c2b", { id: "drift-2", message: "Continue." });
     expect(drifted.content[0].text).toContain("changed since this subagent started");
     expect((await f.calls())).toHaveLength(2);
@@ -297,10 +297,10 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(await f.starts()).toHaveLength(2);
   });
 
-  it("refuses call-time model and effort and reports a missing CLI without running anything", async () => {
+  it("refuses a model a pinned profile doesn't offer and reports a missing CLI without running anything", async () => {
     const f = await setup({ command: "/nonexistent/fictional/agy" });
     const { agent } = f.tools();
-    await expect(agent.execute("e1", { name: "builder", prompt: "Go.", effort: "low" })).rejects.toThrow(/set by the operator/u);
+    await expect(agent.execute("e1", { name: "builder", prompt: "Go.", effort: "ultra" })).rejects.toThrow(/effort must be one of/u);
     const missing = await agent.execute("e2", { name: "builder", prompt: "Go." });
     expect(missing.details.subagent.status).toBe("failed");
     expect(missing.content[0].text).toContain("was not found at subagents.antigravity.command");
@@ -393,13 +393,13 @@ describe("Antigravity usage evidence", () => {
   });
 
   it("prices verified Antigravity model IDs at their catalog model without operator rates", async () => {
-    const f = await setup({ profile: { antigravityModel: "gemini-4-hydrogen-low", antigravityRates: undefined } });
+    const f = await setup({ profile: { antigravityModel: "gemini-4-hydrogen-low", antigravityRates: undefined, effort: undefined } });
     const result = await f.tools().agent.execute("h1", { name: "builder", prompt: "Go." });
     expect(result.details.subagent).toMatchObject({ status: "ok", pricedAs: "google:gemini-4-hydrogen" });
     expect(completedOf(f).subagent.costUsd).toBeCloseTo((1000 * 1.5 + 300 * 7.5 + 400 * 0.075) / 1_000_000, 12);
     // Only the exact verified IDs: a near miss stays unpriced.
     await f.scenario({});
-    const near = await f.tools(f.rebuild({ definitions: [{ ...profile, antigravityModel: "gemini-4-hydrogen-lowest", antigravityRates: undefined }] })).agent.execute("h2", { name: "builder", prompt: "Go." });
+    const near = await f.tools(f.rebuild({ definitions: [{ ...profile, antigravityModel: "gemini-4-hydrogen-lowest", antigravityRates: undefined, effort: undefined }] })).agent.execute("h2", { name: "builder", prompt: "Go." });
     expect(near.details.subagent).not.toHaveProperty("pricedAs");
     expect(completedOf(f).subagent.costUsd).toBeNull();
   });
@@ -420,14 +420,18 @@ describe("Antigravity usage evidence", () => {
     expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
   });
 
-  it("stops at init, before sending the task, unless the CLI proves the pinned model and request-review in every mode", async () => {
+  it("stops at init, before sending the task, unless the CLI proves the selected model and the mode's permission level", async () => {
     const f = await setup();
     const cases = [
-      [{ permissionMode: "auto" }, "default", "request-review permission mode"],
-      [{ permissionMode: "auto" }, "plan", "request-review permission mode"],
+      [{ permissionMode: "always-proceed" }, "auto", "request-review permission mode"],
+      [{ permissionMode: "always-proceed" }, "read-only", "request-review permission mode"],
+      [{ permissionMode: "always-proceed" }, "accept-edits", "request-review permission mode"],
+      // Skipped permissions must be visible as such; request-review there is a mismatch too.
+      [{ permissionMode: "request-review" }, "skip-permissions", "always-proceed (skipped permissions)"],
       [{}, "accept-edits", undefined],
-      [{ initModel: "example-other-model" }, "accept-edits", "pinned model"],
-      [{ initModel: null }, "accept-edits", "pinned model"],
+      [{}, "skip-permissions", undefined],
+      [{ initModel: "example-other-model" }, "accept-edits", "selected model"],
+      [{ initModel: null }, "accept-edits", "selected model"],
     ] as const;
     for (const [index, [scenario, mode, refusal]] of cases.entries()) {
       await f.scenario(scenario);
@@ -498,5 +502,119 @@ describe("Antigravity usage decomposition", () => {
   it("keeps tokens but refuses certainty when categories cannot be proven", () => {
     expect(decomposeAntigravityUsage({ input: 100, output: 50 }).certain).toBe(false);
     expect(decomposeAntigravityUsage({ input: 100, output: 50, cacheRead: 40, total: 999 }).certain).toBe(false);
+  });
+});
+
+describe("Antigravity CLI model choices, per-call route and modes", () => {
+  const H = (effort: string) => ({ name: `hydrogen-${effort}`, model: "@antigravity-cli", antigravityModel: `gemini-4-hydrogen-${effort}` });
+  const models = [{ name: "fable", model: "google:gemini-2.5-pro" }, { ...H("low"), label: "Gemini 4 Hydrogen (low)", default: true }, H("medium"),
+    { name: "example", model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityRates: "google:gemini-2.5-flash" }];
+  const chooser = { name: "builder", description: "Implements a fictional change.", prompt: "You are Morgan's fictional builder.", model: "@antigravity-cli" };
+  const narrow = { name: "narrow", description: "Fictional narrow helper.", prompt: "Help narrowly.", model: "@antigravity-cli", antigravityChoices: ["hydrogen-medium", "example"], antigravityDefault: "example" };
+  const native = { name: "native", description: "Built-in helper.", prompt: "Help." };
+  const argOf = (argv: readonly string[], flag: string) => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
+  const hydrogen = (input: number, output: number, cacheRead: number) => (input * 1.5 + output * 7.5 + cacheRead * 0.075) / 1_000_000;
+
+  it("picks the profile default, or an approved model and effort per call, and prices only the model that ran", async () => {
+    const f = await setup();
+    const { agent } = f.tools(f.rebuild({ models, definitions: [chooser, narrow, native] }));
+    const omitted = await agent.execute("m1", { name: "builder", prompt: "Go." });
+    expect(omitted.details.subagent).toMatchObject({ status: "ok", pricedAs: "google:gemini-4-hydrogen", requested: { model: "gemini-4-hydrogen-low", effort: "low" } });
+    expect(f.events.filter((event) => event.phase === "agent_completed").at(-1).subagent.costUsd).toBeCloseTo(hydrogen(1000, 300, 400), 12);
+    const picked = await agent.execute("m2", { name: "builder", prompt: "Go.", model: "example", effort: "high" });
+    expect(picked.details.subagent).toMatchObject({ status: "ok", pricedAs: "google:gemini-2.5-flash", requested: { model: "example-model-1", effort: "high" } });
+    // Changing only the effort of a model whose ID names its effort selects its approved sibling.
+    const effortOnly = await agent.execute("m3", { name: "builder", prompt: "Go.", effort: "medium" });
+    expect(effortOnly.details.subagent.requested).toEqual({ model: "gemini-4-hydrogen-medium", effort: "medium" });
+    const narrowDefault = await agent.execute("m4", { name: "narrow", prompt: "Go." });
+    expect(narrowDefault.details.subagent.requested).toEqual({ model: "example-model-1" });
+    const calls = await f.calls();
+    expect(calls.map((call) => [argOf(call.argv, "--model"), argOf(call.argv, "--effort")])).toEqual([
+      ["gemini-4-hydrogen-low", "low"], ["example-model-1", "high"], ["gemini-4-hydrogen-medium", "medium"], ["example-model-1", undefined]]);
+    // Nothing unapproved, conflicting or crossing over is sent, and nothing starts.
+    const started = (await f.starts()).length;
+    await expect(agent.execute("x1", { name: "builder", prompt: "Go.", effort: "high" })).rejects.toThrow(/gemini-4-hydrogen-high, which is not an approved Antigravity CLI model/u);
+    await expect(agent.execute("x2", { name: "builder", prompt: "Go.", model: "hydrogen-low", effort: "medium" })).rejects.toThrow(/conflicts/u);
+    await expect(agent.execute("x3", { name: "narrow", prompt: "Go.", model: "hydrogen-low" })).rejects.toThrow(/not an approved Antigravity CLI model for "narrow"/u);
+    await expect(agent.execute("x4", { name: "builder", prompt: "Go.", model: "fable" })).rejects.toThrow(/built-in model "fable" doesn't apply/u);
+    await expect(agent.execute("x5", { name: "native", prompt: "Go.", model: "example" })).rejects.toThrow(/is an Antigravity CLI model; "native" runs on the built-in runtime/u);
+    await expect(agent.execute("x6", { name: "builder", prompt: "Go.", model: "unknown-choice" })).rejects.toThrow(/unknown model/u);
+    expect(await f.starts()).toHaveLength(started);
+    // The tool tells the parent what it may choose.
+    expect(agent.description).toContain("model: one of hydrogen-low (default), hydrogen-medium, example; effort within that model");
+    expect(agent.parameters.properties.model.enum).toEqual(["fable", "example", "hydrogen-low", "hydrogen-medium"]);
+  });
+
+  it("keeps the exact conversation while a follow-up changes model or effort, persists the route and refuses a revoked one", async () => {
+    const f = await setup();
+    const subagents = f.rebuild({ models, definitions: [chooser, native] });
+    const { agent, manage } = f.tools(subagents);
+    await agent.execute("p1", { name: "builder", prompt: "Start.", persist: true, id: "route-1" });
+    const raised = await manage.execute("p2", { id: "route-1", message: "Continue harder.", effort: "medium" });
+    expect(raised.details.subagent.requested).toEqual({ model: "gemini-4-hydrogen-medium", effort: "medium" });
+    // Omitted on the next follow-up: the instance's last route, not the profile default.
+    const kept = await manage.execute("p3", { id: "route-1", message: "And again." });
+    expect(kept.details.subagent.requested).toEqual({ model: "gemini-4-hydrogen-medium", effort: "medium" });
+    const switched = await manage.execute("p4", { id: "route-1", message: "Other model.", model: "example" });
+    expect(switched.details.subagent.requested).toEqual({ model: "example-model-1" });
+    const calls = await f.calls();
+    expect(calls.map((call) => argOf(call.argv, "--conversation"))).toEqual([undefined, "conv-0001-fictional", "conv-0001-fictional", "conv-0001-fictional"]);
+    expect(calls.map((call) => argOf(call.argv, "--model"))).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium", "example-model-1"]);
+    expect((await f.instances.get("route-1"))?.definition.antigravity).toMatchObject({ model: "example-model-1", mode: "auto" });
+    // Each turn is priced at its own model's rates; the earlier turns keep theirs.
+    const costs = f.events.filter((event) => event.phase === "agent_completed").map((event) => event.subagent.costUsd);
+    expect(costs[1]).toBeCloseTo(hydrogen(1000, 300, 400), 12);
+    expect(costs[3]).toBeCloseTo((1000 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
+    expect((await f.instances.get("route-1"))?.usage.costUsd).toBeCloseTo(costs.reduce((sum: number, cost: number) => sum + cost, 0), 12);
+    await expect(manage.execute("p5", { id: "route-1", message: "Built-in?", model: "fable" })).rejects.toThrow(/doesn't apply/u);
+    // Revoked by the operator: the selected model is no longer approved, so nothing runs.
+    const revoked = f.tools(f.rebuild({ models: models.filter((choice) => choice.name !== "example"), definitions: [chooser, native] }));
+    const started = (await f.starts()).length;
+    const refused = await revoked.manage.execute("p6", { id: "route-1", message: "Continue." });
+    expect(refused.content[0].text).toContain("is no longer an approved Antigravity CLI model");
+    expect(await f.starts()).toHaveLength(started);
+  });
+
+  it("runs a detached follow-up on its newly chosen model and reports that route and price on the job", async () => {
+    const f = await setup();
+    const { agent, manage } = f.tools(f.rebuild({ models, definitions: [chooser] }));
+    await agent.execute("d1", { name: "builder", prompt: "Start.", persist: true, id: "route-bg" });
+    const started = await manage.execute("d2", { id: "route-bg", message: "Background.", background: true, effort: "medium" });
+    const job = await delivered(f.service, started.details.jobId);
+    expect(job.state).toBe("succeeded");
+    if (job.kind !== "internal") throw new Error("expected internal job");
+    expect(job.subagentProgress).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-4-hydrogen",
+      route: { requested: { model: "gemini-4-hydrogen-medium", effort: "medium" } } });
+    expect(job.subagentProgress?.costUsd).toBeCloseTo(hydrogen(1000, 300, 400), 12);
+    expect((await f.instances.get("route-bg"))?.definition.antigravity?.model).toBe("gemini-4-hydrogen-medium");
+  }, 30_000);
+
+  it("sends each mode's own flags and deny rules, keeps the operator's denies and shows denied tools as failed", async () => {
+    const f = await setup({ scenario: { steps: [{ id: "r", name: "view_file" }, { id: "w", name: "write_file" }] } });
+    const json = { antigravity: { command: f.agy, roots: [f.work], deny: ["read_file(/fictional/secrets)"] } };
+    const settings = (argv: readonly string[]) => JSON.parse(argOf(argv, "--settings")!);
+    for (const mode of ["read-only", "accept-edits", "auto", "skip-permissions"]) {
+      const result = await f.tools(f.rebuild({ ...json, definitions: [{ ...profile, antigravityMode: mode }] })).agent.execute(`mode-${mode}`, { name: "builder", prompt: "Go." });
+      expect(result.details.subagent.status).toBe("ok");
+    }
+    const [readOnly, acceptEdits, auto, skip] = await f.calls();
+    expect(settings(readOnly.argv)).toEqual({ agentMode: "", toolPermission: "request-review", allowNonWorkspaceAccess: false, enableTerminalSandbox: true,
+      permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)", "download_url(*)", "read_url(*)", "read_file(/fictional/secrets)"] } });
+    expect(readOnly.argv).not.toContain("--mode");
+    expect(argOf(acceptEdits.argv, "--mode")).toBe("accept-edits");
+    expect(settings(acceptEdits.argv)).toMatchObject({ agentMode: "accept-edits", toolPermission: "request-review", permissions: { deny: ["read_file(/fictional/secrets)"] } });
+    expect(argOf(auto.argv, "--mode")).toBe("auto");
+    expect(settings(auto.argv).agentMode).toBe("auto");
+    expect(skip.argv).toContain("--dangerously-skip-permissions");
+    expect(skip.argv).not.toContain("--mode");
+    for (const call of [acceptEdits, auto]) expect(call.argv).not.toContain("--dangerously-skip-permissions");
+    // Without operator denies, no permission list is sent outside read-only: your own lists stay as written.
+    await f.scenario({});
+    await f.tools(f.rebuild({ definitions: [{ ...profile, antigravityMode: "auto" }] })).agent.execute("plain-auto", { name: "builder", prompt: "Go." });
+    expect(settings((await f.calls()).at(-1).argv)).not.toHaveProperty("permissions");
+    // The denied write settled in ERROR: it is a failed tool, never a success.
+    const readOnlyTools = f.events.filter((event) => event.type === "subagent_activity" && event.phase === "completed" && event.subagent.id === "mode-read-only");
+    expect(readOnlyTools.map((event) => [event.name, event.isError])).toEqual([["builder▸view_file", false], ["builder▸write_file", true]]);
+    expect(JSON.stringify(f.events)).not.toContain("secret-path");
   });
 });

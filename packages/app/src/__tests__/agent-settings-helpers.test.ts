@@ -324,9 +324,38 @@ it("discloses restored skill access when a shared ReadSkill block is removed, fo
   expect(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.disallowedTools" }])).toMatchObject({ effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
 });
 
+it("saves shared Antigravity CLI model choices once, discloses skipped permissions as high risk, and refuses removing a choice in use", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  const read = async () => {
+    const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true, antigravity: true }));
+    const value = (id: string) => { const saved = snapshot.fields.find((field) => field.id === id)!.saved; return saved.state === "value" ? saved.value as { handle: string; cells: Record<string, unknown> }[] : []; };
+    return { profiles: value("subagents.definitions"), models: value("subagents.models") };
+  };
+  const choice = (effort: string, extra: Record<string, unknown> = {}) => ({ name: `hydrogen-${effort}`, model: "@antigravity-cli", antigravityModel: `gemini-4-hydrogen-${effort}`, ...extra });
+  const before = await read();
+  const plan = await f.edit([
+    { kind: "rows", field: "subagents.models", rows: [{ cells: choice("low", { label: "Gemini 4 Hydrogen (low)", default: true }) }, { cells: choice("medium") }] },
+    { kind: "rows", field: "subagents.definitions", rows: [{ handle: before.profiles[0]!.handle, cells: {} },
+      { cells: { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli" } },
+      { cells: { name: "fast", description: "Fictional quick helper.", prompt: "Be quick.", model: "@antigravity-cli", antigravityChoices: ["hydrogen-medium"], antigravityMode: "skip-permissions" } }] },
+  ]);
+  expect(plan).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]) });
+  await f.save(plan);
+  expect((await f.file()).subagents.models).toEqual([choice("low", { label: "Gemini 4 Hydrogen (low)", default: true }), choice("medium")]);
+  const saved = await read();
+  expect(saved.models.map((row) => row.cells.antigravityModel)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"]);
+  // Removing a choice a profile names is refused before anything is written.
+  const text = await f.text();
+  expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: saved.models[0]!.handle, cells: {} }] }])).toMatchObject({ kind: "blocked" });
+  expect(await f.text()).toBe(text);
+  // An earlier console sees the shared choices as opaque too.
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true })).fields.find((field) => field.id === "subagents.models"))
+    .toMatchObject({ unavailable: { code: "opaque-value" } });
+});
+
 it("routes a profile through Antigravity CLI only with Helpers, Review discloses it, and earlier consoles see it as opaque", async () => {
   const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
-  const cli = { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "plan" };
+  const cli = { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "read-only" };
   const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true, antigravity: true }));
   expect(snapshot.antigravity).toBe(true);
   const rows = snapshot.fields.find((field) => field.id === "subagents.definitions")!.saved;
@@ -341,7 +370,7 @@ it("routes a profile through Antigravity CLI only with Helpers, Review discloses
   // Widening the mode is reviewed again; a narrower one is not.
   const saved = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true, antigravity: true })).fields.find((field) => field.id === "subagents.definitions")!.saved;
   const handles = saved.state === "value" && Array.isArray(saved.value) ? (saved.value as { handle: string; cells: Record<string, unknown> }[]) : [];
-  expect(handles[1]!.cells).toMatchObject({ model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "plan" });
+  expect(handles[1]!.cells).toMatchObject({ model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "read-only" });
   const widen = await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: handles[0]!.handle, cells: {} }, { handle: handles[1]!.handle, cells: { antigravityMode: "accept-edits" } }] }]);
   expect(widen).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }]) });
   // An earlier console cannot read or edit profiles it would show as built-in.

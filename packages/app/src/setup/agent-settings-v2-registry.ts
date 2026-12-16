@@ -153,7 +153,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
   function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean; readonly antigravity?: boolean } = {}): SettingsV2Projection {
     // An earlier console would show inherited values as its own defaults.
     // Antigravity CLI cells reach only a console that negotiated them; others see such profiles as opaque.
-    if (id === DEFINITIONS && options.antigravity !== true && usesAntigravitySemantics(json)) return { id, saved: invalid, unavailable: { code: "opaque-value" } };
+    if ((id === DEFINITIONS || id === "subagents.models") && options.antigravity !== true && usesAntigravitySemantics(json)) return { id, saved: invalid, unavailable: { code: "opaque-value" } };
     if ((id === DEFINITIONS || id === "subagents.models") && options.helpers !== true && usesHelperSemantics(json)) {
       return { id, saved: invalid, unavailable: { code: "opaque-value" } };
     }

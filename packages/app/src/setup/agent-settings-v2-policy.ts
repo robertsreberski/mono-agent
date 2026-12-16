@@ -326,14 +326,19 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined || oldProfiles.get(p.name)?.effort !== undefined)
     && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
   // Routing a profile through Antigravity CLI, or widening its mode, hands work to Google's agent and its own permission rules.
-  const modeRank = { plan: 0, default: 1, "accept-edits": 2 } as const;
+  const modeRank = { "read-only": 0, "accept-edits": 1, auto: 2, "skip-permissions": 3 } as const;
   if (agent && (subs?.definitions ?? []).some((p) => {
     if (p.antigravity === undefined) return false;
     const prior = oldAgent ? oldProfiles.get(p.name)?.antigravity : undefined;
     return prior === undefined || modeRank[p.antigravity.mode] > modeRank[prior.mode];
   })) emit("antigravity-cli");
-  if (agent && (subs?.definitions ?? []).some((p) => p.antigravity !== undefined && oldProfiles.get(p.name)?.antigravity !== undefined
-    && (oldProfiles.get(p.name)!.antigravity!.model !== p.antigravity.model || !equal(oldProfiles.get(p.name)!.antigravity!.rates, p.antigravity.rates)))) emit("delegation-model-changed");
+  // Skipped permissions is its own, high-risk disclosure whenever a profile newly gets it.
+  if (agent && (subs?.definitions ?? []).some((p) => p.antigravity?.mode === "skip-permissions"
+    && !(oldAgent && oldProfiles.get(p.name)?.antigravity?.mode === "skip-permissions"))) emit("antigravity-skip-permissions");
+  // A changed default, pin, approved list or rates changes which models a profile runs and how they are priced.
+  if (agent && ((subs?.definitions ?? []).some((p) => p.antigravity !== undefined && oldProfiles.get(p.name)?.antigravity !== undefined
+    && (oldProfiles.get(p.name)!.antigravity!.model !== p.antigravity.model || !equal(oldProfiles.get(p.name)!.antigravity!.rates, p.antigravity.rates)
+      || !equal(oldProfiles.get(p.name)!.antigravity!.choices, p.antigravity.choices))) || !equal(oldSubs?.antigravityChoices, subs?.antigravityChoices))) emit("delegation-model-changed");
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
   if (options.undo) {
     const { providers: oldProviders, ...oldRest } = old, { providers: nextProviders, ...nextRest } = next;
