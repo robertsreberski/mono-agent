@@ -188,7 +188,7 @@ describe("Antigravity CLI subagents through the real host", () => {
   });
 
   it("never claims retained continuity for an unbound first failure or interrupted work", async () => {
-    const f = await setup({ scenario: { status: "ERROR", error: "authentication required for /Users/fictional/.gemini", exitCode: 1, response: "" } });
+    const f = await setup({ scenario: { status: "ERROR", error: "authentication required for /Users/example/.gemini", exitCode: 1, response: "" } });
     const { agent, manage } = f.tools();
     const result = await agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "first-fail" });
     expect(result.details.subagent.status).toBe("failed");
