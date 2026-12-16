@@ -388,6 +388,35 @@ describe("console time devices", () => {
     expect(() => f.store.consoleTimeDevice({ epoch: cleared.epoch!, device: KEY_A })).toThrowError(expect.objectContaining({ status: 409 }));
   });
 
+  it("never revives an expired device's name between the retention cutoff and the hourly prune", async () => {
+    const f = await fixture("2026-07-01T00:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-07-01T11:00:00Z");
+    f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_A, name: "Kitchen laptop" });
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_A, segments: [span("2026-07-01T10:00:00Z", 60)] });
+    expect(f.db.prepare("SELECT last_minute FROM console_time_devices").get()).toEqual({ last_minute: Math.floor(ms("2026-07-01T11:00:00Z") / 60_000) });
+    // Its newest minute (11:00, registration) leaves retention 90 days later; no prune has run.
+    f.clock.now = new Date("2026-09-29T11:01:00Z");
+    f.store.recordConsoleTime({ epoch: epoch!, device: KEY_A, segments: [span("2026-09-29T11:00:00Z", 30)] });
+    const r = f.store.consoleTimeReport({ date: "2026-09-29", timeZone: "UTC" });
+    expect(r.devices).toEqual([{ deviceId: 2, name: "Browser 2", seconds: 30 }]);
+    expect(f.db.prepare("SELECT id, name FROM console_time_devices").all()).toEqual([{ id: 2, name: "Browser 2" }]);
+    // A device that keeps being used stays itself.
+    f.clock.now = new Date("2026-09-29T11:30:00Z");
+    expect(f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_A }).device).toEqual({ deviceId: 2, name: "Browser 2" });
+  });
+
+  it("frees places held by expired devices when the cap is reached", async () => {
+    const f = await fixture("2026-07-01T00:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-07-01T11:00:00Z");
+    for (let index = 0; index < 64; index += 1) f.store.consoleTimeDevice({ epoch: epoch!, device: index.toString(16).padStart(32, "d") });
+    expect(f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_B }).device).toBeNull();
+    f.clock.now = new Date("2026-09-29T12:00:00Z");
+    expect(f.store.consoleTimeDevice({ epoch: epoch!, device: KEY_B }).device).toMatchObject({ name: expect.stringMatching(/^Browser \d+$/u) });
+    expect(f.db.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get()).toEqual({ n: 1 });
+  });
+
   it("prunes device time and unused names with retention, and caps how many devices are kept", async () => {
     const f = await fixture("2026-07-01T00:00:00Z");
     const { epoch } = f.on();

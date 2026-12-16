@@ -60,7 +60,8 @@ export const CONSOLE_TIME_DEVICES_SHAPE = `(
       id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id >= 1),
       key_hash TEXT NOT NULL UNIQUE CHECK (length(key_hash) = 64),
       name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
-      created_minute INTEGER NOT NULL CHECK (created_minute >= 0)
+      created_minute INTEGER NOT NULL CHECK (created_minute >= 0),
+      last_minute INTEGER NOT NULL CHECK (last_minute >= created_minute)
     ) STRICT`;
 
 /** Each device's own slots per minute; device 0 is browsers without a device key. */

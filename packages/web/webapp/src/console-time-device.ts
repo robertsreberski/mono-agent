@@ -49,13 +49,18 @@ function randomKey(): string {
   return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Read or create, then read back: the stored value wins, so tabs converge on one key. */
-function createOnce(): string | null {
+/**
+ * Read or create, then read back: the stored value wins, so tabs converge on
+ * one key. `allowed` is asked right before writing, so a caller that stopped
+ * wanting a key (tracking turned off while this waited) creates nothing.
+ */
+function createOnce(allowed: () => boolean): string | null {
   const store = storage();
   if (store === null) return null;
   try {
     const existing = parse(store.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY));
     if (existing !== null) return existing;
+    if (!allowed()) return null;
     store.setItem(CONSOLE_TIME_DEVICE_STORAGE_KEY, JSON.stringify({ v: 1, key: randomKey() }));
     return parse(store.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY));
   } catch {
@@ -68,16 +73,16 @@ function createOnce(): string | null {
  * moment take a Web Lock (where the browser has one), so only one creates it;
  * the others read it. Null when this browser cannot keep a key.
  */
-export async function ensureConsoleTimeDeviceKey(): Promise<string | null> {
+export async function ensureConsoleTimeDeviceKey(allowed: () => boolean = () => true): Promise<string | null> {
   const locks = (navigator as Navigator & { locks?: LockManager }).locks;
   if (locks !== undefined && typeof locks.request === "function") {
     try {
-      return await locks.request(LOCK_NAME, async () => createOnce());
+      return await locks.request(LOCK_NAME, async () => createOnce(allowed));
     } catch {
       // A browser that refuses the lock still converges on the read-back below.
     }
   }
-  return createOnce();
+  return createOnce(allowed);
 }
 
 /** Forget this profile's key (tracking turned off). Storage errors leave nothing to forget. */

@@ -395,6 +395,36 @@ describe("this browser as a named device", () => {
     await waitFor(() => expect(devices.getByText("Kitchen tablet")).toBeVisible());
   });
 
+  it("offers Retry after a failed lookup and forgets the draft and this-browser mark after a clear", async () => {
+    await open(1440, 1400);
+    vi.mocked(api.consoleTimeDevice).mockRejectedValueOnce(new TypeError("network"));
+    resetConsoleTimeTracker();
+    cleanup();
+    render(<CapabilityBrowserPreview width={1440} synthetic initialLeaf="time-tracking" />);
+    expect(await screen.findByText(/device name could not be loaded/u)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const input = await screen.findByLabelText("Device name");
+    await waitFor(() => expect(input).toHaveValue("Kitchen laptop"));
+    fireEvent.change(input, { target: { value: "Half typed" } });
+    await waitFor(() => expect(within(screen.getByText("By device").parentElement!).getByText("This browser")).toBeVisible());
+    // Delete history: a new epoch; the new lookup is slow.
+    let answer!: () => void;
+    vi.mocked(api.consoleTimeDevice).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { answer = resolve; });
+      return { device: { deviceId: 1, name: "Browser 1" }, tracking: serverState };
+    });
+    const cleared = { ...tracking("on"), epoch: "4a1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8", hasHistory: false };
+    vi.spyOn(api, "changeConsoleTimeTracking").mockImplementation(async () => serve(cleared));
+    fireEvent.click(screen.getByRole("button", { name: "Delete history…" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete history" }));
+    expect(await screen.findByText("Preparing this browser’s device name…")).toBeVisible();
+    expect(screen.queryByLabelText("Device name")).toBeNull();
+    expect(screen.queryByText("This browser", { selector: ".settings-row-note" })).toBeNull();
+    await waitFor(() => expect(typeof answer).toBe("function"));
+    answer();
+    await waitFor(() => expect(screen.getByLabelText("Device name")).toHaveValue("Browser 1")); // no leftover draft
+  });
+
   it("explains a browser that cannot keep a device key and still shows its time as unnamed browsers", async () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("blocked", "SecurityError"); });

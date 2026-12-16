@@ -7,7 +7,8 @@ import {
 } from "../../../../src/console-time";
 import { api } from "../../api";
 import {
-  changeConsoleTimeTracking, drainConsoleTime, refreshConsoleTimeTracking, renameConsoleTimeDevice, useConsoleTimeTrackingStatus, type ConsoleTimeThisDevice,
+  changeConsoleTimeTracking, drainConsoleTime, refreshConsoleTimeTracking, renameConsoleTimeDevice, retryConsoleTimeDevice, useConsoleTimeTrackingStatus,
+  type ConsoleTimeThisDevice,
 } from "../../console-time-tracker";
 import { serverNow } from "../../server-clock";
 import "./time-tracking.css";
@@ -78,7 +79,8 @@ export function TimeTrackingScreen({ onOpenConversation, offline = false }: {
   if (tracking === null) return <p className="settings-row-note">Loading time tracking…</p>;
   return <div className="time-tracking">
     <TrackingControls tracking={tracking} timeZone={timeZone} busy={busy} act={act} />
-    {tracking.state !== "off" && <ThisBrowser device={device} paused={tracking.state === "paused"} onRenamed={() => setRenamed(value => value + 1)} />}
+    {/* A new epoch or device remounts the editor: no draft, message or name from before survives. */}
+    {tracking.state !== "off" && <ThisBrowser key={`${tracking.epoch ?? ""}:${device.status === "named" ? String(device.deviceId) : "-"}`} device={device} paused={tracking.state === "paused"} onRenamed={() => setRenamed(value => value + 1)} />}
     <p className="settings-field-note time-tracking-feedback" role="status">{status}</p>
     {error && <p className="settings-notice" role="alert">{error}</p>}
     {!error && failed && <p className="settings-notice" role="alert">Couldn’t confirm the current state; it may be out of date.{" "}
@@ -168,10 +170,12 @@ function ThisBrowser({ device, paused, onRenamed }: { readonly device: ConsoleTi
     ? "This browser can’t keep a device key (its site storage is blocked or full), so it has no name. Its time still counts in the total, as unnamed browsers."
     : device.status === "limit" ? "This console already keeps 64 named devices. This browser’s time still counts, as unnamed browsers, until older devices leave the 90-day history."
     : device.status === "none" ? (paused ? "This browser gets a device name the next time tracking is on." : "")
-    : device.status === "pending" ? "Preparing this browser’s device name…" : "";
+    : device.status === "pending" ? "Preparing this browser’s device name…"
+    : device.status === "failed" ? "This browser’s device name could not be loaded." : "";
   return <section className="settings-page-section time-device" aria-labelledby={`${id}-title`}>
     <h2 id={`${id}-title`} className="time-report-title">This browser</h2>
-    {named === null ? <p className="settings-row-note" role="status">{note}</p> : <form className="time-device-form" onSubmit={event => { event.preventDefault(); void save(); }}>
+    {named === null ? <p className={device.status === "failed" ? "settings-notice" : "settings-row-note"} role={device.status === "failed" ? "alert" : "status"}>{note}
+      {device.status === "failed" && <>{" "}<button type="button" className="time-report-link" onClick={retryConsoleTimeDevice}>Retry</button></>}</p> : <form className="time-device-form" onSubmit={event => { event.preventDefault(); void save(); }}>
       <label className="time-device-label" htmlFor={`${id}-name`}>Device name</label>
       <div className="time-device-row">
         <input id={`${id}-name`} className="settings-input" value={value} maxLength={CONSOLE_TIME_DEVICE_NAME_MAX * 2} autoComplete="off" spellCheck={false}

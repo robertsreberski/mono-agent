@@ -50,7 +50,7 @@ describe("mono-agent web time", () => {
     // Devices are browser profiles; overlapping use counts on each. Names are plain text in the terminal.
     expect(stdout.text()).toContain("By device (browser profiles; overlapping use counts on each)");
     expect(stdout.text()).toMatch(/50m {2}Kitchen \]0;pwned laptop\n/u);
-    expect(stdout.text()).toMatch(/5m {2}Unnamed browsers \(no device key\)/u);
+    expect(stdout.text()).toMatch(/5m {2}Unnamed browsers \(no device key, or beyond 64 devices\)/u);
     expect(stdout.text()).not.toMatch(/[\u0007]/u);
     const json = capture();
     expect(await runWebCommand({ positionals: ["time"], env: {}, json: true }, { platform, homeDir: home, stdout: json, stderr: capture(), inspectConsoleTime, timeZone: "UTC", now: () => Date.parse("2026-11-02T00:30:00Z") })).toBe(0);

@@ -133,6 +133,7 @@ export function applyConsoleTimeAction(database: DatabaseSync, action: WebConsol
 
 export interface ConsoleTimeWriteStatements {
   readonly upsertDeviceMinute: StatementSync;
+  readonly touchDevice: StatementSync;
   readonly threadCreated: StatementSync;
   readonly upsertMinute: StatementSync;
   readonly claimed: StatementSync;
@@ -144,6 +145,7 @@ export function consoleTimeWriteStatements(database: DatabaseSync): ConsoleTimeW
   return {
     upsertDeviceMinute: database.prepare(`INSERT INTO console_time_device_minutes (minute, device_id, mask) VALUES (?, ?, ?)
       ON CONFLICT(minute, device_id) DO UPDATE SET mask = mask | excluded.mask`),
+    touchDevice: database.prepare("UPDATE console_time_devices SET last_minute = max(last_minute, ?) WHERE id = ?"),
     threadCreated: database.prepare("SELECT created_at FROM threads WHERE id = ?"),
     upsertMinute: database.prepare(`INSERT INTO console_time_minutes (minute, mask) VALUES (?, ?)
       ON CONFLICT(minute) DO UPDATE SET mask = mask | excluded.mask`),
@@ -163,18 +165,38 @@ function currentSetting(database: DatabaseSync, activity: { readonly epoch: stri
 }
 
 /**
+ * Forget devices whose newest minute (or registration) is outside retention,
+ * with every device minute outside it. `last_minute` makes this a scan of at
+ * most the device cap, never of device minutes.
+ */
+function expireDevices(database: DatabaseSync, cutoff: number): void {
+  database.prepare("DELETE FROM console_time_device_minutes WHERE minute < ?").run(cutoff);
+  database.prepare("DELETE FROM console_time_devices WHERE last_minute < ?").run(cutoff);
+}
+
+/**
  * The device for a browser key, registering it with the default name
- * "Browser N" when it is new. Null beyond the device limit: that browser's
- * time then counts as unattributed.
+ * "Browser N" when it is new. A device with no retained time has expired:
+ * it is forgotten before the hourly prune would, so its old name never
+ * returns, and the key registers afresh. Null beyond the device limit: that
+ * browser's time then counts as unattributed.
  */
 function resolveDevice(database: DatabaseSync, setting: StoredSetting, key: string, now: Date): WebConsoleTimeDevice | null {
   const hash = createHash("sha256").update(`${setting.salt}:${key}`).digest("hex");
-  const known = database.prepare("SELECT id, name FROM console_time_devices WHERE key_hash = ?").get(hash) as { id: number; name: string } | undefined;
-  if (known !== undefined) return { deviceId: known.id, name: known.name };
-  const count = (database.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get() as { n: number }).n;
-  if (count >= CONSOLE_TIME_MAX_DEVICES) return null;
-  const { id } = database.prepare("INSERT INTO console_time_devices (key_hash, name, created_minute) VALUES (?, 'Browser', ?) RETURNING id")
-    .get(hash, Math.floor(now.getTime() / MINUTE_MS)) as { id: number };
+  const cutoff = consoleTimeRetainedMinute(now);
+  const known = database.prepare("SELECT id, name, last_minute FROM console_time_devices WHERE key_hash = ?").get(hash) as
+    { id: number; name: string; last_minute: number } | undefined;
+  if (known !== undefined && known.last_minute >= cutoff) return { deviceId: known.id, name: known.name };
+  if (known !== undefined) expireDevices(database, cutoff);
+  let count = (database.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get() as { n: number }).n;
+  if (count >= CONSOLE_TIME_MAX_DEVICES) {
+    expireDevices(database, cutoff); // expired devices never hold a place
+    count = (database.prepare("SELECT COUNT(*) AS n FROM console_time_devices").get() as { n: number }).n;
+    if (count >= CONSOLE_TIME_MAX_DEVICES) return null;
+  }
+  const minute = Math.floor(now.getTime() / MINUTE_MS);
+  const { id } = database.prepare("INSERT INTO console_time_devices (key_hash, name, created_minute, last_minute) VALUES (?, 'Browser', ?, ?) RETURNING id")
+    .get(hash, minute, minute) as { id: number };
   const name = `Browser ${String(id)}`;
   database.prepare("UPDATE console_time_devices SET name = ? WHERE id = ?").run(name, id);
   return { deviceId: id, name };
@@ -258,6 +280,7 @@ export function recordConsoleTimeActivity(
       statements.claim.run(add, minute);
     }
     acceptedSegments += 1;
+    if (deviceId !== 0) statements.touchDevice.run(Math.floor((segment.end - 1) / MINUTE_MS), deviceId);
   }
   return { acceptedSegments, refusedSegments };
 }
@@ -269,10 +292,8 @@ export function recordConsoleTimeActivity(
 export function pruneConsoleTime(database: DatabaseSync, now: Date): number {
   const cutoff = consoleTimeRetainedMinute(now);
   database.prepare("DELETE FROM console_time_threads WHERE minute < ?").run(cutoff);
-  database.prepare("DELETE FROM console_time_device_minutes WHERE minute < ?").run(cutoff);
-  // A device with no retained time, registered before the window, is forgotten with its name.
-  database.prepare(`DELETE FROM console_time_devices WHERE created_minute < ?
-    AND NOT EXISTS (SELECT 1 FROM console_time_device_minutes dm WHERE dm.device_id = console_time_devices.id)`).run(cutoff);
+  // A device with no retained time is forgotten with its name.
+  expireDevices(database, cutoff);
   return Number(database.prepare("DELETE FROM console_time_minutes WHERE minute < ?").run(cutoff).changes);
 }
 

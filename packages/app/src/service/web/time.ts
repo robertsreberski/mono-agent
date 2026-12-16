@@ -89,7 +89,7 @@ function renderConsoleTime(
     name: `${label(row.title, 70)} (${agentLabel.get(row.sourceId) ?? label(row.sourceId, 40)}${row.archived ? ", archived" : ""})`, seconds: row.seconds,
   })), report.omitted.conversations);
   const devices = report.devices.map(row => ({ name: label(row.name, 40), seconds: row.seconds }));
-  if (report.unattributedDeviceSeconds > 0) devices.push({ name: "Unnamed browsers (no device key)", seconds: report.unattributedDeviceSeconds });
+  if (report.unattributedDeviceSeconds > 0) devices.push({ name: "Unnamed browsers (no device key, or beyond 64 devices)", seconds: report.unattributedDeviceSeconds });
   if (devices.length > 0) {
     section("By device (browser profiles; overlapping use counts on each)", devices, report.omitted.devices);
   }

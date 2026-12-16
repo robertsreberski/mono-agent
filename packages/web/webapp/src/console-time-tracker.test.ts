@@ -6,6 +6,7 @@ import { api, ApiError, parseConsoleTimeReport } from "./api";
 import { CONSOLE_TIME_DEVICE_STORAGE_KEY, ensureConsoleTimeDeviceKey, readConsoleTimeDeviceKey } from "./console-time-device";
 import {
   changeConsoleTimeTracking, consoleTimeRecorderForTest, drainConsoleTime, flushConsoleTime, refreshConsoleTimeTracking, renameConsoleTimeDevice, resetConsoleTimeTracker,
+  retryConsoleTimeDevice,
   useConsoleTimeRecorder, useConsoleTimeTrackingState, useConsoleTimeTrackingStatus,
 } from "./console-time-tracker";
 import { resetServerClock, serverNow } from "./server-clock";
@@ -310,16 +311,20 @@ describe("console time devices in the browser", () => {
     expect(api.consoleTimeDevice).not.toHaveBeenCalled();
   });
 
-  it("does not let a lookup answer still in flight overwrite a rename", async () => {
+  it("renames only the device whose name is shown, never while its lookup is still pending", async () => {
     const lookup = deferred<{ device: { deviceId: number; name: string }; tracking: WebConsoleTimeTracking }>();
     vi.mocked(api.consoleTimeDevice).mockReturnValueOnce(lookup.promise);
     vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
     const { result } = renderHook(() => useConsoleTimeTrackingStatus());
     await act(async () => { await refreshConsoleTimeTracking(true); });
     await waitFor(() => expect(api.consoleTimeDevice).toHaveBeenCalledTimes(1));
+    await expect(renameConsoleTimeDevice("Too early")).rejects.toThrow(/device changed/u);
+    expect(api.consoleTimeDevice).not.toHaveBeenCalledWith(expect.objectContaining({ name: "Too early" }));
+    vi.mocked(api.consoleTimeDevice).mockImplementation(async (input) => ({ device: { deviceId: 1, name: input.name ?? "Browser 1" }, tracking: on() }));
+    await waitFor(() => expect(result.current.device).toMatchObject({ status: "named" }));
+    await act(async () => { lookup.resolve({ device: { deviceId: 1, name: "Browser 1" }, tracking: on() }); await lookup.promise; });
     await act(async () => { await renameConsoleTimeDevice("Kitchen laptop"); });
     expect(api.consoleTimeDevice).toHaveBeenLastCalledWith(expect.objectContaining({ epoch: EPOCH, name: "Kitchen laptop" }));
-    await act(async () => { lookup.resolve({ device: { deviceId: 1, name: "Browser 1" }, tracking: on() }); await lookup.promise; });
     expect(result.current.device).toEqual({ status: "named", deviceId: 1, name: "Kitchen laptop" });
     // A stale epoch is refused by the service and makes the tab re-read the state.
     vi.mocked(api.consoleTimeDevice).mockRejectedValueOnce(new ApiError("changed", 409, "time_tracking_changed"));
@@ -349,5 +354,94 @@ describe("console time devices in the browser", () => {
       await drainConsoleTime(5_000);
       expect(record).toHaveBeenCalledTimes(3);
     } finally { clearInterval(typing); }
+  });
+
+  it("drops this browser's name and number at once on a new epoch and ignores a late lookup from before", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    const { result } = renderHook(() => useConsoleTimeTrackingStatus());
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    await waitFor(() => expect(result.current.device).toEqual({ status: "named", deviceId: 1, name: "Browser 1" }));
+    // Clear elsewhere: the next answer names a new epoch. A lookup for it is slow.
+    const late = deferred<{ device: { deviceId: number; name: string }; tracking: WebConsoleTimeTracking }>();
+    vi.mocked(api.consoleTimeDevice).mockReturnValueOnce(late.promise);
+    vi.mocked(api.consoleTimeTracking).mockResolvedValue({ ...on(NEXT), hasHistory: false });
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    expect(result.current.device).toEqual({ status: "pending" }); // synchronously: no old name or number
+    await waitFor(() => expect(api.consoleTimeDevice).toHaveBeenLastCalledWith(expect.objectContaining({ epoch: NEXT })));
+    // A further epoch before that lookup answers: its late answer is ignored.
+    vi.mocked(api.consoleTimeDevice).mockRejectedValueOnce(new TypeError("network"));
+    const third = "5b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
+    vi.mocked(api.consoleTimeTracking).mockResolvedValue({ ...on(third), hasHistory: false });
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    await act(async () => { late.resolve({ device: { deviceId: 1, name: "Kitchen laptop" }, tracking: on(NEXT) }); await late.promise; });
+    await waitFor(() => expect(result.current.device).toEqual({ status: "failed" }));
+    // Retry recovers.
+    vi.mocked(api.consoleTimeDevice).mockResolvedValueOnce({ device: { deviceId: 1, name: "Browser 1" }, tracking: on(third) });
+    act(() => retryConsoleTimeDevice());
+    await waitFor(() => expect(result.current.device).toEqual({ status: "named", deviceId: 1, name: "Browser 1" }));
+  });
+
+  it("creates no key when tracking is turned off while waiting for the Web Lock", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const locks = { request: async (_name: string, callback: () => Promise<unknown>) => { await gate; return await callback(); } };
+    Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
+    try {
+      vi.spyOn(api, "consoleTimeTracking").mockResolvedValueOnce(on());
+      await act(async () => { await refreshConsoleTimeTracking(true); }); // creation waits on the lock
+      vi.spyOn(api, "changeConsoleTimeTracking").mockResolvedValue({ ...off, hasHistory: false });
+      await act(async () => { await changeConsoleTimeTracking("disable", true); });
+      await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(localStorage.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY)).toBeNull();
+      expect(api.consoleTimeDevice).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+    // Without Web Locks the same fence applies to the fallback.
+    expect(await ensureConsoleTimeDeviceKey(() => false)).toBeNull();
+    expect(localStorage.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY)).toBeNull();
+  });
+
+  it("resends an uncertain batch with the key it was first sent with, even after the key changed", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    await waitFor(() => expect(storedKey()).toMatch(/^[0-9a-f]{32}$/u));
+    const first = storedKey();
+    activeMinute();
+    const record = vi.spyOn(api, "recordConsoleTime").mockRejectedValueOnce(new TypeError("lost answer")).mockResolvedValue(on());
+    await flushConsoleTime();
+    // Site data cleared and another tab made a new key before the retry.
+    localStorage.setItem(CONSOLE_TIME_DEVICE_STORAGE_KEY, JSON.stringify({ v: 1, key: "2".repeat(32) }));
+    activeMinute();
+    await flushConsoleTime();
+    expect(record.mock.calls[1]![0]).toEqual(record.mock.calls[0]![0]);
+    expect(record.mock.calls[1]![0].device).toBe(first);
+    await flushConsoleTime(); // new time goes with the new key
+    expect(record.mock.calls[2]![0].device).toBe("2".repeat(32));
+    expect(record.mock.calls[2]![0].segments[0]!.start).toBe(record.mock.calls[0]![0].segments[0]!.end);
+  });
+
+  it("drops the shown name when another tab changes the key, and never recreates a key removed by a turn-off", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    const { result, unmount } = renderHook(() => { useConsoleTimeRecorder(null, true); return useConsoleTimeTrackingStatus(); });
+    await waitFor(() => expect(result.current.device).toMatchObject({ status: "named" }));
+    // Another tab turned tracking off: it removed the key.
+    vi.mocked(api.consoleTimeTracking).mockResolvedValue({ ...off, hasHistory: false });
+    localStorage.removeItem(CONSOLE_TIME_DEVICE_STORAGE_KEY);
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: CONSOLE_TIME_DEVICE_STORAGE_KEY, newValue: null })); });
+    expect(result.current.device).toEqual({ status: "pending" });
+    await waitFor(() => expect(result.current.device).toEqual({ status: "none" }));
+    expect(localStorage.getItem(CONSOLE_TIME_DEVICE_STORAGE_KEY)).toBeNull();
+    // Still on elsewhere, and another tab replaced the key: this tab resolves the new one.
+    vi.mocked(api.consoleTimeTracking).mockResolvedValue(on(NEXT));
+    await act(async () => { await refreshConsoleTimeTracking(true); });
+    await waitFor(() => expect(result.current.device).toMatchObject({ status: "named" }));
+    localStorage.setItem(CONSOLE_TIME_DEVICE_STORAGE_KEY, JSON.stringify({ v: 1, key: "3".repeat(32) }));
+    vi.mocked(api.consoleTimeDevice).mockResolvedValueOnce({ device: { deviceId: 7, name: "Browser 7" }, tracking: on(NEXT) });
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: CONSOLE_TIME_DEVICE_STORAGE_KEY })); });
+    expect(result.current.device).toEqual({ status: "pending" });
+    await waitFor(() => expect(result.current.device).toEqual({ status: "named", deviceId: 7, name: "Browser 7" }));
+    expect(api.consoleTimeDevice).toHaveBeenLastCalledWith({ epoch: NEXT, device: "3".repeat(32) });
+    unmount();
   });
 });

@@ -316,7 +316,13 @@ format characters; flushes never carry names, so a stale tab cannot overwrite a
 rename. Console-scope reports list `devices` (cap 20, with `omitted.devices`) and
 `unattributedDeviceSeconds`; devices overlap, so they can sum to more than the
 total, and no per-device conversation split is inferred. Delete and turn-off
-remove every device; the prune forgets devices with no retained time.
+remove every device. A device whose newest minute (`last_minute`) left
+retention is forgotten as soon as its key is seen again, before the hourly
+prune, so an expired name never returns. A batch whose answer was lost is
+resent as first sent, with its original key, so a key changed meanwhile never
+counts the same time on two devices. Any new epoch or key change in another
+tab (`storage` event) drops the shown name at once; key creation re-checks,
+inside its Web Lock, that tracking is still on.
 Overlapping tabs and devices are a bitwise union, and the first conversation to
 report a slot claims it for good (`console_time_minutes.claimed`), so
 conversations plus other time always equal the total, a retry cannot hand a

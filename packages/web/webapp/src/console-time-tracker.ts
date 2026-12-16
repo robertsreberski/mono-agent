@@ -1,8 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 
-import type { WebConsoleTimeAction, WebConsoleTimeDevice, WebConsoleTimeTracking } from "../../src/contracts";
+import type { WebConsoleTimeAction, WebConsoleTimeDevice, WebConsoleTimeSegment, WebConsoleTimeTracking } from "../../src/contracts";
 import { api, ApiError } from "./api";
-import { ensureConsoleTimeDeviceKey, forgetConsoleTimeDeviceKey, readConsoleTimeDeviceKey } from "./console-time-device";
+import { CONSOLE_TIME_DEVICE_STORAGE_KEY, ensureConsoleTimeDeviceKey, forgetConsoleTimeDeviceKey, readConsoleTimeDeviceKey } from "./console-time-device";
 import { ConsoleTimeRecorder, type ConsoleTimeClock } from "./console-time-recorder";
 import { serverNow } from "./server-clock";
 
@@ -34,7 +34,9 @@ export type ConsoleTimeThisDevice =
   /** Site storage is blocked: this browser's time counts, unattributed. */
   | { readonly status: "unavailable" }
   /** The console already keeps the maximum number of devices. */
-  | { readonly status: "limit" };
+  | { readonly status: "limit" }
+  /** The lookup failed; Retry, or the next state answer, asks again. */
+  | { readonly status: "failed" };
 
 export interface ConsoleTimeTrackingStatus {
   /** The last authoritative state, or null before the first answer. */
@@ -49,8 +51,9 @@ const listeners = new Set<Listener>();
 let status: ConsoleTimeTrackingStatus = { tracking: null, failed: false, device: { status: "none" } };
 /** Device answers apply only for the newest lookup or rename. */
 let deviceSeq = 0;
-/** The epoch this browser's device was last resolved under. */
+/** The epoch and key this browser's device was last resolved (or is being resolved) under. */
 let deviceEpoch: string | null = null;
+let deviceKeyAt: string | null | "creating" | "failed" = null;
 let requestSeq = 0;
 let appliedSeq = 0;
 /** Changes whenever an owner action starts or ends; observations from across it are dropped. */
@@ -66,6 +69,12 @@ let clock: ConsoleTimeClock = { server: serverNow, mono: () => performance.now()
 let recorder = new ConsoleTimeRecorder(clock);
 
 let inflight: Promise<FlushOutcome> | null = null;
+/**
+ * A batch whose answer was lost: resent exactly as first sent, with the same
+ * device key, before any new time. The service may already have it, so a key
+ * changed meanwhile (cleared site data) must not count it on a second device.
+ */
+let retryBatch: { readonly epoch: string; readonly device: string | undefined; readonly segments: readonly WebConsoleTimeSegment[] } | null = null;
 let failures = 0;
 let retryAt = 0;
 let lastFlush = 0;
@@ -92,55 +101,80 @@ function setDevice(seq: number, device: ConsoleTimeThisDevice): void {
   notify();
 }
 
+/** The stored key, or null when there is none or storage cannot be read. */
+function storedDeviceKey(): string | null {
+  const key = readConsoleTimeDeviceKey();
+  return typeof key === "string" && key !== "unavailable" ? key : null;
+}
+
 /**
- * Keep this browser's device in step with the state: no key while off (an
- * existing one is forgotten), a key created once tracking is on, and its
- * current name looked up once per epoch.
+ * Keep this browser's device in step with the state and the stored key: no
+ * key while off (an existing one is forgotten), a key created once tracking
+ * is on, and its name looked up once per epoch and key. Any change of epoch
+ * or key drops the shown name and number at once, before asking again, so
+ * nothing from deleted history or another key is ever shown as this browser.
  */
-function syncDevice(next: WebConsoleTimeTracking): void {
+function syncDevice(next: WebConsoleTimeTracking, force = false): void {
   if (next.state === "off" || next.epoch === undefined) {
     deviceSeq += 1;
     deviceEpoch = null;
+    deviceKeyAt = null;
     forgetConsoleTimeDeviceKey();
     if (status.device.status !== "none") status = { ...status, device: { status: "none" } };
     return;
   }
-  if (deviceEpoch === next.epoch) return; // resolved, or a lookup is in flight
+  const current = storedDeviceKey();
+  if (!force && deviceEpoch === next.epoch && (deviceKeyAt === "creating" || deviceKeyAt === current)) return;
   deviceEpoch = next.epoch;
+  deviceKeyAt = next.state === "on" && current === null ? "creating" : current;
   const seq = ++deviceSeq;
   const epoch = next.epoch;
   const create = next.state === "on";
-  if (status.device.status === "none") status = { ...status, device: { status: "pending" } };
+  status = { ...status, device: { status: "pending" } };
   void (async () => {
-    const stored = create ? await ensureConsoleTimeDeviceKey() : readConsoleTimeDeviceKey();
-    if (stored === null && !create) { setDevice(seq, { status: "none" }); return; }
-    if (stored === null || stored === "unavailable") { setDevice(seq, { status: "unavailable" }); return; }
+    // The fence is checked inside the lock and the fallback, right before any
+    // write: a turn-off (or a newer epoch) while waiting creates nothing.
+    const stored = create ? await ensureConsoleTimeDeviceKey(() => seq === deviceSeq) : readConsoleTimeDeviceKey();
+    if (seq !== deviceSeq) return;
+    if (stored === null && !create) { deviceKeyAt = null; setDevice(seq, { status: "none" }); return; }
+    if (stored === null || stored === "unavailable") { deviceKeyAt = null; setDevice(seq, { status: "unavailable" }); return; }
+    deviceKeyAt = stored;
     try {
       const answer = await api.consoleTimeDevice({ epoch, device: stored });
       setDevice(seq, answer.device === null ? { status: "limit" } : { status: "named", ...answer.device });
     } catch {
-      // Unknown for now: the next state answer under this epoch asks again.
-      if (seq === deviceSeq) deviceEpoch = null;
+      // Shown as failed with Retry; the next state answer under this epoch also asks again.
+      if (seq !== deviceSeq) return;
+      deviceKeyAt = "failed";
+      setDevice(seq, { status: "failed" });
     }
   })();
 }
 
-/** The key sent with activity: read at each flush, so every tab converges on the stored one. */
+/** Ask for this browser's device again (after a failed lookup, or the key changed in another tab). */
+export function retryConsoleTimeDevice(): void {
+  if (status.tracking === null) return;
+  syncDevice(status.tracking, true);
+  notify();
+}
+
+/** The key sent with new activity: read at each flush, so every tab converges on the stored one. */
 function deviceKeyForActivity(): string | undefined {
-  const key = readConsoleTimeDeviceKey();
-  return typeof key === "string" && key !== "unavailable" ? key : undefined;
+  return storedDeviceKey() ?? undefined;
 }
 
 /**
  * Rename this browser profile for all its retained time. Fenced by the
  * current epoch on the service; a lookup answer still in flight cannot
- * overwrite the new name here.
+ * overwrite the new name here. Only the key whose name is shown is renamed.
  */
 export async function renameConsoleTimeDevice(name: string): Promise<WebConsoleTimeDevice | null> {
   const tracking = status.tracking;
-  const key = deviceKeyForActivity();
-  if (tracking === null || tracking.state === "off" || tracking.epoch === undefined || key === undefined) {
-    throw new Error("This browser has no device to rename.");
+  const key = storedDeviceKey();
+  if (tracking === null || tracking.state === "off" || tracking.epoch === undefined || key === null
+    || status.device.status !== "named" || key !== deviceKeyAt) {
+    retryConsoleTimeDevice();
+    throw new Error("This browser's device changed; check its name and try again.");
   }
   const seq = ++deviceSeq;
   try {
@@ -208,22 +242,27 @@ type FlushOutcome = "empty" | "sent" | "joined" | "changed" | "refused" | "faile
  */
 export async function flushConsoleTime(options: { readonly keepalive?: boolean } = {}): Promise<FlushOutcome> {
   if (inflight !== null && options.keepalive !== true) { await inflight; return "joined"; }
-  const batch = recorder.take();
-  if (batch === null) return "empty";
+  let batch = retryBatch;
+  retryBatch = null;
+  if (batch === null || batch.epoch !== recorder.epoch) {
+    const taken = recorder.take();
+    if (taken === null) return "empty";
+    batch = { epoch: taken.epoch, device: deviceKeyForActivity(), segments: taken.segments };
+  }
+  const sent = batch;
   lastFlush = clock.mono();
   const ticket = observe();
   const run = (async (): Promise<FlushOutcome> => {
     try {
-      const device = deviceKeyForActivity();
-      adoptObservation(await api.recordConsoleTime({ epoch: batch.epoch, ...(device === undefined ? {} : { device }), segments: batch.segments },
+      adoptObservation(await api.recordConsoleTime({ epoch: sent.epoch, ...(sent.device === undefined ? {} : { device: sent.device }), segments: sent.segments },
         options.keepalive === true), ticket);
-      if (batch.epoch === recorder.epoch) { failures = 0; retryAt = 0; }
+      if (sent.epoch === recorder.epoch) { failures = 0; retryAt = 0; }
       return "sent";
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         // Only the epoch this tab still records under is affected; an answer
         // about an older epoch must not wipe time captured after a change.
-        if (batch.epoch === recorder.epoch) {
+        if (sent.epoch === recorder.epoch) {
           recorder.setEpoch(null);
           stale = true;
           await refreshConsoleTimeTracking(true);
@@ -233,8 +272,9 @@ export async function flushConsoleTime(options: { readonly keepalive?: boolean }
       if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
         return "refused"; // invalid; never resent
       }
-      if (batch.epoch === recorder.epoch) {
-        recorder.requeue(batch.epoch, batch.segments);
+      if (sent.epoch === recorder.epoch) {
+        // At most one uncertain batch: a later failure while one waits keeps the older one.
+        retryBatch ??= sent;
         retryAt = clock.mono() + BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)]!;
         failures += 1;
       }
@@ -247,7 +287,8 @@ export async function flushConsoleTime(options: { readonly keepalive?: boolean }
 }
 
 /**
- * Send what was captured up to this call, within `deadlineMs`: join a flush
+ * Send what was captured up to this call, waiting at most `deadlineMs` (the
+ * requests themselves are not cancelled and may finish later): join a flush
  * already in flight, then send once more for the time captured meanwhile
  * (the open stretch included). At most one new request, so activity that
  * continues during the round trip never makes it repeat.
@@ -315,11 +356,27 @@ export function useConsoleTimeRecorder(threadId: string | null, connected: boole
       if (stale) void refreshConsoleTimeTracking(true);
       else if (status.tracking?.state !== "on") void refreshConsoleTimeTracking();
     };
+    // Another tab changed this profile's key (created, replaced, or removed by
+    // a turn-off or cleared site data): drop the shown name at once, then read
+    // the state; the answer resolves the device again, or forgets it when off.
+    // Nothing is created here, so a stale tab cannot recreate a removed key.
+    const storage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== CONSOLE_TIME_DEVICE_STORAGE_KEY) return;
+      if (status.tracking === null || status.tracking.state === "off") return;
+      deviceSeq += 1;
+      deviceEpoch = null;
+      deviceKeyAt = null;
+      status = { ...status, device: { status: "pending" } };
+      notify();
+      void refreshConsoleTimeTracking(true);
+    };
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("focus", refresh);
+    window.addEventListener("storage", storage);
     return () => {
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("storage", storage);
     };
   }, [connected]);
   useEffect(() => {
@@ -365,6 +422,8 @@ export function resetConsoleTimeTracker(nextClock?: ConsoleTimeClock): void {
   status = { tracking: null, failed: false, device: { status: "none" } };
   deviceSeq = 0;
   deviceEpoch = null;
+  deviceKeyAt = null;
+  retryBatch = null;
   requestSeq = 0;
   appliedSeq = 0;
   actionGeneration = 0;
