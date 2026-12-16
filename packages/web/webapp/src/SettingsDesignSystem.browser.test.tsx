@@ -60,10 +60,23 @@ async function open(leaf: SettingsLeaf | null, width: number, height: number, sc
   return render(<CapabilityBrowserPreview width={width} editable synthetic initialLeaf={leaf as SettingsLeaf} settingsGroups={groups} />);
 }
 /** Evidence is written once per width: 1440px by the fine pointer, 390px (and the named 320px states) by the phone context. */
+const captures = (width: number, narrow = false) => Boolean(shots) && !hybrid() && (width === 1440 || width === 390 || (narrow && width === 320)) && (width <= 390) === phone();
 async function shot(name: string, width: number, scheme: Scheme, narrow = false) {
-  if (!shots || hybrid() || (width !== 1440 && width !== 390 && !(narrow && width === 320)) || (width <= 390) !== phone()) return;
+  if (!captures(width, narrow)) return;
   await commands.parkPointer();
   await page.screenshot({ path: `${shots}/${width}-${scheme}-${name}.png` });
+}
+/**
+ * Dark then light evidence of the current state, ending in the light palette.
+ * Without a capture it does nothing: a palette swap restyles and repaints the
+ * whole page, and these swaps assert nothing.
+ */
+async function shotBothSchemes(name: string, width: number, narrow = false) {
+  if (!captures(width, narrow)) return;
+  await commands.emulateColorScheme("dark");
+  await shot(name, width, "dark", narrow);
+  await commands.emulateColorScheme("light");
+  await shot(name, width, "light", narrow);
 }
 /** Nothing reaches past its scrollport or the window. */
 function expectNoOverflow(width: number) {
@@ -375,10 +388,7 @@ describe("subagents: overview, setup, profile sheet and review", () => {
         expect(document.querySelector(".sa-profile")!.getBoundingClientRect().bottom).toBeLessThanOrEqual(844);
       }
     } else expect(turnOff.getBoundingClientRect().top).toBeGreaterThanOrEqual(tiles[0]!.querySelector(".sa-tile-note")!.getBoundingClientRect().bottom);
-    await commands.emulateColorScheme("dark");
-    await shot("subagents-overview", width, "dark", true);
-    await commands.emulateColorScheme("light");
-    await shot("subagents-overview", width, "light", true);
+    await shotBothSchemes("subagents-overview", width, true);
     // Setup: the background disclosure, opened from the summary.
     await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
     const setup = document.getElementById("subagents-background")!.closest("details")!;
@@ -386,10 +396,7 @@ describe("subagents: overview, setup, profile sheet and review", () => {
     expectSystem(width);
     expectControlScale();
     setup.scrollIntoView({ block: "start" });
-    await commands.emulateColorScheme("dark");
-    await shot("subagents-setup", width, "dark");
-    await commands.emulateColorScheme("light");
-    await shot("subagents-setup", width, "light");
+    await shotBothSchemes("subagents-setup", width);
     // Profile sheet: portalled outside the page, on the same scale.
     await userEvent.click(screen.getByRole("button", { name: /^researcher/u }));
     const sheet = await screen.findByRole("dialog", { name: "researcher" });
@@ -427,11 +434,13 @@ describe("subagents: overview, setup, profile sheet and review", () => {
       expect(contrast(key.color, key.backgroundColor)).toBeGreaterThanOrEqual(7);
       expect(contrast(getComputedStyle(resting).color, well)).toBeGreaterThanOrEqual(4.5);
     }
-    await commands.emulateColorScheme("dark");
-    await shot("subagents-profile-sheet", width, "dark");
-    body.scrollTop = body.scrollHeight;
-    await shot("subagents-profile-sheet-end", width, "dark");
-    body.scrollTop = 0;
+    if (captures(width)) {
+      await commands.emulateColorScheme("dark");
+      await shot("subagents-profile-sheet", width, "dark");
+      body.scrollTop = body.scrollHeight;
+      await shot("subagents-profile-sheet-end", width, "dark");
+      body.scrollTop = 0;
+    }
     await commands.emulateColorScheme("light");
     // Keyboard: focus stays inside the sheet and Escape (or Back on a phone) returns it to the row.
     for (let i = 0; i < 6; i += 1) await userEvent.tab();
