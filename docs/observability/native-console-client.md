@@ -275,14 +275,20 @@ vectors against your own implementation before relying on streaming updates.
 3. Include the ID in `attachmentIds` on a turn/submission. Metadata creation
    alone does not upload bytes. DELETE unused staged uploads when practical.
 
-Honor bootstrap's `limits.maxFileBytes`, `maxFilesPerTurn`, `maxTurnBytes` and
-MIME `accept` list, and the selected agent/thread's attachment capabilities.
-Current ceilings are 20 MiB per file, 10 files and 64 MiB per turn; staging is
-bounded to 100 uploads / 256 MiB, expires after 24 hours, and admits four
-concurrent content uploads. Active attachment turns also have a 64 MiB budget
-and at most 32 queued attachment turns. Admission can therefore fail even when
-a single file fits. Handle 4xx/409/413/415/429 responses; never claim that an
-attachment was sent merely because its reservation succeeded.
+Check `supportsAttachments` and `canUpload`. In an ordinary conversation with
+`supportsUploadStreams: true` on the selected agent, use the bootstrap
+`limits.maxFileBytes`, `maxFilesPerTurn` and `maxTurnBytes` (currently 200 MiB,
+10 files and 200 MiB respectively). Any extension or none is allowed. Omit
+`contentType` if unknown. Use the returned kind, type and name for display.
+Otherwise honor the legacy `limits.accept` list, 20 MiB file and 64 MiB message
+ceilings. An older agent can reject an unsupported send before claiming IDs.
+
+Staging is bounded to 100 uploads / 256 MiB, expires after 24 hours, and admits
+four concurrent content uploads. Send the actual positive byte length when
+known: an unsized chunked PUT reserves a full 200 MiB. Legacy inline turns keep
+a 64 MiB active memory budget and at most 32 queued turns. One streamed bundle
+can transfer at a time; overload returns 429 before committing staged IDs.
+Handle 4xx/409/413/415/429 responses; never infer delivery from a successful PUT.
 
 ## Reply files and capability URLs
 

@@ -49,7 +49,7 @@ export function validateOptions(options: ConversationHarnessOptions): void {
   }
 }
 
-export function validateRequest(request: ConversationHarnessRequest): void {
+export function validateRequest(request: ConversationHarnessRequest, streamed = false): void {
   if (typeof request.conversationId !== "string" || request.conversationId.trim().length === 0) {
     throw new TypeError("conversationId must be a non-empty string.");
   }
@@ -60,7 +60,7 @@ export function validateRequest(request: ConversationHarnessRequest): void {
   // are valid: applyAttachments() synthesizes a non-empty prompt referencing the
   // files. Only reject when there is neither text nor any attachment.
   const hasAttachments = Array.isArray(request.attachments) && request.attachments.length > 0;
-  if (request.userMessage.trim().length === 0 && !hasAttachments) {
+  if (request.userMessage.trim().length === 0 && !hasAttachments && !streamed) {
     throw new TypeError("userMessage must be a non-empty string unless attachments are provided.");
   }
   if (!(request.abortSignal instanceof AbortSignal)) {

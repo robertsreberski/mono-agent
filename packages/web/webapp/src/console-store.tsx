@@ -8180,5 +8180,10 @@ export function useConsoleStore(): ConsoleStoreValue {
   return value;
 }
 
-export const useUploadLimits = () =>
-  useConsoleStore().bootstrap?.limits ?? DEFAULT_UPLOAD_LIMITS;
+export function useUploadLimits() {
+  const { bootstrap, selectedAgent, selectedThread } = useConsoleStore();
+  const limits = bootstrap?.limits ?? DEFAULT_UPLOAD_LIMITS;
+  if (selectedAgent?.supportsUploadStreams && !selectedThread?.trigger) return { ...limits, anyFile: true };
+  return { ...limits, maxFileBytes: Math.min(limits.maxFileBytes, DEFAULT_UPLOAD_LIMITS.maxFileBytes),
+    maxTurnBytes: Math.min(limits.maxTurnBytes, DEFAULT_UPLOAD_LIMITS.maxTurnBytes) };
+}

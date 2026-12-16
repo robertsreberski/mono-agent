@@ -645,7 +645,8 @@ export class ConversationHarnessImpl implements ConversationHarness {
     request: ConversationHarnessRequest,
     lifecycle?: LiveSessionRunLifecycle,
   ): Promise<ConversationHarnessResponse> {
-    validateRequest(request);
+    const streams = this.options.streamedAttachmentsForRequest?.(request);
+    validateRequest(request, !!streams);
     const runId = this.options.createRunId?.() ?? createDefaultRunId();
     const continuityPack = createContinuityPackSupplier(this.options, request, runId);
     const runSource = runSourceFromRequest(request);
@@ -1265,7 +1266,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
         request: activeRequest,
         persistUserMessage,
         attachmentContext,
-      } = await applyHarnessAttachments(this.options, request, runId, emit);
+      } = await applyHarnessAttachments(this.options, request, runId, emit, streams);
       persistText = persistUserMessage;
       throwIfCancellationOwned();
       // Durable session transcripts are safe to resume across a restart only when the
@@ -1716,7 +1717,7 @@ export class ConversationHarnessImpl implements ConversationHarness {
 
       const silentTurn = runtimeResult.turnDisposition === "silent"
         && !request.abortSignal.aborted
-        && (request.attachments?.length ?? 0) === 0
+        && !streams && (request.attachments?.length ?? 0) === 0
         && runtimeResult.subagentQuestion === undefined
         && !normalizeAssistantText(runtimeResult.text);
       if (runtimeResult.turnDisposition === "silent" && !silentTurn) {

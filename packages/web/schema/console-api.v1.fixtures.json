@@ -2732,6 +2732,14 @@
       }
     },
     {
+      "name": "extensionless-upload",
+      "type": "ApiCreateUpload",
+      "value": {
+        "name": "archive",
+        "sizeBytes": 209715200
+      }
+    },
+    {
       "name": "bootstrap",
       "type": "ApiBootstrap",
       "value": {
@@ -2837,9 +2845,9 @@
         ],
         "projectsSourceId": "agent-example",
         "limits": {
-          "maxFileBytes": 20971520,
+          "maxFileBytes": 209715200,
           "maxFilesPerTurn": 10,
-          "maxTurnBytes": 67108864,
+          "maxTurnBytes": 209715200,
           "accept": [
             "text/plain"
           ]
@@ -2885,6 +2893,7 @@
               }
             },
             "updatedAt": "2030-01-02T12:00:00.000Z",
+            "supportsUploadStreams": true,
             "browserIntentInstance": "12345678-1234-1234-1234-123456789012",
             "computerUse": {
               "configured": false
@@ -2924,9 +2933,9 @@
         "projects": [],
         "projectsSourceId": "agent-example",
         "limits": {
-          "maxFileBytes": 20971520,
+          "maxFileBytes": 209715200,
           "maxFilesPerTurn": 10,
-          "maxTurnBytes": 67108864,
+          "maxTurnBytes": 209715200,
           "accept": [
             "text/plain"
           ]

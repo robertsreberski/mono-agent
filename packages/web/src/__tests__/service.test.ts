@@ -15,7 +15,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AGENT_CONTEXT_IMPORT_SYSTEM_PROVENANCE,
   AGENT_LIVE_INPUT_MAX_CHARACTERS,
-  DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
   isChannelUserCancelReason,
   type AgentReplyPart,
 } from "@mono-agent/contracts";
@@ -6399,18 +6398,28 @@ describe("WebService", () => {
     await service.stop();
   });
 
-  it("accounts for all active worst-case upload reservations in the staged quota", async () => {
+  it("charges declared, framed and unframed uploads exactly once; releases the quota on abort", async () => {
     const service = await createService();
-    const reservations = Array.from({ length: 4 }, (_, index) => {
-      const attachment = service.createUpload({ name: `unknown-${index}.txt`, contentType: "text/plain" });
-      return service.reserveUpload(attachment.id);
-    });
-    for (let index = 0; index < 8; index += 1) {
-      expect(service.createUpload({ name: `full-${index}.txt`, contentType: "text/plain", sizeBytes: DEFAULT_AGENT_ATTACHMENT_MAX_BYTES })).toBeDefined();
-    }
-    expect(() => service.createUpload({ name: "over.txt", contentType: "text/plain", sizeBytes: DEFAULT_AGENT_ATTACHMENT_MAX_BYTES }))
-      .toThrowError(/quota/u);
-    for (const reservation of reservations) reservation.release();
+    const max = 209715200;
+    expect(() => service.createUpload({ name: "over", sizeBytes: max + 1 })).toThrow(/200 MiB/u);
+    const exact = service.createUpload({ name: "photo.png", contentType: "image/png", sizeBytes: max });
+    expect(exact).toMatchObject({ kind: "document", contentType: "application/octet-stream" });
+    const other = service.createUpload({ name: "other" });
+    const first = service.reserveUpload(exact.id);
+    expect(first.maxBytes).toBe(max);
+    expect(() => service.reserveUpload(other.id)).toThrow(/quota/u);
+    const second = service.reserveUpload(other.id, 56 * 1024 * 1024);
+    expect(() => service.createUpload({ name: "last", sizeBytes: 1 })).toThrow(/quota/u);
+    second.release(); first.release();
+    await service.removeUpload(exact.id);
+    const unframed = service.reserveUpload(other.id);
+    expect(unframed.maxBytes).toBe(max);
+    expect(() => service.createUpload({ name: "blocked", sizeBytes: 56 * 1024 * 1024 + 1 })).toThrow(/quota/u);
+    unframed.release();
+    const mixed = [max - 3, 1, 1, 1].map((sizeBytes, i) => service.createUpload({ name: `file-${i}`, sizeBytes }));
+    const held = mixed.map(file => service.reserveUpload(file.id, file.sizeBytes));
+    expect(() => service.reserveUpload(other.id, 1)).toThrow(/in progress/u);
+    held.forEach(item => item.release());
     await service.stop();
   });
 
@@ -6421,15 +6430,19 @@ describe("WebService", () => {
     await service.stop();
   });
 
-  it("rejects genuinely unsupported attachment types with the reported type", async () => {
+  it("retains opaque staged files on both legacy refusal paths and preserves a safe suffix", async () => {
     const service = await createService();
-    try {
-      service.createUpload({ name: "setup.exe", contentType: "application/x-msdownload" });
-      expect.unreachable();
-    } catch (error) {
-      expect(error).toMatchObject({ code: "unsupported_attachment_type", status: 415 });
-      expect((error as Error).message).toContain("application/x-msdownload");
-    }
+    const file = service.createUpload({ name: `../dir\\${"x".repeat(400)}\u202e\r\n.odd`, contentType: "application/x-custom" });
+    expect(file).toMatchObject({ kind: "document", contentType: "application/octet-stream" });
+    expect(file.name).toMatch(/^x+_x+\.odd$/u);
+    service.completeUpload(file.id, 0);
+    const thread = service.createThread("agent-one");
+    const input = { attachmentIds: [file.id], submissionId: randomUUID(), text: "" };
+    expect(() => service.submit(thread.id, input)).toThrow(/updated/u);
+    await expect(service.startTurn(thread.id, input)).rejects.toMatchObject({ code: "upload_streams_unsupported" });
+    expect(service.storedAttachment(file.id).status).toBe("staged");
+    expect(service.store.webSubmission(thread.id, input.submissionId)).toBeUndefined();
+    expect(service.thread(thread.id).messages).toHaveLength(0);
     await service.stop();
   });
 
@@ -8872,3 +8885,77 @@ it("binds binary logo writes to an active owner turn and rechecks during a real 
     await expect(write(replacement)).rejects.toMatchObject({ status: 403 });
   } finally { try { stream?.close(); } catch { /* already settled */ } await ingress.stop(); await service.stop(); }
 }, 10_000);
+
+it("binds a one-use ordered pull to the exact live owner and releases capacity before model settlement", async () => {
+  const instance = randomUUID();
+  let ordinary = operatorFetch({ browserInstance: instance });
+  const dispatches: { grant: string; threadId: string; userMessageId: string; turnId: string; finish: () => void }[] = [];
+  const service = await createService({ fetchImpl: async (url, init) => {
+    if (String(url).endsWith("/v1/info")) {
+      const info = await (await ordinary(url, init)).json() as { capabilities: Record<string, unknown> };
+      info.capabilities.uploadStreams = { version: 1 };
+      return Response.json(info);
+    }
+    if (!String(url).endsWith("/v1/upload-turns")) return ordinary(url, init);
+    const { uploadGrant, metadata: { web } } = JSON.parse(String(init?.body));
+    return new Response(new ReadableStream({ start(controller) {
+      dispatches.push({ ...web, grant: uploadGrant, finish() {
+        controller.enqueue(Buffer.from('{"kind":"finish","finalText":"done"}\n'));
+        controller.close();
+      } });
+      init?.signal?.addEventListener("abort", () => controller.error(new Error("aborted")));
+    } }), { headers: { "content-type": "application/x-ndjson" } });
+  } });
+  const ingress = await startWebNotificationIngress(service);
+  try {
+    const { token } = JSON.parse(await readFile(service.store.paths.notificationIngress, "utf8"));
+    const endpoint = new URL("/internal/v1/uploads", ingress.url);
+    const thread = service.createThread("agent-one"), other = service.createThread("agent-one");
+    const stage = async () => {
+      const { id } = service.createUpload({ name: "unknown" });
+      await writeFile(service.store.attachmentPath(service.storedAttachment(id)), "contents");
+      service.completeUpload(id, 8);
+      return id;
+    };
+    const input = { text: "", attachmentIds: [await stage()], submissionId: randomUUID() };
+    const receipt = service.submit(thread.id, input);
+    expect(service.submit(thread.id, input)).toEqual(receipt);
+    await waitFor(() => dispatches.length === 1);
+    const next = { text: "", attachmentIds: [await stage()], submissionId: randomUUID() };
+    expect(() => service.submit(other.id, next)).toThrow(/transferring files/u);
+    expect(service.storedAttachment(next.attachmentIds[0]!).status).toBe("staged");
+    const request = (which: number, index: number, patch: Record<string, unknown> = {}, owner = true) => {
+      const { grant, threadId, turnId, userMessageId } = dispatches[which]!;
+      return fetch(endpoint, { method: "POST", headers: { "content-type": "application/json", ...(owner ? { authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ grant, instance, sourceId: "agent-one", threadId, turnId, userMessageId, index, ...patch }) });
+    };
+    expect(JSON.stringify(service.thread(thread.id))).not.toContain(dispatches[0]!.grant);
+    expect((await request(0, -1, {}, false)).status).toBe(401);
+    for (const key of ["grant", "instance", "sourceId", "threadId", "turnId", "userMessageId", "path"]) {
+      expect((await request(0, -1, { [key]: "wrong" })).status).toBe(403);
+    }
+    expect((await request(0, 0)).status).toBe(403);
+    expect((await request(0, -1)).status).toBe(200);
+    expect((await request(0, -1)).status).toBe(403);
+    expect(await (await request(0, 0)).text()).toBe("contents");
+    expect((await request(0, 0)).status).toBe(403);
+    expect((await request(0, 1)).status).toBe(204);
+    expect((await request(0, 1)).status).toBe(403);
+    service.submit(other.id, next);
+    await waitFor(() => dispatches.length === 2);
+    expect((await request(1, -1)).status).toBe(200);
+    await service.cancelTurn(other.id);
+    expect((await request(1, 0)).status).toBe(403);
+    dispatches[0]!.finish();
+    await waitFor(() => service.store.listActiveTurnIds().length === 0);
+    await service.startTurn(thread.id, { text: "", attachmentIds: [await stage()] });
+    await waitFor(() => dispatches.length === 3);
+    expect((await request(2, -1)).status).toBe(200);
+    ordinary = operatorFetch({ browserInstance: randomUUID() });
+    await service.refreshAgents();
+    expect((await request(2, 0)).status).toBe(403);
+    dispatches[2]!.finish();
+    await waitFor(() => service.store.listActiveTurnIds().length === 0);
+    expect(service.store.getThread(thread.id)?.runState.status).toBe("failed");
+  } finally { await ingress.stop(); await service.stop(); }
+});

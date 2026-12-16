@@ -1,3 +1,4 @@
+import { uploadOperator } from "./upload-streams.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentEntryScope, BrowserTurnOperator, BrowserTurnScope } from "@mono-agent/channel-operator";
 import { confirmWebAgentEntry, confirmWebBrowserTurn } from "@mono-agent/web";
@@ -7,7 +8,8 @@ import { confirmWebAgentEntry, confirmWebBrowserTurn } from "@mono-agent/web";
 const operators = new WeakMap<object, BrowserTurnOperator>();
 export function bindBrowserIntent(responder: object, sourceId: string, computerUse?: { readonly configured: boolean },
   onEntryUnavailable?: (reason: string) => void): void {
-  operators.set(responder, browserTurnOperator(sourceId, undefined, computerUse, onEntryUnavailable === undefined ? {} : { onUnavailable: onEntryUnavailable }));
+  operators.set(responder, { ...browserTurnOperator(sourceId, undefined, computerUse, onEntryUnavailable === undefined ? {} : { onUnavailable: onEntryUnavailable }),
+    runUpload: uploadOperator() });
 }
 export function browserIntentFor(responder: object, sourceId: string | undefined) {
   const operator = operators.get(responder);

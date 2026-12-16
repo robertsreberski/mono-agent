@@ -84,7 +84,7 @@ import type { WebTheme } from "./appearance-contract.js";
  */
 export const WEB_ACTIVE_THREAD_LIMIT = 50;
 export const WEB_MAX_FILES_PER_TURN = 10;
-export const WEB_MAX_TURN_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+export const WEB_MAX_TURN_ATTACHMENT_BYTES = 200 * 1024 * 1024;
 export const WEB_STAGED_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 export const WEB_MAX_STAGED_UPLOAD_BYTES = 256 * 1024 * 1024;
 export const WEB_MAX_STAGED_UPLOADS = 100;
@@ -214,6 +214,7 @@ export interface WebAgentSummary {
   readonly logoUrl?: string;
   readonly health?: string;
   readonly supportsAttachments: boolean;
+  readonly supportsUploadStreams?: true;
   /**
    * Agent operator exposes Pi provider authentication v1. The operator client
    * serves current agents keylessly, forwarding a legacy bearer to older agents
@@ -1942,7 +1943,7 @@ export interface WebLiveInputReceipt {
 
 export interface CreateWebUploadInput {
   readonly name: string;
-  readonly contentType: string;
+  readonly contentType?: string;
   readonly sizeBytes?: number;
 }
 

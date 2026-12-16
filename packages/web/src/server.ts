@@ -1860,7 +1860,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   });
 
   app.put("/api/v1/uploads/:id/content", (req, res, next) => {
-    void trackOperation(handleUploadContent(req, res, service), activeOperations).catch(next);
+    void trackOperation(handleUploadContent(req, res, service, consoleStop.signal), activeOperations).catch(next);
   });
 
   app.delete("/api/v1/uploads/:id", (req, res, next) => {
@@ -2091,7 +2091,7 @@ function trackOperation<T>(operation: Promise<T>, active: Set<Promise<unknown>>)
   return operation;
 }
 
-async function handleUploadContent(req: Request, res: Response, service: WebService): Promise<void> {
+async function handleUploadContent(req: Request, res: Response, service: WebService, stop: AbortSignal): Promise<void> {
   const contentEncoding = req.headers["content-encoding"]?.trim().toLowerCase();
   if (contentEncoding !== undefined && contentEncoding !== "identity") {
     throw new WebConsoleError("unsupported_content_encoding", "Compressed upload bodies are not accepted.", 415);
@@ -2100,46 +2100,54 @@ async function handleUploadContent(req: Request, res: Response, service: WebServ
     throw new WebConsoleError("invalid_upload_content_type", "Upload bytes with Content-Type: application/octet-stream.", 415);
   }
   const declaredLength = parseContentLength(req.headers["content-length"]);
-  const reservation = service.reserveUpload(pathParam(req.params.id));
-  if (declaredLength !== undefined && declaredLength > reservation.maxBytes) {
-    reservation.release();
-    throw new WebConsoleError("attachment_too_large", "Attachment exceeds the 20 MiB file limit.", 413);
-  }
-  if (declaredLength !== undefined && reservation.attachment.sizeBytes > 0 && declaredLength !== reservation.attachment.sizeBytes) {
-    reservation.release();
-    throw new WebConsoleError("attachment_size_mismatch", "Upload size does not match the declared file size.", 400);
-  }
+  const reservation = service.reserveUpload(pathParam(req.params.id), declaredLength);
+  const abort = () => { req.destroy(); };
+  const idle = setTimeout(abort, 30_000);
+  stop.addEventListener("abort", abort, { once: true });
   const destination = service.store.attachmentPath(reservation.attachment);
   const temporary = `${destination}.partial-${randomUUID()}`;
   let moved = false;
   try {
-    const sizeBytes = await writeBoundedRequest(req, temporary, reservation.maxBytes);
-    if (reservation.attachment.sizeBytes > 0 && sizeBytes !== reservation.attachment.sizeBytes) {
+    stop.throwIfAborted();
+    const sizeBytes = await writeBoundedRequest(req, temporary, reservation.maxBytes, idle);
+    if (sizeBytes !== (reservation.attachment.sizeBytes || (declaredLength ?? sizeBytes))) {
       throw new WebConsoleError("attachment_size_mismatch", "Upload size does not match the declared file size.", 400);
     }
     await rename(temporary, destination);
     moved = true;
     await chmod(destination, 0o600);
+    stop.throwIfAborted();
+    if (res.destroyed) throw new Error("Upload disconnected.");
     const attachment = service.completeUpload(reservation.attachment.id, sizeBytes);
     res.status(200).json({ attachment });
   } catch (error) {
     await unlink(temporary).catch(() => undefined);
     if (moved) await unlink(destination).catch(() => undefined);
+    if (!req.complete) res.setHeader("Connection", "close");
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOSPC" || code === "EDQUOT") {
+      throw new WebConsoleError("upload_storage_full", "Not enough disk space on the console to save this file.", 507);
+    }
     throw error;
   } finally {
+    clearTimeout(idle);
+    stop.removeEventListener("abort", abort);
     reservation.release();
   }
 }
 
-async function writeBoundedRequest(req: Request, path: string, maxBytes: number): Promise<number> {
+async function writeBoundedRequest(req: Request, path: string, maxBytes: number, idle: NodeJS.Timeout): Promise<number> {
   const handle = await open(path, "wx", 0o600);
   let total = 0;
   try {
-    for await (const raw of req) {
+    // Keep the response socket available for a bounded 413/507 error even
+    // when a chunked request exceeds its reservation before end-of-body.
+    for await (const raw of req.iterator({ destroyOnReturn: false })) {
+      idle.refresh();
       const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array);
       total += chunk.byteLength;
       if (total > maxBytes) {
-        throw new WebConsoleError("attachment_too_large", "Attachment exceeds the 20 MiB file limit.", 413);
+        throw new WebConsoleError("attachment_too_large", "Attachment exceeds the reserved byte limit.", 413);
       }
       let offset = 0;
       while (offset < chunk.byteLength) {
@@ -2165,16 +2173,16 @@ async function handleDownloadContent(id: string, res: Response, service: WebServ
   const path = service.store.attachmentPath(attachment);
   let handle;
   try {
-    handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
   } catch {
     throw new WebConsoleError("attachment_integrity", "Attachment content is unavailable.", 409);
   }
   const info = await handle.stat();
-  if (!info.isFile() || info.size !== attachment.sizeBytes) {
+  if (!info.isFile() || info.nlink !== 1 || info.size !== attachment.sizeBytes) {
     await handle.close();
     throw new WebConsoleError("attachment_integrity", "Attachment content is unavailable.", 409);
   }
-  const image = attachment.kind === "image";
+  const image = attachment.kind === "image" && ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(attachment.contentType);
   res.status(200);
   res.setHeader("Content-Type", image ? attachment.contentType : "application/octet-stream");
   res.setHeader("Content-Length", String(info.size));
@@ -2185,6 +2193,7 @@ async function handleDownloadContent(id: string, res: Response, service: WebServ
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
   res.setHeader("Content-Disposition", contentDisposition(attachment.name, image ? "inline" : "attachment"));
+  if (res.req.method === "HEAD") { await handle.close(); res.end(); return; }
   const stream = handle.createReadStream({ autoClose: false });
   await pipeline(stream, res).finally(async () => handle.close());
 }
@@ -2659,7 +2668,8 @@ function parseCreateUpload(value: unknown): CreateWebUploadInput {
   }
   return {
     name: requireString(body.name, "name", 1_024),
-    contentType: requireString(body.contentType, "contentType", 256),
+    contentType: body.contentType == null || (typeof body.contentType === "string" && !body.contentType.trim())
+      ? "application/octet-stream" : requireString(body.contentType, "contentType", 256),
     ...(sizeBytes === undefined ? {} : { sizeBytes: sizeBytes as number }),
   };
 }

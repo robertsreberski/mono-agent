@@ -621,3 +621,47 @@ export async function markWebExternalConversationGone(
 ): Promise<void> {
   await ownerPost("/internal/v1/external-conversations/gone", input, options);
 }
+
+/** Owner-authenticated, ordered, single-use pull. Only the local discovery
+ * record chooses the destination. No redirects, caller paths or upload IDs. */
+export async function* receiveWebUploads(scope: import("./upload-dispatch.js").UploadScope, signal: AbortSignal,
+  options: WebStatePathOptions = {}) {
+  const ingress = await readIngressRecord(resolveWebStatePaths(options).notificationIngress);
+  const controller = new AbortController();
+  const idle = setTimeout(() => controller.abort(), 30_000).unref();
+  const request = async (index: number) => {
+    const response = await fetch(new URL("/internal/v1/uploads", ingress.url), {
+      method: "POST", redirect: "error", signal: AbortSignal.any([signal, controller.signal]),
+      headers: { authorization: `Bearer ${ingress.token}`, "content-type": "application/json", "accept-encoding": "identity" },
+      body: JSON.stringify({ ...scope, index }),
+    });
+    if (!response.ok || response.headers.has("content-encoding")) throw new Error("Upload refused.");
+    return response;
+  };
+  try {
+    const manifest = asRecord(JSON.parse(await readBoundedResponse(await request(-1))));
+    const files = manifest?.files;
+    if (!Array.isArray(files) || !files.length || files.length > 10) throw new Error("Invalid file count.");
+    for (const [index, raw] of files.entries()) {
+      const file = asRecord(raw);
+      if (!file || typeof file.name !== "string" || typeof file.mimeType !== "string" || typeof file.sizeBytes !== "number") throw new Error("Invalid upload metadata.");
+      const response = await request(index);
+      const stream = response.body;
+      if (!stream || response.status !== 200 || response.headers.get("content-length") !== String(file.sizeBytes)
+        || response.headers.get("content-type") !== "application/octet-stream") throw new Error("Invalid file response.");
+      async function* bytes() {
+        const reader = stream!.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) return;
+            idle.refresh();
+            yield value;
+          }
+        } finally { reader.releaseLock(); }
+      }
+      yield { name: file.name, mimeType: file.mimeType, sizeBytes: file.sizeBytes, bytes: bytes() };
+    }
+    if ((await request(files.length)).status !== 204) throw new Error("Upload expired.");
+  } finally { clearTimeout(idle); controller.abort(); }
+}

@@ -15,7 +15,7 @@ it("retains audio bytes and exact prepared identity across reopening, and clears
   const values = await loadRecordedDrafts();
   expect(values).toHaveLength(1);
   expect(values[0]).toMatchObject({ owner: { submissionId: "synthetic-attempt", settings: { model: "synthetic-model" } }, composed: "Synthetic transcript", dispatched: true });
-  expect(await values[0]!.files[0]!.file.text()).toBe("synthetic audio");
+  expect(await values[0]!.files[0]!.file!.text()).toBe("synthetic audio");
   await removeRecordedDraft("synthetic-attempt"); expect(await loadRecordedDrafts()).toEqual([]);
 });
 it("refuses additional attempts instead of evicting recoverable recordings", async () => {

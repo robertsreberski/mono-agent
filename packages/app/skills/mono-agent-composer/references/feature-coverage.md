@@ -329,6 +329,10 @@ Ledger interpretation is not owner authority or proof of semantic fulfilment.
 
 ## Web voice messages
 
+Ordinary web chat with an updated local agent accepts up to 10 files of any
+extension or none, 200 MiB per file and message. This is not a channel config
+knob or a provider media limit. Large or opaque inputs arrive as files on disk.
+
 The web console supports disabled-by-default recorded-audio attachments. Use
 **+** → Record audio → Stop recording to stage a normal removable attachment;
 Stop never sends. Keep authored text, quotes and other files, then use ordinary

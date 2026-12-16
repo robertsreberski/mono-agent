@@ -204,9 +204,9 @@ function RecordingRecovery({ recorded }: { recorded: RecordedAudioState }) {
     {recorded.error && <p role="alert" className="voice-error">{recorded.error}</p>}
     {recorded.pending && <div className="recorded-recovery-preview">
       {recorded.text && <p className="recorded-recovery-text">{recorded.text}</p>}
-      {recorded.files?.map(({ id, file, recorded: isRecording }) => !file.type.startsWith("audio/")
-        ? <span key={id} className="attachment-chip">{file.name}</span>
-        : <VoiceNote key={id} id={id} name={file.name} contentType={file.type} file={file} recorded={isRecording} />)}
+      {recorded.files?.map(({ id, file, name, contentType, recorded: isRecording }) => !file || !contentType?.startsWith("audio/")
+        ? <span key={id} className="attachment-chip">{name}</span>
+        : <VoiceNote key={id} id={id} name={name} contentType={contentType} file={file} recorded={isRecording} />)}
     </div>}
     {context && <p id={description} className="recorded-recovery-context">{context}</p>}
     <div className="recorded-recovery-actions">

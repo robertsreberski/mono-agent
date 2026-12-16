@@ -55,8 +55,17 @@ export class RecordedSubmissionAttempt {
   cancelPreparation(): void { if (!this.dispatched) this.controller.abort(); }
   snapshot(possiblyDispatched = this.dispatched): RecordedDraft {
     const owner = this.owner.snapshot();
+    const entries = this.adapter.snapshotFiles(this.attachments);
+    // Recordings first. Never send oversized companions through IndexedDB or
+    // increase the old 64 MiB per-draft / 80 MiB per-device budgets.
+    let remaining = 64 * 1024 * 1024 - entries.reduce((sum, item) => sum + (item.recorded ? item.file!.size : 0), 0);
+    const files = entries.map(({ file, ...metadata }) => {
+      if (!file || (!metadata.recorded && (file.size > 20 * 1024 * 1024 || file.size > remaining))) return metadata;
+      if (!metadata.recorded) remaining -= file.size;
+      return { ...metadata, file };
+    });
     return { owner: { ...owner, threadId: this.threadId }, text: this.text, quote: this.quote,
-      attachments: this.attachments, files: this.adapter.snapshotFiles(this.attachments).map(entry => ({ ...entry, name: entry.file.name })),
+      attachments: this.attachments, files,
       composed: this.composed, dispatched: possiblyDispatched };
   }
   restore(draft: RecordedDraft): void { this.composed = draft.composed; this.dispatched = draft.dispatched; this.needsRestaging = !draft.dispatched; }

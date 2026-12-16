@@ -44,6 +44,9 @@ export interface BrowserTurnOperator {
   readonly agentEntry?: { readonly version: 1 };
   /** Also accepts v2 entry. Independent so v1 advertisements stay exact. */
   readonly chromeEntry?: { readonly version: 1 };
+  /** A separate one-use attachment handoff; grants no browser access. */
+  runUpload?<T>(scope: Pick<BrowserTurnScope, "sourceId" | "instance" | "threadId" | "turnId" | "userMessageId"> & { readonly grant: string },
+    metadata: object, respond: () => Promise<T>): Promise<T>;
   run<T>(scope: BrowserTurnScope, metadata: object, respond: () => Promise<T>): Promise<T>;
   /**
    * Registers agent-started access for this exact request. Never wraps the
@@ -122,4 +125,18 @@ export function agentEntryScope(body: unknown, sourceId: string, instance: strin
     : { version: 1 as const, ...(browser === undefined ? {} : { browser: "isolated" as const }) }),
     ...(computer === undefined ? {} : { computer: true as const }), sourceId, instance, entryId: entry.entryId as string,
     threadId: web.threadId, turnId: web.turnId, userMessageId: web.userMessageId });
+}
+
+/** The streamed variant cannot carry legacy bytes or non-owner turns. */
+export function uploadTurnScope(body: unknown, sourceId: string, instance: string) {
+  if (!record(body) || body.client !== "web" || typeof body.uploadGrant !== "string" || !/^[a-zA-Z0-9_-]{43}$/u.test(body.uploadGrant)
+    || Object.keys(body).some(key => !["uploadGrant", "browserIntent", "agentEntry", "client", "metadata", "conversationId", "text"].includes(key))
+    || !record(body.metadata) || Object.keys(body.metadata).some(key => !["web", "tui"].includes(key))) return;
+  const { web, tui } = body.metadata;
+  if (!record(web) || !identifier(web.turnId) || !identifier(web.threadId) || !identifier(web.userMessageId)
+    || body.conversationId !== `web:${web.threadId}` || typeof web.ownerText !== "string"
+    || typeof body.text !== "string" || web.ownerText.length > body.text.length
+    || Object.keys(web).some(key => !WEB_KEYS.includes(key))
+    || (tui !== undefined && (!record(tui) || Object.keys(tui).some(key => !["model", "effort", "context1M"].includes(key) || tui[key] !== web[key])))) return;
+  return { sourceId, instance, grant: body.uploadGrant, threadId: web.threadId, turnId: web.turnId, userMessageId: web.userMessageId };
 }

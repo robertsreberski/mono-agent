@@ -3166,3 +3166,42 @@ describe("wake admission compatibility and synchronous refusal", () => {
     expect(release).toHaveBeenCalledWith(...claim.mock.calls[0]!); expect(respond).not.toHaveBeenCalled(); expect(offer).not.toHaveBeenCalled();
   });
 });
+
+it("strictly separates streamed dispatches and preserves browser/entry guards without projecting the grant", async () => {
+  const steps: string[] = [];
+  const grant = "g".repeat(43);
+  running = await startTuiAdapter({ host: "127.0.0.1", port: 0, browserIntent: {
+    sourceId: "example", agentEntry: { version: 1 }, computerUse: { configured: true },
+    run: async (_scope, _metadata, respond) => { steps.push("manual"); return respond(); },
+    arm: async (_scope, _metadata, respond) => { steps.push("entry"); return respond(); },
+    runUpload: async (scope, _metadata, respond) => { expect(scope.grant).toBe(grant); steps.push("transfer"); return respond(); },
+  }, responder: scriptedResponder(async request => {
+    steps.push("respond");
+    expect(request.attachments).toBeUndefined();
+    expect(JSON.stringify(request)).not.toContain(grant);
+    return { text: "done" };
+  }) });
+  const { baseUrl } = running;
+  const { capabilities } = await (await fetch(`${baseUrl}/v1/info`)).json() as { capabilities: { browserIntent: { instance: string } } };
+  expect(capabilities).toMatchObject({ uploadStreams: { version: 1 } });
+  const { instance } = capabilities.browserIntent;
+  const web = { threadId: "thread", turnId: "turn", userMessageId: "message", ownerText: "" };
+  const body = { conversationId: "web:thread", text: "", client: "web", uploadGrant: grant, metadata: { web } };
+  const post = (raw: string, extra: Record<string, string> = {}) => fetch(`${baseUrl}/v1/upload-turns`, { method: "POST",
+    headers: { "content-type": "application/json", "x-mono-upload-instance": instance, ...extra }, body: raw });
+  expect((await postTurn(baseUrl, body)).status).toBe(400);
+  for (const invalid of [{ attachments: [] }, { path: "/input" }, { conversationId: "web:other" }, { client: "tui" }]) {
+    expect((await post(JSON.stringify({ ...body, ...invalid }))).status).toBe(400);
+  }
+  expect((await post(JSON.stringify(body), { "x-mono-upload-instance": "stale" })).status).toBe(400);
+  expect((await post(JSON.stringify(body), { "content-encoding": "gzip" })).status).toBe(400);
+  expect((await post(`{"uploadGrant":"bad",${JSON.stringify(body).slice(1)}`)).status).toBe(400);
+  expect(steps).toEqual([]);
+  const positive = { ...body, browserIntent: { version: 2, sourceId: "example", instance, dispatchId: "d".repeat(43), computer: true },
+    agentEntry: { version: 1, sourceId: "example", instance, entryId: "e".repeat(43), browser: "isolated" },
+    metadata: { web: { ...web, computerUse: { schema: 1 }, agentEntry: { schema: 1, browser: "isolated" } } } };
+  expect((await post(JSON.stringify(positive))).status).toBe(400);
+  const response = await post(JSON.stringify(positive), { "x-mono-browser-instance": instance });
+  expect(await readFrames(response)).toMatchObject([{ kind: "finish", finalText: "done" }]);
+  expect(steps).toEqual(["manual", "entry", "transfer", "respond"]);
+});

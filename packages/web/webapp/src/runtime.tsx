@@ -591,7 +591,7 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
   const recordedState = recordedStates.find(state => state.agentId === store.selectedAgentId
     && state.attempt.threadId === store.selectedThreadId);
   const attemptFromDraft = useCallback((draft: RecordedDraft) => {
-    attachmentAdapter.restoreFiles(draft.files.map(entry => ({ ...entry, file: new File([entry.file], entry.name, { type: entry.file.type }) })));
+    attachmentAdapter.restoreFiles(draft.files.map(entry => ({ ...entry, file: entry.file && new File([entry.file], entry.name, { type: entry.file.type }) })));
     let session: AttachmentSubmissionSession | undefined;
     const get = () => session ??= storeRef.current.captureAttachmentSubmission(draft.owner);
     const owner: AttachmentSubmissionSession = {
@@ -1172,7 +1172,9 @@ export function WebRuntimeProvider({ children }: { readonly children: ReactNode 
                   busy: Boolean(recordedState?.busy), checking: Boolean(recordedState?.checking),
                   error: recordedState?.error, notice: recordedNotice, uncertain: Boolean(recordedState?.uncertain),
                   pending: Boolean(recordedState), text: recordedState?.attempt.text,
-                  files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments) : [],
+                  files: recordedState ? attachmentAdapter.snapshotFiles(recordedState.attempt.attachments).map((entry, index) => ({
+                    ...entry, contentType: recordedState.attempt.attachments[index]?.contentType,
+                  })) : [],
                   recordingsLoaded: recordedLoaded, browserMode: recordedState?.attempt.owner.snapshot().browserMode,
                   ...(recordedState?.attempt.owner.snapshot().computerUse ? { computerUse: true as const } : {}),
                   retry: () => { if (recordedState) void runRecorded(recordedState, true); },

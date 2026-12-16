@@ -8,7 +8,7 @@ const item: CompleteAttachment = { id: "immutable-upload", type: "document", nam
 function setup() {
   const owner: AttachmentSubmissionSession = { snapshot: () => ({ sourceId: "synthetic", threadId: "owned-thread", submissionId: "frozen-attempt", settings: { model: "synthetic-model", inheritRunSettings: false } }), submissionId: "frozen-attempt", isCurrent: vi.fn(() => true), prepare: vi.fn(async () => "owned-thread"), submit: vi.fn(async () => undefined), assertCanSendAttachments: vi.fn() };
   const prepare = vi.fn(async () => "Typed text\n\nAudio transcript 1: Synthetic words");
-  const adapter = { prepareRecordedText: prepare, clearTranscripts: vi.fn(), snapshotFiles: () => [{ id: item.id, file: new File(["synthetic"], "recording.webm"), recorded: true }] } as unknown as WebUploadAttachmentAdapter;
+  const adapter = { prepareRecordedText: prepare, clearTranscripts: vi.fn(), snapshotFiles: () => [{ id: item.id, name: "recording.webm", size: 9, file: new File(["synthetic"], "recording.webm"), recorded: true }] } as unknown as WebUploadAttachmentAdapter;
   return { owner, adapter, prepare };
 }
 afterEach(() => vi.useRealTimers());

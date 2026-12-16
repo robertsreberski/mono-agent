@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_ATTACHMENT_MAX_BYTES } from "@mono-agent/contracts";
 import { CONSOLE_APPEARANCE_KEY, readAppearanceSetting, type StoredWebConsoleAppearance } from "./console-appearance.js";
 import { assertBranchReady, branchBoundary, branchField, branchMode, boundedBranchText, projectBranches, recentTranscript, summarySnapshot, type BranchSummary,
   type AgentBranchInput, type BranchDispatch, type BranchMode, type CreateBranchInput } from "./branches.js";
@@ -5566,12 +5567,18 @@ export class WebStore {
       throw new WebConsoleError("attachment_committed", "A committed attachment cannot be replaced.", 409);
     }
     const now = this.now();
-    this.database.prepare("UPDATE attachments SET size_bytes = ?, uploaded = 1, updated_at = ? WHERE id = ?")
+    this.database.prepare(`UPDATE attachments SET size_bytes = ?, uploaded = 1, updated_at = ?${sizeBytes > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES
+      ? ", kind = 'document', content_type = 'application/octet-stream'" : ""} WHERE id = ?`)
       .run(sizeBytes, now, id);
     return this.requireStoredAttachment(id);
   }
 
+  // Keep the row charged until unlink succeeds, but do not let a PUT, Send
+  // or competing cleanup claim it while the filesystem operation yields.
+  private readonly removingUploads = new Set<string>();
+
   getStoredAttachment(id: string): StoredAttachment | undefined {
+    if (this.removingUploads.has(id)) return undefined;
     const row = this.database.prepare("SELECT * FROM attachments WHERE id = ?").get(id) as unknown as AttachmentRow | undefined;
     return row === undefined ? undefined : mapStoredAttachment(row);
   }
@@ -5642,35 +5649,34 @@ export class WebStore {
     if (attachment.status !== "staged" || attachment.threadId !== undefined) {
       throw new WebConsoleError("attachment_committed", "Committed attachments are retained with their conversation.", 409);
     }
-    await unlink(this.attachmentPath(attachment)).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    });
-    this.database.prepare("DELETE FROM attachments WHERE id = ?").run(id);
-  }
-
-  async purgeStagedAttachments(before: string): Promise<number> {
-    const rows = this.database.prepare(`
-      SELECT * FROM attachments
-      WHERE status = 'staged' AND thread_id IS NULL AND created_at < ?
-    `).all(before) as unknown as AttachmentRow[];
-    if (rows.length === 0) return 0;
-    for (const row of rows) {
-      await unlink(this.attachmentPath(mapStoredAttachment(row))).catch((error: unknown) => {
+    this.removingUploads.add(id);
+    try {
+      await unlink(this.attachmentPath(attachment)).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       });
-    }
-    this.transaction(() => {
-      const remove = this.database.prepare("DELETE FROM attachments WHERE id = ? AND status = 'staged' AND thread_id IS NULL");
-      for (const row of rows) remove.run(row.id);
-    });
-    return rows.length;
+      this.database.prepare("DELETE FROM attachments WHERE id = ?").run(id);
+    } finally { this.removingUploads.delete(id); }
   }
 
-  async purgePartialUploadFiles(before?: string): Promise<number> {
+  async purgeStagedAttachments(before: string, active?: ReadonlyMap<string, number>): Promise<number> {
+    const rows = this.database.prepare(`SELECT id FROM attachments
+      WHERE status = 'staged' AND thread_id IS NULL AND updated_at < ?`).all(before) as unknown as { id: string }[];
+    let removed = 0;
+    for (const { id } of rows) {
+      const current = this.getStoredAttachment(id);
+      if (!current || active?.has(id) || current.status !== "staged" || current.updatedAt >= before) continue;
+      await this.removeStagedAttachment(id);
+      removed++;
+    }
+    return removed;
+  }
+
+  async purgePartialUploadFiles(before?: string, active?: ReadonlyMap<string, number>): Promise<number> {
     const entries = await readdir(this.paths.uploads, { withFileTypes: true });
     let removed = 0;
     for (const entry of entries) {
       if (!/^[0-9a-f-]{36}\.bin\.partial-[0-9a-f-]{36}$/iu.test(entry.name)) continue;
+      if (active?.has(entry.name.slice(0, 36))) continue;
       const path = resolve(this.paths.uploads, entry.name);
       const info = await lstat(path);
       if (!info.isFile() || info.isSymbolicLink()) continue;
@@ -5689,7 +5695,8 @@ export class WebStore {
     const entries = await readdir(this.paths.uploads, { withFileTypes: true });
     let removed = 0;
     for (const entry of entries) {
-      if (!/^[0-9a-f-]{36}\.bin$/iu.test(entry.name) || referenced.has(entry.name)) continue;
+      if (!/^[0-9a-f-]{36}\.bin$/iu.test(entry.name) || referenced.has(entry.name)
+        || this.removingUploads.has(entry.name.slice(0, 36)) || this.getStoredAttachment(entry.name.slice(0, 36))) continue;
       const path = resolve(this.paths.uploads, entry.name);
       const info = await lstat(path);
       if (!info.isFile() || info.isSymbolicLink()) continue;
@@ -5729,7 +5736,7 @@ export class WebStore {
     }
     const aggregateBytes = attachments.reduce((total, attachment) => total + attachment.sizeBytes, 0);
     if (aggregateBytes > WEB_MAX_TURN_ATTACHMENT_BYTES) {
-      throw new WebConsoleError("attachment_aggregate_limit", "The turn's attachments exceed the 64 MiB aggregate limit.", 413);
+      throw new WebConsoleError("attachment_aggregate_limit", "The turn's attachments exceed the 200 MiB aggregate limit.", 413);
     }
     if (input.text.trim().length === 0 && attachments.length === 0) {
       throw new WebConsoleError("empty_turn", "Enter a message or attach at least one file.", 400);

@@ -2262,6 +2262,36 @@ describe("WebStore", () => {
     reopened.close();
   });
 
+  it("commits ten uploads at exactly 200 MiB; refuses one more byte or file atomically", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    store.replaceAgents([agent()]);
+    const { id: threadId } = store.createThread("agent-one");
+    const ids = Array.from({ length: 11 }, (_, i) => {
+      const { id } = store.createUpload({ name: `file-${i}`, contentType: "application/octet-stream", kind: "document" });
+      return store.markUploadComplete(id, i === 0 ? 209715191 : i === 10 ? 2 : 1).id;
+    });
+    const begin = (attachmentIds: string[]) => store.beginTurn({ threadId, text: "", attachmentIds });
+    expect(() => begin(ids)).toThrow(/10 distinct/u);
+    expect(() => begin([...ids.slice(0, 9), ids[10]!])).toThrow(/200 MiB/u);
+    expect(begin(ids.slice(0, 10)).attachments.map(item => item.id)).toEqual(ids.slice(0, 10));
+    store.close();
+  });
+
+  it("rechecks sweep candidates after each wait before removing a newly active PUT", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const store = await WebStore.open({ stateDir: join(base, "state") });
+    const ids = ["first", "second"].map(name => store.createUpload({ name, contentType: "text/plain", kind: "document" }).id);
+    const active = new Map<string, number>();
+    const purge = store.purgeStagedAttachments("9999-01-01T00:00:00.000Z", active);
+    for (const id of ids) active.set(id, 1);
+    expect(await purge).toBe(1);
+    expect(ids.filter(id => !!store.getStoredAttachment(id))).toHaveLength(1);
+    store.close();
+  });
+
   it("commits ready staged attachments to the user message and never purges them", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);

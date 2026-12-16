@@ -302,6 +302,14 @@ not advertise the capability.
   `application/x-ndjson` with frames
   (`status | append | replace | event | finish | error`). Closing the socket
   aborts the in-flight turn.
+- `POST {basePath}/v1/upload-turns` is an optional loopback-only web turn
+  variant for `capabilities.uploadStreams.version = 1`. It uses the current
+  browser-intent instance in `X-Mono-Upload-Instance` and an opaque `uploadGrant`
+  instead of inline attachments. The 3 MiB uncompressed envelope rejects
+  duplicate keys, mixed payloads and non-owner shapes. It preserves positive
+  browser/entry admission and NDJSON cancellation. The configured host must
+  independently redeem the grant with the owning console before inference;
+  no caller-supplied path, URL or media bytes are accepted on this route.
 - `GET {basePath}/v1/conversations/:id/ask` - the current pending `AskUser`
   snapshot, or `{ ask: null }`.
 - `GET {basePath}/v1/interactions/:interactionId` - an exact pending or bounded

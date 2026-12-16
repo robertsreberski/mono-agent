@@ -102,7 +102,9 @@ describe("Chrome side panel picks", () => {
     uploads = [];
     let next = 0;
     vi.mocked(api.createUpload).mockImplementation(async (file: File) => {
-      const value = attachment(`upload-${String(++next)}`, { name: file.name, contentType: file.type, sizeBytes: file.size });
+      const value = attachment(`upload-${String(++next)}`, {
+        name: file.name, contentType: file.type, sizeBytes: file.size, kind: file.type === "image/png" ? "image" : "document",
+      });
       uploads.push(value);
       return value;
     });

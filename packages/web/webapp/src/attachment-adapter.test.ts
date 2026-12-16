@@ -12,6 +12,7 @@ vi.mock("./api", () => ({
     createUpload: vi.fn(),
     transcribe: vi.fn(),
     deleteUpload: vi.fn(),
+    uploadAvailable: vi.fn(),
   },
   uploadContent: vi.fn(),
 }));
@@ -163,6 +164,30 @@ describe("WebUploadAttachmentAdapter", () => {
     }
     expect(api.deleteUpload).toHaveBeenCalledTimes(4);
     expect(api.deleteUpload).not.toHaveBeenCalledWith("unknown");
+  });
+
+  it("uses the server's opaque classification and rejects over-limit companions before upload", async () => {
+    const adapter = new WebUploadAttachmentAdapter({ ...uploadLimits, maxFileBytes: 209715200, maxTurnBytes: 209715200, anyFile: true });
+    expect(adapter.accept).toBe("*");
+    const file = createFile("image.svg", 0, "image/svg+xml");
+    Object.defineProperty(file, "size", { value: 209715200 });
+    vi.mocked(api.createUpload).mockResolvedValueOnce(attachment("opaque", { sizeBytes: file.size, name: "image.svg", kind: "document", contentType: "application/octet-stream" }));
+    for await (const chip of adapter.add({ file })) {
+      expect(chip).toMatchObject({ type: "document", contentType: "application/octet-stream" });
+    }
+    await expect(adapter.add({ file: createFile("one", 1) }).next()).rejects.toThrow(/per-message/u);
+    expect(api.createUpload).toHaveBeenCalledTimes(1);
+    adapter.disposeUnsent();
+  });
+
+  it("does not upload a missing staged-only companion as an empty replacement", async () => {
+    const adapter = new WebUploadAttachmentAdapter({ ...uploadLimits, maxFileBytes: 209715200, maxTurnBytes: 209715200, anyFile: true });
+    adapter.restoreFiles([{ id: "expired", size: 209715199, name: "archive", recorded: false }]);
+    vi.mocked(api.uploadAvailable).mockResolvedValueOnce(false);
+    await expect(adapter.restage([{ id: "expired", name: "archive", type: "document", content: [], status: { type: "complete" } }],
+      new AbortController().signal)).rejects.toThrow(/reselect/u);
+    expect(api.createUpload).not.toHaveBeenCalled();
+    expect(api.deleteUpload).not.toHaveBeenCalled();
   });
 
   it("serializes concurrent reservations so eleven simultaneous files cannot exceed ten", async () => {
