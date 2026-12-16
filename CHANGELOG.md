@@ -22,6 +22,9 @@
   stars per agent are saved by the console, so every device sees them.
   Stars that no longer fit the agent stay listed with the reason and can be
   removed.
+- Fix a new web conversation losing its chosen context window when it is
+  created. A 1M or Standard choice made before the first message now sticks
+  instead of falling back to the agent's web default.
 - Fix follow-ups getting lost when a response retries. A stopped attempt no
   longer takes messages meant for the next attempt.
 - Keep `/`, `$` and `@` suggestions in web chat from shrinking to a single
