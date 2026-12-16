@@ -8,6 +8,7 @@ import {
   CONSOLE_TIME_REPORT_SCHEMA,
   CONSOLE_TIME_RETENTION_DAYS,
   CONSOLE_TIME_SLOT_MS,
+  CONSOLE_TIME_SLOTS_PER_MINUTE,
   isConsoleTimeEpoch,
   minuteMasks,
   slotCountSql,
@@ -31,8 +32,18 @@ import { WebConsoleError } from "./errors.js";
 export const CONSOLE_TIME_SETTING_KEY = "console_time_tracking_v1";
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
-/** Keep one extra day so a full 90-local-day view is complete in every zone. */
-const RETENTION_MS = (CONSOLE_TIME_RETENTION_DAYS + 1) * DAY_MS;
+const RETENTION_MS = CONSOLE_TIME_RETENTION_DAYS * DAY_MS;
+const SLOTS_MASK = (1 << CONSOLE_TIME_SLOTS_PER_MINUTE) - 1;
+
+/**
+ * First retained minute: the one holding the instant exactly 90 elapsed days
+ * ago. Reports and `hasHistory` read only from here, whether or not the hourly
+ * prune has physically removed older rows yet (it only runs while the console
+ * service does), so a stopped console and the offline CLI agree with a running one.
+ */
+export function consoleTimeRetainedMinute(now: Date): number {
+  return Math.floor((now.getTime() - RETENTION_MS) / MINUTE_MS);
+}
 
 interface StoredSetting { readonly state: "on" | "paused"; readonly epoch: string; readonly since: string }
 
@@ -52,7 +63,7 @@ export function readConsoleTimeSetting(database: DatabaseSync): StoredSetting | 
 
 export function consoleTimeTracking(database: DatabaseSync, now: Date): WebConsoleTimeTracking {
   const setting = readConsoleTimeSetting(database);
-  const hasHistory = database.prepare("SELECT 1 FROM console_time_minutes LIMIT 1").get() !== undefined;
+  const hasHistory = database.prepare("SELECT 1 FROM console_time_minutes WHERE minute >= ? LIMIT 1").get(consoleTimeRetainedMinute(now)) !== undefined;
   return {
     state: setting?.state ?? "off",
     ...(setting === undefined ? {} : { epoch: setting.epoch, since: setting.since }),
@@ -107,21 +118,31 @@ export function applyConsoleTimeAction(database: DatabaseSync, action: WebConsol
 }
 
 export interface ConsoleTimeWriteStatements {
-  readonly threadExists: StatementSync;
+  readonly threadCreated: StatementSync;
   readonly upsertMinute: StatementSync;
   readonly claimed: StatementSync;
+  readonly claim: StatementSync;
   readonly upsertThread: StatementSync;
 }
 
 export function consoleTimeWriteStatements(database: DatabaseSync): ConsoleTimeWriteStatements {
   return {
-    threadExists: database.prepare("SELECT 1 AS present FROM threads WHERE id = ?"),
+    threadCreated: database.prepare("SELECT created_at FROM threads WHERE id = ?"),
     upsertMinute: database.prepare(`INSERT INTO console_time_minutes (minute, mask) VALUES (?, ?)
       ON CONFLICT(minute) DO UPDATE SET mask = mask | excluded.mask`),
-    claimed: database.prepare("SELECT mask FROM console_time_threads WHERE minute = ?"),
+    claimed: database.prepare("SELECT claimed FROM console_time_minutes WHERE minute = ?"),
+    claim: database.prepare("UPDATE console_time_minutes SET claimed = claimed | ? WHERE minute = ?"),
     upsertThread: database.prepare(`INSERT INTO console_time_threads (minute, thread_id, mask) VALUES (?, ?, ?)
       ON CONFLICT(minute, thread_id) DO UPDATE SET mask = mask | excluded.mask`),
   };
+}
+
+/** Slots of `minute` at or after `fromSlot` (a slot index since the Unix epoch). */
+function slotsFrom(minute: number, fromSlot: number): number {
+  const offset = fromSlot - minute * CONSOLE_TIME_SLOTS_PER_MINUTE;
+  if (offset <= 0) return SLOTS_MASK;
+  if (offset >= CONSOLE_TIME_SLOTS_PER_MINUTE) return 0;
+  return SLOTS_MASK & ~((1 << offset) - 1);
 }
 
 /**
@@ -131,8 +152,15 @@ export function consoleTimeWriteStatements(database: DatabaseSync): ConsoleTimeW
  * so the same batch maps to the same slots on every retry: nothing here shifts
  * a segment. Activity before the current period or the 24-hour admission
  * window is trimmed; activity ending after the service's clock is refused.
+ * Every segment is kept down to the slot rounding, so many short scope
+ * switches still add up.
+ *
  * Each slot is counted once in the console total, and at most one
- * conversation (the first to report it) keeps it.
+ * conversation (the first to report it) ever claims it. The claim is kept on
+ * the minute row itself, so when that conversation is deleted its time stays
+ * other console time: a retried or delayed batch naming another conversation,
+ * or a new conversation that reuses the id, cannot take it over. A
+ * conversation is also never credited with slots from before it was created.
  */
 export function recordConsoleTimeActivity(
   database: DatabaseSync,
@@ -147,34 +175,43 @@ export function recordConsoleTimeActivity(
   const at = now.getTime();
   const lower = Math.max(Date.parse(setting.since), at - CONSOLE_TIME_ADMISSION_WINDOW_MS);
   const upper = at + CONSOLE_TIME_FUTURE_TOLERANCE_MS;
-  const known = new Map<string, boolean>();
+  const createdSlot = new Map<string, number | null>();
   let acceptedSegments = 0;
   let refusedSegments = 0;
   for (const segment of [...activity.segments].sort((a, b) => a.start - b.start || a.end - b.end)) {
     if (segment.end > upper) { refusedSegments += 1; continue; }
     const start = Math.max(segment.start, lower);
-    if (segment.end - start < CONSOLE_TIME_SLOT_MS / 2) { refusedSegments += start > segment.start ? 1 : 0; continue; }
-    let threadId = segment.threadId;
+    if (start >= segment.end) { refusedSegments += 1; continue; }
+    const threadId = segment.threadId;
+    let fromSlot: number | null = null;
     if (threadId !== undefined) {
-      if (!known.has(threadId)) known.set(threadId, statements.threadExists.get(threadId) !== undefined);
-      if (known.get(threadId) !== true) threadId = undefined;
+      if (!createdSlot.has(threadId)) {
+        const row = statements.threadCreated.get(threadId) as { created_at: string } | undefined;
+        const created = row === undefined ? Number.NaN : Date.parse(row.created_at);
+        createdSlot.set(threadId, Number.isFinite(created) ? Math.floor(created / CONSOLE_TIME_SLOT_MS) : null);
+      }
+      fromSlot = createdSlot.get(threadId) ?? null;
     }
     for (const [minute, bits] of minuteMasks(start, segment.end)) {
       statements.upsertMinute.run(minute, bits);
-      if (threadId === undefined) continue;
-      let claimed = 0;
-      for (const row of statements.claimed.all(minute) as Array<{ mask: number }>) claimed |= row.mask;
-      const add = bits & ~claimed;
-      if (add !== 0) statements.upsertThread.run(minute, threadId, add);
+      if (threadId === undefined || fromSlot === null) continue;
+      const claimed = (statements.claimed.get(minute) as { claimed: number }).claimed;
+      const add = bits & ~claimed & slotsFrom(minute, fromSlot);
+      if (add === 0) continue;
+      statements.upsertThread.run(minute, threadId, add);
+      statements.claim.run(add, minute);
     }
     acceptedSegments += 1;
   }
   return { acceptedSegments, refusedSegments };
 }
 
-/** Remove activity older than the retention window. Returns deleted minute rows. */
+/**
+ * Physically remove minutes before the retained one. Reads already ignore
+ * them; this keeps the file small. Returns deleted minute rows.
+ */
 export function pruneConsoleTime(database: DatabaseSync, now: Date): number {
-  const cutoff = Math.floor((now.getTime() - RETENTION_MS) / MINUTE_MS);
+  const cutoff = consoleTimeRetainedMinute(now);
   database.prepare("DELETE FROM console_time_threads WHERE minute < ?").run(cutoff);
   return Number(database.prepare("DELETE FROM console_time_minutes WHERE minute < ?").run(cutoff).changes);
 }
@@ -239,7 +276,9 @@ export function readConsoleTimeReport(
   now: Date,
 ): WebConsoleTimeReport {
   const scope = resolveScope(database, range);
-  const days = range.days.map(day => [Math.floor(day.start / MINUTE_MS), Math.floor(day.end / MINUTE_MS)]);
+  // Each day reads only retained minutes, even where the prune has not run yet.
+  const retained = consoleTimeRetainedMinute(now);
+  const days = range.days.map(day => [Math.max(retained, Math.floor(day.start / MINUTE_MS)), Math.max(retained, Math.floor(day.end / MINUTE_MS))]);
   const daysJson = JSON.stringify(days);
   const dayCte = "WITH d(i, s, e) AS (SELECT CAST(key AS INTEGER), json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))";
   const totals = new Array<number>(range.days.length).fill(0);
@@ -302,7 +341,7 @@ export function readConsoleTimeReport(
   const rankedAgents = ranked([...agents.values()], row => row.sourceId, CONSOLE_TIME_LIST_LIMITS.agents);
   const rankedProjects = ranked([...projects.values()], row => row.projectId, CONSOLE_TIME_LIST_LIMITS.projects);
   const rankedConversations = ranked(conversations, row => row.threadId, CONSOLE_TIME_LIST_LIMITS.conversations);
-  const retainedFrom = new Date(now.getTime() - RETENTION_MS + DAY_MS);
+  const retainedFrom = new Date(retained * MINUTE_MS);
   return {
     schema: CONSOLE_TIME_REPORT_SCHEMA,
     computedAt: now.toISOString(),

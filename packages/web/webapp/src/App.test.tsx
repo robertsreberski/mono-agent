@@ -561,15 +561,31 @@ describe("App mobile screens", () => {
   });
 
   it("attributes console time only to a conversation actually on screen, not a stale selection behind the dashboard", () => {
-    Object.assign(storeMock, { selectedThreadId: "thread-on-screen" });
+    Object.assign(storeMock, { selectedThreadId: "thread-on-screen", detail: { thread: { id: "thread-on-screen" }, messages: [] }, selectionError: null });
     timeRecorder.mockClear();
-    render(<App />);
-    expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
-    openConversation();
-    expect(timeRecorder).toHaveBeenLastCalledWith("thread-on-screen", true);
-    fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
-    expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
-    Object.assign(storeMock, { selectedThreadId: null });
+    try {
+      const view = render(<App />);
+      expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
+      openConversation();
+      expect(timeRecorder).toHaveBeenLastCalledWith("thread-on-screen", true);
+      // A cached detail that is still refreshing stays the conversation on screen.
+      Object.assign(storeMock, { detailLoading: true });
+      view.rerender(<App />);
+      expect(timeRecorder).toHaveBeenLastCalledWith("thread-on-screen", true);
+      // A failed load shows an error, and the previous conversation's detail is not this one.
+      Object.assign(storeMock, { detailLoading: false, selectionError: "Conversation could not be loaded" });
+      view.rerender(<App />);
+      expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
+      Object.assign(storeMock, { selectionError: null, selectedThreadId: "thread-next" });
+      view.rerender(<App />);
+      expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
+      Object.assign(storeMock, { selectedThreadId: "thread-on-screen" });
+      view.rerender(<App />);
+      fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+      expect(timeRecorder).toHaveBeenLastCalledWith(null, true);
+    } finally {
+      Object.assign(storeMock, { selectedThreadId: null, detail: null, selectionError: null, detailLoading: false });
+    }
   });
 
   it("calls the conversation visible only while it is the screen being shown", () => {

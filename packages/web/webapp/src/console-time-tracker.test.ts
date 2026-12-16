@@ -2,11 +2,12 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WebConsoleTimeTracking } from "../../src/contracts";
-import { api, ApiError } from "./api";
+import { api, ApiError, parseConsoleTimeReport } from "./api";
 import {
   changeConsoleTimeTracking, consoleTimeRecorderForTest, flushConsoleTime, refreshConsoleTimeTracking, resetConsoleTimeTracker,
-  useConsoleTimeRecorder, useConsoleTimeTrackingState,
+  useConsoleTimeRecorder, useConsoleTimeTrackingState, useConsoleTimeTrackingStatus,
 } from "./console-time-tracker";
+import { resetServerClock, serverNow } from "./server-clock";
 
 const T0 = Date.parse("2026-11-02T10:00:00.000Z");
 const EPOCH = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
@@ -16,7 +17,22 @@ const off: WebConsoleTimeTracking = { state: "off", retentionDays: 90, hasHistor
 const time = { server: T0, mono: 0 };
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 
+/** The recorder's 5-second tick, driven by hand (fake timers would also stall `waitFor`). */
+const ticks: Array<() => void> = [];
+function captureTicks() {
+  const original = window.setInterval.bind(window);
+  vi.spyOn(window, "setInterval").mockImplementation(((handler: () => void, delay?: number, ...rest: unknown[]) => {
+    if (delay === 5_000) { ticks.push(handler); return 9_999; }
+    return original(handler, delay, ...rest);
+  }) as typeof window.setInterval);
+}
+async function tick() {
+  time.server += 5_000; time.mono += 5_000;
+  await act(async () => { for (const handler of ticks) handler(); await Promise.resolve(); });
+}
+
 beforeEach(() => {
+  ticks.length = 0;
   time.server = T0; time.mono = 0;
   resetConsoleTimeTracker({ server: () => time.server, mono: () => time.mono });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -108,5 +124,132 @@ describe("console time tracker", () => {
     window.dispatchEvent(new Event("pagehide"));
     await waitFor(() => expect(record).toHaveBeenCalledWith(expect.objectContaining({ epoch: EPOCH }), true));
     unmount();
+  });
+
+  it("sends an uninterrupted session every minute, open stretch included", async () => {
+    captureTicks();
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    const record = vi.spyOn(api, "recordConsoleTime").mockResolvedValue(on());
+    const { unmount } = renderHook(() => useConsoleTimeRecorder("garden", true));
+    await waitFor(() => expect(consoleTimeRecorderForTest().epoch).toBe(EPOCH));
+    expect(ticks).toHaveLength(1);
+    consoleTimeRecorderForTest().input();
+    for (let step = 0; step < 25; step += 1) {
+      await tick();
+      consoleTimeRecorderForTest().input(); // the operator keeps typing: the stretch never closes on its own
+    }
+    await waitFor(() => expect(record).toHaveBeenCalledTimes(2));
+    expect(record.mock.calls[0]![0].segments).toEqual([{ start: T0, end: T0 + 60_000, threadId: "garden" }]);
+    expect(record.mock.calls[1]![0].segments).toEqual([{ start: T0 + 60_000, end: T0 + 120_000, threadId: "garden" }]);
+    unmount();
+  });
+
+  it("drains time captured during an in-flight flush before pausing", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    await refreshConsoleTimeTracking(true);
+    activeMinute();
+    const first = deferred<WebConsoleTimeTracking>();
+    const order: string[] = [];
+    const record = vi.spyOn(api, "recordConsoleTime").mockImplementationOnce(async () => { order.push("flush 1"); return await first.promise; })
+      .mockImplementation(async () => { order.push("flush 2"); return on(); });
+    vi.spyOn(api, "changeConsoleTimeTracking").mockImplementation(async () => { order.push("pause"); return { ...on(NEXT), state: "paused" }; });
+    const flushing = flushConsoleTime();
+    activeMinute(); // captured while the first flush is in flight
+    const pausing = changeConsoleTimeTracking("pause");
+    first.resolve(on());
+    await act(async () => { await flushing; await pausing; });
+    expect(order).toEqual(["flush 1", "flush 2", "pause"]);
+    expect(record.mock.calls[1]![0].segments[0]).toEqual({ start: T0 + 60_000, end: T0 + 120_000 });
+  });
+
+  it("ignores a late 409 about an epoch it already left, keeping time captured after a clear", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    await refreshConsoleTimeTracking(true);
+    activeMinute();
+    const late = deferred<WebConsoleTimeTracking>();
+    vi.spyOn(api, "recordConsoleTime").mockReturnValueOnce(late.promise);
+    const flushing = flushConsoleTime();
+    vi.spyOn(api, "changeConsoleTimeTracking").mockResolvedValue({ ...on(NEXT), hasHistory: false });
+    await act(async () => { await changeConsoleTimeTracking("clear", true); });
+    activeMinute();
+    const reread = vi.mocked(api.consoleTimeTracking).mock.calls.length;
+    await act(async () => {
+      (late as unknown as { resolve: (value: never) => void }).resolve(Promise.reject(new ApiError("changed", 409, "time_tracking_changed")) as never);
+      await flushing;
+    });
+    expect(consoleTimeRecorderForTest().epoch).toBe(NEXT);
+    expect(consoleTimeRecorderForTest().hasActivity).toBe(true);
+    expect(consoleTimeRecorderForTest().take()?.segments).toEqual([{ start: T0 + 60_000, end: T0 + 120_000 }]);
+    expect(vi.mocked(api.consoleTimeTracking).mock.calls.length).toBe(reread);
+  });
+
+  it("recovers after a 409 whose state read failed, instead of staying silent while shown as on", async () => {
+    captureTicks();
+    const read = vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(on());
+    const { unmount, result } = renderHook(() => { useConsoleTimeRecorder(null, true); return useConsoleTimeTrackingStatus(); });
+    await waitFor(() => expect(consoleTimeRecorderForTest().epoch).toBe(EPOCH));
+    activeMinute();
+    vi.spyOn(api, "recordConsoleTime").mockRejectedValueOnce(new ApiError("changed", 409, "time_tracking_changed"));
+    read.mockRejectedValueOnce(new TypeError("network"));
+    await act(async () => { await flushConsoleTime(); });
+    expect(consoleTimeRecorderForTest().epoch).toBeNull();
+    expect(result.current).toMatchObject({ failed: true, tracking: { state: "on", epoch: EPOCH } });
+    read.mockResolvedValue(on(NEXT));
+    for (let step = 0; step < 4; step += 1) await tick(); // the first retry waits out a 15-second backoff
+    await waitFor(() => expect(consoleTimeRecorderForTest().epoch).toBe(NEXT));
+    expect(result.current).toMatchObject({ failed: false, tracking: { epoch: NEXT } });
+    unmount();
+  });
+
+  it("keeps an owner action's answer over a read issued while it was in flight", async () => {
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValueOnce(on());
+    await refreshConsoleTimeTracking(true);
+    const action = deferred<WebConsoleTimeTracking>();
+    vi.spyOn(api, "changeConsoleTimeTracking").mockReturnValueOnce(action.promise);
+    const read = deferred<WebConsoleTimeTracking>();
+    vi.mocked(api.consoleTimeTracking).mockReturnValueOnce(read.promise);
+    const { result } = renderHook(() => useConsoleTimeTrackingState());
+    const pausing = changeConsoleTimeTracking("pause");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const reading = refreshConsoleTimeTracking(true); // issued during the action, observes the old state…
+    await act(async () => { read.resolve(on()); await reading; }); // …and answers first
+    await act(async () => { action.resolve({ ...on(NEXT), state: "paused" }); await pausing; });
+    expect(result.current).toMatchObject({ state: "paused", epoch: NEXT });
+    expect(consoleTimeRecorderForTest().epoch).toBeNull();
+  });
+
+  it("never moves the shared server clock from an activity answer", async () => {
+    resetServerClock();
+    resetConsoleTimeTracker();
+    vi.spyOn(api, "consoleTimeTracking").mockResolvedValue({ ...on(), serverTime: "2020-01-01T00:00:00.000Z" });
+    vi.spyOn(api, "recordConsoleTime").mockResolvedValue({ ...on(), serverTime: "2020-01-01T00:00:00.000Z" });
+    await refreshConsoleTimeTracking(true);
+    const recorder = consoleTimeRecorderForTest();
+    recorder.setAttention(true); recorder.input();
+    await flushConsoleTime();
+    expect(Math.abs(serverNow() - Date.now())).toBeLessThan(1_000);
+  });
+});
+
+describe("console time report parser", () => {
+  const valid = {
+    schema: "mono-agent.console-time.v1", computedAt: "2026-11-02T10:00:00.000Z", timeZone: "UTC", startDate: "2026-11-02", endDate: "2026-11-02",
+    from: "2026-11-02T00:00:00.000Z", to: "2026-11-03T00:00:00.000Z", estimate: { idleCapSeconds: 120, slotSeconds: 5, attention: "visible-focused-input" },
+    tracking: on(), retainedFrom: "2026-08-04T10:00:00.000Z", partialRange: false, scope: { kind: "console" },
+    totals: { seconds: 60, conversationSeconds: 60, otherSeconds: 0 },
+    days: [{ date: "2026-11-02", start: "2026-11-02T00:00:00.000Z", end: "2026-11-03T00:00:00.000Z", seconds: 60, conversationSeconds: 60, otherSeconds: 0 }],
+    agents: [{ sourceId: "atlas", label: "Atlas", seconds: 60, unassignedSeconds: 60 }], projects: [],
+    conversations: [{ threadId: "fictional-thread", sourceId: "atlas", projectId: null, title: "Garden notes", archived: false, seconds: 60 }],
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } },
+  };
+  it("accepts a complete report and refuses any missing or malformed rendered field", () => {
+    expect(parseConsoleTimeReport(valid)).toBe(valid);
+    for (const broken of [
+      { ...valid, omitted: { projects: valid.omitted.projects, conversations: valid.omitted.conversations } },
+      { ...valid, days: [] }, { ...valid, days: [{ ...valid.days[0], date: 7 }] },
+      { ...valid, totals: { ...valid.totals, otherSeconds: -5 } }, { ...valid, scope: { kind: "agent" } },
+      { ...valid, conversations: [{ ...valid.conversations[0], archived: "no" }] }, { ...valid, agents: [null] },
+      { ...valid, computedAt: "soon" }, { ...valid, partialRange: undefined },
+    ]) expect(() => parseConsoleTimeReport(broken), JSON.stringify(broken).slice(0, 80)).toThrow("Invalid console time report.");
   });
 });

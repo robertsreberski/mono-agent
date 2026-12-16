@@ -537,10 +537,12 @@ used, overall and per conversation. It is off until you turn it on.
   typed, scrolled or touched it within the last 2 minutes; reading counts until
   then. Agent runs, streaming replies, background tabs and notifications never
   count, and neither do refreshes or other events the console makes itself.
-- **Where it goes:** time with a conversation on screen counts toward that
-  conversation, its agent and its current project. Everything else (dashboard,
-  projects, Settings, a phone's conversation list) is other console time. Time
-  in a conversation you later delete stays in the total as other time.
+- **Where it goes:** time while a conversation's messages are on screen counts
+  toward that conversation, its agent and its current project. Everything else
+  (dashboard, projects, Settings, a phone's conversation list, a conversation
+  that is still loading or failed to load) is other console time. Time in a
+  conversation you later delete stays in the total as other time, even if a
+  new conversation later reuses its id.
 - **Who it covers:** one record for the whole console. Every browser and device
   that opens this console shares the setting and the history, and anyone who can
   open the console can read it. Tabs or devices in use at the same moment count
@@ -548,6 +550,9 @@ used, overall and per conversation. It is off until you turn it on.
 - **What is stored:** on the console host, in its owner-private state, for 90
   days: which 5-second slots of each minute were active and which conversation
   was on screen. No messages, titles, clicks, keystrokes or device identifiers.
+  Minutes older than 90 days drop out of every report (and of `web time`) at
+  once; the running console deletes them from the file in its hourly cleanup, so
+  a stopped console keeps them on disk until it next runs.
 
 Choose **Today**, **7 days**, **30 days** or a **Custom** range of up to 90 days
 within the retained history; days follow your browser's time zone, which is

@@ -453,22 +453,44 @@ export function parseConsoleTimeTracking(value: unknown): WebConsoleTimeTracking
   return t as unknown as WebConsoleTimeTracking;
 }
 
-/** Shape check of the bounded console time report; titles stay untrusted text for rendering. */
+/**
+ * Shape check of the bounded console time report: every field the screen
+ * renders is checked here, so a malformed answer is an error, never a crash.
+ * Titles stay untrusted text for rendering.
+ */
 export function parseConsoleTimeReport(value: unknown): WebConsoleTimeReport {
   const fail = (): never => { throw new Error("Invalid console time report."); };
   const r = recordOf(value);
-  if (!r || r.schema !== "mono-agent.console-time.v1" || typeof r.timeZone !== "string" || typeof r.startDate !== "string" || typeof r.endDate !== "string") return fail();
-  parseConsoleTimeTracking({ tracking: r.tracking });
+  const dateText = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(v);
+  const instant = (v: unknown) => typeof v === "string" && v.length <= 35 && Number.isFinite(Date.parse(v));
+  const text = (v: unknown) => typeof v === "string" && v.length <= 4_096;
+  const id = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 512;
   const seconds = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-  const list = (v: unknown, max: number) => Array.isArray(v) && v.length <= max ? v as Record<string, unknown>[] : fail();
+  const optionalSeconds = (v: unknown) => v === undefined || seconds(v);
+  const list = (v: unknown, max: number) => Array.isArray(v) && v.length <= max && v.every(item => recordOf(item) !== null) ? v as Record<string, unknown>[] : fail();
+  if (!r || r.schema !== "mono-agent.console-time.v1" || !text(r.timeZone) || !dateText(r.startDate) || !dateText(r.endDate)
+    || !instant(r.computedAt) || !instant(r.retainedFrom) || typeof r.partialRange !== "boolean") return fail();
+  parseConsoleTimeTracking({ tracking: r.tracking });
   const totals = recordOf(r.totals);
-  if (!totals || !seconds(totals.seconds) || !seconds(totals.conversationSeconds)) fail();
-  for (const day of list(r.days, 90)) if (typeof day.date !== "string" || !seconds(day.seconds) || !seconds(day.conversationSeconds)) fail();
-  for (const row of list(r.agents, 50)) if (typeof row.sourceId !== "string" || typeof row.label !== "string" || !seconds(row.seconds) || !seconds(row.unassignedSeconds)) fail();
-  for (const row of list(r.projects, 50)) if (typeof row.projectId !== "string" || typeof row.name !== "string" || !seconds(row.seconds)) fail();
-  for (const row of list(r.conversations, 100)) if (typeof row.threadId !== "string" || typeof row.title !== "string" || !seconds(row.seconds)) fail();
-  const scope = recordOf(r.scope), omitted = recordOf(r.omitted);
-  if (!scope || !["console", "agent", "project", "conversation"].includes(scope.kind as string) || !omitted) fail();
+  if (!totals || !seconds(totals.seconds) || !seconds(totals.conversationSeconds) || !optionalSeconds(totals.otherSeconds)) fail();
+  const days = list(r.days, 90);
+  if (days.length < 1) fail();
+  for (const day of days) if (!dateText(day.date) || !seconds(day.seconds) || !seconds(day.conversationSeconds) || !optionalSeconds(day.otherSeconds)) fail();
+  for (const row of list(r.agents, 50)) if (!id(row.sourceId) || !text(row.label) || !seconds(row.seconds) || !seconds(row.unassignedSeconds)) fail();
+  for (const row of list(r.projects, 50)) if (!id(row.projectId) || !id(row.sourceId) || !text(row.name) || !seconds(row.seconds)) fail();
+  for (const row of list(r.conversations, 100)) {
+    if (!id(row.threadId) || !id(row.sourceId) || !(row.projectId === null || id(row.projectId)) || !text(row.title)
+      || typeof row.archived !== "boolean" || !seconds(row.seconds)) fail();
+  }
+  const scope = recordOf(r.scope);
+  const scopeValid = scope !== null && (scope.kind === "console"
+    || (scope.kind === "agent" && id(scope.sourceId) && text(scope.label))
+    || (scope.kind === "project" && id(scope.projectId) && id(scope.sourceId) && text(scope.name))
+    || (scope.kind === "conversation" && id(scope.threadId) && id(scope.sourceId) && text(scope.title)));
+  if (!scopeValid) fail();
+  const omitted = recordOf(r.omitted);
+  const omittedRow = (v: unknown) => { const row = recordOf(v); return row !== null && seconds(row.count) && seconds(row.seconds); };
+  if (!omitted || !omittedRow(omitted.agents) || !omittedRow(omitted.projects) || !omittedRow(omitted.conversations)) fail();
   return value as WebConsoleTimeReport;
 }
 

@@ -289,8 +289,9 @@ estimates *active* console use: a console window is visible and focused, and a
 trusted click, key, wheel or touch happened within the last 2 minutes (reading
 counts until then). Streaming output, agent runs, background tabs, notifications,
 state refreshes and synthetic events never extend it. Time with a conversation on
-screen (not merely selected: Settings, a phone's list and hidden tabs are excluded)
-is that conversation's; the rest is other console time.
+screen (its loaded or cached detail, not merely the selection: Settings, a phone's
+list and a loading or failed conversation are other time; hidden tabs record
+nothing) is that conversation's; the rest is other console time.
 
 State and history are console-wide on the console host, not per person or device:
 every browser and device that can open the console shares them and can read the
@@ -299,17 +300,29 @@ of 5-second slots (`console_time_minutes`) plus disjoint per-conversation slots
 (`console_time_threads`, cascading with the conversation; deleted conversations
 become other time). No titles, content, inputs or device identifiers are stored.
 Overlapping tabs and devices are a bitwise union, and the first conversation to
-report a slot keeps it, so conversations plus other time always equal the total.
+report a slot claims it for good (`console_time_minutes.claimed`), so
+conversations plus other time always equal the total, a retry cannot hand a
+deleted conversation's time to another one, and a conversation is never credited
+with slots from before its `created_at` (an id reused by a recreated thread).
+Every segment is kept down to the 5-second slot rounding.
 
-The browser stamps stretches on the service clock (calibrated from server
-timestamps) when it captures them, so a retried or duplicated batch maps to the
-same slots. It flushes every minute and with `keepalive` when hidden; a suspended
-or clock-jumped page closes its stretch at the last observed moment. Writes must
+The browser stamps stretches on the service clock (calibrated by the live event
+stream only, never by slow activity answers) when it captures them, so a retried
+or duplicated batch maps to the same slots. It flushes every minute, including
+the stretch still open, with `keepalive` when hidden, and drains before pausing;
+a suspended or clock-jumped page closes its stretch at the last observed moment.
+Owner actions are serialized; a state read or activity answer that overlapped an
+action, or a 409 about an epoch the tab already left, is ignored, and a failed
+read is retried with backoff and offered as **Retry**. Focus or visibility alone
+never starts counting; the trusted click or key that brings a window back does. Writes must
 name the current epoch, rotated by every turn-on, pause, resume and clear, and are
 trimmed to the current period and a 24-hour window; activity ending more than two
 minutes past the service clock is refused, never shifted. **Pause** and **Resume**
 keep history. **Delete history…** and **Turn off and delete history…** require
-confirmation (`confirmed: true`). History older than 90 days is pruned hourly.
+confirmation (`confirmed: true`). Reports and `hasHistory` read only minutes
+within 90 elapsed days (minute granularity), whether or not they were deleted
+yet; the running service deletes older rows in its hourly purge, so a stopped
+console keeps them on disk, unread, until it next runs.
 
 All routes need the exact console origin and are `no-store`:
 `GET`/`POST /api/v1/console/time/tracking`, `POST /api/v1/console/time/activity`
@@ -2108,7 +2121,7 @@ ledger; postconditions check the required effects.
 
 ### Console time (schema 51)
 
-Migration 51 only creates `console_time_minutes`, `console_time_threads` and
+Migration 51 only creates `console_time_minutes` (with its `claimed` mask), `console_time_threads` and
 `console_time_threads_by_thread`; nothing is recorded until the owner opts in.
 Postconditions check the exact DDL, index and cascade. An older binary refuses
 schema 51; roll back by restoring a stopped pre-upgrade backup. `web reset --all

@@ -147,7 +147,12 @@ export function parseConsoleTimeQuery(value: unknown, now: number): ConsoleTimeR
   }
   const list = Array.from({ length: days }, (_, index) => {
     const date = civilDate(end - (days - 1 - index) * DAY_MS);
-    return { date, ...localDayBounds(date, timeZone) };
+    try {
+      return { date, ...localDayBounds(date, timeZone) };
+    } catch {
+      // A calendar day a zone skipped entirely (e.g. a date-line change).
+      throw invalidQuery(`${date} does not exist in ${timeZone}.`);
+    }
   });
   return { timeZone, startDate: list[0]!.date, endDate: list.at(-1)!.date, days: list, ...(filter === undefined ? {} : { filter }) };
 }

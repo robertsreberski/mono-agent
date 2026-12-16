@@ -3,99 +3,154 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { WebConsoleTimeAction, WebConsoleTimeTracking } from "../../src/contracts";
 import { api, ApiError } from "./api";
 import { ConsoleTimeRecorder, type ConsoleTimeClock } from "./console-time-recorder";
-import { recordServerTime, serverNow } from "./server-clock";
+import { serverNow } from "./server-clock";
 
 /**
  * The browser side of console time tracking: one shared tracking state, one
  * recorder, and the flushes that carry its stretches to the service.
  *
  * Nothing here listens for activity or writes until the console's state is
- * `on`. State answers are applied in request order, so a slow read can never
- * overwrite a newer pause, resume or clear.
+ * `on`. Owner actions are serialized and their answers are authoritative: a
+ * read or activity answer is applied only when no action started or finished
+ * while it was in flight, and never over a newer answer. Timestamps use the
+ * shared server clock, which only the live event stream calibrates; a slow
+ * activity answer never moves it.
  */
 export const FLUSH_INTERVAL_MS = 60_000;
+/** How long pausing or opening a report waits for buffered time to reach the service. */
+export const DRAIN_DEADLINE_MS = 2_000;
 const TICK_MS = 5_000;
 const REFRESH_MIN_MS = 60_000;
 const BACKOFF_MS = [15_000, 60_000, 300_000] as const;
 const INPUT_EVENTS = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
 
+export interface ConsoleTimeTrackingStatus {
+  /** The last authoritative state, or null before the first answer. */
+  readonly tracking: WebConsoleTimeTracking | null;
+  /** The latest read failed; the state shown (if any) may be out of date. */
+  readonly failed: boolean;
+}
+
 type Listener = () => void;
 const listeners = new Set<Listener>();
-let tracking: WebConsoleTimeTracking | null = null;
+let status: ConsoleTimeTrackingStatus = { tracking: null, failed: false };
 let requestSeq = 0;
 let appliedSeq = 0;
+/** Changes whenever an owner action starts or ends; observations from across it are dropped. */
+let actionGeneration = 0;
+let actionsInFlight = 0;
+let actionChain: Promise<unknown> = Promise.resolve();
+/** Tracking changed under this tab (a 409) or a read failed: ask again on the next chance. */
+let stale = false;
 let lastRefresh = Number.NEGATIVE_INFINITY;
+let refreshRetryAt = 0;
+let refreshFailures = 0;
 let clock: ConsoleTimeClock = { server: serverNow, mono: () => performance.now() };
 let recorder = new ConsoleTimeRecorder(clock);
+
+let inflight: Promise<FlushOutcome> | null = null;
+let failures = 0;
+let retryAt = 0;
+let lastFlush = 0;
 
 function notify(): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** Apply a state answer unless a request issued later has already answered. */
-function adopt(next: WebConsoleTimeTracking, seq: number): void {
-  if (seq < appliedSeq) return;
-  appliedSeq = seq;
-  recordServerTime(next.serverTime);
-  tracking = next;
-  recorder.setEpoch(next.state === "on" ? next.epoch ?? null : null);
+function apply(next: WebConsoleTimeTracking): void {
+  stale = false;
+  refreshFailures = 0;
+  refreshRetryAt = 0;
+  status = { tracking: next, failed: false };
+  const epoch = next.state === "on" ? next.epoch ?? null : null;
+  if (epoch !== recorder.epoch) { failures = 0; retryAt = 0; }
+  recorder.setEpoch(epoch);
   notify();
 }
 
-export function useConsoleTimeTrackingState(): WebConsoleTimeTracking | null {
+interface Ticket { readonly seq: number; readonly generation: number }
+function observe(): Ticket {
+  return { seq: ++requestSeq, generation: actionGeneration };
+}
+
+/** A read or activity answer: dropped if an owner action overlapped it or a newer answer exists. */
+function adoptObservation(next: WebConsoleTimeTracking, ticket: Ticket): void {
+  if (actionsInFlight > 0 || ticket.generation !== actionGeneration || ticket.seq < appliedSeq) return;
+  appliedSeq = ticket.seq;
+  apply(next);
+}
+
+export function useConsoleTimeTrackingStatus(): ConsoleTimeTrackingStatus {
   return useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
-    () => tracking,
-    () => null,
+    () => status,
+    () => status,
   );
+}
+
+export function useConsoleTimeTrackingState(): WebConsoleTimeTracking | null {
+  return useConsoleTimeTrackingStatus().tracking;
 }
 
 /** Read the console state, at most once a minute unless forced. */
 export async function refreshConsoleTimeTracking(force = false): Promise<void> {
   const started = clock.mono();
-  if (!force && started - lastRefresh < REFRESH_MIN_MS) return;
+  if (!force && (started - lastRefresh < REFRESH_MIN_MS || started < refreshRetryAt)) return;
   lastRefresh = started;
-  const seq = ++requestSeq;
+  const ticket = observe();
   try {
-    adopt(await api.consoleTimeTracking(), seq);
+    adoptObservation(await api.consoleTimeTracking(), ticket);
   } catch {
-    // Unknown state records nothing; the next focus or reconnect asks again.
+    // Unknown state records nothing new; focus, the tick or Retry asks again.
+    if (ticket.seq < appliedSeq) return;
+    stale = true;
     lastRefresh = Number.NEGATIVE_INFINITY;
+    refreshRetryAt = clock.mono() + BACKOFF_MS[Math.min(refreshFailures, BACKOFF_MS.length - 1)]!;
+    refreshFailures += 1;
+    status = { ...status, failed: true };
+    notify();
   }
 }
 
-let inflight: Promise<void> | null = null;
-let failures = 0;
-let retryAt = 0;
-let lastFlush = 0;
+type FlushOutcome = "empty" | "sent" | "joined" | "changed" | "refused" | "failed";
 
 /**
- * Send buffered stretches. A lost answer is retried with the identical
- * timestamps (the service unions them), a changed state discards the buffer,
- * and a refused body is dropped rather than retried forever.
+ * Send buffered stretches, closing and reopening the open one. A lost answer
+ * is retried with the identical timestamps (the service unions them), a
+ * changed state discards the buffer, and a refused body is dropped rather
+ * than retried forever.
  */
-export async function flushConsoleTime(options: { readonly keepalive?: boolean } = {}): Promise<void> {
-  if (inflight !== null && options.keepalive !== true) return await inflight;
+export async function flushConsoleTime(options: { readonly keepalive?: boolean } = {}): Promise<FlushOutcome> {
+  if (inflight !== null && options.keepalive !== true) { await inflight; return "joined"; }
   const batch = recorder.take();
-  if (batch === null) return;
+  if (batch === null) return "empty";
   lastFlush = clock.mono();
-  const seq = ++requestSeq;
-  const run = (async () => {
+  const ticket = observe();
+  const run = (async (): Promise<FlushOutcome> => {
     try {
-      adopt(await api.recordConsoleTime({ epoch: batch.epoch, segments: batch.segments }, options.keepalive === true), seq);
-      failures = 0;
-      retryAt = 0;
+      adoptObservation(await api.recordConsoleTime({ epoch: batch.epoch, segments: batch.segments }, options.keepalive === true), ticket);
+      if (batch.epoch === recorder.epoch) { failures = 0; retryAt = 0; }
+      return "sent";
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        recorder.setEpoch(null);
-        await refreshConsoleTimeTracking(true);
-      } else if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
-        // Refused as invalid; never resent.
-      } else {
+        // Only the epoch this tab still records under is affected; an answer
+        // about an older epoch must not wipe time captured after a change.
+        if (batch.epoch === recorder.epoch) {
+          recorder.setEpoch(null);
+          stale = true;
+          await refreshConsoleTimeTracking(true);
+        }
+        return "changed";
+      }
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+        return "refused"; // invalid; never resent
+      }
+      if (batch.epoch === recorder.epoch) {
         recorder.requeue(batch.epoch, batch.segments);
         retryAt = clock.mono() + BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)]!;
         failures += 1;
       }
+      return "failed";
     }
   })();
   if (options.keepalive === true) return await run;
@@ -103,15 +158,47 @@ export async function flushConsoleTime(options: { readonly keepalive?: boolean }
   return await inflight;
 }
 
-/** Owner actions. Pausing or deleting sends what is buffered first, when it can. */
-export async function changeConsoleTimeTracking(action: WebConsoleTimeAction, confirmed = false): Promise<WebConsoleTimeTracking> {
-  if (action === "pause" && tracking?.state === "on") {
-    await Promise.race([flushConsoleTime(), new Promise(resolve => setTimeout(resolve, 2_000))]);
-  }
-  const seq = ++requestSeq;
-  const next = await api.changeConsoleTimeTracking(action, confirmed);
-  adopt(next, seq);
-  return next;
+/**
+ * Send everything captured up to now, including the open stretch and time
+ * captured while an earlier flush was in flight, within `deadlineMs`.
+ */
+export async function drainConsoleTime(deadlineMs = DRAIN_DEADLINE_MS): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, deadlineMs); });
+  const work = (async () => {
+    for (let round = 0; round < 8 && recorder.hasActivity; round += 1) {
+      const outcome = await flushConsoleTime();
+      if (outcome !== "sent" && outcome !== "joined") return;
+    }
+  })();
+  try { await Promise.race([work, deadline]); } finally { clearTimeout(timer); }
+}
+
+/**
+ * Owner actions, one at a time. Pausing sends what is buffered first, when
+ * it can; deleting discards it with the rotated epoch.
+ */
+export function changeConsoleTimeTracking(action: WebConsoleTimeAction, confirmed = false): Promise<WebConsoleTimeTracking> {
+  const run = actionChain.then(async () => {
+    if (action === "pause" && status.tracking?.state === "on") await drainConsoleTime();
+    actionsInFlight += 1;
+    actionGeneration += 1;
+    try {
+      const next = await api.changeConsoleTimeTracking(action, confirmed);
+      appliedSeq = ++requestSeq;
+      apply(next);
+      return next;
+    } catch (error) {
+      // The outcome is unknown: read the state again once this action is over.
+      stale = true;
+      throw error;
+    } finally {
+      actionsInFlight -= 1;
+      actionGeneration += 1;
+    }
+  });
+  actionChain = run.catch(() => undefined);
+  return run;
 }
 
 function attentive(): boolean {
@@ -119,19 +206,27 @@ function attentive(): boolean {
 }
 
 /**
- * Track the console while it is open. `threadId` is the conversation actually
- * on screen (null on the dashboard, Settings, a project page or a phone's
- * list), not merely the selected one.
+ * Track the console while it is open. `threadId` is the conversation whose
+ * messages are actually on screen (null on the dashboard, Settings, a project
+ * page, a phone's list or a conversation that failed to load).
+ *
+ * Regaining focus or visibility does not by itself count: a trusted input is
+ * still needed. The click or key that brings the window back is such an
+ * input, so it starts a new stretch right away.
  */
 export function useConsoleTimeRecorder(threadId: string | null, connected: boolean): void {
-  const state = useConsoleTimeTrackingState();
-  const on = state?.state === "on";
+  const { tracking } = useConsoleTimeTrackingStatus();
+  const on = tracking?.state === "on";
   useEffect(() => { recorder.setScope(threadId); }, [threadId]);
   useEffect(() => {
     if (!connected) return;
     void refreshConsoleTimeTracking(true);
-    // While on, every flush answer carries the state; otherwise re-read at most once a minute on return.
-    const refresh = () => { if (document.visibilityState === "visible" && tracking?.state !== "on") void refreshConsoleTimeTracking(); };
+    // While on and in step, every flush answer carries the state; otherwise re-read on return.
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      if (stale) void refreshConsoleTimeTracking(true);
+      else if (status.tracking?.state !== "on") void refreshConsoleTimeTracking();
+    };
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("focus", refresh);
     return () => {
@@ -159,7 +254,10 @@ export function useConsoleTimeRecorder(threadId: string | null, connected: boole
     const timer = window.setInterval(() => {
       recorder.tick();
       const now = clock.mono();
-      if (recorder.pendingCount > 0 && now - lastFlush >= FLUSH_INTERVAL_MS && now >= retryAt) void flushConsoleTime();
+      // A 409 or failed read left this tab out of step: keep asking, with backoff.
+      if (stale && now >= refreshRetryAt) { void refreshConsoleTimeTracking(true); return; }
+      // The open stretch counts too, so an uninterrupted session reaches the service every minute.
+      if (recorder.hasActivity && now - lastFlush >= FLUSH_INTERVAL_MS && now >= retryAt) void flushConsoleTime();
     }, TICK_MS);
     return () => {
       window.clearInterval(timer);
@@ -176,10 +274,16 @@ export function useConsoleTimeRecorder(threadId: string | null, connected: boole
 
 /** Test seam: fresh module state with an injected clock. */
 export function resetConsoleTimeTracker(nextClock?: ConsoleTimeClock): void {
-  tracking = null;
+  status = { tracking: null, failed: false };
   requestSeq = 0;
   appliedSeq = 0;
+  actionGeneration = 0;
+  actionsInFlight = 0;
+  actionChain = Promise.resolve();
+  stale = false;
   lastRefresh = Number.NEGATIVE_INFINITY;
+  refreshRetryAt = 0;
+  refreshFailures = 0;
   inflight = null;
   failures = 0;
   retryAt = 0;

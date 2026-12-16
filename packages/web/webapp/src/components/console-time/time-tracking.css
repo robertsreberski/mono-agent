@@ -27,19 +27,23 @@
 .time-report-totals dd { margin: 2px 0 0; color: var(--text); font-size: var(--settings-type-page); font-weight: 650; font-variant-numeric: tabular-nums; }
 .time-report-open { align-self: flex-start; }
 .time-report-chart { margin: 0; display: flex; flex-direction: column; gap: var(--settings-space-2); }
-.time-report-bars { display: flex; align-items: stretch; gap: 3px; height: 150px; padding-bottom: 20px; border-bottom: 1px solid var(--line); overflow: hidden; }
+/* Gaps shrink with the bar count so 90 days keep three parts bar to one part gap at any width. */
+.time-report-bars { --time-report-bars: 7; position: relative; display: flex; align-items: stretch; gap: min(3px, calc(25% / var(--time-report-bars))); height: 150px; margin-bottom: 22px; border-bottom: 1px solid var(--line); }
 .time-report-bar { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
 .time-report-bar-stack { display: flex; flex-direction: column; min-height: 1px; border-radius: 4px 4px 1px 1px; overflow: hidden; }
 .time-report-bar-stack > span { display: block; flex-basis: 0; }
-.time-report-bar-label { position: absolute; bottom: -19px; left: 50%; transform: translateX(-50%); color: var(--text-muted); font-size: var(--settings-type-meta); white-space: nowrap; }
-.time-report-bars:has(> :nth-child(15)) .time-report-bar:not(:nth-child(5n + 1)) .time-report-bar-label { visibility: hidden; }
-.is-conversation { background: var(--accent-strong); }
-.is-other { background: color-mix(in srgb, var(--text-muted) 45%, transparent); }
+.time-report-bar-label { position: absolute; top: calc(100% + 4px); color: var(--text-soft); font-size: var(--settings-type-meta); line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.time-report-bar-label.is-center { left: 50%; transform: translateX(-50%); }
+.time-report-bar-label.is-start { left: 0; }
+.time-report-bar-label.is-end { right: 0; }
+.time-report-conversation { background: var(--accent-strong); }
+.time-report-other { background: color-mix(in srgb, var(--text-muted) 45%, transparent); }
 .time-report-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-1) var(--settings-space-2); margin: 0; color: var(--text-muted); font-size: var(--settings-type-help); }
 .time-report-legend > span { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .time-report-table { font-size: var(--settings-type-help); color: var(--text-soft); }
 .time-report-table summary { cursor: pointer; min-height: var(--settings-control-height); display: flex; align-items: center; }
-.time-report-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.time-report-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; table-layout: fixed; }
+.time-report-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: anywhere; }
 .time-report-table :is(th, td) { padding: 4px 6px; text-align: right; border-bottom: 1px solid var(--line); }
 .time-report-table :is(th:first-child) { text-align: left; font-weight: 500; }
 .time-report-list { display: flex; flex-direction: column; gap: var(--settings-space-1); min-width: 0; }

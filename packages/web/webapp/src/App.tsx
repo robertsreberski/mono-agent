@@ -374,6 +374,8 @@ export function App() {
     selectThread,
     selectedAgent,
     selectedThreadId,
+    detail,
+    selectionError,
   } = useConsoleStore();
   const [screen, setScreen] = useState<MobileScreen>(initialMobileScreen);
   const [mobile, setMobile] = useState(isMobileViewport);
@@ -448,9 +450,13 @@ export function App() {
   useEffect(() => {
     setConversationVisible(conversationOnScreen);
   }, [conversationOnScreen, setConversationVisible]);
-  // Console time counts toward the conversation actually on screen; Settings,
-  // a phone's list and a hidden tab are other console time.
-  useConsoleTimeRecorder(conversationOnScreen ? selectedThreadId : null, hasServerSnapshot);
+  // Console time counts toward a conversation only while its own messages are
+  // on screen: the loaded (or cached, still refreshing) detail of the selected
+  // id, never a failed or still-loading selection. Settings, a phone's list and
+  // those placeholders are other console time; a hidden tab records nothing.
+  const conversationDisplayed = conversationOnScreen && selectedThreadId !== null
+    && detail?.thread.id === selectedThreadId && selectionError === null;
+  useConsoleTimeRecorder(conversationDisplayed ? selectedThreadId : null, hasServerSnapshot);
 
   const openConversation = useCallback(() => guardSettingsLoss(undefined, () => {
     const wasSettingsOpen = settings !== null;

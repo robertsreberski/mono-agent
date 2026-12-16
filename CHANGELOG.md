@@ -10,7 +10,8 @@
   attributed to the conversation on screen. Reports cover today, 7 or 30 days
   or a custom range by agent, project and conversation, in the browser's time
   zone. Pause keeps history; deleting it needs confirmation. History is
-  console-wide on the console host for 90 days, readable by anyone who can open
+  console-wide on the console host for 90 days (older minutes leave reports at
+  once and the file at the next hourly cleanup), readable by anyone who can open
   the console. `mono-agent web time [--date] [--days] [--json]` prints the same
   report offline. Web state moves to schema 51.
 

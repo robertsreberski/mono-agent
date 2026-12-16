@@ -3,7 +3,7 @@ import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WebConsoleTimeReport, WebConsoleTimeTracking } from "../../../../src/contracts";
-import { api } from "../../api";
+import { api, parseConsoleTimeReport } from "../../api";
 import { consoleTimeRecorderForTest, resetConsoleTimeTracker, useConsoleTimeRecorder } from "../../console-time-tracker";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
 import { capabilityConsoleStore as store } from "../../test/capability-console-store";
@@ -22,45 +22,76 @@ const baselineStore = { ...store };
 const EPOCH = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const now = () => new Date().toISOString();
+/** The fictional service's current state: reads and reports answer with it, as the real one does. */
+let serverState: WebConsoleTimeTracking;
+const serve = (next: WebConsoleTimeTracking) => { serverState = next; return next; };
 const tracking = (state: WebConsoleTimeTracking["state"] = "on"): WebConsoleTimeTracking => state === "off"
   ? { state, retentionDays: 90, hasHistory: false, serverTime: now() }
   : { state, epoch: EPOCH, since: "2026-11-01T08:15:00.000Z", retentionDays: 90, hasHistory: true, serverTime: now() };
-const conversations = [
-  { threadId: "fictional-seed-order", sourceId: "atlas", projectId: "fictional-garden", title: "Seed order for Morgan’s allotment", archived: false, seconds: 7_380 },
-  { threadId: "fictional-review", sourceId: "juniper", projectId: null, title: "Quarterly review draft", archived: false, seconds: 5_460 },
-  { threadId: "fictional-trip", sourceId: "atlas", projectId: "fictional-travel", title: "Train times to the coast", archived: false, seconds: 3_120 },
-  { threadId: "fictional-recipes", sourceId: "atlas", projectId: null, title: "Weeknight recipes with what is in season", archived: true, seconds: 1_740 },
-  { threadId: "fictional-bike", sourceId: "juniper", projectId: null, title: "Bike service checklist", archived: false, seconds: 900 },
-];
+/**
+ * One consistent synthetic model: every total, agent, project, day and
+ * drill-down is summed from the same per-conversation daily seconds, so the
+ * figures reconcile at every scope and range.
+ */
+const WEEK = [6, 9, 3, 10, 7, 2, 5] as const;
+const AGENTS: Record<string, string> = { atlas: "Atlas", juniper: "Juniper" };
+const PROJECTS: Record<string, string> = { "fictional-garden": "Garden plans", "fictional-travel": "Coast trip" };
+const model = [
+  { threadId: "fictional-seed-order", sourceId: "atlas", projectId: "fictional-garden", title: "Seed order for the allotment", archived: false, perDay: 2_400 },
+  { threadId: "fictional-review", sourceId: "juniper", projectId: null, title: "Quarterly review draft", archived: false, perDay: 1_800 },
+  { threadId: "fictional-trip", sourceId: "atlas", projectId: "fictional-travel", title: "Train times to the coast", archived: false, perDay: 1_200 },
+  { threadId: "fictional-recipes", sourceId: "atlas", projectId: null, title: "Weeknight recipes with what is in season", archived: true, perDay: 600 },
+  { threadId: "fictional-bike", sourceId: "juniper", projectId: null, title: "Bike service checklist", archived: false, perDay: 300 },
+  ...Array.from({ length: 7 }, (_, index) => ({ threadId: `fictional-note-${String(index)}`, sourceId: "juniper", projectId: null,
+    title: `Short note ${String(index + 1)}`, archived: false, perDay: 60 })),
+] as const;
+const OTHER_PER_DAY = 900;
+const LIST_CAP = 5;
+const daySeconds = (perDay: number, date: string) => Math.round(perDay * WEEK[Math.floor(Date.parse(`${date}T00:00:00Z`) / 86_400_000) % 7]! / 10 / 5) * 5;
 function report(query: Record<string, string>): WebConsoleTimeReport {
   const days = Number(query.days);
   const end = Date.parse(`${query.date}T00:00:00Z`);
-  const factor = query.threadId ? 0.25 : query.projectId ? 0.4 : query.sourceId ? 0.6 : 1;
-  const dayRows = Array.from({ length: days }, (_, index) => {
-    const date = new Date(end - (days - 1 - index) * 86_400_000).toISOString().slice(0, 10);
-    const base = [5_400, 7_800, 3_000, 9_600, 6_300, 1_200, 4_500][index % 7]! * factor;
-    const conversation = Math.round(base * 0.82 / 5) * 5, other = query.sourceId || query.projectId || query.threadId ? 0 : Math.round(base * 0.18 / 5) * 5;
-    return { date, start: `${date}T00:00:00.000Z`, end: `${date}T23:59:59.000Z`, seconds: conversation + other, conversationSeconds: conversation, ...(other || !(query.sourceId || query.projectId || query.threadId) ? { otherSeconds: other } : {}) };
+  const dates = Array.from({ length: days }, (_, index) => new Date(end - (days - 1 - index) * 86_400_000).toISOString().slice(0, 10));
+  const rows = model.filter(row => (!query.sourceId || row.sourceId === query.sourceId) && (!query.projectId || row.projectId === query.projectId)
+    && (!query.threadId || row.threadId === query.threadId));
+  const consoleScope = !(query.sourceId || query.projectId || query.threadId);
+  const dayRows = dates.map(date => {
+    const conversationSeconds = rows.reduce((sum, row) => sum + daySeconds(row.perDay, date), 0);
+    const other = consoleScope ? daySeconds(OTHER_PER_DAY, date) : 0;
+    return { date, start: `${date}T00:00:00.000Z`, end: `${date}T23:59:59.000Z`, seconds: conversationSeconds + other, conversationSeconds, ...(consoleScope ? { otherSeconds: other } : {}) };
   });
   const seconds = dayRows.reduce((sum, day) => sum + day.seconds, 0);
   const conversationSeconds = dayRows.reduce((sum, day) => sum + day.conversationSeconds, 0);
-  const consoleScope = !(query.sourceId || query.projectId || query.threadId);
-  const scope: WebConsoleTimeReport["scope"] = query.sourceId ? { kind: "agent", sourceId: query.sourceId, label: query.sourceId === "atlas" ? "Atlas" : "Juniper" }
-    : query.projectId ? { kind: "project", projectId: query.projectId, sourceId: "atlas", name: "Garden plans" }
-    : query.threadId ? { kind: "conversation", threadId: query.threadId, sourceId: "atlas", projectId: "fictional-garden", title: "Seed order for Morgan’s allotment", archived: false }
+  const totalOf = (row: typeof model[number]) => dates.reduce((sum, date) => sum + daySeconds(row.perDay, date), 0);
+  const conversations = rows.map(row => ({ threadId: row.threadId, sourceId: row.sourceId, projectId: row.projectId, title: row.title, archived: row.archived, seconds: totalOf(row) }))
+    .sort((a, b) => b.seconds - a.seconds);
+  const group = <K extends string>(key: (row: typeof model[number]) => K | null) => {
+    const sums = new Map<K, { seconds: number; unassigned: number; sourceId: string }>();
+    for (const row of rows) {
+      const id = key(row);
+      if (id === null) continue;
+      const entry = sums.get(id) ?? { seconds: 0, unassigned: 0, sourceId: row.sourceId };
+      entry.seconds += totalOf(row); if (row.projectId === null) entry.unassigned += totalOf(row);
+      sums.set(id, entry);
+    }
+    return [...sums].sort((a, b) => b[1].seconds - a[1].seconds);
+  };
+  const thread = model.find(row => row.threadId === query.threadId);
+  const scope: WebConsoleTimeReport["scope"] = query.sourceId ? { kind: "agent", sourceId: query.sourceId, label: AGENTS[query.sourceId]! }
+    : query.projectId ? { kind: "project", projectId: query.projectId, sourceId: "atlas", name: PROJECTS[query.projectId]! }
+    : thread ? { kind: "conversation", threadId: thread.threadId, sourceId: thread.sourceId, projectId: thread.projectId, title: thread.title, archived: thread.archived }
     : { kind: "console" };
-  const scale = (value: number) => Math.round((value * Math.min(days, 7) / 7) * (days > 7 ? days / 7 : 1) / 5) * 5;
-  const rows = conversations.map(row => ({ ...row, seconds: scale(row.seconds) })).filter(row => !query.sourceId || row.sourceId === query.sourceId).filter(row => !query.projectId || row.projectId === query.projectId);
+  const listed = consoleScope ? conversations.slice(0, LIST_CAP) : conversations;
+  const rest = consoleScope ? conversations.slice(LIST_CAP) : [];
   return {
-    schema: "mono-agent.console-time.v1", computedAt: now(), timeZone: query.timeZone!, startDate: dayRows[0]!.date, endDate: query.date!,
+    schema: "mono-agent.console-time.v1", computedAt: now(), timeZone: query.timeZone!, startDate: dates[0]!, endDate: query.date!,
     from: dayRows[0]!.start, to: dayRows.at(-1)!.end, estimate: { idleCapSeconds: 120, slotSeconds: 5, attention: "visible-focused-input" },
-    tracking: tracking(), retainedFrom: "2026-08-01T00:00:00.000Z", partialRange: false, scope,
+    tracking: serverState, retainedFrom: "2026-08-01T00:00:00.000Z", partialRange: false, scope,
     totals: { seconds, conversationSeconds, ...(consoleScope ? { otherSeconds: seconds - conversationSeconds } : {}) }, days: dayRows,
-    agents: query.projectId || query.threadId ? [] : [{ sourceId: "atlas", label: "Atlas", seconds: Math.round(seconds * 0.6 / 5) * 5, unassignedSeconds: scale(1_740) },
-      { sourceId: "juniper", label: "Juniper", seconds: Math.round(seconds * 0.25 / 5) * 5, unassignedSeconds: scale(6_360) }].filter(row => !query.sourceId || row.sourceId === query.sourceId),
-    projects: query.projectId || query.threadId || query.sourceId === "juniper" ? [] : [{ projectId: "fictional-garden", sourceId: "atlas", name: "Garden plans", seconds: scale(7_380) }, { projectId: "fictional-travel", sourceId: "atlas", name: "Coast trip", seconds: scale(3_120) }],
-    conversations: query.threadId ? [] : rows,
-    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: consoleScope ? { count: 7, seconds: scale(2_100) } : { count: 0, seconds: 0 } },
+    agents: query.projectId || query.threadId ? [] : group(row => row.sourceId).map(([sourceId, entry]) => ({ sourceId, label: AGENTS[sourceId]!, seconds: entry.seconds, unassignedSeconds: entry.unassigned })),
+    projects: query.projectId || query.threadId ? [] : group(row => row.projectId).map(([projectId, entry]) => ({ projectId, sourceId: entry.sourceId, name: PROJECTS[projectId]!, seconds: entry.seconds })),
+    conversations: query.threadId ? [] : listed,
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: rest.length, seconds: rest.reduce((sum, row) => sum + row.seconds, 0) } },
   };
 }
 
@@ -68,14 +99,58 @@ async function open(width: number, height: number, state: WebConsoleTimeTracking
   await commands.prepareCapabilityScreenshots(true);
   await page.viewport(width, height);
   const reads = vi.spyOn(api, "consoleTimeReport").mockImplementation(async (query) => report(query as Record<string, string>));
-  vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(tracking(state));
+  serve(tracking(state));
+  vi.spyOn(api, "consoleTimeTracking").mockImplementation(async () => serverState);
   return { reads, view: render(<CapabilityBrowserPreview width={width} synthetic initialLeaf="time-tracking" />) };
 }
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+/** Wait until transitions finish and the Time tracking pane stops moving. */
+async function settled() {
+  let previous = "";
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined)));
+    await nextFrame();
+    const pane = document.querySelector(".time-tracking")?.getBoundingClientRect();
+    const current = pane ? `${String(pane.left)}:${String(pane.width)}` : "";
+    if (current !== "" && current === previous) return;
+    previous = current;
+  }
+  throw new Error("The Time tracking screen did not settle.");
+}
+/** Every rendered part of the screen lies within the viewport horizontally. */
+function expectWithinWidth(width: number) {
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  const outside = [...document.querySelectorAll<HTMLElement>(".time-tracking *")].filter(element => {
+    if (element.closest("details:not([open])") && !element.matches("summary, summary *")) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && (box.left < -0.5 || box.right > width + 0.5);
+  }).map(element => `${element.className || element.tagName}: ${element.textContent?.slice(0, 30) ?? ""}`);
+  expect(outside).toEqual([]);
+}
+/** Bar labels never overlap each other and stay inside the chart. */
+function expectReadableChart() {
+  const chart = document.querySelector(".time-report-bars")!.getBoundingClientRect();
+  const labels = [...document.querySelectorAll<HTMLElement>(".time-report-bar-label")].map(label => label.getBoundingClientRect());
+  expect(labels.length).toBeGreaterThan(0);
+  for (const [index, label] of labels.entries()) {
+    expect(label.left).toBeGreaterThanOrEqual(chart.left - 0.5);
+    expect(label.right).toBeLessThanOrEqual(chart.right + 0.5);
+    if (index > 0) expect(label.left).toBeGreaterThanOrEqual(labels[index - 1]!.right + 4);
+  }
+  const bars = [...document.querySelectorAll<HTMLElement>(".time-report-bar")].map(bar => bar.getBoundingClientRect().width);
+  const gaps = document.querySelectorAll(".time-report-bar").length - 1;
+  // Bars keep most of the width: at least three parts bar to one part gap.
+  expect(gaps).toBeGreaterThanOrEqual(0);
+  expect(bars.reduce((sum, value) => sum + value, 0)).toBeGreaterThanOrEqual(chart.width * 0.74);
+  expect(Math.min(...bars)).toBeGreaterThanOrEqual(2);
+}
 async function frame(name: string, width: number) {
+  await settled();
+  expectWithinWidth(width);
   if (!shots) return;
   await commands.parkPointer();
   document.querySelector<HTMLElement>(".settings-content")!.scrollTop = 0;
-  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  await settled();
   await page.screenshot({ path: `${shots}/console-time-${width}-${name}.png` });
 }
 
@@ -92,7 +167,7 @@ describe("console time tracking settings", () => {
     expect(api.consoleTimeReport).not.toHaveBeenCalled();
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await frame("off-explained", width);
-    const enable = vi.spyOn(api, "changeConsoleTimeTracking").mockResolvedValue(tracking("on"));
+    const enable = vi.spyOn(api, "changeConsoleTimeTracking").mockImplementation(async () => serve(tracking("on")));
     fireEvent.click(screen.getByRole("button", { name: "Turn on time tracking" }));
     await waitFor(() => expect(enable).toHaveBeenCalledWith("enable", false));
     expect(await screen.findByRole("button", { name: "Pause" })).toBeVisible();
@@ -106,9 +181,14 @@ describe("console time tracking settings", () => {
     fireEvent.click(screen.getByRole("radio", { name: "7 days" }));
     await waitFor(() => expect(document.querySelectorAll(".time-report-bar")).toHaveLength(7));
     expect(screen.getByText("Other console time")).toBeVisible();
-    expect(screen.getByText("7 more not listed · 35m")).toBeVisible();
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    expect(screen.getByText(/^7 more not listed · \d+m$/u)).toBeVisible();
     for (const scroller of document.querySelectorAll<HTMLElement>(".settings-content")) expect(scroller.scrollWidth).toBeLessThanOrEqual(scroller.clientWidth + 1);
+    expectReadableChart();
+    // The figures reconcile: agents and conversation lists add up to the conversation total.
+    const last = reads.mock.results.at(-1)!.value as Promise<WebConsoleTimeReport>;
+    const weekly = await last;
+    expect(weekly.agents.reduce((sum, row) => sum + row.seconds, 0)).toBe(weekly.totals.conversationSeconds);
+    expect(weekly.conversations.reduce((sum, row) => sum + row.seconds, 0) + weekly.omitted.conversations.seconds).toBe(weekly.totals.conversationSeconds);
     await frame("report-7-days", width);
     fireEvent.click(screen.getByText("Daily values"));
     expect(screen.getByRole("table")).toBeVisible();
@@ -120,7 +200,7 @@ describe("console time tracking settings", () => {
     await waitFor(() => expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: "fictional-garden" }), expect.anything()));
     const crumbs = screen.getByRole("navigation", { name: "Time report scope" });
     expect(within(crumbs).getAllByRole("listitem").map(item => item.textContent)).toEqual(["All activity", "Atlas", "Garden plans"]);
-    fireEvent.click(await screen.findByRole("button", { name: /Seed order for Morgan/u }));
+    fireEvent.click(await screen.findByRole("button", { name: /Seed order for the allotment/u }));
     expect(await screen.findByRole("button", { name: "Open conversation" })).toBeVisible();
     expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ threadId: "fictional-seed-order" }), expect.anything());
     await frame("conversation-drill-down", width);
@@ -131,23 +211,114 @@ describe("console time tracking settings", () => {
     const to = screen.getByLabelText("To") as HTMLInputElement;
     expect(to.max).toBe(new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date()));
     fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-01-01" } });
-    expect(await screen.findByText(/Choose at most 90 days|start date must be on or before/u)).toBeVisible();
+    expect(await screen.findByText(/History is kept for 90 days|start date must be on or before/u)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Conversations" })).toBeNull(); // no figures for an invalid range
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "" } });
+    expect(await screen.findByText("Choose a start and an end date.")).toBeVisible();
+    expect(document.querySelector(".time-report-totals")).toBeNull();
+  });
+
+  it.each([30, 90] as const)("keeps a %s-day chart and its daily table readable and inside a 390px phone", async (days) => {
+    const { reads } = await open(390, 1600);
+    await screen.findByRole("heading", { name: "Estimated active time" });
+    if (days === 30) fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+    else {
+      fireEvent.click(screen.getByRole("radio", { name: "Custom" }));
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date());
+      const from = new Date(Date.parse(`${today}T00:00:00Z`) - 89 * 86_400_000).toISOString().slice(0, 10);
+      fireEvent.change(screen.getByLabelText("From"), { target: { value: from } });
+    }
+    await waitFor(() => expect(document.querySelectorAll(".time-report-bar")).toHaveLength(days));
+    expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ days: String(days) }), expect.anything());
+    await settled();
+    expectWithinWidth(390);
+    expectReadableChart();
+    // The last day is always labelled.
+    expect(document.querySelector(".time-report-bar:last-child .time-report-bar-label")).not.toBeNull();
+    fireEvent.click(screen.getByText("Daily values"));
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByRole("row")).toHaveLength(days + 1);
+    await settled();
+    expectWithinWidth(390);
+    for (const cell of within(table).getAllByRole("cell").slice(0, 8)) expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth + 1);
+  });
+
+  it("never shows a previous range's figures while a new range fails, and offers Try again", async () => {
+    const { reads } = await open(1440, 1400);
+    await waitFor(() => expect(document.querySelector(".time-report-totals")).not.toBeNull());
+    const todayTotal = document.querySelector(".time-report-totals dd")!.textContent;
+    reads.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+    expect(await screen.findByText(/The time report could not be loaded/u)).toBeVisible();
+    expect(document.querySelector(".time-report-totals")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(document.querySelectorAll(".time-report-bar")).toHaveLength(30));
+    expect(document.querySelector(".time-report-totals dd")!.textContent).not.toBe(todayTotal);
+  });
+
+  it("drops a slow answer for an earlier range and refuses a malformed report", async () => {
+    const { reads } = await open(1440, 1400);
+    await waitFor(() => expect(document.querySelector(".time-report-totals")).not.toBeNull());
+    let releaseSlow!: () => void;
+    reads.mockImplementationOnce(async (query) => { await new Promise<void>(resolve => { releaseSlow = resolve; }); return report(query as Record<string, string>); });
+    fireEvent.click(screen.getByRole("radio", { name: "7 days" }));
+    await waitFor(() => expect(reads).toHaveBeenLastCalledWith(expect.objectContaining({ days: "7" }), expect.anything()));
+    fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+    await waitFor(() => expect(document.querySelectorAll(".time-report-bar")).toHaveLength(30));
+    releaseSlow();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(document.querySelectorAll(".time-report-bar")).toHaveLength(30);
+    // A report missing a rendered field is an error, not a crash.
+    reads.mockImplementation(async (query) => parseConsoleTimeReport({ ...report(query as Record<string, string>),
+      omitted: { projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } } }));
+    fireEvent.click(screen.getByRole("radio", { name: "7 days" }));
+    expect(await screen.findByText(/The time report could not be loaded/u)).toBeVisible();
+    expect(document.querySelector(".time-report-totals")).toBeNull();
+  });
+
+  it("re-reads the state and the report when another device cleared history", async () => {
+    const { reads } = await open(1440, 1400, "paused");
+    await waitFor(() => expect(document.querySelector(".time-report-totals")).not.toBeNull());
+    const cleared: WebConsoleTimeTracking = { ...tracking("paused"), epoch: "4a1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8", hasHistory: false };
+    serve(cleared);
+    reads.mockImplementation(async (query) => ({ ...report(query as Record<string, string>), tracking: cleared, totals: { seconds: 0, conversationSeconds: 0, otherSeconds: 0 },
+      days: report(query as Record<string, string>).days.map(day => ({ ...day, seconds: 0, conversationSeconds: 0, otherSeconds: 0 })), agents: [], projects: [], conversations: [],
+      omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 } } }));
+    const reportsBefore = reads.mock.calls.length, statesBefore = vi.mocked(api.consoleTimeTracking).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("No active time recorded for this range.")).toBeVisible();
+    // The report named a new epoch: the state is read again and a report is fetched under it.
+    await waitFor(() => expect(vi.mocked(api.consoleTimeTracking).mock.calls.length).toBeGreaterThan(statesBefore));
+    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(reportsBefore + 2));
+    expect(screen.getByText("No active time recorded for this range.")).toBeVisible();
+  });
+
+  it("shows a failed first read with Retry instead of loading forever", async () => {
+    await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(1440, 1400);
+    const read = vi.spyOn(api, "consoleTimeTracking").mockRejectedValue(new Error("offline"));
+    render(<CapabilityBrowserPreview width={1440} synthetic initialLeaf="time-tracking" />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByText(/Time tracking could not be loaded|Time tracking needs a connection/u)).toBeVisible();
+    read.mockResolvedValue(tracking("off"));
+    fireEvent.click(retry);
+    expect(await screen.findByRole("button", { name: "Turn on time tracking" })).toBeVisible();
   });
 
   it("keeps Pause and Resume non-destructive and confirms each deletion", async () => {
     await open(1440, 1400);
-    const change = vi.spyOn(api, "changeConsoleTimeTracking").mockResolvedValueOnce(tracking("paused"));
+    const change = vi.spyOn(api, "changeConsoleTimeTracking").mockImplementationOnce(async () => serve(tracking("paused")));
     fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
     await waitFor(() => expect(change).toHaveBeenLastCalledWith("pause", false));
     expect(await screen.findByRole("button", { name: "Resume" })).toBeVisible();
     expect(screen.getByText(/history stays readable/u)).toBeVisible();
-    change.mockResolvedValueOnce({ ...tracking("paused"), hasHistory: false });
+    change.mockImplementationOnce(async () => serve({ ...tracking("paused"), hasHistory: false }));
     fireEvent.click(screen.getByRole("button", { name: "Delete history…" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Delete time history?" });
     expect(change).toHaveBeenCalledTimes(1);
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete history" }));
     await waitFor(() => expect(change).toHaveBeenLastCalledWith("clear", true));
-    change.mockResolvedValueOnce(tracking("off"));
+    change.mockImplementationOnce(async () => serve(tracking("off")));
     fireEvent.click(screen.getByRole("button", { name: "Turn off and delete history…" }));
     const off = await screen.findByRole("alertdialog", { name: "Turn off and delete history?" });
     fireEvent.click(within(off).getByRole("button", { name: "Cancel" }));

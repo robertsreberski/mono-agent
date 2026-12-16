@@ -1,10 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 
 import type { WebConsoleTimeReport, WebConsoleTimeTracking } from "../../../../src/contracts";
 import { civilDate, civilDay, CONSOLE_TIME_MAX_DAYS, formatConsoleDuration, localDate, plainConsoleLabel } from "../../../../src/console-time";
 import { api } from "../../api";
-import { changeConsoleTimeTracking, flushConsoleTime, refreshConsoleTimeTracking, useConsoleTimeTrackingState } from "../../console-time-tracker";
+import { changeConsoleTimeTracking, drainConsoleTime, refreshConsoleTimeTracking, useConsoleTimeTrackingStatus } from "../../console-time-tracker";
 import { serverNow } from "../../server-clock";
 import "./time-tracking.css";
 
@@ -18,6 +18,18 @@ function sinceLabel(at: string | undefined, timeZone: string): string {
   if (at === undefined) return "";
   return new Date(at).toLocaleString(undefined, { timeZone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
+/**
+ * Which bars carry a date: every day up to a week, then weekly (30 days) or
+ * fortnightly (90 days), counted back from the last day so it is always
+ * labelled. Edge labels align to the chart's edges so none is clipped.
+ */
+function labelPlacement(index: number, days: number): "start" | "center" | "end" | null {
+  const step = days <= 7 ? 1 : days <= 31 ? 7 : 15;
+  if ((days - 1 - index) % step !== 0) return null;
+  if (days > 7 && index === days - 1) return "end";
+  if (days > 7 && index < step / 2) return "start";
+  return "center";
+}
 function dayLabel(date: string, days: number): string {
   const at = new Date(`${date}T12:00:00Z`);
   return at.toLocaleDateString(undefined, days > 7 ? { timeZone: "UTC", month: "numeric", day: "numeric" } : { timeZone: "UTC", weekday: "short", day: "numeric" });
@@ -27,12 +39,13 @@ export function TimeTrackingScreen({ onOpenConversation, offline = false }: {
   readonly onOpenConversation: (id: string) => void;
   readonly offline?: boolean;
 }) {
-  const tracking = useConsoleTimeTrackingState();
+  const { tracking, failed } = useConsoleTimeTrackingStatus();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  useEffect(() => { void refreshConsoleTimeTracking(true); }, []);
+  // Read on open and again whenever the connection comes back.
+  useEffect(() => { void refreshConsoleTimeTracking(true); }, [offline]);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const act = async (action: "enable" | "pause" | "resume" | "clear" | "disable", confirmed = false): Promise<boolean> => {
@@ -51,12 +64,18 @@ export function TimeTrackingScreen({ onOpenConversation, offline = false }: {
     } finally { setBusy(false); }
   };
 
-  if (offline && tracking === null) return <p className="settings-notice">Time tracking needs a connection to the console service.</p>;
+  if (tracking === null && (offline || failed)) {
+    return <p className="settings-notice" role={failed ? "alert" : undefined}>
+      {offline ? "Time tracking needs a connection to the console service." : "Time tracking could not be loaded."}{" "}
+      {failed && <button type="button" className="time-report-link" onClick={() => void refreshConsoleTimeTracking(true)}>Retry</button>}</p>;
+  }
   if (tracking === null) return <p className="settings-row-note">Loading time tracking…</p>;
   return <div className="time-tracking">
     <TrackingControls tracking={tracking} timeZone={timeZone} busy={busy} act={act} />
     <p className="settings-field-note time-tracking-feedback" role="status">{status}</p>
     {error && <p className="settings-notice" role="alert">{error}</p>}
+    {!error && failed && <p className="settings-notice" role="alert">Couldn’t confirm the current state; it may be out of date.{" "}
+      <button type="button" className="time-report-link" onClick={() => void refreshConsoleTimeTracking(true)}>Retry</button></p>}
     {(tracking.state !== "off" || tracking.hasHistory) && <TimeReport key={revision} timeZone={timeZone} tracking={tracking} onOpenConversation={onOpenConversation} />}
   </div>;
 }
@@ -124,14 +143,19 @@ function TimeReport({ timeZone, tracking, onOpenConversation }: {
   const [range, setRange] = useState<Range>("today");
   const [custom, setCustom] = useState({ from: civilDate(civilDay(today)! - 13 * DAY_MS), to: today });
   const [scope, setScope] = useState<Scope>({ kind: "console" });
-  const [report, setReport] = useState<WebConsoleTimeReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Every answer is stored with the exact request it answers; only the one
+  // for the current request (range, scope, tracking epoch, refresh) is shown.
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly report: WebConsoleTimeReport } | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [showAll, setShowAll] = useState(false);
-  const customDays = civilDay(custom.to)! >= civilDay(custom.from)! ? Math.round((civilDay(custom.to)! - civilDay(custom.from)!) / DAY_MS) + 1 : 0;
+  const fromDay = civilDay(custom.from), toDay = civilDay(custom.to);
+  const customDays = fromDay !== undefined && toDay !== undefined && toDay >= fromDay ? Math.round((toDay - fromDay) / DAY_MS) + 1 : 0;
   const customError = range !== "custom" ? null
+    : fromDay === undefined || toDay === undefined ? "Choose a start and an end date."
     : custom.to > today ? "The end date cannot be in the future."
     : customDays < 1 ? "The start date must be on or before the end date."
+    : custom.from < oldest ? `History is kept for 90 days. Choose a start on or after ${oldest}.`
     : customDays > CONSOLE_TIME_MAX_DAYS ? `Choose at most ${String(CONSOLE_TIME_MAX_DAYS)} days.` : null;
   const query: Record<string, string> | null = customError ? null : {
     date: range === "custom" ? custom.to : today,
@@ -139,30 +163,35 @@ function TimeReport({ timeZone, tracking, onOpenConversation }: {
     timeZone,
     ...(scope.kind === "agent" ? { sourceId: scope.sourceId } : scope.kind === "project" ? { projectId: scope.projectId } : scope.kind === "conversation" ? { threadId: scope.threadId } : {}),
   };
-  const key = JSON.stringify(query);
+  const key = query === null ? null : JSON.stringify([query, tracking.state, tracking.epoch ?? null, refresh]);
   useEffect(() => {
-    if (query === null) return;
+    if (query === null || key === null) return;
     const controller = new AbortController();
-    setError(null); setShowAll(false);
+    setFailure(null); setShowAll(false);
     void (async () => {
       // Include this browser's buffered minutes; never wait long for them.
-      await Promise.race([flushConsoleTime(), new Promise(resolve => setTimeout(resolve, 2_000))]);
+      await drainConsoleTime();
       try {
         const next = await api.consoleTimeReport(query, controller.signal);
-        if (!controller.signal.aborted) setReport(next);
+        if (controller.signal.aborted) return;
+        setLoaded({ key, report: next });
+        // Another device paused, resumed or cleared: read the state, which asks for a fresh report.
+        if (next.tracking.state !== tracking.state || (next.tracking.epoch ?? null) !== (tracking.epoch ?? null)) void refreshConsoleTimeTracking(true);
       } catch {
-        if (!controller.signal.aborted) setError("The time report could not be loaded.");
+        if (!controller.signal.aborted) setFailure(key);
       }
     })();
     return () => controller.abort();
-  }, [key, refresh]);
+  }, [key]);
+  const report = loaded !== null && loaded.key === key ? loaded.report : null;
+  const error = failure !== null && failure === key ? "The time report could not be loaded." : null;
 
   const drill = (next: Scope) => setScope(next);
   const crumbs: Scope[] = scope.kind === "conversation" ? [...scope.parents, scope] : scope.kind === "project" && scope.agentLabel ? [{ kind: "console" }, { kind: "agent", sourceId: scope.sourceId, label: scope.agentLabel }, scope]
     : scope.kind === "console" ? [scope] : [{ kind: "console" }, scope];
   const crumbLabel = (item: Scope) => item.kind === "console" ? "All activity" : item.kind === "agent" ? plainConsoleLabel(item.label, 60)
     : item.kind === "project" ? plainConsoleLabel(item.name, 60) : plainConsoleLabel(item.title, 60);
-  const visible = report !== null && report.scope.kind === scope.kind;
+  const visible = report !== null;
   const days = report?.days ?? [];
   const max = Math.max(1, ...days.map(day => day.seconds));
   const isConsole = report?.scope.kind === "console";
@@ -207,16 +236,19 @@ function TimeReport({ timeZone, tracking, onOpenConversation }: {
       {report.totals.seconds === 0 ? <p className="settings-row-note time-report-empty">No active time recorded for this range.</p> : <>
         {days.length > 1 && <figure className="time-report-chart">
           <figcaption className="sr-only">Daily active time, {rangeLabel}</figcaption>
-          <div className="time-report-bars" aria-hidden="true">
-            {days.map(day => <div key={day.date} className="time-report-bar" title={`${day.date}: ${formatConsoleDuration(day.seconds)}`}>
-              <span className="time-report-bar-stack" style={{ height: `${(day.seconds / max) * 100}%` }}>
-                {isConsole && <span className="is-other" style={{ flexGrow: day.otherSeconds ?? 0 }} />}
-                <span className="is-conversation" style={{ flexGrow: day.conversationSeconds }} />
-              </span>
-              <span className="time-report-bar-label">{dayLabel(day.date, days.length)}</span>
-            </div>)}
+          <div className="time-report-bars" aria-hidden="true" style={{ "--time-report-bars": days.length } as CSSProperties}>
+            {days.map((day, index) => {
+              const placement = labelPlacement(index, days.length);
+              return <div key={day.date} className="time-report-bar" title={`${day.date}: ${formatConsoleDuration(day.seconds)}`}>
+                <span className="time-report-bar-stack" style={{ height: `${(day.seconds / max) * 100}%` }}>
+                  {isConsole && <span className="time-report-other" style={{ flexGrow: day.otherSeconds ?? 0 }} />}
+                  <span className="time-report-conversation" style={{ flexGrow: day.conversationSeconds }} />
+                </span>
+                {placement && <span className={`time-report-bar-label is-${placement}`}>{dayLabel(day.date, days.length)}</span>}
+              </div>;
+            })}
           </div>
-          {isConsole && <p className="time-report-legend" aria-hidden="true"><span className="is-conversation" />In conversations <span className="is-other" />Other</p>}
+          {isConsole && <p className="time-report-legend" aria-hidden="true"><span className="time-report-conversation" />In conversations <span className="time-report-other" />Other</p>}
           <details className="time-report-table">
             <summary>Daily values</summary>
             <table>

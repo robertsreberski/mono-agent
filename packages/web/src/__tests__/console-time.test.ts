@@ -75,6 +75,8 @@ describe("console time pure helpers", () => {
       { date: "2026-11-02", days: "91", timeZone: "UTC" }, { date: "2026-11-02", timeZone: "Fictional/Nowhere" },
       { date: "2026-11-02", timeZone: "UTC", sourceId: "atlas", threadId: "t" }, { date: "2026-11-02", timeZone: "UTC", extra: "x" },
       { date: "2026-11-02", timeZone: "UTC", threadId: "bad id" },
+      // Samoa skipped 2011-12-30 entirely: a query error, never a RangeError (500).
+      { date: "2011-12-31", days: "2", timeZone: "Pacific/Apia" },
     ]) expect(() => parseConsoleTimeQuery(query, now), JSON.stringify(query)).toThrowError(expect.objectContaining({ code: "invalid_time_query" }));
     // Today in a zone ahead of UTC is already tomorrow there, and allowed.
     expect(parseConsoleTimeQuery({ date: "2026-11-03", timeZone: "Pacific/Kiritimati" }, now).endDate).toBe("2026-11-03");
@@ -227,8 +229,8 @@ describe("console time store", () => {
   it("caps lists with exact omitted totals while agent no-project time still counts every conversation", async () => {
     const f = await fixture("2026-11-02T00:00:00Z");
     const { epoch } = f.on();
-    f.clock.now = new Date("2026-11-02T23:00:00Z");
     const extra = Array.from({ length: 103 }, () => f.store.createThread("juniper"));
+    f.clock.now = new Date("2026-11-02T23:00:00Z");
     f.store.recordConsoleTime({ epoch: epoch!, segments: extra.map((thread, index) => ({
       start: ms("2026-11-02T01:00:00Z") + index * 60_000, end: ms("2026-11-02T01:00:00Z") + index * 60_000 + 60_000, threadId: thread.id,
     })) });
@@ -238,17 +240,70 @@ describe("console time store", () => {
     expect(report.agents).toEqual([{ sourceId: "juniper", label: "Juniper", seconds: 103 * 60, unassignedSeconds: 103 * 60 }]);
   });
 
-  it("prunes activity beyond 90 days and labels ranges that start before retention", async () => {
+  it("hides minutes older than 90 elapsed days from every read before the prune removes them", async () => {
     const f = await fixture("2026-07-01T00:00:00Z");
     const { epoch } = f.on();
     f.clock.now = new Date("2026-07-02T00:00:00Z");
-    f.store.recordConsoleTime({ epoch: epoch!, segments: [{ start: ms("2026-07-01T10:00:00Z"), end: ms("2026-07-01T10:05:00Z") }] });
-    f.clock.now = new Date("2026-09-25T00:00:00Z");
-    expect(f.store.pruneConsoleTime()).toBe(0);
-    f.clock.now = new Date("2026-10-01T00:00:00Z");
-    expect(f.store.pruneConsoleTime()).toBe(5);
-    const report = f.store.consoleTimeReport({ date: "2026-09-29", days: "90", timeZone: "UTC" });
-    expect(report).toMatchObject({ partialRange: true, retainedFrom: "2026-07-03T00:00:00.000Z", totals: { seconds: 0 } });
+    f.store.recordConsoleTime({ epoch: epoch!, segments: [{ start: ms("2026-07-01T10:00:00Z"), end: ms("2026-07-01T10:05:00Z"), threadId: f.garden.id }] });
+    const query = { date: "2026-09-28", days: "90", timeZone: "UTC" }; // 2026-07-01 … 2026-09-28
+    // Exactly 90 days later at 10:02:30: the minutes from 10:02 are retained, 10:00 and 10:01 are not,
+    // in the service and in the offline CLI alike, although nothing was pruned yet.
+    f.clock.now = new Date("2026-09-29T10:02:30Z");
+    const report = f.store.consoleTimeReport(query);
+    expect(report).toMatchObject({ partialRange: true, retainedFrom: "2026-07-01T10:02:00.000Z", totals: { seconds: 180, conversationSeconds: 180 } });
+    expect(report.conversations.map(row => row.seconds)).toEqual([180]);
+    expect(f.store.consoleTimeTracking().hasHistory).toBe(true);
+    expect((await inspectConsoleTime({ stateDir: f.stateDir, query, now: f.clock.now })).totals).toEqual(report.totals);
+    expect(minuteRows(f.db)).toHaveLength(5);
+    expect(f.store.pruneConsoleTime()).toBe(2);
+    expect(f.store.consoleTimeReport(query).totals.seconds).toBe(180);
+    // Once every minute is older, history reads as empty even while rows remain on disk.
+    f.clock.now = new Date("2026-09-29T10:05:00Z");
+    expect(minuteRows(f.db)).toHaveLength(3);
+    expect(f.store.consoleTimeTracking().hasHistory).toBe(false);
+    expect(f.store.consoleTimeReport(query).totals.seconds).toBe(0);
+    expect((await inspectConsoleTime({ stateDir: f.stateDir, query, now: f.clock.now })).tracking.hasHistory).toBe(false);
+    expect(f.store.pruneConsoleTime()).toBe(3);
+    expect(threadRows(f.db)).toEqual([]);
+  });
+
+  it("keeps short scope switches down to slot rounding instead of dropping them", async () => {
+    const f = await fixture("2026-11-02T10:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-11-02T10:05:00Z");
+    const start = ms("2026-11-02T10:01:00Z");
+    // 30 contiguous 2-second stretches alternating between two conversations: one minute in total.
+    f.store.recordConsoleTime({ epoch: epoch!, segments: Array.from({ length: 30 }, (_, index) => ({
+      start: start + index * 2_000, end: start + (index + 1) * 2_000, threadId: index % 2 === 0 ? f.garden.id : f.notes.id,
+    })) });
+    expect(f.store.consoleTimeReport({ date: "2026-11-02", timeZone: "UTC" }).totals).toEqual({ seconds: 60, conversationSeconds: 60, otherSeconds: 0 });
+  });
+
+  it("keeps a deleted conversation's time as other after retries and when its id is reused", async () => {
+    const f = await fixture("2026-11-02T10:00:00Z");
+    const { epoch } = f.on();
+    f.clock.now = new Date("2026-11-02T10:10:00Z");
+    const slot = { start: ms("2026-11-02T10:01:00Z"), end: ms("2026-11-02T10:03:00Z") };
+    f.store.recordConsoleTime({ epoch: epoch!, segments: [{ ...slot, threadId: f.garden.id }] });
+    const late: WebConsoleTimeActivity = { epoch: epoch!, segments: [{ ...slot, threadId: f.review.id }] };
+    f.store.recordConsoleTime(late); // another device saw a different conversation at the same moment: first claim wins
+    const deleted = f.db.prepare("SELECT * FROM threads WHERE id = ?").get(f.garden.id) as Record<string, unknown>;
+    f.db.prepare("DELETE FROM threads WHERE id = ?").run(f.garden.id);
+    const other = { seconds: 120, conversationSeconds: 0, otherSeconds: 120 };
+    expect(f.store.consoleTimeReport({ date: "2026-11-02", timeZone: "UTC" }).totals).toEqual(other);
+    f.store.recordConsoleTime(late); // a retry after the delete does not hand the time to the other conversation
+    expect(f.store.consoleTimeReport({ date: "2026-11-02", timeZone: "UTC" }).totals).toEqual(other);
+    // A new conversation reusing the id (as a recreated automation thread may) is not credited with the old time,
+    // nor with activity from before it existed.
+    f.clock.now = new Date("2026-11-02T10:20:00Z");
+    const columns = Object.keys(deleted);
+    f.db.prepare(`INSERT INTO threads (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
+      .run(...columns.map(column => (column === "created_at" ? "2026-11-02T10:15:00.000Z" : deleted[column]) as string | number | null));
+    f.store.recordConsoleTime({ epoch: epoch!, segments: [{ ...slot, threadId: f.garden.id },
+      { start: ms("2026-11-02T10:14:00Z"), end: ms("2026-11-02T10:16:00Z"), threadId: f.garden.id }] });
+    const after = f.store.consoleTimeReport({ date: "2026-11-02", timeZone: "UTC" });
+    expect(after.totals).toEqual({ seconds: 240, conversationSeconds: 60, otherSeconds: 180 });
+    expect(after.conversations.map(row => [row.threadId, row.seconds])).toEqual([[f.garden.id, 60]]);
   });
 });
 

@@ -34,10 +34,14 @@ const TOOL_PAYLOAD_BACKFILL_SHAPE = `(
       completed_at TEXT
     )`;
 
-/** Console time: UTC minute rows with a 12-bit mask of 5-second slots. */
+/**
+ * Console time: UTC minute rows with a 12-bit mask of active 5-second slots,
+ * and the subset ever claimed by a conversation (kept after it is deleted).
+ */
 export const CONSOLE_TIME_MINUTES_SHAPE = `(
       minute INTEGER PRIMARY KEY CHECK (minute >= 0),
-      mask INTEGER NOT NULL CHECK (mask BETWEEN 1 AND 4095)
+      mask INTEGER NOT NULL CHECK (mask BETWEEN 1 AND 4095),
+      claimed INTEGER NOT NULL DEFAULT 0 CHECK (claimed BETWEEN 0 AND 4095)
     ) STRICT`;
 
 /** Disjoint per-conversation slots; deleting a conversation leaves its time in the console total. */

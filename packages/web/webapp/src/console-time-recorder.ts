@@ -50,6 +50,8 @@ export class ConsoleTimeRecorder {
 
   get epoch(): string | null { return this.epochValue; }
   get pendingCount(): number { return this.pending.length; }
+  /** Anything to send: finished stretches or the one still open. */
+  get hasActivity(): boolean { return this.epochValue !== null && (this.pending.length > 0 || this.open !== null); }
 
   /** Tracking on with this epoch, or null when off/paused. A new epoch discards everything buffered. */
   setEpoch(epoch: string | null): void {
