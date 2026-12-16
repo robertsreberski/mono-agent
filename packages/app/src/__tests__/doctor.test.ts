@@ -76,7 +76,6 @@ describe("doctor Pi provider catalog", () => {
         "opencode-go": { models: [
           { name: "kimi-k3" },
           { name: "glm-9.9-nonexistent", alias: "kimi-k3" },
-          { name: "glm-9.9-nonexistent" },
           { name: "minimax-m4" },
         ] },
         lmstudio: { models: [{ name: "fictional-discovered-model" }] },
@@ -93,6 +92,31 @@ describe("doctor Pi provider catalog", () => {
     ]);
     expect(report.structurallyValid).toBe(true);
     expect(report.ok).toBe(true);
+  });
+
+  it("warns at each authored index when a missing allowlist name is repeated", async () => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
+    const configPath = await writeConfig({
+      runtime: { model: "opencode-go:kimi-k3" },
+      context: { identityPath: "IDENTITY.md" },
+      providers: {
+        piAuthPath: join(dir, "missing-auth.json"),
+        "opencode-go": { models: [
+          { name: "fictional-missing-model" },
+          { name: "kimi-k3" },
+          { name: "fictional-missing-model" },
+        ] },
+      },
+    });
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
+
+    const runtime = sectionById(report, "runtime");
+    expect(runtime.status).toBe("waiting");
+    expect(runtime.details.filter((detail) => detail.startsWith("[WARN]"))).toEqual([
+      "[WARN] providers.opencode-go.models[0] (fictional-missing-model): not in the bundled catalog; it will not appear in the model picker.",
+      "[WARN] providers.opencode-go.models[2] (fictional-missing-model): not in the bundled catalog; it will not appear in the model picker.",
+    ]);
+    expect(report.structurallyValid).toBe(true);
   });
 
   it("validates Neon and reports Google credentials without exposing them", async () => {

@@ -63,10 +63,8 @@ function builtinAllowlistWarnings(config: MonoAgentConfig): string[] {
 
     // Like the picker, use exact names from the bundled facade, never aliases.
     const bundledNames = new Set(listPiBuiltinModels(provider.id).map((model) => model.id));
-    const warned = new Set<string>();
     for (const [index, model] of provider.models.entries()) {
-      if (bundledNames.has(model.name) || warned.has(model.name)) continue;
-      warned.add(model.name);
+      if (bundledNames.has(model.name)) continue;
       warnings.push(
         `[WARN] providers.${displayText(provider.id)}.models[${index}] (${displayText(model.name)}): `
         + "not in the bundled catalog; it will not appear in the model picker.",
