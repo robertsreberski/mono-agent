@@ -30,10 +30,11 @@ const groveModel: CatalogModel = { id: "catalog-model", name: "Grove Catalog", p
 const loaded = (models: readonly CatalogModel[], fetchedAt = now - 1_000): RunPresetCatalog => ({ grove: { status: "loaded", models, fetchedAt } });
 const project = (runPresets: readonly { model: string; effort: string | null; context1M: boolean }[], options: {
   readonly catalog?: RunPresetCatalog; readonly authored?: Record<string, unknown>; readonly status?: "online" | "offline";
-  readonly draft?: boolean;
+  readonly draft?: boolean; readonly effective?: { model: string; effort: string | null; context1M: boolean };
 } = {}) => projectRunPresets({
   agent: { ...owner, runPresets, ...(options.status ? { status: options.status } : {}) },
   catalog: options.catalog ?? {}, authored: options.authored ?? {}, now, ttlMs, ...(options.draft ? { draft: true } : {}),
+  ...(options.effective ? { effective: options.effective } : {}),
 });
 
 describe("starred run preset projection", () => {
@@ -86,22 +87,35 @@ describe("starred run preset projection", () => {
     expect(project([{ model: oneM, effort: null, context1M: true }], { status: "offline" })![0]?.problem).toBe("Agent offline");
   });
 
-  it("marks a row current only when the AUTHORED settings equal it", () => {
+  it("marks a row authored only when the AUTHORED settings equal it", () => {
     const preset = { model: oneM, effort: "high", context1M: false };
-    expect(project([preset], { authored: { model: oneM, effort: "high", context1M: false } })![0]?.current).toBe(true);
+    expect(project([preset], { authored: { model: oneM, effort: "high", context1M: false } })![0]?.authored).toBe(true);
     // Inherited window (null) does not match an explicit Standard star.
-    expect(project([preset], { authored: { model: oneM, effort: "high" } })![0]?.current).toBe(false);
-    expect(project([preset], { authored: {} })![0]?.current).toBe(false);
-    expect(project([{ model: plain, effort: null, context1M: false }], { authored: { model: plain, effort: "" } })![0]?.current).toBe(true);
+    expect(project([preset], { authored: { model: oneM, effort: "high" } })![0]?.authored).toBe(false);
+    expect(project([preset], { authored: {} })![0]?.authored).toBe(false);
+    expect(project([{ model: plain, effort: null, context1M: false }], { authored: { model: plain, effort: "" } })![0]?.authored).toBe(true);
+  });
+
+  it("marks current the one row equal to the EFFECTIVE tuple, inherited or authored", () => {
+    const inherited = { model: oneM, effort: "high", context1M: false };
+    const other = { model: oneM, effort: "high", context1M: true };
+    // Nothing authored: the inherited tuple still identifies its star.
+    const rows = project([other, inherited], { authored: {}, effective: inherited })!;
+    expect(rows.map((row) => [row.current, row.authored])).toEqual([[false, false], [true, false]]);
+    // An unresolved effective tuple marks nothing.
+    expect(project([inherited], { authored: {} })![0]?.current).toBe(false);
+    // Authored equality alone never marks a row the effective tuple differs from.
+    expect(project([inherited], { authored: { model: oneM, effort: "high", context1M: false }, effective: other })![0])
+      .toMatchObject({ current: false, authored: true });
   });
 
   it("never treats a draft's inherited effort as an authored null", () => {
     const preset = { model: plain, effort: null, context1M: false };
     // On a draft an absent effort inherits the web default; only "" is null.
-    expect(project([preset], { draft: true, authored: { model: plain } })![0]?.current).toBe(false);
-    expect(project([preset], { draft: true, authored: { model: plain, effort: "" } })![0]?.current).toBe(true);
+    expect(project([preset], { draft: true, authored: { model: plain } })![0]?.authored).toBe(false);
+    expect(project([preset], { draft: true, authored: { model: plain, effort: "" } })![0]?.authored).toBe(true);
     // On an existing conversation absence already means no effort override.
-    expect(project([preset], { authored: { model: plain } })![0]?.current).toBe(true);
+    expect(project([preset], { authored: { model: plain } })![0]?.authored).toBe(true);
   });
 
   it("knows the effective window only once the model's advertisement is in hand", () => {

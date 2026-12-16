@@ -2222,6 +2222,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
    */
   const bootstrapIssueSeqRef = useRef(0);
   const appliedAgentListSeqRef = useRef(0);
+  // The agent list the newest applied bootstrap carried: what a stale answer
+  // resolves the selection against, so it can neither switch nor clear it.
+  const acceptedAgentListRef = useRef<Bootstrap["agents"] | null>(null);
   /**
    * A selection this store RESTORED rather than the operator making it.
    *
@@ -3061,6 +3064,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     if (!staleAgents) {
       appliedAgentListSeqRef.current = issueSeq;
       agentListEpochRef.current += 1;
+      acceptedAgentListRef.current = rawNext.agents;
     }
     // BEFORE anything is read off the current selection: what a different
     // console left behind is not a selection to keep.
@@ -3073,6 +3077,9 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     // one on every SSE event, including the one the delete itself produced.
     const next: Bootstrap = {
       ...rawNext,
+      // Membership (handoff, selection, fallback) is judged by the accepted
+      // list, never by the stale one this answer happens to carry.
+      agents: staleAgents ? acceptedAgentListRef.current ?? rawNext.agents : rawNext.agents,
       threads: admitThreads(removedThreadsRef.current,
         rawNext.threads, issuedAt).map(row => compactionOrderRef.current.accept(row, compactionStamp)),
     };

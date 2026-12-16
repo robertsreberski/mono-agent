@@ -3,6 +3,7 @@ import { commands, page, userEvent } from "@vitest/browser/context";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import "../../styles.css";
+import { sameRunPreset } from "../run-presets";
 import { ModelSelector, type ModelSelectorPresets } from "./ModelSelector";
 import { fewSelectorPresetRows, selectorModels, selectorPresetRows, selectorPresetState, selectorPresets, smallSelectorModels, unstarredPresetRows } from "./ModelSelector.fixtures";
 
@@ -474,6 +475,12 @@ it("searches stars by model, effort and window, and leaves provider chips to the
 
 it("shows star pending, failure and the cap in place", async () => {
   await page.viewport(390, 844);
+  // The fixtures agree with the selector state they render with: exactly the
+  // starred list's current row names it, and no "unstarred" row does.
+  const effective = { model: selectorPresetState.value, effort: selectorPresetState.effort, context1M: selectorPresetState.context1M };
+  expect(selectorPresetRows.filter((row) => row.current).map((row) => row.preset)).toEqual([effective]);
+  expect(selectorPresetRows.filter((row) => sameRunPreset(row.preset, effective)).map((row) => row.current)).toEqual([true]);
+  expect(unstarredPresetRows.filter((row) => row.current || sameRunPreset(row.preset, effective))).toEqual([]);
   let reject!: (error: Error) => void;
   const onStarCurrent = vi.fn(() => new Promise<void>((_resolve, rejectWith) => { reject = rejectWith; }));
   const { rerender } = render(<Example presets={selectorPresets({ rows: unstarredPresetRows.slice(0, 3), starred: false, onStarCurrent })} />);

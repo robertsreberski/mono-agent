@@ -1000,13 +1000,14 @@ ordinary adjacent same-tool calls retain their existing clustering.
 The picker lists **starred presets** above the models in the same scroller.
 **Star current** saves the conversation's effective model, effort and window
 for the agent through `PATCH /api/v1/agents/:id/run-presets`. It is offered only
-while that tuple isn't starred; a starred one is marked current and removed
-from its own row. The console
+while that tuple isn't starred. The star equal to the effective tuple, inherited
+or chosen, is marked current, and it is removed from its own row. The console
 keeps up to 8 per agent under `agent_run_presets:<sourceId>` in its SQLite
 `settings` table, reported as `runPresets` on each agent summary. Every device
 on the console shares them. **Apply** sends one ordinary thread `PATCH` with
 all three fields, or sets a draft's choices together, with the composer's
-**Undo**. It never sends a message or changes agent defaults. Apply waits while
+**Undo**. Applying a current star whose values are only inherited still sets
+them on the conversation. It never sends a message or changes agent defaults. Apply waits while
 a response or manual compaction runs, and **Star current** waits until the
 model's window support is known. Stars whose model,
 effort or 1M window can't be confirmed stay visible with the reason and a

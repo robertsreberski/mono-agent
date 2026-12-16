@@ -15,7 +15,6 @@ import {
   currentRunPreset,
   projectRunPresets,
   runPresetTargetProblem,
-  sameRunPreset,
   WEB_MAX_RUN_PRESETS,
   type RunPresetRow,
 } from "./run-presets";
@@ -45,7 +44,7 @@ export interface RunPresetControls {
   readonly ready: (rowId: string) => boolean;
   /**
    * Re-checks the row and applies it as one change. Returns false when it was
-   * refused, blocked or is already current.
+   * refused, blocked or is already authored on the conversation.
    */
   readonly apply: (rowId: string) => boolean;
 }
@@ -224,6 +223,13 @@ export function useRunControls() {
   }, [agentProviders, ensureProviderCatalog, modelOptions, runPresets]);
 
   const isDraft = selectedThread === null;
+  const presetTarget = currentRunPreset(effectiveModel, effectiveEffort, context1M);
+  const presetTargetKey = presetTarget === undefined ? "" : JSON.stringify(presetTarget);
+  const targetProblem = selectedAgent === null || effectiveModel === ""
+    ? undefined : runPresetTargetProblem(selectedAgent, catalogByProvider ?? {}, effectiveModel);
+  // An unresolved window means the tuple is not known, so no row is marked
+  // current and it is not starrable: it could name the wrong star.
+  const resolvedTargetKey = targetProblem === undefined ? presetTargetKey : "";
   // One projection for the picker and `/model`. Recomputed at activation too:
   // a catalog page can expire between render and click.
   const projectPresets = useCallback(() => projectRunPresets({
@@ -231,26 +237,22 @@ export function useRunControls() {
     catalog: catalogByProvider ?? {},
     authored: runOverride ?? {},
     draft: isDraft,
+    ...(resolvedTargetKey === "" ? {} : { effective: JSON.parse(resolvedTargetKey) as RunPreset }),
     now: Date.now(),
     ttlMs: CATALOG_TTL_MS,
-  }), [catalogByProvider, isDraft, runOverride, selectedAgent]);
+  }), [catalogByProvider, isDraft, resolvedTargetKey, runOverride, selectedAgent]);
   const presetRows = useMemo(projectPresets, [projectPresets]);
-  const presetTarget = currentRunPreset(effectiveModel, effectiveEffort, context1M);
-  const presetTargetKey = presetTarget === undefined ? "" : JSON.stringify(presetTarget);
   // The same guards `/model` applies: a running turn owns its model, and a
   // manual compaction must finish before the next turn's settings move.
   const applyBlocked = selectedThread?.runState.status === "running" ? "Available after this response"
     : runningManualCompaction(selectedThread) ? "Available after compaction" : undefined;
-  const targetProblem = selectedAgent === null || effectiveModel === ""
-    ? undefined : runPresetTargetProblem(selectedAgent, catalogByProvider ?? {}, effectiveModel);
   const presets = useMemo<RunPresetControls | undefined>(() => {
     if (presetRows === undefined || selectedAgent === null || runPresets === undefined) return undefined;
     const sourceId = selectedAgent.sourceId;
     const target: RunPreset | undefined = presetTargetKey === "" ? undefined : JSON.parse(presetTargetKey) as RunPreset;
-    // An unresolved window means the tuple is not known, so it is neither
-    // reported as starred nor starrable: it could name the wrong star.
-    const starred = target !== undefined && targetProblem === undefined
-      && runPresets.some((preset) => sameRunPreset(preset, target));
+    // Starred exactly when a row is marked current: the header action never
+    // disappears without the row that removes the star being identified.
+    const starred = presetRows.some((row) => row.current);
     const starBlocked = starred ? undefined
       : target === undefined ? "Choose a model first"
         : targetProblem !== undefined ? targetProblem
@@ -283,7 +285,9 @@ export function useRunControls() {
       apply: (rowId) => {
         if (applyBlocked !== undefined || !ready(rowId)) return false;
         const row = projectPresets()?.find((candidate) => candidate.id === rowId);
-        if (row?.application === undefined || row.current) return false;
+        // Authored, not effective: a star matching only inherited values
+        // still writes them explicitly.
+        if (row?.application === undefined || row.authored) return false;
         return applyRunPreset(row.application);
       },
     };

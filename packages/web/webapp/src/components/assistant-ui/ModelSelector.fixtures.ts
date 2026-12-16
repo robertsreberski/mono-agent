@@ -30,7 +30,8 @@ const presetRow = (model: string, name: string, effort: string | null, context1M
   options: { readonly problem?: string; readonly current?: boolean } = {}): RunPresetRow => {
   const preset = { model, effort, context1M };
   const detail = `${runPresetEffortLabel(effort)} · ${runPresetWindowLabel(context1M)}`;
-  const row = { id: runPresetId(preset), preset, name, detail, label: `${name} · ${detail}`, current: options.current === true };
+  const current = options.current === true;
+  const row = { id: runPresetId(preset), preset, name, detail, label: `${name} · ${detail}`, current, authored: current };
   return options.problem !== undefined ? { ...row, problem: options.problem } : { ...row, application: { model, effort, context1M } };
 };
 
@@ -51,8 +52,14 @@ export const selectorPresetRows: readonly RunPresetRow[] = [
   presetRow("summit:fast", "Summit Fast", "minimal", false),
 ];
 
-/** The same stars when the selector shows settings none of them names. */
-export const unstarredPresetRows: readonly RunPresetRow[] = selectorPresetRows.map((row) => ({ ...row, current: false }));
+/**
+ * Eight stars none of which names the selector state (`selectorPresetState`):
+ * the current one is swapped for a distinct tuple, so Star current is honest.
+ */
+export const unstarredPresetRows: readonly RunPresetRow[] = [
+  presetRow("atlas:pro", "Atlas Pro", "high", true),
+  ...selectorPresetRows.slice(1),
+];
 
 /** Three stars with one degraded: the representative phone/desktop state. */
 export const fewSelectorPresetRows: readonly RunPresetRow[] = [

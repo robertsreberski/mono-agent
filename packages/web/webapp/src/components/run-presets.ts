@@ -50,8 +50,18 @@ export interface RunPresetRow {
   readonly name: string;
   readonly detail: string;
   readonly label: string;
-  /** The conversation's authored settings already equal this tuple. */
+  /**
+   * The conversation's EFFECTIVE settings equal this tuple, inherited or not:
+   * the row is marked current. The same match hides Star current, so the
+   * header never disappears without a marked row to remove the star from.
+   */
   readonly current: boolean;
+  /**
+   * The conversation's AUTHORED settings already equal this tuple, so applying
+   * it would change nothing. A row matching only inherited values is current
+   * but not authored: applying it still writes the fields explicitly.
+   */
+  readonly authored: boolean;
   /** Why it cannot be applied now; absent when `application` is present. */
   readonly problem?: string;
   readonly application?: RunPresetApplication;
@@ -107,6 +117,11 @@ export interface ProjectRunPresetsInput {
    * conversation absence already means "no override".
    */
   readonly draft?: boolean;
+  /**
+   * The conversation's effective tuple (`currentRunPreset`), only once it is
+   * resolved (`runPresetTargetProblem` found nothing). Marks the equal row current.
+   */
+  readonly effective?: RunPreset;
   readonly now: number;
   readonly ttlMs: number;
 }
@@ -115,7 +130,7 @@ export interface ProjectRunPresetsInput {
  * Every starred preset with its live verdict, in star order. `undefined` when
  * the server predates presets (the field is absent): hide stars entirely.
  */
-export function projectRunPresets({ agent, catalog, authored, draft = false, now, ttlMs }: ProjectRunPresetsInput): readonly RunPresetRow[] | undefined {
+export function projectRunPresets({ agent, catalog, authored, draft = false, effective, now, ttlMs }: ProjectRunPresetsInput): readonly RunPresetRow[] | undefined {
   if (agent === null || agent.runPresets === undefined) return undefined;
   return agent.runPresets.map((preset) => {
     const found = advertisement(agent, catalog, preset.model, now, ttlMs);
@@ -124,7 +139,8 @@ export function projectRunPresets({ agent, catalog, authored, draft = false, now
     const detail = `${runPresetEffortLabel(preset.effort)} · ${runPresetWindowLabel(preset.context1M)}`;
     const supports1M = (agent.modelOptions?.[preset.model] ?? catalogModel)?.supportsContext1M === true;
     const authoredContext = authored.context1M ?? null;
-    const current = authored.model === preset.model
+    const current = effective !== undefined && sameRunPreset(preset, effective);
+    const authoredMatch = authored.model === preset.model
       && (!draft || authored.effort !== undefined)
       && (authored.effort || null) === preset.effort
       && (supports1M ? authoredContext === preset.context1M : authoredContext === null && !preset.context1M);
@@ -136,7 +152,7 @@ export function projectRunPresets({ agent, catalog, authored, draft = false, now
     else if (preset.effort !== null && !effortLevelsForAgentModel(agent, preset.model, catalogModel).includes(preset.effort)) {
       problem = "Effort no longer offered";
     } else if (preset.context1M && !supports1M) problem = "1M no longer available";
-    const row = { id: runPresetId(preset), preset, name, detail, label: `${name} · ${detail}`, current };
+    const row = { id: runPresetId(preset), preset, name, detail, label: `${name} · ${detail}`, current, authored: authoredMatch };
     return problem !== undefined ? { ...row, problem } : {
       ...row,
       application: { model: preset.model, effort: preset.effort, context1M: supports1M ? preset.context1M : null },

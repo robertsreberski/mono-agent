@@ -1791,7 +1791,9 @@ offers to reset back to the agent default. It uses a searchable model picker wit
 current** saves the conversation's effective model, reasoning effort and context
 window for this agent, even when they are inherited. Once they are starred,
 that star is marked current and the action disappears; remove the star with
-its own **Remove** button. Up to 8 stars are kept per agent in the console's SQLite
+its own **Remove** button. The current mark follows the effective settings, so
+a star equal to inherited settings is marked too, and applying it sets those
+values on the conversation explicitly. Up to 8 stars are kept per agent in the console's SQLite
 database, so every device using this console sees the same list, in the order
 they were starred. Applying a star sets all three on the current conversation as
 one change, with the same **Undo** as `/model`; it never sends a message and

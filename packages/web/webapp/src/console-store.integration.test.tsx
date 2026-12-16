@@ -1527,9 +1527,9 @@ describe("ConsoleStoreProvider integration", () => {
       expect(store.current.runOverride).not.toHaveProperty("effort");
       const project = () => projectRunPresets({ agent: store.current.selectedAgent, catalog: store.current.catalogByProvider,
         authored: store.current.runOverride, draft: store.current.selectedThread === null, now: Date.now(), ttlMs: 60_000 })![0]!;
-      expect(project().current).toBe(false);
+      expect(project().authored).toBe(false);
       act(() => { expect(store.current.applyRunPreset(project().application!)).toBe(true); });
-      expect(project().current).toBe(true);
+      expect(project().authored).toBe(true);
       vi.mocked(api.createThread).mockResolvedValue(thread("created-null-effort", "alpha", { runModel: steady }));
       await act(async () => { await store.current.createThread(); });
       expect(api.createThread).toHaveBeenLastCalledWith("alpha", { model: steady, effort: null }, expect.any(AbortSignal), undefined);
@@ -1582,6 +1582,35 @@ describe("ConsoleStoreProvider integration", () => {
       await waitFor(() => expect(current?.loading).toBe(false));
       expect(current?.selectedAgent?.runPresets).toEqual([swift]);
     });
+
+    for (const [label, staleAgents] of [["an older list without it", ["alpha"]], ["an empty older list", []]] as const) {
+      it(`keeps an agent selected from the newer list when a stale bootstrap carries ${label}`, async () => {
+        localStorage.setItem(SELECTED_AGENT_STORAGE_KEY, "alpha");
+        let releaseInitial!: (value: ReturnType<typeof bootstrap>) => void;
+        const beta = agent("beta", { status: "online" });
+        vi.mocked(api.bootstrap)
+          .mockImplementationOnce(() => new Promise((resolve) => { releaseInitial = resolve; }))
+          .mockResolvedValue(bootstrap([presetAgent(), beta], []));
+        let current: Store | undefined;
+        render(<ConsoleStoreProvider><StoreProbe onChange={(store) => { current = store; }} /></ConsoleStoreProvider>);
+        await waitFor(() => expect(FakeEventSource.latest).toBeDefined());
+        // A newly connected agent arrives through an event-driven read.
+        act(() => FakeEventSource.latest?.emit("agents.changed", {
+          id: "event-membership", version: 1, type: "agents.changed", at: "2026-08-14T08:00:00.000Z",
+        }));
+        await waitFor(() => expect(current?.agents.map((item) => item.sourceId)).toEqual(["alpha", "beta"]), { timeout: 3_000 });
+        act(() => current!.selectAgent("beta"));
+        await waitFor(() => expect(current?.selectedAgentId).toBe("beta"));
+        // The mount read, issued first, answers last with the old membership.
+        await act(async () => {
+          releaseInitial(bootstrap(staleAgents.map((id) => id === "alpha" ? presetAgent() : agent(id)), []));
+        });
+        await waitFor(() => expect(current?.loading).toBe(false));
+        expect(current?.agents.map((item) => item.sourceId)).toEqual(["alpha", "beta"]);
+        expect(current?.selectedAgentId).toBe("beta");
+        expect(localStorage.getItem(SELECTED_AGENT_STORAGE_KEY)).toBe("beta");
+      });
+    }
 
     it("stars through the server and reconciles with another device on agents.changed", async () => {
       const swift = { model: ref, effort: "high", context1M: true };

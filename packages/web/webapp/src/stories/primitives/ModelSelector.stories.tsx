@@ -51,4 +51,4 @@ export const StarredDegraded: Story = { ...DenseCatalog, args: { ...DenseCatalog
 /** Three stars, one whose model went away, one matching the current settings. */
 export const StarredFew: Story = { ...DenseCatalog, args: { ...DenseCatalog.args!, ...selectorPresetState, presets: selectorPresets({ rows: fewSelectorPresetRows }) } };
 /** At the cap with the current settings unstarred: the action explains itself. */
-export const StarredAtCap: Story = { ...DenseCatalog, args: { ...DenseCatalog.args!, presets: selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "8 of 8 starred · remove one first" }) } };
+export const StarredAtCap: Story = { ...DenseCatalog, args: { ...DenseCatalog.args!, ...selectorPresetState, presets: selectorPresets({ rows: unstarredPresetRows, starred: false, starBlocked: "8 of 8 starred · remove one first" }) } };
