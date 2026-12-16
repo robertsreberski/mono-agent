@@ -1,7 +1,7 @@
 // Antigravity CLI subagents through the real host: configured run, instance
 // registry, process jobs with owned processes, and the Agent/AgentManage tools,
 // against a deterministic fake `agy` executable. Fictional data only.
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,7 +11,7 @@ import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
 
 import { buildSubagentsOptions } from "../composition/configured-subagents.js";
-import { antigravityArgs, antigravityBindingPath, decomposeAntigravityUsage } from "../subagents/antigravity-cli.js";
+import { antigravityArgs, antigravityBindingPath, decomposeAntigravityUsage, runAntigravityCli } from "../subagents/antigravity-cli.js";
 import { createSubagentInstanceRegistry } from "../subagents/subagent-instances.js";
 import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
 import { openProcessJobsService, type ProcessJobsServiceHandle } from "../process-jobs/process-jobs-service.js";
@@ -72,8 +72,12 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
   };
   const calls = async () => (await readFile(resolve(bin, "calls.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  const scenario = async (next: Scenario | Scenario[]) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); await rm(resolve(bin, "totals.json"), { force: true }); };
-  return { root, work, bin, agy, config, env, service, instances, events, tools, calls, scenario, retired, rebuild: (next: Record<string, unknown>) =>
+  const starts = async () => (await readFile(resolve(bin, "starts.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  /** What the CLI received on stdin in its nth start; "" when the task never left the host. */
+  const received = async (call: number) => await readFile(resolve(bin, `stdin-${call}.txt`), "utf8").catch(() => "");
+  const scenario = async (next: Scenario | Scenario[]) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); await rm(resolve(bin, "totals.json"), { force: true });
+    for (const name of await readdir(bin)) if (name.startsWith("stdin-")) await rm(resolve(bin, name), { force: true }); };
+  return { root, work, bin, agy, config, env, service, instances, events, tools, calls, starts, received, scenario, retired, rebuild: (next: Record<string, unknown>) =>
     (buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: root, json: { ...json, subagents: { ...json.subagents, ...next } } as never }), { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> }).subagents };
 }
 
@@ -91,7 +95,9 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(result.content[0].text).toContain("Antigravity CLI");
     expect(result.content[0].text).toContain("cost estimated from Antigravity CLI token counts at google:gemini-2.5-flash rates (not a bill)");
     const [call] = await f.calls();
-    expect(call.argv).toEqual(antigravityArgs({ model: "example-model-1", mode: "accept-edits" }, "high", undefined));
+    const seconds = (argv: readonly string[]) => argv.map((arg) => /^\d+s$/u.test(arg) ? "<limit>" : arg);
+    expect(seconds(call.argv)).toEqual(seconds(antigravityArgs({ model: "example-model-1", mode: "accept-edits" }, "high", undefined, 60_000)));
+    expect(Number(call.argv[call.argv.indexOf("--print-timeout") + 1].slice(0, -1))).toBeGreaterThan(0);
     expect(call.argv.join(" ")).not.toMatch(/Summarize|dangerously|--continue|-c |remote|add-dir/u);
     expect(call.cwd).toBe(await import("node:fs/promises").then((fs) => fs.realpath(f.work)));
     // The OS may add its own process variables (macOS: __CF_USER_TEXT_ENCODING); nothing else passes.
@@ -139,8 +145,8 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect((await f.calls()).at(-1).argv).not.toContain("--conversation");
   });
 
-  it("reports lost continuity when Antigravity answers in a different conversation", async () => {
-    const f = await setup({ scenario: [{}, { conversationId: "conv-9999-other" }] });
+  it("reports lost continuity and sends nothing when Antigravity resumes a different conversation", async () => {
+    const f = await setup({ scenario: [{}, { initConversationId: "conv-9999-other" }] });
     const { agent, manage } = f.tools();
     await agent.execute("c1", { name: "builder", prompt: "Start.", persist: true, id: "lost-1" });
     const second = await manage.execute("c2", { id: "lost-1", message: "Continue." });
@@ -148,7 +154,37 @@ describe("Antigravity CLI subagents through the real host", () => {
     // Seen at init: stopped before the other conversation could do anything.
     expect(second.content[0].text).toContain("session_continuity_lost");
     expect(second.content[0].text).toContain("resumed a different conversation");
+    expect(await f.received(2)).toBe("");
     expect((await f.instances.get("lost-1"))?.recovery).toMatchObject({ continuity: "lost" });
+  });
+
+  it("uses nothing from steps or a result in another conversation than the one init proved", async () => {
+    const f = await setup({ scenario: { conversationId: "conv-9999-other", steps: [{ id: "x", name: "view_file" }] } });
+    const result = await f.tools().agent.execute("f1", { name: "builder", prompt: "Go.", persist: true, id: "fence-1" });
+    expect(result.details.subagent.status).toBe("failed");
+    expect(result.content[0].text).toContain("different conversation than the one it started");
+    expect(result.content[0].text).not.toContain("Fictional answer.");
+    expect(f.events.filter((event) => event.phase === "agent_completed").at(-1).subagent).not.toHaveProperty("usage");
+    expect(f.events.some((event) => JSON.stringify(event).includes("view_file"))).toBe(false);
+    expect((await f.instances.get("fence-1"))?.recovery).toMatchObject({ continuity: "unknown" });
+    // A result naming another conversation keeps the fenced steps' spend as a floor but none of its prose.
+    await f.scenario({ resultConversationId: "conv-9999-other" });
+    const foreign = await f.tools().agent.execute("f2", { name: "builder", prompt: "Go." });
+    expect(foreign.content[0].text).not.toContain("Fictional answer.");
+    expect(f.events.filter((event) => event.phase === "agent_completed").at(-1).subagent).toMatchObject({ costUsd: null, knownCostUsd: expect.any(Number) });
+  });
+
+  it("certifies only a successful result with a clean exit, and keeps a follow-up's own conversation unproven otherwise", async () => {
+    const f = await setup({ scenario: [{ exitCode: 1 }, {}, { status: "INTERRUPTED", response: "" }] });
+    const { agent, manage } = f.tools();
+    const dirty = await agent.execute("x1", { name: "builder", prompt: "Start.", persist: true, id: "exit-1" });
+    expect(dirty.details.subagent.status).toBe("failed");
+    expect(dirty.content[0].text).toContain("reported success but exited with code 1");
+    expect((await f.instances.get("exit-1"))?.recovery).toMatchObject({ continuity: "unknown" });
+    await agent.execute("x2", { name: "builder", prompt: "Start.", persist: true, id: "exit-2" });
+    const interrupted = await manage.execute("x3", { id: "exit-2", message: "Continue." });
+    expect(interrupted.details.subagent.status).toBe("failed");
+    expect((await f.instances.get("exit-2"))?.recovery).toMatchObject({ continuity: "unknown" });
   });
 
   it("never claims retained continuity for an unbound first failure or interrupted work", async () => {
@@ -181,6 +217,19 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect((await f.calls())).toHaveLength(2);
     const closed = await f.tools(native).manage.execute("c3", { id: "drift-1", close: true });
     expect(closed.content[0].text).toContain("closed");
+    // Instructions and the time per run are part of what the conversation was started with.
+    for (const [id, next] of [["drift-3", { prompt: "You are a different fictional builder." }], ["drift-4", { timeoutMs: 120_000 }]] as const) {
+      await f.tools().agent.execute(`${id}a`, { name: "builder", prompt: "Start.", persist: true, id });
+      const changed = await f.tools(f.rebuild({ definitions: [{ ...profile, ...next }] })).manage.execute(`${id}b`, { id, message: "Continue." });
+      expect(changed.content[0].text).toContain("changed since this subagent started");
+    }
+    // A replaced executable is not the CLI this conversation started with.
+    await f.tools().agent.execute("c5", { name: "builder", prompt: "Start.", persist: true, id: "drift-5" });
+    const runs = (await f.starts()).length;
+    await writeFile(f.agy, `${await readFile(f.agy, "utf8")}\n// fictional update\n`);
+    const replaced = await f.tools().manage.execute("c6", { id: "drift-5", message: "Continue." });
+    expect(replaced.content[0].text).toContain("was updated or replaced since this instance started");
+    expect(await f.starts()).toHaveLength(runs);
   });
 
   it("keeps the working folder inside the operator's roots and outside private state", async () => {
@@ -196,6 +245,23 @@ describe("Antigravity CLI subagents through the real host", () => {
     const ok = await agent.execute("w-ok", { name: "builder", prompt: "Go.", workdir: inside });
     expect(ok.details.subagent.status).toBe("ok");
     expect((await f.calls()).map((call) => call.cwd)).toHaveLength(1);
+    // Private state inside or around the folder refuses it, with or without a sandbox.
+    const state = resolve(f.work, ".mono-agent"); await mkdir(resolve(state, "sessions"), { recursive: true });
+    for (const workdir of [f.work, state, resolve(state, "sessions")]) {
+      const refused = await agent.execute(`p-${workdir}`, { name: "builder", prompt: "Go.", workdir });
+      expect(refused.content[0].text).toContain("overlaps this agent's private state");
+    }
+    const sessions = resolve(inside, "history");
+    const withSessions = buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: f.root, json: { runtime: { model: "openai-codex:gpt-5.5", workspace: f.work, session: { root: sessions } },
+      context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(f.root, "artifacts") },
+      subagents: { enabled: true, antigravity: { command: f.agy, roots: [f.work] }, definitions: [profile] } } as never }),
+    { runtime: {} as never, baseModel: f.config.runtime.model, env: f.env, privateRoots: async () => [resolve(inside, "jobs-state")] }) as { subagents: Record<string, unknown> };
+    for (const workdir of [inside, resolve(inside, "jobs-state")]) {
+      await mkdir(workdir, { recursive: true });
+      const refused = await f.tools(withSessions.subagents).agent.execute(`s-${workdir}`, { name: "builder", prompt: "Go.", workdir });
+      expect(refused.content[0].text).toContain("overlaps this agent's private state");
+    }
+    expect((await f.starts())).toHaveLength(1);
     await expect(agent.execute("w-native", { name: "native", prompt: "Go.", workdir: inside })).rejects.toThrow(/only applies to an Antigravity CLI profile/u);
   });
 
@@ -264,11 +330,46 @@ describe("Antigravity usage evidence", () => {
     expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
   });
 
-  it("prices a whole run on a linear tariff when step usage does not add up to the result", async () => {
+  it("counts step usage that disagrees with the result as a known floor, and prices a lone result as a whole run", async () => {
     const f = await setup({ scenario: { stepUsage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 15 } } });
-    await f.tools().agent.execute("u2", { name: "builder", prompt: "Go." });
+    const disagreed = await f.tools().agent.execute("u2", { name: "builder", prompt: "Go." });
+    expect(disagreed.content[0].text).toContain("known minimum");
+    expect(completedOf(f).subagent).toMatchObject({ usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 }, costUsd: null, knownCostUsd: expect.any(Number) });
+    await f.scenario({ noStepUsage: true });
+    await f.tools().agent.execute("u2b", { name: "builder", prompt: "Go." });
     expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
     expect(completedOf(f).subagent.costUsd).toBeGreaterThan(0);
+  });
+
+  it("never drops settled requests or reuses a stale baseline across follow-ups", async () => {
+    const turn = (input: number) => ({ input_tokens: input, output_tokens: 10, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: input + 10 });
+    // A: result without usage. B: steps only. C: a normal turn. D: a total that contradicts its own positive steps.
+    const f = await setup({ scenario: [{ usage: turn(100), resultUsage: null }, { usage: turn(200), resultUsage: null }, { usage: turn(300) }, { usage: turn(400), resultUsage: turn(0) }, { usage: turn(500) }] });
+    const { agent, manage } = f.tools();
+    await agent.execute("b1", { name: "builder", prompt: "Start.", persist: true, id: "base-1" });
+    for (const [index, message] of ["B", "C", "D", "E"].entries()) {
+      const result = await manage.execute(`b${index + 2}`, { id: "base-1", message });
+      expect(result.details.subagent.status).toBe("ok");
+    }
+    const inputs = f.events.filter((event) => event.phase === "agent_completed").map((event) => event.subagent.usage?.input);
+    // Each turn counts exactly its own requests: no baseline existed for C or E, and D's zero total never wins.
+    expect(inputs).toEqual([100, 200, 300, 400, 500]);
+    expect((await f.instances.get("base-1"))?.usage.input).toBe(1_500);
+    const binding = JSON.parse(await readFile(antigravityBindingPath((await f.instances.get("base-1"))!.sessionId, (await f.instances.get("base-1"))!.sessionsRoot), "utf8"));
+    // D's backwards total was not kept as a baseline; E's own total is the next one.
+    expect(binding.lastUsage).toMatchObject({ input: 1_500 });
+  });
+
+  it("prices verified Antigravity model IDs at their catalog model without operator rates", async () => {
+    const f = await setup({ profile: { antigravityModel: "gemini-4-hydrogen-low", antigravityRates: undefined } });
+    const result = await f.tools().agent.execute("h1", { name: "builder", prompt: "Go." });
+    expect(result.details.subagent).toMatchObject({ status: "ok", pricedAs: "google:gemini-4-hydrogen" });
+    expect(completedOf(f).subagent.costUsd).toBeCloseTo((1000 * 1.5 + 300 * 7.5 + 400 * 0.075) / 1_000_000, 12);
+    // Only the exact verified IDs: a near miss stays unpriced.
+    await f.scenario({});
+    const near = await f.tools(f.rebuild({ definitions: [{ ...profile, antigravityModel: "gemini-4-hydrogen-lowest", antigravityRates: undefined }] })).agent.execute("h2", { name: "builder", prompt: "Go." });
+    expect(near.details.subagent).not.toHaveProperty("pricedAs");
+    expect(completedOf(f).subagent.costUsd).toBeNull();
   });
 
   it("keeps the spend of a failed run that still reported usage", async () => {
@@ -287,19 +388,68 @@ describe("Antigravity usage evidence", () => {
     expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
   });
 
-  it("stops at init when the CLI is not in the pinned permission mode or resumed another conversation", async () => {
-    const f = await setup({ scenario: { permissionMode: "auto", delayMs: 0 }, profile: { antigravityMode: "default" } });
-    const wrong = await f.tools().agent.execute("u5", { name: "builder", prompt: "Go." });
-    expect(wrong.content[0].text).toContain("pinned request-review permission mode");
-    await f.scenario({ initModel: "example-other-model" });
-    const fallback = await f.tools().agent.execute("u5b", { name: "builder", prompt: "Go." });
-    expect(fallback.content[0].text).toContain("did not start on the pinned model");
-    await f.scenario([{}, { conversationId: "conv-9999-other" }]);
-    const { agent, manage } = f.tools();
-    await agent.execute("u6", { name: "builder", prompt: "Start.", persist: true, id: "resume-1" });
-    const other = await manage.execute("u7", { id: "resume-1", message: "Continue." });
-    expect(other.content[0].text).toContain("resumed a different conversation");
-    expect((await f.instances.get("resume-1"))?.recovery).toMatchObject({ continuity: "lost" });
+  it("stops at init, before sending the task, unless the CLI proves the pinned model and request-review in every mode", async () => {
+    const f = await setup();
+    const cases = [
+      [{ permissionMode: "auto" }, "default", "request-review permission mode"],
+      [{ permissionMode: "auto" }, "plan", "request-review permission mode"],
+      [{}, "accept-edits", undefined],
+      [{ initModel: "example-other-model" }, "accept-edits", "pinned model"],
+      [{ initModel: null }, "accept-edits", "pinned model"],
+    ] as const;
+    for (const [index, [scenario, mode, refusal]] of cases.entries()) {
+      await f.scenario(scenario);
+      const result = await f.tools(f.rebuild({ definitions: [{ ...profile, antigravityMode: mode }] })).agent.execute(`i${index}`, { name: "builder", prompt: "Fictional secret task." });
+      const sent = await f.received(1);
+      if (refusal === undefined) { expect(result.details.subagent.status).toBe("ok"); expect(sent).toContain("Fictional secret task."); continue; }
+      expect(result.content[0].text).toContain(refusal);
+      expect(result.content[0].text).toContain("before it received the task");
+      expect(sent).toBe("");
+    }
+  });
+});
+
+describe("Antigravity CLI handshake", () => {
+  const request = (f: Awaited<ReturnType<typeof setup>>, abortSignal: AbortSignal) => ({
+    definition: { name: "builder", effort: "high", antigravity: { model: "example-model-1", mode: "accept-edits" as const } },
+    systemPrompt: profile.prompt, prompt: "Fictional secret task.", cwd: f.work, abortSignal, onEvent: () => undefined });
+  const deps = (f: Awaited<ReturnType<typeof setup>>, initTimeoutMs?: number) => ({ config: f.config, env: f.env, privateRoots: async () => [],
+    current: { systemPrompt: profile.prompt, effort: "high", antigravity: { model: "example-model-1", mode: "accept-edits" as const } },
+    ...(initTimeoutMs === undefined ? {} : { initTimeoutMs }) });
+
+  it("stops a CLI that never reports init within the bound and sends it nothing", async () => {
+    const f = await setup({ scenario: { noInit: true } });
+    const started = Date.now();
+    const result = await runAntigravityCli(request(f, new AbortController().signal), deps(f, 300));
+    expect(result.error).toContain("before it received the task");
+    expect(Date.now() - started).toBeLessThan(8_000);
+    expect(await f.received(1)).toBe("");
+  });
+
+  it("never sends the task after a stop that arrives before init", async () => {
+    const f = await setup({ scenario: { initDelayMs: 1_000 } });
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 100);
+    const result = await runAntigravityCli(request(f, abort.signal), deps(f));
+    expect(result.cancelled).toBe(true);
+    expect(await f.received(1)).toBe("");
+    // Already stopped: the gate never starts the CLI at all.
+    const stopped = new AbortController(); stopped.abort();
+    const before = (await f.starts()).length;
+    expect((await runAntigravityCli(request(f, stopped.signal), deps(f))).cancelled).toBe(true);
+    expect(await f.starts()).toHaveLength(before);
+  });
+
+  it("refuses a sandbox runner that puts the CLI in a process group it cannot stop, before anything runs", async () => {
+    const f = await setup();
+    const cleanup = vi.fn(async () => undefined);
+    const engine = { id: "srt", isAvailable: async () => true,
+      prepareCommand: async (spec: { command: string; args?: readonly string[]; cwd?: string; env?: Record<string, string> }) =>
+        ({ ...spec, args: spec.args ?? [], cwd: spec.cwd ?? f.work, sandboxed: true, separateProcessGroup: true as const, cleanup }) };
+    const result = await runAntigravityCli({ ...request(f, new AbortController().signal), sandboxPolicy: createSandboxPolicy({ root: f.work }), sandboxEngine: engine }, deps(f));
+    expect(result.error).toContain("could not be reliably stopped; nothing ran");
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(await f.starts()).toHaveLength(0);
   });
 });
 

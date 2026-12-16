@@ -60,6 +60,12 @@ export interface PreparedSandboxCommand extends SandboxCommandSpec {
   /** Keep host socket storage until an already-spawned transient child closes. */
   readonly bindSandboxSocketLifetime?: (closed: Promise<void>) => void;
   readonly cleanup?: () => Promise<void>;
+  /**
+   * The payload runs in a process group of its own under the launched
+   * wrapper: signalling or waiting on the launched process group does not
+   * reach it, so the wrapper's exit does not prove the payload is gone.
+   */
+  readonly separateProcessGroup?: true;
 }
 
 

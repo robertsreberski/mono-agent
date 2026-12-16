@@ -81,6 +81,8 @@ export type ProcessJobProcessHandle = {
   readonly completion: Promise<ProcessJobProcessResult>;
   readonly release: () => Promise<void>;
   readonly cancel: () => void;
+  /** With deferred input only: write once and end the target's stdin; false when it can no longer be sent. */
+  readonly finishInput?: (data?: string) => boolean;
 };
 
 export type ProcessJobStartRequest = {

@@ -101,7 +101,7 @@ import {
   mergeStaticRuntimeOptions,
 } from "./configured-runtime-options.js";
 import { configuredMemoryForHarness, createConfiguredMemoryInternal } from "./configured-memory.js";
-import { buildSubagentsOptions, createSubagentsRuntimeExtension, createConfiguredSubagentRegistry, bindConfiguredManagedSubagents } from "./configured-subagents.js";
+import { buildSubagentsOptions, createSubagentsRuntimeExtension, createConfiguredSubagentRegistry, bindConfiguredManagedSubagents, antigravityHostPrivateRoots } from "./configured-subagents.js";
 import { expectedSessionModel, sessionRuntimeSelection } from "./configured-session-model.js";
 import { createConfiguredAgentRuntimeForApp } from "./configured-runtime.js";
 import { configuredRoutesOnlyPiNative } from "./configured-runtime-routes.js";
@@ -266,7 +266,8 @@ async function createConfiguredConversationHarnessInternal(
           ? {}
           : { onUnavailable: options.onMemoryRememberUnavailable }),
       });
-  const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(runtimeForModel === undefined ? {} : { runtimeForModel }) };
+  const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(runtimeForModel === undefined ? {} : { runtimeForModel }),
+    privateRoots: antigravityHostPrivateRoots(config, agentRoot) };
   const instanceRegistry = createConfiguredSubagentRegistry({
     config, runtime, agentRoot, processJobsRegistry, processJobs: internalHooks.processJobs,
     harnessSandboxPolicy, clearSessionsBoundaryOptions, sandboxEngine,

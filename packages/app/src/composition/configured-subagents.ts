@@ -1,6 +1,7 @@
 import { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
 import { configProviderOptions } from "./configured-runtime-options.js";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { composeHostTurnEnvelope, formatHostCapabilities, HOST_TURN_CONTEXT_GUIDANCE, renderSkillIndexSection } from "@mono-agent/conversation";
 import type { ConversationHarnessOptions, LiveInputMailbox, SkillIndexSummary } from "@mono-agent/conversation";
@@ -120,6 +121,7 @@ interface SubagentRunRequest {
     readonly mcpServers?: Record<string, unknown>;
     readonly mcpServerNames?: readonly string[];
     readonly antigravity?: NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number]["antigravity"];
+    readonly timeoutMs?: number;
   };
   readonly maxTurns: number;
   readonly depth: number;
@@ -159,6 +161,31 @@ function childRuntimeSupportsSkills(
   }
 }
 
+/**
+ * Host state an Antigravity CLI working folder may neither sit in nor contain:
+ * the CLI reads its whole working folder, whether or not a sandbox is on.
+ */
+function antigravityPrivateRoots(config: MonoAgentConfig): string[] {
+  // Configured stores count whether or not they exist yet; the conventional state folder only once it does.
+  return [subagentInstancesRoot(config), config.artifacts.dir, config.traceability.registryDir,
+    ...existing([resolve(config.runtime.workspace, ".mono-agent")]),
+    ...(config.runtime.session.root === undefined ? [] : [config.runtime.session.root]),
+    ...(config.memory?.path === undefined ? [] : [config.memory.path]),
+    ...(config.providers?.piAuthPath === undefined ? [] : [config.providers.piAuthPath])];
+}
+
+const existing = (paths: readonly string[]) => paths.filter((path) => existsSync(path));
+
+/** The agent folder's own state and registered process-job stores, attested at each call. */
+export function antigravityHostPrivateRoots(config: MonoAgentConfig, agentRoot: string): () => Promise<readonly string[]> {
+  return async () => {
+    const loaded = await loadProcessJobsRootRegistryProtection(agentRoot, config.runtime.workspace);
+    if (loaded.kind === "failed") throw new Error("Process-job state roots are unavailable.");
+    const current = await attestProcessJobsRootRegistrySnapshot(loaded, config.runtime.workspace);
+    return [...processJobsProtectionPolicyRoots(current), ...existing([resolve(agentRoot, ".mono-agent"), resolve(agentRoot, ".env")])];
+  };
+}
+
 /** Inline prompt, or the contents of promptPath; the loader guarantees exactly one. */
 function resolveSubagentPrompt(definition: { readonly prompt?: string; readonly promptPath?: string }): string {
   if (definition.prompt !== undefined) {
@@ -183,6 +210,8 @@ export function buildSubagentsOptions(
     readonly env?: NodeJS.ProcessEnv;
     readonly baseModel: RuntimeModelReference;
     readonly runtimeForModel?: ConversationHarnessOptions["runtimeForModel"];
+    /** Further host-private roots resolved at each Antigravity CLI launch (registered process-job state). */
+    readonly privateRoots?: () => Promise<readonly string[]>;
   },
   scope?: { conversationId: string; runId: string; instances: InstanceRegistryHandle },
   /**
@@ -239,8 +268,12 @@ export function buildSubagentsOptions(
     // The one branch point: an Antigravity CLI profile runs the official CLI
     // through the same instance, job and accounting lifecycle.
     if (request.definition.antigravity !== undefined) {
-      return await runAntigravityCli({ ...request, definition: { name: request.definition.name, ...(request.definition.effort === undefined ? {} : { effort: request.definition.effort }), antigravity: request.definition.antigravity } },
-        { config, privateRoots: [subagentInstancesRoot(config), config.artifacts.dir], ...(deps.env === undefined ? {} : { env: deps.env }) }) as unknown as RuntimeResult;
+      const current = definitions.find((definition) => definition.name === request.definition.name);
+      return await runAntigravityCli({ ...request, definition: { name: request.definition.name, ...(request.definition.effort === undefined ? {} : { effort: request.definition.effort }),
+        ...(request.definition.timeoutMs === undefined ? {} : { timeoutMs: request.definition.timeoutMs }), antigravity: request.definition.antigravity } },
+      { config, current: current === undefined ? undefined : { systemPrompt: current.systemPrompt, ...(current.effort === undefined ? {} : { effort: current.effort }),
+        ...(current.timeoutMs === undefined ? {} : { timeoutMs: current.timeoutMs }), ...("antigravity" in current && current.antigravity !== undefined ? { antigravity: current.antigravity } : {}) },
+      privateRoots: async () => [...antigravityPrivateRoots(config), ...(await deps.privateRoots?.() ?? [])], ...(deps.env === undefined ? {} : { env: deps.env }) }) as unknown as RuntimeResult;
     }
     // A profile model must go through `runtimeForModel`: the router overrides
     // `options.model` per chain entry, so handing a different model to the

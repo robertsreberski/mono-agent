@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, realpath, rm, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -5,7 +6,7 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { MonoAgentConfig, MonoAgentSubagentConfig } from "@mono-agent/config";
 import { aggregateBilling, exactCatalogRatesReference } from "@mono-agent/turn/host";
 import { prepareSandboxedCommand } from "@mono-agent/turn/host/sandbox";
-import type { OwnedForegroundProcesses, ProcessJobProcessResult, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
+import type { OwnedForegroundProcesses, ProcessJobProcessHandle, ProcessJobProcessResult, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 import { startPreparedProcess } from "@mono-agent/turn/tools";
 
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
@@ -14,10 +15,12 @@ import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJs
 /**
  * One child turn through the official, unmodified Antigravity CLI in headless
  * mode. The operator chose this route for a saved profile; this module only
- * launches `agy` with a fixed argument list, a minimal environment, the
- * child's inherited sandbox and the prompt on stdin, then reads its bounded
- * NDJSON stream. It never reads Antigravity credentials, never retries, and
- * never falls back to the built-in runtime or to `--continue`.
+ * launches `agy` with a fixed argument list, a minimal environment and the
+ * child's inherited sandbox, waits for its `init` event to prove the pinned
+ * model, the request-review permission mode and the conversation, and only
+ * then sends the task on stdin. It reads the bounded NDJSON stream fenced to
+ * that conversation. It never reads Antigravity credentials, never retries,
+ * and never falls back to the built-in runtime or to `--continue`.
  *
  * Persistent instances bind their Antigravity conversation in an owner-only
  * file beside the instance's own durable session, so the instance registry,
@@ -25,23 +28,34 @@ import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJs
  */
 
 const ANTIGRAVITY_LABEL = "Antigravity CLI";
-
-
 const ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"] as const;
 const LINE_MAX_BYTES = 256 * 1024;
 const STDOUT_MAX_BYTES = 8 * 1024 * 1024;
 const PROMPT_MAX_BYTES = 1024 * 1024;
 const ERROR_MAX_CHARS = 300;
 const BINDING_MAX_BYTES = 16 * 1024;
+/** agy 1.5.x reports `init` within a few seconds of starting, before it reads any input. */
+const INIT_TIMEOUT_MS = 30_000;
 const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/u;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
+const PERMISSION_MODE = "request-review";
 const STATUSES = ["SUCCESS", "ERROR", "CANCELED", "INTERRUPTED", "INVALID", "WAITING", "RUNNING"] as const;
 type Status = typeof STATUSES[number];
+
+/**
+ * agy model IDs that carry their effort in the name, each verified against
+ * agy 1.5.32 `agy models`, priced at the one catalog model they run. Exact
+ * IDs only: no prefix or suffix matching.
+ */
+const VERIFIED_RATES: ReadonlyMap<string, string> = new Map(
+  ["low", "medium", "high", "xhigh"].map((effort) => [`gemini-4-hydrogen-${effort}`, "google:gemini-4-hydrogen"]),
+);
 
 type AntigravityDefinition = NonNullable<MonoAgentSubagentConfig["antigravity"]>;
 
 export interface AntigravityRunRequest {
-  readonly definition: { readonly name: string; readonly effort?: string; readonly antigravity: AntigravityDefinition };
+  readonly definition: { readonly name: string; readonly effort?: string; readonly timeoutMs?: number; readonly antigravity: AntigravityDefinition };
   readonly systemPrompt: string;
   readonly prompt: string;
   readonly instance?: { readonly id: string; readonly sessionId: string; readonly sessionsRoot: string; readonly incarnation?: string; readonly turns?: number };
@@ -60,10 +74,14 @@ export interface AntigravityRunRequest {
 
 export interface AntigravityRunDeps {
   readonly config: MonoAgentConfig;
-  /** Host roots no child may work in (registry, job state, agent artifacts). */
-  readonly privateRoots: readonly string[];
+  /** The profile as the configuration running now defines it; undefined when it is gone or no longer enabled. */
+  readonly current: { readonly systemPrompt: string; readonly effort?: string; readonly timeoutMs?: number; readonly antigravity?: AntigravityDefinition } | undefined;
+  /** Host state no child may work in or contain (registry, job and session stores, artifacts, credentials). */
+  readonly privateRoots: () => Promise<readonly string[]>;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
+  /** Tests only: how long `init` may take. */
+  readonly initTimeoutMs?: number;
 }
 
 /** The shape the Agent tool's collector and classifier already read. */
@@ -78,15 +96,23 @@ export interface AntigravityRunResult {
   readonly subagentContinuity?: { readonly turnToken: string; readonly state: "retained" | "unknown" | "lost" };
 }
 
+type BoundProfile = AntigravityDefinition & { readonly effort?: string; readonly timeoutMs?: number; readonly instructions: string };
+
 interface Binding {
   readonly schema: "mono-agent.antigravity-binding.v1";
   readonly instanceId: string;
   readonly incarnation: string;
   readonly conversationId: string;
   readonly cwd: string;
-  readonly profile: AntigravityDefinition & { readonly effort?: string };
+  readonly profile: BoundProfile;
+  /** The exact `agy` file this conversation started with. */
+  readonly executable: { readonly path: string; readonly identity: string };
+  /**
+   * The conversation's cumulative usage as of the last settled result. Removed
+   * before every further turn and written back only from that turn's own
+   * result, so a missing or interrupted result never leaves a stale baseline.
+   */
   readonly lastUsage?: RawUsage;
-  readonly lastNumTurns?: number;
 }
 
 interface RawUsage { readonly input: number; readonly output: number; readonly cacheRead?: number; readonly thinking?: number; readonly total?: number }
@@ -102,16 +128,23 @@ export async function retireAntigravityBinding(sessionId: string, sessionsRoot: 
   await rm(antigravityBindingPath(sessionId, sessionsRoot), { force: true });
 }
 
+/** The rates that price a profile's usage: the operator's, a verified agy model ID, else an exact unambiguous catalog match. */
+export function antigravityRatesReference(profile: AntigravityDefinition): string | undefined {
+  if (profile.rates !== undefined) return profile.rates.reference;
+  if (profile.model === undefined) return undefined;
+  return VERIFIED_RATES.get(profile.model) ?? exactCatalogRatesReference(profile.model);
+}
+
 /** Fixed session settings: only top-level keys, never the operator's own permission rules. */
 function antigravitySessionSettings(mode: AntigravityDefinition["mode"]): string {
-  return JSON.stringify({ agentMode: mode === "default" ? "" : mode, toolPermission: "request-review", allowNonWorkspaceAccess: false, enableTerminalSandbox: true });
+  return JSON.stringify({ agentMode: mode === "default" ? "" : mode, toolPermission: PERMISSION_MODE, allowNonWorkspaceAccess: false, enableTerminalSandbox: true });
 }
 
 /** The complete argv after the executable. No operator or model text reaches it except validated IDs. */
-export function antigravityArgs(profile: AntigravityDefinition, effort: string | undefined, conversationId: string | undefined): string[] {
+export function antigravityArgs(profile: AntigravityDefinition, effort: string | undefined, conversationId: string | undefined, timeLimitMs: number): string[] {
   return [
     "--input-format", "stream-json", "--output-format", "stream-json",
-    "--disable-slash-commands", "--print-timeout", "0", "--sandbox",
+    "--disable-slash-commands", "--print-timeout", `${Math.max(1, Math.ceil(timeLimitMs / 1000))}s`, "--sandbox",
     "--settings", antigravitySessionSettings(profile.mode),
     ...(profile.model === undefined ? [] : ["--model", profile.model]),
     ...(effort === undefined ? [] : ["--effort", effort]),
@@ -132,10 +165,10 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
 
   let binding: Binding | undefined;
   let cwd: string;
-  let executable: string;
+  let executable: { readonly path: string; readonly identity: string };
   try {
     if ((deps.platform ?? process.platform) === "win32") throw new Refusal(`${ANTIGRAVITY_LABEL} subagents are supported on macOS and Linux only.`);
-    assertCurrentProfile(request.definition, deps.config);
+    assertCurrentProfile(request, deps.current);
     if (instance !== undefined) {
       if (instance.incarnation === undefined) throw new Refusal(`${ANTIGRAVITY_LABEL} instance identity is unavailable; close it and start another.`);
       binding = await readBinding(instance);
@@ -144,12 +177,15 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
         if (binding === undefined || binding.incarnation !== instance.incarnation || binding.instanceId !== instance.id) {
           return lost("this instance has no Antigravity conversation bound to it (its first turn never completed one); close it and start another with the context it needs.");
         }
-        if (!sameProfile(binding.profile, request.definition)) throw new Refusal(`The "${request.definition.name}" profile changed since this instance started; close it and start another.`);
+        if (!sameProfile(binding.profile, boundProfile(request))) throw new Refusal(`The "${request.definition.name}" profile changed since this instance started; close it and start another.`);
       }
     }
     cwd = await resolveWorkdir(binding?.cwd ?? request.workdir ?? request.cwd ?? deps.config.runtime.workspace, request, deps);
     if (binding !== undefined && cwd !== binding.cwd) throw new Refusal("This instance's working folder is no longer the one it started in; close it and start another.");
     executable = await resolveExecutable(deps.config.subagents?.antigravity?.command, deps.env ?? process.env);
+    if (binding !== undefined && (binding.executable.path !== executable.path || binding.executable.identity !== executable.identity)) {
+      throw new Refusal(`${ANTIGRAVITY_LABEL} was updated or replaced since this instance started; close it and start another.`);
+    }
   } catch (error) {
     if (error instanceof Refusal) return refuse(error.message);
     throw error;
@@ -157,6 +193,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
 
   const input = `${JSON.stringify({ event: "user", message: { content: first ? firstMessage(request) : request.prompt } })}\n`;
   if (Buffer.byteLength(input, "utf8") > PROMPT_MAX_BYTES) return refuse(`The task is too large to send to ${ANTIGRAVITY_LABEL} (over 1 MiB).`);
+  const remaining = Number.isFinite(request.deadlineAt) ? Math.max(1, Math.floor(request.deadlineAt! - Date.now())) : 14_400_000;
   const env = minimalEnvironment(deps.env ?? process.env);
   const policy = request.sandboxPolicy as SandboxPolicy | undefined;
   let prepared;
@@ -164,7 +201,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     prepared = await prepareSandboxedCommand({
       ...(policy === undefined ? {} : { policy }),
       ...(request.sandboxEngine === undefined ? {} : { engine: request.sandboxEngine as SandboxEngine }),
-      command: { command: executable, args: antigravityArgs(request.definition.antigravity, request.definition.effort, binding?.conversationId), cwd, env },
+      command: { command: executable.path, args: antigravityArgs(request.definition.antigravity, request.definition.effort, binding?.conversationId, remaining), cwd, env },
     });
   } catch {
     return refuse(`This agent's sandbox could not prepare ${ANTIGRAVITY_LABEL}; nothing ran.`);
@@ -173,67 +210,113 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     await prepared.cleanup?.();
     return refuse(`This agent's sandbox could not confine ${ANTIGRAVITY_LABEL}; nothing ran.`);
   }
+  if (prepared.separateProcessGroup === true) {
+    // The all-network sandbox runner starts the command in a group of its own,
+    // which this agent cannot stop or wait for: refuse rather than lose it.
+    await prepared.cleanup?.();
+    return refuse(`This agent's all-network sandbox runs commands where ${ANTIGRAVITY_LABEL} could not be reliably stopped; nothing ran. Use a sandbox network allowlist or turn the sandbox off for this agent.`);
+  }
+  if (binding?.lastUsage !== undefined) {
+    // Consume the baseline: only this turn's own settled result may restore it.
+    try { await writeBinding(request, { ...binding, lastUsage: undefined }, binding); } catch {
+      await prepared.cleanup?.();
+      return refuse(`${ANTIGRAVITY_LABEL} conversation record could not be updated; nothing ran.`);
+    }
+  }
 
-  // Stop at `init` when the CLI is not in the pinned default permission mode or
-  // resumed another conversation: nothing it does then is what was authorized.
   const halt = new AbortController();
   const signal = AbortSignal.any([request.abortSignal, halt.signal]);
-  const stream = createStreamReader(request.onEvent, (init) => {
-    if (binding !== undefined && init.conversationId !== undefined && init.conversationId !== binding.conversationId) return "it resumed a different conversation than this instance's, so it was stopped.";
-    // No fallback: a pinned model ID must be the one the CLI reports starting on.
-    const pinned = request.definition.antigravity.model;
-    if (pinned !== undefined && init.model !== undefined && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(init.model) && init.model !== pinned) return "it did not start on the pinned model, so it was stopped.";
-    if (request.definition.antigravity.mode === "default" && init.permissionMode !== undefined && init.permissionMode !== "request-review") return "it did not start in the pinned request-review permission mode, so it was stopped.";
-    return undefined;
-  }, () => halt.abort());
-  const remaining = Number.isFinite(request.deadlineAt) ? Math.max(1, Math.floor(request.deadlineAt! - Date.now())) : 14_400_000;
+  let handle: ProcessJobProcessHandle | undefined;
+  let inputSent = false;
+  let initTimer: ReturnType<typeof setTimeout> | undefined;
+  const initTimeoutMs = deps.initTimeoutMs ?? INIT_TIMEOUT_MS;
+  const stream = createStreamReader({
+    onEvent: request.onEvent,
+    check: (init) => checkInit(init, request.definition.antigravity, binding),
+    // Only after the CLI proved its model, mode and conversation does the task leave this host.
+    deliver: () => {
+      if (initTimer !== undefined) clearTimeout(initTimer);
+      if (signal.aborted || handle?.finishInput === undefined) return false;
+      inputSent = handle.finishInput(input);
+      return inputSent;
+    },
+    stop: () => halt.abort(),
+  });
   const childEnv = Object.fromEntries(Object.entries(prepared.env ?? env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-  const launch = (options: { timeoutMs?: number; signal?: AbortSignal; maxBufferBytes?: number } = {}, owned = false) => startPreparedProcess(
-    { command: prepared.command, args: [...prepared.args], cwd: prepared.cwd, env: childEnv,
-      ...(prepared.bindSandboxSocketLifetime === undefined ? {} : { bindSandboxSocketLifetime: prepared.bindSandboxSocketLifetime }) },
-    { ...options, input, outputMode: "stream", onStdout: stream.push, onStderr: stream.stderr, waitForProcessGroup: owned, exactEnvironment: true });
+  const launch = (options: { timeoutMs?: number; signal?: AbortSignal; maxBufferBytes?: number } = {}) => {
+    // Always the gated launcher with its process-group wait: the CLI's own descendants are part of the run.
+    const started = startPreparedProcess(
+      { command: prepared.command, args: [...prepared.args], cwd: prepared.cwd, env: childEnv,
+        ...(prepared.bindSandboxSocketLifetime === undefined ? {} : { bindSandboxSocketLifetime: prepared.bindSandboxSocketLifetime }) },
+      { ...options, deferredInput: true, outputMode: "stream", onStdout: stream.push, onStderr: stream.stderr, waitForProcessGroup: true, exactEnvironment: true });
+    handle = started;
+    initTimer = setTimeout(() => stream.expire(`it did not report its model, permission mode and conversation within ${Math.round(initTimeoutMs / 1000)} seconds, so it was stopped before it received the task.`), initTimeoutMs);
+    initTimer.unref?.();
+    return started;
+  };
   let outcome: ProcessJobProcessResult;
   try {
     if (request.ownedForegroundProcesses !== undefined) {
       // A detached child's CLI is owned by its job, so stop and restart reap its group.
       outcome = await request.ownedForegroundProcesses.forAttempt().run({
-        tool: "Exec", callId: request.callId ?? "antigravity-cli", prepared, timeoutMs: remaining, signal,
-        launch: (options) => launch(options, true),
+        tool: "Exec", callId: request.callId ?? "antigravity-cli", prepared, timeoutMs: remaining, signal, launch,
       });
     } else {
-      try {
-        const handle = launch({ timeoutMs: remaining, signal });
-        await handle.release();
-        outcome = await handle.completion;
-      } finally { await prepared.cleanup?.(); }
+      const started = launch({ timeoutMs: remaining, signal });
+      // Nothing is released after a stop: the gate then exits without starting the CLI.
+      if (signal.aborted) started.cancel();
+      else await started.release().catch(() => started.cancel());
+      outcome = await started.completion;
+      if (outcome.groupExitConfirmed === false) throw new Error("Antigravity CLI process-group exit is unconfirmed.");
+      await prepared.cleanup?.();
     }
   } catch {
-    // Ownership or cleanup could not be proven; whatever ran stays fenced.
+    // Ownership or cleanup could not be proven; whatever ran stays fenced and its sandbox files stay in place.
     return { text: "", error: `${ANTIGRAVITY_LABEL} process ownership could not be confirmed.`, ...continuity("unknown") };
+  } finally {
+    if (initTimer !== undefined) clearTimeout(initTimer);
   }
   stream.end();
-  return await settle(outcome, stream.state(), { request, binding, cwd, first, continuity });
+  return await settle(outcome, stream.state(), { request, binding, cwd, executable, first, inputSent, continuity });
 
   function lost(reason: string): AntigravityRunResult {
     return { text: "", failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL}: ${reason}`, ...continuity("lost") };
   }
 }
 
-function assertCurrentProfile(definition: AntigravityRunRequest["definition"], config: MonoAgentConfig): void {
-  const current = config.subagents?.enabled === true ? config.subagents.definitions?.find((profile) => profile.name === definition.name) : undefined;
+/** Everything the CLI must prove before it gets the task. */
+function checkInit(init: InitFacts, profile: AntigravityDefinition, binding: Binding | undefined): string | undefined {
+  if (init.conversationId === undefined || !CONVERSATION_ID.test(init.conversationId)) return "it did not report a valid conversation, so it was stopped before it received the task.";
+  if (binding !== undefined && init.conversationId !== binding.conversationId) return "it resumed a different conversation than this instance's, so it was stopped before it received the task.";
+  // No fallback: the CLI must report starting on exactly the pinned model.
+  if (init.model === undefined || (profile.model !== undefined && init.model !== profile.model)) return "it did not report starting on the pinned model, so it was stopped before it received the task.";
+  if (init.permissionMode !== PERMISSION_MODE) return "it did not report the request-review permission mode, so it was stopped before it received the task.";
+  return undefined;
+}
+
+function boundProfile(request: AntigravityRunRequest): BoundProfile {
+  return { ...request.definition.antigravity, ...(request.definition.effort === undefined ? {} : { effort: request.definition.effort }),
+    ...(request.definition.timeoutMs === undefined ? {} : { timeoutMs: request.definition.timeoutMs }), instructions: sha256(request.systemPrompt) };
+}
+
+/** The profile this subagent runs must still be the one the operator's current configuration defines. */
+function assertCurrentProfile(request: AntigravityRunRequest, current: AntigravityRunDeps["current"]): void {
   if (current?.antigravity === undefined) {
-    throw new Refusal(`The "${definition.name}" profile no longer runs in ${ANTIGRAVITY_LABEL}; close this instance (closing needs no run).`);
+    throw new Refusal(`The "${request.definition.name}" profile no longer runs in ${ANTIGRAVITY_LABEL}; close this instance (closing needs no run).`);
   }
-  if (!sameProfile({ ...current.antigravity, ...(current.effort === undefined ? {} : { effort: current.effort }) }, definition)) {
-    throw new Refusal(`The "${definition.name}" profile changed since this subagent started; close it and start another.`);
+  const now: BoundProfile = { ...current.antigravity, ...(current.effort === undefined ? {} : { effort: current.effort }),
+    ...(current.timeoutMs === undefined ? {} : { timeoutMs: current.timeoutMs }), instructions: sha256(current.systemPrompt) };
+  if (!sameProfile(now, boundProfile(request))) {
+    throw new Refusal(`The "${request.definition.name}" profile changed since this subagent started; close it and start another.`);
   }
 }
 
-function sameProfile(saved: AntigravityDefinition & { readonly effort?: string }, definition: AntigravityRunRequest["definition"]): boolean {
-  const a = definition.antigravity;
-  return saved.mode === a.mode && saved.model === a.model && saved.effort === definition.effort
-    && (saved.rates?.reference ?? null) === (a.rates?.reference ?? null);
+function sameProfile(a: BoundProfile, b: BoundProfile): boolean {
+  return a.mode === b.mode && a.model === b.model && a.effort === b.effort && a.timeoutMs === b.timeoutMs && a.instructions === b.instructions
+    && (a.rates?.reference ?? null) === (b.rates?.reference ?? null);
 }
+
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 function within(root: string, path: string): boolean {
   const rel = relative(root, path);
@@ -244,7 +327,11 @@ async function canonical(path: string): Promise<string | undefined> {
   try { return await realpath(path); } catch { return undefined; }
 }
 
-/** The working folder must sit inside an operator root, outside host-private roots and inside the sandbox's writable area. */
+/**
+ * The working folder must sit inside an operator root and inside the sandbox's
+ * writable area, and never overlap host-private state, whether or not a
+ * sandbox is on: Antigravity reads its whole working folder.
+ */
 async function resolveWorkdir(candidate: string, request: AntigravityRunRequest, deps: AntigravityRunDeps): Promise<string> {
   if (!isAbsolute(candidate)) throw new Refusal("workdir must be an absolute folder.");
   const path = await canonical(candidate);
@@ -253,10 +340,12 @@ async function resolveWorkdir(candidate: string, request: AntigravityRunRequest,
   const roots = (await Promise.all((deps.config.subagents?.antigravity?.roots ?? [deps.config.runtime.workspace]).map(canonical))).filter((root): root is string => root !== undefined);
   if (!roots.some((root) => within(root, path))) throw new Refusal(`workdir is outside the folders this agent allows for ${ANTIGRAVITY_LABEL} (subagents.antigravity.roots).`);
   const policy = request.sandboxPolicy as SandboxPolicy | undefined;
-  const privateRoots = [...deps.privateRoots, ...(policy?.protectedRoots ?? [])];
-  for (const root of privateRoots) {
-    const resolved = await canonical(root) ?? root;
-    if (within(resolved, path) || within(path, resolved)) throw new Refusal("workdir overlaps this agent's private state.");
+  let privateRoots: readonly string[];
+  try { privateRoots = await deps.privateRoots(); } catch { throw new Refusal(`This agent's private state could not be located, so ${ANTIGRAVITY_LABEL} was not started.`); }
+  for (const root of [...privateRoots, ...(policy?.protectedRoots ?? [])]) {
+    const lexical = resolve(root);
+    const resolved = await canonical(lexical) ?? lexical;
+    if ([lexical, resolved].some((entry) => within(entry, path) || within(path, entry))) throw new Refusal("workdir overlaps this agent's private state.");
   }
   if (policy !== undefined && policy.mode === "native") {
     const writable = (await Promise.all([policy.root, ...policy.writableRoots].map((root) => canonical(resolve(policy.root, root))))).filter((root): root is string => root !== undefined);
@@ -265,16 +354,17 @@ async function resolveWorkdir(candidate: string, request: AntigravityRunRequest,
   return path;
 }
 
-async function executableFile(path: string): Promise<string | undefined> {
+async function executableFile(path: string): Promise<{ readonly path: string; readonly identity: string } | undefined> {
   const real = await canonical(path);
   if (real === undefined) return undefined;
-  const info = await stat(real).catch(() => undefined);
+  const info = await stat(real, { bigint: true }).catch(() => undefined);
   if (!info?.isFile()) return undefined;
-  try { await access(real, fsConstants.X_OK); return real; } catch { return undefined; }
+  try { await access(real, fsConstants.X_OK); } catch { return undefined; }
+  return { path: real, identity: `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}` };
 }
 
 /** The configured absolute path, else the first `agy` on the service PATH. Never executed here. */
-export async function resolveExecutable(configured: string | undefined, env: NodeJS.ProcessEnv): Promise<string> {
+export async function resolveExecutable(configured: string | undefined, env: NodeJS.ProcessEnv): Promise<{ readonly path: string; readonly identity: string }> {
   if (configured !== undefined) {
     const found = await executableFile(configured);
     if (found === undefined) throw new Refusal(`${ANTIGRAVITY_LABEL} was not found at subagents.antigravity.command. Install it separately, sign in once with \`agy\`, or correct the path.`);
@@ -308,19 +398,31 @@ async function readBinding(instance: NonNullable<AntigravityRunRequest["instance
   if (!await pathExists(path)) return undefined;
   let value: unknown;
   try { value = JSON.parse(await readBoundedOwnerOnlyFile(path, BINDING_MAX_BYTES, "Antigravity binding")); } catch { throw new Refusal(`${ANTIGRAVITY_LABEL} binding is unreadable; close this instance.`); }
-  const record = value as Partial<Binding> | null;
-  if (!record || typeof record !== "object" || record.schema !== "mono-agent.antigravity-binding.v1" || typeof record.instanceId !== "string"
-    || typeof record.incarnation !== "string" || typeof record.conversationId !== "string" || !CONVERSATION_ID.test(record.conversationId)
-    || typeof record.cwd !== "string" || !isAbsolute(record.cwd) || !record.profile || typeof record.profile !== "object") {
+  const record = object(value);
+  const profile = object(record?.profile);
+  const executable = object(record?.executable);
+  if (record?.schema !== "mono-agent.antigravity-binding.v1" || typeof record.instanceId !== "string" || typeof record.incarnation !== "string"
+    || typeof record.conversationId !== "string" || !CONVERSATION_ID.test(record.conversationId)
+    || typeof record.cwd !== "string" || !isAbsolute(record.cwd) || profile === undefined || typeof profile.instructions !== "string"
+    || executable === undefined || typeof executable.path !== "string" || typeof executable.identity !== "string"
+    || (record.lastUsage !== undefined && rawUsage(usageWire(record.lastUsage)) === undefined)) {
     throw new Refusal(`${ANTIGRAVITY_LABEL} binding is invalid; close this instance.`);
   }
-  return record as Binding;
+  return record as unknown as Binding;
 }
 
+/** Stored usage uses this module's names; read it back through the same validator as the stream. */
+const usageWire = (value: unknown) => {
+  const usage = object(value);
+  return usage === undefined ? undefined : { input_tokens: usage.input, output_tokens: usage.output, cache_read_tokens: usage.cacheRead, thinking_tokens: usage.thinking, total_tokens: usage.total };
+};
+
+interface InitFacts { readonly conversationId?: string; readonly permissionMode?: string; readonly model?: string }
+
 interface StreamState {
-  readonly init?: { readonly conversationId?: string; readonly permissionMode?: string; readonly model?: string };
+  /** Set once `init` passed its checks and the task was handed to the CLI. */
+  readonly conversationId?: string;
   readonly envelope?: Record<string, unknown>;
-  readonly results: number;
   readonly invalid?: string;
   readonly stopped?: string;
   readonly unrecognizedSteps: number;
@@ -335,14 +437,22 @@ const object = (value: unknown): Record<string, unknown> | undefined => value !=
 
 /**
  * Bounded NDJSON reader for the agy stream: `init`, `step_update` and one
- * `result`, each with its fields under a key named after the event. Tool steps
- * become the collector's existing events by name only; agent_response steps
- * give per-request usage once per step index; `check` may stop the run early.
+ * `result`, each with its fields under a key named after the event. `init`
+ * must pass `check` before `deliver` sends the task; every later event must
+ * name the same conversation, or the run stops. Tool steps become the
+ * collector's existing events by name only; agent_response steps give
+ * per-request usage once per step index.
  */
-function createStreamReader(onEvent: (event: unknown) => void, check: (init: NonNullable<StreamState["init"]>) => string | undefined, stop: () => void) {
+function createStreamReader(hooks: {
+  readonly onEvent: (event: unknown) => void;
+  readonly check: (init: InitFacts) => string | undefined;
+  readonly deliver: () => boolean;
+  readonly stop: () => void;
+}) {
   let buffer = "";
   let bytes = 0;
-  let init: StreamState["init"];
+  let conversationId: string | undefined;
+  let inits = 0;
   let envelope: Record<string, unknown> | undefined;
   let results = 0;
   let invalid: string | undefined;
@@ -353,26 +463,37 @@ function createStreamReader(onEvent: (event: unknown) => void, check: (init: Non
   let requestsConsistent = true;
   const requests = new Map<string, RawUsage>();
   const tools = new Map<string, boolean>();
-  const fail = (reason: string) => { if (invalid === undefined) { invalid = reason; stop(); } };
+  const halted = () => invalid !== undefined || stopped !== undefined;
+  const fail = (reason: string) => { if (!halted()) { invalid = reason; hooks.stop(); } };
+  const refuse = (reason: string) => { if (!halted()) { stopped = reason; hooks.stop(); } };
   const line = (text: string) => {
-    if (!text.trim() || invalid !== undefined) return;
+    if (!text.trim() || halted()) return;
     if (Buffer.byteLength(text, "utf8") > LINE_MAX_BYTES) { fail("output_too_large"); return; }
     let event: Record<string, unknown> | undefined;
     try { event = object(JSON.parse(text)); } catch { fail("stream_invalid"); return; }
     if (event === undefined) { fail("stream_invalid"); return; }
     const kind = event.event;
     if (kind === "init") {
+      if (++inits > 1) { fail("stream_invalid"); return; }
       const body = object(event.init) ?? {};
-      init = { ...(typeof event.conversation_id === "string" ? { conversationId: event.conversation_id } : {}),
+      const init: InitFacts = { ...(typeof event.conversation_id === "string" ? { conversationId: event.conversation_id } : {}),
         ...(typeof body.permission_mode === "string" ? { permissionMode: body.permission_mode } : {}),
-        ...(typeof body.model === "string" ? { model: body.model.slice(0, 128) } : {}) };
-      const refused = check(init);
-      if (refused !== undefined && stopped === undefined) { stopped = refused; stop(); }
-    } else if (kind === "result") {
-      results += 1;
-      if (results > 1) { fail("stream_invalid"); return; }
-      envelope = object(event.result) ?? event;
-    } else if (kind === "step_update") step(object(event.step_update) ?? {});
+        ...(typeof body.model === "string" && MODEL_ID.test(body.model) ? { model: body.model } : {}) };
+      const refused = hooks.check(init);
+      if (refused !== undefined) { refuse(refused); return; }
+      if (!hooks.deliver()) { refuse("the task could not be handed to it, so it was stopped."); return; }
+      conversationId = init.conversationId;
+      return;
+    }
+    if (kind !== "step_update" && kind !== "result") return;
+    // Nothing counts before the task was sent, and nothing from another conversation counts at all.
+    const body = object(kind === "result" ? event.result : event.step_update);
+    if (conversationId === undefined || body === undefined) { fail("stream_invalid"); return; }
+    if (body.conversation_id !== conversationId) { fail("foreign_conversation"); return; }
+    if (kind === "result") {
+      if (++results > 1) { fail("stream_invalid"); return; }
+      envelope = body;
+    } else step(body);
   };
   const step = (body: Record<string, unknown>) => {
     const index = typeof body.step_index === "number" || typeof body.step_index === "string" ? String(body.step_index).slice(0, 64) : undefined;
@@ -394,16 +515,16 @@ function createStreamReader(onEvent: (event: unknown) => void, check: (init: Non
     // Tool names only: parameters, outputs and errors never leave the child.
     if (!tools.has(index)) {
       tools.set(index, true);
-      onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: `agy-${index}`, name, input: {} }] } });
+      hooks.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: `agy-${index}`, name, input: {} }] } });
     }
     if (done && tools.get(index) === true) {
       tools.set(index, false);
-      onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `agy-${index}`, is_error: typeof body.error_message === "string" || info?.error !== undefined }] } });
+      hooks.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `agy-${index}`, is_error: typeof body.error_message === "string" || info?.error !== undefined }] } });
     }
   };
   return {
     push: (chunk: Buffer) => {
-      if (invalid !== undefined) return;
+      if (halted()) return;
       bytes += chunk.length;
       if (bytes > STDOUT_MAX_BYTES) { fail("output_too_large"); return; }
       buffer += chunk.toString("utf8");
@@ -412,8 +533,10 @@ function createStreamReader(onEvent: (event: unknown) => void, check: (init: Non
       if (Buffer.byteLength(buffer, "utf8") > LINE_MAX_BYTES) fail("output_too_large");
     },
     stderr: (chunk: Buffer) => { for (const byte of chunk) if (byte === 10) stderrLines += 1; },
+    /** No valid `init` in time: stop before anything was sent. */
+    expire: (reason: string) => { if (conversationId === undefined) refuse(reason); },
     end: () => { if (buffer.trim()) line(buffer); buffer = ""; },
-    state: (): StreamState => ({ ...(init === undefined ? {} : { init }), ...(envelope === undefined ? {} : { envelope }), results,
+    state: (): StreamState => ({ ...(conversationId === undefined ? {} : { conversationId }), ...(envelope === undefined ? {} : { envelope }),
       ...(invalid === undefined ? {} : { invalid }), ...(stopped === undefined ? {} : { stopped }),
       unrecognizedSteps, errorSteps, requests: [...requests.values()], requestsConsistent, stderrLines }),
   };
@@ -476,122 +599,141 @@ function delta(current: RawUsage, previous: RawUsage): RawUsage | undefined {
 }
 
 async function settle(process: ProcessJobProcessResult, stream: StreamState, context: {
-  readonly request: AntigravityRunRequest; readonly binding: Binding | undefined; readonly cwd: string; readonly first: boolean;
+  readonly request: AntigravityRunRequest; readonly binding: Binding | undefined; readonly cwd: string;
+  readonly executable: Binding["executable"]; readonly first: boolean; readonly inputSent: boolean;
   readonly continuity: (state: "retained" | "unknown" | "lost") => Partial<AntigravityRunResult>;
 }): Promise<AntigravityRunResult> {
-  const { request, binding, cwd, first, continuity } = context;
+  const { request, binding, cwd, executable, first, inputSent, continuity } = context;
   // Our own halt (a refused init or a bad stream) is a failure, never a parent cancellation.
   const halted = stream.invalid !== undefined || stream.stopped !== undefined;
   const aborted = request.abortSignal.aborted || process.timedOut || (process.aborted && !halted) || process.groupExitConfirmed === false;
+  const profile = request.definition.antigravity;
   const notes = [
     ...(stream.unrecognizedSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.unrecognizedSteps} step${stream.unrecognizedSteps === 1 ? "" : "s"} that could not be shown.`] : []),
     ...(stream.errorSteps > 0 ? [`${ANTIGRAVITY_LABEL} reported ${stream.errorSteps} intermediate error step${stream.errorSteps === 1 ? "" : "s"} (not shown).`] : []),
     ...(stream.stderrLines > 0 ? [`${ANTIGRAVITY_LABEL} wrote ${stream.stderrLines} diagnostic line${stream.stderrLines === 1 ? "" : "s"} (not shown); actions needing approval are declined in headless runs.`] : []),
   ];
-  // Requests that settled before anything went wrong are still spent: count them as a floor.
-  const floor = (): Partial<AntigravityRunResult> => stream.requests.length === 0 ? {} : turnUsage(undefined, stream, request.definition.antigravity, true);
-  if (process.spawnError) return { text: "", error: `${ANTIGRAVITY_LABEL} could not start.`, ...continuity(first ? "unknown" : "retained") };
-  if (stream.stopped !== undefined) {
-    const lost = stream.stopped.includes("conversation");
-    return { text: "", error: `${ANTIGRAVITY_LABEL}: ${stream.stopped}`, ...floor(), ...(lost ? { failureKind: "session_continuity_lost" as const } : {}), ...continuity(lost ? "lost" : "unknown") };
+  // Requests that settled before anything went wrong are still spent: count them as a known floor.
+  const floor = () => stream.requests.length === 0 ? {} : turnUsage({ requests: stream.requests, consistent: stream.requestsConsistent, share: undefined }, profile).result;
+  if (process.spawnError && !inputSent) return { text: "", error: `${ANTIGRAVITY_LABEL} could not start.`, ...continuity(first ? "unknown" : "retained") };
+  if (!inputSent) {
+    // The task never left this host. A different conversation is lost; anything else is unproven.
+    const reason = stream.stopped ?? (aborted ? "it was stopped before it received the task." : "it ended before reporting its model, permission mode and conversation; nothing was sent.");
+    const lost = binding !== undefined && reason.includes("different conversation");
+    return { text: "", ...(aborted && stream.stopped === undefined ? { cancelled: true as const } : {}), error: `${ANTIGRAVITY_LABEL}: ${reason}`,
+      ...(lost ? { failureKind: "session_continuity_lost" as const } : {}), ...continuity(lost ? "lost" : "unknown") };
   }
   if (stream.invalid !== undefined || stream.envelope === undefined) {
-    const reason = stream.invalid === "output_too_large" ? "its output exceeded the limit" : stream.invalid ? "its output stream was malformed" : "it ended without a result";
+    const reason = stream.invalid === "output_too_large" ? "its output exceeded the limit"
+      : stream.invalid === "foreign_conversation" ? "it reported work in a different conversation than the one it started, so nothing from it was used"
+      : stream.invalid ? "its output stream was malformed" : stream.stopped ?? "it ended without a result";
     return { text: "", ...(aborted ? { cancelled: true as const } : {}), error: `${ANTIGRAVITY_LABEL}: ${reason}.`, ...floor(), ...continuity("unknown") };
   }
   const envelope = stream.envelope;
+  const conversationId = stream.conversationId!;
   const status = typeof envelope.status === "string" && (STATUSES as readonly string[]).includes(envelope.status) ? envelope.status as Status : undefined;
-  const conversationId = typeof envelope.conversation_id === "string" && CONVERSATION_ID.test(envelope.conversation_id) ? envelope.conversation_id : undefined;
   const response = typeof envelope.response === "string" ? envelope.response : "";
   const errorText = typeof envelope.error === "string" ? redactSecrets(envelope.error, { fallback: "[redacted]", maxChars: ERROR_MAX_CHARS }) : undefined;
-  const numTurns = integer(envelope.num_turns);
   const cumulative = rawUsage(envelope.usage);
+  const exitedCleanly = process.code === 0 && (process.signal ?? null) === null && !process.spawnError;
+  // Only a successful result with a clean exit certifies the turn and its conversation.
+  const certified = status === "SUCCESS" && exitedCleanly && !aborted;
 
-  // Continuity: only an exact, settled result for the bound conversation keeps it.
-  let state: "retained" | "unknown" | "lost";
+  // Usage: result usage is cumulative for the conversation, so a follow-up's
+  // share is its difference from this conversation's last settled result.
+  const share = cumulative === undefined ? undefined : first ? cumulative : binding?.lastUsage === undefined ? undefined : delta(cumulative, binding.lastUsage);
+  const usage = turnUsage({ requests: stream.requests, consistent: stream.requestsConsistent, share }, profile);
+  const usageNote = usage.floor ? [`${ANTIGRAVITY_LABEL} usage for this turn could not be matched to its conversation total, so the counted tokens and cost are a known minimum.`]
+    : usage.result.usage === undefined ? [`${ANTIGRAVITY_LABEL} reported no usage this turn could be counted by, so its cost is unknown.`] : [];
+
+  // Continuity: only a certified result in the bound conversation keeps it.
+  let state: "retained" | "unknown" | "lost" = request.instance === undefined ? "unknown" : binding !== undefined ? (certified ? "retained" : "unknown") : "unknown";
   let bindingError = false;
-  if (status === undefined || request.instance === undefined) state = "unknown";
-  else if (binding !== undefined) state = conversationId === binding.conversationId && status !== "RUNNING" && !aborted ? "retained" : conversationId !== undefined && conversationId !== binding.conversationId ? "lost" : "unknown";
-  else if (conversationId !== undefined && (status === "SUCCESS" || status === "WAITING") && !aborted) {
+  if (request.instance !== undefined) {
     try {
-      await writeBinding(request, { conversationId, cwd, numTurns, usage: cumulative });
-      state = "retained";
-    } catch { state = "lost"; bindingError = true; }
-  } else state = "unknown";
-
-  // This turn's usage: result usage is cumulative for the conversation, so a
-  // follow-up's share is its difference from the last recorded result.
-  const fresh = first || binding === undefined;
-  const sequenced = fresh || (binding.lastUsage !== undefined && (numTurns === undefined || binding.lastNumTurns === undefined || numTurns === binding.lastNumTurns + 1));
-  const share = cumulative === undefined || !sequenced ? undefined : fresh ? cumulative : delta(cumulative, binding.lastUsage!);
-  if (binding !== undefined && state === "retained" && cumulative !== undefined) {
-    await writeBinding(request, { conversationId: binding.conversationId, cwd, numTurns, usage: cumulative }, binding).catch(() => undefined);
+      if (binding !== undefined) {
+        // The same conversation settled a result: its total is the next turn's baseline,
+        // unless it contradicts the previous one (a total that went backwards).
+        if (cumulative !== undefined && (binding.lastUsage === undefined || share !== undefined)) await writeBinding(request, { ...binding, lastUsage: cumulative }, binding);
+      } else if (certified) {
+        await writeBinding(request, { schema: "mono-agent.antigravity-binding.v1", instanceId: request.instance.id, incarnation: request.instance.incarnation!,
+          conversationId, cwd, profile: boundProfile(request), executable, ...(cumulative === undefined ? {} : { lastUsage: cumulative }) });
+        state = "retained";
+      }
+    } catch {
+      if (binding === undefined) { state = "lost"; bindingError = true; }
+    }
   }
-  const usage = turnUsage(share, stream, request.definition.antigravity, cumulative === undefined && stream.requests.length > 0);
-  const usageNote = cumulative !== undefined && share === undefined && stream.requests.length === 0
-    ? [`${ANTIGRAVITY_LABEL} usage for this follow-up could not be separated from the conversation total, so it is not counted and its cost is unknown.`] : [];
 
-  const base = { ...usage, ...continuity(state) };
+  const base = { ...usage.result, ...continuity(state) };
   const text = [response.trim(), ...[...notes, ...usageNote].map((note) => `\n[note] ${note}`)].filter(Boolean).join("\n").trim();
   if (bindingError) return { ...base, text, failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL} answered, but its conversation could not be recorded; close this instance.` };
-  if (state === "lost" && conversationId !== undefined && binding !== undefined) {
-    return { ...base, text, failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL} answered in a different conversation than this instance's; nothing was retained. Close it and start another.` };
-  }
   if (aborted) return { ...base, text, cancelled: true };
-  if (status === "SUCCESS") return { ...base, text: response.trim().length === 0 ? "" : text };
-  const reason = status === "WAITING" ? "stopped waiting for approval or input that a headless run cannot give"
+  if (certified) return { ...base, text: response.trim().length === 0 ? "" : text };
+  const exit = process.signal ? `stopped by ${process.signal}` : `exited with code ${process.code ?? "unknown"}`;
+  const reason = status === "SUCCESS" ? `reported success but ${exit}, so the result is not certified`
+    : status === "WAITING" ? "stopped waiting for approval or input that a headless run cannot give"
     : status === "RUNNING" ? "ended before finishing" : `${status?.toLowerCase() ?? "unknown status"}${errorText ? `: ${errorText}` : ""}`;
   return { ...base, text, error: `${ANTIGRAVITY_LABEL} ${reason}.` };
 }
 
 /**
- * Tokens and an estimated price for one turn. Per-request step usage is the
- * preferred evidence: when it adds up exactly to the turn's share of the
- * cumulative result, each request is priced on its own (request-size tiers
- * apply as for a Pi request). Otherwise the share is priced as a whole run,
- * which only a linear tariff allows. `floorOnly` marks tokens that may be
- * incomplete (no final result): their price is a known floor, not a total.
+ * Tokens and an estimated price for one turn, from two kinds of evidence:
+ * each settled request's own usage (DONE agent_response steps, once each)
+ * and the turn's share of the cumulative result. When both agree, each
+ * request is priced on its own (request-size tiers apply as for a Pi
+ * request). When only the share exists, it is priced as a whole run, which
+ * only a linear tariff allows. When the steps exist but the share is missing
+ * or disagrees (a contradictory total, a missing result or baseline), the
+ * steps are counted as a known floor: their price is a minimum, not a total.
  */
-function turnUsage(share: RawUsage | undefined, stream: StreamState, profile: AntigravityDefinition, floorOnly: boolean): Partial<AntigravityRunResult> {
-  const steps = stream.requestsConsistent ? addUsage(stream.requests) : undefined;
-  const perRequest = steps !== undefined && (floorOnly || (share !== undefined && sameUsage(steps, share)));
-  const turn = floorOnly ? steps : share;
-  if (turn === undefined) return share === undefined && !floorOnly ? {} : { cost: { total: null } };
+function turnUsage(evidence: { readonly requests: readonly RawUsage[]; readonly consistent: boolean; readonly share: RawUsage | undefined }, profile: AntigravityDefinition):
+  { readonly result: Partial<AntigravityRunResult>; readonly floor: boolean } {
+  const steps = evidence.consistent ? addUsage(evidence.requests) : undefined;
+  const share = evidence.share;
+  const agreed = steps !== undefined && share !== undefined && sameUsage(steps, share);
+  const floor = steps !== undefined && !agreed;
+  const turn = steps ?? share;
+  if (turn === undefined) return { result: { cost: { total: null } }, floor: false };
   const split = decomposeAntigravityUsage(turn);
-  const reference = profile.rates?.reference ?? (profile.model === undefined ? undefined : exactCatalogRatesReference(profile.model));
-  let cost: number | null = null;
+  const reference = antigravityRatesReference(profile);
+  const parts: { readonly usage: RawUsage; readonly granularity: "request" | "run" }[] = steps !== undefined
+    ? evidence.requests.map((usage) => ({ usage, granularity: "request" })) : [{ usage: turn, granularity: "run" }];
+  let cost: number | null = 0;
   let known = 0;
   let pricedAs: string | undefined;
-  const parts: { readonly usage: RawUsage; readonly granularity: "request" | "run" }[] = perRequest
-    ? stream.requests.map((usage) => ({ usage, granularity: "request" })) : [{ usage: turn, granularity: "run" }];
   let certain = split.certain;
-  for (const [index, part] of parts.entries()) {
+  for (const part of parts) {
     const each = decomposeAntigravityUsage(part.usage);
     certain &&= each.certain;
     const priced = each.certain ? aggregateBilling({ input: each.input, output: each.output, cacheRead: each.cacheRead, cacheWriteReported: false, granularity: part.granularity }, { reference }) : { cost: null };
     known += priced.cost ?? ("knownCostUsd" in priced && typeof priced.knownCostUsd === "number" ? priced.knownCostUsd : 0);
     if ("pricedAs" in priced && priced.pricedAs !== undefined) pricedAs = priced.pricedAs;
-    cost = index === 0 ? priced.cost ?? null : cost === null || priced.cost === null || priced.cost === undefined ? null : cost + priced.cost;
+    cost = cost === null || priced.cost === null || priced.cost === undefined ? null : cost + priced.cost;
   }
-  if (!certain || floorOnly) cost = null;
+  if (!certain || floor) cost = null;
   return {
-    usage: { input: split.input, output: split.output, cacheRead: split.cacheRead, cacheWrite: 0, ...(split.reasoning === undefined ? {} : { reasoning: split.reasoning }) },
-    cost: { total: cost, ...(cost === null && known > 0 ? { knownCostUsd: known } : {}) },
-    ...(pricedAs === undefined ? {} : { pricedAs }),
+    result: {
+      usage: { input: split.input, output: split.output, cacheRead: split.cacheRead, cacheWrite: 0, ...(split.reasoning === undefined ? {} : { reasoning: split.reasoning }) },
+      cost: { total: cost, ...(cost === null && known > 0 ? { knownCostUsd: known } : {}) },
+      ...(pricedAs === undefined ? {} : { pricedAs }),
+    },
+    floor,
   };
 }
 
-async function writeBinding(request: AntigravityRunRequest, next: { conversationId: string; cwd: string; numTurns: number | undefined; usage: RawUsage | undefined }, previous?: Binding): Promise<void> {
+async function writeBinding(request: AntigravityRunRequest, next: Omit<Binding, "lastUsage"> & { readonly lastUsage?: RawUsage | undefined }, previous?: Binding): Promise<void> {
   const instance = request.instance!;
-  const value: Binding = {
-    schema: "mono-agent.antigravity-binding.v1", instanceId: instance.id, incarnation: instance.incarnation!, conversationId: next.conversationId, cwd: next.cwd,
-    profile: previous?.profile ?? { ...request.definition.antigravity, ...(request.definition.effort === undefined ? {} : { effort: request.definition.effort }) },
-    ...(next.usage === undefined ? {} : { lastUsage: next.usage }), ...(next.numTurns === undefined ? {} : { lastNumTurns: next.numTurns }),
-  };
+  const { lastUsage, ...rest } = next;
+  const value: Binding = { ...rest, ...(lastUsage === undefined ? {} : { lastUsage }) };
   const path = antigravityBindingPath(instance.sessionId, instance.sessionsRoot);
   // Create-only on a first turn: an existing binding is never silently replaced.
   if (previous === undefined && await pathExists(path)) throw new Error("Antigravity binding already exists.");
+  // An update must still find this instance's own conversation in place.
+  if (previous !== undefined) {
+    const current = await readBinding(instance).catch(() => undefined);
+    if (current?.conversationId !== previous.conversationId || current.incarnation !== previous.incarnation) throw new Error("Antigravity binding changed.");
+  }
   await ensureOwnerOnlyDirectory(instance.sessionsRoot);
   await writeJsonAtomic(path, value, true, BINDING_MAX_BYTES);
 }
-

@@ -105,6 +105,7 @@ input.once("end", () => {
     || spec.args.some((argument) => typeof argument !== "string")
     || (spec.cwd !== undefined && typeof spec.cwd !== "string")
     || (spec.stdin !== undefined && typeof spec.stdin !== "string")
+    || (spec.stdinStream !== undefined && (spec.stdinStream !== true || spec.stdin !== undefined))
     || !spec.env || typeof spec.env !== "object" || Array.isArray(spec.env)) {
     spawnFailure("PROCESS_JOB_LAUNCH_PAYLOAD_INVALID");
     return;
@@ -114,7 +115,7 @@ input.once("end", () => {
       cwd: spec.cwd,
       detached: false,
       env: spec.env,
-      stdio: [spec.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      stdio: [spec.stdin === undefined && spec.stdinStream !== true ? "ignore" : "pipe", "pipe", "pipe"],
     });
   } catch (error) {
     spawnFailure(error && error.code);
@@ -124,6 +125,13 @@ input.once("end", () => {
   if (spec.stdin !== undefined) {
     target.stdin.on("error", () => undefined);
     target.stdin.end(spec.stdin);
+  }
+  // Deferred input: the host writes to this gate's stdin only after the target
+  // proved what it is. If the host goes away, the target sees end of input.
+  if (spec.stdinStream === true) {
+    target.stdin.on("error", () => undefined);
+    process.stdin.on("error", () => target.stdin.destroy());
+    process.stdin.pipe(target.stdin);
   }
   forwardOutput(target.stdout, process.stdout);
   forwardOutput(target.stderr, process.stderr);
@@ -200,9 +208,13 @@ export function startPreparedProcess(
     outputMode = "buffer",
     onStdout,
     onStderr,
-  }: { timeoutMs?: number; signal?: AbortSignal; maxBufferBytes?: number; input?: string | Buffer; waitForProcessGroup?: boolean; exactEnvironment?: boolean; outputMode?: "buffer" | "stream"; onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: Buffer) => void } = {},
+    deferredInput = false,
+  }: { timeoutMs?: number; signal?: AbortSignal; maxBufferBytes?: number; input?: string | Buffer; waitForProcessGroup?: boolean; exactEnvironment?: boolean; outputMode?: "buffer" | "stream"; onStdout?: (chunk: Buffer) => void; onStderr?: (chunk: Buffer) => void;
+    /** Keep the target's stdin open until `finishInput`; exclusive with `input`. */
+    deferredInput?: boolean } = {},
 ): import("../../contracts/process.js").ProcessJobProcessHandle {
   const startedAt = Date.now();
+  if (deferredInput && input !== undefined) throw new TypeError("Deferred input excludes fixed input.");
   const gated = waitForProcessGroup && process.platform !== "win32";
   const targetEnvironment = exactEnvironment
     ? exactProcessEnv(commandSpec.env)
@@ -216,6 +228,7 @@ export function startPreparedProcess(
       ...(commandSpec.cwd === undefined ? {} : { cwd: commandSpec.cwd }),
       env: targetEnvironment,
       ...(input === undefined ? {} : { stdin: Buffer.isBuffer(input) ? input.toString("utf8") : input }),
+      ...(deferredInput ? { stdinStream: true } : {}),
     }), "utf8")
     : null;
   if (launchPayload !== null && launchPayload.byteLength > PROCESS_JOB_LAUNCH_PAYLOAD_BYTES) {
@@ -224,6 +237,7 @@ export function startPreparedProcess(
   let child: import("node:child_process").ChildProcess | null = null;
   let cancel = () => {};
   let release = async () => {};
+  let finishInput = (_data?: string): boolean => false;
   const completion: Promise<import("../../contracts/process.js").ProcessJobProcessResult> = new Promise((resolve) => {
     try {
       child = spawn(
@@ -236,8 +250,8 @@ export function startPreparedProcess(
         detached: process.platform !== "win32",
         env: gated ? {} : targetEnvironment,
         stdio: gated
-          ? ["ignore", "pipe", "pipe", "pipe", "pipe"]
-          : [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+          ? [deferredInput ? "pipe" : "ignore", "pipe", "pipe", "pipe", "pipe"]
+          : [input === undefined && !deferredInput ? "ignore" : "pipe", "pipe", "pipe"],
       },
       );
     } catch (error: any) {
@@ -294,6 +308,18 @@ export function startPreparedProcess(
     let terminationRequested = false;
     let terminationFailure: string | null = null;
     const ownedGroup = gated && child.pid ? createOwnedProcessGroupAttestation(child.pid) : null;
+    if (deferredInput) {
+      const stdin = child.stdin;
+      stdin?.on("error", () => undefined);
+      let inputFinished = false;
+      // One write, then end of input; never after settlement or a requested stop.
+      finishInput = (data?: string) => {
+        if (inputFinished || settled || terminationRequested || signal?.aborted === true || !stdin || stdin.destroyed || stdin.writableEnded) return false;
+        inputFinished = true;
+        stdin.end(data);
+        return true;
+      };
+    }
 
     const finish = (groupExitConfirmed = true) => {
       if (settled) return;
@@ -540,6 +566,7 @@ export function startPreparedProcess(
     completion,
     release: () => release(),
     cancel: () => cancel(),
+    finishInput: (data?: string) => finishInput(data),
   };
 }
 

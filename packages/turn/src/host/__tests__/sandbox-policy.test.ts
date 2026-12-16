@@ -691,6 +691,8 @@ describe("srt integration contract", () => {
       cwd: "/repo/packages/nested",
     }, policy);
     const settings = JSON.parse(await readFile(prepared.sandboxSettingsPath as string, "utf8"));
+    // The SRT CLI keeps the command in the launched process group; only the all-network embed runner detaches it.
+    expect(prepared.separateProcessGroup).toBeUndefined();
 
     expect(settings.filesystem.denyWrite).toEqual([
       "/repo/secrets/**",

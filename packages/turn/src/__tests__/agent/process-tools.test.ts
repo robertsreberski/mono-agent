@@ -449,6 +449,35 @@ describe("Exec", () => {
     expect(JSON.parse(outcome.stdout)).toEqual({ text: "{\"event\":\"user\"}\n", argv: [] });
   });
 
+  it.each([true, false])("holds deferred input until the caller proves the target, gated=%s, and never sends it after a stop", async (gated) => {
+    if (process.platform === "win32") return;
+    // The target announces itself before reading, then echoes what it received.
+    const target = "process.stdout.write('ready\\n'); let text = ''; process.stdin.on('data', (c) => { text += c; }); process.stdin.on('end', () => process.stdout.write(JSON.stringify({ text })));";
+    let handle: ReturnType<typeof startPreparedProcess>;
+    let output = "";
+    const announced = new Promise<void>((resolveAnnounced) => {
+      handle = startPreparedProcess({ command: process.execPath, args: ["--eval", target] }, {
+        waitForProcessGroup: gated, timeoutMs: 10_000, deferredInput: true, exactEnvironment: true, outputMode: "stream",
+        onStdout: (chunk) => { output += chunk.toString(); if (output.startsWith("ready")) resolveAnnounced(); },
+      });
+    });
+    await handle!.release();
+    await announced;
+    expect(handle!.finishInput?.("{\"event\":\"user\"}\n")).toBe(true);
+    expect(handle!.finishInput?.("again")).toBe(false);
+    expect(await handle!.completion).toMatchObject({ code: 0 });
+    expect(output).toBe("ready\n{\"text\":\"{\\\"event\\\":\\\"user\\\"}\\n\"}");
+
+    const stopped = new AbortController();
+    const held = startPreparedProcess({ command: process.execPath, args: ["--eval", target] },
+      { waitForProcessGroup: gated, timeoutMs: 10_000, deferredInput: true, exactEnvironment: true, signal: stopped.signal });
+    await held.release();
+    stopped.abort();
+    expect(held.finishInput?.("{\"event\":\"user\"}\n")).toBe(false);
+    expect((await held.completion).stdout).not.toContain("event");
+    expect(() => startPreparedProcess({ command: process.execPath }, { deferredInput: true, input: "x" })).toThrow(/Deferred input/u);
+  });
+
   it("keeps the attestable group leader alive when its owning host pipe disappears", async () => {
     if (process.platform === "win32") return;
     const runnerUrl = new URL("../../../dist/tools/commands/process-runner.js", import.meta.url).href;

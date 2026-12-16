@@ -10,8 +10,8 @@ import {
   parseToolPolicyDocument,
   loadToolPolicyFromJsonFile,
 } from "@mono-agent/conversation";
-import { describeMonoRuntimeSupport, exactCatalogRatesReference } from "@mono-agent/turn/host";
-import { resolveExecutable } from "../subagents/antigravity-cli.js";
+import { describeMonoRuntimeSupport } from "@mono-agent/turn/host";
+import { antigravityRatesReference, resolveExecutable } from "../subagents/antigravity-cli.js";
 import { isValidMcpServerName, modelReferenceKey } from "@mono-agent/turn/host/config";
 import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -226,7 +226,7 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
         + `${configured === undefined ? "agy on the service PATH" : "subagents.antigravity.command"} ${found ? "found" : "not found"}. Sign in once with \`agy\`; mono-agent never reads Antigravity credentials.`);
       if (!found) status = status === "error" ? status : "waiting";
       if (process.platform === "win32") { status = "error"; details.push("Antigravity CLI profiles are supported on macOS and Linux only."); }
-      const unpriced = antigravity.filter((profile) => profile.antigravity!.rates === undefined && (profile.antigravity!.model === undefined || exactCatalogRatesReference(profile.antigravity!.model) === undefined));
+      const unpriced = antigravity.filter((profile) => antigravityRatesReference(profile.antigravity!) === undefined);
       if (unpriced.length > 0) details.push(`Antigravity CLI usage of ${unpriced.map((profile) => profile.name).join(", ")} has no applicable rates (set antigravityRates); its cost shows as unknown.`);
       if (config.sandbox !== undefined && config.sandbox.mode === "native") {
         details.push("Antigravity CLI runs inside this agent's sandbox, which mono-agent does not widen: allow its network and state directory there, or its runs fail.");

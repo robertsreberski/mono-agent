@@ -359,6 +359,8 @@ export function createSrtSandboxEngine(options: SrtSandboxEngineOptions = {}): S
       args: [runnerPath, entry.path, "--settings", settings.path, "--", spec.command, ...(spec.args ?? [])],
       cwd,
       sandboxed: true,
+      // srt-embed-runner spawns the command detached, as its own group leader.
+      separateProcessGroup: true,
       sandboxSettingsPath: settings.path,
       ...(settings.socketTemp === undefined ? {} : {
         sandboxSocketTempPath: settings.socketTemp.path,
