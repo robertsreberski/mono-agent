@@ -653,7 +653,11 @@ export function ProcessJobCard({
   const knownCost = knownCostAmount(progress);
   // An unknown total with a priced part reads as that part's floor ("$2.48+").
   if (terminal && (cost === null || typeof cost === "number" && cost > 0)) {
-    supplements.push(<span key="cost"><CostFigure cost={costText(cost, { knownCostUsd: knownCost })} /></span>);
+    // An external CLI reports tokens, not prices: say the figure is an estimate at its rates.
+    const pricedAs = typeof progress?.pricedAs === "string" ? progress.pricedAs : undefined;
+    supplements.push(<span key="cost"><CostFigure cost={costText(cost, { knownCostUsd: knownCost })}
+      {...(pricedAs === undefined ? {} : { title: `Estimated from reported tokens at ${pricedAs} rates; not a bill.` })} />
+      {pricedAs === undefined ? null : <span className="sr-only">, estimated at {pricedAs} rates</span>}</span>);
   }
   if (terminal && (live.wake.attempts > 1 || ["failed", "unknown", "suppressed"].includes(live.wake.state))) {
     supplements.push(<span key="wake">wake {wakeLabel(live.wake)}</span>);

@@ -46,6 +46,8 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
   }, status, capabilities.agent, capabilities.catalogModels);
   const items: ReactNode[] = [
     ...(progress === undefined ? [] : [<span key="profile" className="process-job-child-profile">{progress.profile}</span>]),
+    // Host-attested: this child ran in the official Antigravity CLI, not the built-in runtime.
+    ...(progress?.runner === "antigravity-cli" ? [<span key="runner" className="process-job-runner" title="Ran in the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>] : []),
     ...(route === undefined ? [] : [<RouteBadge
       key="route"
       modelShort={route.modelShort}
@@ -57,7 +59,8 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
       fallback={route.isFallback}
       requestedOnly={route.isRequestedOnly}
     />]),
-    ...(progress === undefined ? [] : [<span key="tools">{progress.toolCalls} {progress.toolCalls === 1 ? "tool" : "tools"}{progress.failedCalls > 0
+    // An external CLI may report steps it does not name; never claim "0 tools" for it.
+    ...(progress === undefined || (progress.runner !== undefined && progress.toolCalls === 0) ? [] : [<span key="tools">{progress.toolCalls} {progress.toolCalls === 1 ? "tool" : "tools"}{progress.failedCalls > 0
       ? `, ${progress.failedCalls} failed` : ""}</span>]),
     ...(directory?.location === undefined ? [] : [<span key="directory" className="process-job-child-directory"
       title={directory.location} aria-label={`Directory: ${directory.location}`}>{directory.locationLabel}</span>]),

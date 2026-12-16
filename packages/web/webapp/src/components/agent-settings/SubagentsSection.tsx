@@ -162,8 +162,13 @@ function ProfileRow({ profile, catalog, label, onOpen }: { readonly profile: Pro
     <span className="sa-profile-main"><span className="sa-profile-name">{profile.name || "New profile"}{profile.isNew ? <span className="settings-chip is-accent">New</span> : profile.dirty && <span className="settings-chip is-warning">Edited</span>}</span>
       <span className="sa-profile-desc">{profile.description || "No description yet"}</span></span>
     <span className="sa-profile-facts">
+      {profile.antigravity ? <>
+        <span className="sa-fact is-own" title="Runs in Antigravity CLI"><Icon name="agent" size={12} />Antigravity CLI{profile.antigravity.model ? ` · ${profile.antigravity.model}` : ""}</span>
+        <span className="sa-fact" title="Antigravity mode">{profile.antigravity.mode === "accept-edits" ? "Accept edits" : profile.antigravity.mode === "plan" ? "Plan" : "Default mode"} · own tools</span>
+      </> : <>
       <span className={`sa-fact${profile.model.source === "own" ? " is-own" : ""}`} title={profile.model.source === "own" ? "Own model" : "Model"}><Icon name="agent" size={12} />{model === undefined ? `${label}’s model` : profile.model.choice ? profile.model.choice : <ModelName model={model} catalog={catalog} />}</span>
       <span className={`sa-fact${profile.tools.source === "own" ? " is-own" : ""}`} title={profile.tools.source === "own" ? "Own tools" : profile.tools.source === "read-only" ? "Read-only set" : "Shared tools"}><Icon name="settings" size={12} />{plural(profile.tools.usable, "tool")}{profile.tools.source === "read-only" ? " · read-only" : ""}</span>
+      </>}
       <span className="sa-fact" title="Instructions">{instructions.kind === "file" ? <code>{instructions.path}</code> : instructions.kind === "none" ? "No instructions" : `${instructions.bytes.toLocaleString()} B written here`}</span>
     </span>
     <Icon name="chevron" size={14} className="sa-profile-chevron" />

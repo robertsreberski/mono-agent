@@ -849,6 +849,10 @@ export type WebMessagePart =
       readonly usage?: WebUsageTokens;
       /** Provider route requested, attempted, and executed by this child. */
       readonly attribution?: WebRunAttribution;
+      /** Host-attested execution route when not the built-in runtime. */
+      readonly runner?: "antigravity-cli";
+      /** Model reference whose published rates priced this child's usage (an estimate, not a bill). */
+      readonly pricedAs?: string;
       /** Metadata for the persisted parent `Agent` call; child internals omit it. */
       readonly history?: SessionToolHistoryEventMetadata;
       /** See {@link WebToolCall.resultTruncated}; the delegation's report is truncated the same way. */

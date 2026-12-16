@@ -53,6 +53,10 @@ interface SubagentView {
   readonly toolCallId?: string;
   readonly name: string;
   readonly label?: string;
+  /** Host-attested external execution route. */
+  readonly runner?: "antigravity-cli";
+  /** Model reference whose rates priced this child's usage (an estimate). */
+  readonly pricedAs?: string;
   readonly prompt?: string;
   readonly result?: unknown;
   readonly executionMs?: number;
@@ -129,6 +133,8 @@ const subagentView = (data: unknown): SubagentView | undefined => {
     ...truncation(record),
     name: record.name,
     ...(typeof record.label === "string" && record.label.length > 0 ? { label: record.label } : {}),
+    ...(record.runner === "antigravity-cli" ? { runner: "antigravity-cli" as const } : {}),
+    ...(typeof record.pricedAs === "string" && record.pricedAs.length > 0 ? { pricedAs: record.pricedAs } : {}),
     ...(prompt === undefined ? {} : { prompt }),
     ...(record.result === undefined || record.result === null ? {} : { result: record.result }),
     ...(finiteDuration(record.executionMs) === undefined
@@ -399,7 +405,8 @@ export function SubagentPart({ data }: DataMessagePartProps) {
     ...(historyFailure === undefined ? [] : ["history not saved"]),
   ];
   const meta = metaParts.map((part, index) => <Fragment key={index}>
-    {index > 0 ? " · " : ""}{typeof part === "string" ? part : <CostFigure cost={part} />}
+    {index > 0 ? " · " : ""}{typeof part === "string" ? part : <CostFigure cost={part}
+      {...(view.pricedAs === undefined ? {} : { title: `Estimated from reported tokens at ${view.pricedAs} rates; not a bill.` })} />}
   </Fragment>);
   // The delegation's OWN reported route, collapsed-visible: executed, then
   // attempted, then requested. Old attribution-free records get no badge --
@@ -412,6 +419,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   const badge = (
     <>
       {task !== undefined && <span className="subagent-profile" title={view.name}>{view.name}</span>}
+      {view.runner === "antigravity-cli" && <span className="process-job-runner" title="Ran in the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>}
       {route !== undefined && <RouteBadge
         modelShort={route.modelShort}
         effortShort={route.effortShort}

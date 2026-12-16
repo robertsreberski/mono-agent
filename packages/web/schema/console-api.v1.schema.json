@@ -7561,6 +7561,15 @@
               "$ref": "#/definitions/WebRunAttribution",
               "description": "Provider route requested, attempted, and executed by this child."
             },
+            "runner": {
+              "type": "string",
+              "const": "antigravity-cli",
+              "description": "Host-attested execution route when not the built-in runtime."
+            },
+            "pricedAs": {
+              "type": "string",
+              "description": "Model reference whose published rates priced this child's usage (an estimate, not a bill)."
+            },
             "history": {
               "$ref": "#/definitions/SessionToolHistoryEventMetadata",
               "description": "Metadata for the persisted parent `Agent` call; child internals omit it."
@@ -8672,6 +8681,15 @@
         "label": {
           "type": "string"
         },
+        "runner": {
+          "type": "string",
+          "const": "antigravity-cli",
+          "description": "Host-attested execution route when not the built-in runtime."
+        },
+        "pricedAs": {
+          "type": "string",
+          "description": "Model reference whose published rates priced this child's measured usage (an estimate, not a bill)."
+        },
         "route": {
           "$ref": "#/definitions/ProcessJobSubagentRoute"
         },
@@ -8705,6 +8723,10 @@
             },
             "cacheWrite": {
               "type": "number"
+            },
+            "reasoning": {
+              "type": "number",
+              "description": "Reported reasoning tokens, already included in `output`; informational, never added to totals."
             }
           },
           "required": [
@@ -10853,6 +10875,7 @@
       "enum": [
         "delegation-expanded",
         "child-lifetime-expanded",
+        "antigravity-cli",
         "tools-expanded",
         "desktop-enabled",
         "mcp-exposure",
@@ -17232,6 +17255,15 @@
             "attribution": {
               "$ref": "#/definitions/WebRunAttribution",
               "description": "Provider route requested, attempted, and executed by this child."
+            },
+            "runner": {
+              "type": "string",
+              "const": "antigravity-cli",
+              "description": "Host-attested execution route when not the built-in runtime."
+            },
+            "pricedAs": {
+              "type": "string",
+              "description": "Model reference whose published rates priced this child's usage (an estimate, not a bill)."
             },
             "history": {
               "$ref": "#/definitions/SessionToolHistoryEventMetadata",

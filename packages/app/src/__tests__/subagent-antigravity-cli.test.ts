@@ -103,7 +103,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(JSON.stringify(f.events)).not.toContain("secret-path");
     const completed = f.events.find((event) => event.phase === "agent_completed");
     expect(completed.subagent).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash",
-      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0, reasoning: 200 } });
+      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 });
     expect(completed.subagent.costUsd).toBeCloseTo((600 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
     expect(completed.subagent.attribution).toMatchObject({ requested: { model: "example-model-1", effort: "high" }, disposition: "unknown" });
     expect(completed.subagent.attribution).not.toHaveProperty("executed");

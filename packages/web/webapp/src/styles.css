@@ -2546,6 +2546,8 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .process-job-live-meta .route-badge { vertical-align: baseline; }
 .process-job-meta-separator { margin: 0 5px; }
 .process-job-child-profile { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Host-attested execution route of an external CLI child. */
+.process-job-runner { border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 6px; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--text-muted, inherit); }
 .process-job-subagent-progress .activity-payload { padding: 0 8px 8px; }
 .process-job-subagent-progress .activity-payload pre { max-height: none; overflow: visible; }
 .process-job-subagent-calls { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }

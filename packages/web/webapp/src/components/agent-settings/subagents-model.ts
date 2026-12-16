@@ -15,6 +15,12 @@ export const SUBAGENT_DEFAULTS = {
 } as const;
 /** What a saved profile without its own or shared tools gets (DEFAULT_SUBAGENT_TOOLS). */
 export const READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"] as const;
+/** The profile `model` value that runs it in the official Antigravity CLI (mirrors @mono-agent/config). */
+export const ANTIGRAVITY_ROUTE = "@antigravity-cli";
+export const ANTIGRAVITY_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+export const ANTIGRAVITY_MODES = [["default", "Default"], ["accept-edits", "Accept edits"], ["plan", "Plan"]] as const;
+/** Tools Antigravity exercises itself; a block on any of them refuses the profile. */
+export const ANTIGRAVITY_CAPABLE_TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;
 /** Tools the agent itself needs for delegation; setup appends only these, only to a restrictive list. */
 export const PARENT_DELEGATION_TOOLS = ["Agent", "AgentManage"] as const;
 /**
@@ -221,6 +227,8 @@ export interface ProfileView {
   readonly dirty: boolean;
   readonly instructions: { readonly kind: "inline-saved"; readonly bytes: number } | { readonly kind: "inline-draft"; readonly bytes: number } | { readonly kind: "file"; readonly path: string } | { readonly kind: "none" };
   readonly model: { readonly value?: string; readonly source: ValueSource; readonly choice?: string };
+  /** Present when the profile runs in the official Antigravity CLI. */
+  readonly antigravity?: { readonly model?: string; readonly mode: string };
   readonly effort: { readonly value?: string; readonly source: ValueSource };
   readonly tools: {
     /** What the profile grants before blocks: its own list, the shared one, or the read-only set. */
@@ -306,7 +314,9 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
     name: isString(cells.name) ? cells.name : "", description: isString(cells.description) ? cells.description : "",
     isNew: row.handle === undefined, dirty: row.handle === undefined || Object.keys(row.cells).length > 0, instructions,
     model: { source: model !== undefined ? "own" : shared.model !== undefined ? "shared" : "default", ...(modelValue === undefined ? {} : { value: modelValue }),
-      ...(modelValue !== undefined && isChoice(modelValue) ? { choice: modelValue } : {}) },
+      ...(modelValue !== undefined && modelValue !== ANTIGRAVITY_ROUTE && isChoice(modelValue) ? { choice: modelValue } : {}) },
+    ...(model === ANTIGRAVITY_ROUTE ? { antigravity: { ...(typeof cells.antigravityModel === "string" ? { model: cells.antigravityModel } : {}),
+      mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "default" } } : {}),
     effort: { source: effort !== undefined ? "own" : shared.effort !== undefined ? "shared" : "default", ...((effort ?? shared.effort) === undefined ? {} : { value: effort ?? shared.effort }) },
     // An own list replaces the shared one; an explicit empty list keeps the read-only defaults.
     tools: { ...granted, entries, usable: entries.filter((entry) => entry.usable && !entry.reason?.startsWith("persistent")).length },

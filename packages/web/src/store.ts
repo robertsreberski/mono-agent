@@ -9758,6 +9758,7 @@ function applyEvent(
         replaceSubagentPart(parts, withEventHistoryUpdate({
           ...group,
           ...(event.arguments === undefined ? {} : { args: event.arguments }),
+          ...(subagent.runner === undefined ? {} : { runner: subagent.runner }),
           ...(subagent.attribution === undefined ? {} : { attribution: subagent.attribution }),
         }, historyUpdate));
         return;
@@ -9820,6 +9821,8 @@ function applyEvent(
           ...(subagent.costUsd === undefined ? {} : { costUsd: subagent.costUsd }),
           ...(subagent.knownCostUsd === undefined ? {} : { knownCostUsd: subagent.knownCostUsd }),
           ...(subagent.usage === undefined ? {} : { usage: subagent.usage }),
+          ...(subagent.runner === undefined ? {} : { runner: subagent.runner }),
+          ...(subagent.pricedAs === undefined ? {} : { pricedAs: subagent.pricedAs }),
           ...(subagent.attribution === undefined ? {} : { attribution: subagent.attribution }),
         }, historyUpdate));
         return;
@@ -10100,6 +10103,8 @@ function subagentOf(
   readonly knownCostUsd?: number;
   readonly usage?: WebUsageTokens;
   readonly attribution?: WebRunAttribution;
+  readonly runner?: "antigravity-cli";
+  readonly pricedAs?: string;
 } | undefined {
   const subagent = event.metadata?.subagent;
   if (typeof subagent !== "object" || subagent === null || Array.isArray(subagent)) return undefined;
@@ -10117,7 +10122,11 @@ function subagentOf(
   const knownCostUsd = knownCostAmount(record);
   const usage = validSubagentUsage(record.usage) ? record.usage : undefined;
   const attribution = canonicalRunAttribution(record.attribution);
+  const runner = record.runner === "antigravity-cli" ? "antigravity-cli" as const : undefined;
+  const pricedAs = typeof record.pricedAs === "string" && SUBAGENT_PRICED_AS.test(record.pricedAs) ? record.pricedAs : undefined;
   return {
+    ...(runner === undefined ? {} : { runner }),
+    ...(pricedAs === undefined ? {} : { pricedAs }),
     id: canonicalId,
     name: name.length === 0 ? "subagent" : name,
     ...(label.length === 0 ? {} : { label }),
@@ -11166,6 +11175,9 @@ function nonNegativeSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) >= 0;
 }
 
+/** A model reference whose rates priced an external child's usage. */
+const SUBAGENT_PRICED_AS = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;
+
 function validSubagentUsage(value: unknown): value is WebUsageTokens {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
@@ -11206,6 +11218,8 @@ function isWebMessagePart(value: unknown): value is WebMessagePart {
       && (part.costUsd === undefined || part.costUsd === null || typeof part.costUsd === "number")
       && (part.knownCostUsd === undefined || typeof part.knownCostUsd === "number")
       && (part.usage === undefined || validSubagentUsage(part.usage))
+      && (part.runner === undefined || part.runner === "antigravity-cli")
+      && (part.pricedAs === undefined || (typeof part.pricedAs === "string" && SUBAGENT_PRICED_AS.test(part.pricedAs)))
       && (part.attribution === undefined || canonicalRunAttribution(part.attribution) !== undefined)
       && (part.history === undefined || isSessionToolHistoryMetadata(part.history))
       && isWebToolCallStatus(part.status)

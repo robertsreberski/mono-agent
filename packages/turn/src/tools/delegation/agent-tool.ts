@@ -1033,9 +1033,9 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
       report({ type: "route", requested: launch });
     }
   } else if (event.phase === "agent_completed") {
-    if (typeof event.subagent?.pricedAs === "string" || Number.isSafeInteger(event.subagent?.usage?.reasoning)) {
+    if (typeof event.subagent?.pricedAs === "string" || Number.isSafeInteger(event.subagent?.reasoning)) {
       report({ type: "pricing", ...(typeof event.subagent?.pricedAs === "string" ? { pricedAs: event.subagent.pricedAs } : {}),
-        ...(Number.isSafeInteger(event.subagent?.usage?.reasoning) ? { reasoning: event.subagent.usage.reasoning } : {}) });
+        ...(Number.isSafeInteger(event.subagent?.reasoning) ? { reasoning: event.subagent.reasoning } : {}) });
     }
     const attribution = event.subagent?.attribution;
     const routeKnown = attribution?.requested?.model !== undefined
@@ -1193,8 +1193,7 @@ function createActivityCollector({ callId, profileName, callIndex, runner, reque
             ...(routeState.truncated ? { truncated: true } : {}),
           };
       finalAttribution = attribution;
-      const counted = reportedTokens(usage);
-      const tokenUsage = counted === undefined || usage.reasoning === undefined ? counted : { ...counted, reasoning: usage.reasoning };
+      const tokenUsage = reportedTokens(usage);
       publish({
         phase: "agent_completed",
         id: `agent:${callId}`,
@@ -1210,6 +1209,8 @@ function createActivityCollector({ callId, profileName, callIndex, runner, reque
               ...(usage.knownCostUsd === undefined ? {} : { knownCostUsd: usage.knownCostUsd }),
               ...(tokenUsage === undefined ? {} : { usage: tokenUsage }),
               ...(pricedAs === undefined || !observedCost ? {} : { pricedAs }),
+              // Reported reasoning is already inside output: informational, never another token category.
+              ...(tokenUsage === undefined || usage.reasoning === undefined ? {} : { reasoning: usage.reasoning }),
               ...(attribution === undefined ? {} : { attribution }),
             } }
           : {}),

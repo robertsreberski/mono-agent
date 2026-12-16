@@ -369,3 +369,50 @@ it("locks shared settings, model choices and activation that depend on unreadabl
   await userEvent.click(screen.getByRole("button", { name: "Set up background…" }));
   expect(screen.getByRole("list", { name: "What stops setup" })).toHaveTextContent("The saved profiles can’t be read here");
 });
+
+const antigravityRows = v([
+  { handle: handle(40), cells: { name: "gemini-builder", description: "Builds a fictional change in Antigravity CLI.", prompt: { bytes: 900, digest: "d".repeat(12) },
+    model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "accept-edits", effort: "high" } },
+  { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) } } },
+]);
+it.each([[1440, 1300], [390, 1700]] as const)("edits an Antigravity CLI profile in the same sheet with its own mode, model, effort and rates at %ipx", async (width, height) => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": antigravityRows, "subagents.definitions.defaults.disallowedTools": { state: "unset" } }));
+  await open(width, height);
+  const row = screen.getByRole("button", { name: /^gemini-builder/u });
+  expect(row).toHaveTextContent("Antigravity CLI · example-model-1");
+  expect(row).toHaveTextContent("Accept edits · own tools");
+  await shot("antigravity-list", width);
+  await userEvent.click(row);
+  const dialog = await screen.findByRole("dialog", { name: "gemini-builder" });
+  expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("antigravity");
+  expect(within(dialog).getByRole("textbox", { name: "Antigravity model" })).toHaveValue("example-model-1");
+  expect(within(dialog).getByRole("radio", { name: "Accept edits" })).toBeChecked();
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("high");
+  expect([...within(dialog).getByRole("combobox", { name: "Effort" }).querySelectorAll("option")].map((option) => option.value)).toEqual(["", "none", "low", "medium", "high", "xhigh", "max"]);
+  expect(within(dialog).getByRole("heading", { name: "Tools and permissions" })).toBeVisible();
+  expect(within(dialog).queryByRole("radiogroup", { name: "Tools source" })).toBeNull();
+  expect(within(dialog).queryByRole("radiogroup", { name: "MCP servers source" })).toBeNull();
+  expect(within(dialog).queryByLabelText("Model turns")).toBeNull();
+  expect(within(dialog).getByText(/never falls back to another model/u)).toBeVisible();
+  expect(within(dialog).getByText(/An estimate, not a bill/u)).toBeVisible();
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Plan" }));
+  await shot("antigravity-sheet", width);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change");
+});
+
+it("switches a built-in profile to Antigravity CLI, dropping settings its loop cannot use, and names conflicting blocks", async () => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": antigravityRows }));
+  await open(1440, 1300);
+  await userEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+  const dialog = await screen.findByRole("dialog", { name: "reviewer" });
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "antigravity" } });
+  expect(await within(dialog).findByRole("heading", { name: "Tools and permissions" })).toBeVisible();
+  // The fixture shares a block on Exec, which Antigravity's own tools cannot honor.
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(/can’t honor the blocks on Exec/u);
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "shared" } });
+  expect(within(dialog).queryByRole("heading", { name: "Tools and permissions" })).toBeNull();
+  expect(within(dialog).getByRole("radiogroup", { name: "Tools source" })).toBeVisible();
+});

@@ -4306,6 +4306,19 @@ describe("WebStore subagent parts", () => {
     expect(parts.find((part) => part.type === "tool-call")).toMatchObject({ toolCallId: "launch", structuredResult: receipt });
   });
 
+  it("keeps an Antigravity CLI delegation's runner label and pricing provenance through the store", async () => {
+    const parts = await turnWith([
+      { kind: "event", event: { type: "tool_call_started", id: "call-agy", name: "Agent", arguments: { name: "gemini-builder", prompt: "fictional" } } },
+      { kind: "event", event: { type: "tool_call_started", id: "agent:call-agy", name: "Agent(gemini-builder)",
+        metadata: { subagent: { id: "call-agy", name: "gemini-builder", callIndex: 1, runner: "antigravity-cli" }, synthetic: true, subagentLifecycle: true } } },
+      { kind: "event", event: { type: "tool_call_completed", id: "agent:call-agy", name: "Agent(gemini-builder)",
+        metadata: { subagent: { id: "call-agy", name: "gemini-builder", callIndex: 1, runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", costUsd: 0.002,
+          usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 }, synthetic: true, subagentLifecycle: true } } },
+    ]);
+    expect(parts.find((part) => part.type === "subagent")).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", costUsd: 0.002,
+      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 } });
+  });
+
   it("does not suppress foreground activity for receipt-shaped noncanonical data", async () => {
     const parts = await turnWith([
       launch("launch", "helper"),
