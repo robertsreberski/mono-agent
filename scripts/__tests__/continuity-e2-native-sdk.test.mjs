@@ -16,11 +16,19 @@ import { parseConversationHistoryText, HISTORY_HEADER, HISTORY_NOTICE } from "..
 import { FACT, NEXT_ACTION } from "../lib/continuity-e2-tools.mjs";
 import { E2_PROTECTED_TEXT } from "../lib/continuity-e2-protected.mjs";
 import { SOL } from "../lib/continuity-e2-protocol.mjs";
-import { e2NativeFixture, E2_NATIVE_TEST_TIMEOUT_MS } from "./fixtures/e2-native-registration.mjs";
+import { replayWatchdog } from "./fixtures/continuity-replay-watchdog.mjs";
+import { e2NativeFixture, E2_COLD_PHASE_DEADLINES, E2_NATIVE_TEST_TIMEOUT_MS, E2_PAIRED_TEST_TIMEOUT_MS } from "./fixtures/e2-native-registration.mjs";
 const roots = [], servers = [];
 const SDK_RETAINED_HISTORY = E2_PROTECTED_TEXT + "\n\nFictional actual SDK history result.";
 const SDK_RETAINED_PREFIX = "Fictional actual SDK prefix result.";
-afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+const sdk = replayWatchdog(E2_NATIVE_TEST_TIMEOUT_MS);
+afterEach(async () => {
+  const ownedRoots = roots.splice(0), listeners = servers.splice(0);
+  await sdk.drain(async () => {
+    for (const server of listeners) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+    for (const root of ownedRoots) await rm(root, { recursive: true, force: true });
+  });
+});
 function events(text, full = false) {
   const item = { type: "message", id: "msg_fictional", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
   return [
@@ -74,7 +82,8 @@ it.each([false, true])("fictional backend reads search navigation without assumi
 async function run({ scenario = "probe", requests = 1, rows = [{ role: "probe", model: SOL }], capUnits, reuse = false, crossOutputReuse = false, production = false, fault, arm = "pressure", replay = false, probeLookupRounds = 1, probeLookups = false, phaseStartupDelayMs = 0, historySurface, deadlines, expectedControllerError, retryOnce = false, failOdd = false, failAfter = 0 } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "e2-native-sdk-"))); roots.push(root);
   const originalHome = process.env.HOME;
-  const fixture = await e2NativeFixture(root, { rows, arm, replay, probeLookupRounds, historySurface, ...(deadlines ? { deadlines } : {}), ...(capUnits ? { capUnits } : {}) });
+  const prepare = () => e2NativeFixture(root, { rows, arm, replay, probeLookupRounds, historySurface, deadlines, capUnits });
+  const fixture = replay ? await sdk.run("C1 sizing", prepare) : await prepare();
   expect(process.env.HOME).toBe(originalHome);
   if (replay) { expect(fixture.sizingHomes.length).toBeGreaterThan(0); expect(new Set(fixture.sizingHomes)).toEqual(new Set([fixture.home])); }
   const received = [], wireIdentities = [], receivedBytes = []; let listenerError;
@@ -140,7 +149,7 @@ async function run({ scenario = "probe", requests = 1, rows = [{ role: "probe", 
   await writeFile(preload, `import{installE2NativeRealm}from ${JSON.stringify(pathToFileURL(join(ROOT, "scripts/__tests__/fixtures/e2-native-realm.mjs")).href)};await installE2NativeRealm(${JSON.stringify(profile)});`, { mode: 0o600 });
   const before = await readFile(fixture.args.credentialPath), child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, join(ROOT, "scripts/__tests__/fixtures/e2-native-supervisor.mjs"), profilePath], {
     cwd: ROOT, env: { HOME: fixture.home, PATH: "/usr/bin:/bin", LANG: "C", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "pipe"] });
-  let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes; }); const [code] = await once(child, "close");
+  let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes; }); const [code] = await sdk.run("SDK supervisor", () => once(child, "close"));
   const result = JSON.parse(await readFile(profile.result, "utf8"));
   if (expectedControllerError) {
     expect(listenerError).toBeUndefined(); expect({ code, error: result.error, stderr }).toEqual({ code: 1, error: expectedControllerError, stderr: "" });
@@ -316,7 +325,7 @@ it("contains a real descendant of the genuine phase child at the watchdog, retai
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
 it("runs genuine C2 continuation/probe SDK tool rounds through the literal phase child", async () => {
-  const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows });
+  const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows, deadlines: E2_COLD_PHASE_DEADLINES });
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed"); expect(result.report.phases[0].score).toBe(1);
   expect(result.received.length).toBeGreaterThanOrEqual(4);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
@@ -344,13 +353,13 @@ it("awaits the native completed-cut ACK before scripted tool progress across a f
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
 it("replays genuine C1 snapshots and frozen private questions through both pristine checkpoint copies", async () => {
-  const result = await run({ production: true, replay: true });
+  const result = await run({ deadlines: E2_COLD_PHASE_DEADLINES, production: true, replay: true });
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed"); expect(result.received).toHaveLength(2);
   for (const body of result.received) expect(JSON.stringify(body)).toContain("PRIVATE-FROZEN-FICTIONAL-QUESTION");
   const replay = JSON.parse(await readFile(join(result.root, "output/work/replay/replay.json"), "utf8"));
   expect(replay.branches.flatMap(b => b.checkpoints.flatMap(c => c.probes.map(p => p.requests)))).toEqual([1, 1]);
   expect(result.report.phases[0].score).toBe(1);
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+}, E2_PAIRED_TEST_TIMEOUT_MS);
 
 it("a genuine SDK model failure ends the authorization before any registered resume phase", async () => {
   const rows = [...Array.from({ length: 8 }, () => ({ role: "summary", model: SOL, phase: "seed" })),
@@ -373,7 +382,7 @@ it("allows a cold phase start beyond ten seconds without bypassing guarded SDK a
   const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows, phaseStartupDelayMs: 11_000,
     // This case deliberately spends 11s before setup. Budget the full cold
     // production proof as well; do not shorten or bypass its real watchdog.
-    deadlines: { requestDeadlineMs: 30_000, phaseDeadlineMs: 60_000, childWatchdogMs: 60_000, runDeadlineMs: 120_000 } });
+    deadlines: E2_COLD_PHASE_DEADLINES });
   expect(performance.now() - started).toBeGreaterThanOrEqual(11_000);
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
   expect(result.received.length).toBeGreaterThanOrEqual(4);
@@ -381,7 +390,7 @@ it("allows a cold phase start beyond ten seconds without bypassing guarded SDK a
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
 it("funds R=3 and withdraws native tools on each fourth C1 probe request", async () => {
-  const result = await run({ replay: true, production: true, probeLookupRounds: 3, probeLookups: true });
+  const result = await run({ deadlines: E2_COLD_PHASE_DEADLINES, replay: true, production: true, probeLookupRounds: 3, probeLookups: true });
   const receiptDirectory = join(result.root, "output/work/replay/probe-receipts");
   const receiptRows = await Promise.all((await readdir(receiptDirectory)).filter(n => /^\d+\.json$/u.test(n)).map(async n => JSON.parse(await readFile(join(receiptDirectory, n)))));
   expect(receiptRows.filter(r => r.phase === "call")).toHaveLength(6);
@@ -411,16 +420,16 @@ it("funds R=3 and withdraws native tools on each fourth C1 probe request", async
   ]);
   expect(result.funded.filter(b => b.paidRole !== "summary").reduce((n, b) => n + b.maxRequests, 0)).toBe(8);
   expect(result.report.phases[0].calls.settled).toBe(result.received.length);
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+}, E2_PAIRED_TEST_TIMEOUT_MS);
 it("settles an early native answer without spending unused R=3 continuation funding", async () => {
-  const result = await run({ replay: true, production: true, probeLookupRounds: 3 });
+  const result = await run({ deadlines: E2_COLD_PHASE_DEADLINES, replay: true, production: true, probeLookupRounds: 3 });
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
   const probes = result.received.filter(body => JSON.stringify(body.input).includes("PRIVATE-FROZEN-FICTIONAL-QUESTION"));
   expect(probes).toHaveLength(2);
   expect(result.funded.filter(b => b.paidRole !== "summary").reduce((n, b) => n + b.maxRequests, 0)).toBe(8);
   expect(result.report.phases[0].calls.settled).toBe(result.received.length);
   expect(result.report.costs).toMatchObject({ retainedUnits: "0", activeUnits: "0" });
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+}, E2_PAIRED_TEST_TIMEOUT_MS);
 
 it("kills a stalled genuine paid request on its own clock, not the longer phase watchdog", async () => {
   const started = performance.now();
@@ -623,12 +632,12 @@ it("retries a generated summary without accepting its failed predecessor as dura
   expect(result.receivedBytes[1]).toEqual(result.receivedBytes[0]); expect(result.report.phases[0].calls.verifiedSummaries).toBe(1);
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 it("keeps R=3 logical tool ordinals unchanged after retrying the first probe", async () => {
-  const result = await run({ production: true, replay: true, probeLookupRounds: 3, probeLookups: true, fault: "model-error", retryOnce: true });
+  const result = await run({ deadlines: E2_COLD_PHASE_DEADLINES, production: true, replay: true, probeLookupRounds: 3, probeLookups: true, fault: "model-error", retryOnce: true });
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed"); expect(result.received).toHaveLength(9);
   expect(result.receivedBytes[1]).toEqual(result.receivedBytes[0]);
   expect(result.received.map(b => codexWireTools(b).length)).toEqual([1, 1, 1, 1, 0, 1, 1, 1, 0]);
   expect(result.funded.filter(b => b.paidRole !== "summary").reduce((n,b) => n + b.maxRequests,0)).toBe(8);
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+}, E2_PAIRED_TEST_TIMEOUT_MS);
 
 it("does not admit a retry after owner abort during retry IPC and releases the pending grant", async () => {
   const result = await run({ fault: "cancel-retry", retryOnce: true });
@@ -648,7 +657,7 @@ it("does not retain deliberate cancellation as a cause or mask a later genuine g
 }, E2_NATIVE_TEST_TIMEOUT_MS);
 
 it("carries unified registration through the real phase child and guarded SDK tool checks", async () => {
-  const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows, historySurface: "unified" });
+  const result = await run({ production: true, scenario: "proof", arm: "switch", rows: productionRows, historySurface: "unified", deadlines: E2_COLD_PHASE_DEADLINES });
   expect(result.report.stop, JSON.stringify(result.report)).toBe("completed");
   expect(result.report.historySurface).toBe("unified");
   const historyOffers = result.received.flatMap(body => codexWireTools(body)).filter(t => ["History", "History"].includes(t.name));

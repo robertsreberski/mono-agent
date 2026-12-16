@@ -25,18 +25,23 @@ import { verifyE2NativeLineage } from "../lib/continuity-e2-lineage.mjs";
 import { parseE2Args, main } from "../continuity-e2.mjs";
 import { assertE2BaselineRequest as assertE2BaselineContext } from "../lib/continuity-e2-lineage.mjs";
 import { baselineToolSource } from "./fixtures/e2-baseline-tools.mjs";
-import { e2NativeFixture, E2_NATIVE_TEST_TIMEOUT_MS } from "./fixtures/e2-native-registration.mjs";
+import { replayWatchdog } from "./fixtures/continuity-replay-watchdog.mjs";
+import { e2NativeFixture, E2_COLD_PHASE_DEADLINES, E2_NATIVE_TEST_TIMEOUT_MS, E2_PAIRED_TEST_TIMEOUT_MS } from "./fixtures/e2-native-registration.mjs";
 const build = vi.hoisted(() => ({ state: vi.fn(() => ({ head: "b".repeat(40), dirty: false })), verify: vi.fn(async () => {}) }));
 vi.mock("../lib/memory-e2e-build.mjs", () => ({ BUILD_POLICY: "fresh-clean-head-agent-app-closure-v1", sourceState: build.state, verifyRealBuild: build.verify }));
 const roots = [], servers = [];
+const replay = replayWatchdog(E2_NATIVE_TEST_TIMEOUT_MS);
 afterEach(async () => {
-  for (const s of servers.splice(0)) { s.closeAllConnections(); await new Promise(resolve => s.close(resolve)); }
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
-  vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
+  const ownedRoots = roots.splice(0), listeners = servers.splice(0);
+  await replay.drain(async () => {
+    for (const s of listeners) { s.closeAllConnections(); await new Promise(resolve => s.close(resolve)); }
+    for (const root of ownedRoots) await rm(root, { recursive: true, force: true });
+    vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals();
+  });
 });
-async function fixture(summary = "faux-short", observe = false, recordedTools = false) {
+async function fixture(summary = "faux-short", { observe = false, recordedTools = false, deadlines } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "e2-baseline-"))); roots.push(root);
-  const f = await e2NativeFixture(root), r = f.pilot.registration;
+  const f = await e2NativeFixture(root, { deadlines }), r = f.pilot.registration;
   if (recordedTools) f.trace.source = await baselineToolSource(root);
   for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]) vi.stubEnv(key, f.home);
   f.trace.protocol.probeLookupRounds = 3;
@@ -67,7 +72,7 @@ async function fixture(summary = "faux-short", observe = false, recordedTools = 
   return { ...f, record, contexts, configs, routes, questions, keys, bind };
 }
 it.each(["faux-short", "faux-max"])("sizes the baseline offline with %s, config/tool/pack absence and replay-only funding", async summary => {
-  const f = await fixture(summary, true), r = f.pilot.registration;
+  const f = await fixture(summary, { observe: true }), r = f.pilot.registration;
   expect(f.record).toMatchObject({ replayArm: "baseline", qualification: false, semanticQualification: false });
   expect(f.record.branches.flatMap(b => b.checkpoints.flatMap(c => c.probes))).toHaveLength(8);
   expect(f.record.branches.flatMap(b => b.checkpoints.flatMap(c => c.probes)).every(p => p.requests === 1)).toBe(true);
@@ -150,7 +155,8 @@ it("allows no-lineage absence but still refuses an unverified summary claim", as
   await expect(verifyE2NativeLineage(Buffer.from(JSON.stringify({ input: [{ role: "user", content: "<previous-summary>\nUnverified fictional summary\n</previous-summary>" }] })), hold, state, assignment, read)).rejects.toThrow("e2_summary_receipt_invalid");
 });
 it("executes a faux end-to-end baseline through the shipping SDK/controller/scorer with one tool-free request per repeat", async () => {
-  const f = await fixture(), received = []; let listenerError;
+  const f = await replay.run("baseline sizing", () => fixture("faux-short", { deadlines: E2_COLD_PHASE_DEADLINES }));
+  const received = []; let listenerError;
   const server = http.createServer(async (request, response) => {
     try {
       const chunks = []; for await (const chunk of request) chunks.push(chunk);
@@ -170,7 +176,7 @@ it("executes a faux end-to-end baseline through the shipping SDK/controller/scor
   const profilePath = join(f.root, "profile.json"); await writeFile(profilePath, JSON.stringify(profile), { mode: 0o600 });
   await writeFile(preload, `import{installE2NativeRealm}from ${JSON.stringify(pathToFileURL(join(ROOT, "scripts/__tests__/fixtures/e2-native-realm.mjs")).href)};await installE2NativeRealm(${JSON.stringify(profile)});`, { mode: 0o600 });
   const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, join(ROOT, "scripts/__tests__/fixtures/e2-native-supervisor.mjs"), profilePath], { cwd: ROOT, env: { HOME: f.home, PATH: "/usr/bin:/bin", LANG: "C", NODE_NO_WARNINGS: "1" }, stdio: ["ignore", "ignore", "pipe"] });
-  let stderr = ""; child.stderr.on("data", data => { stderr += data; }); const [code] = await once(child, "close");
+  let stderr = ""; child.stderr.on("data", data => { stderr += data; }); const [code] = await replay.run("baseline SDK", () => once(child, "close"));
   const result = JSON.parse(await readFile(profile.result)); expect({ code, stderr, error: result.error }).toEqual({ code: 0, stderr: "", error: undefined });
   expect(listenerError).toBeUndefined(); expect(result.report).toMatchObject({ replayArm: "baseline", qualification: false, stop: "completed" });
   expect(received).toHaveLength(2);
@@ -178,12 +184,13 @@ it("executes a faux end-to-end baseline through the shipping SDK/controller/scor
   expect(result.report.phases[0].summaryPresence).toMatchObject({ checked: 2, none: 2, pack: 0 });
   const score = JSON.parse(await readFile(join(f.args.outputRoot, "work/replay/score.json")));
   expect(score.report).toMatchObject({ normalization: "e2-answer-normalization-v1", qualification: false, complete: true });
-  const replay = JSON.parse(await readFile(join(f.args.outputRoot, "work/replay/replay.json")));
-  expect(replay).toMatchObject({ replayArm: "baseline", qualification: false, historySurface: "unified" });
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+  const report = JSON.parse(await readFile(join(f.args.outputRoot, "work/replay/replay.json")));
+  expect(report).toMatchObject({ replayArm: "baseline", qualification: false, historySurface: "unified" });
+}, E2_PAIRED_TEST_TIMEOUT_MS);
 
 it.each(["faux-short", "faux-max"])("sizes recorded source tools in the baseline with %s, unchanged from continuity", async summary => {
-  const f = await fixture(summary, true, true), continuity = [];
+  const f = await replay.run("baseline tool sizing", () => fixture(summary, { observe: true, recordedTools: true }));
+  const continuity = [];
   expect(f.trace.source.tools.map(t => t.name)).toEqual(["Read"]);
   expect(f.contexts.filter(c => c.probe).every(c => [...(c.context.tools ?? []), ...c.context.messages.flatMap(m => m.toolsAdded ?? [])].length === 0)).toBe(true);
   const baselineSource = f.contexts.filter(c => !c.probe).map(c => c.context);
@@ -193,8 +200,8 @@ it.each(["faux-short", "faux-max"])("sizes recorded source tools in the baseline
     expect((context.tools ?? context.messages.flatMap(m => m.toolsAdded ?? [])).map(t => t.name)).toEqual(["Read"]);
   }
   expect(f.contexts.some(c => c.context.messages.some(m => m.role === "toolResult" && m.toolName === "Read"))).toBe(true);
-  await runE2Sizing({ ...f.trace, output: join(f.root, "continuity-tool-sizing"), summary,
-    onContext: c => { if (!c.probe) continuity.push(c.context); } });
+  await replay.run("continuity tool sizing", () => runE2Sizing({ ...f.trace, output: join(f.root, "continuity-tool-sizing"), summary,
+    onContext: c => { if (!c.probe) continuity.push(c.context); } }));
   expect(baselineSource.map(c => c.tools)).toEqual(continuity.map(c => c.tools));
   expect(baselineSource.map(c => c.messages.flatMap(m => m.toolsAdded ?? [])))
     .toEqual(continuity.map(c => c.messages.flatMap(m => m.toolsAdded ?? [])));
@@ -202,7 +209,7 @@ it.each(["faux-short", "faux-max"])("sizes recorded source tools in the baseline
     expect(options.mcpServers).not.toHaveProperty("mono-agent-history");
     expect(Object.keys(options.mcpServers)).toEqual(Object.keys(options.mcpServers).length ? ["continuity-recorded"] : []);
   }
-}, E2_NATIVE_TEST_TIMEOUT_MS);
+}, E2_PAIRED_TEST_TIMEOUT_MS);
 it("scopes tool absence to probes/summaries and detects packs by injected role and position", () => {
   const heading = "### Conversation continuity pack (historical evidence)\nFictional historical evidence";
   const current = { role: "user", content: "Fictional current prompt" };
