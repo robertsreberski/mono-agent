@@ -14,13 +14,15 @@ const SHEET_STATE = "monoAgentSubagentSheet";
  * One profile, edited in place in the shared draft. A dialog on desktop and a
  * full-screen page on a phone, where browser Back closes it first.
  */
-export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, choices, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, inherited, persist, onClose }: {
+export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, choices, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, inherited, antigravityOffered, persist, onClose }: {
   readonly profile: ProfileView; readonly index: number; readonly rows: readonly SettingsV2RowEdit[]; readonly stored: readonly SettingsV2Row[];
   readonly shared: SharedDefaults; readonly label: string; readonly choices: readonly string[]; readonly catalog: SettingsCatalog;
   readonly locked: boolean; readonly mobile: boolean; readonly promptFileUnavailable: boolean; readonly knownTools: readonly string[]; readonly servers: readonly string[];
   readonly names: readonly string[]; readonly issues: readonly SettingsV2Issue[];
   /** The run limits this profile inherits, draft-aware. */
   readonly inherited: { readonly timeoutMs: number; readonly maxTurns: number };
+  /** The agent offers Antigravity CLI profiles to this console. */
+  readonly antigravityOffered: boolean;
   readonly persist: (rows: readonly SettingsV2RowEdit[]) => void; readonly onClose: (announcement?: string) => void;
 }) {
   const id = useId();
@@ -31,15 +33,31 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const set = (key: string, value: SettingsV2Scalar | null) => persist(rows.map((item, i) => i === index ? changeCell(item, stored, key, value) : item));
   const [promptMode, setPromptMode] = useState<"prompt" | "promptPath">(typeof cells.promptPath === "string" ? "promptPath" : "prompt");
   const ownModel = typeof cells.model === "string" ? cells.model : undefined;
-  const [modelMode, setModelMode] = useState<"shared" | "choice" | "model" | "antigravity">(ownModel === undefined ? "shared" : ownModel === ANTIGRAVITY_ROUTE ? "antigravity" : ownModel.includes(":") ? "model" : "choice");
+  const modelModeOf = (model: unknown) => typeof model !== "string" ? "shared" as const : model === ANTIGRAVITY_ROUTE ? "antigravity" as const : model.includes(":") ? "model" as const : "choice" as const;
+  const [modelMode, setModelMode] = useState<"shared" | "choice" | "model" | "antigravity">(modelModeOf(ownModel));
   const antigravity = modelMode === "antigravity";
   /** Several cells of this profile in one draft edit. */
   const setCells = (values: Readonly<Record<string, SettingsV2Scalar | null>>) => persist(rows.map((item, i) => i === index
     ? Object.entries(values).reduce((next, [key, value]) => changeCell(next, stored, key, value), item) : item));
-  // Leaving Antigravity CLI drops its own settings; choosing it drops what its loop cannot use.
-  const leaveAntigravity = { antigravityModel: null, antigravityMode: null, antigravityRates: null } as const;
+  // Switching between the built-in runtime and Antigravity CLI sets aside what the other can't use and
+  // brings it back on the way back, so a round trip before saving loses nothing.
+  const BUILTIN_ONLY = ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"] as const;
+  const AGY_ONLY = ["antigravityModel", "antigravityMode", "antigravityRates"] as const;
+  const setAside = useRef<{ builtin?: Record<string, SettingsV2Scalar | null>; antigravity?: Record<string, SettingsV2Scalar | null> }>({});
+  const current = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, (cells[key] ?? null) as SettingsV2Scalar | null]));
+  const cleared = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, null]));
+  const enterAntigravity = () => {
+    const effortKept = typeof cells.effort !== "string" || (ANTIGRAVITY_EFFORTS as readonly string[]).includes(cells.effort);
+    setAside.current.builtin = current([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]);
+    return { ...cleared([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]), ...setAside.current.antigravity, model: ANTIGRAVITY_ROUTE };
+  };
+  const leaveAntigravity = () => {
+    setAside.current.antigravity = current(AGY_ONLY);
+    return { ...cleared(AGY_ONLY), ...setAside.current.builtin };
+  };
   const agyMode = typeof cells.antigravityMode === "string" ? cells.antigravityMode : "default";
   const agyRates = typeof cells.antigravityRates === "string" ? cells.antigravityRates : undefined;
+  const [ratesMode, setRatesMode] = useState<"catalog" | "choice" | "model">(agyRates === undefined ? "catalog" : agyRates.includes(":") ? "model" : "choice");
   const agyConflicts = antigravity ? profile.blocked.filter((entry) => entry.source !== "own" && (ANTIGRAVITY_CAPABLE_TOOLS as readonly string[]).includes(entry.name)) : [];
   const ownTools = Array.isArray(cells.allowedTools) ? cells.allowedTools as readonly string[] : undefined;
   const [toolsMode, setToolsMode] = useState<"shared" | "own">(ownTools === undefined ? "shared" : "own");
@@ -75,7 +93,18 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     persist(rows.filter((_, i) => i !== index));
     dismiss(`${name || "New profile"} removed.${saved ? " Restore is available until you save." : ""}`);
   };
-  const revert = () => persist(rows.map((item, i) => i === index ? { ...item, cells: {} } : item));
+  // Revert also returns every local choice to what is saved.
+  const revert = () => {
+    const savedCells = saved?.cells ?? {};
+    setModelMode(modelModeOf(savedCells.model));
+    setPromptMode(typeof savedCells.promptPath === "string" ? "promptPath" : "prompt");
+    setToolsMode(Array.isArray(savedCells.allowedTools) ? "own" : "shared");
+    setServersMode(Array.isArray(savedCells.mcpServers) ? "own" : "shared");
+    const savedRates = savedCells.antigravityRates;
+    setRatesMode(typeof savedRates !== "string" ? "catalog" : savedRates.includes(":") ? "model" : "choice");
+    setAside.current = {};
+    persist(rows.map((item, i) => i === index ? { ...item, cells: {} } : item));
+  };
   const sharedModel = shared.model === undefined ? `${label}’s model` : shared.model.includes(":") ? catalog.labels.get(shared.model) ?? shared.model : `Choice · ${shared.model}`;
   const blockedOwn = Array.isArray(cells.disallowedTools) ? cells.disallowedTools as readonly string[] : [];
   return <Dialog.Root open onOpenChange={(open) => { if (!open) dismiss(); }}>
@@ -119,20 +148,16 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             <div className="sa-sheet-field"><label htmlFor={`${id}-model-mode`}>Model</label><div>
               <Select id={`${id}-model-mode`} disabled={locked} value={modelMode === "choice" ? `choice:${ownModel ?? ""}` : modelMode} onChange={(event) => {
                 const next = event.currentTarget.value;
-                const leaving = antigravity ? leaveAntigravity : {};
+                const leaving = antigravity && next !== "antigravity" ? leaveAntigravity() : {};
                 if (next === "shared") { setModelMode("shared"); setCells({ ...leaving, model: null }); }
                 else if (next === "model") { setModelMode("model"); if (antigravity) setCells({ ...leaving, model: null }); }
-                else if (next === "antigravity") {
-                  setModelMode("antigravity");
-                  setCells({ model: ANTIGRAVITY_ROUTE, allowedTools: null, disallowedTools: null, mcpServers: null, maxTurns: null,
-                    ...(typeof cells.effort === "string" && !(ANTIGRAVITY_EFFORTS as readonly string[]).includes(cells.effort) ? { effort: null } : {}) });
-                }
+                else if (next === "antigravity") { if (!antigravity) { setModelMode("antigravity"); setCells(enterAntigravity()); } }
                 else { setModelMode("choice"); setCells({ ...leaving, model: next.slice(7) }); }
               }}><option value="shared">Shared · {sharedModel}</option>
                 {choices.map((choice) => <option key={choice} value={`choice:${choice}`}>Choice · {choice}</option>)}
                 {modelMode === "choice" && ownModel && !choices.includes(ownModel) && <option value={`choice:${ownModel}`}>Choice · {ownModel} (not listed)</option>}
                 <option value="model">Specific model</option>
-                <option value="antigravity">Antigravity CLI</option></Select>
+                {(antigravityOffered || antigravity) && <option value="antigravity">Antigravity CLI</option>}</Select>
               {modelMode === "model" && <RoutePicker catalog={catalog} used={new Map()} label="Specific model" disabled={locked} empty="Pick a model" route={ownModel?.includes(":") ? { model: ownModel } : undefined} onModel={(model) => set("model", model)} />}
               <p className="settings-row-note">{antigravity ? "Runs in the official Antigravity CLI (agy) installed on this agent’s computer, signed in with your Google account, instead of the built-in runtime." : modelMode === "choice" ? "A model choice can be changed in one place for every profile using it." : modelMode === "model" ? "A specific model is pinned here; it doesn’t add a model choice." : shared.model === undefined ? `Uses ${label}’s model.` : "Follows the shared profile setting."}</p></div></div>
             <div className="sa-sheet-field"><label htmlFor={`${id}-effort`}>Effort</label><div>
@@ -151,9 +176,17 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 </div>
                 <p className="settings-row-note">{agyMode === "plan" ? "Antigravity’s plan mode: it researches and outlines before writing." : agyMode === "accept-edits" ? "Edits in its working folder are approved; commands still follow your Antigravity permission rules."
                   : "Antigravity asks before commands, web pages and MCP tools; a headless run declines what needs approval."} Auto mode and skipped permissions are never used.</p></div></div>
-              <div className="sa-sheet-field"><label>Price at</label><div>
-                <RoutePicker catalog={catalog} used={new Map()} label="Price at" disabled={locked} empty="Exact catalog match, else unknown" route={agyRates?.includes(":") ? { model: agyRates } : undefined} onModel={(model) => set("antigravityRates", model)} />
-                {agyRates !== undefined && <button type="button" className="settings-button is-ghost" disabled={locked} onClick={() => set("antigravityRates", null)}>Use catalog match</button>}
+              <div className="sa-sheet-field"><label htmlFor={`${id}-agy-rates`}>Price at</label><div>
+                <Select id={`${id}-agy-rates`} disabled={locked} value={ratesMode === "choice" ? `choice:${agyRates ?? ""}` : ratesMode} onChange={(event) => {
+                  const next = event.currentTarget.value;
+                  if (next === "catalog") { setRatesMode("catalog"); set("antigravityRates", null); }
+                  else if (next === "model") { setRatesMode("model"); if (agyRates !== undefined && !agyRates.includes(":")) set("antigravityRates", null); }
+                  else { setRatesMode("choice"); set("antigravityRates", next.slice(7)); }
+                }}><option value="catalog">Known model match, else unknown</option>
+                  {choices.map((choice) => <option key={choice} value={`choice:${choice}`}>Choice · {choice}</option>)}
+                  {ratesMode === "choice" && agyRates !== undefined && !choices.includes(agyRates) && <option value={`choice:${agyRates}`}>Choice · {agyRates} (not listed)</option>}
+                  <option value="model">Specific model</option></Select>
+                {ratesMode === "model" && <RoutePicker catalog={catalog} used={new Map()} label="Price at" disabled={locked} empty="Pick a model" route={agyRates?.includes(":") ? { model: agyRates } : undefined} onModel={(model) => set("antigravityRates", model)} />}
                 <p className="settings-row-note">Antigravity CLI reports tokens, not prices. Usage is priced at this model’s published rates and counted in totals, like other subscription use; without a rate it shows as unknown. An estimate, not a bill.</p></div></div>
             </>}
           </section>

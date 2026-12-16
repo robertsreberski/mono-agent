@@ -335,7 +335,10 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
   if (shared.model !== undefined && isChoice(shared.model)) add(shared.model, "Shared profile settings");
   for (const profile of profiles) {
     const own = profile.cells.model;
-    if (typeof own === "string" && isChoice(own)) add(own, profile.name || "New profile");
+    if (typeof own === "string" && own !== ANTIGRAVITY_ROUTE && isChoice(own)) add(own, profile.name || "New profile");
+    // An Antigravity CLI profile may price its usage at a model choice: removing that choice breaks it too.
+    const rates = profile.cells.antigravityRates;
+    if (own === ANTIGRAVITY_ROUTE && typeof rates === "string" && isChoice(rates)) add(rates, `${profile.name || "New profile"} (pricing)`);
   }
   return used;
 }

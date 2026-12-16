@@ -269,6 +269,8 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   readonly endpoints?: SettingsV2EndpointProjection;
   /** Present only on the Helpers group. */
   readonly background?: SettingsV2BackgroundProjection;
+  /** Delegation only, for a caller that negotiated it: this agent runs saved profiles in Antigravity CLI. */
+  readonly antigravity?: true;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
   | { readonly kind: "credential-reconcile"; readonly card: SettingsV2CredentialChannel; readonly choice: "finish" | "keep-disabled" | "confirm-stored-tokens" }
@@ -397,6 +399,18 @@ export const SETTINGS_V2_HELPERS_HEADER_VALUE = "1";
 export function settingsV2HelpersNegotiated(value: string | undefined): boolean {
   return value === SETTINGS_V2_HELPERS_HEADER_VALUE;
 }
+/**
+ * Opt in to Antigravity CLI profiles: the `antigravity*` profile cells, the
+ * `antigravity-cli` effect and the Delegation snapshot's `antigravity` marker.
+ * A caller without it (including a Helpers v1 console) sees saved profiles
+ * that use them as opaque and can't change them; a console offers the route
+ * only when the snapshot carries the marker, so an earlier agent never sees it.
+ */
+export const SETTINGS_V2_ANTIGRAVITY_HEADER = "X-Mono-Agent-Settings-Antigravity";
+export const SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE = "1";
+export function settingsV2AntigravityNegotiated(value: string | undefined): boolean {
+  return value === SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE;
+}
 /** Opt in to the trigger-folder fields and their start-specific Review data. */
 export const SETTINGS_V2_TRIGGER_FOLDERS_HEADER = "X-Mono-Agent-Settings-Trigger-Folders";
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
@@ -441,11 +455,13 @@ export type SettingsV2Preview = SettingsV2ReviewBody & ({ readonly kind: "ready"
 export interface SettingsV2ReadOptions {
   /** The caller negotiated the Helpers group and its file semantics. */
   readonly helpers?: boolean;
+  /** The caller negotiated Antigravity CLI profile cells. */
+  readonly antigravity?: boolean;
 }
 export interface SettingsV2Service {
   readonly groups: readonly SettingsV2Group[];
   read(group: SettingsV2Group, options?: SettingsV2ReadOptions): Promise<SettingsV2Snapshot>;
-  preview(input: SettingsV2PreviewInput): Promise<SettingsV2Preview>;
+  preview(input: SettingsV2PreviewInput, options?: Pick<SettingsV2ReadOptions, "antigravity">): Promise<SettingsV2Preview>;
   save(input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
   saveAndRestart?(input: SettingsV2RestartInput, context: AgentSettingsSaveAndRestartContext): Promise<SettingsV2RestartResult>;
 }
@@ -796,7 +812,7 @@ function folderBinding(raw: unknown, field: SettingsV2Field): SettingsV2FolderBi
   return { managed, ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}), ...(r.outside === true ? { outside: true } : {}) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background", "antigravity"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -828,6 +844,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   if ((r.endpoints !== undefined) !== (group === "webhook-endpoints")) return invalid();
   const endpoints = r.endpoints === undefined ? undefined : endpointProjection(r.endpoints);
   if ((r.background !== undefined) !== (group === "helpers")) return invalid();
+  if (r.antigravity !== undefined && (r.antigravity !== true || group !== "delegation")) return invalid();
   const background = r.background === undefined ? undefined : backgroundProjection(r.background);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
   const mcpServers = entries(r.mcpServers).map((value) => {
@@ -840,7 +857,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     ...(channelSetup === undefined ? {} : { channelSetup }),
     ...(r.loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs: milliseconds(r.loadedTelegramPollWatchdogMs, telegramPollWatchdogMaxMs) }),
     ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }),
-    ...(background === undefined ? {} : { background }),
+    ...(background === undefined ? {} : { background }), ...(r.antigravity === true ? { antigravity: true as const } : {}),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 const bool = (raw: unknown): boolean => typeof raw === "boolean" ? raw : invalid();

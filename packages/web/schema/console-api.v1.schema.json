@@ -12441,6 +12441,11 @@
         "background": {
           "$ref": "#/definitions/SettingsV2BackgroundProjection",
           "description": "Present only on the Helpers group."
+        },
+        "antigravity": {
+          "type": "boolean",
+          "const": true,
+          "description": "Delegation only, for a caller that negotiated it: this agent runs saved profiles in Antigravity CLI."
         }
       },
       "required": [

@@ -9,7 +9,7 @@ import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
 import { isWebhookPathPattern, normalizeWebhookEndpointConfig } from "@mono-agent/trigger-webhook";
 import { channelSavedValue } from "./settings-channel-policy.js";
 import { settingsProviderRows } from "./settings-provider-rows.js";
-import { usesHelperSemantics } from "./settings-helpers.js";
+import { usesAntigravitySemantics, usesHelperSemantics } from "./settings-helpers.js";
 
 const searxng = "tools.web.search.searxng.endpoint";
 const legacySearxng = "tools.web.search.endpoint";
@@ -150,8 +150,10 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
     } else if (Array.isArray(raw) && raw.length > SETTINGS_V2_MAX_ROWS) return oversized(raw.length);
     try { return parseSettingsV2Value(id, valued(raw)); } catch { return invalid; }
   }
-  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean } = {}): SettingsV2Projection {
+  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean; readonly antigravity?: boolean } = {}): SettingsV2Projection {
     // An earlier console would show inherited values as its own defaults.
+    // Antigravity CLI cells reach only a console that negotiated them; others see such profiles as opaque.
+    if (id === DEFINITIONS && options.antigravity !== true && usesAntigravitySemantics(json)) return { id, saved: invalid, unavailable: { code: "opaque-value" } };
     if ((id === DEFINITIONS || id === "subagents.models") && options.helpers !== true && usesHelperSemantics(json)) {
       return { id, saved: invalid, unavailable: { code: "opaque-value" } };
     }
@@ -170,7 +172,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       : undefined;
     return { id, saved, ...(id === "subagents.definitions" && platform === "win32" ? { promptPathUnavailable: "path-platform-unsupported" as const } : {}), ...(id === "sandbox.denyWrite" ? { defaultTokens: DEFAULT_SANDBOX_DENY_WRITE } : {}), ...(unavailable === undefined ? {} : { unavailable }) };
   }
-  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean } = {}) {
+  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean; readonly antigravity?: boolean } = {}) {
     const patch: MutableJson = {};
     const issues: SettingsV2Issue[] = [];
     let providerModelHandles: ReadonlyMap<string, readonly string[]> | undefined;

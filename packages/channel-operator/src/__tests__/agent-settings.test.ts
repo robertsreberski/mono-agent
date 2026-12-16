@@ -1,4 +1,4 @@
-import { parseSettingsV2Edit, parseSettingsV2Preview } from "../agent-settings-v2.js";
+import { parseSettingsV2Edit, parseSettingsV2Preview, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated } from "../agent-settings-v2.js";
 import { parseSettingsV2PreviewInput, parseSettingsV2RestartResult } from "../agent-settings-v2.js";
 import { expect, it, vi } from "vitest";
 import { startTuiAdapter } from "../index.js";
@@ -536,4 +536,22 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation"] }));
   await call("preview", "", true, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }));
+  // Antigravity CLI profile cells are their own capability, read and reviewed only under their header.
+  const antigravity = async (route: string, group: string, body?: unknown) => {
+    const req = { params: { group }, body, get: (name: string) => name === SETTINGS_V2_ANTIGRAVITY_HEADER || name === header ? "1" : undefined };
+    const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
+    await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
+    return res;
+  };
+  expect((await antigravity(":group", "delegation")).vary).toHaveBeenCalledWith(SETTINGS_V2_ANTIGRAVITY_HEADER);
+  expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true, antigravity: true });
+  await antigravity("preview", "", { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }), { antigravity: true });
+  expect(settingsV2AntigravityNegotiated("1")).toBe(true);
+  expect(settingsV2AntigravityNegotiated("2")).toBe(false);
+  // The snapshot marker is Delegation-only and exactly true.
+  const delegation = await read("delegation");
+  expect(parseSettingsV2Snapshot({ ...delegation, antigravity: true }).antigravity).toBe(true);
+  expect(() => parseSettingsV2Snapshot({ ...delegation, antigravity: false })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...helpersSnapshot, antigravity: true })).toThrow();
 });

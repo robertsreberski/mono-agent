@@ -416,3 +416,51 @@ it("switches a built-in profile to Antigravity CLI, dropping settings its loop c
   expect(within(dialog).queryByRole("heading", { name: "Tools and permissions" })).toBeNull();
   expect(within(dialog).getByRole("radiogroup", { name: "Tools source" })).toBeVisible();
 });
+
+it("brings back what a built-in profile had after a round trip through Antigravity CLI, and Revert resets every choice", async () => {
+  const rows = v([...(antigravityRows.state === "value" ? antigravityRows.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
+    { handle: handle(42), cells: { name: "researcher", description: "Collects fictional sources for a brief.", prompt: { bytes: 500, digest: "d".repeat(12) },
+      allowedTools: ["Read", "Grep"], disallowedTools: ["Bash"], mcpServers: ["harbor-docs"], maxTurns: 30, effort: "minimal" } }]);
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": rows, "subagents.definitions.defaults.disallowedTools": { state: "unset" } }));
+  await open(1440, 1300);
+  await userEvent.click(screen.getByRole("button", { name: /^researcher/u }));
+  const dialog = await screen.findByRole("dialog", { name: "researcher" });
+  const model = () => within(dialog).getByRole("combobox", { name: "Model" });
+  fireEvent.change(model(), { target: { value: "antigravity" } });
+  expect(await within(dialog).findByRole("heading", { name: "Tools and permissions" })).toBeVisible();
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Antigravity model" }), { target: { value: "example-model-2" } });
+  fireEvent.change(model(), { target: { value: "shared" } });
+  // Own tools, blocks, servers, turns and effort are back exactly as saved.
+  expect(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" })).toBeChecked();
+  expect(within(within(dialog).getByRole("radiogroup", { name: "MCP servers source" })).getByRole("radio", { name: "Own list" })).toBeChecked();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(30);
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("minimal");
+  // Returning to Antigravity CLI brings back its own unsaved model too.
+  fireEvent.change(model(), { target: { value: "antigravity" } });
+  expect(within(dialog).getByRole("textbox", { name: "Antigravity model" })).toHaveValue("example-model-2");
+  // Revert puts the sheet itself back to the saved profile, not just the draft.
+  await userEvent.click(within(dialog).getByRole("button", { name: "Revert" }));
+  expect(model()).toHaveValue("shared");
+  expect(within(dialog).queryByRole("heading", { name: "Tools and permissions" })).toBeNull();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(30);
+});
+
+it("shows and tracks a model choice that prices an Antigravity CLI profile, and offers the route only when the agent does", async () => {
+  const rows = v([{ handle: handle(40), cells: { name: "gemini-builder", description: "Builds a fictional change in Antigravity CLI.", prompt: { bytes: 900, digest: "d".repeat(12) },
+    model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityRates: "sprint" } },
+  { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) } } }]);
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": rows, "subagents.definitions.defaults.disallowedTools": { state: "unset" } }));
+  await open(1440, 1300);
+  expect(screen.getByText(/Used by gemini-builder \(pricing\)/u)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /^gemini-builder/u }));
+  const dialog = await screen.findByRole("dialog", { name: "gemini-builder" });
+  expect(within(dialog).getByRole("combobox", { name: "Price at" })).toHaveValue("choice:sprint");
+  await userEvent.keyboard("{Escape}");
+  cleanup();
+  // An agent from before Antigravity CLI never sends the marker: the route isn't offered.
+  mock(async (group) => { const { antigravity: _marker, ...earlier } = fixture(group); return earlier; });
+  await open(1440, 1300);
+  await userEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+  const plain = await screen.findByRole("dialog", { name: "reviewer" });
+  expect([...within(plain).getByRole("combobox", { name: "Model" }).querySelectorAll("option")].map((option) => option.value)).not.toContain("antigravity");
+});
