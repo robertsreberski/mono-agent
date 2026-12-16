@@ -18,10 +18,13 @@
   once or as a persistent subagent that continues its exact Antigravity
   conversation. Its Antigravity model, mode (default, accept edits or plan),
   effort and pricing rates are set only by you; it runs with a minimal
-  environment inside this agent's sandbox, and blocked tools it can't honor
-  refuse the profile. Background runs appear in the existing job cards labeled
-  **Antigravity CLI**, and their reported tokens and estimated spend count in
-  the usual totals. Install and sign in to `agy` yourself.
+  environment inside this agent's sandbox, in project folders you allow and
+  never in the agent's own state, and blocked tools it can't honor refuse the
+  profile. The task is sent only after `agy` reports the pinned model,
+  request-review permissions and the expected conversation. Background runs
+  appear in the existing job cards labeled **Antigravity CLI**, and their
+  reported tokens and estimated spend count in the usual totals. Install and
+  sign in to `agy` yourself.
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.

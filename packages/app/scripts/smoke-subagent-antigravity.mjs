@@ -6,10 +6,17 @@
 //   node packages/app/scripts/smoke-subagent-antigravity.mjs --real \
 //     --command /absolute/path/to/agy --model <exact Antigravity model ID> --workdir /absolute/empty/scratch [--rates provider:model] --yes
 //
+// Every check is an assertion: the script exits non-zero unless each run
+// succeeded, the follow-up recalled the first turn's synthetic code word over
+// the bound conversation, a detached follow-up settled with the Antigravity
+// CLI label (and a positive estimated cost whenever rates are known), and
+// closing retired the binding.
+//
 // --real is operator-only: it runs the separately installed, signed-in official
-// agy, spends that account's Antigravity quota, and sends only synthetic prompts.
-// It pins --model exactly (there is no default model) and first proves that an
-// unknown model ID fails instead of falling back. It never runs in CI.
+// agy on exactly the pinned --model (no other model ID is ever sent), spends that
+// account's Antigravity quota on four short synthetic turns, and never runs in
+// CI. The negative checks (a different model at init, a wrong permission mode,
+// another conversation) run only in --fake.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -42,7 +49,7 @@ const { createSandboxPolicy } = await import("@mono-agent/turn/host/sandbox");
 const { buildSubagentsOptions } = await import("../dist/composition/configured-subagents.js");
 const { createSubagentInstanceRegistry } = await import("../dist/subagents/subagent-instances.js");
 const { createSubagentRecoveryAccess } = await import("../dist/subagents/subagent-recovery-access.js");
-const { antigravityArgs, antigravityBindingPath, retireAntigravityBinding } = await import("../dist/subagents/antigravity-cli.js");
+const { antigravityBindingPath, antigravityRatesReference, retireAntigravityBinding } = await import("../dist/subagents/antigravity-cli.js");
 const { openProcessJobsService } = await import("../dist/process-jobs/process-jobs-service.js");
 const { openProcessJobStore } = await import("../dist/process-jobs/process-jobs-store.js");
 const { PROCESS_JOBS_DEFAULTS } = await import("../dist/process-jobs/process-jobs-config.js");
@@ -51,7 +58,7 @@ const { createAgentManageTool } = await import("../../turn/dist/tools/delegation
 
 const origin = { conversationId: "web:antigravity-smoke", baseConversationId: "web:antigravity-smoke", bucket: null, replyToConversationId: "web:antigravity-smoke",
   normalizedReplyTarget: "web:antigravity-smoke", runId: "parent", historyBoundary: "parent", channel: "web" };
-async function until(check, ms = 120_000) {
+async function until(check, ms = 300_000) {
   const deadline = Date.now() + ms;
   while (!await check()) { assert.ok(Date.now() < deadline, "bounded smoke deadline"); await new Promise((r) => setTimeout(r, 50)); }
 }
@@ -59,37 +66,27 @@ async function until(check, ms = 120_000) {
 const root = await mkdtemp(resolve(process.cwd(), "node_modules/.antigravity-smoke-"));
 let service;
 const evidence = { scenario: real ? "real-agy" : "fake-agy" };
+let failed = false;
 try {
   const work = real ? resolve(value("--workdir")) : resolve(root, "work");
   await mkdir(work, { recursive: true });
   if (real && (await readdir(work)).length > 0) throw new Error("--workdir must be an empty scratch folder.");
   let command = value("--command");
+  const bin = resolve(root, "bin");
+  const scenario = async (next) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); };
+  // Tasks the scripted CLI actually read to the end of its input.
+  const received = async () => (await readFile(resolve(bin, "calls.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean)
+    .filter((line) => JSON.parse(line).stdin.trim() !== "").length;
   if (!real) {
-    const bin = resolve(root, "bin"); await mkdir(bin);
+    await mkdir(bin);
     command = resolve(bin, "agy");
     await writeFile(command, `#!${process.execPath}\n${await readFile(new URL("../src/__tests__/fixtures/fake-agy.mjs", import.meta.url), "utf8")}`);
     await chmod(command, 0o755);
-    await writeFile(resolve(bin, "scenario.json"), JSON.stringify([{ steps: [{ id: "1", name: "view_file" }] }, {}, { numTurns: 2 }, { delayMs: 300 }]));
+    await scenario([{ steps: [{ id: "1", name: "view_file" }] }, {}, {}, { delayMs: 300 }]);
   } else {
-    // Signed-in check only; no prompt, no quota. Exit 0 means signed in.
-    const status = spawnSync(command, ["login", "--status"], { stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } });
+    // Signed-in check only; no prompt, no model, no quota. Exit 0 means signed in.
+    const status = spawnSync(command, ["login", "--status"], { stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1", TERM: "dumb" } });
     if (status.status !== 0) throw new Error("agy is not signed in (agy login --status). Sign in interactively first.");
-    // No fallback: an unknown model ID must fail rather than run on another model.
-    const bogus = spawnSync(command, antigravityArgs({ model: "fictional-unknown-model-id", mode: "plan" }, undefined, undefined), {
-      cwd: work, input: `${JSON.stringify({ event: "user", message: { content: "Reply with the word READY." } })}\n`, encoding: "utf8", timeout: 120_000,
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1", TERM: "dumb" } });
-    const result = bogus.stdout.split("\n").filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return undefined; } }).find((e) => e?.event === "result" || e?.type === "result");
-    evidence.unknownModel = { exitCode: bogus.status, status: (result?.result ?? result)?.status ?? null };
-    assert.ok(bogus.status !== 0 || (result?.result ?? result)?.status !== "SUCCESS", "An unknown model ID must not succeed on a fallback model.");
-    // Event shapes (key names and types only, never values) to confirm the parser's assumptions.
-    const shape = spawnSync(command, antigravityArgs({ model: value("--model"), mode: "plan" }, undefined, undefined), {
-      cwd: work, input: `${JSON.stringify({ event: "user", message: { content: "Reply with the word READY and nothing else." } })}\n`, encoding: "utf8", timeout: 300_000,
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1", TERM: "dumb" } });
-    const keys = (v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x && typeof x === "object" && !Array.isArray(x) ? keys(x) : Array.isArray(x) ? "array" : typeof x])) : typeof v;
-    const initEvent = shape.stdout.split("\n").map((line) => { try { return JSON.parse(line); } catch { return undefined; } }).find((e) => e?.event === "init");
-    evidence.initModelMatchesPinned = initEvent?.init?.model === undefined ? "not reported" : initEvent.init.model === value("--model");
-    evidence.initPermissionMode = initEvent?.init?.permission_mode ?? "not reported";
-    evidence.eventShapes = [...new Map(shape.stdout.split("\n").filter(Boolean).map((line) => { try { const e = JSON.parse(line); const step = e.step_update ?? {}; return [String(e.event) + (step.step_type ? `:${step.step_type}:${step.state}` : ""), keys(e)]; } catch { return ["unparsed", "string"]; } })).entries()];
   }
 
   const stateDir = resolve(root, "jobs");
@@ -105,35 +102,78 @@ try {
     verify: async (identity) => (await registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
     publish: async (phase, publication) => (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
-  const config = resolveJsonMonoAgentConfig({ cwd: root, json: {
-    runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") },
-    subagents: { enabled: true, antigravity: { command, roots: [work] }, definitions: [{ name: "antigravity-smoke", description: "Synthetic smoke helper.",
-      prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "plan", antigravityModel: value("--model") ?? "example-model-1",
-      ...(value("--rates") === undefined ? {} : { antigravityRates: value("--rates") }) }] },
-  } });
-  const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
-  const subagents = { ...buildSubagentsOptions(config, { runtime: {}, baseModel: config.runtime.model, env }).subagents, instances,
-    backgroundSubagentController: service.internalController(origin, 0) };
-  const context = { cwd: work, model: config.runtime.model, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
-  const agent = createAgentTool(subagents, context); const manage = createAgentManageTool(subagents, context);
+  const model = real ? value("--model") : "example-model-1";
+  const rates = value("--rates") ?? (real ? undefined : "google:gemini-2.5-flash");
+  const tools = (definition = {}) => {
+    const config = resolveJsonMonoAgentConfig({ cwd: root, json: {
+      runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") },
+      subagents: { enabled: true, antigravity: { command, roots: [work] }, definitions: [{ name: "antigravity-smoke", description: "Synthetic smoke helper.",
+        prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "plan", antigravityModel: model,
+        ...(rates === undefined ? {} : { antigravityRates: rates }), ...definition }] },
+    } });
+    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
+    const subagents = { ...buildSubagentsOptions(config, { runtime: {}, baseModel: config.runtime.model, env }).subagents, instances,
+      backgroundSubagentController: service.internalController(origin, 0) };
+    const context = { cwd: work, model: config.runtime.model, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
+    return { agent: createAgentTool(subagents, context), manage: createAgentManageTool(subagents, context), priced: antigravityRatesReference(config.subagents.definitions[0].antigravity) !== undefined };
+  };
+  const { agent, manage, priced } = tools();
 
   const oneShot = await agent.execute("one-shot", { name: "antigravity-smoke", prompt: "Reply with the single word READY." });
   evidence.oneShot = { status: oneShot.details.subagent.status, runner: oneShot.details.subagent.runner, pricedAs: oneShot.details.subagent.pricedAs ?? null };
+  assert.equal(oneShot.details.subagent.status, "ok", "one-shot run succeeded");
   assert.equal(oneShot.details.subagent.runner, "antigravity-cli");
   const first = await agent.execute("persist-1", { name: "antigravity-smoke", persist: true, id: "smoke", prompt: "Remember the fictional code word kestrel. Reply OK." });
+  assert.equal(first.details.subagent.status, "ok", "first persistent turn succeeded");
   const record = await instances.get("smoke");
   const binding = JSON.parse(await readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot), "utf8"));
   const second = await manage.execute("persist-2", { id: "smoke", message: "What was the fictional code word? Reply with it only." });
   evidence.persistent = { first: first.details.subagent.status, second: second.details.subagent.status, conversationBound: typeof binding.conversationId === "string",
-    secondAnswerMentionsCodeWord: /kestrel/iu.test(second.content[0].text), followUpUsage: (await instances.get("smoke")).usage };
+    secondAnswerMentionsCodeWord: /kestrel/iu.test(second.content[0].text), instanceUsage: (await instances.get("smoke")).usage };
+  assert.equal(second.details.subagent.status, "ok", "follow-up succeeded");
+  assert.ok(evidence.persistent.conversationBound, "the first turn bound its conversation");
+  assert.ok(evidence.persistent.secondAnswerMentionsCodeWord, "the follow-up recalled the first turn's code word over the bound conversation");
   const bg = await manage.execute("persist-3", { id: "smoke", message: "Reply with DONE.", background: true });
   await until(async () => (await service.get(bg.details.jobId))?.wake.state === "delivered");
   const job = await service.get(bg.details.jobId);
-  evidence.background = { state: job.state, runner: job.subagentProgress?.runner, usage: job.subagentProgress?.usage ?? null, costUsd: job.subagentProgress?.costUsd ?? null };
-  await manage.execute("close", { id: "smoke", close: true });
+  evidence.background = { state: job.state, runner: job.subagentProgress?.runner, usage: job.subagentProgress?.usage ?? null, costUsd: job.subagentProgress?.costUsd ?? null, priced };
+  assert.equal(job.state, "succeeded", "detached follow-up succeeded");
+  assert.equal(job.subagentProgress?.runner, "antigravity-cli");
+  assert.ok(job.subagentProgress?.usage?.input > 0, "detached follow-up reported usage");
+  if (priced) assert.ok(job.subagentProgress?.costUsd > 0, "rates are known, so the detached follow-up has a positive estimated cost");
+  const closed = await manage.execute("close", { id: "smoke", close: true });
   evidence.closedBindingRetired = !(await readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot)).then(() => true, () => false));
+  assert.match(closed.content[0].text, /closed/u);
+  assert.ok(evidence.closedBindingRetired, "closing retired the conversation binding");
+
+  if (!real) {
+    // Negative checks, scripted only: each must fail at init before the task leaves the host.
+    evidence.refusedAtInit = {};
+    for (const [name, next, expected] of [
+      ["differentModel", { initModel: "example-fallback-model" }, /pinned model/u],
+      ["permissionMode", { permissionMode: "auto" }, /request-review permission mode/u],
+      ["other-conversation", { initConversationId: "conv-9999-fictional-other" }, /different conversation/u],
+    ]) {
+      await scenario(next);
+      const before = await received();
+      const run = name === "other-conversation"
+        ? await (async () => { await scenario([{}, next]); await agent.execute(`${name}-1`, { name: "antigravity-smoke", persist: true, id: name, prompt: "Start." });
+          return await manage.execute(`${name}-2`, { id: name, message: "Continue." }); })()
+        : await agent.execute(name, { name: "antigravity-smoke", prompt: "Fictional task that must not be sent." });
+      evidence.refusedAtInit[name] = run.details.subagent.status;
+      assert.equal(run.details.subagent.status, "failed", `${name} was refused`);
+      assert.match(run.content[0].text, expected);
+      assert.match(run.content[0].text, /before it received the task/u);
+      assert.equal(await received(), before + (name === "other-conversation" ? 1 : 0), `${name}: the task never reached the CLI`);
+    }
+  }
   console.log(JSON.stringify(evidence, null, 2));
+} catch (error) {
+  failed = true;
+  console.error(JSON.stringify(evidence, null, 2));
+  console.error(error instanceof Error ? error.message : String(error));
 } finally {
   await service?.stop().catch(() => undefined);
   if (process.env.MONO_AGENT_KEEP_VERIFICATION_SCRATCH !== "1") await rm(root, { recursive: true, force: true });
 }
+process.exitCode = failed ? 1 : 0;

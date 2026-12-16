@@ -102,8 +102,14 @@ permission rules in its working folder and receives the profile's
 instructions and tasks under your Google account. Changing its Antigravity
 model or pricing rates is reviewed as a model change. The `agy` executable and
 the folders its children may work in (`subagents.antigravity`) are never
-editable from the console. A console without the Subagents (Helpers) settings
-sees such profiles as unreadable and cannot edit or undo them.
+editable from the console, and no Undo or managed restore from any console
+changes them. Antigravity CLI profiles are their own capability: a console
+reads, offers and edits them only when it sends
+`X-Mono-Agent-Settings-Antigravity: 1` and the agent's Delegation settings
+confirm it, so a console offers the route only to an agent that runs it. A
+console without it (including one with the Subagents (Helpers) settings from
+before this) sees such profiles as unreadable and cannot add, edit or undo
+them; a managed restore that changes them is left to the owner.
 
 For the edit and recovery workflow, see [Reviewing delegation, tools, and
 sandbox settings](/observability/web-console/#reviewing-delegation-tools-and-sandbox-settings).

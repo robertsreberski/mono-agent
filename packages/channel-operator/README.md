@@ -628,6 +628,8 @@ MAX_CRON_OPERATOR_SUMMARY_REPLY_PART_OUTCOMES
 MAX_FRAME_BYTES
 RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
+SETTINGS_V2_ANTIGRAVITY_HEADER
+SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
@@ -769,6 +771,7 @@ parseSettingsV2Snapshot
 parseSettingsV2Value
 publishCompactionPreviewCredential
 redactTuiAdapterConfig
+settingsV2AntigravityNegotiated
 settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2EndpointsNegotiated
@@ -859,6 +862,8 @@ LEGACY_CREDENTIAL_CARDS
 MAX_CAPABILITY_ACTION_BYTES
 MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
+SETTINGS_V2_ANTIGRAVITY_HEADER
+SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
 SETTINGS_V2_CRON_DESTINATIONS
@@ -978,6 +983,7 @@ parseSettingsV2Value
 readBoundedNdjsonLines
 readCompactionPreviewCredential
 readOperatorStreamFrames
+settingsV2AntigravityNegotiated
 settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2EndpointsNegotiated

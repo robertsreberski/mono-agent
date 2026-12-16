@@ -414,15 +414,31 @@ exactly as `--model`; an unknown ID fails the run, never falls back),
 skipped permissions), effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`),
 rates and time per run. `Agent` and `AgentManage` refuse call-time `model` and
 `effort` for these profiles. The parent may pass `workdir`, an absolute folder
-inside `subagents.antigravity.roots` (default `runtime.workspace`), outside
-private agent state and, when the sandbox is on, inside its writable folders.
-A persistent child keeps the folder it started in.
+inside `subagents.antigravity.roots` (default `runtime.workspace`) and, when
+the sandbox is on, inside its writable folders. Antigravity reads its whole
+working folder, so with or without a sandbox the folder may neither be inside
+nor contain the agent's private state: subagent and job stores, artifacts,
+provider sessions, the trace registry, memory, provider credentials and an
+existing `.mono-agent` folder or `.env` in the agent or workspace folder. With
+the default layout that refuses the workspace itself, so set
+`subagents.antigravity.roots` to project folders. A persistent child keeps the
+folder it started in.
 
 **Launch.** A fixed argument list (`--input-format stream-json
---output-format stream-json --disable-slash-commands --print-timeout 0
---sandbox --settings {…}` plus `--model`, `--effort` and, on a follow-up,
-`--conversation <bound id>`), the prompt on stdin only, and an environment of
-`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*` and `TMPDIR` only.
+--output-format stream-json --disable-slash-commands --print-timeout <time
+left>s --sandbox --settings {…}` plus `--model`, `--effort` and, on a
+follow-up, `--conversation <bound id>`) and an environment of `PATH`, `HOME`,
+`USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*` and `TMPDIR` only. The CLI always
+starts through the same launch gate and process-group wait as background
+commands, with its stdin held open and empty. The task is sent, as one stdin
+event followed by end of input, only after its `init` event (within 30
+seconds) reports a valid conversation (the bound one on a follow-up), exactly
+the pinned `antigravityModel` and the `request-review` permission mode, in
+every mode; otherwise, or after a stop, the CLI is stopped and never receives
+the task. Every later step and the result must name that same conversation,
+or nothing from them is shown, charged or recorded. The all-network sandbox
+runner starts commands in a process group of their own that could not be
+stopped, so that sandbox refuses these profiles before anything runs.
 The session settings pin the mode and request-review permissions without
 replacing your own Antigravity allow, ask and deny rules. The child runs under
 the agent's sandbox when one is configured; mono-agent never widens it, so a
@@ -436,38 +452,45 @@ profile, because Antigravity could not honor it.
 
 **Continuity.** A persistent instance binds exactly one Antigravity
 conversation and folder, in an owner-only file beside its durable session and
-tied to the instance's incarnation. Follow-ups pass `--conversation <id>`
-(never `--continue`) from the same folder after re-checking the current
-profile, roots and sandbox; a changed or removed profile, a missing binding or
-an answer from another conversation fails without starting a fresh one.
-Continuity is retained only for a settled result of the bound conversation;
-interrupted, unbound or ownership-unproven turns are unknown, and closing
-retires the binding (Antigravity keeps its own history). No run is retried.
+tied to the instance's incarnation and the exact `agy` file it started with.
+Follow-ups pass `--conversation <id>` (never `--continue`) from the same
+folder after re-checking the current profile (mode, models, effort, rates,
+instructions and time per run), roots, sandbox and executable; any change, a
+missing binding or another conversation fails without starting a fresh one
+(an updated `agy` too: close and start another). A turn is successful, and
+its conversation retained, only for a `SUCCESS` result in the bound
+conversation with a clean exit; anything else (an error, `INTERRUPTED`, a
+non-zero exit after `SUCCESS`, a stop, an unbound first turn or unproven
+ownership) leaves continuity unknown, and closing retires the binding
+(Antigravity keeps its own history). No run is retried.
 
 **Unsupported.** AskParent, steering (`unsupported`), call-time model or
 effort, authoring with `systemPrompt`, salvage, the max-turns wrap-up, and
 Windows.
 
 **Usage and cost.** The `result` usage is cumulative for the conversation, so
-each turn counts only its difference from the last recorded result (checked
-against `num_turns`). Each settled `agent_response` step reports its own
-request's usage; repeated `DONE` updates for the same step count once, and when
+a follow-up's share is its difference from the previous turn's result. That
+baseline is removed before each follow-up starts and written back only from
+that turn's own result, so a missing, interrupted or backwards total never
+leaves a stale one. Each settled `agent_response` step reports its own
+request's usage; repeated `DONE` updates for the same step count once. When
 the steps add up exactly to the turn's share each request is priced on its
-own. Cached input is reported apart from `input_tokens` and thinking inside
+own; when the share is missing or disagrees, the steps are counted as a known
+floor (a minimum, never a total); a share without steps is priced as a whole
+run. Cached input is reported apart from `input_tokens` and thinking inside
 `output_tokens` (`total_tokens` = input + output): cached tokens are never
 subtracted and thinking never added twice, and a total the counters don't
 explain keeps the tokens but makes the price unknown. Antigravity reports no
 price, so usage is priced like a subscription request: at `antigravityRates`,
-or the catalog model whose ID exactly and unambiguously matches
-`antigravityModel`, counted once in the normal foreground, background,
+at the catalog model of a verified Antigravity model ID
+(`gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh` price as
+`google:gemini-4-hydrogen`), or the catalog model whose ID exactly and
+unambiguously matches `antigravityModel`, counted once in the normal foreground, background,
 instance and analytics totals and labeled as an estimate. Runs that fail but
 report usage still count it; settled steps of a run without a result count as
 a known floor. A whole-run total on a tariff with request-size tiers, or a
 tariff that charges cache writes the CLI does not report, keeps the cost
-unknown or partial. At `init`, a child that reports a model ID other than the
-pinned `antigravityModel`, a default-mode child that is not in
-`request-review`, or a follow-up that resumed another conversation, is stopped
-before it works.
+unknown or partial.
 
 ## Built-in tools
 
