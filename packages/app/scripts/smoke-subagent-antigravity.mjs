@@ -12,11 +12,17 @@
 // CLI label (and a positive estimated cost whenever rates are known), and
 // closing retired the binding.
 //
+// It also lists models once with the fixed `agy models` (no prompt) and, when
+// --model is a verified effort variant (gemini-4-hydrogen-low, ...) whose
+// sibling agy lists, approves just those two and switches the persistent
+// follow-up's effort to the sibling in the same conversation; the detached
+// follow-up must keep it. Profiles run read-only; skip-permissions never runs.
+//
 // --real is operator-only: it runs the separately installed, signed-in official
-// agy on exactly the pinned --model (no other model ID is ever sent), spends that
-// account's Antigravity quota on four short synthetic turns, and never runs in
-// CI. The negative checks (a different model at init, a wrong permission mode,
-// another conversation) run only in --fake.
+// agy on the pinned --model and at most that one listed sibling (no other model
+// ID is ever sent), spends that account's Antigravity quota on four short
+// synthetic turns, and never runs in CI. The negative checks (a different model
+// at init, a wrong permission mode, another conversation) run only in --fake.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -49,7 +55,8 @@ const { createSandboxPolicy } = await import("@mono-agent/turn/host/sandbox");
 const { buildSubagentsOptions } = await import("../dist/composition/configured-subagents.js");
 const { createSubagentInstanceRegistry } = await import("../dist/subagents/subagent-instances.js");
 const { createSubagentRecoveryAccess } = await import("../dist/subagents/subagent-recovery-access.js");
-const { antigravityBindingPath, antigravityRatesReference, retireAntigravityBinding } = await import("../dist/subagents/antigravity-cli.js");
+const { antigravityBindingPath, antigravityRatesReference, discoverAntigravityModels, retireAntigravityBinding } = await import("../dist/subagents/antigravity-cli.js");
+const { antigravityModelVariant, antigravityVariantId } = await import("@mono-agent/contracts");
 const { openProcessJobsService } = await import("../dist/process-jobs/process-jobs-service.js");
 const { openProcessJobStore } = await import("../dist/process-jobs/process-jobs-store.js");
 const { PROCESS_JOBS_DEFAULTS } = await import("../dist/process-jobs/process-jobs-config.js");
@@ -82,7 +89,7 @@ try {
     command = resolve(bin, "agy");
     await writeFile(command, `#!${process.execPath}\n${await readFile(new URL("../src/__tests__/fixtures/fake-agy.mjs", import.meta.url), "utf8")}`);
     await chmod(command, 0o755);
-    await scenario([{ steps: [{ id: "1", name: "view_file" }] }, {}, {}, { delayMs: 300 }]);
+    await scenario({});
   } else {
     // Signed-in check only; no prompt, no model, no quota. Exit 0 means signed in.
     const status = spawnSync(command, ["login", "--status"], { stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1", TERM: "dumb" } });
@@ -102,20 +109,37 @@ try {
     verify: async (identity) => (await registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
     publish: async (phase, publication) => (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
-  const model = real ? value("--model") : "example-model-1";
-  const rates = value("--rates") ?? (real ? undefined : "google:gemini-2.5-flash");
+  const model = real ? value("--model") : "gemini-4-hydrogen-low";
+  const rates = value("--rates");
+  const base = { runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") } };
+  // Discovery: one fixed `agy models` call, no prompt and no model use.
+  const discovery = await discoverAntigravityModels(resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] } } } }),
+    { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" });
+  evidence.discovery = { status: discovery.status, count: discovery.models.length, listsPinned: discovery.models.some((entry) => entry.id === model) };
+  assert.equal(discovery.status, "ok", "agy models listed the installed models");
+  assert.ok(evidence.discovery.listsPinned, "agy models lists the pinned model");
+  // A verified variant family switches effort by choosing its approved sibling; only IDs agy itself listed are approved here.
+  const variant = antigravityModelVariant(model);
+  const siblingId = variant === undefined ? undefined : antigravityVariantId(variant.family, variant.effort === "low" ? "medium" : "low");
+  const sibling = siblingId !== undefined && discovery.models.some((entry) => entry.id === siblingId) ? siblingId : undefined;
+  const switchEffort = sibling === undefined ? undefined : antigravityModelVariant(sibling).effort;
+  if (!real) await scenario([{ steps: [{ id: "1", name: "view_file" }] }, {}, {}, { delayMs: 300 }]);
   const tools = (definition = {}) => {
-    const config = resolveJsonMonoAgentConfig({ cwd: root, json: {
-      runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") },
-      subagents: { enabled: true, antigravity: { command, roots: [work] }, definitions: [{ name: "antigravity-smoke", description: "Synthetic smoke helper.",
-        prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "plan", antigravityModel: model,
-        ...(rates === undefined ? {} : { antigravityRates: rates }), ...definition }] },
+    const choices = sibling === undefined ? undefined : [
+      { name: "smoke-pinned", model: "@antigravity-cli", antigravityModel: model, default: true, ...(rates === undefined ? {} : { antigravityRates: rates }) },
+      { name: "smoke-sibling", model: "@antigravity-cli", antigravityModel: sibling }];
+    const config = resolveJsonMonoAgentConfig({ cwd: root, json: { ...base,
+      subagents: { enabled: true, antigravity: { command, roots: [work] }, ...(choices === undefined ? {} : { models: choices }), definitions: [{ name: "antigravity-smoke", description: "Synthetic smoke helper.",
+        prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "read-only",
+        ...(choices === undefined ? { antigravityModel: model, ...(rates === undefined ? {} : { antigravityRates: rates }) } : {}), ...definition }] },
     } });
     const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
     const subagents = { ...buildSubagentsOptions(config, { runtime: {}, baseModel: config.runtime.model, env }).subagents, instances,
       backgroundSubagentController: service.internalController(origin, 0) };
     const context = { cwd: work, model: config.runtime.model, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
-    return { agent: createAgentTool(subagents, context), manage: createAgentManageTool(subagents, context), priced: antigravityRatesReference(config.subagents.definitions[0].antigravity) !== undefined };
+    const profile = config.subagents.definitions[0].antigravity;
+    return { agent: createAgentTool(subagents, context), manage: createAgentManageTool(subagents, context),
+      priced: antigravityRatesReference(profile, sibling ?? model) !== undefined };
   };
   const { agent, manage, priced } = tools();
 
@@ -127,7 +151,10 @@ try {
   assert.equal(first.details.subagent.status, "ok", "first persistent turn succeeded");
   const record = await instances.get("smoke");
   const binding = JSON.parse(await readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot), "utf8"));
-  const second = await manage.execute("persist-2", { id: "smoke", message: "What was the fictional code word? Reply with it only." });
+  // The follow-up also switches effort when a verified sibling was approved: same conversation, other model ID.
+  const second = await manage.execute("persist-2", { id: "smoke", message: "What was the fictional code word? Reply with it only.", ...(switchEffort === undefined ? {} : { effort: switchEffort }) });
+  evidence.routeSwitch = switchEffort === undefined ? "not offered (no verified sibling listed)" : { requested: second.details.subagent.requested ?? null };
+  if (switchEffort !== undefined) assert.deepEqual(second.details.subagent.requested, { model: sibling, effort: switchEffort }, "the follow-up ran on the approved sibling at its effort");
   evidence.persistent = { first: first.details.subagent.status, second: second.details.subagent.status, conversationBound: typeof binding.conversationId === "string",
     secondAnswerMentionsCodeWord: /kestrel/iu.test(second.content[0].text), instanceUsage: (await instances.get("smoke")).usage };
   assert.equal(second.details.subagent.status, "ok", "follow-up succeeded");
@@ -136,7 +163,9 @@ try {
   const bg = await manage.execute("persist-3", { id: "smoke", message: "Reply with DONE.", background: true });
   await until(async () => (await service.get(bg.details.jobId))?.wake.state === "delivered");
   const job = await service.get(bg.details.jobId);
-  evidence.background = { state: job.state, runner: job.subagentProgress?.runner, usage: job.subagentProgress?.usage ?? null, costUsd: job.subagentProgress?.costUsd ?? null, priced };
+  evidence.background = { state: job.state, runner: job.subagentProgress?.runner, requested: job.subagentProgress?.route?.requested ?? null, usage: job.subagentProgress?.usage ?? null, costUsd: job.subagentProgress?.costUsd ?? null, priced };
+  // Omitted on the next follow-up: the instance keeps its last route.
+  if (sibling !== undefined) assert.equal(job.subagentProgress?.route?.requested?.model, sibling, "the detached follow-up kept the switched model");
   assert.equal(job.state, "succeeded", "detached follow-up succeeded");
   assert.equal(job.subagentProgress?.runner, "antigravity-cli");
   assert.ok(job.subagentProgress?.usage?.input > 0, "detached follow-up reported usage");
@@ -150,7 +179,7 @@ try {
     // Negative checks, scripted only: each must fail at init before the task leaves the host.
     evidence.refusedAtInit = {};
     for (const [name, next, expected] of [
-      ["differentModel", { initModel: "example-fallback-model" }, /pinned model/u],
+      ["differentModel", { initModel: "example-fallback-model" }, /selected model/u],
       ["permissionMode", { permissionMode: "auto" }, /request-review permission mode/u],
       ["other-conversation", { initConversationId: "conv-9999-fictional-other" }, /different conversation/u],
     ]) {

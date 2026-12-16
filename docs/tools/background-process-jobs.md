@@ -757,8 +757,11 @@ Antigravity CLI profiles (model `@antigravity-cli`, see
 [Antigravity CLI profiles](../runtime/tools-and-guards.md#antigravity-cli-profiles))
 use this same lane: the job owns the `agy` process group, so stop and restart
 reap it, its progress shows the step names Antigravity reports, and its job
-record carries `runner: "antigravity-cli"` and the rates that priced it. Steering
-an Antigravity turn reports `unsupported`.
+record carries `runner: "antigravity-cli"`, the model and effort the turn ran
+on (`route.requested`) and the rates that priced it. A detached
+`AgentManage` message may change the approved model or effort for that turn and
+later ones; the conversation stays the same. Steering an Antigravity turn
+reports `unsupported`.
 
 When ProcessJobs is enabled and healthy on an exact-conversation Pi-native route,
 `Agent({persist:true, background:true, prompt:"Review the change"})` returns a

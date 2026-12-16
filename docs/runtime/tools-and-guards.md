@@ -388,15 +388,23 @@ and earlier versions refuse the file rather than run the profile natively.
   "subagents": {
     "enabled": true,
     "antigravity": { "command": "/absolute/path/to/agy", "roots": ["/absolute/worktrees"] },
+    "models": [
+      { "name": "hydrogen-low", "model": "@antigravity-cli", "antigravityModel": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (low)", "default": true },
+      { "name": "hydrogen-medium", "model": "@antigravity-cli", "antigravityModel": "gemini-4-hydrogen-medium" }
+    ],
     "definitions": [{
       "name": "gemini-builder",
       "description": "Implements a well-specified change in the given folder.",
       "promptPath": "prompts/gemini-builder.md",
       "model": "@antigravity-cli",
-      "antigravityModel": "example-model-id",
-      "antigravityMode": "accept-edits",
-      "antigravityRates": "google:gemini-2.5-flash",
-      "effort": "high"
+      "antigravityMode": "accept-edits"
+    }, {
+      "name": "gemini-reader",
+      "description": "Reads a folder and answers questions about it.",
+      "promptPath": "prompts/gemini-reader.md",
+      "model": "@antigravity-cli",
+      "antigravityMode": "read-only",
+      "antigravityChoices": ["hydrogen-medium"]
     }]
   }
 }
@@ -405,15 +413,58 @@ and earlier versions refuse the file rather than run the profile natively.
 **Setup.** Install `agy` yourself and sign in once interactively. mono-agent
 never installs it, reads its credentials or proxies its models. Without
 `subagents.antigravity.command`, `agy` is searched on the service `PATH` at
-each launch. `mono-agent doctor` reports the command source and rates without
-running `agy`.
+each launch. `mono-agent doctor` reports the command source, rates and any
+skipped-permissions profile without running `agy`.
 
-**Authority.** Only the operator sets the route, `antigravityModel` (passed
-exactly as `--model`; an unknown ID fails the run, never falls back),
-`antigravityMode` (`default`, `accept-edits` or `plan`; never auto mode or
-skipped permissions), effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`),
-rates and time per run. `Agent` and `AgentManage` refuse call-time `model` and
-`effort` for these profiles. The parent may pass `workdir`, an absolute folder
+**Approved models.** A `subagents.models` row with model `"@antigravity-cli"`
+approves one Antigravity model: a `name`, the exact `antigravityModel` ID, an
+optional `label` and `antigravityRates`, and at most one row marked
+`"default": true`. They share the name space of built-in model choices but are
+never built-in routes, and a built-in profile can't use them. A profile uses
+all of them, or `antigravityChoices` names a subset, and `antigravityDefault`
+picks its default (else the shared default). A profile can instead pin one
+`antigravityModel` (optionally with `antigravityRates`); without either it
+runs Antigravity's own default model. In Settings → Subagents → Model choices,
+**List models from Antigravity CLI** asks the agent to run its own `agy` with
+the single fixed argument `models` (minimal environment, an empty private
+folder, this agent's sandbox when on, at most 15 seconds and 64 KiB). It runs
+only on that explicit action, never when the page or file is read; the rows
+are untrusted display data, and nothing is approved until you add a model
+and save through Review. A model a profile uses can't be removed.
+
+**Modes.** `antigravityMode` is the operator's alone and never chosen per
+call, from least to most permissive:
+
+| Mode | What mono-agent passes | What it means |
+| --- | --- | --- |
+| `read-only` | request-review settings plus deny rules `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`, `read_url(*)` | Antigravity may read its working folder; writes, commands, MCP tools and web access are denied. A permission-rule boundary, not OS isolation. |
+| `accept-edits` | `--mode accept-edits` with request-review | Edits in its working folder are approved; commands, web pages and MCP tools still need approval, which a headless run declines. |
+| `auto` (default) | `--mode auto` with request-review | Antigravity decides: safe commands may run without asking and some edits outside its working folder may be approved. Auto needs a personal Google account and Antigravity's terminal sandbox; without them Antigravity may warn and continue asking for approval, which is more limited. `init` reports the request-review permission level either way, so it can't prove auto took effect. |
+| `skip-permissions` | `--dangerously-skip-permissions` | High risk: every Antigravity permission check is skipped. Only the operator can choose it, Review flags it as its own effect, and `init` must report `always-proceed`. |
+
+Every mode keeps `allowNonWorkspaceAccess: false` and Antigravity's terminal
+sandbox setting. mono-agent sends permission rules only in `read-only` or
+when you set file-only `subagents.antigravity.deny` (Antigravity deny rules
+sent to every child); otherwise your own Antigravity allow, ask and deny
+lists stay exactly as you wrote them. Whether session rules replace or add to
+your own lists is not documented by Antigravity, so put any deny rule you rely
+on for these children in `subagents.antigravity.deny` too. No mode lifts this
+agent's sandbox, protected folders or blocked tools: a `read-only` profile
+honors agent-wide or shared blocks on `Write`, `Edit`, `Bash`, `Exec`,
+`WebFetch` and `WebSearch` through its deny rules; any other block on a tool
+Antigravity runs itself refuses the profile.
+
+**Model and effort per call.** `Agent` and an `AgentManage` message may name
+an approved model (by choice name) and an effort (`none`, `low`, `medium`,
+`high`, `xhigh`, `max`), independently or together, foreground or detached.
+Omitted on a new subagent they are the profile's default model and effort;
+omitted on a follow-up they are the instance's last model and effort. A model
+whose ID names its effort (verified: `gemini-4-hydrogen-low`, `-medium`,
+`-high`, `-xhigh`) runs at exactly that effort, so changing only the effort
+selects its approved sibling; a new model never carries the previous effort.
+An unapproved choice, a built-in choice, a conflicting effort or a sibling
+that isn't approved fails before anything runs, and a follow-up stays in the
+same conversation on its new model. The parent may pass `workdir`, an absolute folder
 inside `subagents.antigravity.roots` (default `runtime.workspace`) and, when
 the sandbox is on, inside its writable folders. Antigravity reads its whole
 working folder, so with or without a sandbox the folder may neither be inside
@@ -434,39 +485,37 @@ starts through the same launch gate and process-group wait as background
 commands, with its stdin held open and empty. The task is sent, as one stdin
 event followed by end of input, only after its `init` event (within 30
 seconds) reports a valid conversation (the bound one on a follow-up), exactly
-the pinned `antigravityModel` and the `request-review` permission mode, in
-every mode; otherwise, or after a stop, the CLI is stopped and never receives
-the task. Every later step and the result must name that same conversation,
+the selected model and the mode's permission level (`always-proceed` for
+`skip-permissions`, `request-review` for every other mode); otherwise, or
+after a stop, the CLI is stopped and never receives the task. Every later step and the result must name that same conversation,
 or nothing from them is shown, charged or recorded. The all-network sandbox
 runner starts commands in a process group of their own that could not be
 stopped, so that sandbox refuses these profiles before anything runs.
-The session settings pin the mode and request-review permissions without
-replacing your own Antigravity allow, ask and deny rules. The child runs under
+The child runs under
 the agent's sandbox when one is configured; mono-agent never widens it, so a
 sandbox without network or access to Antigravity's state makes the run fail.
 Antigravity applies its own permission rules, workspace trust, MCP servers,
 rules and its own subagents; built-in tools, skills, MCP servers and
-`maxTurns` do not apply, and those keys are refused on such a profile. A block
-on `Read`, `Glob`, `Grep`, `Write`, `Edit`, `Bash`, `Exec`, `WebFetch` or
-`WebSearch` in `tools.disallowedTools` or the shared defaults refuses the
-profile, because Antigravity could not honor it.
+`maxTurns` do not apply, and those keys are refused on such a profile. Tool
+steps that settle in `ERROR` (for example a denied write) show as failed.
 
 **Continuity.** A persistent instance binds exactly one Antigravity
 conversation and folder, in an owner-only file beside its durable session and
 tied to the instance's incarnation and the exact `agy` file it started with.
 Follow-ups pass `--conversation <id>` (never `--continue`) from the same
-folder after re-checking the current profile (mode, models, effort, rates,
-instructions and time per run), roots, sandbox and executable; any change, a
-missing binding or another conversation fails without starting a fresh one
-(an updated `agy` too: close and start another). A turn is successful, and
+folder after re-checking the current profile (mode, a pinned model,
+instructions and time per run), that the turn's model is still approved,
+roots, sandbox and executable; any change, a revoked model, a missing binding
+or another conversation fails without starting a fresh one (an updated `agy`
+too: close and start another). A turn is successful, and
 its conversation retained, only for a `SUCCESS` result in the bound
 conversation with a clean exit; anything else (an error, `INTERRUPTED`, a
 non-zero exit after `SUCCESS`, a stop, an unbound first turn or unproven
 ownership) leaves continuity unknown, and closing retires the binding
 (Antigravity keeps its own history). No run is retried.
 
-**Unsupported.** AskParent, steering (`unsupported`), call-time model or
-effort, authoring with `systemPrompt`, salvage, the max-turns wrap-up, and
+**Unsupported.** AskParent, steering (`unsupported`), a call-time mode,
+authoring with `systemPrompt`, salvage, the max-turns wrap-up, and
 Windows.
 
 **Usage and cost.** The `result` usage is cumulative for the conversation, so
@@ -482,11 +531,12 @@ run. Cached input is reported apart from `input_tokens` and thinking inside
 `output_tokens` (`total_tokens` = input + output): cached tokens are never
 subtracted and thinking never added twice, and a total the counters don't
 explain keeps the tokens but makes the price unknown. Antigravity reports no
-price, so usage is priced like a subscription request: at `antigravityRates`,
-at the catalog model of a verified Antigravity model ID
+price, so each turn is priced like a subscription request at the rates of the
+model that ran, never another model's: its choice's `antigravityRates` (or a
+pin's), the catalog model of a verified Antigravity model ID
 (`gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh` price as
 `google:gemini-4-hydrogen`), or the catalog model whose ID exactly and
-unambiguously matches `antigravityModel`, counted once in the normal foreground, background,
+unambiguously matches the ID, counted once in the normal foreground, background,
 instance and analytics totals and labeled as an estimate. Runs that fail but
 report usage still count it; settled steps of a run without a result count as
 a known floor. A whole-run total on a tariff with request-size tiers, or a

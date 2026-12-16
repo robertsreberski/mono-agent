@@ -119,6 +119,10 @@ describe("messageUsageRollup", () => {
     expect(total.total.costUsd).toBeCloseTo(1.005, 10);
     // Reasoning is a subset of output and never another token category.
     expect(total.total.tokens).toMatchObject({ output: 610 });
+    // Turns of one instance that switched models are grouped under the model each turn actually ran on.
+    const switched = { ...card, job: { subagentProgress: { ...card.job.subagentProgress, costUsd: 0.004, route: { requested: { model: "gemini-4-hydrogen-medium", effort: "medium" } } } } };
+    expect(messageUsageRollup({ parts: [card, switched] as unknown as CostTelemetryPart[] }).subagents.map((row) => [row.model, row.costUsd]))
+      .toEqual([["antigravity-cli:example-model-1", 0.003], ["antigravity-cli:gemini-4-hydrogen-medium", 0.004]]);
     const unpinned = { type: "process-job", job: { subagentProgress: { runner: "antigravity-cli", costUsd: null } } };
     expect(messageUsageRollup({ parts: [unpinned] as unknown as CostTelemetryPart[] }).subagents[0]).toMatchObject({ model: "antigravity-cli:default", costUsd: null });
   });
