@@ -2075,6 +2075,12 @@ for the transfer to finish and retry. A successful send keeps a copy with the
 conversation, even after archival, and another in the agent's attachment storage.
 Allow disk space for both copies.
 
+If you manually select a browser or **Use Computer**, the 15-second window to
+confirm access includes the time the agent spends preparing the files.
+If that takes too long, the console stops the transfer and fails the message
+rather than running it without the selected access. Send the files first
+without the manual selection, then select access for a follow-up message.
+
 The agent receives a safe filename and the actual bytes on disk. Large files
 (over 20 MiB) and unknown formats are downloads, not previews or new model
 input formats. The model gets a file reference rather than the contents;
