@@ -95,5 +95,15 @@ doesn't offer these settings can't read or change them: its Undo or managed
 restore of a change that touches them is refused, and no console path writes
 or restores `processJobs.unsafeAllowUnprotectedState`.
 
+Routing a saved profile through Antigravity CLI (model `@antigravity-cli`), or
+widening its Antigravity mode (plan, then default, then accept edits), is its
+own Review effect: Google's agent works with its own tools and your Antigravity
+permission rules in its working folder and receives the profile's
+instructions and tasks under your Google account. Changing its Antigravity
+model or pricing rates is reviewed as a model change. The `agy` executable and
+the folders its children may work in (`subagents.antigravity`) are never
+editable from the console. A console without the Subagents (Helpers) settings
+sees such profiles as unreadable and cannot edit or undo them.
+
 For the edit and recovery workflow, see [Reviewing delegation, tools, and
 sandbox settings](/observability/web-console/#reviewing-delegation-tools-and-sandbox-settings).

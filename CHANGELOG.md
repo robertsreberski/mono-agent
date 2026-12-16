@@ -11,7 +11,17 @@
   While the step runs, the console shows it only if it is a plain phrase from
   a fixed vocabulary and repeats no word typed, chosen, waited for or in an
   address's path or query in that response; otherwise the action's verb. It is never sent to the browser.
-
+- Run a saved subagent profile in the official Antigravity CLI (`agy`)
+  instead of the built-in runtime: choose **Antigravity CLI** as its model in
+  **Settings → Subagents** or set `"model": "@antigravity-cli"`. The same
+  `Agent` and `AgentManage` tools start it in the foreground or background,
+  once or as a persistent subagent that continues its exact Antigravity
+  conversation. Its Antigravity model, mode (default, accept edits or plan),
+  effort and pricing rates are set only by you; it runs with a minimal
+  environment inside this agent's sandbox, and blocked tools it can't honor
+  refuse the profile. Background runs appear in the existing job cards labeled
+  **Antigravity CLI**, and their reported tokens and estimated spend count in
+  the usual totals. Install and sign in to `agy` yourself.
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.

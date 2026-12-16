@@ -417,6 +417,7 @@ export default {
         "scripts/fixture-update-apply-harness.mjs",
         "scripts/smoke-subagent-stop.mjs",
         "scripts/smoke-subagent-steer.mjs",
+        "scripts/smoke-subagent-antigravity.mjs",
         "src/__tests__/fixtures/managed-subagent-proof.mjs",
         "src/__tests__/fixtures/subagent-observer-srt.mjs",
         "src/__tests__/fixtures/worker-maintenance-smoke.mjs",

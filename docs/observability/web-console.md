@@ -72,6 +72,24 @@ settings that depend on them and turning delegation on are locked rather than
 guessed. Capabilities summarizes **Subagents**, **Persistent subagents** and
 **Background shell jobs** and links here.
 
+A profile's **Model** can also be **Antigravity CLI**: the profile then runs in
+the official, separately installed Antigravity CLI instead of the built-in
+runtime. Its panel sets the Antigravity model ID, the mode (**Default**,
+**Accept edits** or **Plan**), effort, and **Price at**, the rates that price
+its reported tokens (an exact catalog match of the model ID is used when there
+is one; otherwise cost shows as unknown). Tools and MCP servers give way to a
+plain account of what Antigravity decides and what the agent still fixes, and
+an agent-wide or shared block Antigravity can't honor is named in the panel.
+The profile list shows **Antigravity CLI** and the model ID instead of a model.
+
+Background and foreground Antigravity subagents appear in the same job cards
+and transcript rows as built-in ones, labeled **Antigravity CLI**, with the
+step names Antigravity reports (never their parameters or output), the real
+job status, and their cost marked as estimated from reported tokens at the
+named rates. A steer reports `unsupported`; Antigravity children never ask
+questions. Usage analytics lists their spend under **Antigravity CLI** and the
+pinned model ID.
+
 ## Reviewing delegation, tools, and sandbox settings
 
 In **Settings → Agent → Advanced → Capabilities**, expand the capability to

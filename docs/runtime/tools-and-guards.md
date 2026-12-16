@@ -374,6 +374,91 @@ with `background: true` through the host-owned ProcessJobs lane; see
 hosts without a conversation registry retain stateless `Agent` and reject
 `persist`/`id` if passed directly.
 
+### Antigravity CLI profiles
+
+A saved profile whose `model` is `"@antigravity-cli"` runs through the official,
+unmodified [Antigravity CLI](https://antigravity.google/docs/cli/reference)
+(`agy`) in headless mode instead of the built-in runtime, through the same
+`Agent` and `AgentManage` tools, instance registry and background jobs. The
+`@` keeps the value apart from every model reference and model choice name,
+and earlier versions refuse the file rather than run the profile natively.
+
+```json
+{
+  "subagents": {
+    "enabled": true,
+    "antigravity": { "command": "/absolute/path/to/agy", "roots": ["/absolute/worktrees"] },
+    "definitions": [{
+      "name": "gemini-builder",
+      "description": "Implements a well-specified change in the given folder.",
+      "promptPath": "prompts/gemini-builder.md",
+      "model": "@antigravity-cli",
+      "antigravityModel": "example-model-id",
+      "antigravityMode": "accept-edits",
+      "antigravityRates": "google:gemini-2.5-flash",
+      "effort": "high"
+    }]
+  }
+}
+```
+
+**Setup.** Install `agy` yourself and sign in once interactively. mono-agent
+never installs it, reads its credentials or proxies its models. Without
+`subagents.antigravity.command`, `agy` is searched on the service `PATH` at
+each launch. `mono-agent doctor` reports the command source and rates without
+running `agy`.
+
+**Authority.** Only the operator sets the route, `antigravityModel` (passed
+exactly as `--model`; an unknown ID fails the run, never falls back),
+`antigravityMode` (`default`, `accept-edits` or `plan`; never auto mode or
+skipped permissions), effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`),
+rates and time per run. `Agent` and `AgentManage` refuse call-time `model` and
+`effort` for these profiles. The parent may pass `workdir`, an absolute folder
+inside `subagents.antigravity.roots` (default `runtime.workspace`), outside
+private agent state and, when the sandbox is on, inside its writable folders.
+A persistent child keeps the folder it started in.
+
+**Launch.** A fixed argument list (`--input-format stream-json
+--output-format stream-json --disable-slash-commands --print-timeout 0
+--sandbox --settings {…}` plus `--model`, `--effort` and, on a follow-up,
+`--conversation <bound id>`), the prompt on stdin only, and an environment of
+`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*` and `TMPDIR` only.
+The session settings pin the mode and request-review permissions without
+replacing your own Antigravity allow, ask and deny rules. The child runs under
+the agent's sandbox when one is configured; mono-agent never widens it, so a
+sandbox without network or access to Antigravity's state makes the run fail.
+Antigravity applies its own permission rules, workspace trust, MCP servers,
+rules and its own subagents; built-in tools, skills, MCP servers and
+`maxTurns` do not apply, and those keys are refused on such a profile. A block
+on `Read`, `Glob`, `Grep`, `Write`, `Edit`, `Bash`, `Exec`, `WebFetch` or
+`WebSearch` in `tools.disallowedTools` or the shared defaults refuses the
+profile, because Antigravity could not honor it.
+
+**Continuity.** A persistent instance binds exactly one Antigravity
+conversation and folder, in an owner-only file beside its durable session and
+tied to the instance's incarnation. Follow-ups pass `--conversation <id>`
+(never `--continue`) from the same folder after re-checking the current
+profile, roots and sandbox; a changed or removed profile, a missing binding or
+an answer from another conversation fails without starting a fresh one.
+Continuity is retained only for a settled result of the bound conversation;
+interrupted, unbound or ownership-unproven turns are unknown, and closing
+retires the binding (Antigravity keeps its own history). No run is retried.
+
+**Unsupported.** AskParent, steering (`unsupported`), call-time model or
+effort, authoring with `systemPrompt`, salvage, the max-turns wrap-up, and
+Windows.
+
+**Usage and cost.** Reported tokens are split so cached input and reasoning are
+never counted twice, using `total_tokens` to tell whether they are inside
+`input_tokens` and `output_tokens`. Antigravity reports no price, so usage is
+priced like a subscription request: at `antigravityRates`, or the catalog
+model whose ID exactly and unambiguously matches `antigravityModel`, counted in
+the normal foreground, background, instance and analytics totals and labeled
+as an estimate. Rates with request-size tiers, an unproven token split, or
+cache writes the CLI does not report keep the cost unknown or partial. Until
+the per-turn scope of follow-up usage is confirmed, follow-up turns report it
+as unknown rather than count a conversation total again.
+
 ## Built-in tools
 
 These tools need no extra capability config (coverage: `config` — they exist by default on the supporting runtime; you gate them):

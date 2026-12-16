@@ -930,17 +930,22 @@ validateSessionTurn
 **`@mono-agent/turn/host`**
 
 ```text
+AggregateBillingCost
+AggregateBillingPricing
+AggregateUsageSample
 ContinuityUpkeepBinding
 ContinuityUpkeepReceipt
 ContinuityUpkeepResult
 LazyMcpActivation
 LazyMcpBinding
+aggregateBilling
 completeContinuityUpkeep
 createLazyMcpBinding
 createMonoRuntime
 describeMonoRuntimeSupport
 discoverLocalProviderModels
 discoverLocalProviders
+exactCatalogRatesReference
 monoRuntimeSupportsLiveInput
 monoRuntimeSupportsMcpApps
 monoRuntimeSupportsSessionResume
@@ -1155,6 +1160,7 @@ requireToolContext
 resolveRgPath
 resolveSandboxPolicy
 runPreparedProbe
+startPreparedProcess
 updateToolContext
 webFetchToolImpl
 webSearchToolImpl
