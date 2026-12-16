@@ -2044,6 +2044,21 @@ describe("GitHub-Flavored Markdown rendering", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noreferrer noopener");
   });
+
+  // A destination without a scheme is not thereby inside the console: the
+  // browser resolves `//host` to another site.
+  it("opens a protocol-relative link outside the console window, and keeps its own links in it", () => {
+    render(<MessageHarness message={markdownMessage("[map](//example.com/map), [next](/?thread=next) and [top](#top).")} />);
+
+    const away = screen.getByRole("link", { name: "map" });
+    expect(new URL(away.getAttribute("href")!, document.baseURI).origin).not.toBe(window.location.origin);
+    expect(away).toHaveAttribute("target", "_blank");
+    expect(away).toHaveAttribute("rel", "noreferrer noopener");
+    for (const name of ["next", "top"]) {
+      expect(screen.getByRole("link", { name })).not.toHaveAttribute("target");
+      expect(screen.getByRole("link", { name })).not.toHaveAttribute("rel");
+    }
+  });
 });
 
 const quickReplyMessage: WebMessage = {

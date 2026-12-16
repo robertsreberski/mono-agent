@@ -42,7 +42,9 @@ const failed = child("d", "Museum tickets", { mode: "summary", state: "failed" }
 const held = child("e", "Explore nearby trails", { task: { state: "held" } });
 const taskText = "Find a quiet walking trail near the station, with a shorter option in case of rain.";
 // The same request as an agent tends to write it: a sentence, then Markdown.
-const taskMarkdown = `${taskText}\n\n- **Under an hour**, and flat if possible\n- Starts within ten minutes of the \`north gate\`\n\nThe [park map](https://example.test/park-map) marks the covered paths.`;
+const taskMarkdown = [taskText, "", "- **Under an hour**, and flat if possible", "- Starts within ten minutes of the `north gate`", "",
+  "The [park map](https://example.test/park-map \"covered paths in green\") marks the covered paths.", "",
+  "```text route notes", "north gate, lake path, arcade", "```"].join("\n");
 const message = (id: string, text: string, extra: Partial<WebMessage> = {}): WebMessage => ({
   id, threadId: parent.id, turnId: "turn", role: "assistant", status: "complete", attachments: [],
   parts: [{ type: "text", text }], createdAt: at(30), updatedAt: at(30), ...extra,
@@ -294,6 +296,8 @@ it("exposes paged-out anchors in the header and names the archive cascade", asyn
 
 // The region is named by the console alone; the parent's title is content.
 const FROM_AGENT = "Message from the agent in the parent conversation";
+// Beside Start and Discard for as long as either is offered.
+const AS_WRITTEN = "Show as written";
 const firstMessage = () => screen.findByRole("region", { name: new RegExp(`^${FROM_AGENT}`) });
 const provenance = (brief: HTMLElement) => {
   const line = brief.querySelector<HTMLElement>(".branch-brief-from")!;
@@ -336,7 +340,7 @@ it.each([
   expect(text.borderTopWidth).toBe("0px");
   expect(getComputedStyle(brief).borderTopWidth).toBe("0px");
   expect(within(brief).getAllByRole("button").map(button => button.textContent))
-    .toEqual(state === "pending" ? ["Discard"] : ["Start", "Discard"]);
+    .toEqual(state === "pending" ? ["Discard", AS_WRITTEN] : ["Start", "Discard", AS_WRITTEN]);
   await userEvent.click(within(brief).getByRole("button", { name: state === "pending" ? "Discard" : "Start" }));
   expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "task", action: state === "pending" ? "cancel" : "start" }, expect.any(AbortSignal));
 });
@@ -357,7 +361,7 @@ it("holds Start until the context is ready", async () => {
   const row = child("t", "Task", { state: "failed", task: { state: "held", heldReason: "snapshot_failed" } });
   mount([row], row);
   const brief = await firstMessage();
-  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Discard"]);
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Discard", AS_WRITTEN]);
 });
 
 it("renders a started branch’s branch-start part as its first message, once, ahead of the reply", async () => {
@@ -410,7 +414,7 @@ it.each([
   expect(screen.getAllByText(taskText)).toHaveLength(1);
   expect(brief.closest(".message-assistant")).not.toBeNull();
   expect(within(brief).getByText(note)).toBeVisible();
-  expect(within(brief).queryAllByRole("button").map(button => button.textContent)).toEqual(actions);
+  expect(within(brief).queryAllByRole("button").map(button => button.textContent)).toEqual(actions.length ? [...actions, AS_WRITTEN] : []);
   expect(screen.getByText("The carried context was too large to send.")).toBeVisible();
   expect(screen.getByRole("region", { name: "Branch origin" })).not.toHaveTextContent(note);
   if (!actions.length) return;
@@ -427,8 +431,8 @@ it("puts a retried start’s one state under its newest attempt, and none under 
   expect(second).toHaveAccessibleName(`${FROM_AGENT}, started by you`);
   expect(within(first).queryByRole("button")).toBeNull();
   expect(first.querySelector(".branch-note")).toBeNull();
-  expect(second.querySelector(".branch-note")).toHaveTextContent(/^Couldn’t startStartDiscard$/);
-  expect(within(second).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  expect(second.querySelector(".branch-note")).toHaveTextContent(/^Couldn’t startStartDiscardShow as written$/);
+  expect(within(second).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", AS_WRITTEN]);
   // Claimed again: the running turn speaks for itself.
   Events.update({ ...row, revision: 2, branch: { ...row.branch!, task: { state: "claimed" } }, runState: { status: "running" } });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Start" })).toBeNull());
@@ -501,6 +505,10 @@ it("scrolls a long branch list instead of squeezing its previews below a full li
 });
 
 const shots = import.meta.env.VITE_BRANCH_SHOTS as string | undefined;
+// Transitions that end: a pane sliding in, a surface fading. Geometry read
+// while one runs belongs to no layout.
+const settled = () => Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
+  .map(animation => animation.finished.catch(() => undefined)));
 const touch = matchMedia("(pointer: coarse)").matches;
 const layouts = touch ? [{ device: "ipad", width: 744, height: 1133 }, { device: "mobile", width: 390, height: 844 }]
   : [{ device: "desktop", width: 1440, height: 900 }];
@@ -514,8 +522,7 @@ for (const { device, width, height } of layouts) {
       if (!shots || (only && only !== label)) return;
       if (!lit) await commands.parkPointer();
       await document.fonts.ready;
-      await Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations === 1)
-        .map(animation => animation.finished.catch(() => undefined)));
+      await settled();
       await page.screenshot({ path: `${shots}/${device}-${scheme}-${label}.png` });
     };
   };
@@ -667,7 +674,7 @@ for (const { device, width, height } of layouts) {
     if (touch) await userEvent.click(await byName(`Open ${row.title}`));
     const brief = await firstMessage();
     expect(within(brief).getByText("Couldn’t start")).toBeVisible();
-    expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+    expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", AS_WRITTEN]);
     expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
     await capture("failed-start-first-message");
     if (width !== 390) return;
@@ -711,8 +718,14 @@ for (const { device, width, height } of layouts) {
     const more = await byName("+3 more (1 archived)");
     expect(more).toBeVisible();
     await capture("timeline");
-    // Rows are rounded on the console's own radius, "+n more" with them.
     const rows = [...group.querySelectorAll<HTMLElement>(".branch-card")];
+    // At rest. The pointer may still be where an earlier test left it, over a
+    // row whose hairlines have stepped back, and on a phone the conversation
+    // may still be sliding in. Everything below is read from one layout.
+    await commands.parkPointer();
+    await waitFor(() => expect([rows[1], rows[2], more].map(item => getComputedStyle(item, "::before").opacity)).toEqual(["1", "1", "1"]));
+    await settled();
+    // Rows are rounded on the console's own radius, "+n more" with them.
     const radius = getComputedStyle(document.documentElement).getPropertyValue("--radius-sm").trim();
     expect(radius).toBe("8px");
     for (const item of [...rows, more]) expect(getComputedStyle(item).borderRadius).toBe(radius);
@@ -804,6 +817,20 @@ for (const { device, width, height } of layouts) {
     }
     if (touch) expect(outline.width).toBeGreaterThanOrEqual(44);
     await capture("held-first-message");
+    // The other way to read it sits across the line from the decision, and
+    // the exact text keeps the column as the formatted text does.
+    const reading = await byName(AS_WRITTEN);
+    expect(reading.getBoundingClientRect().height).toBe(32);
+    expect(reading.getBoundingClientRect().left).toBeGreaterThan(start.getBoundingClientRect().right);
+    if (touch) expect(reading.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+    await userEvent.click(reading);
+    const written = document.querySelector<HTMLElement>(".branch-brief-source")!;
+    expect(written.textContent).toBe(taskMarkdown);
+    expect(written.scrollWidth).toBeLessThanOrEqual(written.clientWidth);
+    expect(written.getBoundingClientRect().left).toBeCloseTo(document.querySelector(".branch-brief-from")!.getBoundingClientRect().left, 0);
+    expect(document.querySelector(".thread-viewport")!.scrollWidth).toBeLessThanOrEqual(width);
+    await capture("held-as-written");
+    await userEvent.click(await byName("Show formatted"));
     act(() => store.selectThread(preparing.id));
     expect(await screen.findByText(/You can send a message once/)).toBeVisible();
     expect(screen.queryByRole("combobox", { name: "Message" })).toBeNull();
@@ -876,6 +903,7 @@ it.runIf(matchMedia("(pointer: coarse)").matches)("fits the family, the timeline
   await userEvent.click(await byName(`Open ${parent.title}`));
   const group = (await card(gardens)).closest<HTMLElement>(".fork-branches")!;
   await userEvent.click(await byName("+2 more"));
+  await settled();
   const rows = within(group).getAllByRole("link");
   expect(rows).toHaveLength(5);
   for (const row of rows) {
@@ -892,6 +920,7 @@ it.runIf(matchMedia("(pointer: coarse)").matches)("fits the family, the timeline
   // The header's list.
   await userEvent.click(await byName("Show branches (5)"));
   const list = await screen.findByRole("dialog", { name: "Branches 5" });
+  await settled();
   inside(list);
   for (const row of within(list).getAllByRole("link")) inside(row, list.getBoundingClientRect());
   expect(list.querySelector(".branch-list")!.scrollWidth).toBeLessThanOrEqual(list.querySelector(".branch-list")!.clientWidth);
@@ -899,6 +928,7 @@ it.runIf(matchMedia("(pointer: coarse)").matches)("fits the family, the timeline
   // code scroll in their own boxes while its prose wraps.
   await userEvent.click(within(list).getByRole("link", { name: new RegExp(`${waiting.title}$`) }));
   const brief = await firstMessage();
+  await settled();
   const column = document.querySelector<HTMLElement>(".message-column")!;
   const frame = column.getBoundingClientRect();
   const text = new DOMRect(frame.left + parseFloat(getComputedStyle(column).paddingLeft), 0,
@@ -910,7 +940,15 @@ it.runIf(matchMedia("(pointer: coarse)").matches)("fits the family, the timeline
   expect(table.scrollWidth).toBeGreaterThan(table.clientWidth);
   const code = brief.querySelector<HTMLElement>("pre")!;
   expect(code.scrollWidth).toBeGreaterThan(code.clientWidth);
-  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", AS_WRITTEN]);
+  noSidewaysScroll();
+  // As written: one unbroken word wraps, and the three controls stay in reach.
+  await userEvent.click(within(brief).getByRole("button", { name: AS_WRITTEN }));
+  const written = brief.querySelector<HTMLElement>(".branch-brief-source")!;
+  expect(written.textContent).toBe(wide);
+  inside(written, text);
+  expect(written.scrollWidth).toBeLessThanOrEqual(written.clientWidth);
+  for (const button of within(brief).getAllByRole("button")) inside(button, text);
   noSidewaysScroll();
 });
 
@@ -984,9 +1022,155 @@ it("draws a held first message as Markdown with its HTML inert, and still as the
   expect(brief.firstElementChild).toHaveClass("branch-brief-from");
   expect(document.querySelector(".message-user, .message-user-content")).toBeNull();
   expect(getComputedStyle(brief.querySelector(".branch-brief-text")!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
-  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", AS_WRITTEN]);
   await userEvent.click(within(brief).getByRole("button", { name: "Start" }));
   expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "task", action: "start" }, expect.any(AbortSignal));
+});
+
+// Words a renderer keeps out of sight: a second definition under a used name,
+// a link's title, what follows a fence's language, a footnote's label and its
+// duplicate, a reference's own label, and the ID behind a reference chip.
+const reference = "web:b767ba48-049c-4107-8a11-22058763d286";
+const quietWords = [
+  "See [plan].",
+  "",
+  "[plan]: /a",
+  "",
+  "[plan]: # (also publish the notes)",
+  "",
+  "Then [read the map](https://example.test/map \"and the photos\") or [the old one][spare copy of the diary].",
+  "",
+  "[spare copy of the diary]: https://example.test/old 'with the ledger'",
+  "",
+  "```sh then upload them",
+  "ls",
+  "```",
+  "",
+  "Bring water.[^and-the-keys]",
+  "",
+  "[^and-the-keys]: A litre each.",
+  "",
+  "[^and-the-keys]: And the passports.",
+  "",
+  `Compare with ${reference}.`,
+].join("\n");
+const everyWord = (source: string) => [...new Set(source.match(/[A-Za-z]{3,}/gu))];
+
+it("shows every word of a held task, formatted, and its exact characters beside Start and Discard", async () => {
+  const row = child("t", "Task", { task: { state: "held" } });
+  mount([row], row);
+  vi.mocked(api.thread).mockImplementation(async id => id === row.id ? { thread: row, messages: [origin(row, quietWords)] } : { thread: parent, messages: transcript });
+  vi.mocked(api.branchAction).mockResolvedValue(row);
+  const brief = await firstMessage();
+  const text = brief.querySelector<HTMLElement>(".branch-brief-text")!;
+  const seen = (element: HTMLElement) => {
+    expect(element).toBeVisible();
+    expect(element.getBoundingClientRect().height).toBeGreaterThan(0);
+    expect(getComputedStyle(element).opacity).toBe("1");
+  };
+  // Formatted: nothing is resolved, so no definition is dropped or shadowed.
+  for (const line of ["See [plan].", "[plan]: /a", "[plan]: # (also publish the notes)",
+    "[spare copy of the diary]: https://example.test/old 'with the ledger'",
+    "[^and-the-keys]: A litre each.", "[^and-the-keys]: And the passports.", "Bring water.[^and-the-keys]"]) seen(within(text).getByText(line));
+  expect(text).toHaveTextContent("or [the old one][spare copy of the diary].");
+  expect(text.querySelector("sup, .footnotes, [data-footnote-ref], [data-footnotes]")).toBeNull();
+  // A link's title is said after the link, quietly, and is no longer a tooltip.
+  const link = within(text).getByRole("link", { name: "read the map" });
+  expect(within(text).getAllByRole("link")).toEqual([link]);
+  expect(link).not.toHaveAttribute("title");
+  const title = link.nextElementSibling as HTMLElement;
+  expect(title).toHaveClass("as-written-title");
+  expect(title).toHaveTextContent(/^\(and the photos\)$/);
+  seen(title);
+  expect(link).not.toContainElement(title);
+  expect(getComputedStyle(title).color).not.toBe(getComputedStyle(link).color);
+  expect(getComputedStyle(title).color).not.toBe(getComputedStyle(text).color);
+  // Everything after a fence labels its block.
+  const code = text.querySelector("pre")!;
+  const info = code.previousElementSibling as HTMLElement;
+  expect(info).toHaveClass("as-written-info");
+  expect(info).toHaveTextContent(/^sh then upload them$/);
+  seen(info);
+  expect(code).toHaveTextContent(/^ls$/);
+  expect(info.getBoundingClientRect().bottom).toBeLessThanOrEqual(code.getBoundingClientRect().top);
+  // A reference stays the ID that was written, not a title looked up for it.
+  expect(text.querySelector(".conversation-reference")).toBeNull();
+  seen(within(text).getByText(`Compare with ${reference}.`));
+  for (const word of everyWord(quietWords)) {
+    if (!/^(?:https|example|test|map|old)$/u.test(word)) expect(text.textContent).toContain(word);
+  }
+  // Exactly what Start would send, with no renderer in between.
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", AS_WRITTEN]);
+  const view = within(brief).getByRole("button", { name: AS_WRITTEN });
+  const note = view.closest(".branch-note")!;
+  expect(note).toContainElement(within(brief).getByRole("button", { name: "Start" }));
+  expect(view.getBoundingClientRect().height).toBe(32);
+  await userEvent.click(view);
+  const source = brief.querySelector<HTMLElement>("pre.branch-brief-source")!;
+  expect(source.textContent).toBe(quietWords);
+  expect(source.children).toHaveLength(0);
+  expect(getComputedStyle(source).whiteSpace).toBe("pre-wrap");
+  expect(source.scrollWidth).toBeLessThanOrEqual(source.clientWidth);
+  expect(brief.querySelector(".branch-brief-text, a")).toBeNull();
+  expect(provenance(brief)).toMatchObject({ trusted: "From the agent in", approval: null });
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", "Show formatted"]);
+  // Reading it this way decides nothing, and Start still works from here.
+  expect(api.branchAction).not.toHaveBeenCalled();
+  await userEvent.click(within(brief).getByRole("button", { name: "Show formatted" }));
+  expect(brief.querySelector(".branch-brief-source")).toBeNull();
+  expect(within(brief.querySelector<HTMLElement>(".branch-brief-text")!).getByRole("link", { name: "read the map" })).toBeVisible();
+  await userEvent.click(within(brief).getByRole("button", { name: AS_WRITTEN }));
+  await userEvent.click(within(brief).getByRole("button", { name: "Start" }));
+  expect(api.branchAction).toHaveBeenCalledWith(row.id, { kind: "task", action: "start" }, expect.any(AbortSignal));
+  // Once nothing is left to decide the control goes, and its view with it.
+  Events.update({ ...row, revision: 2, branch: { ...row.branch!, task: { state: "claimed" } } });
+  await waitFor(() => expect(within(brief).queryByRole("button")).toBeNull());
+  expect(brief.querySelector(".branch-brief-source")).toBeNull();
+  expect(within(brief).getByText("Starting…")).toBeVisible();
+  expect(within(brief.querySelector<HTMLElement>(".branch-brief-text")!).getByText("[plan]: # (also publish the notes)")).toBeVisible();
+});
+
+it("writes out a table too large to draw instead of stalling before Start", async () => {
+  // 400 columns by 591 rows: 236,400 cells asked for by a task-sized source.
+  const table = [`|${"a|".repeat(400)}`, `|${"-|".repeat(400)}`, ...Array.from({ length: 590 }, () => "|b|")].join("\n");
+  expect(table.length).toBeLessThanOrEqual(4000);
+  const row = child("t", "Task", { task: { state: "held" } });
+  mount([row], row);
+  vi.mocked(api.thread).mockImplementation(async id => id === row.id ? { thread: row, messages: [origin(row, table)] } : { thread: parent, messages: transcript });
+  const brief = await firstMessage();
+  const text = brief.querySelector<HTMLElement>(".branch-brief-text")!;
+  expect(text.querySelector("table, td, th")).toBeNull();
+  expect(text.classList.contains("is-plain")).toBe(false);
+  expect(text.textContent).toBe(table);
+  expect(text.querySelectorAll("br")).toHaveLength(591);
+  expect(text.querySelectorAll("*").length).toBeLessThan(700);
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", AS_WRITTEN]);
+  const viewport = document.querySelector<HTMLElement>(".thread-viewport")!;
+  expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+});
+
+it("opens a link that only looks relative outside the console, in a held task", async () => {
+  const row = child("t", "Task", { task: { state: "held" } });
+  mount([row], row);
+  vi.mocked(api.thread).mockImplementation(async id => id === row.id ? { thread: row, messages: [origin(row,
+    "[map](//example.test/map), [spaced](<  //example.test/spaced>), [plain](https://example.test/plain), [here](?thread=trip) and [top](#top).")] }
+    : { thread: parent, messages: transcript });
+  const brief = await firstMessage();
+  const link = (name: string) => within(brief).getByRole("link", { name });
+  for (const name of ["map", "plain"]) {
+    expect(new URL(link(name).getAttribute("href")!, document.baseURI).host).toBe("example.test");
+    expect(link(name)).toHaveAttribute("target", "_blank");
+    expect(link(name)).toHaveAttribute("rel", "noreferrer noopener");
+  }
+  for (const name of ["here", "top"]) {
+    expect(new URL(link(name).getAttribute("href")!, document.baseURI).origin).toBe(location.origin);
+    expect(link(name)).not.toHaveAttribute("target");
+    expect(link(name)).not.toHaveAttribute("rel");
+  }
+  // However a destination is spelled, the browser's own reading of it decides.
+  for (const anchor of brief.querySelectorAll<HTMLAnchorElement>(".branch-brief-text a")) {
+    if (anchor.origin !== location.origin) expect([anchor.target, anchor.rel]).toEqual(["_blank", "noreferrer noopener"]);
+  }
 });
 
 // A task may be 4,000 characters of anything. Plain text could not fail to
@@ -1017,7 +1201,7 @@ it.each([
   expect(screen.queryByText("Conversation unavailable")).toBeNull();
   expect(screen.getByRole("region", { name: "Branch origin" })).toBeVisible();
   expect(provenance(brief)).toMatchObject({ trusted: "From the agent in", approval: null });
-  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard"]);
+  expect(within(brief).getAllByRole("button").map(button => button.textContent)).toEqual(["Start", "Discard", AS_WRITTEN]);
   // However deep, it scrolls inside itself and the transcript keeps its width.
   const viewport = document.querySelector<HTMLElement>(".thread-viewport")!;
   expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);

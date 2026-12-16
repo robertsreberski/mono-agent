@@ -1,7 +1,11 @@
 import type { Break, Nodes, Paragraph, Parent, Root, RootContent, Text } from "mdast";
 
-/** A fence's first word when it reads as a language and nothing follows it. */
-const LANGUAGE = /^[\w+#.-]{1,20}$/u;
+/** A table may promise more cells than its source has characters for. */
+const MAX_TABLE_CELLS = 2000;
+
+/** Classes of the two quiet labels this adds; styled beside `.markdown`. */
+export const WRITTEN_TITLE_CLASS = "as-written-title";
+export const WRITTEN_INFO_CLASS = "as-written-info";
 
 const textOf = (node: Nodes): string =>
   "children" in node ? node.children.map(textOf).join("") : "value" in node ? node.value : "";
@@ -22,17 +26,25 @@ function rewrite(parent: Parent, each: (node: RootContent) => readonly Nodes[] |
 }
 
 /**
- * For text the owner reads before deciding to start it: what was written is
- * what is shown.
+ * For text the owner reads before deciding to start it: every word that was
+ * written is on screen.
  *
- * Markdown can draw less than its source. A link definition nobody uses (the
- * `[//]: # (…)` comment), a footnote nobody cites, the words after a code
- * fence, a link without a label and a table cell beyond the header's columns
- * draw nothing, and an image is fetched the moment it appears. Each of those
- * stays on screen as its source instead. Line endings stay line endings, as
- * they were when this text was shown plain.
+ * Markdown draws less than its source, so only Markdown that shows its own
+ * words is drawn here. The rest stays as the text that was written:
  *
- * A link's destination stays behind its label, as in any reply.
+ * - Anything that points elsewhere: reference-style links, footnotes, their
+ *   definitions (used, unused, duplicated, or the `[//]: # (…)` comment) and
+ *   images, which would also be fetched on sight. Nothing is resolved, so no
+ *   definition can be dropped or shadowed.
+ * - A link without a label, and a table with cells beyond its header's
+ *   columns or with more cells to draw than {@link MAX_TABLE_CELLS}.
+ *
+ * Two things Markdown keeps but does not show get a quiet label instead of a
+ * tooltip or nothing: a link's title, after the link, and everything written
+ * after a code fence, above the block. Line endings stay line endings.
+ *
+ * What is left behind a label is a link's destination, as in any reply. The
+ * exact source is one control away wherever this is used for a decision.
  */
 export function remarkAsWritten() {
   return (tree: Root, file: { toString(): string }) => {
@@ -45,31 +57,29 @@ export function remarkAsWritten() {
     rewrite(tree, node => {
       switch (node.type) {
         case "text": return node.value.includes("\n") ? lines(node.value) : undefined;
-        case "image": case "imageReference": return lines(written(node));
-        case "link": case "linkReference": return textOf(node).trim() ? undefined : lines(written(node));
+        case "image": case "imageReference": case "linkReference": case "footnoteReference": return lines(written(node));
+        case "definition": case "footnoteDefinition": return [paragraph(node)];
+        case "link": {
+          if (!textOf(node).trim()) return lines(written(node));
+          const { title } = node;
+          if (!title) return undefined;
+          // Shown, so not also a tooltip.
+          node.title = null;
+          return [node, { type: "text", value: " " }, { type: "text", value: `(${title})`,
+            data: { hName: "span", hProperties: { className: [WRITTEN_TITLE_CLASS] } } }];
+        }
         case "code": {
-          const info = `${node.lang ?? ""}${node.meta ? ` ${node.meta}` : ""}`;
-          return !info || LANGUAGE.test(info) ? undefined : [{ type: "code", value: written(node) }];
+          const info = [node.lang, node.meta].filter(Boolean).join(" ");
+          return info ? [{ type: "paragraph", children: [{ type: "text", value: info }],
+            data: { hName: "div", hProperties: { className: [WRITTEN_INFO_CLASS] } } }, node] : undefined;
         }
         case "table": {
           const columns = node.align?.length ?? node.children[0]?.children.length ?? 0;
-          return node.children.some(row => row.children.length > columns) ? [paragraph(node)] : undefined;
+          return columns * node.children.length > MAX_TABLE_CELLS || node.children.some(row => row.children.length > columns)
+            ? [paragraph(node)] : undefined;
         }
         default: return undefined;
       }
-    });
-
-    // Only what still points at a definition keeps it out of sight.
-    const used = new Set<string>();
-    rewrite(tree, node => {
-      if (node.type === "linkReference") used.add(`link:${node.identifier}`);
-      if (node.type === "footnoteReference") used.add(`note:${node.identifier}`);
-      return undefined;
-    });
-    rewrite(tree, node => {
-      if (node.type === "definition") return used.has(`link:${node.identifier}`) ? undefined : [paragraph(node)];
-      if (node.type === "footnoteDefinition") return used.has(`note:${node.identifier}`) ? undefined : [paragraph(node)];
-      return undefined;
     });
   };
 }

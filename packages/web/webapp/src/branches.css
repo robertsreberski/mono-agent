@@ -136,6 +136,15 @@
 .branch-brief-text { max-width: 100%; overflow-x: auto; }
 /* Markdown the renderer could not draw is shown as it was sent. */
 .branch-brief-text.is-plain { white-space: pre-wrap; }
+/* "Show as written": the characters Start would send, and nothing else. */
+.branch-brief-source {
+  margin: 0; color: var(--text); font: 12.5px/1.6 var(--font-mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
+/* A way of reading, not a decision: across the line from Start and Discard,
+   its words ending on the column's edge. */
+.branch-view { margin-left: auto; }
+.branch-actions.branch-view button { padding-right: 0; }
 
 /* Sidebar. A parent is an ordinary row; its family hangs from one line under
    it, on the title's edge, and the branches sit one step in from there. */

@@ -12,6 +12,14 @@
   raw HTML stays text, images are not loaded and line breaks are kept.
   Markdown that would draw nothing, such as an unused link definition, stays
   visible. A message too deeply nested to draw is shown as plain text.
+- Show the agent's first message in a web branch as Markdown with every word
+  left on screen. Raw HTML stays text, link titles and code-fence labels are
+  shown, and images, footnotes and reference-style links appear as their
+  source. While the message waits, **Show as written** beside **Start**
+  shows the exact text. A message too deeply nested to draw is shown plain.
+- Open web chat links that resolve to another site without naming a scheme,
+  such as `//host/path`, outside the console window like other external
+  links.
 - Round web branch rows, their hover and keyboard focus, and **+n more**.
   Align their titles, statuses and dividers with the messages around them and
   with the branch list's heading.

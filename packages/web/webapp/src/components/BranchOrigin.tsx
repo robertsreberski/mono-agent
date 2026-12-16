@@ -1,5 +1,5 @@
 import { TextMessagePartProvider, useAuiState } from "@assistant-ui/react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState } from "react";
 import type { WebBranchContext } from "../../../src/contracts.js";
 import { api } from "../api";
 import type { Branch } from "../branches";
@@ -63,43 +63,6 @@ function ContextPreview({ context }: { context: WebBranchContext }) {
 }
 
 /**
- * What the agent in the parent conversation asked this branch to do, shown as
- * the branch's first message. It is the agent's text and carries no owner
- * authority, so it never borrows the owner's bubble.
- *
- * The parent's title is chosen by that same agent. Everything the console
- * itself asserts — whose message this is, and whether the owner started it —
- * comes first, in its own elements and in the region's name; the title follows
- * in a marked element of its own and is never part of either.
- *
- * The text is drawn as a reply's Markdown is, with one difference: the owner
- * may be about to start it, so it is shown as written. See `asWritten`. Text
- * the renderer cannot draw, such as quotes nested deeper than its stack, is
- * still shown, plain: the message and its Start are never lost to formatting.
- */
-function BranchBrief({ parentId, message, started, children }: {
-  parentId: string; message: string; started?: boolean; children?: ReactNode;
-}) {
-  const { resolveThreadReference } = useConsoleStore();
-  const title = resolveThreadReference(parentId)?.title;
-  return <section className="branch-brief"
-    aria-label={`Message from the agent in the parent conversation${started ? ", started by you" : ""}`}>
-    <p className="branch-brief-from">
-      {started && <><span className="branch-brief-approval">Started by you</span><Dot /></>}
-      <span>From the agent in{title ? "" : " the parent conversation"}</span>
-      {title && <span className="branch-brief-title" title={title}>{title}</span>}
-    </p>
-    <RenderErrorBoundary scope="branch-first-message" resetKey={message}
-      fallback={() => <div className="markdown branch-brief-text is-plain">{message}</div>}>
-      <TextMessagePartProvider text={message}>
-        <MessageMarkdown className="markdown branch-brief-text" smooth={false} asWritten />
-      </TextMessagePartProvider>
-    </RenderErrorBoundary>
-    {children}
-  </section>;
-}
-
-/**
  * Where an agent's start stands, in the words its row uses (`branchStatus`).
  * Start and Discard sit beside the line and say what it waits for.
  * `turn`: its first turn exists.
@@ -121,27 +84,79 @@ function startNote(branch: Branch, turn: boolean) {
  * The line under the opening message, and what the owner may do about it. It
  * reads the branch, not the message above it: a start that failed locally has
  * already written its first turn, and still waits for Start or Discard.
+ * `turn` undefined: this copy of the message carries no state.
  */
-function StartNote({ turn }: { turn: boolean }) {
+function useStartNote(turn: boolean | undefined) {
   const { selectedThread, branchAction } = useConsoleStore();
   const [busy, setBusy] = useState(false);
-  const branch = selectedThread?.branch;
-  const note = branch && startNote(branch, turn);
-  if (!selectedThread || !branch || !note) return null;
+  const branch = turn === undefined ? undefined : selectedThread?.branch;
+  const note = branch && startNote(branch, turn === true);
+  if (!selectedThread || !branch || !note) return undefined;
   const task = branch.task.state;
   const held = task === "held" || task === "expired";
+  const undecided = !selectedThread.archivedAt && (held || task === "pending");
   const act = (action: "start" | "cancel") => {
     if (busy) return;
     setBusy(true);
     void branchAction(selectedThread.id, { kind: "task", action }).catch(() => undefined).finally(() => setBusy(false));
   };
-  return <div className="branch-note">
-    <span>{note}</span>
-    {!selectedThread.archivedAt && (held || task === "pending") && <span className="branch-actions">
-      {held && branch.state === "ready" && <button type="button" className="branch-primary" disabled={busy} onClick={() => act("start")}>Start</button>}
-      <button type="button" disabled={busy} onClick={() => act("cancel")}>Discard</button>
-    </span>}
-  </div>;
+  return { note, busy, undecided, start: undecided && held && branch.state === "ready" ? () => act("start") : undefined, discard: () => act("cancel") };
+}
+
+/**
+ * What the agent in the parent conversation asked this branch to do, shown as
+ * the branch's first message. It is the agent's text and carries no owner
+ * authority, so it never borrows the owner's bubble.
+ *
+ * The parent's title is chosen by that same agent. Everything the console
+ * itself asserts — whose message this is, and whether the owner started it —
+ * comes first, in its own elements and in the region's name; the title follows
+ * in a marked element of its own and is never part of either.
+ *
+ * The owner may be about to start this text, so every word of it has to be
+ * readable first. Formatted, it is Markdown shown as written (`asWritten`).
+ * While Start or Discard is offered, "Show as written" beside them swaps the
+ * formatting for the exact characters Start would send: that view depends on
+ * no renderer and no list of what a renderer leaves out. Text the renderer
+ * cannot draw at all, such as quotes nested deeper than its stack, is shown
+ * plain, so the message and its Start are never lost to formatting.
+ */
+function BranchBrief({ parentId, message, started, turn }: {
+  parentId: string; message: string; started?: boolean; turn?: boolean;
+}) {
+  const { resolveThreadReference } = useConsoleStore();
+  const [written, setWritten] = useState(false);
+  const state = useStartNote(turn);
+  const title = resolveThreadReference(parentId)?.title;
+  // The control leaves with the decision, and the source view with the control.
+  const source = written && state?.undecided === true;
+  return <section className="branch-brief"
+    aria-label={`Message from the agent in the parent conversation${started ? ", started by you" : ""}`}>
+    <p className="branch-brief-from">
+      {started && <><span className="branch-brief-approval">Started by you</span><Dot /></>}
+      <span>From the agent in{title ? "" : " the parent conversation"}</span>
+      {title && <span className="branch-brief-title" title={title}>{title}</span>}
+    </p>
+    {source ? <pre className="branch-brief-source">{message}</pre>
+      : <RenderErrorBoundary scope="branch-first-message" resetKey={message}
+        fallback={() => <div className="markdown branch-brief-text is-plain">{message}</div>}>
+        <TextMessagePartProvider text={message}>
+          <MessageMarkdown className="markdown branch-brief-text" smooth={false} asWritten />
+        </TextMessagePartProvider>
+      </RenderErrorBoundary>}
+    {state && <div className="branch-note">
+      <span>{state.note}</span>
+      {state.undecided && <>
+        <span className="branch-actions">
+          {state.start && <button type="button" className="branch-primary" disabled={state.busy} onClick={state.start}>Start</button>}
+          <button type="button" disabled={state.busy} onClick={state.discard}>Discard</button>
+        </span>
+        <span className="branch-actions branch-view">
+          <button type="button" onClick={() => setWritten(!source)}>{source ? "Show formatted" : "Show as written"}</button>
+        </span>
+      </>}
+    </div>}
+  </section>;
 }
 
 const hasStart = (row: { parts: readonly MessagePart[] }) => row.parts.some(part => part.type === "branch-start");
@@ -156,9 +171,8 @@ export function BranchStart({ data }: { data: unknown }) {
   const current = !!selectedThread && detail?.thread.id === selectedThread.id
     && selectedThread.parentThreadId === part.parentThreadId
     && detail.messages.filter(hasStart).at(-1)?.id === messageId;
-  return <BranchBrief parentId={part.parentThreadId} message={part.message} started={part.approved === true}>
-    {current && <StartNote turn />}
-  </BranchBrief>;
+  return <BranchBrief parentId={part.parentThreadId} message={part.message} started={part.approved === true}
+    turn={current ? true : undefined} />;
 }
 
 export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?: string }) {
@@ -218,6 +232,6 @@ export function BranchOrigin({ origin, threadId }: { origin?: Origin; threadId?:
         && <p className="branch-note">Load earlier messages to see the agent’s first message.</p>}
       {!brief && !turn && task === "uncertain" && <p className="branch-note">{startNote(branch, false)}</p>}
     </section>
-    {brief && <BranchBrief parentId={parentThreadId} message={brief}><StartNote turn={false} /></BranchBrief>}
+    {brief && <BranchBrief parentId={parentThreadId} message={brief} turn={false} />}
   </>;
 }

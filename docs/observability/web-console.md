@@ -1536,13 +1536,17 @@ already saved. The agent can also
 without opening it for you.
 
 A branch the agent starts opens with the agent's message, marked **From the
-agent in** and the parent's title. It renders as Markdown, shown as written:
-raw HTML stays text, images appear as their source and are not loaded, and
-line breaks are kept. Anything Markdown would leave out stays visible too,
-such as an unused link definition, the words after a code fence or a table
-cell beyond the header's columns. A link's destination stays behind its label,
+agent in** and the parent's title. It renders as Markdown with every word left
+on screen. Raw HTML stays text and line breaks are kept. Images, footnotes and
+reference-style links, with their definitions, appear as their source, so
+nothing is loaded or looked up, and a conversation reference stays the ID that
+was written. A link's title follows the link, and whatever follows a code
+fence labels its block. A table with cells beyond its header, or too large to
+draw, appears as its source. Only a link's destination stays behind its label,
 as in any reply. While the message waits, **Start** and **Discard** sit under
-it. A branch uses one status wording on its timeline row, in the sidebar and
+it, and **Show as written** beside them shows the exact text Start sends.
+
+A branch uses one status wording on its timeline row, in the sidebar and
 inside the branch, such as **Waiting for you**, **Couldn’t start**, **Queued**
 or **Context failed**. A collapsed family in the sidebar counts the branches
 that are working and those that need attention.
