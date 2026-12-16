@@ -15,6 +15,13 @@
   `/tmp` still sends.
 - Show web chat composer notes, such as a model change with Undo or a copied
   reference, on a subtle tinted surface separate from the draft.
+- Star the current model, reasoning effort and context window in the web
+  model picker and reuse them from the top of the picker or `/model`.
+  Applying a star sets all three on the conversation as one change with
+  **Undo**, without sending a message or changing agent defaults. Up to 8
+  stars per agent are saved by the console, so every device sees them.
+  Stars that no longer fit the agent stay listed with the reason and can be
+  removed.
 - Fix follow-ups getting lost when a response retries. A stopped attempt no
   longer takes messages meant for the next attempt.
 - Keep `/`, `$` and `@` suggestions in web chat from shrinking to a single

@@ -186,6 +186,32 @@ means isolated only. Threads may carry an additive, live-only `agentAccess:
 of what the agent started in the running turn; ignore
 it or show it read-only, and prefer the higher `revision` for the same turn.
 
+### Starred run presets
+
+An agent summary can carry `runPresets`: up to 8 starred
+`{ model, effort, context1M }` tuples in the order they were starred. They are
+console-owned and shared by every client of the same console. A server that
+supports presets always sends the field, `[]` included; **absence means an
+older server**, so hide any star UI rather than showing an empty list.
+`effort: null` means no explicit grade, which differs from the `"none"` grade.
+`context1M: false` means Standard, including on models without 1M support. A
+saved preset is not proof the agent still advertises its model.
+
+`PATCH /api/v1/agents/:id/run-presets` (host origin, like pin and run defaults)
+takes exactly `{ "action": "star" | "unstar", "preset": { model, effort, context1M } }`
+and returns `{ agent }`. Tuples are compared exactly; starring an existing one
+and unstarring an absent one are successful no-ops. Malformed bodies answer
+`400 invalid_request`; an undiscovered agent `404 agent_not_found`; a ninth
+distinct star `409 run_preset_limit`. A new star needs a reachable agent
+(`409 agent_offline`) that advertises the exact model in its shortlist or
+current catalog (`400 invalid_model`), the effort (`400 invalid_effort`) and,
+for `true`, a 1M window (`400 invalid_context_1m`). Unstar works offline.
+A real change emits the payload-less `agents.changed`; re-read bootstrap
+instead of merging an older response over a newer list. An older server
+answers the route with 404. Applying a preset is not a separate route: send
+the three fields together in one ordinary thread `PATCH` (`context1M: null`
+on a model without 1M support), or as the run fields of a new conversation.
+
 For exact-turn Stop, post `{ turnId, capability }` to
 `/api/v1/threads/:id/agent-access/stop` with the exact console Origin.
 When `browserExtension.chromeEntryVersion: 1` is advertised, Browser Off
