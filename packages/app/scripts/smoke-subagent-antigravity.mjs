@@ -185,6 +185,49 @@ try {
     assert.equal(evidence.persistent.instanceUsage.input, 2000);
     assert.ok(Math.abs(evidence.persistent.instanceUsage.costUsd - 2 * expected) < 1e-12);
     assert.ok(Math.abs(evidence.background.costUsd - expected) < 1e-12);
+    // Exercise both crossings only on synthetic transports. Never choose a
+    // native provider or create an additional real prompt in --real mode.
+    const { createMonoRuntime } = await import("@mono-agent/turn/host");
+    const { createModels, fauxProvider, fauxText, fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+    const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-5.5" }], tokensPerSecond: undefined });
+    const catalogue = createModels(); catalogue.setProvider(faux.provider);
+    const native = createMonoRuntime({ workspace: work });
+    const nativeInputs = [];
+    try {
+      faux.setResponses([0, 1].map((turn) => (input) => {
+        nativeInputs.push(JSON.stringify(input));
+        return fauxAssistantMessage([fauxText(`Fictional checkpoint ${turn}.`)]);
+      }));
+      const prepare = native.prepareNativeDispatch.bind(native);
+      const runtimeForModel = (target) => {
+        assert.equal(target.reference, base.runtime.model);
+        return { ...native, run: () => { throw new Error("Unprepared native dispatch"); }, prepareNativeDispatch: (prompt, input) =>
+          prepare(prompt, { ...input, piResolvedModel: faux.getModel(), piResolvedModels: catalogue }) };
+      };
+      const approved = resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] },
+        models: [{ name: "local", model: base.runtime.model }, { name: "external", model: "@antigravity-cli", antigravityModel: model }],
+        definitions: [{ name: "reviewer", description: "Synthetic role.", prompt: "Check the example.", model: "@choices",
+          modelChoices: ["local", "external"], defaultModel: "local", antigravityMode: "read-only", shareWithAntigravity: true }] } } });
+      const offered = { ...buildSubagentsOptions(approved, { runtime: native, runtimeForModel, baseModel: approved.runtime.model, env }).subagents, instances };
+      const context = { cwd: work, model: approved.runtime.model, recoveryAccess: { workspace: work, permitsChildFolder: (folder) => folder === work } };
+      const start = createAgentTool(offered, context), follow = createAgentManageTool(offered, context);
+      const handoff = (result) => ({ from: result.details.subagent.switchStamp, completed: [], decisions: [], remaining: ["Check the example."] });
+      const id = "mixed-smoke";
+      const n = await start.execute("first", { name: "reviewer", persist: true, id, prompt: "native-canary" });
+      assert.equal(n.details.subagent.status, "ok");
+      const a = await follow.execute("outside", { id, message: "external-canary", model: "external", handoff: handoff(n) });
+      assert.equal(a.details.subagent.status, "ok");
+      const b = await follow.execute("return", { id, message: "Return to the first model.", model: "local", handoff: handoff(a) });
+      assert.equal(b.details.subagent.status, "ok");
+      const state = await instances.get(id);
+      assert.equal(state.turns, 3);
+      assert.equal(nativeInputs.length, 2);
+      assert.doesNotMatch(nativeInputs[1], /native-canary|external-canary|Fictional checkpoint 0/u);
+      assert.equal(await received(), 5);
+      assert.doesNotMatch(await readFile(resolve(bin, "calls.jsonl"), "utf8"), /native-canary|Fictional checkpoint 0/u);
+      evidence.explicitRole = { sources: [n, a, b].map((result) => result.details.subagent.selected.source), turns: state.turns, freshOnReturn: true };
+      await follow.execute("done", { id, close: true });
+    } finally { await native.disposeAllSessions?.(); }
     // Negative checks, scripted only: each must fail in setup before the task leaves the host.
     evidence.refusedBeforePrompt = {};
     for (const [name, next, expected] of [

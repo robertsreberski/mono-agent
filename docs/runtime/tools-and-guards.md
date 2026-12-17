@@ -293,7 +293,8 @@ server or unavailable retained route causes an error rather than using stale
 configuration or silently changing the selected model.
 
 `AgentManage({id, message, model, effort})` runs that continuation on a
-different route. The child keeps its durable session and full prior context; the
+different route. On the same source the child keeps its durable session and
+full prior context (see [Switching sources](#switching-sources) for the exception); the
 new route is persisted on the instance, so later continuations inherit it
 without repeating it. `model` takes the same configured choices as `Agent` and
 is offered only when the host configured any; `effort` takes the usual levels.
@@ -326,7 +327,7 @@ table and the in-process, restart-truthful mailbox. A combined call closes only 
 message; busy, cancelled, timed-out, or failed turns keep the instance live.
 Close-only calls do not spend the parent call budget.
 
-Persistent children automatically receive `AskParent({question, options?})`,
+Persistent native children automatically receive `AskParent({question, options?})`,
 unless global or current profile tool policy denies `AskParent`. It is absent
 from parent and stateless runs. The question must be non-empty and at most 2,000
 characters; optional choices contain 2–5 non-empty strings of at most 200
@@ -373,6 +374,118 @@ with `background: true` through the host-owned ProcessJobs lane; see
 [detached persistent children](../tools/background-process-jobs.md#detached-persistent-children). Persistence grants no additional authority. Bare runtime
 hosts without a conversation registry retain stateless `Agent` and reject
 `persist`/`id` if passed directly.
+
+### One role with explicit model choices
+
+A saved role can approve a fixed set of model aliases. Each alias selects its
+own source, either the native runtime or the official Antigravity CLI. No call
+can pick a different source for an alias. Adding another model to
+`subagents.models` never expands such a role. Existing native profiles and
+inline helpers do **not** gain an external route.
+
+```json
+{
+  "subagents": {
+    "enabled": true,
+    "instances": { "enabled": true },
+    "antigravity": { "roots": ["/absolute/worktrees"] },
+    "models": [
+      { "name": "local-review", "model": "openai-codex:gpt-5.5" },
+      { "name": "external-review", "model": "@antigravity-cli",
+        "antigravityModel": "gemini-4-hydrogen",
+        "antigravityEfforts": { "low": "gemini-4-hydrogen-low", "high": "gemini-4-hydrogen-high" } }
+    ],
+    "definitions": [{
+      "name": "reviewer",
+      "description": "Check a proposed change.",
+      "prompt": "Check the change against its requirements. Report evidence and omissions.",
+      "model": "@choices",
+      "modelChoices": ["local-review", "external-review"],
+      "defaultModel": "local-review",
+      "effort": "high",
+      "allowedTools": ["Read", "Glob", "Grep"],
+      "maxTurns": 12,
+      "shareWithAntigravity": true,
+      "antigravityMode": "read-only"
+    }]
+  }
+}
+```
+
+Use the app host and 1–32 different **named** saved choices. `defaultModel`
+is required with more than one. Set `effort` on the profile, not the choice.
+The shared defaults do not select a route here. Do not mix in legacy CLI
+pins, subsets or defaults. Omission on a follow-up keeps the last committed
+alias and effort. A new alias uses its own supported effort, preferring the
+profile effort; a requested effort that cannot be honored fails. Native turns
+require that exact prepared primary route. A refusal or failure never picks
+another source. Only aliases and mappings still approved under the original
+and the current policy qualify.
+
+**Review both permissions and data sharing.** Only native turns use the role's
+native tools, servers and `maxTurns`. Every role allowing a CLI choice needs
+`shareWithAntigravity: true`: Google's agent can receive the shared role
+instructions, tasks, explicit handoffs and working folder contents, with its
+own permissions. This is operator consent for the role, **not** a fresh
+human confirmation for each transfer. Read the [CLI setup and mode
+requirements](#antigravity-cli-profiles), including the exact saved denies
+required for the example. Native providers are not necessarily local.
+Changing models on the **same** source can expose the full conversation and
+tool context to another approved model, including another native provider.
+
+For a mixed role, start in a dedicated project folder already allowed by the
+parent's native access **and** the external folder rules. `workdir` on `Agent`
+selects that folder; it grants no access. Keep the same folder and worktree
+on every turn. A shared `promptPath` must also be in an eligible folder;
+instructions are limited to 64 KiB. Changing permissions, instructions or the
+folder can require closing and starting another instance.
+
+### Switching sources
+
+```js
+Agent({ name: "reviewer", id: "review", persist: true,
+  workdir: "/absolute/worktrees/example", prompt: "Check the new parser." })
+AgentManage({ id: "review", inspect: true })
+// Use the latest eligible switchStamp from the receipt or inspection.
+AgentManage({ id: "review", model: "external-review", effort: "low",
+  message: "Check the boundary cases.", handoff: {
+    from: switchStamp, decisions: ["Empty input must be rejected."],
+    completed: ["Reviewed normal input."], remaining: ["Check the empty case."]
+  } })
+```
+
+Only an explicit different-source alias **between clean, settled turns**
+starts a fresh destination session. Switching back also starts fresh. This
+keeps the logical id, shared folder, instance turn cap and cumulative spend,
+not an earlier transcript. No automatic transfer of answers, tool logs,
+reasoning, recovery evidence or native system context occurs. Files left in
+the shared folder remain visible. Inspect again if the stamp is stale. No
+switch during a pending question, busy turn, uncertain interruption,
+unpublished result or recovery. Don't send a handoff for a same-source call.
+
+Supply a plain, nonblank task (`message`, at most 4,096 UTF-8 bytes) and
+all three lists. Each holds up to eight single-line items of at most 512
+UTF-8 bytes each. `remaining` needs at least one. The serialized `handoff`
+is limited to 8,192 bytes. Its stamp is checked locally, not transferred.
+The recipient sees an explicitly unverified parent summary with source,
+alias and logical turn. Never include secrets, private paths, transcripts
+or raw tools. The structural checks cannot recognize all sensitive text.
+The parent tool call and destination session may retain what you submit.
+If no safe summary is available, don't switch.
+
+A proven no-input refusal can restore the prior session. After the host
+records that delivery may begin, an uncertain outcome consumes a turn and
+blocks automatic resumption. Never retry a suspected partial action without
+checking the result. Inspect the committed and pending choices separately;
+individual background jobs retain their own selection and reported usage.
+Missing spend is unknown, not free.
+
+**Downgrade:** back up configuration and private state together before
+opting in. Older readers reject `@choices` and can reject the private
+registry even after close: terminal records are retained. Quiesce work and
+use a compatible snapshot of both the registry and job store if rollback
+is necessary. Never strip unknown fields, delete a live owner or replay a
+turn from a backup. Reconcile external effects separately.
 
 ### Antigravity CLI profiles
 

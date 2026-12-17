@@ -95,7 +95,15 @@ doesn't offer these settings can't read or change them: its Undo or managed
 restore of a change that touches them is refused, and no console path writes
 or restores `processJobs.unsafeAllowUnprotectedState`.
 
-Routing a saved profile through Antigravity CLI (model `@antigravity-cli`), or
+A role with [explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
+(`model: "@choices"`) approves only the aliases it lists. Review all native
+permissions as well as the external mode. A native model change can give a
+different provider the full retained transcript and tool context. Adding a
+CLI alias requires explicit consent to share the role instructions, task,
+handoff and working folder with Google. A source change starts a fresh
+session; sharing is not an approval prompt on every turn.
+
+Routing a saved profile through Antigravity CLI (including `@antigravity-cli`), or
 widening its Antigravity mode (read only, then accept edits, then auto, then
 skip permissions), is its own Review effect: Google's agent works with its own
 tools and your Antigravity permission rules in its working folder and
@@ -112,7 +120,7 @@ the folders its children may work in (`subagents.antigravity`) are never
 editable from the console, and no Undo or managed restore from any console
 changes them. Antigravity CLI profiles are their own capability: a console
 reads, offers and edits them only when it sends
-`X-Mono-Agent-Settings-Antigravity: 1` and the agent's Delegation settings
+`X-Mono-Agent-Settings-Antigravity: 2` and the agent's Delegation settings
 confirm it, so a console offers the route only to an agent that runs it. A
 console without it (including one with the Subagents (Helpers) settings from
 before this) sees such profiles as unreadable and cannot add, edit or undo

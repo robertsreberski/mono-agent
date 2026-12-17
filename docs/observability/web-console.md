@@ -72,6 +72,13 @@ settings that depend on them and turning delegation on are locked rather than
 guessed. Capabilities summarizes **Subagents**, **Persistent subagents** and
 **Background shell jobs** and links here.
 
+A saved [role with explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
+can combine approved native and Antigravity CLI aliases. Its profile, not the
+model list, owns the default alias, effort and sharing consent. If your
+console cannot edit this form, it leaves those settings locked. Changing
+sources requires a fresh session and a bounded handoff. Same-source changes
+may share earlier tool and transcript context with another provider.
+
 A profile's **Model** can also be **Antigravity CLI**: the profile then runs in
 the official, separately installed Antigravity CLI instead of the built-in
 runtime. Its panel sets the mode (**Read only**, **Accept edits**, **Auto**,
@@ -112,11 +119,11 @@ only when the agent says it supports it.
 
 Background and foreground Antigravity subagents appear in the same job cards
 and transcript rows as built-in ones, labeled **Antigravity CLI**, with the
-step names Antigravity reports (never their parameters or output), the real
+bounded operation kinds (never their parameters or output), the real
 job status, the model and effort each turn ran on, and their cost marked as
 estimated from reported tokens at the named rates. A steer reports
 `unsupported`; Antigravity children never ask questions. Usage analytics lists
-their spend under **Antigravity CLI** and the model each turn ran on (its effort apart).
+their spend under **Antigravity CLI** and the selected model per turn (effort shown separately).
 
 ## Reviewing delegation, tools, and sandbox settings
 

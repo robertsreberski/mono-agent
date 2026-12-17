@@ -753,15 +753,17 @@ paths, does not mutate the live controller, and never creates a missing store.
 
 ### Detached persistent children
 
-Antigravity CLI profiles (model `@antigravity-cli`, see
+Antigravity CLI turns (including a CLI selection in an `@choices` role, see
 [Antigravity CLI profiles](../runtime/tools-and-guards.md#antigravity-cli-profiles))
 use this same lane: the job owns the `agy` process group, so stop and restart
-reap it, its progress shows the step names Antigravity reports, and its job
-record carries `runner: "antigravity-cli"`, the model and effort the turn ran
-on (`route.requested`) and the rates that priced it. A detached
+reap it, its progress shows bounded operation kinds, and its job
+record carries `runner: "antigravity-cli"`, the requested model and effort
+(`route.requested`) and any applicable pricing reference. A detached
 `AgentManage` message may change the approved model or effort for that turn and
-later ones; the conversation stays the same. Steering an Antigravity turn
-reports `unsupported`.
+later ones. Only same-source changes keep the conversation. A
+[source change](../runtime/tools-and-guards.md#switching-sources) needs a
+fresh handoff and session. Each job keeps its own selected alias and source,
+even after later changes. Steering an Antigravity turn reports `unsupported`.
 
 When ProcessJobs is enabled and healthy on an exact-conversation Pi-native route,
 `Agent({persist:true, background:true, prompt:"Review the change"})` returns a

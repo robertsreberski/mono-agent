@@ -11,6 +11,13 @@
   While the step runs, the console shows it only if it is a plain phrase from
   a fixed vocabulary and repeats no word typed, chosen, waited for or in an
   address's path or query in that response; otherwise the action's verb. It is never sent to the browser.
+- Give one saved subagent role an explicit list of native and Antigravity
+  CLI models (`"model": "@choices"`), with its own default model, effort and
+  sharing consent. `AgentManage` can switch sources between settled turns
+  with a short, explicit handoff. Each switch starts fresh, even on return,
+  keeping the same id, working folder, turn limit and cumulative usage.
+  A failure never switches sources. Back up configuration and state before
+  opting in: older versions cannot read these roles or their retained records.
 - Run a saved subagent profile in the official Antigravity CLI (`agy`)
   instead of the built-in runtime: choose **Antigravity CLI** as its model in
   **Settings → Subagents** or set `"model": "@antigravity-cli"`. The same
