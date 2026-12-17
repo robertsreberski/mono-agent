@@ -593,20 +593,20 @@ it("negotiates Antigravity CLI profile cells per browser request at both Web hop
   const { SETTINGS_V2_ANTIGRAVITY_HEADER: header, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("@mono-agent/channel-operator/client");
   const common = { process: processIdentity, version: 2, revision: "a".repeat(64) };
   const preview = { ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] };
-  let expectedHeader: string | null = "1";
+  let expectedHeader: string | null = "2";
   const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
     expect(new Headers(init?.headers).get(header)).toBe(expectedHeader);
     return Response.json(init?.method === "GET" ? { ...common, group: "delegation", undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
       fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "delegation").map((id) => ({ id, saved: { state: "unset" } })),
-      ...(expectedHeader === "1" ? { antigravity: true } : {}) } : preview);
+      ...(expectedHeader === "2" ? { antigravity: true } : {}) } : preview);
   });
   const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl });
   const settingsV2 = vi.fn((_source: string, ...call: import("../operator-client.js").SettingsV2Call) => client.settingsV2(...call));
   const handlers = new Map<string, Function[]>();
   const app = { get: (path: string, ...steps: Function[]) => handlers.set(path, steps), post: (path: string, ...steps: Function[]) => handlers.set(path, steps), use: vi.fn() };
   registerAgentSettingsRoutes(app as unknown as import("express").Express, { settingsV2, managedSettingsRestoreReviewV2: vi.fn(), managedSettingsRestore: vi.fn() } as unknown as WebService, new Set(), () => undefined);
-  async function request(route: string, claim: boolean, body?: unknown) {
-    const req = { params: { id: "atlas", group: "delegation" }, method: body === undefined ? "GET" : "POST", body, get: (name: string) => claim && name === header ? "1" : undefined };
+  async function request(route: string, claim: boolean | "legacy", body?: unknown) {
+    const req = { params: { id: "atlas", group: "delegation" }, method: body === undefined ? "GET" : "POST", body, get: (name: string) => claim && name === header ? claim === "legacy" ? "1" : "2" : undefined };
     const steps = handlers.get(`/api/v1/agents/:id/agent-settings/v2/${route}`)!;
     const [vary, handle] = body === undefined ? steps.slice(-2) : steps.slice(-3, -1);
     const res = { type: vi.fn().mockReturnThis(), vary: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn(), json: vi.fn() };
@@ -622,7 +622,8 @@ it("negotiates Antigravity CLI profile cells per browser request at both Web hop
   expectedHeader = null;
   expect(await request(":group", false)).not.toHaveProperty("antigravity");
   expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation");
-  expectedHeader = "1";
+  expect(await request(":group", "legacy")).not.toHaveProperty("antigravity");
+  expectedHeader = "2";
   expect(await request(":group", true)).toMatchObject({ group: "delegation", antigravity: true });
   expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation", false, false, true);
   await request("preview", true, { ...common, intent: { kind: "undo" } });

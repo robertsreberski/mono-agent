@@ -30,8 +30,12 @@ export function usesAntigravitySemantics(json: SettingsJson): boolean {
 
 /** A console that did not negotiate Antigravity CLI cells may not change profiles or model choices while either side uses them. */
 export function antigravityEditRefused(active: SettingsJson, next: SettingsJson, negotiated: boolean): boolean {
-  return !negotiated && (usesAntigravitySemantics(active) || usesAntigravitySemantics(next))
-    && (!equal(lookup(active, DEFINITIONS), lookup(next, DEFINITIONS)) || !equal(lookup(active, "subagents.models"), lookup(next, "subagents.models")));
+  if (negotiated || !(usesAntigravitySemantics(active) || usesAntigravitySemantics(next))) return false;
+  if (!equal(lookup(active, DEFINITIONS), lookup(next, DEFINITIONS)) || !equal(lookup(active, "subagents.models"), lookup(next, "subagents.models"))) return true;
+  // An old Helpers console cannot review activation or grant changes for hidden roles.
+  if (!profileRows(lookup(next, DEFINITIONS))?.some((row) => record(row)?.model === "@choices")) return false;
+  return (lookup(active, "subagents.enabled") !== true && lookup(next, "subagents.enabled") === true)
+    || ["tools.allowedTools", "tools.disallowedTools", "tools.mcpConfigPath", "subagents.instances"].some((key) => !equal(lookup(active, key), lookup(next, key)));
 }
 
 export function usesHelperSemantics(json: SettingsJson): boolean {

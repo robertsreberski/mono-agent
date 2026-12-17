@@ -15,7 +15,9 @@ const profiles = { name: "id", description: "text", prompt: "prompt", promptPath
   allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration",
   // With model "@antigravity-cli": a pinned model ID, or approved model choices and this profile's own default, and the mode.
   antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"],
-  antigravityChoices: "tools", antigravityDefault: "id" } as const;
+  antigravityChoices: "tools", antigravityDefault: "id",
+  // With model "@choices": allowed named aliases, one default and operator-approved sharing.
+  modelChoices: "model-aliases", defaultModel: "model-alias", shareWithAntigravity: "consent" } as const;
 // A choice with model "@antigravity-cli" is an approved Antigravity CLI model: an exact ID, or a model agy lists
 // at several efforts with each effort's exact ID (`effort=id` cells), and a label. Each profile picks its own default; pricing is automatic.
 const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", antigravityEfforts: "effort-map", label: "text" } as const;
@@ -413,7 +415,8 @@ export function settingsV2HelpersNegotiated(value: string | undefined): boolean 
  * only when the snapshot carries the marker, so an earlier agent never sees it.
  */
 export const SETTINGS_V2_ANTIGRAVITY_HEADER = "X-Mono-Agent-Settings-Antigravity";
-export const SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE = "1";
+// V1 knows only disjoint profiles and may use a pre-ACP discovery command.
+export const SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE = "2";
 export function settingsV2AntigravityNegotiated(value: string | undefined): boolean {
   return value === SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE;
 }
@@ -717,6 +720,14 @@ function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): Sett
       const values = entries(raw).map((item) => text(item, 48));
       distinct(values);
       return values;
+    }
+    case "consent": return raw === true ? raw : invalid();
+    case "model-alias": return typeof raw === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/u.test(raw) ? raw : invalid();
+    case "model-aliases": {
+      const aliases = entries(raw, SETTINGS_V2_MAX_ROWS).map((name) => scalar(name, "model-alias", false) as string);
+      if (!aliases.length) return invalid();
+      distinct(aliases);
+      return aliases;
     }
     case "effort-map": {
       // `effort=exact-id`: each effort once, from agy's efforts, each mapped to its own exact model ID.

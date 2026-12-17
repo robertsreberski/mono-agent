@@ -550,7 +550,7 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }));
   // Antigravity CLI profile cells are their own capability, read and reviewed only under their header.
   const antigravity = async (route: string, group: string, body?: unknown) => {
-    const req = { params: { group }, body, get: (name: string) => name === SETTINGS_V2_ANTIGRAVITY_HEADER || name === header ? "1" : undefined };
+    const req = { params: { group }, body, get: (name: string) => name === SETTINGS_V2_ANTIGRAVITY_HEADER ? "2" : name === header ? "1" : undefined };
     const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
     await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
     return res;
@@ -559,8 +559,8 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true, antigravity: true });
   await antigravity("preview", "", { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }), { antigravity: true });
-  expect(settingsV2AntigravityNegotiated("1")).toBe(true);
-  expect(settingsV2AntigravityNegotiated("2")).toBe(false);
+  expect(settingsV2AntigravityNegotiated("1")).toBe(false);
+  expect(settingsV2AntigravityNegotiated("2")).toBe(true);
   // Model discovery is an explicit, negotiated POST only.
   expect(handlers.get("/v2/agent-settings/antigravity-models")).toBeDefined();
 

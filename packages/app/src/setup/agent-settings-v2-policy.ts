@@ -133,9 +133,12 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
   const binding = (config: MonoAgentConfig) => new Map((config.subagents?.definitions ?? []).flatMap((profile) =>
     profile.promptPath === undefined ? [] : [[profile.name, profile.promptPath] as const]));
   const priorPrompts = binding(before), nextPrompts = binding(after);
+  // Keeping the same instruction file while enabling sharing is a new disclosure.
+  const shared = new Set((before.subagents?.definitions ?? []).filter((p) => p.antigravity || p.choicePolicy?.shareWithAntigravity).map((p) => p.name));
+  const newlyShared = new Set((after.subagents?.definitions ?? []).filter((p) => (p.antigravity || p.choicePolicy?.shareWithAntigravity) && !shared.has(p.name)).map((p) => p.name));
   const retainedPrompts = new Set<string>(), changedPrompts = new Set<string>();
   for (const [name, path] of nextPrompts) {
-    if (priorPrompts.get(name) === path) retainedPrompts.add(path);
+    if (priorPrompts.get(name) === path && !newlyShared.has(name)) retainedPrompts.add(path);
     else changedPrompts.add(path);
   }
   for (const path of changedPrompts) { retainedPrompts.delete(path); await file(path); }
@@ -325,6 +328,17 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (oldPeers.some(([alias, row]) => after.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-alias-retained");
   if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined || oldProfiles.get(p.name)?.effort !== undefined)
     && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
+  // Compare effective maps, not just aliases: a saved row edit can retarget an unchanged role.
+  const choiceChanged = (subs?.definitions ?? []).filter((p) => !equal(oldProfiles.get(p.name)?.choicePolicy, p.choicePolicy));
+  if (choiceChanged.length || [...oldProfiles.values()].some((p) => p.choicePolicy && !subs?.definitions?.some((q) => q.name === p.name))) emit("delegation-model-changed");
+  for (const p of subs?.definitions ?? []) {
+    if (!p.choicePolicy?.shareWithAntigravity) continue;
+    const prior = oldProfiles.get(p.name);
+    if ((agent && !oldAgent) || choiceChanged.includes(p) || p.prompt !== prior?.prompt || p.promptPath !== prior?.promptPath) {
+      emit("antigravity-cli");
+      if (p.choicePolicy.antigravityMode === "skip-permissions") emit("antigravity-skip-permissions");
+    }
+  }
   // Routing a profile through Antigravity CLI, or widening its mode, hands work to Google's agent and its own permission rules.
   const modeRank = { "read-only": 0, "accept-edits": 1, auto: 2, "skip-permissions": 3 } as const;
   if (agent && (subs?.definitions ?? []).some((p) => {

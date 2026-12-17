@@ -79,7 +79,7 @@ export function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[
   return ceiling.filter((name) => !denied.has(canonicalToolName(name)));
 }
 
-type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools"> & { readonly antigravity?: unknown };
+type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools" | "choicePolicy"> & { readonly antigravity?: unknown };
 
 function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy) {
   return {
@@ -91,7 +91,7 @@ function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy)
 /** Operator profiles have their own grants; only the parent's denies carry down. */
 export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileToolPolicy): readonly string[] {
   // Antigravity runs its own tools; it is reviewed as its own effect, not as built-in grants.
-  if (profile.antigravity !== undefined) return [];
+  if (profile.antigravity !== undefined || (profile.choicePolicy && !profile.choicePolicy.choices.some((entry) => entry.source === "native"))) return [];
   const policy = subagentToolPolicy(config, profile.allowedTools?.length === 0 ? { ...profile, allowedTools: DEFAULT_SUBAGENT_TOOLS } : profile);
   const denied = new Set(policy.disallowedTools.map(canonicalToolName));
   return [...policy.allowedTools.map(canonicalToolName), ...(persistentSubagentsEnabled(config) ? ["AskParent"] : [])].filter((name) => !denied.has(name));

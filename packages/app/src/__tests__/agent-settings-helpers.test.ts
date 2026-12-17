@@ -452,3 +452,38 @@ it("Antigravity model discovery runs one listing per agent at a time, inside the
   expect(await ask(service(() => ({ blocked: true })))).toMatchObject({ status: "unavailable", reason: "sandbox" });
   expect(discover.mock.calls.at(-1)![1]).toEqual({ blocked: true });
 });
+
+it("retains opaque instructions and defaults across mixed role review, save, grant changes and inverse", async () => {
+  const f = await fixture({ subagents: objectForm });
+  const rows = async (id: string) => {
+    const view = await f.service.v2.read("delegation", { helpers: true, antigravity: true });
+    const value = parseSettingsV2Snapshot(view).fields.find((field) => field.id === id)!.saved;
+    if (value.state !== "value") throw new Error(value.state);
+    return value.value as { handle: string; cells: Record<string, unknown> }[];
+  };
+  const existing = (await rows("subagents.definitions"))[0]!.handle;
+  const native = (await rows("subagents.models"))[0]!.handle;
+  const external = { name: "external", model: "@antigravity-cli", antigravityModel: "fictional-id" };
+  const models = { kind: "rows", field: "subagents.models", rows: [{ handle: native, cells: {} }, { cells: external }] } as const;
+  const cells = { model: "@choices", modelChoices: ["external", "fable"], defaultModel: "fable", shareWithAntigravity: true, antigravityMode: "skip-permissions", effort: "high" };
+  const edits = [models, { kind: "rows", field: "subagents.definitions", rows: [{ handle: existing, cells }] }] as const;
+  expect(await f.edit(edits, HELPERS, false)).toMatchObject({ kind: "blocked" });
+  const preview = await f.edit(edits);
+  expect(preview).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }, { code: "delegation-model-changed" }]) });
+  expect(JSON.stringify(preview)).not.toContain("Work carefully.");
+  await f.save(preview);
+  const saved = await f.file();
+  expect(saved.subagents.definitions).toEqual({ defaults: objectForm.definitions.defaults, profiles: [{ ...objectForm.definitions.profiles[0], ...cells }] });
+  expect((await rows("subagents.definitions"))[0]!.cells).toMatchObject({ ...cells, prompt: { bytes: 15 } });
+  const legacy = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true }));
+  for (const id of ["subagents.models", "subagents.definitions"]) expect(legacy.fields.find((p) => p.id === id)).toMatchObject({ saved: { state: "invalid" }, unavailable: { code: "opaque-value" } });
+  const named = await rows("subagents.models");
+  const patch = (change: Record<string, string>) => f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: named[0]!.handle, cells: {} }, { handle: named[1]!.handle, cells: change }] }]);
+  expect(await patch({ antigravityModel: "new-id" })).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }, { code: "delegation-model-changed" }]) });
+  expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: named[0]!.handle, cells: {} }] }])).toMatchObject({ kind: "blocked" });
+  expect(helpersInverseRefused(saved as never, JSON.parse(f.original), true, false)).toBe(true);
+  const inverse = await f.review({ kind: "undo" }, HELPERS);
+  expect(inverse).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-model-changed" }]) });
+  await f.save(inverse);
+  expect((await f.file()).subagents).toEqual(objectForm);
+});

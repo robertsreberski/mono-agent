@@ -547,7 +547,7 @@ export class OperatorClient {
     }
   }
 
-  /** The operator's explicit refresh: the agent runs its own trusted `agy models`. */
+  /** The operator's explicit refresh: the agent lists its own models over protected ACP. */
   async antigravityModelsV2(input: SettingsV2AntigravityModelsInput) {
     const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
     try {
