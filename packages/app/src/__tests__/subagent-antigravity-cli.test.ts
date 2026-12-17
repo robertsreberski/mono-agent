@@ -1023,7 +1023,7 @@ describe("one explicit role through native Pi and official ACP", () => {
     const runtimeForModel = vi.fn((target: typeof f.config.runtime.model) => ({ ...native, prepareNativeDispatch: (prompt: string, input: Parameters<typeof prepare>[1]) =>
       prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model as "gpt-5.5" | "gpt-5.4"), piResolvedModels: catalogue }) }));
     const build = (patch: Record<string, unknown> = {}, named = models) => {
-      const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: { ...f.json, subagents: { ...f.json.subagents, models: named, definitions: [{ ...role, ...patch }] } } as never });
+      const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: { ...f.json, subagents: { ...f.json.subagents, models: named, definitions: [Object.fromEntries(Object.entries({ ...role, ...patch }).filter(([, value]) => value !== undefined))] } } as never });
       return (buildSubagentsOptions(config, { baseModel: config.runtime.model, runtime: native, runtimeForModel, env: f.env },
         { conversationId: origin.conversationId, runId: "parent", instances: f.instances }) as { subagents: Record<string, unknown> }).subagents;
     };
@@ -1244,5 +1244,17 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect(await f.received(1)).not.toMatch(/fictional-scope-canary|fictional-reply-canary/u);
     expect(await f.instances.get(id)).toMatchObject({ turns: 3, choiceRoute: { alias: "external" } });
   }, 30_000);
+
+  it("keeps a single-source explicit subset closed even with both kinds in saved models", async () => {
+    const f = await mixed(); const id = "closed-subset";
+    const { agent, manage } = f.tools(f.build({ modelChoices: ["external"], defaultModel: "external", allowedTools: undefined, maxTurns: undefined }));
+    expect(manage.parameters.properties.handoff).toBeUndefined();
+    const first = await agent.execute("start", { name: "reviewer", id, persist: true, prompt: "Check the example." });
+    expect(first.details.subagent.status).toBe("ok");
+    expect(first.details.subagent.switchStamp).toBeUndefined();
+    expect((await f.instances.get(id))!.switchStamp).toBeUndefined();
+    await expect(manage.execute("widen", { id, model: "local", message: "Continue." })).rejects.toThrow();
+    expect(f.messages).toHaveLength(0);
+  });
 
 });

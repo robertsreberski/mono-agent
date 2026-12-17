@@ -7,10 +7,16 @@ export function externalChoices(definition?: RuntimeSubagentDefinition): Runtime
     ? [{ name: choice.name, model: choice.model, ...(choice.efforts ? { efforts: choice.efforts } : {}) }] : []) ?? [])];
 }
 
+export function canSwitchSources(policy?: SubagentChoicePolicy): boolean {
+  return policy?.shareWithAntigravity === true && policy.choices.some((entry) => entry.source === "native")
+    && policy.choices.some((entry) => entry.source === "antigravity-cli");
+}
+
 export function roleNote(policy: SubagentChoicePolicy): string {
   return ` (model: ${policy.choices.map((choice) => `${choice.name} [${choice.source}]`).join(", ")}; default ${policy.defaultModel}${policy.effort ? `/${policy.effort}` : ""}`
     + (policy.shareWithAntigravity ? `; CLI mode ${policy.antigravityMode}, separate permissions, no AskParent/steering. Workdir must satisfy both policies.` : "")
-    + " Authorized same-source models may access the prior transcript and tool context. Switching sources requires an explicit model and fresh handoff.)";
+    + " Authorized same-source models may access the prior transcript and tool context."
+    + (canSwitchSources(policy) ? " Switching sources requires an explicit model and fresh handoff.)" : ")");
 }
 
 /** Derive one concrete execution surface. Never treat a CLI child as a native
@@ -45,7 +51,11 @@ function plain(value: unknown, limit: number): value is string {
 export function choiceContinuation(record: RuntimeSubagentInstance, current: SubagentChoicePolicy | undefined,
   params: { model?: string; effort?: string; message?: string; handoff?: unknown; ack?: string }) {
   const policy = record.definition.choicePolicy;
-  if (!policy) { if (params.handoff !== undefined) refuse(); return undefined; }
+  if (!policy) {
+    if (current) throw new Error("Error: this instance predates the role’s explicit model grant. Close it and start another.");
+    if (params.handoff !== undefined) refuse();
+    return undefined;
+  }
   if (!record.choiceRoute || !current) throw new Error("Error: the active model grant is unavailable; close the instance and start another.");
   const active = record.choiceRoute;
   const selected = resolveSubagentChoice(policy, { current, active, model: params.model, effort: params.effort });

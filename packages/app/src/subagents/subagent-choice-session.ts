@@ -103,7 +103,8 @@ export function validChoiceSession(record: RecordWithSession): boolean {
 export function switchStamp(record: RecordWithSession): string | undefined {
   const state = record.choice;
   if (!state?.last || record.status !== "idle" || record.lastStatus !== "ok" || record.activeTurn || record.recovery || record.pendingQuestion
-    || !record.recoveryBinding || state.retire.length || !record.definition.choicePolicy?.shareWithAntigravity) return undefined;
+    || !record.recoveryBinding || state.retire.length || !record.definition.choicePolicy?.shareWithAntigravity
+    || !record.definition.choicePolicy.choices.some((entry) => entry.source === "native")) return undefined;
   // This is the settled row's random nonce, not a process/recovery token.
   // stageChoice also compares incarnation, session, logical turn and grant.
   return state.last.nonce;

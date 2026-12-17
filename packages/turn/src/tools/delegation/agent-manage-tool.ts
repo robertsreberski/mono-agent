@@ -1,4 +1,4 @@
-import { choiceContinuation, externalChoices, handoffSchema } from "./choice-route.js";
+import { canSwitchSources, choiceContinuation, externalChoices, handoffSchema } from "./choice-route.js";
 // @ts-check
 import { steerSubagent } from "./agent-manage-steer.js";
 import { stopSubagent } from "./agent-manage-stop.js";
@@ -39,7 +39,7 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         background: { type: "boolean", description: "Run this continuation detached and wake this conversation when it settles; requires message." },
         description: { type: "string", maxLength: 80, description: "Short label for the job card (at most 80 characters); accepted and ignored by stop." },
         inspect: { type: "boolean", description: "Return recovery evidence only, running no model; use alone with id." },
-        ...((subagents.definitions ?? []).some((d) => d.choicePolicy?.shareWithAntigravity) ? { handoff: handoffSchema } : {}),
+        ...((subagents.definitions ?? []).some((d) => canSwitchSources(d.choicePolicy)) ? { handoff: handoffSchema } : {}),
         ack: { type: "string", maxLength: 128, description: "Acknowledgement token from the inspect evidence; authorizes one continuation and requires message." },
         effort: { type: "string", enum: [...EFFORT_LEVELS],
           description: "Run this continuation and every later one at this reasoning effort instead of the instance's retained one; requires message. Only same-source changes keep prior context. A source change requires an explicit model and handoff, and always starts fresh." },

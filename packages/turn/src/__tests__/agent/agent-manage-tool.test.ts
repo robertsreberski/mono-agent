@@ -662,6 +662,15 @@ describe("explicit source selection and parent handoff", () => {
     expect(send.parameters.properties.model?.description).toMatch(/source change requires an explicit model and handoff/u);
     expect(send.parameters.properties.effort.description).not.toContain("keeps its full prior context");
   });
+  it("does not upgrade a legacy instance in place when its saved role adopts explicit grants", async () => {
+    const { send, instances, records, options } = ready();
+    const record = records.get(request.id);
+    const { choicePolicy: _policy, ...legacyRole } = role;
+    record.definition = { ...legacyRole, model };
+    await expect(send.execute("continue", { id: request.id, message: "Continue." })).rejects.toThrow(/predates/u);
+    expect(instances.begin).not.toHaveBeenCalled();
+    expect(options.run).not.toHaveBeenCalled();
+  });
   it("refuses stale, implicit, same-source, oversized and unsafe transfer before reservation", async () => {
     const { send, instances, options, records } = ready();
     for (const change of [{ message: "go! ".repeat(995), handoff: { ...handoff, completed: Array(8).fill("see! ".repeat(102)), remaining: ["go! ".repeat(100)] } },
