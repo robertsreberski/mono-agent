@@ -353,6 +353,26 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect((await f.calls())[0].envKeys).not.toContain("GEMINI_API_KEY");
   }, 30_000);
 
+  it("counts each cancelled tool and the final prompt usage once without retaining a cancelled child", async () => {
+    const f = await setup({ scenario: { delayMs: 20_000, promptSteps: [
+      { id: "done", kind: "read" }, { id: "a", kind: "edit", pending: true }, { id: "b", kind: "execute", pending: true },
+    ] } });
+    const abort = new AbortController();
+    const pending = f.tools().agent.execute("cancel", { name: "builder", prompt: "Start.", persist: true, id: "stopped" }, abort.signal);
+    await vi.waitFor(() => expect(f.events.filter((event) => event.phase === "started")).toHaveLength(3), { timeout: 5000 });
+    abort.abort();
+    await expect(pending).rejects.toThrow("tool execution aborted");
+    expect(f.events.filter((event) => event.phase === "completed")).toMatchObject([
+      { name: "builder▸read", isError: false },
+      { name: "builder▸edit", isError: true, content: "Tool progress cancelled; effects unknown." },
+      { name: "builder▸execute", isError: true, content: "Tool progress cancelled; effects unknown." },
+    ]);
+    expect(f.events.filter((event) => event.phase === "agent_completed")).toMatchObject([
+      { content: "cancelled · 3 tool calls", subagent: { usage: { input: 1000, output: 300, cacheRead: 400 } } },
+    ]);
+    expect(await f.instances.get("stopped")).toMatchObject({ recovery: { continuity: "unknown" }, usage: { input: 1000, output: 300, cacheRead: 400 } });
+  });
+
   it("stops a detached Antigravity turn through the owned process group and keeps steering unsupported", async () => {
     const f = await setup({ scenario: { delayMs: 20_000 } });
     const { agent, manage } = f.tools();
@@ -570,6 +590,111 @@ describe("Antigravity CLI handshake", () => {
     expect(frames.slice(-2).map((frame) => frame.method)).toEqual(["session/cancel", "session/close"]);
     expect(frames.at(-2)).not.toHaveProperty("id");
     expect(frames.at(-2).params.sessionId).toBe(frames.at(-1).params.sessionId);
+  });
+
+  const active = { id: "live", kind: "execute", pending: true };
+  const startedTool = (id: string, name: string) => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input: {} }] } });
+  const cancelledTool = (id: string) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id,
+    is_error: true, content: "Tool progress cancelled; effects unknown." }] } });
+  const interruptTool = async (scenario: Scenario) => {
+    const f = await setup({ scenario: { promptSteps: [active], delayMs: 20_000, ...scenario } });
+    const abort = new AbortController();
+    const events: unknown[] = [];
+    let atCancel: unknown[] = [];
+    const result = await runAntigravityCli({ ...request(f, abort.signal), turnToken: "turn", onEvent: (event) => {
+      events.push(event);
+      if (events.length === 1) {
+        abort.abort(); // From the start event, before more updates or a reply can arrive.
+        atCancel = [...events];
+      }
+    } }, deps(f));
+    return { result, events, atCancel, frames: await f.rpc(1), bin: f.bin };
+  };
+
+  it("settles active tool progress at cancel and drains a confirmed stop without a terminal tool update", async () => {
+    const { result, events, atCancel, frames, bin } = await interruptTool({ version: "1.10.0",
+      turnUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
+    expect(result.error).toContain("prompt was cancelled");
+    expect(result).toMatchObject({ text: "", cancelled: true, subagentContinuity: { state: "unknown" },
+      usage: { input: 1000, output: 300, reasoning: 200, cacheRead: 400 } });
+    expect(result.cost?.total).toBeCloseTo((1000 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
+    expect(result.subagentNoDelivery).toBeUndefined();
+    expect(atCancel).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+    expect(events).toEqual(atCancel);
+    expect(frames.slice(-2).map((frame) => frame.method)).toEqual(["session/cancel", "session/close"]);
+    expect(JSON.parse(await readFile(resolve(bin, "eof.jsonl"), "utf8"))).toEqual({ call: 1 });
+  });
+
+  it("keeps repeated cancellation, racing completions and new tool updates idempotent and answers permissions cancelled", async () => {
+    const cancel = AntigravityAcp.prototype.cancel;
+    const repeat = vi.spyOn(AntigravityAcp.prototype, "cancel").mockImplementationOnce(function (this: AntigravityAcp) {
+      return cancel.call(this) && cancel.call(this);
+    });
+    try {
+      const { result, events, frames } = await interruptTool({ serverRequest: "session/request_permission",
+        steps: [{ ...active, pending: false }, { id: "later", kind: "edit" }, { id: "later", error: true }, { id: "last", pending: true }] });
+      expect(frames.slice(-3)).toMatchObject([
+        { method: "session/cancel" }, { id: 1, result: { outcome: { outcome: "cancelled" } } }, { method: "session/close" },
+      ]);
+      expect(frames.filter((frame) => frame.method === "session/cancel")).toHaveLength(1);
+      expect(events).toEqual([
+        startedTool("agy-1", "execute"), cancelledTool("agy-1"),
+        startedTool("agy-2", "edit"), cancelledTool("agy-2"),
+        startedTool("agy-3", "tool"), cancelledTool("agy-3"),
+      ]);
+      expect(result.error).toContain("prompt was cancelled");
+      expect(result).toMatchObject({ text: "", cancelled: true, subagentContinuity: { state: "unknown" } });
+    } finally { repeat.mockRestore(); }
+  });
+
+  it.each(["end_turn", "cancelled"])("does not waive unresolved work for an unsolicited %s", async (stopReason) => {
+    const f = await setup({ scenario: { promptSteps: [active], stopReason } });
+    const result = await runAntigravityCli({ ...request(f, new AbortController().signal), turnToken: "turn" }, deps(f));
+    expect(result.error).toContain("tool work unresolved");
+    expect(result).toMatchObject({ text: "", subagentContinuity: { state: "unknown" } });
+    expect((await f.rpc(1)).at(-1).method).toBe("session/prompt");
+  });
+
+  it("does not mistake local cancellation for a terminal tool update or end_turn for cancellation confirmation", async () => {
+    const unresolved = await interruptTool({ stopReason: "end_turn" });
+    expect(unresolved.result.error).toContain("tool work unresolved");
+    expect(unresolved.frames.at(-1).method).toBe("session/cancel");
+    const raced = await interruptTool({ stopReason: "end_turn", steps: [{ ...active, pending: false }] });
+    expect(raced.result.error).toContain("did not confirm cancellation");
+    for (const { result, events } of [unresolved, raced]) {
+      expect(result).toMatchObject({ text: "", cancelled: true, usage: { input: 1000 }, subagentContinuity: { state: "unknown" } });
+      expect(events).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+    }
+  });
+
+  it("keeps the hard abort and unknown delivery when cancellation goes unanswered, and requires a confirmed close", async () => {
+    const silent = await interruptTool({ ignoreCancel: true });
+    expect(silent.frames.at(-1).method).toBe("session/cancel");
+    expect(silent.result.cost?.total).toBeNull();
+    const foreign = await interruptTool({ resultConversationId: "conv-9999-other" });
+    expect(foreign.result.error).toContain("different conversation");
+    expect(foreign.result.cost?.total).toBeNull();
+    expect(foreign.frames.at(-1).method).toBe("session/cancel");
+    const unclosed = await interruptTool({ closeError: true });
+    expect(unclosed.frames.at(-1).method).toBe("session/close");
+    expect(unclosed.result.error).toContain("session/close request failed");
+    expect(unclosed.result.usage?.input).toBe(1000);
+    for (const { result, events } of [silent, foreign, unclosed]) {
+      expect(result).toMatchObject({ text: "", cancelled: true, subagentContinuity: { state: "unknown" } });
+      expect(result.subagentNoDelivery).toBeUndefined();
+      expect(events).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+    }
+  });
+
+  it("hard-stops the process if a progress callback throws inside the abort listener", async () => {
+    const f = await setup({ scenario: { promptSteps: [active], delayMs: 20_000 } });
+    const abort = new AbortController();
+    const result = await runAntigravityCli({ ...request(f, abort.signal), onEvent: () => {
+      if (abort.signal.aborted) throw new Error("fictional progress error");
+      abort.abort();
+    } }, deps(f));
+    expect(result).toMatchObject({ text: "", cancelled: true, error: "Antigravity CLI: ACP cancellation failed." });
+    expect(result.subagentNoDelivery).toBeUndefined();
   });
 
   it("rejects unsafe settings and file aliases before task or discovery, without echoing content or changing the file", async () => {

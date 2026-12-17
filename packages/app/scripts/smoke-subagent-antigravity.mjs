@@ -129,7 +129,7 @@ try {
   const sibling = siblingId !== undefined && discovery.models.some((entry) => entry.id === siblingId) ? siblingId : undefined;
   const switchEffort = sibling === undefined ? undefined : antigravityModelVariant(sibling).effort;
   if (!real) await scenario([{ ...compatible, steps: [{ id: "1", kind: "read" }] }, compatible, compatible, { ...compatible, delayMs: 300 }]);
-  const tools = (definition = {}) => {
+  const tools = (definition = {}, onEvent) => {
     // One model approved with just the pinned effort and its listed sibling (each its exact listed ID); the profile defaults to the pinned effort.
     const choices = sibling === undefined ? undefined : [{ name: "smoke-family", model: "@antigravity-cli", antigravityModel: variant.family,
       antigravityEfforts: { [variant.effort]: model, [switchEffort]: sibling } }];
@@ -140,7 +140,7 @@ try {
     } });
     const subagents = { ...buildSubagentsOptions(config, { runtime: {}, baseModel: config.runtime.model, env }).subagents, instances,
       backgroundSubagentController: service.internalController(origin, 0) };
-    const context = { cwd: work, model: config.runtime.model, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
+    const context = { cwd: work, model: config.runtime.model, onEvent, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
     return { agent: createAgentTool(subagents, context), manage: createAgentManageTool(subagents, context),
       priced: antigravityRatesReference(sibling ?? model) !== undefined };
   };
@@ -230,6 +230,22 @@ try {
       evidence.explicitRole = { sources: [n, a, b].map((result) => result.details.subagent.selected.source), turns: state.turns, freshOnReturn: true };
       await follow.execute("done", { id, close: true });
     } finally { await native.disposeAllSessions?.(); }
+    // The scripted server confirms cancellation without a terminal update for the read.
+    await scenario({ ...compatible, promptSteps: [{ id: "live", kind: "read", pending: true }], delayMs: 20_000 });
+    const stop = new AbortController();
+    const results = [];
+    const stopping = tools({}, (event) => {
+      if (event.phase === "started") stop.abort();
+      if (event.phase === "completed") results.push(event.isError);
+    });
+    await assert.rejects(stopping.agent.execute("cancel", { name: "antigravity-smoke", persist: true, id: "stopped", prompt: "Check the example." }, stop.signal), /tool execution aborted/u);
+    const methods = (await readFile(resolve(bin, "rpc-1.jsonl"), "utf8")).trim().split("\n").slice(-2).map((line) => JSON.parse(line).method);
+    assert.deepEqual(methods, ["session/cancel", "session/close"]);
+    assert.deepEqual(results, [true], "exactly one unsuccessful tool result");
+    const stopped = await instances.get("stopped");
+    assert.equal(stopped.recovery.continuity, "unknown");
+    assert.equal(stopped.usage.input, 1000);
+    evidence.activeToolStop = { methods, continuity: stopped.recovery.continuity, input: stopped.usage.input };
     // Negative checks, scripted only: each must fail in setup before the task leaves the host.
     evidence.refusedBeforePrompt = {};
     for (const [name, next, expected] of [

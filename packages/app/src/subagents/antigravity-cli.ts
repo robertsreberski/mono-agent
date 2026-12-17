@@ -241,7 +241,11 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   const usage = turnUsage(client);
   if (client.lost) return lost(`${client.error}; stopped before it received the task.`);
   if (client.error || !client.closed || client.stopReason !== "end_turn" || !client.answer || !clean) {
-    const reason = client.error ?? (client.stopReason === "cancelled" && client.rejected ? "the CLI stopped after a denied permission request" : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally" : !client.answer ? "no answer was returned"
+    const reason = client.error ?? (
+      client.stopReason === "cancelled" ? (cancelled ? "the ACP prompt was cancelled" : "the CLI stopped after a denied permission request")
+      : cancelled ? "the ACP prompt did not confirm cancellation"
+      : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally"
+      : !client.answer ? "no answer was returned"
       : `reported success but exited with code ${outcome.code ?? "unknown"}`);
     return { text: "", error: `Antigravity CLI: ${reason}${client.sent ? "" : "; stopped before it received the task"}.`,
       ...(!armed && !client.sent && outcome.groupExitConfirmed === true ? { subagentNoDelivery: true } : {}),

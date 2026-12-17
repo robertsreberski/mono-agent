@@ -11,6 +11,8 @@ import { compareSemver, isExactSemver } from "../service/update/semver.js";
 type ObjectValue = Record<string, unknown>;
 type Model = { id: string; label?: string };
 type Selector = { current: string; values: Set<string> };
+// Cancelled closes local progress; only the server can report a terminal tool update.
+type Tool = { id: string; state: "open" | "cancelled" | "done" };
 type Pending = { id: number; method: string; selector?: [string, string]; resolve: (value: ObjectValue) => void; reject: () => void };
 const MIN_AGY_VERSION = "1.5.32";
 const malformed = "its ACP output stream was malformed";
@@ -79,7 +81,7 @@ export class AntigravityAcp {
   #opening = false;
   #earlySession: string | undefined;
   #expected = new Map<string, string>();
-  #tools = new Map<string, { id: string; done: boolean }>();
+  #tools = new Map<string, Tool>();
   #serverIds = new Set<unknown>();
   #promptEnded = false;
   #cancelled = false;
@@ -150,7 +152,10 @@ export class AntigravityAcp {
         const result = await this.#request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: this.#task.text }] });
         if (typeof result.stopReason !== "string") return fail(malformed);
         this.stopReason = result.stopReason;
-        if ([...this.#tools.values()].some((tool) => !tool.done)) return fail("it left tool work unresolved");
+        // Only a matching cancellation response can stand in for terminal tool
+        // updates. Even a racing end_turn still needs every tool accounted for.
+        const confirmedCancel = this.#cancelled && this.stopReason === "cancelled";
+        if (!confirmedCancel && [...this.#tools.values()].some((tool) => tool.state !== "done")) return fail("it left tool work unresolved");
       }
       // Do not let an unresponsive close hold the full (potentially hours-long)
       // task budget after the server has already produced a final result.
@@ -226,10 +231,19 @@ export class AntigravityAcp {
 
   /** Best effort while still owned. Owner revocation and the hard timer always win. */
   cancel(): boolean {
+    if (this.#promptEnded || this.error || this.#finished) return false;
+    if (this.#cancelled) return this.sent;
     this.#cancelled = true;
-    if (!this.sent || this.#promptEnded || this.error || this.#finished) return false;
-    this.#send({ method: "session/cancel", params: { sessionId: this.sessionId } });
-    return true;
+    if (!this.sent) return false;
+    try {
+      this.#send({ method: "session/cancel", params: { sessionId: this.sessionId } });
+      for (const tool of this.#tools.values()) this.#settleTool(tool, "cancelled");
+      return true;
+    } catch {
+      // A synchronous progress callback must not escape the abort listener.
+      this.#stop("ACP cancellation failed");
+      return false;
+    }
   }
 
   end(): void {
@@ -356,14 +370,22 @@ export class AntigravityAcp {
     let tool = this.#tools.get(toolCallId);
     if (!tool) {
       if (this.#tools.size >= 1024) return fail(limit);
-      tool = { id: `agy-${this.#tools.size + 1}`, done: false };
+      tool = { id: `agy-${this.#tools.size + 1}`, state: "open" };
       this.#tools.set(toolCallId, tool);
       const name = typeof update.kind === "string" && ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode"].includes(update.kind) ? update.kind : "tool";
       this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: tool.id, name, input: {} }] } });
     }
-    if (!tool.done && (status === "completed" || status === "failed")) {
-      tool.done = true;
-      this.#task?.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tool.id, is_error: status === "failed" }] } });
-    }
+    // Updates may still arrive until the prompt reply, including new calls.
+    if (this.#cancelled) this.#settleTool(tool, "cancelled");
+    if (status === "completed" || status === "failed") this.#settleTool(tool, status);
+  }
+
+  #settleTool(tool: Tool, status: "cancelled" | "completed" | "failed"): void {
+    if (tool.state === "done") return;
+    const notify = tool.state === "open";
+    tool.state = status === "cancelled" ? "cancelled" : "done";
+    if (!notify) return; // A late terminal update is evidence, not a second result.
+    this.#task?.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tool.id,
+      is_error: status !== "completed", ...(status === "cancelled" ? { content: "Tool progress cancelled; effects unknown." } : {}) }] } });
   }
 }

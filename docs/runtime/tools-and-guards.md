@@ -693,9 +693,16 @@ session. Each follow-up starts another protected process and uses
 a fresh session, even on failure. Close and recreate instances with earlier
 headless bindings, changed settings or a replaced CLI. Success requires an
 answer, `end_turn`, successful `session/close` and confirmed clean process
-exit. Otherwise the session can require recovery or close. Cancellation is
-best effort within the host's deadline; revocation still stops the owned
-group. Closing an instance retires its local binding, not provider history.
+exit. Otherwise the session can require recovery or close. Closing an
+instance retires its local binding, not provider history.
+
+**Cancellation.** When the host sends `session/cancel`, it marks outstanding
+tool progress as unsuccessful and answers permission requests with `cancelled`.
+This does not prove a tool stopped or undo its effects. If the prompt replies
+`cancelled`, the host can close the session without waiting for individual
+tool results. A racing `end_turn` still needs those results. Cancellation
+never certifies a delivered turn's continuity. Cleanup is best effort within
+the host's deadline; revocation still stops the owned process group.
 
 **Unsupported.** AskParent, steering (`unsupported`), a call-time mode,
 authoring with `systemPrompt`, salvage, the max-turns wrap-up, and

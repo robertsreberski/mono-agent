@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix stopping an Antigravity CLI subagent during a tool call. A confirmed
+  cancellation can now close the session without a final tool update. Check
+  for partial changes before repeating work.
 - Keep the agent running when a supervised process resets a pipe during
   launch or cancellation. A lost command result no longer counts as success.
 - Fix **Test connection** in Chrome extension settings losing its result if
