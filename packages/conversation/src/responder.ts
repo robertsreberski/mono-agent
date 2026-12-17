@@ -1,3 +1,4 @@
+import { antigravityToolPreview } from "@mono-agent/turn/host";
 import { operatorDelegationArguments, operatorDelegationValue, isDelegationTool, isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
 import { forwardedUpkeepAccounting } from "./harness/external-summary.js";
 import { stripDailyBucketSuffix, hasDailyBucketSuffix } from "./history/conversation-id.js";
@@ -275,7 +276,8 @@ export function createConversationResponder(options: {
     // Per-turn scratch: tool_timing arrives strictly before its tool_result and
     // is folded into that tool_call_completed rather than emitted on its own.
     // The tool's name is folded in the same way, carried over from its tool_use.
-    const eventContext: StreamEventContext = { toolTimings: new Map(), toolNames: new Map() };
+    const eventContext: StreamEventContext = { toolTimings: new Map(), toolNames: new Map(),
+      web: request.conversationId.startsWith("web:") && request.metadata?.source === "web" };
     const emittedLiveInputIds = new Set<string>();
     // Per-turn scratch: which route actually answered, when that is not the one
     // the operator configured. Read from the router's own events rather than
@@ -568,6 +570,7 @@ async function serializeByKey<T>(
  * rejected `Agent` call would read as one still running.
  */
 interface StreamEventContext {
+  readonly web?: boolean;
   readonly toolTimings?: Map<string, number>;
   readonly toolNames?: Map<string, string>;
 }
@@ -660,11 +663,17 @@ export function streamEventFromRuntimeEvent(
         metadata,
       };
     }
+    // ACP arguments can first arrive on the final update. The web store
+    // merges them into the original call by id, without a second start.
+    const external = context?.web && !lifecycle && event.subagent.runner === "antigravity-cli";
+    const preview = external && !event.isError ? antigravityToolPreview(event) : undefined;
     return {
       type: "tool_call_completed",
       id,
       name,
-      ...(hasOwn(event, "content") ? { content: operatorDelegationValue(event.content) } : {}),
+      ...(preview?.argsSummary ? { arguments: operatorDelegationArguments(preview.argsSummary) } : {}),
+      ...(external ? (preview?.resultPreview ? { content: operatorDelegationValue(preview.resultPreview) } : {})
+        : hasOwn(event, "content") ? { content: operatorDelegationValue(event.content) } : {}),
       ...(typeof event.isError === "boolean" ? { isError: event.isError } : {}),
       ...(typeof event.executionMs === "number" ? { executionMs: event.executionMs } : {}),
       metadata,

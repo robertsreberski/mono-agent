@@ -1,3 +1,4 @@
+import { antigravityToolPreview } from "@mono-agent/turn/host";
 import { publishManagedJob } from "./managed-publication.js";
 import { deliverProcessJobWake, MAX_WAKE_ATTEMPTS, type WakeAttempt, type WakeDecision } from "./wake-delivery.js";
 import { ProcessJobServiceError } from "./errors.js";
@@ -439,7 +440,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     }
     const visible = boundedNewestRecords(records.filter((record) => !record.rejectedAdmission));
     await this.loadRoleTurns(visible);
-    return visible.map((record) => structuredClone(this.withRoleTurn(record, this.projectWithOutput(record))));
+    return visible.map((record) => structuredClone(this.withToolPreviews(this.withRoleTurn(record, this.projectWithOutput(record)))));
   }
 
   async get(jobId: string): Promise<ProcessJobProjection | undefined> {
@@ -448,7 +449,35 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     catch { record = this.recordSnapshot.get(jobId); }
     if (!record || record.rejectedAdmission) return undefined;
     await this.loadRoleTurns([record]);
-    return structuredClone(this.withRoleTurn(record, this.projectWithOutput(record)));
+    return structuredClone(this.withToolPreviews(this.withRoleTurn(record, this.projectWithOutput(record))));
+  }
+
+  // Never write these into a job, its artifacts, or a wake projection. This
+  // small cache is for the owning web card and same-process reconciliation.
+  private readonly webTools = new Map<string, { conversationId: string; runId: string;
+    calls: Map<string, NonNullable<ReturnType<typeof antigravityToolPreview>>> }>();
+
+  private rememberToolPreview(jobId: string, event: SubagentProgressEvent): void {
+    if (event.type !== "tool_completed" || event.failed) return;
+    const preview = antigravityToolPreview(event);
+    const origin = this.recordSnapshot.get(jobId)?.origin;
+    if (!preview || origin?.channel !== "web") return;
+    let entry = this.webTools.get(jobId);
+    if (!entry) {
+      if (this.webTools.size >= 32) this.webTools.delete(this.webTools.keys().next().value!);
+      entry = { conversationId: origin.conversationId, runId: origin.runId, calls: new Map() };
+      this.webTools.set(jobId, entry);
+    }
+    if (entry.calls.size >= 50) entry.calls.delete(entry.calls.keys().next().value!);
+    entry.calls.set(event.id, preview);
+  }
+
+  private withToolPreviews(job: ProcessJobProjection): ProcessJobProjection {
+    if (job.kind !== "internal" || job.origin.channel !== "web" || job.subagentProgress?.runner !== "antigravity-cli") return job;
+    const entry = this.webTools.get(job.jobId);
+    if (!entry || entry.conversationId !== job.origin.conversationId || entry.runId !== job.origin.runId) return job;
+    const recent = job.subagentProgress.recent.map((call) => call.status === "complete" ? { ...call, ...entry.calls.get(call.id) } : call);
+    return { ...job, subagentProgress: { ...job.subagentProgress, recent } };
   }
 
   // Projection cache only. Never write these fields into a v1 job or infer
@@ -1823,7 +1852,9 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   /** Coalesce only child telemetry; ordinary command lifecycle scheduling stays unchanged. */
   private reportSubagentProgress(jobId: string, event: SubagentProgressEvent): void {
     const active = this.active.get(jobId);
-    if (!active?.progress?.report(event) || active.progressTimer !== undefined) return;
+    if (!active?.progress?.report(event)) return;
+    this.rememberToolPreview(jobId, event);
+    if (active.progressTimer !== undefined) return;
     active.progressTimer = setTimeout(() => {
       void this.withLock(async () => {
         if (this.active.get(jobId) !== active || !this.storageOperational) return;
@@ -2841,6 +2872,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   private async updateSurface(projection: ProcessJobProjection, retirementOnly = false): Promise<void> {
     if (this.options.surfaceUpdate === undefined) return;
     try {
+      projection = this.withToolPreviews(projection);
       await (retirementOnly
         ? this.options.surfaceUpdate(projection, { retirementOnly: true })
         : this.options.surfaceUpdate(projection));

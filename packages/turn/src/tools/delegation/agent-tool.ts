@@ -1,3 +1,4 @@
+import { attachAntigravityToolPreview, antigravityToolPreview } from "./operator-preview.js";
 import { concreteRole, externalChoices, roleNote } from "./choice-route.js";
 import { resolveSubagentChoice, type SubagentChoiceAdmission } from "@mono-agent/contracts";
 import { SUBAGENT_HARD_DENY, antigravityChoiceAllows, antigravityChoiceEfforts, antigravityChoiceModel, antigravityDisplayModel, antigravityEffortOf, antigravityModelVariant, antigravityVariantId } from "@mono-agent/contracts";
@@ -1266,8 +1267,11 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
       ...((toolName === "Bash" || toolName === "Exec") && typeof args?.workdir === "string" && args.workdir.trim()
         ? { workdir: args.workdir } : {}) });
   } else if (event.phase === "completed" && !event.name.endsWith("▸?")) {
-    report({ type: "tool_completed", id: event.id, failed: event.isError === true,
-      ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) });
+    const completed = { type: "tool_completed", id: event.id, failed: event.isError === true,
+      ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
+    const preview = antigravityToolPreview(event);
+    if (preview) attachAntigravityToolPreview(completed, preview);
+    report(completed);
   }
 }
 
@@ -1309,10 +1313,13 @@ function createActivityCollector({ callId, profileName, callIndex, runner, reque
   // disposition never verdicts an inherited route as a fallback.
   const routeState = { requested: { ...requested }, launch: { ...launch }, attempted: undefined as { model?: string; effort?: string; effectiveEffort?: string } | undefined, transitions: [], retries: [], truncated: false };
 
-  const publish = (event: any) => {
+  const publish = (event: any, completedBlock?: object) => {
     if (emit === undefined) return;
     try {
-      emit({ type: "subagent_activity", subagent, ...event });
+      const activity = { type: "subagent_activity", subagent, ...event };
+      const preview = runner === "antigravity-cli" && completedBlock && antigravityToolPreview(completedBlock);
+      if (preview) attachAntigravityToolPreview(activity, preview);
+      emit(activity);
     } catch {
       // Operator telemetry is additive; never fail a subagent over it.
     }
@@ -1496,12 +1503,15 @@ function createActivityCollector({ callId, profileName, callIndex, runner, reque
         for (const block of blocks) {
           if (block?.type !== "tool_use" || typeof block.id !== "string") continue;
           const name = String(block.name ?? "?");
-          open.set(block.id, { name, args: block.input, startedAt: Date.now() });
+          // ACP previews belong to the operator alone. The collector's log
+          // also feeds the parent reply and its full-result artifact.
+          const external = runner === "antigravity-cli";
+          open.set(block.id, { name, args: external ? undefined : block.input, startedAt: Date.now() });
           publish({
             phase: "started",
             id: `agent:${callId}:${block.id}`,
             name: `${profileName}▸${name}`,
-            arguments: block.input,
+            ...(external ? {} : { arguments: block.input }),
           });
         }
         return;
@@ -1526,7 +1536,7 @@ function createActivityCollector({ callId, profileName, callIndex, runner, reque
             isError,
             ...(ms === undefined ? {} : { executionMs: ms }),
             ...(summarizeForWire(block.content) === undefined ? {} : { content: summarizeForWire(block.content) }),
-          });
+          }, block);
         }
         return;
       }

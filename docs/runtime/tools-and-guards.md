@@ -678,13 +678,26 @@ The host negotiates ACP v1, opens the exact session, then sets the listed
 model, its supported thought level when applicable, and the profile mode.
 It checks the returned selectors and updates. Only after these checks (within
 30 seconds) does it send one `session/prompt`, as a single non-command text
-block with an escaped task. Slash-command prompts are refused. Raw protocol,
-reasoning, diagnostic text and tool content are not shown; tool progress uses
-bounded operation kinds and completion or failure status. The host stops
+block with an escaped task. Slash-command prompts are refused. The host stops
 an exchange exceeding 256 KiB per frame, 16,384 frames, 8 MiB of standard
 output (64 KiB for discovery) or 256 KiB of diagnostics. A large tool result
 can hit these limits even when the answer is small. A stopped exchange is
 not a certified answer; inspect the instance before continuing.
+
+**Tool previews.** For a successful tool call, the web console can receive a
+short, redacted input (such as a file path or command) and result (such as
+text or a diff). They arrive together at completion, not while permission
+is pending. Either can be absent: the CLI need not send these fields, and
+unknown or sensitive data, reasoning, denied calls, errors and cancellations
+get no preview. These are untrusted excerpts, not proof of effects or a
+complete transcript. They can include workspace content. The host limits
+input to 256 bytes, output to 512 bytes and all previews to 64 KiB per turn.
+
+The console can retain previews with the original call or background job
+card. They do not enter the parent model's tool result, job output, wake or
+handoff. The agent keeps a small in-memory cache for web job updates, not a
+second copy on disk. A preview that never reached the console may be lost
+after eviction or an agent restart. Upgrade agent and console together.
 
 **Continuity.** The owner-only ACP binding pins the instance incarnation,
 working folder identity, settings fingerprint, profile, executable and remote

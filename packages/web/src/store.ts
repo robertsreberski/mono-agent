@@ -34,7 +34,7 @@ import {
   type AgentReplyPart,
   isDelegationTool, isSubagentRoleTurn, type SubagentRoleTurn,
   operatorDelegationArguments, operatorDelegationValue, operatorSubagentJob,
-  parseProcessJobProjection,
+  parseProcessJobProjection, isProcessJobSubagentProgress,
   type AgentStreamEvent,
   type AgentStreamWireFrame,
   type ProcessJobProjection,
@@ -3160,6 +3160,20 @@ export class WebStore {
         projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
       }
     }
+    // A wake or cold reconciliation deliberately lacks operator previews.
+    // Keep only completed calls still present on the same attested job.
+    if (priorPart.job.kind === "internal" && projection.kind === "internal"
+      && priorPart.job.subagentProgress?.runner === "antigravity-cli" && projection.subagentProgress?.runner === "antigravity-cli") {
+      const previous = new Map(priorPart.job.subagentProgress.recent.map((call) => [call.id, call]));
+      const recent = projection.subagentProgress.recent.map((call) => {
+        const prior = previous.get(call.id);
+        if (call.status !== "complete" || prior?.status !== "complete" || call.toolName !== prior.toolName) return call;
+        return { ...call, ...(!call.argsSummary && prior.argsSummary ? { argsSummary: prior.argsSummary } : {}),
+          ...(!call.resultPreview && prior.resultPreview ? { resultPreview: prior.resultPreview } : {}) };
+      });
+      projection = { ...projection, subagentProgress: { ...projection.subagentProgress, recent } };
+      projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
+    }
     // Surface updates may arrive out of order. Settlements are immutable facts
     // from one job owner, so a shorter snapshot is stale.
     if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.steerSettlements
@@ -3537,7 +3551,8 @@ export class WebStore {
       SELECT c.job_id AS job_id, c.thread_id AS thread_id, c.delivery_key AS delivery_key,
              c.updated_at AS updated_at,
              json_extract(part.value, '$.job') AS job_json,
-             json_extract(m.parts_json, '$[' || (part.key + 1) || ']') AS marker_json
+             json_extract(m.parts_json, '$[' || (part.key + 1) || ']') AS marker_json,
+             json_extract(m.parts_json, '$[' || (part.key + 2) || ']') AS next_marker_json
         FROM process_job_cards c
         JOIN messages m ON m.id = c.message_id AND m.thread_id = c.thread_id
         JOIN json_each(m.parts_json) part
@@ -3557,11 +3572,11 @@ export class WebStore {
       after?.jobId ?? null,
       limit,
     ) as unknown as Array<{
-      job_id: string; thread_id: string; delivery_key: string; updated_at: string; job_json: string; marker_json: string | null;
+      job_id: string; thread_id: string; delivery_key: string; updated_at: string; job_json: string; marker_json: string | null; next_marker_json: string | null;
     }>;
     return rows.map((row) => {
       const job = JSON.parse(row.job_json) as unknown;
-      if (row.marker_json) restoreRoleMarker({ type: "process-job", job }, JSON.parse(row.marker_json));
+      if (row.marker_json) restoreJobMarkers({ type: "process-job", job }, JSON.parse(row.marker_json), row.next_marker_json ? JSON.parse(row.next_marker_json) : undefined);
       return { jobId: row.job_id, threadId: row.thread_id, deliveryKey: row.delivery_key,
         updatedAt: row.updated_at, job: parseProcessJobProjection(job) };
     });
@@ -10897,20 +10912,26 @@ function serializeParts(parts: readonly WebMessagePart[]): string {
   // in the SAME message. Old readers hide unknown kinds; no separate store.
   const stored: unknown[] = [];
   for (const part of parts) {
-    if (part.type !== "process-job" || part.job.kind !== "internal" || !part.job.subagentProgress?.roleTurn) {
+    if (part.type !== "process-job" || part.job.kind !== "internal" || !part.job.subagentProgress) {
       stored.push(durableMessagePart(part));
       continue;
     }
     const { roleTurn, ...progress } = part.job.subagentProgress;
-    stored.push({ ...part, job: { ...part.job, subagentProgress: progress } },
-      { type: "conversation-marker", kind: "subagent-role-turn", jobId: part.job.jobId, roleTurn });
+    const results: [string, string][] = [];
+    const recent = progress.recent.map(({ resultPreview, ...call }) => {
+      if (resultPreview) results.push([call.id, resultPreview]);
+      return call;
+    });
+    stored.push({ ...part, job: { ...part.job, subagentProgress: { ...progress, recent } } });
+    if (roleTurn) stored.push({ type: "conversation-marker", kind: "subagent-role-turn", jobId: part.job.jobId, roleTurn });
+    if (results.length) stored.push({ type: "conversation-marker", kind: "subagent-tool-results", jobId: part.job.jobId, results });
   }
   return JSON.stringify(browserCostWire(stored));
 }
 
-/** A role marker is private to the immediately preceding matching job. It
- * never becomes transcript text, a separate event, a price, or authority. */
-function restoreRoleMarker(part: unknown, marker: unknown): void {
+/** Private to the immediately preceding matching job. Markers never become
+ * transcript text, separate events, prices, or authority. */
+function restoreJobMarkers(part: unknown, marker: unknown, afterRole?: unknown): void {
   if (!part || typeof part !== "object" || !("type" in part) || part.type !== "process-job" || !("job" in part)) return;
   const job = part.job as Partial<ProcessJobProjection> | undefined;
   if (job?.kind !== "internal" || !job.subagentProgress || typeof job.subagentProgress !== "object") return;
@@ -10919,7 +10940,19 @@ function restoreRoleMarker(part: unknown, marker: unknown): void {
     && "kind" in marker && marker.kind === "subagent-role-turn" && "jobId" in marker && marker.jobId === job.jobId
     && "roleTurn" in marker && isSubagentRoleTurn(marker.roleTurn) && marker.roleTurn.source === (progress.runner ?? "native")) {
     Object.assign(progress, { roleTurn: marker.roleTurn });
+    marker = afterRole;
   }
+  if (progress.runner !== "antigravity-cli" || !isProcessJobSubagentProgress(progress)
+    || !marker || typeof marker !== "object" || !("type" in marker) || marker.type !== "conversation-marker"
+    || !("kind" in marker) || marker.kind !== "subagent-tool-results" || !("jobId" in marker) || marker.jobId !== job.jobId
+    || !("results" in marker) || !Array.isArray(marker.results) || marker.results.length > 50) return;
+  const results = new Map<string, string>();
+  for (const pair of marker.results) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string" || results.has(pair[0])) return;
+    results.set(pair[0], pair[1]);
+  }
+  const recent = progress.recent.map((call) => results.has(call.id) ? { ...call, resultPreview: results.get(call.id)! } : call);
+  if (isProcessJobSubagentProgress({ ...progress, recent })) Object.assign(progress, { recent });
 }
 
 function validRichId(value: unknown): value is string {
@@ -10955,7 +10988,7 @@ function parseParts(value: string): WebMessagePart[] {
   try {
     parsed = JSON.parse(value) as unknown;
     normalizeBrowserCosts(parsed);
-    if (Array.isArray(parsed)) parsed.forEach((part, index, list) => restoreRoleMarker(part, list[index + 1]));
+    if (Array.isArray(parsed)) parsed.forEach((part, index, list) => restoreJobMarkers(part, list[index + 1], list[index + 2]));
   } catch {
     throw new WebConsoleError("storage_corrupt", "Persisted message parts are not valid JSON.", 500);
   }
