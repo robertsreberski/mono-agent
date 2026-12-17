@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { parseSettingsV2PreviewInput } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { api } from "../../api";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
+import { lateFrames } from "../../test/late-frames";
 import { tabInModal } from "../../test/modal-focus";
 import { background, fixture, groups, handle, mock, v } from "../../test/subagents-settings-fixture";
 import "../../styles.css";
@@ -310,8 +311,7 @@ it("keeps model choice context, order and picker keyboard control, and reviews t
   await userEvent.click(picker);
   const search = await screen.findByRole("combobox", { name: "Search models" });
   search.focus();
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(picker).toHaveAttribute("aria-expanded", "false"));
+  await closePicker(picker);
   await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
   await waitFor(() => expect(reviewed).toBeDefined());
   expect(reviewed!.intent).toMatchObject({ kind: "edit", edits: [{ kind: "rows", field: "subagents.models", rows: [{ handle: handle(91), cells: { context1M: true } }, { handle: handle(90), cells: {} }] }] });
@@ -503,10 +503,19 @@ const modelChoices = () => {
   return { details, section: within(details), list: details.querySelector<HTMLOListElement>(".sa-model-list")! };
 };
 const sourceOption = (name: string) => within(screen.getByRole("radiogroup", { name: "Source" })).getByRole("radio", { name });
+/** Escape closes the open model picker: the next step starts once it has left the page and given focus back to its trigger. */
+const closePicker = async (trigger: HTMLElement) => {
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(document.querySelector("[data-slot='model-selector-content']")).toBeNull());
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(trigger).toHaveFocus();
+};
 
 it.each([[1440, 1500], [390, 1900]] as const)("keeps native and Antigravity CLI choices in one list, each with the same model picker and no effort or default, at %ipx", async (width, height) => {
   mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
   const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  // Frames land late, as on a loaded runner: focus returns once the closed picker has left the page.
+  onTestFinished(lateFrames(16));
   await open(width, height);
   const { details, section, list } = modelChoices();
   expect(details.querySelectorAll(".sa-model-list")).toHaveLength(1);
@@ -540,9 +549,7 @@ it.each([[1440, 1500], [390, 1900]] as const)("keeps native and Antigravity CLI 
   const options = () => [...document.querySelectorAll<HTMLElement>("[data-slot='model-selector-item']")].map((item) => [item.querySelector(".model-selector__item-name")?.textContent, item.getAttribute("aria-disabled") === "true"]);
   // Each listed model once: the grouped model is this choice, the exact one is taken by another, the new one is open.
   expect(options()).toEqual([["Gemini 4 Hydrogen", false], ["example-model-1", true], ["Example Nova", false]]);
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(hydrogen).toHaveAttribute("aria-expanded", "false"));
-  expect(hydrogen).toHaveFocus();
+  await closePicker(hydrogen);
   // Opened again, the listing is kept and nothing is listed again by itself.
   await userEvent.click(hydrogen);
   await waitFor(() => expect(options()).toHaveLength(3));
@@ -551,8 +558,7 @@ it.each([[1440, 1500], [390, 1900]] as const)("keeps native and Antigravity CLI 
   await commands.emulateColorScheme("dark");
   await shot("antigravity-model-picker-dark", width);
   await commands.emulateColorScheme("light");
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(hydrogen).toHaveAttribute("aria-expanded", "false"));
+  await closePicker(hydrogen);
   // Two profiles share the one saved model with their own default model and effort, below it.
   for (const [name, effort] of [["gemini-builder", "high"], ["quick-reader", "low"]] as const) {
     await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
@@ -577,6 +583,8 @@ it.each([[1440, 1300], [390, 1500]] as const)("adds a choice in a compact editor
   mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
   const seen = reviewing();
   const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  // Frames land late, as on a loaded runner: the picker's close must still finish before the sheet's next tap.
+  onTestFinished(lateFrames(16));
   await open(width, height);
   const { section, list } = modelChoices();
   const add = section.getByRole("button", { name: "Add model choice" });
@@ -694,15 +702,17 @@ it("keeps the source of a choice profiles use, lists agy only on request, and le
     ...Array.from({ length: 27 }, (_, i) => ({ handle: handle(100 + i), cells: { name: `extra-${i}`, model: `morgan:extra-${i}` } }))]);
   mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": many, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" } }));
   const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue({ ...listing, status: "unavailable", reason: "timeout", models: [] } as never);
+  // Frames land late, as on a loaded runner: a closed picker leaves before the next one or the Add editor opens.
+  onTestFinished(lateFrames(16));
   await open(1440, 1600);
   const { section, list } = modelChoices();
   // A native choice a profile uses can't become an Antigravity CLI one; an unused one can.
   await userEvent.click(section.getByRole("button", { name: "Model for sprint" }));
   expect(sourceOption("Antigravity CLI")).toHaveAttribute("aria-disabled", "true");
-  await userEvent.keyboard("{Escape}");
+  await closePicker(section.getByRole("button", { name: "Model for sprint" }));
   await userEvent.click(section.getByRole("button", { name: "Model for extra-0" }));
   expect(sourceOption("Antigravity CLI")).not.toHaveAttribute("aria-disabled", "true");
-  await userEvent.keyboard("{Escape}");
+  await closePicker(section.getByRole("button", { name: "Model for extra-0" }));
   expect(discover).not.toHaveBeenCalled();
   // 31 saved: the 32nd is added, then Add stops.
   await userEvent.click(section.getByRole("button", { name: "Add model choice" }));
@@ -1251,6 +1261,8 @@ it("leaves a role exactly as saved when only opened, flags a listed name that is
   const unknown = v([...(roleProfiles.state === "value" ? roleProfiles.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
     { handle: handle(44), cells: { name: "stale-role", description: "Lists a fictional choice that was removed.", prompt: { bytes: 300, digest: "d".repeat(12) }, model: "@choices", modelChoices: ["sprint", "gone"], defaultModel: "sprint" } }]);
   mock(roleFixture({ "subagents.definitions": unknown }));
+  // Frames land late, as on a loaded device: the sheet's own focus return never lands on a picker opened after it.
+  onTestFinished(lateFrames(80));
   await open(1440, 1500);
   for (const name of ["mixed-reviewer", "external-only"]) {
     await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
@@ -1269,6 +1281,8 @@ it("leaves a role exactly as saved when only opened, flags a listed name that is
   const stale = await screen.findByRole("dialog", { name: "stale-role" });
   expect(within(stale).getByRole("alert")).toHaveTextContent("gone isn’t a saved model choice");
   await userEvent.click(within(stale).getByRole("button", { name: "Done" }));
+  // The sheet has left and handed focus back to its row before anything else is opened.
+  await waitFor(() => { expect(screen.queryByRole("dialog")).not.toBeInTheDocument(); expect(screen.getByRole("button", { name: /^stale-role/u })).toHaveFocus(); });
   // Choices a role lists are in use: they can't be removed and keep their source.
   const { section } = modelChoices();
   expect(section.getByRole("button", { name: "Remove hydrogen" })).toBeDisabled();
@@ -1276,7 +1290,7 @@ it("leaves a role exactly as saved when only opened, flags a listed name that is
   expect(section.getByRole("button", { name: "Remove fable" })).toBeEnabled();
   await userEvent.click(section.getByRole("button", { name: "Model for sprint" }));
   expect(sourceOption("Antigravity CLI")).toHaveAttribute("aria-disabled", "true");
-  await userEvent.keyboard("{Escape}");
+  await closePicker(section.getByRole("button", { name: "Model for sprint" }));
 });
 
 it("offers several model choices only when the agent negotiated them, and keeps forced-colour focus on the consent row", async () => {

@@ -26,6 +26,20 @@ const plural = (count: number, one: string, many = `${one}s`) => `${count} ${cou
 const SETUP_ID = "subagents-background";
 const SETUP_COUNT_ID = "subagents-setup-count";
 
+/**
+ * A frame after a sheet closes, put focus back on its origin, unless the person has already moved on: a picker or
+ * sheet opened since (or its trigger) and a field being typed in keep focus. On a loaded device that frame can land
+ * late. Focus left in the closing sheet, lost to the page, or on the page heading after phone Back still returns.
+ */
+function refocus(target: () => HTMLElement | null | undefined) {
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    const movedOn = active instanceof HTMLElement && active.isConnected && active.closest("[data-closed]") === null
+      && (active.closest("[data-open]") !== null || active.getAttribute("aria-expanded") === "true" || active.matches("input, textarea, select, [contenteditable='true']"));
+    if (!movedOn) target()?.focus();
+  });
+}
+
 /** Open the background setup and put the keyboard on its first control. */
 function openSetup() {
   const details = document.getElementById(SETUP_ID)?.closest("details");
@@ -180,7 +194,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} cliChoices={cliChoices} roleChoices={roleChoices} {...(choicesUnreadable === undefined ? {} : { choicesUnreadable })}
       aside={asideOf(asides, rows, profiles.indexOf(sheetProfile)) ?? {}} persist={persistProfiles} onClose={(message) => {
         const key = sheetProfile.key; setOpen(undefined); if (message) announce(message);
-        requestAnimationFrame(() => (document.getElementById(`subagent-profile-${key}`) ?? document.querySelector<HTMLElement>(".sa-new"))?.focus());
+        refocus(() => document.getElementById(`subagent-profile-${key}`) ?? document.querySelector<HTMLElement>(".sa-new"));
       }} />}
   </div>;
 }
@@ -578,13 +592,13 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
     {adding && <AddModelChoice catalog={catalog} mobile={mobile} label={label} names={[...names, ...reserved]} usedNative={usedNative(-1)}
       agy={antigravityOffered ? { listing, ...(list === undefined ? {} : { list }), taken: (entry) => takenBy(entry, -1), ...(cliFull ? { full: cliFull } : {}) } : undefined}
       implicit={cliCount >= 1 ? implicit : undefined} firstAgy={cliCount === 0}
-      onCancel={() => { setAdding(false); requestAnimationFrame(() => addButton.current?.focus()); }}
+      onCancel={() => { setAdding(false); refocus(() => addButton.current); }}
       onAdd={(cells, keep) => {
         persist([...edits, { cells }]);
         if (keep && implicit) implicit.keep(implicit.sole);
         setAdding(false);
         announce(`${String(cells.name)} added to your changes${keep && implicit ? `; ${implicit.profiles.join(", ")} keep ${implicit.sole} as their default` : ""}. Save through Review to approve it.`);
-        requestAnimationFrame(() => addButton.current?.focus());
+        refocus(() => addButton.current);
       }} />}
   </div>;
 }

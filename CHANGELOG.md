@@ -6,6 +6,10 @@
   launch or cancellation. A lost command result no longer counts as success.
 - Fix **Test connection** in Chrome extension settings losing its result if
   you click the button as soon as it appears.
+- Fix the model picker's phone sheet staying on screen after it closed, with
+  reduced motion on, blocking taps until a reload. Closing a subagent profile
+  or the **Add model choice** editor no longer moves focus away from a picker
+  you open right after.
 - Add opt-in console time tracking in **Settings → Console → Time tracking**:
   estimated active use while a console window is visible, focused and used
   within the last two minutes, counted once across tabs and devices and

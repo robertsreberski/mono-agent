@@ -3,6 +3,7 @@ import { commands, page, userEvent } from "@vitest/browser/context";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import "../../styles.css";
+import { lateFrames } from "../../test/late-frames";
 import { sameRunPreset } from "../run-presets";
 import { ModelSelector, type ModelSelectorPresets } from "./ModelSelector";
 import { fewSelectorPresetRows, selectorModels, selectorPresetRows, selectorPresetState, selectorPresets, smallSelectorModels, unstarredPresetRows } from "./ModelSelector.fixtures";
@@ -139,6 +140,31 @@ it("preserves keyboard navigation and restores focus on Escape", async () => {
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(trigger).toHaveFocus());
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("finishes closing the phone sheet under reduced motion when its colors change as it closes, and gives focus back", async () => {
+  await page.viewport(390, 844);
+  await commands.emulateReducedMotion("reduce");
+  const restore = lateFrames(16);
+  try {
+    render(<Example />);
+    const trigger = screen.getByRole("button", { name: "Model and reasoning effort" });
+    for (let round = 0; round < 3; round += 1) {
+      await userEvent.click(trigger);
+      const popup = await screen.findByRole("dialog");
+      // The picker declares no motion, so reduced motion's 1 ms transitions give Base UI nothing to wait for on close.
+      for (const part of [popup, document.querySelector(".model-selector__backdrop")!]) expect(getComputedStyle(part).transitionProperty).toBe("none");
+      // It closes, and the theme changes while it is still closing.
+      await userEvent.keyboard("{Escape}");
+      await commands.emulateColorScheme("dark");
+      await commands.emulateColorScheme("light");
+      await waitFor(() => expect(document.querySelector("[data-slot='model-selector-content'], .model-selector__backdrop")).toBeNull());
+      expect(trigger).toHaveFocus();
+    }
+  } finally {
+    restore();
+    await commands.emulateReducedMotion(null);
+  }
 });
 
 it("uses collision space for a settings trigger in the middle of a short desktop", async () => {
