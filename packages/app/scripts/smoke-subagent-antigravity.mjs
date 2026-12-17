@@ -82,6 +82,8 @@ try {
   let command = value("--command");
   const bin = resolve(root, "bin");
   const scenario = async (next) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); };
+  // Exercise an unpinned stable version across discovery and every persistent turn.
+  const compatible = { version: "2.0.0" };
   // Exactly one record per session/prompt received by the scripted server.
   const received = async () => (await readFile(resolve(bin, "calls.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean)
     .filter((line) => JSON.parse(line).prompt?.length === 1).length;
@@ -95,7 +97,7 @@ try {
     command = resolve(bin, "agy");
     await writeFile(command, `#!${process.execPath}\n${await readFile(new URL("../src/__tests__/fixtures/fake-agy.mjs", import.meta.url), "utf8")}`);
     await chmod(command, 0o755);
-    await scenario({});
+    await scenario(compatible);
   }
 
   const stateDir = resolve(root, "jobs");
@@ -126,7 +128,7 @@ try {
   const siblingId = variant === undefined ? undefined : antigravityVariantId(variant.family, variant.effort === "low" ? "medium" : "low");
   const sibling = siblingId !== undefined && discovery.models.some((entry) => entry.id === siblingId) ? siblingId : undefined;
   const switchEffort = sibling === undefined ? undefined : antigravityModelVariant(sibling).effort;
-  if (!real) await scenario([{ steps: [{ id: "1", kind: "read" }] }, {}, {}, { delayMs: 300 }]);
+  if (!real) await scenario([{ ...compatible, steps: [{ id: "1", kind: "read" }] }, compatible, compatible, { ...compatible, delayMs: 300 }]);
   const tools = (definition = {}) => {
     // One model approved with just the pinned effort and its listed sibling (each its exact listed ID); the profile defaults to the pinned effort.
     const choices = sibling === undefined ? undefined : [{ name: "smoke-family", model: "@antigravity-cli", antigravityModel: variant.family,
@@ -233,7 +235,8 @@ try {
     for (const [name, next, expected] of [
       ["differentModel", { wrong: "model" }, /selected model/u],
       ["mode", { wrong: "mode" }, /mode/u],
-      ["version", { version: "1.5.20" }, /supported/u],
+      ["version", { version: "1.5.31" }, /1\.5\.32 or newer/u],
+      ["capabilities", { ...compatible, reporting: false }, /turnUsage/u],
       ["other-conversation", { initConversationId: "conv-9999-fictional-other" }, /different conversation/u],
       ["drift", { drift: { useG1Credits: true } }, /credit overages/u],
     ]) {

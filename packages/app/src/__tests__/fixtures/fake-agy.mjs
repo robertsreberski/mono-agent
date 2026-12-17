@@ -88,7 +88,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (scenario.noInit) continue;
     if (scenario.initDelayMs) await new Promise((done) => setTimeout(done, scenario.initDelayMs));
     if (scenario.helpOnly) { process.stdout.write("Usage: acp\n"); process.exit(0); }
-    respond(id, { protocolVersion: scenario.protocol ?? 1, agentInfo: { name: "fictional", version: scenario.version ?? "1.5.32" },
+    respond(id, { protocolVersion: scenario.protocol ?? 1, agentInfo: scenario.agentInfo ?? { name: "fictional", version: scenario.version ?? "1.5.32" },
       agentCapabilities: { sessionCapabilities: scenario.capabilities ?? { resume: {}, close: {}, list: {} }, _meta: { antigravity: { turnUsage: scenario.reporting ?? true } } } });
   } else if (method === "session/new" || method === "session/resume") {
     resumed = params.sessionId;

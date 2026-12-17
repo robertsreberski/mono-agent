@@ -442,14 +442,14 @@ describe("Antigravity usage evidence", () => {
     expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
   });
 
-  it("never prompts without successful negotiation, exact readback and a stable policy", async () => {
+  it("never prompts without successful negotiation, exact readback and a stable policy on a newer build", async () => {
     const f = await setup();
     for (const [index, scenario] of [
-      { helpOnly: true }, { version: "1.5.29" }, { version: "2.0.0" }, { protocol: 2 }, { capabilities: { close: {} } },
-      { reporting: false }, { wrong: "mode" }, { wrong: "model" }, { wrong: "thought_level" }, { lateMode: "plan" },
+      { helpOnly: true }, { protocol: 2 }, { capabilities: { close: {} } }, { capabilities: { resume: {} } },
+      { capabilities: { resume: true, close: {} } }, { reporting: false }, { wrong: "mode" }, { wrong: "model" }, { wrong: "thought_level" }, { lateMode: "plan" },
       { models: [{ modelId: "other" }] }, { replay: true }, { drift: { useG1Credits: false } }, { drift: { useG1Credits: true } },
     ].entries()) {
-      await f.scenario(scenario);
+      await f.scenario({ version: "2.0.0", ...scenario });
       const result = await f.tools().agent.execute(`i${index}`, { name: "builder", prompt: "Fictional secret task." });
       expect(result.details.subagent.status, JSON.stringify(scenario)).toBe("failed");
       expect(result.content[0].text).toContain("before it received the task");
@@ -467,6 +467,41 @@ describe("Antigravity CLI handshake", () => {
   const deps = (f: Awaited<ReturnType<typeof setup>>, initTimeoutMs?: number) => ({ config: f.config, env: f.env, privateRoots: async () => [],
     current: { systemPrompt: profile.prompt, effort: "high", antigravity: { model: "gemini-2.5-flash", mode: "accept-edits" as const } },
     ...(initTimeoutMs === undefined ? {} : { initTimeoutMs }) });
+
+  it.each(["1.5.32", "1.5.33", "1.5.100", "1.10.0", "2.0.0"])("negotiates stable agy %s for discovery, prompt and exact resume", async (version) => {
+    const f = await setup({ scenario: { version } });
+    const { agent, manage } = f.tools();
+    expect((await discoverAntigravityModels(f.config, { blocked: false }, f.env)).status).toBe("ok");
+    expect((await f.rpc(1)).map((row) => row.method)).toEqual(["initialize", "session/new", "session/close"]);
+    expect((await agent.execute("start", { name: "builder", prompt: "Start.", persist: true, id: "stable" })).details.subagent.status).toBe("ok");
+    expect((await manage.execute("next", { id: "stable", message: "Continue." })).details.subagent.status).toBe("ok");
+    expect((await f.rpc(3))[1]).toMatchObject({ method: "session/resume", params: { sessionId: "conv-0002-fictional" } });
+    expect((await f.calls()).map((call) => call.resumed)).toEqual([undefined, "conv-0002-fictional"]);
+    expect((await f.starts()).map((start) => start.argv)).toEqual([acpArgs, acpArgs, acpArgs]);
+  });
+
+  it("refuses older, missing, malformed, ambiguous and prerelease versions before opening a session", async () => {
+    const f = await setup();
+    for (const version of ["1.5.31", "1.5.9", "1.4.999", "0.99.99", undefined, null, 2, ["1.5.32"], "", " 1.5.32", "v1.5.32",
+      "1.05.32", "1.5.032", "1.10", "1.5.32.0", "1.5.32 / 2.0.0", "1.5.32+build", "1.5.32-rc.1", "2.0.0-beta.2"]) {
+      await f.scenario({ agentInfo: { name: "fictional", version } });
+      const result = await runAntigravityCli(request(f, new AbortController().signal), deps(f));
+      expect(result.error, String(version)).toContain("1.5.32 or newer");
+      expect(result.subagentNoDelivery).toBe(true);
+      expect((await f.rpc(1)).map((row) => row.method)).toEqual(["initialize"]);
+    }
+    expect(await f.calls()).toHaveLength(0);
+  });
+
+  it.each([{ version: "1.5.31" }, { version: "2.0.0-rc.1" }, { version: "2.0.0", reporting: false }])("rechecks compatibility on discovery and before resume: %j", async (scenario) => {
+    const f = await setup({ scenario: [{}, scenario] });
+    const { agent, manage } = f.tools();
+    expect((await agent.execute("start", { name: "builder", prompt: "Start.", persist: true, id: "bound" })).details.subagent.status).toBe("ok");
+    expect((await manage.execute("next", { id: "bound", message: "Continue." })).details.subagent.status).toBe("failed");
+    expect(await discoverAntigravityModels(f.config, { blocked: false }, f.env)).toMatchObject({ status: "unavailable", reason: "invalid-output", models: [] });
+    for (const call of [2, 3]) expect((await f.rpc(call)).map((row) => row.method)).toEqual(["initialize"]);
+    expect(await f.calls()).toHaveLength(1);
+  });
 
   it("stops a CLI that never completes initialization within the bound and sends it nothing", async () => {
     const f = await setup({ scenario: { noInit: true } });

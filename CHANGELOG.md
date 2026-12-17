@@ -63,7 +63,8 @@
   persistent subagent can switch them between turns in the same conversation. It runs with a minimal environment inside this agent's
   sandbox, in project folders you allow and never in the agent's own state,
   and blocked tools it can't honor refuse the profile. Runs and model listings
-  use `agy` 1.5.32 over ACP with server telemetry disabled. Tasks require
+  use stable `agy` 1.5.32 or newer with server telemetry disabled. Each launch
+  requires ACP v1, per-turn usage, resume and close. Tasks require a
   confirmed session, model and mode, AI credit overages off, and saved CLI
   rules covering all required denies, including read-only restrictions.
   Background runs appear in the existing job cards

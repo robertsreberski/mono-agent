@@ -536,8 +536,12 @@ and earlier versions refuse the file rather than run the profile natively.
 }
 ```
 
-**Setup.** Use the official `agy` **1.5.32** on macOS or Linux, installed and
-signed in separately under the service account. Without an absolute
+**Setup.** Install the official `agy` **1.5.32 or newer** on macOS or Linux
+and sign in separately under the service account. Discovery and every turn
+require a stable `major.minor.patch` version and ACP v1 with `turnUsage`,
+`session/resume` and `session/close`. Newer releases, including new major
+versions, must pass the same checks. Missing versions, prefixes, prereleases
+and build suffixes are refused. Without an absolute
 `subagents.antigravity.command`, the first `agy` on the service `PATH` is
 used. Trust that executable and its installation directory: version negotiation
 is not signature verification. `mono-agent doctor` does not run it.

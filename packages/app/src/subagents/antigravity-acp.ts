@@ -4,6 +4,7 @@ import {
 import type { ProcessJobProcessHandle } from "@mono-agent/turn/host/types";
 
 import { AntigravityRefusal } from "./antigravity-policy.js";
+import { compareSemver, isExactSemver } from "../service/update/semver.js";
 
 // One official ACP v1 process per task or model listing. Exactly one host RPC
 // outstanding; client-bound requests have their own ID direction and no grants.
@@ -11,6 +12,7 @@ type ObjectValue = Record<string, unknown>;
 type Model = { id: string; label?: string };
 type Selector = { current: string; values: Set<string> };
 type Pending = { id: number; method: string; selector?: [string, string]; resolve: (value: ObjectValue) => void; reject: () => void };
+const MIN_AGY_VERSION = "1.5.32";
 const malformed = "its ACP output stream was malformed";
 const changed = "the selected model, effort or mode was not confirmed by Antigravity CLI";
 const limit = "its ACP output exceeded the limit";
@@ -113,11 +115,12 @@ export class AntigravityAcp {
         clientInfo: { name: "mono-agent", version: "0.0.0" } });
       const capabilities = object(init.agentCapabilities);
       const sessions = object(capabilities.sessionCapabilities);
-      if (init.protocolVersion !== 1 || field(init.agentInfo, "version") !== "1.5.32"
-        || field(field(capabilities._meta, "antigravity"), "turnUsage") !== true
+      const version = field(init.agentInfo, "version");
+      if (!isExactSemver(version) || version.includes("-") || compareSemver(version, MIN_AGY_VERSION) < 0
+        || init.protocolVersion !== 1 || field(field(capabilities._meta, "antigravity"), "turnUsage") !== true
         || !sessions.close || typeof sessions.close !== "object" || Array.isArray(sessions.close)
         || !sessions.resume || typeof sessions.resume !== "object" || Array.isArray(sessions.resume)) {
-        return fail("use the supported Antigravity CLI 1.5.32 with ACP v1, resume and close");
+        return fail(`use stable Antigravity CLI ${MIN_AGY_VERSION} or newer with ACP v1, turnUsage, session/resume and session/close`);
       }
       await verify();
       const prior = this.#task?.sessionId;
