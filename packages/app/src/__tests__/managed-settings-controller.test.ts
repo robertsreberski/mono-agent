@@ -64,7 +64,7 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" | "endpoint" | "endpoint-prompt" | "folder" | "jobs" = false) {
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" | "endpoint" | "endpoint-prompt" | "folder" | "jobs" = false, roleModels = false) {
   const home = trustedTestScratch(".settings-recovery-"); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
@@ -93,6 +93,9 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
     await writeFile(join(home, "cron", "harbor.md"), "---\nexpression: '0 7 * * 1-5'\npreflight: [\"node\", \"check.js\"]\n---\nFictional Harbor prompt.", { mode: 0o600 });
     await writeFile(join(home, "grove", "atlas.md"), "---\nexpression: '0 9 * * 1-5'\n---\nFictional Atlas prompt.", { mode: 0o600 });
   } else if (cronJobs && cronJobs !== "jobs") original = `${JSON.stringify({ ...JSON.parse(original), cron: { jobs: [job] } })}\n`;
+  const role = { name: "reviewer", description: "Check the example", prompt: "Check the fictional example.", model: "@choices", defaultModel: "local" };
+  if (roleModels) original = `${JSON.stringify({ ...JSON.parse(original), subagents: { models: [{ name: "local", model: "openai-codex:gpt-6.1-terra" }],
+    definitions: [{ ...role, modelChoices: "@all" }] } })}\n`;
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
   if (triggerFolder !== undefined) {
@@ -144,7 +147,7 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
   if (!prepareOnly) await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
-    await writeSettingsJson({ path, patch: cronJobs === "jobs" ? { processJobs: { enabled: true, maxActivePerConversation: 8 } } : cronJobs === "folder" ? { cron: { dir: "grove" } } : cronJobs === "endpoint" ? { webhook: { endpoints: [endpoint, { name: "atlas-relay", path: "/hooks/atlas" }] } }
+    await writeSettingsJson({ path, patch: roleModels ? { subagents: { definitions: [{ ...role, modelChoices: ["local"] }] } } : cronJobs === "jobs" ? { processJobs: { enabled: true, maxActivePerConversation: 8 } } : cronJobs === "folder" ? { cron: { dir: "grove" } } : cronJobs === "endpoint" ? { webhook: { endpoints: [endpoint, { name: "atlas-relay", path: "/hooks/atlas" }] } }
       : cronJobs === "endpoint-prompt" ? { webhook: { endpoints: [{ ...endpoint, prompt: "Fictional Grove relay." }] } } : cronJobs ? { cron: { jobs: [cronJobs === "schedule" ? { ...job, expression: "30 6 * * 1-5" } : { ...job, prompt: "Fictional Grove brief." }] } } : listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
       grove: { baseUrl: "http://127.0.0.1:8081/v1" }, piNative: { cacheRetention: "long" },
     } } : linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
@@ -827,6 +830,20 @@ it("needs Helpers review for a ProcessJobs inverse from a console, but not from 
   expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["slack"])).toEqual({ status: "unavailable", reason: "owner_restore_only" });
   expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, ["helpers"])).toMatchObject({ status: "ready", effects: expect.arrayContaining([{ code: "background-disabled", channel: "helpers" }]) });
   expect((await f.controller.previewOwnerRestore(f.path))?.review).toMatchObject({ status: "ready" });
+});
+
+it("keeps managed all-model restores owner-only and discloses future authorization to the owner", async () => {
+  const f = await setup(true, false, false, undefined, false, undefined, false, true);
+  f.observe(undefined);
+  const groups = ["delegation", "helpers"] as const;
+  expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups])).toEqual({ status: "unavailable", reason: "owner_restore_only" });
+  const review = (await f.controller.previewOwnerRestore(f.path))?.review;
+  expect(review).toMatchObject({ status: "ready", effects: expect.arrayContaining([{ code: "subagent-all-models" }]) });
+  if (review?.status !== "ready") throw new Error("Missing fixture review.");
+  expect(await f.controller.restoreV2!(f.sourceId, f.id, "role-restore", review.receipt, undefined, [...groups])).toEqual({ status: "unavailable", reason: "owner_restore_only" });
+  expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+  expect(await f.controller.restoreForOwner(f.sourceId, f.id, "role-restore-owner", review.receipt)).toEqual({ status: "available" });
+  expect(await readFile(f.path, "utf8")).toBe(f.original);
 });
 
 it.each([

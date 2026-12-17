@@ -350,8 +350,8 @@ export type MonoAgentSubagentDefinitionJson = {
   readonly mcpServers?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
-  /** With `model: "@choices"`: a closed subset of explicitly named saved choices. */
-  readonly modelChoices?: readonly string[];
+  /** With `model: "@choices"`: a closed list of aliases or "@all" eligible named saved choices. */
+  readonly modelChoices?: readonly string[] | "@all";
   readonly defaultModel?: string;
   /** Required whenever this role permits sharing tasks or handoffs with Antigravity. */
   readonly shareWithAntigravity?: true;

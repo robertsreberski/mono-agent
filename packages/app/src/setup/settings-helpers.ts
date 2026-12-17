@@ -38,6 +38,25 @@ export function antigravityEditRefused(active: SettingsJson, next: SettingsJson,
     || ["tools.allowedTools", "tools.disallowedTools", "tools.mcpConfigPath", "subagents.instances"].some((key) => !equal(lookup(active, key), lookup(next, key)));
 }
 
+/** The selector is authored intent, not part of a retained concrete grant. */
+export function allModelRoleNames(json: SettingsJson): ReadonlySet<string> {
+  return new Set((profileRows(lookup(json, DEFINITIONS)) ?? []).flatMap((raw) => {
+    const row = record(raw);
+    return row?.model === "@choices" && row.modelChoices === "@all" && typeof row.name === "string" ? [row.name.trim()] : [];
+  }));
+}
+
+/** Prevent an older reader from changing membership, activating a hidden role,
+ * or changing the permission surfaces pinned by an all-model role. */
+export function allModelEditRefused(active: SettingsJson, next: SettingsJson, negotiated: boolean): boolean {
+  if (negotiated || !(allModelRoleNames(active).size || allModelRoleNames(next).size)) return false;
+  return (lookup(active, "subagents.enabled") !== true && lookup(next, "subagents.enabled") === true)
+    || (lookup(active, "processJobs.enabled") !== true && lookup(next, "processJobs.enabled") === true)
+    || [DEFINITIONS, "subagents.models", "subagents.instances", "subagents.antigravity", "subagents.timeoutMs", "subagents.commandTimeoutMs", "subagents.maxTurns",
+      "tools.allowedTools", "tools.disallowedTools", "tools.mcpConfigPath", "tools.filesystem", "tools.computerUse", "sandbox", "providers.local", "runtime.workspace"]
+      .some((key) => !equal(lookup(active, key), lookup(next, key)));
+}
+
 export function usesHelperSemantics(json: SettingsJson): boolean {
   const raw = lookup(json, DEFINITIONS);
   if (raw !== undefined && !Array.isArray(raw)) return true;
@@ -53,16 +72,17 @@ export function usesHelperSemantics(json: SettingsJson): boolean {
  * A console restore (Undo or managed restore) of `prior` over `active`:
  * - never changes the JSON-only trusted-host gate or the file-only Antigravity
  *   CLI command and folders, for any console;
- * - never changes Antigravity CLI profiles for a console without their cells;
+ * - never changes Antigravity CLI or dynamic roles for a console without their cells;
  * - otherwise needs the Helpers group in review scope when it changes the typed
  *   ProcessJobs keys, or the profiles, model choices, delegation activation or
  *   tool policy of a file using Helpers semantics.
  * The owner terminal restore is not a console path and is not refused here.
  */
-export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, negotiated: boolean, antigravity = false): boolean {
+export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, negotiated: boolean, antigravity = false, subagentAllModels = false): boolean {
   if (!equal(lookup(active, "processJobs.unsafeAllowUnprotectedState"), lookup(prior, "processJobs.unsafeAllowUnprotectedState"))) return true;
   if (!equal(lookup(active, "subagents.antigravity"), lookup(prior, "subagents.antigravity"))) return true;
-  if (antigravityEditRefused(active, prior, antigravity)) return true;
+  // Managed console recovery supplies neither flag; it intentionally stays owner-only for these changes.
+  if (antigravityEditRefused(active, prior, antigravity) || allModelEditRefused(active, prior, negotiated && antigravity && subagentAllModels)) return true;
   if (negotiated) return false;
   if (!equal(lookup(active, "processJobs"), lookup(prior, "processJobs"))) return true;
   if (!usesHelperSemantics(active) && !usesHelperSemantics(prior)) return false;

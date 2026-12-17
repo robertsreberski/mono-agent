@@ -1,4 +1,4 @@
-import { parseSettingsV2Edit, parseSettingsV2Preview, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated } from "../agent-settings-v2.js";
+import { parseSettingsV2Edit, parseSettingsV2Preview, SETTINGS_V2_ANTIGRAVITY_HEADER, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER, settingsV2AntigravityNegotiated } from "../agent-settings-v2.js";
 import { parseSettingsV2PreviewInput, parseSettingsV2RestartResult } from "../agent-settings-v2.js";
 import { expect, it, vi } from "vitest";
 import { startTuiAdapter } from "../index.js";
@@ -596,8 +596,9 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   await call("preview", "", true, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }));
   // Antigravity CLI profile cells are their own capability, read and reviewed only under their header.
-  const antigravity = async (route: string, group: string, body?: unknown) => {
-    const req = { params: { group }, body, get: (name: string) => name === SETTINGS_V2_ANTIGRAVITY_HEADER ? "2" : name === header ? "1" : undefined };
+  const antigravity = async (route: string, group: string, body?: unknown, all = false) => {
+    const req = { params: { group }, body, get: (name: string) => name === SETTINGS_V2_ANTIGRAVITY_HEADER ? "2"
+      : name === header || all && name === SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER ? "1" : undefined };
     const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
     await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
     return res;
@@ -606,6 +607,15 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true, antigravity: true });
   await antigravity("preview", "", { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }), { antigravity: true });
+  const oldPreview = { ...common, groups: ["delegation", "helpers"], intent: { kind: "edit", basic: [],
+    edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ cells: { model: "@choices", modelChoices: "@all", defaultModel: "local" } }] }] } };
+  preview.mockClear();
+  expect((await antigravity("preview", "", oldPreview)).status).toHaveBeenCalledWith(400);
+  expect(preview).not.toHaveBeenCalled();
+  expect((await antigravity(":group", "delegation", undefined, true)).vary).toHaveBeenCalledWith(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER);
+  expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true, antigravity: true, subagentAllModels: true });
+  await antigravity("preview", "", oldPreview, true);
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining(oldPreview), { antigravity: true, subagentAllModels: true });
   expect(settingsV2AntigravityNegotiated("1")).toBe(false);
   expect(settingsV2AntigravityNegotiated("2")).toBe(true);
   // Model discovery is an explicit, negotiated POST only.

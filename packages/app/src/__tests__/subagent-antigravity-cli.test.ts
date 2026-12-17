@@ -1344,13 +1344,27 @@ describe("one explicit role through native Pi and official ACP", () => {
     native.run = ordinary;
     const runtimeForModel = vi.fn((target: typeof f.config.runtime.model) => ({ ...native, prepareNativeDispatch: (prompt: string, input: Parameters<typeof prepare>[1]) =>
       prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model as "gpt-5.5" | "gpt-5.4"), piResolvedModels: catalogue }) }));
-    const build = (patch: Record<string, unknown> = {}, named = models, peers: typeof role[] = []) => {
+    const build = (patch: Record<string, unknown> = {}, named: readonly Record<string, unknown>[] = models, peers: typeof role[] = []) => {
       const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: { ...f.json, subagents: { ...f.json.subagents, models: named, definitions: [Object.fromEntries(Object.entries({ ...role, ...patch }).filter(([, value]) => value !== undefined)), ...peers] } } as never });
       return (buildSubagentsOptions(config, { baseModel: config.runtime.model, runtime: native, runtimeForModel, env: f.env },
         { conversationId: origin.conversationId, runId: "parent", instances: f.instances }) as { subagents: Record<string, unknown> }).subagents;
     };
     return { ...f, build, native, ordinary, runtimeForModel, messages, faux, ...f.tools(build()) };
   }
+  it("does not fall back or transfer from a revoked ACP effort in an all-model role", async () => {
+    const f = await mixed(); const id = "all-revoked";
+    const dynamic = { modelChoices: "@all" };
+    const first = await f.tools(f.build(dynamic)).agent.execute("start", { name: role.name, model: "external", effort: "low", id, persist: true, prompt: "Start the example." });
+    expect(first.details.subagent.status).toBe("ok");
+    const before = await f.instances.get(id);
+    const withoutLow = models.map((row) => row.name === "external" ? { ...row, antigravityEfforts: { medium: "gemini-4-hydrogen-medium" } } : row);
+    const { manage } = f.tools(f.build(dynamic, withoutLow));
+    await expect(manage.execute("revoked", { id, message: "Continue the example." })).rejects.toThrow(/grant or role defaults changed/u);
+    await expect(manage.execute("crossing", { id, model: "local", message: "Continue the example.", handoff: handoff(before!.switchStamp!) })).rejects.toThrow(/grant or role defaults changed/u);
+    expect(await f.starts()).toHaveLength(1);
+    expect(f.messages).toHaveLength(0);
+    expect((await f.instances.get(id))!.turns).toBe(1);
+  });
   it("isolates unavailable instructions from the parent and other roles, without disclosing or falling back", async () => {
     const f = await mixed(); const promptPath = resolve(f.work, "private-fictional.txt");
     const link = resolve(f.work, "link"); await symlink(f.work, link);

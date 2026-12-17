@@ -211,28 +211,32 @@ try {
     // native provider or create an additional real prompt in --real mode.
     const { createMonoRuntime } = await import("@mono-agent/turn/host");
     const { createModels, fauxProvider, fauxText, fauxAssistantMessage } = await import("@earendil-works/pi-ai");
-    const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-5.5" }], tokensPerSecond: undefined });
+    const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-5.5" }, { id: "gpt-5.4" }], tokensPerSecond: undefined });
     const catalogue = createModels(); catalogue.setProvider(faux.provider);
     const native = createMonoRuntime({ workspace: work });
     const nativeInputs = [];
     try {
-      faux.setResponses([0, 1].map((turn) => (input) => {
+      faux.setResponses([0, 1, 2, 3].map((turn) => (input) => {
         nativeInputs.push(JSON.stringify(input));
         return fauxAssistantMessage([fauxText(`Fictional checkpoint ${turn}.`)]);
       }));
       const prepare = native.prepareNativeDispatch.bind(native);
       const runtimeForModel = (target) => {
-        assert.equal(target.reference, base.runtime.model);
+        assert.ok([base.runtime.model, "openai-codex:gpt-5.4"].includes(target.reference));
         return { ...native, run: () => { throw new Error("Unprepared native dispatch"); }, prepareNativeDispatch: (prompt, input) =>
-          prepare(prompt, { ...input, piResolvedModel: faux.getModel(), piResolvedModels: catalogue }) };
+          prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model), piResolvedModels: catalogue }) };
       };
-      const approved = resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] },
-        models: [{ name: "local", model: base.runtime.model }, { name: "external", model: "@antigravity-cli", antigravityModel: model }],
+      const initialModels = [{ name: "local", model: base.runtime.model }, { name: "external", model: "@antigravity-cli", antigravityModel: model }];
+      const configFor = (models) => resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] }, models,
         definitions: [{ name: "reviewer", description: "Synthetic role.", prompt: "Check the example.", model: "@choices",
-          modelChoices: ["local", "external"], defaultModel: "local", antigravityMode: "read-only", shareWithAntigravity: true }] } } });
-      const offered = { ...buildSubagentsOptions(approved, { runtime: native, runtimeForModel, baseModel: approved.runtime.model, env }).subagents, instances };
-      const context = { cwd: work, model: approved.runtime.model, recoveryAccess: { workspace: work, permitsChildFolder: (folder) => folder === work } };
-      const start = createAgentTool(offered, context), follow = createAgentManageTool(offered, context);
+          modelChoices: "@all", defaultModel: "local", antigravityMode: "read-only", shareWithAntigravity: true }] } } });
+      const context = { cwd: work, model: configFor(initialModels).runtime.model, recoveryAccess: { workspace: work, permitsChildFolder: (folder) => folder === work } };
+      const toolsFor = (models) => {
+        const approved = configFor(models);
+        const offered = { ...buildSubagentsOptions(approved, { runtime: native, runtimeForModel, baseModel: approved.runtime.model, env }).subagents, instances };
+        return { start: createAgentTool(offered, context), follow: createAgentManageTool(offered, context) };
+      };
+      const { start, follow } = toolsFor(initialModels);
       const handoff = (result) => ({ from: result.details.subagent.switchStamp, completed: [], decisions: [], remaining: ["Check the example."] });
       const id = "mixed-smoke";
       const n = await start.execute("first", { name: "reviewer", persist: true, id, prompt: "native-canary" });
@@ -248,6 +252,22 @@ try {
       assert.equal(await received(), 5);
       assert.doesNotMatch(await readFile(resolve(bin, "calls.jsonl"), "utf8"), /native-canary|Fictional checkpoint 0/u);
       evidence.explicitRole = { sources: [n, a, b].map((result) => result.details.subagent.selected.source), turns: state.turns, freshOnReturn: true };
+      const laterModel = { name: "later", model: "openai-codex:gpt-5.4" };
+      const updated = toolsFor([...initialModels, laterModel]);
+      await assert.rejects(updated.follow.execute("old-later", { id, message: "Check the example.", model: "later" }), /does not approve/u);
+      assert.equal(nativeInputs.length, 2);
+      assert.equal((await updated.follow.execute("old-still-local", { id, message: "Keep the current route." })).details.subagent.status, "ok");
+      const freshId = "all-models-fresh";
+      const fresh = await updated.start.execute("fresh-later", { name: "reviewer", id: freshId, persist: true, model: "later", prompt: "Check the example." });
+      assert.equal(fresh.details.subagent.selected.alias, "later");
+      assert.equal(fresh.details.subagent.status, "ok");
+      await assert.rejects(follow.execute("removed", { id: freshId, message: "Keep the current route." }), /grant or role defaults changed/u);
+      const remapped = toolsFor([...initialModels, { ...laterModel, model: "openai-codex:gpt-5.3-codex" }]);
+      await assert.rejects(remapped.follow.execute("remapped", { id: freshId, message: "Keep the current route." }), /grant or role defaults changed/u);
+      assert.equal(nativeInputs.length, 4);
+      assert.equal(await received(), 5);
+      evidence.allModelSnapshots = { oldDeniedLater: true, oldKeptOriginal: true, freshUsedLater: true, removalAndRemapDenied: true };
+      await updated.follow.execute("close-fresh", { id: freshId, close: true });
       await follow.execute("done", { id, close: true });
     } finally { await native.disposeAllSessions?.(); }
     // The scripted server confirms cancellation without a terminal update for the read.
