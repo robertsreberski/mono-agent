@@ -77,6 +77,7 @@ import { readSandboxConfig } from "./parse/sandbox.js";
 
 import { readMemoryConfig } from "./parse/memory.js";
 
+import { convertSubagents, type SubagentMigration } from "./migration/subagents.js";
 import { readTraceabilityConfig } from "./parse/traceability.js";
 
 interface ResolveJsonMonoAgentConfigInput {
@@ -343,4 +344,11 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
     return { ...config, memory };
   }
   return config;
+}
+
+/** Validate both converted candidates and no-op documents through the ordinary resolver. */
+export function migrateSubagents(json: SubagentMigration["json"], cwd: string): SubagentMigration {
+  const candidate = convertSubagents(json);
+  const resolved = resolveJsonMonoAgentConfig({ json: candidate.json, cwd });
+  return { ...candidate, profiles: resolved.subagents?.profiles.length ?? 0 };
 }

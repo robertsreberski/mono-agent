@@ -1,5 +1,4 @@
 import { SUBAGENT_ACCESS_LEVELS, SUBAGENT_NATIVE_TOOLS, type SettingsJson, type SubagentAccess } from "@mono-agent/contracts";
-import { resolveJsonMonoAgentConfig } from "../config.js";
 import { EFFORT_LEVELS } from "../enums.js";
 import { parseModel } from "../parse/model-reference.js";
 import { allowedTools, choice, invalid, strings } from "../parse/subagent-values.js";
@@ -99,13 +98,12 @@ export interface SubagentMigration {
 }
 
 /** A bounded v1-only transform. Never used as a fallback by the normal loader. */
-export function migrateSubagents(json: SettingsJson, cwd: string): SubagentMigration {
+export function convertSubagents(json: SettingsJson): Omit<SubagentMigration, "profiles"> {
   const source = json.subagents === undefined ? undefined : row(json.subagents, "subagents");
   const raw = source?.definitions;
   const container = raw === undefined || Array.isArray(raw) ? undefined : row(raw, defs);
   if (!source || container?.version !== undefined) {
-    const resolved = resolveJsonMonoAgentConfig({ json, cwd });
-    return { json, needed: false, aliases: [], profiles: resolved.subagents?.profiles.length ?? 0 };
+    return { json, needed: false, aliases: [] };
   }
   row(source, "subagents", ["enabled", "definitions", "models", "inline", "instances", "antigravity", "maxConcurrent", "maxPerTurn",
     "timeoutMs", "commandTimeoutMs", "maxTurns", "providerRetryBudgetMs"]);
@@ -127,7 +125,5 @@ export function migrateSubagents(json: SettingsJson, cwd: string): SubagentMigra
   const candidate = { ...json, subagents: { ...source, models: approved.models, definitions: { version: 2, profiles: next },
     ...(defaults.disallowedTools === undefined ? {} : { denyTools: strings(defaults.disallowedTools, `${defaultsPath}.disallowedTools`) }),
   } } satisfies SettingsJson;
-  const result: SettingsJson = candidate;
-  resolveJsonMonoAgentConfig({ json: result, cwd });
-  return { json: result, needed: true, aliases: approved.changes, profiles: next.length };
+  return { json: candidate, needed: true, aliases: approved.changes };
 }

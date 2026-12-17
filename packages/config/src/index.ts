@@ -1,7 +1,7 @@
 export { readSandboxConfig } from "./parse/sandbox.js";
 export { defaultSessionsRoot, resolveConfiguredSessionsRoot } from "./parse/session-root.js";
 export type { ConfiguredSessionsRoot } from "./parse/session-root.js";
-export { resolveJsonMonoAgentConfig } from "./config.js";
+export { migrateSubagents, resolveJsonMonoAgentConfig } from "./config.js";
 
 export type { AntigravityMode, ArtifactRetentionConfig, EffortLevel, MemoryMode, MonoAgentConfig, MonoAgentSubagentConfig, MonoAgentSubagentsConfig } from "./types.js";
 export {
@@ -54,4 +54,4 @@ export { redactMonoAgentConfig } from "./redact.js";
 
 export { DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES } from "./defaults.js";
 
-export { migrateSubagents, type SubagentMigration } from "./migration/subagents.js";
+export type { SubagentMigration } from "./migration/subagents.js";
