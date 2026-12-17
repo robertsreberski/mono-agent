@@ -1,3 +1,11 @@
+// Browser-safe entry point: use the same inventory and effort vocabulary as admission.
+export * from "./subagent-routes.js";
+export { SUBAGENT_NATIVE_TOOLS } from "./subagent-tools.js";
+export {
+  ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceEfforts, antigravityDisplayModel,
+  antigravityModelVariant, antigravityVariantId, groupAntigravityModels, type AntigravityEffort,
+} from "./antigravity.js";
+
 /** A profile-default selector, never an approved model alias or a tool input. */
 export const SUBAGENT_AGENT_DEFAULT = "@agent-default";
 export const subagentChoiceLabel = (alias: string): string => alias === SUBAGENT_AGENT_DEFAULT ? "Agent’s default model" : alias;

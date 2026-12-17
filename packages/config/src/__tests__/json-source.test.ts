@@ -36,6 +36,51 @@ describe("readMonoAgentConfigJson", () => {
     expect(first.missing).toBe(false);
   });
 
+  it.each([
+    [{}, "subagents.definitions"],
+    [{ definitions: [] }, "subagents.definitions"],
+    [{ definitions: { profiles: [] } }, "subagents.definitions.version"],
+    [{ definitions: { version: 2, profiles: [], defaults: {} } }, "subagents.definitions.defaults"],
+    [{ definitions: { version: 2, profiles: [] }, models: ["fictional:model"] }, "subagents.models[0]"],
+    [{ definitions: { version: 2, profiles: [] }, models: [{ model: "fictional:model" }] }, "subagents.models[0].name"],
+    [{ definitions: { version: 2, profiles: [] }, models: [{ name: "old", model: "fictional:model" }] }, "subagents.models[0].harness"],
+    [{ definitions: { version: 2, profiles: [{ model: "@choices" }] } }, "subagents.definitions.profiles[0].model"],
+    [{ definitions: { version: 2, profiles: [{ models: "@all" }] } }, "subagents.definitions.profiles[0].models"],
+    [{ definitions: { version: 2, profiles: [{ antigravityMode: "auto" }] } }, "subagents.definitions.profiles[0].antigravityMode"],
+  ] as const)("refuses legacy and mixed input before resolution: %j", async (subagents, field) => {
+    const path = join(dir, "settings.json");
+    const original = JSON.stringify({ subagents });
+    await writeFile(path, original);
+    const error = await readMonoAgentConfigJson(path).catch((error: unknown) => error);
+    expect(error).toMatchObject({ details: { path: field }, message: expect.stringMatching(/Run `mono-agent config migrate`\.$/) });
+    expect(JSON.stringify(error)).not.toContain("fictional:model");
+    expect(() => resolveJsonMonoAgentConfig({ cwd: dir, json: JSON.parse(original) })).toThrow((error as Error).message);
+    expect(await readFile(path, "utf8")).toBe(original);
+  });
+
+  it.each([{ models: [] }, { models: [{ name: "example", model: "fictional:model" }] }])(
+    "requires an explicit decision for the retired configured default with $models", async ({ models }) => {
+      const path = join(dir, "settings.json");
+      const profile = { model: "@choices", modelChoices: "@all", defaultModel: "@agent-default", prompt: "fictional-private" };
+      await writeFile(path, JSON.stringify({ subagents: { models, definitions: [profile] } }));
+      const error = await readMonoAgentConfigJson(path).catch((error: unknown) => error);
+      expect(error).toMatchObject({ details: { path: "subagents.definitions[0].defaultModel" },
+        message: expect.stringContaining("choose an approved model as the default, or remove the default to follow the parent's current model") });
+      expect(JSON.stringify(error)).not.toContain("fictional-private");
+    },
+  );
+
+  it("reports manual repairs before migration suggestions and never includes arbitrary authored values", async () => {
+    const path = join(dir, "settings.json");
+    await writeFile(path, JSON.stringify({ subagents: { definitions: [{ antigravityMode: "plan", antigravityRates: "fictional-private" }],
+      models: [{ name: "old", model: "@antigravity-cli", default: true }] } }));
+    const error = await readMonoAgentConfigJson(path).catch((error: unknown) => error);
+    expect(error).toMatchObject({ details: { paths: expect.arrayContaining([
+      "subagents.definitions[0].antigravityMode", "subagents.definitions[0].antigravityRates", "subagents.models[0].default",
+    ]) } });
+    expect(JSON.stringify(error)).not.toContain("fictional-private");
+  });
+
   it("reports duplicates without changing last-wins parsing", async () => {
     const path = join(dir, "duplicate.json");
     await writeFile(path, '{"processJobs":{"maxActivePerConversation":2,"maxActivePerConversation":4}}');
@@ -262,7 +307,7 @@ describe("readMonoAgentConfigJson", () => {
       observability: { exporters: [{ headers: { authorization: "Bearer fictional-export-token" } }] },
       providers: { piNative: { piSessionsRoot: "/Users/example/atlas-sessions" } },
       tools: { web: { search: { backend: "auto" }, fetch: { provider: ["parallel", "hound", "fictional-provider"] } } },
-      subagents: { inline: { allowedTools: [false, " AgentSend ", "RunHistory"] } },
+      subagents: { definitions: { version: 2, profiles: [] }, inline: { allowedTools: [false, " AgentSend ", "RunHistory"] } },
     });
     await writeFile(path, original);
     const paths = [
@@ -293,7 +338,7 @@ describe("readMonoAgentConfigJson", () => {
       ...base,
       runtime: { ...base.runtime, session: { root: "/Users/example/atlas-sessions" } },
       tools: { web: { search: { backend: ["codex", "keyless"] }, fetch: { provider: ["parallel", "local"] } } },
-      subagents: { inline: { allowedTools: ["History"] } },
+      subagents: { definitions: { version: 2, profiles: [] }, inline: { allowedTools: ["History"] } },
     }));
     await expect(loadMonoAgentConfig({ cwd: dir, jsonPath: path })).resolves.toMatchObject({
       runtime: { session: { root: "/Users/example/atlas-sessions" } },

@@ -3,7 +3,13 @@ export { defaultSessionsRoot, resolveConfiguredSessionsRoot } from "./parse/sess
 export type { ConfiguredSessionsRoot } from "./parse/session-root.js";
 export { resolveJsonMonoAgentConfig } from "./config.js";
 
-export type { AntigravityMode, ArtifactRetentionConfig, EffortLevel, MemoryMode, MonoAgentConfig, MonoAgentSubagentConfig } from "./types.js";
+export type { AntigravityMode, ArtifactRetentionConfig, EffortLevel, MemoryMode, MonoAgentConfig, MonoAgentSubagentConfig, MonoAgentSubagentsConfig } from "./types.js";
+export {
+  SUBAGENT_ACCESS_LEVELS, SUBAGENT_HARNESSES, SUBAGENT_MODEL_ALIAS, SUBAGENT_MODEL_LIMIT, SUBAGENT_NATIVE_TOOLS, SUBAGENT_RESERVED_ALIASES,
+  type AntigravityEffort, type SubagentAccess, type SubagentDefault, type SubagentGrant, type SubagentHarness,
+  type SubagentModel, type SubagentNativeGrant, type SubagentRoute,
+} from "@mono-agent/contracts";
+export { sharedNativeSubagentModels } from "./parse/subagents.js";
 export { loadMonoAgentConfig } from "./load.js";
 
 export { readMonoAgentConfigJson, writeMonoAgentConfigJson } from "./json-source.js";
@@ -11,13 +17,12 @@ export type {
   MonoAgentMemoryEmbeddingsJson,
   MonoAgentRuntimeFallbackJson,
   MonoAgentConfigJson,
-  MonoAgentSubagentDefinitionDefaultsJson,
-  MonoAgentSubagentDefinitionJson,
+  ModelRow,
+  ProfileRow,
 } from "./json-types.js";
 export {
   ALLOW_ALL_TOOLS,
   ANTIGRAVITY_CAPABLE_TOOLS,
-  ANTIGRAVITY_CLI_ROUTE,
   ANTIGRAVITY_EFFORT_LEVELS,
   ANTIGRAVITY_MODES,
   EFFORT_LEVELS,

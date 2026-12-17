@@ -30,14 +30,14 @@ function fingerprint(value: unknown): string {
 
 const valid: Record<string, unknown> = {
   defaults: base,
-  sparse: { ...base, memory: {}, sandbox: {}, concurrency: {}, subagents: {},
+  sparse: { ...base, memory: {}, sandbox: {}, concurrency: {}, subagents: { definitions: { version: 2, profiles: [] } },
     runtime: { ...base.runtime, maxTurns: 0, session: { rolloverNotice: false, isolateProactive: false } },
     tools: { allowedTools: [], disallowedTools: [], filesystem: { readableRoots: [] } } },
   domains: { ...base, agent: { name: "Morgan" }, memory,
     runtime: { ...base.runtime, retry: { primaryAttempts: 3, backoffMs: 0 }, session: { root: "sessions" } },
     tools: { conversationSearch: { datedSnippets: true }, filesystem: { readableRoots: ["a,b", "c"] },
       web: { search: { backend: ["ollama", "parallel"], parallel: { apiKeyEnv: "FICTIONAL_SEARCH_KEY" } } } },
-    subagents: { definitions: [{ name: "researcher", description: "Research", prompt: "Read", allowedTools: ["Read"] }] },
+    subagents: { definitions: { version: 2, profiles: [{ name: "researcher", description: "Research", prompt: "Read", native: { allowedTools: ["Read"] } }] } },
     artifacts: { retention: { dryRun: true }, replyFiles: { maxStorageBytes: "unlimited" } } },
   providers: { ...base, providers: { piAuthPath: "~/fictional-auth.json",
     zebra: { type: "openai_compat", baseUrl: "http://127.0.0.1:11499/v1", enabled: false, apiKey: "fictional-secret" },

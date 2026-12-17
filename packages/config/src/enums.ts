@@ -1,37 +1,15 @@
-/**
- * Closed enum sets shared by JSON validation and the config-view builder's
- * select options, so the two surfaces never drift.
- */
+import { ANTIGRAVITY_EFFORT_ORDER, SUBAGENT_EFFORT_LEVELS } from "@mono-agent/contracts";
 
-/**
- * Closed set of reasoning-effort hints, validated by the loader's
- * `runtime.effort` parsing and surfaced as the runtime effort options.
- */
-export const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export const EFFORT_LEVELS = SUBAGENT_EFFORT_LEVELS;
 
-/**
- * The profile `model` value that runs a saved profile through the official
- * Antigravity CLI (`agy`) instead of the built-in runtime. The leading `@`
- * keeps it apart from every model reference (`provider:model`) and every
- * `subagents.models` choice name (lowercase kebab-case), and earlier readers
- * refuse it instead of running the profile on the built-in runtime.
- */
-export const ANTIGRAVITY_CLI_ROUTE = "@antigravity-cli";
-
-/**
- * Antigravity execution modes a profile may pin, from least to most
- * permissive: `read-only` requires saved deny rules for writes, commands, MCP and web
- * actions; `accept-edits` and `auto` (the default) are Antigravity's own modes
- * over request-review permissions; `skip-permissions` is the CLI's
- * `--dangerously-skip-permissions`, only ever the operator's explicit choice.
- */
+/** Internal ACP operating modes, not authored profile fields. */
 export const ANTIGRAVITY_MODES = ["read-only", "accept-edits", "auto", "skip-permissions"] as const;
 
 /** Tools whose blocks the `read-only` deny rules honor: writes, commands and web access. */
 export const ANTIGRAVITY_READ_ONLY_HONORED_TOOLS = ["Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;
 
 /** Recognized CLI efforts. The selected ACP model must also offer the level. */
-export const ANTIGRAVITY_EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+export const ANTIGRAVITY_EFFORT_LEVELS = ANTIGRAVITY_EFFORT_ORDER;
 
 /** Tools Antigravity can exercise itself; a block on any of them cannot be honored by its loop. */
 export const ANTIGRAVITY_CAPABLE_TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;

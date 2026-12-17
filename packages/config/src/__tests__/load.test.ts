@@ -234,17 +234,18 @@ describe("JSON-sourced runtime failures name the JSON path, not an env var", () 
       "runtime.fallbacks[0].model",
     ],
     [
-      "subagents",
+      "subagents.models[0].model",
       {
         ...fileBase,
         runtime: { model: "openai-codex:gpt-5.5" },
         subagents: {
           enabled: true,
-          definitions: [{ name: "helper", description: "d", prompt: "p", model: "codex:gpt-5.6-sol" }],
+          definitions: { version: 2, profiles: [] },
+          models: [{ harness: "native", name: "alias", model: "codex:gpt-5.6-sol" }],
         },
       },
-      "subagents",
-      "subagents",
+      "subagents.models[0].model",
+      "subagents.models[0].model",
     ],
   ])("attributes a rejected %s to the file", async (path, json, source, detailPath) => {
     const error = await failureOf(json);
@@ -318,15 +319,14 @@ describe("JSON attribution rewrites the diagnostic's subject, never the operator
       "codex:MONO_AGENT_FALLBACKS_JSON",
     ],
     [
-      "subagents",
+      "subagents.models[0].model",
       {
         ...fileBase,
         runtime: { model: "openai-codex:gpt-5.5" },
         subagents: {
           enabled: true,
-          definitions: [
-            { name: "helper", description: "d", prompt: "p", model: "codex:MONO_AGENT_SUBAGENTS_JSON" },
-          ],
+          definitions: { version: 2, profiles: [] },
+          models: [{ harness: "native", name: "alias", model: "codex:MONO_AGENT_SUBAGENTS_JSON" }],
         },
       },
       "codex:MONO_AGENT_SUBAGENTS_JSON",

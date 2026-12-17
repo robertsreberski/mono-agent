@@ -374,12 +374,17 @@ export { readSettingsJsonBackup, restoreGuardedSettingsJson, withSettingsJsonLoc
 export { manualCompactionReasons, isManualCompactionReason, manualCompactionDiagnostic } from "./manual-compaction.js";
 export type { AgentManualCompactionReason, AgentManualCompactionDiagnostic } from "./manual-compaction.js";
 
-export { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "./subagent-tools.js";
+export * from "./subagent-routes.js";
+export { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY, SUBAGENT_NATIVE_TOOLS } from "./subagent-tools.js";
 
 export { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, isAgentContextForkRequest, isAgentContextForkResult } from "./context-fork.js";
 export type { AgentContextForkRequest, AgentContextForkResult, AgentContextForkAccounting } from "./context-fork.js";
 
 export { resolveSubagentChoice, subagentChoiceInputForRoute, type SubagentChoiceAdmission, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "./subagent-choices.js";
-export { ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityChoiceEfforts, antigravityChoiceModel, antigravityDisplayModel, antigravityEffortOf, antigravityModelVariant, antigravityVariantId, groupAntigravityModels, type AntigravityChoiceShape, type AntigravityListedModel } from "./antigravity.js";
+export {
+  ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityChoiceEfforts, antigravityChoiceModel,
+  antigravityDisplayModel, antigravityEffortOf, antigravityModelVariant, antigravityVariantId, groupAntigravityModels,
+  type AntigravityChoiceShape, type AntigravityEffort, type AntigravityListedModel,
+} from "./antigravity.js";
 
 export { SUBAGENT_AGENT_DEFAULT, subagentChoiceLabel, isSubagentRoleTurn, type SubagentRoleTurn, isDelegationTool, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue } from "./subagent-presentation.js";

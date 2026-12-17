@@ -6,7 +6,7 @@ import type {
   RuntimeModelReference,
 } from "@mono-agent/turn/host/types";
 import type { SandboxPolicy } from "@mono-agent/turn/host/types";
-import type { RedactedSecretValue } from "@mono-agent/contracts";
+import type { RedactedSecretValue, SubagentGrant, SubagentModel } from "@mono-agent/contracts";
 
 import type {
   EFFORT_LEVELS,
@@ -167,64 +167,19 @@ export interface RuntimeRetryConfig {
   readonly maxBackoffMs: number;
 }
 
-/**
- * One named subagent the `Agent` tool can deploy. Shaped to project onto the
- * Claude-native `Task` definitions (`{name, description, helperSystemPrompt,
- * allowedTools, disallowedTools, modelRef, mcpServers}`) so one config block can
- * drive both the in-process Pi tool and Claude's native surface. Codex owns its
- * collaboration-agent definitions instead of accepting this projection.
- */
-export interface MonoAgentSubagentConfig {
-  /** Model-visible identifier and the `Agent` tool's `name` enum value. */
+/** Instructions plus a concrete, closed policy. The selector is retained for Review only. */
+export type MonoAgentSubagentConfig = {
   readonly name: string;
-  /** Model-visible: when to pick this profile. One sentence. */
   readonly description: string;
-  /** The subagent's system prompt. Mutually exclusive with `promptPath`. */
-  readonly prompt?: string;
-  /** File holding the system prompt, resolved against the config directory. */
-  readonly promptPath?: string;
-  /** Absent uses `definitions.defaults.model`, else the parent's configured route and its fallback chain. */
-  readonly model?: RuntimeModelReference;
-  readonly effort?: EffortLevel;
-  /** Absent uses the safe read-only default set. `"*"` is rejected. */
-  readonly allowedTools?: readonly string[];
-  readonly disallowedTools?: readonly string[];
-  /** Names of servers from `tools.mcpConfigPath` to expose to this subagent. */
-  readonly mcpServers?: readonly string[];
-  readonly maxTurns?: number;
+  readonly selection: "all" | "list";
+  readonly grant: SubagentGrant;
   readonly timeoutMs?: number;
-  /**
-   * Present when the profile's `model` is `@antigravity-cli`: the child runs
-   * through the official Antigravity CLI. Such a profile has no `model`, tools,
-   * blocked tools, MCP servers or `maxTurns`; shared defaults do not apply.
-   */
-  readonly antigravity?: MonoAgentAntigravityProfile;
-  /** Opt-in named aliases with independent native settings and CLI consent. */
-  readonly choicePolicy?: import("@mono-agent/contracts").SubagentChoicePolicy;
-}
+} & (
+  | { readonly prompt: string; readonly promptPath?: never }
+  | { readonly promptPath: string; readonly prompt?: never }
+);
 
 export type AntigravityMode = "read-only" | "accept-edits" | "auto" | "skip-permissions";
-
-/** One approved Antigravity CLI model: a `subagents.models` row with model `@antigravity-cli`. */
-export interface MonoAgentAntigravityChoice {
-  /** The name a call or profile uses to pick it; shared with built-in model choice names. */
-  readonly name: string;
-  /** The exact ACP model ID, or with `efforts` the model they belong to. */
-  readonly model: string;
-  /** Display label, for example from ACP discovery; never trusted as an ID. */
-  readonly label?: string;
-  /** The efforts ACP lists this model at, each with the exact ID that runs it (lowest first). */
-  readonly efforts?: Readonly<Record<string, string>>;
-}
-
-/** Operator-owned Antigravity CLI settings of one saved profile. */
-export interface MonoAgentAntigravityProfile {
-  /** The ACP model ID used when a call names none: the profile's pin or its default choice. Absent uses Antigravity's own default. */
-  readonly model?: string;
-  readonly mode: AntigravityMode;
-  /** The approved choices a call may pick from; absent when the profile pins one model or none. */
-  readonly choices?: readonly MonoAgentAntigravityChoice[];
-}
 
 /**
  * Whether the agent may author a specialized subagent at call time instead of
@@ -242,32 +197,6 @@ export interface MonoAgentInlineSubagentsConfig {
    * it. `"*"` is rejected.
    */
   readonly allowedTools?: readonly string[];
-}
-
-/**
- * Shared values for saved profiles (`subagents.definitions.defaults`). Never
- * applied to authored or general-purpose helpers. Already merged into every
- * resolved definition; kept here only for inspection.
- */
-export interface MonoAgentSubagentDefinitionDefaults {
-  readonly model?: RuntimeModelReference;
-  readonly effort?: EffortLevel;
-  /** Replaced by a profile's own list; an explicit empty profile list keeps the read-only default set. */
-  readonly allowedTools?: readonly string[];
-  /** Added to every profile's own blocked tools. */
-  readonly disallowedTools?: readonly string[];
-  readonly mcpServers?: readonly string[];
-}
-
-/**
- * One model the parent may pick per `Agent` call (`subagents.models`). A named
- * choice can also be referenced by name from a profile's string `model`; being
- * listed here is what authorizes call-time overrides and continuation retargets.
- */
-export interface MonoAgentSubagentModelChoice {
-  /** Optional short name; otherwise the canonical model reference is used. */
-  readonly name?: string;
-  readonly model: RuntimeModelReference;
 }
 
 /**
@@ -290,8 +219,9 @@ export interface MonoAgentSubagentsConfig {
     readonly maxTurns?: number;
   };
 
-  /** Operator allow-list for call-time Agent model overrides. */
-  readonly models?: readonly MonoAgentSubagentModelChoice[];
+  /** One inventory in file order. Reachability is determined by the profile's grant. */
+  readonly models: readonly SubagentModel[];
+  readonly denyTools: readonly string[];
   readonly enabled?: boolean;
   /** In-flight subagents per parent turn. Default 5. */
   readonly maxConcurrent?: number;
@@ -303,13 +233,8 @@ export interface MonoAgentSubagentsConfig {
   readonly commandTimeoutMs?: number;
   /** Default per-subagent turn cap. Default 100. */
   readonly maxTurns?: number;
-  /** Resolved saved profiles: aliases and `definitions.defaults` already applied. */
-  readonly definitions?: readonly MonoAgentSubagentConfig[];
-  /** Present only when the file uses the `{ defaults, profiles }` form with defaults. */
-  readonly definitionDefaults?: MonoAgentSubagentDefinitionDefaults;
+  readonly profiles: readonly MonoAgentSubagentConfig[];
   readonly inline?: MonoAgentInlineSubagentsConfig;
-  /** Approved Antigravity CLI models (`subagents.models` rows with model `@antigravity-cli`); never native routes. */
-  readonly antigravityChoices?: readonly MonoAgentAntigravityChoice[];
   /** Agent-wide Antigravity CLI settings; JSON-only. */
   readonly antigravity?: {
     /** Absolute path of the `agy` executable; absent searches the service PATH at each launch. */
