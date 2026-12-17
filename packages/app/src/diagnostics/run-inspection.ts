@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import process from "node:process";
+import { operatorDelegationText, operatorDelegationValue } from "@mono-agent/contracts";
 
 import {
   listRecordedRuns,
@@ -304,7 +305,7 @@ function safeOptional(value: string | undefined): string {
 }
 
 function safeString(value: string): string {
-  const redacted = redactJsonValue(value, RUN_INSPECTION_MAX_STRING_BYTES, {
+  const redacted = redactJsonValue(operatorDelegationText(value), RUN_INSPECTION_MAX_STRING_BYTES, {
     contentPatternRedaction: true,
   });
   const boundarySafe = omitPotentialCredentialAtTruncationBoundary(String(redacted));
@@ -313,7 +314,7 @@ function safeString(value: string): string {
 
 /** Apply the public structured-key redactor and closed credential scanner first. */
 function safeRunOutput(value: unknown): unknown {
-  const sharedRedacted = redactJsonValue(value, RUN_INSPECTION_MAX_STRING_BYTES, {
+  const sharedRedacted = redactJsonValue(operatorDelegationValue(value), RUN_INSPECTION_MAX_STRING_BYTES, {
     contentPatternRedaction: true,
   });
   return escapeOutputValue(redactNumericCredentialValues(sharedRedacted));

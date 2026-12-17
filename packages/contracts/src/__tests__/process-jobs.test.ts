@@ -373,3 +373,17 @@ it("validates optional role-turn projection evidence independently of labels and
     expect(() => parseProcessJobProjection({ ...projection(), kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: false, subagentProgress: { ...progress, roleTurn } })).toThrow();
   }
 });
+
+it("withholds retained job previews without changing job identity or other from values", () => {
+  const stamp = "be".repeat(32);
+  const report = `switchStamp: ${stamp}\nReport text: {"from":"Lisbon"}`;
+  const progress = { revision: 1, profile: "helper", label: JSON.stringify({ switchStamp: stamp }), answerHead: report,
+    toolCalls: 1, failedCalls: 0, recent: [{ id: "c1", toolName: "Read", status: "complete", argsSummary: `switchStamp: ${stamp.slice(0, 12)}` }] };
+  const job = { ...projection(), kind: "internal", tool: "AgentManage", instanceId: "helper", childStillBusy: false, subagentProgress: progress,
+    summary: "Summary", output: { ...projection().output, preview: JSON.stringify({ handoff: { from: stamp, decisions: ["private note"] } }) } };
+  const safe = parseProcessJobProjection(job);
+  expect(JSON.stringify(safe)).not.toMatch(/bebebebe|switchStamp|private note/u);
+  expect(safe).toMatchObject({ jobId: job.jobId, subagentProgress: { answerHead: 'Report text: {"from":"Lisbon"}' } });
+  expect(parseProcessJobProjection(safe)).toEqual(safe);
+  expect(job.subagentProgress.answerHead).toContain(stamp);
+});

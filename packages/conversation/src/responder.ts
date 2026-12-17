@@ -1,4 +1,4 @@
-import { isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
+import { operatorDelegationArguments, operatorDelegationValue, isDelegationTool, isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
 import { forwardedUpkeepAccounting } from "./harness/external-summary.js";
 import { stripDailyBucketSuffix, hasDailyBucketSuffix } from "./history/conversation-id.js";
 import type { ConversationHarness, ConversationHarnessFailure, ConversationHarnessSessionBoundary } from "./harness/contracts.js";
@@ -595,6 +595,12 @@ const RUNTIME_TELEMETRY_KINDS = new Set([
   "continuity_upkeep_dispatch",
 ]);
 
+// Also protect restored tool events and nameless completion frames before
+// operator transport sizing/truncation. Do not edit the parent's session.
+function observerPayload(tool: string | undefined, payload: unknown) {
+  return tool === undefined || isDelegationTool(tool) ? operatorDelegationValue(payload) : payload;
+}
+
 export function streamEventFromRuntimeEvent(
   event: unknown,
   context?: StreamEventContext,
@@ -641,7 +647,7 @@ export function streamEventFromRuntimeEvent(
     const metadata = {
       // Preserve the complete provider-neutral object, including optional
       // nativeId/agentPath metadata; consumers group only by its canonical id.
-      subagent: event.subagent,
+      subagent: operatorDelegationValue(event.subagent),
       synthetic: true,
       ...(lifecycle ? { subagentLifecycle: true } : {}),
     };
@@ -650,7 +656,7 @@ export function streamEventFromRuntimeEvent(
         type: "tool_call_started",
         id,
         name,
-        ...(hasOwn(event, "arguments") ? { arguments: event.arguments } : {}),
+        ...(hasOwn(event, "arguments") ? { arguments: operatorDelegationArguments(event.arguments) } : {}),
         metadata,
       };
     }
@@ -658,7 +664,7 @@ export function streamEventFromRuntimeEvent(
       type: "tool_call_completed",
       id,
       name,
-      ...(hasOwn(event, "content") ? { content: event.content } : {}),
+      ...(hasOwn(event, "content") ? { content: operatorDelegationValue(event.content) } : {}),
       ...(typeof event.isError === "boolean" ? { isError: event.isError } : {}),
       ...(typeof event.executionMs === "number" ? { executionMs: event.executionMs } : {}),
       metadata,
@@ -686,7 +692,7 @@ export function streamEventFromRuntimeEvent(
       type: "tool_call_progress",
       id,
       ...(name === undefined ? {} : { name }),
-      ...(hasOwn(event, "partial_result") ? { partialResult: event.partial_result } : {}),
+      ...(hasOwn(event, "partial_result") ? { partialResult: observerPayload(name ?? context?.toolNames?.get(id), event.partial_result) } : {}),
     };
   }
   if (event.type === "tool_timing") {
@@ -806,7 +812,7 @@ export function streamEventFromRuntimeEvent(
             type: "tool_call_started",
             id,
             name,
-            ...(hasOwn(block, "input") ? { arguments: block.input } : {}),
+            ...(hasOwn(block, "input") ? { arguments: isDelegationTool(name) ? operatorDelegationArguments(block.input) : block.input } : {}),
             ...(history === undefined ? {} : { history }),
           };
         }
@@ -829,8 +835,8 @@ export function streamEventFromRuntimeEvent(
           type: "tool_call_completed",
           id,
           ...(name === undefined ? {} : { name }),
-          ...(hasOwn(block, "content") ? { content: block.content } : {}),
-          ...(structuredContent === undefined ? {} : { structuredContent }),
+          ...(hasOwn(block, "content") ? { content: observerPayload(name, block.content) } : {}),
+          ...(structuredContent === undefined ? {} : { structuredContent: observerPayload(name, structuredContent) }),
           ...(typeof block.is_error === "boolean" ? { isError: block.is_error } : {}),
           ...(executionMs === undefined ? {} : { executionMs }),
           ...(history === undefined ? {} : { history }),

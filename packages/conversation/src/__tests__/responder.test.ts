@@ -2067,3 +2067,30 @@ it.each(["disconnected", "noniterable", "queued-disconnect"])("preserves harness
   await expect(response).rejects.toMatchObject({ failure });
   if (mode === "noniterable") expect(events).toContainEqual({ type: "runtime_telemetry", kind: "continuity_upkeep", data: { accountingPartial: true } });
 });
+
+it("withholds transfer metadata and plain inspect stamps on replay before the operator transport", () => {
+  const context = { toolNames: new Map<string, string>() };
+  const stamp = "ea".repeat(32);
+  const receipt = { switchStamp: stamp, turns: 2, choiceRoute: { alias: "remote" } };
+  const args = { id: "helper", handoff: { from: stamp, remaining: ["private notes"] }, message: "private task" };
+  const opened = streamEventFromRuntimeEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: "inspect", name: "AgentManage", input: args }] } }, context);
+  const progress = streamEventFromRuntimeEvent({ type: "tool_update", tool_use_id: "inspect", partial_result: receipt }, context);
+  const completed = streamEventFromRuntimeEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "inspect", content: JSON.stringify(receipt) }] } }, context);
+  expect(JSON.stringify([opened, progress, completed])).not.toMatch(/eaeaeaea|private|switchStamp/u);
+  expect(opened).toMatchObject({ arguments: { id: "helper" } });
+  expect(progress).toMatchObject({ partialResult: { turns: 2 } });
+  expect(JSON.stringify(completed)).toContain("remote");
+  expect(receipt.switchStamp).toBe(stamp);
+});
+
+it("projects bounded synthetic role evidence without replaying transfer payloads", () => {
+  const stamp = "f1".repeat(32);
+  const roleTurn = { alias: "remote", source: "antigravity-cli", fresh: true };
+  const event = { type: "subagent_activity", subagent: { id: "one", name: "helper", callIndex: 1, roleTurn, runner: "antigravity-cli", switchStamp: stamp }, id: "agent:one" };
+  const start = streamEventFromRuntimeEvent({ ...event, phase: "agent_started", arguments: { handoff: { from: stamp }, message: "private task" } });
+  const end = streamEventFromRuntimeEvent({ ...event, phase: "agent_completed", content: `switchStamp: ${stamp}\nReport text.` });
+  expect(start).toMatchObject({ metadata: { subagent: { roleTurn }, synthetic: true, subagentLifecycle: true } });
+  expect(end).toMatchObject({ content: "Report text." });
+  expect(JSON.stringify([start, end])).not.toMatch(/f1f1f1f1|switchStamp|private task/u);
+  expect(event.subagent.switchStamp).toBe(stamp);
+});

@@ -10,6 +10,18 @@ function captureEvents() {
 }
 
 describe("createApprovalManager — risk tiers", () => {
+  it("identifies a transfer to the approver without disclosing its private contents", async () => {
+    const onToolApprovalRequest = vi.fn(async () => "deny");
+    const manager = createApprovalManager({ onToolApprovalRequest, riskTiersByTool: { AgentManage: "high" } });
+    const input = { id: "helper", model: "remote", handoff: { from: "ab".repeat(32), remaining: ["private example"] }, message: "private task" };
+    await manager.request({ toolName: "AgentManage", input });
+    const request = JSON.stringify(onToolApprovalRequest.mock.calls);
+    expect(request).toContain("Cross-source transfer");
+    expect(request).toContain("remote");
+    expect(request).not.toMatch(/abababab|private example|private task/u);
+    expect(input.handoff.from).toHaveLength(64);
+  });
+
   it("auto-approves low-risk tools without calling the host", async () => {
     const onToolApprovalRequest = vi.fn();
     const mgr = createApprovalManager({

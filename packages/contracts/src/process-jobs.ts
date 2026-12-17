@@ -1,4 +1,4 @@
-import { isSubagentRoleTurn, type SubagentRoleTurn } from "./subagent-presentation.js";
+import { isDelegationTool, isSubagentRoleTurn, operatorDelegationText, type SubagentRoleTurn } from "./subagent-presentation.js";
 import { AGENT_LIVE_INPUT_MAX_MESSAGES } from "./request.js";
 
 /** Durable lifecycle states shared by process-job hosts and operator clients. */
@@ -450,6 +450,27 @@ const PROJECTION_KEYS = [
   "lastError",
 ] as const;
 
+/** Filter only presentation fields of a validated job. In particular do not
+ * rewrite job ids, owner identity, paths, lifecycle or usage on old records. */
+export function operatorSubagentJob(job: ProcessJobProjection): ProcessJobProjection {
+  if (job.kind !== "internal" || !isDelegationTool(job.tool)) return job;
+  const progress = job.subagentProgress;
+  const summary = operatorDelegationText(job.summary);
+  const preview = operatorDelegationText(job.output.preview);
+  const answerHead = progress?.answerHead === undefined ? undefined : operatorDelegationText(progress.answerHead);
+  const label = progress?.label === undefined ? undefined : operatorDelegationText(progress.label);
+  const recent = progress?.recent.map((call) => {
+    if (call.argsSummary === undefined) return call;
+    const argsSummary = operatorDelegationText(call.argsSummary);
+    return argsSummary === call.argsSummary ? call : { ...call, argsSummary };
+  });
+  if (summary === job.summary && preview === job.output.preview && answerHead === progress?.answerHead && label === progress?.label
+    && !recent?.some((call, index) => call !== progress!.recent[index])) return job;
+  return { ...job, summary, output: { ...job.output, preview },
+    ...(progress && recent ? { subagentProgress: { ...progress, recent,
+      ...(label === undefined ? {} : { label }), ...(answerHead === undefined ? {} : { answerHead }) } } : {}) };
+}
+
 /** Strictly parse one projection, rejecting unknown keys at every depth. */
 export function parseProcessJobProjection(value: unknown): ProcessJobProjection {
   if (!isRecord(value) || !hasExactlyKeys(value, [...PROJECTION_KEYS, ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "subagentProgress", "peerQuestion", "steerSettlements"].filter((key) => Object.prototype.hasOwnProperty.call(value, key))])) {
@@ -485,7 +506,7 @@ export function parseProcessJobProjection(value: unknown): ProcessJobProjection 
     || value.output.stdoutBytes + value.output.stderrBytes > value.limits.maxOutputBytes) {
     throw invalid("output limits");
   }
-  const parsed = value as unknown as ProcessJobProjection;
+  const parsed = operatorSubagentJob(value as unknown as ProcessJobProjection);
   return parsed.lastError === null
     || parsed.lastError.message === PROCESS_JOB_PUBLIC_ERROR_MESSAGES[parsed.lastError.code]
     ? parsed

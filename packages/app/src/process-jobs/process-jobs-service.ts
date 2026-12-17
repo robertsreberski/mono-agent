@@ -28,7 +28,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   AGENT_LIVE_INPUT_MAX_MESSAGES,
-  isSubagentRoleTurn, type SubagentRoleTurn,
+  isSubagentRoleTurn, operatorSubagentJob, type SubagentRoleTurn,
   processJobPublicError,
   type AgentLiveInputOffer,
   type AgentLiveInputSettlement,
@@ -482,6 +482,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   }
 
   private withRoleTurn(record: DurableProcessJobRecord, projection: ProcessJobProjection): ProcessJobProjection {
+    projection = operatorSubagentJob(projection);
     const evidence = this.roleTurns.get(record.jobId);
     if (projection.kind !== "internal" || !projection.subagentProgress || !evidence?.turn || !record.subagentOwnership
       || evidence.turn.source !== (projection.subagentProgress.runner ?? "native")
@@ -674,7 +675,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   private async cancelOwned(jobId: string, stopIdentity?: SubagentOwnerIdentity): Promise<ProcessJobProjection> {
     const overlay = this.completionOverlays.get(jobId);
     if (overlay !== undefined && !stopIdentity) {
-      if (overlay.state === "cancelled") return structuredClone(overlay);
+      if (overlay.state === "cancelled") return structuredClone(operatorSubagentJob(overlay));
       throw new ProcessJobServiceError("process_job_conflict", `Process job is already ${overlay.state}.`);
     }
     return await this.withLock(async () => {

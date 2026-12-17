@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
-import { isProcessJobSubagentRoute, normalizeProcessJobSubagentUsage, type ProcessJobSubagentProgress } from "@mono-agent/contracts";
+import { operatorDelegationText, isProcessJobSubagentRoute, normalizeProcessJobSubagentUsage, type ProcessJobSubagentProgress } from "@mono-agent/contracts";
 import type { InstanceUsage } from "../subagents/types.js";
 import { redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
@@ -219,7 +219,7 @@ export class SubagentJobProgress {
   }
 
   private safe(value: string, bytes: number, multiline = false): string {
-    const scan = value.slice(0, 16_384);
+    const scan = operatorDelegationText(value).slice(0, 16_384);
     const redacted = redactProcessOutputLine(redactProcessOutput(scan, this.secrets, scan.length < value.length), this.secrets);
     return utf8Head(multiline ? redacted : redactSecrets(redacted, { fallback: "[redacted]", maxChars: bytes }), bytes);
   }

@@ -25,6 +25,7 @@
 // Anything else is treated as `tier === "high" ? deny : approve`.
 
 import { randomUUID } from "node:crypto";
+import { isDelegationTool, operatorDelegationValue } from "@mono-agent/contracts";
 
 const APPROVAL_DECISIONS = Object.freeze(["approve", "deny", "always"]);
 const RISK_TIERS = Object.freeze(["low", "medium", "high"]);
@@ -110,7 +111,10 @@ export function createApprovalManager({
       return { decision: "approve", reason: "no_host_callback_medium_auto_approve", requestId, riskTier: tier };
     }
 
-    const argumentsSummary = redactSecrets(stringifyShort(toolCall.input || toolCall.arguments || {}));
+    const input = toolCall.input || toolCall.arguments || {};
+    const transfer = toolName === "AgentManage" && typeof input === "object" && Object.hasOwn(input, "handoff");
+    const summary = stringifyShort(isDelegationTool(toolName) ? operatorDelegationValue(input) : input);
+    const argumentsSummary = redactSecrets(transfer ? `Cross-source transfer (task and handoff withheld): ${summary}` : summary);
     const payload = {
       requestId,
       toolName,

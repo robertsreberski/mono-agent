@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { ProcessJobProjection } from "@mono-agent/contracts";
+import { operatorDelegationText, type ProcessJobProjection } from "@mono-agent/contracts";
 import { redactProcessOutput as redactOutput } from "./process-output-redaction.js";
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
 import type { SubagentSalvage } from "../subagents/subagent-salvage.js";
@@ -21,8 +21,9 @@ export function processJobSummary(
   if (typeof request.description !== "string" || request.description.trim().length === 0) {
     return fallback;
   }
-  let description = request.description.slice(0, PROCESS_JOB_DESCRIPTION_SCAN_CHARS);
-  const truncatedAtEnd = request.description.length > PROCESS_JOB_DESCRIPTION_SCAN_CHARS;
+  const label = isInternal(request) ? operatorDelegationText(request.description) : request.description;
+  let description = label.slice(0, PROCESS_JOB_DESCRIPTION_SCAN_CHARS);
+  const truncatedAtEnd = label.length > PROCESS_JOB_DESCRIPTION_SCAN_CHARS;
   const resolvedWorkspace = resolve(workspace);
   if (resolvedWorkspace !== "/") description = description.replaceAll(resolvedWorkspace, "<workspace>");
   const home = homedir();

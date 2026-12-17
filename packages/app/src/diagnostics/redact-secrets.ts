@@ -1,3 +1,5 @@
+import { operatorDelegationText } from "@mono-agent/contracts";
+
 interface RedactSecretsOptions {
   readonly fallback: string;
   readonly secrets?: Iterable<string>;
@@ -23,7 +25,7 @@ export function redactSecrets(value: unknown, options: RedactSecretsOptions): st
     throw new Error("Secret-redaction maxChars must be a safe integer of at least 2.");
   }
 
-  let message = diagnosticMessage(value, options.fallback);
+  let message = operatorDelegationText(diagnosticMessage(value, options.fallback));
 
   const secrets = new Set<string>();
   for (const secret of options.secrets ?? []) {

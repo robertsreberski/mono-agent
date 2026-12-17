@@ -194,6 +194,30 @@ describe("createStreamSubscriber — exact context snapshots", () => {
 });
 
 describe("createStreamSubscriber — tool lifecycle + timing", () => {
+  it("keeps model-only stamps and transfer data out of raw events, updates and history before truncation", async () => {
+    const stamp = "fa".repeat(32);
+    const persisted: RuntimeToolLifecycleEvent[] = [];
+    const { emitted, handler, flush } = driver({ toolLifecycleSink: async (event) => {
+      persisted.push(event);
+      return { persistence: "persisted", recordId: event.phase, sequence: persisted.length };
+    } });
+    const call = { toolName: "AgentManage", toolCallId: "inspect" };
+    const args = { id: "helper", message: "private task", handoff: { from: stamp, decisions: ["private decision"] } };
+    handler({ type: "tool_execution_start", ...call, args });
+    handler({ type: "tool_execution_update", ...call, args, partialResult: { switchStamp: stamp } });
+    const result = { content: [{ type: "text", text: `switchStamp: ${stamp}\nFictional receipt` }], details: {
+      recovery: { switchStamp: stamp }, subagent: { switchStamp: stamp }, long: "x".repeat(8192),
+    } };
+    handler({ type: "tool_execution_end", ...call, result, isError: false });
+    await flush();
+    expect(persisted).toHaveLength(2);
+    expect(JSON.stringify([emitted, persisted])).not.toMatch(/fafafafa|switchStamp|private task|private decision/u);
+    expect(JSON.stringify(persisted)).toContain("Fictional receipt");
+    expect(args.handoff.from).toBe(stamp);
+    expect(result.content[0]!.text).toContain(stamp);
+    expect(result.details.recovery.switchStamp).toBe(stamp);
+  });
+
   it("keeps a fast sequential tool ordered behind a slow lifecycle sink", async () => {
     let releaseInvocation: () => void;
     const invocationReleased = new Promise<void>((resolvePromise) => { releaseInvocation = resolvePromise; });
