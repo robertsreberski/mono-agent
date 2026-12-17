@@ -6663,6 +6663,35 @@ describe("transcript shaping", () => {
   const bigResult = "R".repeat(20 * 1_024);
   const bigArgs = { command: `echo ${"A".repeat(20 * 1_024)}` };
 
+  it("filters generic inspect, transfer and receipt metadata before previews, streaming storage and full-body repairs", async () => {
+    const stamp = "b7".repeat(32);
+    const transfer = { from: stamp, decisions: ["private decision"], remaining: ["private step"] };
+    const contents = { switchStamp: stamp, turns: 3, choiceRoute: { alias: "local" }, report: bigResult };
+    const service = await createService({ fetchImpl: operatorFetch({ turns: () => [
+      { type: "tool_call_started", id: "inspect", name: "AgentManage", arguments: { id: "helper", inspect: true } },
+      { type: "tool_call_progress", id: "inspect", partialResult: contents },
+      { type: "tool_call_completed", id: "inspect", name: "AgentManage", content: JSON.stringify(contents), structuredContent: { recovery: contents } },
+      { type: "tool_call_started", id: "transfer", name: "AgentManage", arguments: { id: "helper", handoff: transfer, message: "private task", description: bigResult } },
+      { type: "tool_call_completed", id: "transfer", name: "AgentManage", content: `switchStamp: ${stamp}\nReport ${bigResult}` },
+    ].map((event) => JSON.stringify({ kind: "event", event })).concat(JSON.stringify({ kind: "finish", finalText: "answer" }), "").join("\n") }) });
+    try {
+      const thread = service.createThread("agent-one");
+      await service.startTurn(thread.id, { text: "prompt" });
+      await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
+      const message = service.thread(thread.id).messages.at(-1)!;
+      const inspect = service.toolCallPart(thread.id, message.id, "inspect");
+      const transferResult = service.toolCallPart(thread.id, message.id, "transfer");
+      const all = [message, service.store.getMessage(message.id), service.message(thread.id, message.id, { full: true }), inspect, transferResult];
+      expect(JSON.stringify(all)).not.toMatch(/b7b7b7b7|switchStamp|private decision|private step|private task/u);
+      expect(inspect).toMatchObject({ result: expect.stringContaining("local"), structuredResult: { recovery: { turns: 3, report: bigResult } } });
+      expect(transferResult).toMatchObject({ args: { id: "helper", description: bigResult }, result: `Report ${bigResult}` });
+      for (const part of message.parts) if (part.type === "tool-call") {
+        expect(part.resultTruncated).toBe(true);
+        expect(service.toolCallPart(thread.id, message.id, part.toolCallId)).toMatchObject({ resultDigest: part.resultDigest });
+      }
+    } finally { await service.stop(); }
+  });
+
   it("previews a large tool payload, exempts AskUser, and serves the full body by id", async () => {
     const service = await createService({
       fetchImpl: operatorFetch({

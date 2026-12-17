@@ -1,4 +1,4 @@
-import { parseSettingsV2Edit, parseSettingsV2Preview } from "../agent-settings-v2.js";
+import { parseSettingsV2Edit, parseSettingsV2Preview, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated } from "../agent-settings-v2.js";
 import { parseSettingsV2PreviewInput, parseSettingsV2RestartResult } from "../agent-settings-v2.js";
 import { expect, it, vi } from "vitest";
 import { startTuiAdapter } from "../index.js";
@@ -53,6 +53,18 @@ it("keeps the v1 compound count closed while v2 supports composed larger reviews
   expect(() => parseAgentSettingsSaveAndRestartResult(response)).toThrow();
   expect(parseSettingsV2RestartResult({ ...response, version: 2 }).save.changeCount).toBe(AGENT_SETTINGS_FIELD_IDS.length + 1);
   expect(() => parseSettingsV2PreviewInput({ ...base, version: 2, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ cells: { command: "/fictional/not-admitted" } }] }] } })).toThrow();
+});
+
+
+it("accepts an Antigravity model's efforts only as distinct known efforts mapped to distinct exact IDs", () => {
+  const row = (antigravityEfforts: unknown) => parseSettingsV2Edit({ kind: "rows", field: "subagents.models",
+    rows: [{ cells: { name: "nova", model: "@antigravity-cli", antigravityModel: "example-nova", antigravityEfforts } }] });
+  expect(row(["low=example-nova-low", "high=example-nova-high"])).toMatchObject({ rows: [{ cells: { antigravityEfforts: ["low=example-nova-low", "high=example-nova-high"] } }] });
+  for (const bad of [[], ["low"], ["=example-nova-low"], ["low="], ["ultra=example-nova-low"], ["low=example nova"], ["low=example-nova-low=x"],
+    ["low=example-nova-low", "low=example-nova-high"], ["low=example-nova-low", "high=example-nova-low"], "low=example-nova-low", [7]]) {
+    expect(() => row(bad)).toThrow();
+  }  // No shared default mark: each profile picks its own default model.
+  expect(() => parseSettingsV2Edit({ kind: "rows", field: "subagents.models", rows: [{ cells: { name: "nova", model: "@antigravity-cli", antigravityModel: "example-nova", default: true } }] })).toThrow();
 });
 
 
@@ -536,4 +548,24 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation"] }));
   await call("preview", "", true, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }));
+  // Antigravity CLI profile cells are their own capability, read and reviewed only under their header.
+  const antigravity = async (route: string, group: string, body?: unknown) => {
+    const req = { params: { group }, body, get: (name: string) => name === SETTINGS_V2_ANTIGRAVITY_HEADER ? "2" : name === header ? "1" : undefined };
+    const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
+    await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
+    return res;
+  };
+  expect((await antigravity(":group", "delegation")).vary).toHaveBeenCalledWith(SETTINGS_V2_ANTIGRAVITY_HEADER);
+  expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true, antigravity: true });
+  await antigravity("preview", "", { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }), { antigravity: true });
+  expect(settingsV2AntigravityNegotiated("1")).toBe(false);
+  expect(settingsV2AntigravityNegotiated("2")).toBe(true);
+  // Model discovery is an explicit, negotiated POST only.
+  expect(handlers.get("/v2/agent-settings/antigravity-models")).toBeDefined();
+
+  const delegation = await read("delegation");
+  expect(parseSettingsV2Snapshot({ ...delegation, antigravity: true }).antigravity).toBe(true);
+  expect(() => parseSettingsV2Snapshot({ ...delegation, antigravity: false })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...helpersSnapshot, antigravity: true })).toThrow();
 });

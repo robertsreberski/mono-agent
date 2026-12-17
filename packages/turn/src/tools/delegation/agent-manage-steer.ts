@@ -52,6 +52,8 @@ export async function steerSubagent(subagents: import("../../contracts/runtime.j
       }
       if (admissionSignal.aborted || Date.now() >= deadlineAt) return error("subagent_steer_unavailable");
       jobId = record.activeTurn.token;
+      if (record.pendingChoiceRoute?.source === "antigravity-cli") return receipt({ instanceId: params.id, jobId, offerId,
+        status: "unsupported", delivery: "unsupported", applied: false });
       const proof = await controller.steer!({ instanceId: record.id, instanceIncarnation: record.incarnation, turnToken: jobId }, params.steer!, {
         offerId, deadlineAt, signal: admissionSignal, onOffered: () => { offered = true; },
       });

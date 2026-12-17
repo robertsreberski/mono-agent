@@ -9,7 +9,7 @@ import {
 
 import { parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2Preview, parseSettingsV2SaveInput, parseSettingsV2Saved,
   parseSettingsV2RestartInput, parseSettingsV2RestartResult, parseSettingsV2Snapshot, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES,
-  SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_HELPERS_HEADER, settingsV2HelpersNegotiated, SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, settingsV2EndpointsScope, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Service,
+  SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_HELPERS_HEADER, settingsV2HelpersNegotiated, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated, parseSettingsV2AntigravityModelsInput, parseSettingsV2AntigravityModels, SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, settingsV2EndpointsScope, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Service,
 } from "../agent-settings-v2.js";
 
 export function registerAgentSettingsRoutes(app: Express, basePath: string, service?: AgentSettingsService): void {
@@ -94,8 +94,9 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
       fail(res, new AgentSettingsError("agent_settings_invalid"));
     } else next();
   });
-  const handle = (operation: "read" | "preview" | "save" | "save-and-restart") => async (req: Request, res: Response) => {
-    if (service === undefined || !service.groups.length || (operation === "save-and-restart" && !service.saveAndRestart)) {
+  const handle = (operation: "read" | "preview" | "save" | "save-and-restart" | "antigravity-models") => async (req: Request, res: Response) => {
+    if (service === undefined || !service.groups.length || (operation === "save-and-restart" && !service.saveAndRestart)
+      || (operation === "antigravity-models" && (!service.antigravityModels || !settingsV2AntigravityNegotiated(req.get(SETTINGS_V2_ANTIGRAVITY_HEADER))))) {
       fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
     }
     const reportWatchdog = req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
@@ -106,8 +107,10 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
     const folders = req.get(SETTINGS_V2_TRIGGER_FOLDERS_HEADER) === "1";
     // Helpers also changes what an earlier reader may see of profiles, so it is passed to reads.
     const helpers = settingsV2HelpersNegotiated(req.get(SETTINGS_V2_HELPERS_HEADER));
+    // Antigravity CLI profile cells likewise reach only callers that negotiated them.
+    const antigravity = settingsV2AntigravityNegotiated(req.get(SETTINGS_V2_ANTIGRAVITY_HEADER));
     const hidden = (group: string) => group === "cron" && !cron || group === "webhook-endpoints" && !endpoints || group === "trigger-folders" && !folders || group === "helpers" && !helpers;
-    if (operation === "read" || operation === "preview") { res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); res.vary(SETTINGS_V2_TRIGGER_FOLDERS_HEADER); res.vary(SETTINGS_V2_HELPERS_HEADER); }
+    if (operation === "read" || operation === "preview") { res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); res.vary(SETTINGS_V2_TRIGGER_FOLDERS_HEADER); res.vary(SETTINGS_V2_HELPERS_HEADER); res.vary(SETTINGS_V2_ANTIGRAVITY_HEADER); }
     const abort = new AbortController();
     const closed = () => abort.abort();
     let run;
@@ -115,7 +118,7 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
       if (operation === "read") {
         const group = parseSettingsV2Group(req.params.group);
         if (!service.groups.includes(group) || hidden(group)) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
-        run = () => service.read(group, { helpers }).then(parseSettingsV2Snapshot).then((view) => settingsV2WatchdogView(view, reportWatchdog));
+        run = () => service.read(group, { helpers, ...(antigravity ? { antigravity } : {}) }).then(parseSettingsV2Snapshot).then((view) => settingsV2WatchdogView(view, reportWatchdog));
       } else if (operation === "preview") {
         const parsed = parseSettingsV2PreviewInput(req.body);
         const input = parsed.groups === undefined ? parsed : { ...parsed, groups: settingsV2EndpointsScope(settingsV2CronScope(parsed.groups, cron), endpoints).filter((group) => (folders || group !== "trigger-folders") && (helpers || group !== "helpers")) };
@@ -125,7 +128,11 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
             || intent.kind === "subagents-enable" && !(service.groups.includes("delegation") && service.groups.includes("tools"))) {
           fail(res, new AgentSettingsError("agent_settings_unsupported")); return;
         }
-        run = () => service.preview(input).then(parseSettingsV2Preview).then((view) => settingsV2WatchdogView(view, reportWatchdog));
+        run = () => (antigravity ? service.preview(input, { antigravity }) : service.preview(input)).then(parseSettingsV2Preview).then((view) => settingsV2WatchdogView(view, reportWatchdog));
+      } else if (operation === "antigravity-models") {
+        // Explicit operator action: the agent runs its own trusted agy with a fixed argument, never a caller-chosen one.
+        const input = parseSettingsV2AntigravityModelsInput(req.body);
+        run = () => service.antigravityModels!(input).then(parseSettingsV2AntigravityModels);
       } else if (operation === "save") {
         const input = parseSettingsV2SaveInput(req.body);
         run = () => service.save(input).then(parseSettingsV2Saved);
@@ -152,7 +159,7 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
     res.json({ version: 2, saveAndRestart: true });
   });
   app.get(`${path}/:group`, handle("read"));
-  for (const operation of ["preview", "save", "save-and-restart"] as const) app.post(`${path}/${operation}`, (req: Request, res: Response, next: NextFunction) => {
+  for (const operation of ["preview", "save", "save-and-restart", "antigravity-models"] as const) app.post(`${path}/${operation}`, (req: Request, res: Response, next: NextFunction) => {
     if (!req.is("application/json") || ![undefined, "identity"].includes(req.headers["content-encoding"])) fail(res, new AgentSettingsError("agent_settings_invalid"), 415);
     else next();
   }, express.json({ limit: SETTINGS_V2_REQUEST_BYTES, inflate: false, strict: true, verify: (_req, _res, bytes, encoding) => {

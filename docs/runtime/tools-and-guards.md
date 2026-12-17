@@ -293,7 +293,8 @@ server or unavailable retained route causes an error rather than using stale
 configuration or silently changing the selected model.
 
 `AgentManage({id, message, model, effort})` runs that continuation on a
-different route. The child keeps its durable session and full prior context; the
+different route. On the same source the child keeps its durable session and
+full prior context (see [Switching sources](#switching-sources) for the exception); the
 new route is persisted on the instance, so later continuations inherit it
 without repeating it. `model` takes the same configured choices as `Agent` and
 is offered only when the host configured any; `effort` takes the usual levels.
@@ -326,7 +327,7 @@ table and the in-process, restart-truthful mailbox. A combined call closes only 
 message; busy, cancelled, timed-out, or failed turns keep the instance live.
 Close-only calls do not spend the parent call budget.
 
-Persistent children automatically receive `AskParent({question, options?})`,
+Persistent native children automatically receive `AskParent({question, options?})`,
 unless global or current profile tool policy denies `AskParent`. It is absent
 from parent and stateless runs. The question must be non-empty and at most 2,000
 characters; optional choices contain 2–5 non-empty strings of at most 200
@@ -373,6 +374,344 @@ with `background: true` through the host-owned ProcessJobs lane; see
 [detached persistent children](../tools/background-process-jobs.md#detached-persistent-children). Persistence grants no additional authority. Bare runtime
 hosts without a conversation registry retain stateless `Agent` and reject
 `persist`/`id` if passed directly.
+
+### One role with explicit model choices
+
+A saved role can approve a fixed set of model aliases. Each alias selects its
+own source, either the native runtime or the official Antigravity CLI. No call
+can pick a different source for an alias. Adding another model to
+`subagents.models` never expands such a role. Existing native profiles and
+inline helpers do **not** gain an external route.
+
+```json
+{
+  "subagents": {
+    "enabled": true,
+    "instances": { "enabled": true },
+    "antigravity": { "roots": ["/absolute/worktrees"] },
+    "models": [
+      { "name": "local-review", "model": "openai-codex:gpt-5.5" },
+      { "name": "external-review", "model": "@antigravity-cli",
+        "antigravityModel": "gemini-4-hydrogen",
+        "antigravityEfforts": { "low": "gemini-4-hydrogen-low", "high": "gemini-4-hydrogen-high" } }
+    ],
+    "definitions": [{
+      "name": "reviewer",
+      "description": "Check a proposed change.",
+      "prompt": "Check the change against its requirements. Report evidence and omissions.",
+      "model": "@choices",
+      "modelChoices": ["local-review", "external-review"],
+      "defaultModel": "local-review",
+      "effort": "high",
+      "allowedTools": ["Read", "Glob", "Grep"],
+      "maxTurns": 12,
+      "shareWithAntigravity": true,
+      "antigravityMode": "read-only"
+    }]
+  }
+}
+```
+
+Use the app host and 1–32 different **named** saved choices. `defaultModel`
+is required with more than one. Set `effort` on the profile, not the choice.
+The shared defaults do not select a route here. Do not mix in legacy CLI
+pins, subsets or defaults. Omission on a follow-up keeps the last committed
+alias and effort. A new alias uses its own supported effort, preferring the
+profile effort; a requested effort that cannot be honored fails. Native turns
+require that exact prepared primary route. A refusal or failure never picks
+another source. Only aliases and mappings still approved under the original
+and the current policy qualify.
+
+**Review both permissions and data sharing.** Only native turns use the role's
+native tools, servers and `maxTurns`. Every role allowing a CLI choice needs
+`shareWithAntigravity: true`: Google's agent can receive the shared role
+instructions, tasks, explicit handoffs and working folder contents, with its
+own permissions. This is operator consent for the role, **not** a fresh
+human confirmation for each transfer. Read the [CLI setup and mode
+requirements](#antigravity-cli-profiles), including the exact saved denies
+required for the example. Native providers are not necessarily local.
+Changing models on the **same** source can expose the full conversation and
+tool context to another approved model, including another native provider.
+
+For a mixed role, start in a dedicated project folder already allowed by the
+parent's native access **and** the external folder rules. `workdir` on `Agent`
+selects that folder; it grants no access. Keep the same folder and worktree
+on every turn. A shared `promptPath` must also be in an eligible folder;
+instructions are limited to 64 KiB. Changing permissions, instructions or the
+folder can require closing and starting another instance.
+
+### Switching sources
+
+```js
+Agent({ name: "reviewer", id: "review", persist: true,
+  workdir: "/absolute/worktrees/example", prompt: "Check the new parser." })
+AgentManage({ id: "review", inspect: true })
+// Use the latest eligible switchStamp from the receipt or inspection.
+AgentManage({ id: "review", model: "external-review", effort: "low",
+  message: "Check the boundary cases.", handoff: {
+    from: switchStamp, decisions: ["Empty input must be rejected."],
+    completed: ["Reviewed normal input."], remaining: ["Check the empty case."]
+  } })
+```
+
+Only an explicit different-source alias **between clean, settled turns**
+starts a fresh destination session. Switching back also starts fresh. This
+keeps the logical id, shared folder, instance turn cap and cumulative spend,
+not an earlier transcript. No automatic transfer of answers, tool logs,
+reasoning, recovery evidence or native system context occurs. Files left in
+the shared folder remain visible. Inspect again if the stamp is stale. No
+switch during a pending question, busy turn, uncertain interruption,
+unpublished result or recovery. Don't send a handoff for a same-source call.
+
+Supply a plain, nonblank task (`message`, at most 4,096 UTF-8 bytes) and
+all three lists. Each holds up to eight single-line items of at most 512
+UTF-8 bytes each. `remaining` needs at least one. The serialized `message` and
+`handoff` together are limited to 8,192 bytes. Its stamp is checked locally, not transferred.
+The recipient sees an explicitly unverified parent summary with source,
+alias and logical turn. Never include secrets, private paths, transcripts
+or raw tools. The structural checks cannot recognize all sensitive text.
+The parent tool call and destination session may retain what you submit.
+The parent model needs the switch stamp in eligible receipts and inspections.
+Operator copies of delegation inputs and results omit that stamp and withhold
+the handoff and its task; this is not erasure of the parent session or a
+filter on arbitrary prose. If no safe summary is available, don't switch.
+
+A proven no-input refusal can restore the prior session once the owner
+has drained. A crash during preparation, before the delivery fence, does
+not replace the committed session or consume a turn. If cleanup is
+unconfirmed, the instance remains blocked. After the host
+records that delivery may begin, an uncertain outcome consumes a turn and
+blocks automatic resumption. Never retry a suspected partial action without
+checking the result. Inspect the committed and pending choices separately;
+individual background jobs retain their own selection and reported usage.
+Missing spend is unknown, not free. A native max-turns checkpoint can run
+only in that same generation, under the original deadline and as part of
+the same logical turn. If the first native turn left no resumable session,
+the checkpoint fails rather than replaying the handoff.
+
+**Downgrade:** back up configuration and private state together before
+opting in. Older readers reject `@choices` and can reject the private
+registry even after close: terminal records are retained. Quiesce work and
+use a compatible snapshot of both the registry and job store if rollback
+is necessary. Never strip unknown fields, delete a live owner or replay a
+turn from a backup. Reconcile external effects separately.
+
+### Antigravity CLI profiles
+
+A saved profile whose `model` is `"@antigravity-cli"` runs through the official,
+unmodified [Antigravity CLI](https://antigravity.google/docs/cli/reference)
+(`agy`) over ACP instead of the built-in runtime, through the same
+`Agent` and `AgentManage` tools, instance registry and background jobs. The
+`@` keeps the value apart from every model reference and model choice name,
+and earlier versions refuse the file rather than run the profile natively.
+
+```json
+{
+  "subagents": {
+    "enabled": true,
+    "antigravity": { "command": "/absolute/path/to/agy", "roots": ["/absolute/worktrees"] },
+    "models": [
+      { "name": "hydrogen", "model": "@antigravity-cli", "antigravityModel": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen",
+        "antigravityEfforts": { "low": "gemini-4-hydrogen-low", "medium": "gemini-4-hydrogen-medium", "high": "gemini-4-hydrogen-high" } },
+      { "name": "example", "model": "@antigravity-cli", "antigravityModel": "example-model-1" }
+    ],
+    "definitions": [{
+      "name": "gemini-builder",
+      "description": "Implements a well-specified change in the given folder.",
+      "promptPath": "prompts/gemini-builder.md",
+      "model": "@antigravity-cli",
+      "antigravityMode": "accept-edits",
+      "antigravityDefault": "hydrogen",
+      "effort": "high"
+    }, {
+      "name": "gemini-reader",
+      "description": "Reads a folder and answers questions about it.",
+      "promptPath": "prompts/gemini-reader.md",
+      "model": "@antigravity-cli",
+      "antigravityMode": "read-only",
+      "antigravityChoices": ["hydrogen"],
+      "effort": "low"
+    }]
+  }
+}
+```
+
+**Setup.** Use the official `agy` **1.5.32** on macOS or Linux, installed and
+signed in separately under the service account. Without an absolute
+`subagents.antigravity.command`, the first `agy` on the service `PATH` is
+used. Trust that executable and its installation directory: version negotiation
+is not signature verification. `mono-agent doctor` does not run it.
+
+Every launch, including model discovery, starts with
+`agy acp --disable-telemetry --sandbox --include-default-customizations=false`.
+There is no headless fallback, separate login probe or change to the account's
+telemetry setting. The deprecated saved `enableTelemetry` field does not
+establish server telemetry status; the launch flag is mandatory regardless
+of that value. Disabling server telemetry does **not** prevent the CLI
+from authenticating, sending your task and workspace context for inference,
+retaining its own history or spending quota. mono-agent retains its usual
+local accounting. It never needs a Google token or API key.
+
+**Saved policy.** Before launch and before delivering work, mono-agent reads
+only the CLI's [documented settings](https://antigravity.google/docs/settings/?tab=cli)
+at `~/.gemini/antigravity-cli/settings.json` in that same service `HOME`.
+It must exist, be valid UTF-8 JSON (at most 128 KiB, no duplicate keys), be
+user-owned, regular and single-linked, and be accessible inside any configured
+sandbox. Use a canonical home and user-owned directories without symlinks or
+group/other write access. Settings values are not copied into prompts or
+reports. mono-agent does not edit the file, grant trust or change permissions.
+
+- Use account sign-in, `useG1Credits: false`, `allowNonWorkspaceAccess: false`
+  and `toolPermission: "request-review"` or `"strict"`. Omitting these three
+  settings uses the safe CLI defaults. Strict can prevent even reads. Unknown
+  settings, alternate providers, custom scripts or sandbox proxies, unsandboxed
+  allow rules and ambiguous or changed policy are refused, not reset.
+- `subagents.antigravity.deny` is file-only. Each rule must already appear
+  **exactly** in the CLI's saved `permissions.deny`; mono-agent neither merges
+  lists nor infers coverage from broader rules. Operator command-regex rules
+  cannot be verified. The CLI applies its own
+  [permission ordering](https://antigravity.google/docs/permissions/?tab=cli)
+  (deny before ask before allow), including rules for preapproved tools. These
+  are global settings, not per-run grants. Only use a profile if the service
+  account's existing policy fits it. This check is not a lock against another
+  process modifying the file or an independent audit of CLI enforcement.
+
+**Approved models.** A `subagents.models` row with model `"@antigravity-cli"`
+approves one Antigravity model: a `name`, an `antigravityModel` and an optional
+`label`; at most 32 such rows. A row has no default and no effort: `default`
+on such a row is refused.
+`antigravityModel` is an exact `agy` model ID, used exactly as written, or,
+with `antigravityEfforts`, a model ACP lists at several efforts, each
+mapped to the exact ID that runs it, for example
+`{ "low": "gemini-4-hydrogen-low", "high": "gemini-4-hydrogen-high" }`. That
+mapping is what the model supports, not a setting: the shared choice has no
+effort. They share the name space of built-in model choices but are never
+built-in routes, and a built-in profile can't use them. A profile uses all of
+them, or `antigravityChoices` names a subset. A profile that can use one model
+runs it by default; one that can use several must name its default with
+`antigravityDefault`, never taken from the list order, so approving a second
+model asks each profile that uses all of them to pick one. Its own `effort` is its default effort,
+among those its default model supports (else that model's lowest), so two
+profiles can share one model at different efforts. A profile can instead pin
+one exact `antigravityModel`; without either it runs Antigravity's own default
+model. The earlier `antigravityRates` key is refused: pricing is automatic. In
+Settings → Subagents → Model choices, a choice's model picker offers
+**Antigravity CLI** beside **Native**; choosing it there, or **List models
+from agy** in it, asks the agent to read the available model IDs from a fresh
+ACP session and close it, without a prompt, history listing or selector change.
+It runs with the same startup flags and settings checks (an empty private
+folder, at most 15 seconds and 64 KiB) inside the running agent's effective
+sandbox, including the protection it keeps for earlier background jobs; when
+that boundary is unavailable nothing runs. One listing runs at a time per
+agent and every console asking meanwhile shares it. It runs only on that
+explicit action, never when the page or file is read; the rows
+are untrusted display data, and nothing is approved until you add a model
+and save through Review. A model a profile uses can't be removed.
+
+**Modes.** `antigravityMode` is the operator's alone and never chosen per
+call, from least to most permissive:
+
+| Mode | ACP selection | What it means |
+| --- | --- | --- |
+| `read-only` | `default` plus required saved denies | Requires all six entries `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`, `read_url(*)` before launch. Reads can still need approval. A permission-rule boundary, not OS isolation. |
+| `accept-edits` | `accept-edits` | Workspace edits can proceed. Existing CLI permissions still apply. |
+| `auto` (default) | `auto` | The CLI can approve commands and access outside the selected folder. If Auto isn't offered or isn't confirmed, the task isn't sent. |
+| `skip-permissions` | `default` with `--dangerously-skip-permissions` at launch | High risk, explicitly reviewed operator choice only. Not eligible with operator denies, saved asks or denies, or strict permissions. Never rely on this mode for isolation. |
+
+The host never approves a permission request, saves a permission choice or provides
+ACP filesystem, terminal or MCP access. This cannot intercept actions the CLI
+already permits without asking. `--sandbox` requests the CLI terminal sandbox;
+it does not confine the entire agent or prove terminal containment is available.
+No mode lifts this agent's sandbox, protected folders or blocked tools: a `read-only` profile
+honors agent-wide or shared blocks on `Write`, `Edit`, `Bash`, `Exec`,
+`WebFetch` and `WebSearch` through its deny rules; any other block on a tool
+Antigravity runs itself refuses the profile.
+
+**Model and effort per call.** `Agent` and an `AgentManage` message may name
+an approved model (by choice name) and, as a separate field, an effort
+(`none`, `low`, `medium`, `high`, `xhigh`, `max`), independently or together,
+foreground or detached. Omitted on a new subagent they are the profile's
+default model and effort; omitted on a follow-up they are the instance's last
+model and effort. A model listed at several efforts runs as the exact ID of the
+chosen effort, and only efforts it supports are accepted. An exact ID that
+names its effort (verified: `gemini-4-hydrogen-low`, `-medium`, `-high`,
+`-xhigh`) runs at exactly that effort, so changing only its effort selects an
+approved sibling. Naming the model already running keeps its effort. Another
+model, on a new subagent or a follow-up, starts at the profile's default effort
+when it supports it (an exact ID with no known efforts takes the profile's
+effort as given), else its lowest, never the previous model's effort.
+An unapproved choice, a built-in choice, an unsupported effort or a sibling
+that isn't approved fails before anything runs, and a follow-up stays in the
+same conversation on its new model. A follow-up chooses only among the models
+it started with that the current configuration still approves under the same
+name for the same ID, and only the efforts that still map to the same exact ID:
+a renamed or swapped choice, a revoked current model, or a revoked current
+effort (also when the call names the same model again) fails before the turn
+is admitted, never falling back to another effort, while changing only the
+effort to one still approved runs. The parent may pass `workdir`, an absolute folder
+inside `subagents.antigravity.roots` (default `runtime.workspace`) and, when
+the sandbox is on, inside its writable folders. Antigravity reads its whole
+working folder, so with or without a sandbox the folder may neither be inside
+nor contain the agent's private state: subagent and job stores, artifacts and
+the tool history beside them, provider sessions, the trace registry, memory,
+provider credentials and an existing `.mono-agent` folder or `.env` in the
+agent or workspace folder. With
+the default layout that refuses the workspace itself, so set
+`subagents.antigravity.roots` to project folders. A persistent child keeps the
+folder it started in.
+
+**Launch.** Each turn owns one supervised process group, with the same gate,
+stop and cleanup rules as background commands. Only `PATH`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` are inherited;
+`TERM=dumb` and `NO_COLOR=1` are set. No provider keys, extra roots or parent
+servers are supplied. A required agent sandbox must actually wrap the process;
+the all-network sandbox runner that creates a separate group is refused. No
+host policy is widened to provide network or access to the CLI's private state.
+The folder cannot contain or be inside `~/.gemini`. The built-in runtime's
+tools, skills, MCP servers and `maxTurns` do not transfer to the CLI.
+
+The host negotiates ACP v1, opens the exact session, then sets the listed
+model, its supported thought level when applicable, and the profile mode.
+It checks the returned selectors and updates. Only after these checks (within
+30 seconds) does it send one `session/prompt`, as a single non-command text
+block with an escaped task. Slash-command prompts are refused. Raw protocol,
+reasoning, diagnostic text and tool content are not shown; tool progress uses
+bounded operation kinds and completion or failure status. The host stops
+an exchange exceeding 256 KiB per frame, 16,384 frames, 8 MiB of standard
+output (64 KiB for discovery) or 256 KiB of diagnostics. A large tool result
+can hit these limits even when the answer is small. A stopped exchange is
+not a certified answer; inspect the instance before continuing.
+
+**Continuity.** The owner-only ACP binding pins the instance incarnation,
+working folder identity, settings fingerprint, profile, executable and remote
+session. Each follow-up starts another protected process and uses
+`session/resume` for that ID, with no transcript replay. It never substitutes
+a fresh session, even on failure. Close and recreate instances with earlier
+headless bindings, changed settings or a replaced CLI. Success requires an
+answer, `end_turn`, successful `session/close` and confirmed clean process
+exit. Otherwise the session can require recovery or close. Cancellation is
+best effort within the host's deadline; revocation still stops the owned
+group. Closing an instance retires its local binding, not provider history.
+
+**Unsupported.** AskParent, steering (`unsupported`), a call-time mode,
+authoring with `systemPrompt`, salvage, the max-turns wrap-up, and
+Windows.
+
+**Usage and cost.** The prompt result's `usage` is per turn. It is counted
+once, including on failure, never summed with duplicate `turnUsage` updates
+or context occupancy. Thought tokens are included in output. A last usage
+update without a final total is a known minimum; a killed process may report
+nothing. When cache inclusion cannot be determined, only a lower bound on
+uncached input is counted and total cost stays unknown. No extra inference
+or history query is used to reconstruct missing usage.
+
+An estimate uses the selected exact ID's verified catalog model
+(`gemini-4-hydrogen-low`, `-medium`, `-high` and `-xhigh` price as
+`google:gemini-4-hydrogen`), or an exact unambiguous catalog match. It is not
+a bill or proof of a backend model. Missing rates or usage, request-size tiers
+on a whole-turn aggregate, unreported billable cache writes or inconsistent
+counters keep cost unknown or partial. Reported spend counts in the existing
+foreground, background, instance and analytics totals.
 
 ## Built-in tools
 

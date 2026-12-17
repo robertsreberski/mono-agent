@@ -1,6 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
+import { resolveSubagentChoice, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
+import { pinSubagentChoice, readChoiceInstructions, type ChoicePinRequest } from "../subagents/subagent-choice-authority.js";
 import { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
 import { configProviderOptions } from "./configured-runtime-options.js";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { composeHostTurnEnvelope, formatHostCapabilities, HOST_TURN_CONTEXT_GUIDANCE, renderSkillIndexSection } from "@mono-agent/conversation";
 import type { ConversationHarnessOptions, LiveInputMailbox, SkillIndexSummary } from "@mono-agent/conversation";
@@ -14,9 +18,11 @@ import { COMPUTER_USE_SERVER_NAME, computerUseToolExposure, configuredToolPolicy
 import { BUILTIN_TOOL_NAMES, canonicalToolName, isAllowAllTools } from "../tools/known-tools.js";
 import { attestProcessJobsRootRegistrySnapshot, loadProcessJobsRootRegistryProtection, processJobsProtectionPolicyRoots, type ProcessJobsRootRegistrySnapshot } from "../process-jobs/process-jobs-root-registry.js";
 import { clearSessionsSandboxPolicy, type ClearSessionsRuntimeBoundaryOptions } from "./runtime-option-extensions.js";
+import { agentArtifactDerivedRoots } from "../artifacts/agent-artifact-paths.js";
 import { isReadSkillDenied } from "../skills/skill-registry.js";
 import { createSubagentInstanceRegistry, persistentSubagentsEnabled, subagentInstancesRoot } from "../subagents/subagent-instances.js";
 import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
+import { retireAntigravityBinding, runAntigravityCli } from "../subagents/antigravity-cli.js";
 import type { InstanceRegistryHandle } from "../subagents/types.js";
 import { createHostWebRequestCoordinator } from "../host/web-request-coordinator.js";
 import { webFetchBrowserCommandResolver } from "../request-tools/browser-command.js";
@@ -76,7 +82,7 @@ export function inlineSubagentCeiling(config: MonoAgentConfig): readonly string[
   return ceiling.filter((name) => !denied.has(canonicalToolName(name)));
 }
 
-type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools">;
+type ProfileToolPolicy = Pick<NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number], "allowedTools" | "disallowedTools" | "choicePolicy"> & { readonly antigravity?: unknown };
 
 function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy) {
   return {
@@ -87,12 +93,20 @@ function subagentToolPolicy(config: MonoAgentConfig, profile: ProfileToolPolicy)
 
 /** Operator profiles have their own grants; only the parent's denies carry down. */
 export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileToolPolicy): readonly string[] {
+  // Antigravity runs its own tools; it is reviewed as its own effect, not as built-in grants.
+  if (profile.antigravity !== undefined || (profile.choicePolicy && !profile.choicePolicy.choices.some((entry) => entry.source === "native"))) return [];
   const policy = subagentToolPolicy(config, profile.allowedTools?.length === 0 ? { ...profile, allowedTools: DEFAULT_SUBAGENT_TOOLS } : profile);
   const denied = new Set(policy.disallowedTools.map(canonicalToolName));
   return [...policy.allowedTools.map(canonicalToolName), ...(persistentSubagentsEnabled(config) ? ["AskParent"] : [])].filter((name) => !denied.has(name));
 }
 
 interface SubagentRunRequest {
+  readonly previousChoice?: SubagentChoiceRoute;
+  readonly matchesChoicePrompt?: (text: string) => boolean;
+  readonly choicePin?: SubagentChoicePin;
+  readonly choiceFresh?: boolean;
+  readonly choiceAccess?: unknown;
+  readonly armChoice?: (sessionId?: string) => Promise<void>;
   readonly ownedForegroundProcesses?: OwnedForegroundProcesses;
   /** Host mailbox for parent steering of this detached turn; used only if this route supports live input. */
   readonly liveInput?: LiveInputMailbox;
@@ -101,12 +115,16 @@ interface SubagentRunRequest {
   readonly deadlineAt?: number;
   /** The child's own limits for the model; `deadlineAt` stays the command-ceiling source. */
   readonly turnBudget?: NonNullable<RuntimeRunOptions["turnBudget"]>;
-  readonly instance?: { readonly id: string; readonly sessionId: string; readonly sessionsRoot: string };
+  readonly instance?: { readonly id: string; readonly sessionId: string; readonly sessionsRoot: string; readonly incarnation?: string; readonly turns?: number };
+  readonly workdir?: string;
+  readonly callId?: string;
   readonly model?: RuntimeModelReference;
   readonly effort?: string;
   readonly systemPrompt: string;
   readonly prompt: string;
   readonly definition: {
+    readonly choicePolicy?: SubagentChoicePolicy;
+    readonly selectedRoute?: SubagentChoiceRoute;
     readonly name: string;
     readonly model?: RuntimeModelReference;
     readonly effort?: string;
@@ -114,6 +132,8 @@ interface SubagentRunRequest {
     readonly disallowedTools?: readonly string[];
     readonly mcpServers?: Record<string, unknown>;
     readonly mcpServerNames?: readonly string[];
+    readonly antigravity?: NonNullable<NonNullable<MonoAgentConfig["subagents"]>["definitions"]>[number]["antigravity"];
+    readonly timeoutMs?: number;
   };
   readonly maxTurns: number;
   readonly depth: number;
@@ -153,6 +173,33 @@ function childRuntimeSupportsSkills(
   }
 }
 
+/**
+ * Host state an Antigravity CLI working folder may neither sit in nor contain:
+ * the CLI reads its whole working folder, whether or not a sandbox is on.
+ */
+function antigravityPrivateRoots(config: MonoAgentConfig): string[] {
+  // Configured stores count whether or not they exist yet; the conventional state folder only once it does.
+  // Tool history lives beside the artifact folder, not inside it (agentArtifactDerivedRoots).
+  return [subagentInstancesRoot(config), config.artifacts.dir, agentArtifactDerivedRoots(config.artifacts.dir).history, config.traceability.registryDir,
+    // A workspace apart from the agent folder may hold its own state folder and credentials file.
+    ...existing([resolve(config.runtime.workspace, ".mono-agent"), resolve(config.runtime.workspace, ".env")]),
+    ...(config.runtime.session.root === undefined ? [] : [config.runtime.session.root]),
+    ...(config.memory?.path === undefined ? [] : [config.memory.path]),
+    ...(config.providers?.piAuthPath === undefined ? [] : [config.providers.piAuthPath])];
+}
+
+const existing = (paths: readonly string[]) => paths.filter((path) => existsSync(path));
+
+/** The agent folder's own state and registered process-job stores, attested at each call. */
+export function antigravityHostPrivateRoots(config: MonoAgentConfig, agentRoot: string): () => Promise<readonly string[]> {
+  return async () => {
+    const loaded = await loadProcessJobsRootRegistryProtection(agentRoot, config.runtime.workspace);
+    if (loaded.kind === "failed") throw new Error("Process-job state roots are unavailable.");
+    const current = await attestProcessJobsRootRegistrySnapshot(loaded, config.runtime.workspace);
+    return [...processJobsProtectionPolicyRoots(current), ...existing([resolve(agentRoot, ".mono-agent"), resolve(agentRoot, ".env")])];
+  };
+}
+
 /** Inline prompt, or the contents of promptPath; the loader guarantees exactly one. */
 function resolveSubagentPrompt(definition: { readonly prompt?: string; readonly promptPath?: string }): string {
   if (definition.prompt !== undefined) {
@@ -177,6 +224,8 @@ export function buildSubagentsOptions(
     readonly env?: NodeJS.ProcessEnv;
     readonly baseModel: RuntimeModelReference;
     readonly runtimeForModel?: ConversationHarnessOptions["runtimeForModel"];
+    /** Further host-private roots resolved at each Antigravity CLI launch (registered process-job state). */
+    readonly privateRoots?: () => Promise<readonly string[]>;
   },
   scope?: { conversationId: string; runId: string; instances: InstanceRegistryHandle },
   /**
@@ -199,10 +248,29 @@ export function buildSubagentsOptions(
   const deferredBuiltin = (available: Record<string, unknown>) => parentComputerExposure !== undefined
     && config.tools.computerUse !== undefined && !Object.hasOwn(available, COMPUTER_USE_SERVER_NAME);
   const withoutName = (names: readonly string[] | undefined) => names?.filter((name) => name !== COMPUTER_USE_SERVER_NAME);
-  const definitions = (subagents.definitions ?? []).map((definition) => ({
+  const privateRoots = async () => [...antigravityPrivateRoots(config), ...(await deps.privateRoots?.() ?? [])];
+  // Keep the configured name reserved even if its instructions cannot be
+  // captured. An unavailable role has no admissible snapshot: pinChoice will
+  // refuse it, without breaking composition of the parent or other helpers.
+  const snapshots = new Map<string, ReturnType<typeof readChoiceInstructions>>();
+  for (const role of subagents.definitions ?? []) {
+    if (!role.choicePolicy) continue;
+    try { snapshots.set(role.name, readChoiceInstructions(role)); }
+    catch { /* No path or prompt bytes in diagnostics. */ }
+  }
+  const definitions = (subagents.definitions ?? []).map((definition) => definition.antigravity !== undefined ? {
+    // The operator routed this profile through Antigravity CLI: no built-in tools, servers or turns.
     name: definition.name,
     description: definition.description,
     systemPrompt: resolveSubagentPrompt(definition),
+    antigravity: definition.antigravity,
+    ...(definition.effort === undefined ? {} : { effort: definition.effort }),
+    ...(definition.timeoutMs === undefined ? {} : { timeoutMs: definition.timeoutMs }),
+  } : ({
+    name: definition.name,
+    description: definition.description,
+    systemPrompt: definition.choicePolicy ? snapshots.get(definition.name)?.text ?? "" : resolveSubagentPrompt(definition),
+    ...(definition.choicePolicy ? { choicePolicy: definition.choicePolicy } : {}),
     ...(definition.model === undefined ? {} : { model: definition.model }),
     ...(definition.effort === undefined ? {} : { effort: definition.effort }),
     allowedTools: definition.allowedTools?.length ? definition.allowedTools : [...DEFAULT_SUBAGENT_TOOLS],
@@ -221,192 +289,299 @@ export function buildSubagentsOptions(
   // and a policy that only blocks one of them is not a policy.
   const skillsDeniedGlobally = isReadSkillDenied(config.tools.disallowedTools);
 
+  const pinChoice = async (input: ChoicePinRequest) => {
+    const instructions = snapshots.get(input.name);
+    if (!instructions) throw new Error(`Subagent "${input.name}" instructions are unavailable. Check the prompt, file access, size and links before trying again.`);
+    return await pinSubagentChoice(input, {
+      config, privateRoots, home: (deps.env ?? process.env).HOME, instructions,
+      serverGrant: (role) => {
+        if (!role.mcpServers?.length) return undefined;
+        const available = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
+        return selectMcpServers(available, deferredBuiltin(available) ? withoutName(role.mcpServers) : role.mcpServers, role.name);
+      },
+    });
+  };
   const run = async (request: SubagentRunRequest): Promise<RuntimeResult & { subagentContinuity?: { turnToken: string; state: "retained" | "unknown" | "lost" } }> => {
-    // A profile model must go through `runtimeForModel`: the router overrides
-    // `options.model` per chain entry, so handing a different model to the
-    // shared router is silently ignored and the child would run on the chain
-    // primary instead of the model its profile asked for.
-    const childModel = request.definition.model ?? request.model ?? deps.baseModel;
-    const overrides = modelReferenceKey(childModel) !== modelReferenceKey(deps.baseModel);
-    if (request.instance && overrides && deps.runtimeForModel === undefined) {
-      throw new Error(`Persistent subagent route ${childModel.reference} is unavailable; the retained model was not changed.`);
-    }
-    const runtime = overrides && deps.runtimeForModel !== undefined
-      ? deps.runtimeForModel(childModel)
-      : deps.runtime;
-
-    // The same WebFetch selection as the parent: only for an omitted command.
-    const childBrowserCommandResolver = webFetchBrowserCommandResolver(config.tools.web?.fetch);
-
-    // Whether this child may inherit the parent's skill index. Decided here
-    // because this is the only layer holding all four inputs: the offered
-    // entries, the config's deny list, the profile's, and the child's RESOLVED
-    // route. Undefined means the child runs exactly as it did before — the
-    // prompt is untouched and neither run option is set.
-    const profileDeniesSkills = isReadSkillDenied(request.definition.disallowedTools ?? []);
-    const childSkills = request.skillsRoot !== undefined
-      && (request.skills?.length ?? 0) > 0
-      && !skillsDeniedGlobally
-      && !profileDeniesSkills
-      && childRuntimeSupportsSkills(childModel)
-      ? request.skills
-      : undefined;
-
-    // Appended, not prepended: the parent's own context orders these as
-    // Core -> Identity -> ... -> Skill Index -> user message, and a profile's
-    // systemPrompt IS the child's identity. Putting skills ahead of it is an
-    // order no other surface uses.
-    const childSystemPrompt = childSkills === undefined
-      ? request.systemPrompt
-      : `${request.systemPrompt}\n\n${renderSkillIndexSection(childSkills)}`;
-
-    let subagentQuestion: RuntimeResult["subagentQuestion"];
-    let submitted = false;
-    const currentProfileDenies = subagents.definitions?.find((profile) => profile.name === request.definition.name)?.disallowedTools ?? [];
-    const askParentExposed = Boolean(request.instance) && ![...config.tools.disallowedTools, ...currentProfileDenies, ...(request.definition.disallowedTools ?? [])].includes("AskParent");
-    const askParentController = askParentExposed && scope
-      ? { submit: async (question: NonNullable<RuntimeResult["subagentQuestion"]>): Promise<void> => {
-        if (submitted) throw new Error("AskParent already submitted a question this turn.");
-        submitted = true;
-        try { await scope.instances.markAwaiting(request.instance!.id, question); } catch (error) {
-          submitted = false; // Preserve exclusion while publishing, but permit a retry after rejection.
-          throw error;
-        }
-        subagentQuestion = structuredClone(question);
-      } } : undefined;
-    // Snapshot the command ceiling after child setup/queueing. Detached jobs
-    // retain their job deadline; foreground children reserve settlement time
-    // inside their own timer. Either abort signal can stop a command sooner.
-    const remainingMs = Number.isFinite(request.deadlineAt) ? Math.floor(request.deadlineAt! - Date.now()) : undefined;
-    const settlementMarginMs = remainingMs === undefined || request.detached === true
-      ? 0 : Math.min(15_000, Math.max(1, Math.floor(remainingMs / 10)));
-    const commandTimeoutMs = remainingMs === undefined ? undefined
-      : Math.max(1, Math.min(remainingMs - settlementMarginMs, subagents.commandTimeoutMs ?? 1_800_000));
-    const childCapabilityOptions = {
-      // A child that selects computer-use sees it the way its parent does.
-      toolExposure: { askParent: askParentExposed, persistentSubagents: false, ...computerUseToolExposure(config) },
-      ...(commandTimeoutMs === undefined ? {} : { toolLimits: { bashTimeoutMs: commandTimeoutMs } }),
-      ...(askParentController === undefined ? {} : { askParentController }),
+    // Fix the task and instruction strings before the first asynchronous
+    // check. The same snapshot feeds the native envelope or ACP prompt.
+    if (request.definition.selectedRoute) request = { ...request };
+    const selected = request.definition.selectedRoute;
+    const current = definitions.find((definition) => definition.name === request.definition.name);
+    const policy = current && "choicePolicy" in current ? current.choicePolicy : undefined;
+    const original = request.definition.choicePolicy;
+    let committed = false;
+    const verifyChoice = async () => {
+      if (!selected || !policy || !original || !current || request.systemPrompt !== current.systemPrompt || !request.choicePin
+        || request.choicePin.folder !== request.cwd || typeof request.choiceFresh !== "boolean"
+        || request.systemPrompt !== snapshots.get(current.name)?.text
+        || request.matchesChoicePrompt?.(request.prompt) !== true
+        || request.choiceFresh && (request.instance?.turns ?? 0) > 0 && (!request.previousChoice || request.previousChoice.source === selected.source)
+        || request.instance && (!request.armChoice || !request.turnToken) || request.abortSignal.aborted
+        || request.deadlineAt !== undefined && Date.now() >= request.deadlineAt
+        || !isDeepStrictEqual(selected, resolveSubagentChoice(original, { current: policy, active: request.previousChoice, model: selected.alias, effort: selected.effort }))
+        || request.definition.effort !== selected.effort || request.definition.timeoutMs !== current.timeoutMs
+        || (selected.source === "native" ? request.definition.model?.reference !== selected.target || !!request.definition.antigravity
+          : request.definition.antigravity?.model !== selected.target || request.definition.antigravity.mode !== policy.antigravityMode || !!request.definition.model)) {
+        throw new Error("Subagent role no longer authorizes this turn.");
+      }
+      await pinChoice({ name: current.name, selected, prior: request.choicePin, access: request.choiceAccess });
     };
-    // Informational only: the instance cap is app config the tool cannot see.
-    const budgetOptions = request.turnBudget === undefined ? {} : { turnBudget: {
-      ...request.turnBudget,
-      ...(request.turnBudget.instanceTurn === undefined ? {} : {
-        instanceTurn: { ...request.turnBudget.instanceTurn, max: subagents.instances?.maxTurns ?? 60 } }),
-    } };
-    // A child never reaches further than its parent request: only a foreground
-    // child of an admitted (or non-web configured) parent keeps the built-in
-    // desktop server its profile names. Detached children never inherit it.
-    const exposure = parentComputerExposure?.();
-    const childComputer = exposure === undefined || exposure === "configured" || (exposure === "admitted" && request.detached !== true);
-    const withoutBuiltin = (servers: Record<string, unknown>) => childComputer || config.tools.computerUse === undefined
-      ? servers : Object.fromEntries(Object.entries(servers).filter(([name]) => name !== COMPUTER_USE_SERVER_NAME));
-    let childServers = request.definition.mcpServers ?? {};
-    if (request.instance) {
-      const current = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
-      const names = request.definition.mcpServerNames ?? [];
-      const skipBuiltin = config.tools.computerUse !== undefined && (!childComputer || deferredBuiltin(current));
-      childServers = selectMcpServers(current, skipBuiltin ? withoutName(names) : names, request.definition.name);
+    const refusal = (message: string) => ({ text: "", error: message, subagentNoDelivery: true,
+      ...(request.abortSignal.aborted ? { cancelled: true } : {}) }) as unknown as RuntimeResult;
+    const execute = async () => {
+      if (selected || original || policy) {
+        await verifyChoice();
+        if (selected!.source === "native") {
+          // Reconstruct from the approved current role, never caller tool lists or
+          // retained server material. The pinned digest guards the original grant.
+          const source = subagents.definitions!.find((d) => d.name === current!.name)!;
+          const entry = policy!.choices.find((candidate) => candidate.name === selected!.alias);
+          if (entry?.source !== "native") throw new Error("Unavailable native route.");
+          request = { ...request, definition: { ...request.definition, model: entry.model,
+            allowedTools: source.allowedTools?.length ? source.allowedTools : DEFAULT_SUBAGENT_TOOLS,
+            disallowedTools: [...new Set([...(source.disallowedTools ?? []), ...SUBAGENT_HARD_DENY])],
+            mcpServerNames: source.mcpServers ?? [],
+            mcpServers: current && "mcpServers" in current ? current.mcpServers : {} } };
+        }
+      }
+      // The one branch point: an Antigravity CLI profile runs the official CLI
+      // through the same instance, job and accounting lifecycle.
+      if (request.definition.antigravity !== undefined) {
+        const cli = policy ? { mode: policy.antigravityMode!, choices: policy.choices.flatMap((entry) => entry.source === "antigravity-cli"
+          ? [{ name: entry.name, model: entry.model, ...(entry.efforts ? { efforts: entry.efforts } : {}) }] : []) } : current && "antigravity" in current ? current.antigravity : undefined;
+        committed = true; // Only the ACP transport can certify a refused, unsent exchange.
+        return await runAntigravityCli({ ...request, ...(selected ? { verifyChoice } : {}), definition: { name: request.definition.name, ...(request.definition.effort === undefined ? {} : { effort: request.definition.effort }),
+          ...(request.definition.timeoutMs === undefined ? {} : { timeoutMs: request.definition.timeoutMs }), antigravity: request.definition.antigravity } },
+        { config, current: current === undefined ? undefined : { systemPrompt: current.systemPrompt, ...(current.effort === undefined ? {} : { effort: current.effort }),
+          ...(current.timeoutMs === undefined ? {} : { timeoutMs: current.timeoutMs }), ...(cli ? { antigravity: cli } : {}) },
+        privateRoots, ...(deps.env === undefined ? {} : { env: deps.env }) }) as unknown as RuntimeResult;
+      }
+      // A profile model must go through `runtimeForModel`: the router overrides
+      // `options.model` per chain entry, so handing a different model to the
+      // shared router is silently ignored and the child would run on the chain
+      // primary instead of the model its profile asked for.
+      const childModel = request.definition.model ?? request.model ?? deps.baseModel;
+      const overrides = modelReferenceKey(childModel) !== modelReferenceKey(deps.baseModel);
+      if (request.instance && overrides && deps.runtimeForModel === undefined) {
+        throw new Error(`Persistent subagent route ${childModel.reference} is unavailable; the retained model was not changed.`);
+      }
+      if (selected && !deps.runtimeForModel) return refusal("The selected native model requires primary-only dispatch, which is unavailable.");
+      const runtime = (selected || overrides) && deps.runtimeForModel !== undefined
+        ? deps.runtimeForModel(childModel)
+        : deps.runtime;
+
+      // The same WebFetch selection as the parent: only for an omitted command.
+      const childBrowserCommandResolver = webFetchBrowserCommandResolver(config.tools.web?.fetch);
+
+      // Whether this child may inherit the parent's skill index. Decided here
+      // because this is the only layer holding all four inputs: the offered
+      // entries, the config's deny list, the profile's, and the child's RESOLVED
+      // route. Undefined means the child runs exactly as it did before — the
+      // prompt is untouched and neither run option is set.
+      const profileDeniesSkills = isReadSkillDenied(request.definition.disallowedTools ?? []);
+      const childSkills = request.skillsRoot !== undefined
+        && (request.skills?.length ?? 0) > 0
+        && !skillsDeniedGlobally
+        && !profileDeniesSkills
+        && childRuntimeSupportsSkills(childModel)
+        ? request.skills
+        : undefined;
+
+      // Appended, not prepended: the parent's own context orders these as
+      // Core -> Identity -> ... -> Skill Index -> user message, and a profile's
+      // systemPrompt IS the child's identity. Putting skills ahead of it is an
+      // order no other surface uses.
+      const childSystemPrompt = childSkills === undefined
+        ? request.systemPrompt
+        : `${request.systemPrompt}\n\n${renderSkillIndexSection(childSkills)}`;
+
+      let subagentQuestion: RuntimeResult["subagentQuestion"];
+      let submitted = false;
+      const currentProfileDenies = subagents.definitions?.find((profile) => profile.name === request.definition.name)?.disallowedTools ?? [];
+      const askParentExposed = Boolean(request.instance) && ![...config.tools.disallowedTools, ...currentProfileDenies, ...(request.definition.disallowedTools ?? [])].includes("AskParent");
+      const askParentController = askParentExposed && scope
+        ? { submit: async (question: NonNullable<RuntimeResult["subagentQuestion"]>): Promise<void> => {
+          if (submitted) throw new Error("AskParent already submitted a question this turn.");
+          submitted = true;
+          try {
+            if (selected) await scope.instances.markAwaiting(request.instance!.id, question, request.turnToken);
+            else await scope.instances.markAwaiting(request.instance!.id, question);
+          } catch (error) {
+            submitted = false; // Preserve exclusion while publishing, but permit a retry after rejection.
+            throw error;
+          }
+          subagentQuestion = structuredClone(question);
+        } } : undefined;
+      // Snapshot the command ceiling after child setup/queueing. Detached jobs
+      // retain their job deadline; foreground children reserve settlement time
+      // inside their own timer. Either abort signal can stop a command sooner.
+      const remainingMs = Number.isFinite(request.deadlineAt) ? Math.floor(request.deadlineAt! - Date.now()) : undefined;
+      const settlementMarginMs = remainingMs === undefined || request.detached === true
+        ? 0 : Math.min(15_000, Math.max(1, Math.floor(remainingMs / 10)));
+      const commandTimeoutMs = remainingMs === undefined ? undefined
+        : Math.max(1, Math.min(remainingMs - settlementMarginMs, subagents.commandTimeoutMs ?? 1_800_000));
+      const childCapabilityOptions = {
+        // A child that selects computer-use sees it the way its parent does.
+        toolExposure: { askParent: askParentExposed, persistentSubagents: false, ...computerUseToolExposure(config) },
+        ...(commandTimeoutMs === undefined ? {} : { toolLimits: { bashTimeoutMs: commandTimeoutMs } }),
+        ...(askParentController === undefined ? {} : { askParentController }),
+      };
+      // Informational only: the instance cap is app config the tool cannot see.
+      const budgetOptions = request.turnBudget === undefined ? {} : { turnBudget: {
+        ...request.turnBudget,
+        ...(request.turnBudget.instanceTurn === undefined ? {} : {
+          instanceTurn: { ...request.turnBudget.instanceTurn, max: subagents.instances?.maxTurns ?? 60 } }),
+      } };
+      // A child never reaches further than its parent request: only a foreground
+      // child of an admitted (or non-web configured) parent keeps the built-in
+      // desktop server its profile names. Detached children never inherit it.
+      const exposure = parentComputerExposure?.();
+      const childComputer = exposure === undefined || exposure === "configured" || (exposure === "admitted" && request.detached !== true);
+      const withoutBuiltin = (servers: Record<string, unknown>) => childComputer || config.tools.computerUse === undefined
+        ? servers : Object.fromEntries(Object.entries(servers).filter(([name]) => name !== COMPUTER_USE_SERVER_NAME));
+      let childServers = request.definition.mcpServers ?? {};
+      if (request.instance) {
+        const current = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
+        const names = request.definition.mcpServerNames ?? [];
+        const skipBuiltin = config.tools.computerUse !== undefined && (!childComputer || deferredBuiltin(current));
+        childServers = selectMcpServers(current, skipBuiltin ? withoutName(names) : names, request.definition.name);
+      }
+      // A child that would receive the built-in desktop server, but whose driver
+      // is missing now, refuses visibly instead of running without it.
+      if (childComputer && config.tools.computerUse !== undefined && request.definition.mcpServerNames?.includes(COMPUTER_USE_SERVER_NAME) === true
+        && !Object.hasOwn(childServers, COMPUTER_USE_SERVER_NAME)) {
+        throw new Error(`Subagent "${request.definition.name}" needs computer use, but the cua-driver executable was not found. Install it separately or set tools.computerUse.command.`);
+      }
+      // Each native journal begin needs a distinct id. The optional checkpoint
+      // is a second journal operation in the SAME fenced instance turn. Only
+      // the native descriptor/receipt use this phase-specific id; ownership,
+      // aggregate billing and the returned continuity proof keep the token.
+      const nativeRunId = selected && request.turnToken && request.turnBudget?.phase === "wrap_up"
+        ? `${request.turnToken}:wrap_up` : request.turnToken;
+      const recovery = request.instance && nativeRunId && runtime.recoverSession
+        ? { runId: nativeRunId, revision: 0 } : undefined;
+      // Mirrors the harness's main-conversation gate: an unsupported route must
+      // say so through the mailbox, so a parent steer reports unsupported instead
+      // of waiting on a loop that can never read it.
+      let steeringSupported = false;
+      if (request.liveInput !== undefined) {
+        try { steeringSupported = monoRuntimeSupportsLiveInput(); } catch { steeringSupported = false; }
+        if (!steeringSupported) request.liveInput.markUnsupported();
+      }
+      const system = `${childSystemPrompt}\n\n${HOST_TURN_CONTEXT_GUIDANCE}`;
+      const options = {
+        ...(request.liveInput !== undefined && steeringSupported ? { liveInput: request.liveInput } : {}),
+        ...childCapabilityOptions,
+        ...(recovery ? { sessionRecovery: recovery } : {}),
+        ...(request.instance && nativeRunId ? { sessionTurn: {
+          kind: "instance" as const, ownerKey: request.instance.id, historyBucket: null,
+          turnId: nativeRunId, handleId: request.instance.sessionId, baseRevision: null,
+        } } : {}),
+        ...(config.providers?.piNative?.cacheRetention === undefined ? {} : { cacheRetention: config.providers.piNative.cacheRetention }),
+        ...(config.providers?.piNative?.promptCacheDiagnostics === undefined ? {} : { promptCacheDiagnostics: config.providers.piNative.promptCacheDiagnostics }),
+        ...(commandTimeoutMs === undefined ? {} : { toolLimits: { bashTimeoutMs: commandTimeoutMs } }),
+        ...(askParentController === undefined ? {} : { askParentController }),
+        ...(request.instance === undefined ? {} : {
+          sessionId: request.instance.sessionId,
+          sessionsRoot: request.instance.sessionsRoot,
+          sessionKeepAlive: true,
+          sessionIdleTimeoutMs: subagents.instances?.idleTtlMs ?? 86_400_000,
+          ...(config.runtime.compaction === undefined ? {} : { compaction: config.runtime.compaction }),
+        }),
+        ...configProviderOptions(config, { subagent: true }),
+        model: childModel,
+        ...(config.runtime.context1MModels === undefined ? {} : { context1MModels: config.runtime.context1MModels }),
+        messages: [{ role: "user", content: composeHostTurnEnvelope(formatHostCapabilities({ ...childCapabilityOptions, ...budgetOptions, maxTurns: request.maxTurns }), request.prompt) }],
+        maxTurns: request.maxTurns,
+        ...budgetOptions,
+        ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+        // Monotonic: the child is confined by the same policy as the parent turn.
+        // This runs outside the harness, which is where the policy is normally
+        // attached, so dropping it would leave the child entirely unsandboxed.
+        ...(request.sandboxPolicy === undefined ? {} : { sandboxPolicy: request.sandboxPolicy }),
+        ...(request.sandboxEngine === undefined ? {} : { sandboxEngine: request.sandboxEngine }),
+        ...(request.toolEnvironment === undefined ? {} : { toolEnvironment: request.toolEnvironment }),
+        // Inherited for the same reason as the sandbox policy above: a child runs
+        // outside the harness and builds its OWN web controller, so without these
+        // it gets `searchConfig: undefined` and silently falls back to keyless
+        // search — which rate-limits into a cooldown where every query fails in
+        // milliseconds. The parent keeps working, so the degradation is invisible
+        // until you read the child's activity log.
+        ...(config.tools.web?.search === undefined ? {} : { webSearchConfig: config.tools.web.search }),
+        ...(config.tools.web?.coordination === "host" ? { webRequestCoordinator: createHostWebRequestCoordinator() } : {}),
+        ...(config.tools.web?.fetch === undefined ? {} : { webFetchConfig: config.tools.web.fetch }),
+        ...(childBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: childBrowserCommandResolver }),
+        // Both keys or neither: pi-bridge builds ReadSkill only when it has the
+        // names AND the root, and a half-set pair fails by silently omitting the
+        // tool rather than erroring.
+        ...(childSkills === undefined
+          ? {}
+          : { skills: childSkills, skillsRoot: request.skillsRoot }),
+        ...((request.definition.effort ?? request.effort) === undefined
+          ? {} : { effort: request.definition.effort ?? request.effort }),
+        allowedTools: [...new Set([...subagentToolPolicy(config, request.definition).allowedTools, ...(askParentExposed ? ["AskParent"] : [])])],
+        disallowedTools: subagentToolPolicy(config, request.definition).disallowedTools,
+        // Only the servers this profile named. A profile that names none gets an
+        // empty map, keeping the app-owned AskUser and channel-send tools
+        // structurally out of reach rather than merely denied by name.
+        mcpServers: withoutBuiltin(childServers),
+        abortSignal: request.abortSignal,
+        ...(request.ownedForegroundProcesses ? { ownedForegroundProcesses: request.ownedForegroundProcesses } : {}),
+        onEvent: request.onEvent,
+        // Depth propagation is the recursion lock the kernel also enforces.
+        subagents: { depth: request.depth },
+      } as unknown as RuntimeRunOptions;
+      const runPrimary = async () => {
+        if (!runtime.prepareNativeDispatch || !selected || request.instance && !recovery) return refusal("The selected native model cannot provide exact dispatch and continuity.");
+        const { sessionId, sessionKeepAlive, sessionIdleTimeoutMs, sessionTurn, sessionRecovery, ...prepareOptions } = options;
+        const lease = await runtime.prepareNativeDispatch(system, prepareOptions);
+        try {
+          const { model, effort, supportedEfforts } = lease.snapshot;
+          if (model.provider !== childModel.provider || model.id !== childModel.model || selected.effort !== undefined
+            && (effort !== selected.effort || !supportedEfforts?.includes(selected.effort))) {
+            return refusal("The prepared native model or effort does not match the authorized choice; nothing ran.");
+          }
+          await verifyChoice();
+          lease.assertReady?.();
+          if (request.instance) await request.armChoice!();
+          committed = true;
+          await verifyChoice();
+          lease.assertReady?.();
+          return await lease.run(request.instance ? { sessionId: sessionId!, sessionKeepAlive: sessionKeepAlive!, sessionIdleTimeoutMs: sessionIdleTimeoutMs!,
+            sessionTurn: sessionTurn!, sessionRecovery: sessionRecovery!, instanceSessionMode: request.choiceFresh ? "create" : "resume" } : {});
+        } finally { await lease.close(); }
+      };
+      const result = selected ? await runPrimary() : await runtime.run(system, options);
+      if (selected && "subagentNoDelivery" in result) return result;
+      // Only the selected runtime can certify its durable tail. A matching id alone
+      // is not recovery evidence; router fallback intentionally drops the receipt.
+      let retained = false;
+      const receipt = result.providerSessionRecovery;
+      if (recovery && receipt && receipt.runId === recovery.runId && receipt.revision === 0
+        && receipt.providerSessionId === request.instance!.sessionId
+        && result.providerSessionId === request.instance!.sessionId
+        && receipt.modelKey === modelReferenceKey(childModel) && typeof receipt.tipId === "string" && receipt.tipId.length > 0) {
+        try { retained = await runtime.recoverSession!(receipt, { appliedInputIds: [] }); } catch { /* Fail closed. */ }
+      }
+      const continuity = request.turnToken ? { subagentContinuity: { turnToken: request.turnToken,
+        state: result.failureKind === "session_continuity_lost" ? "lost" as const : retained ? "retained" as const : "unknown" as const } } : {};
+      // Router retries/backups deliberately withhold session ids. Do not promise
+      // retained child context for an answer that was produced outside this epoch.
+      if (request.instance && !result.error && !result.failureKind && !result.cancelled
+        && (result.providerSessionId !== request.instance.sessionId || selected && !retained)) {
+        return { ...result, ...continuity, ...(request.turnToken ? { subagentContinuity: { turnToken: request.turnToken, state: "lost" as const } } : {}), failureKind: "session_continuity_lost",
+          error: "The child answered outside its persistent session (for example after retry or fallback). This turn was not retained; close the instance and create another with the context it needs." };
+      }
+      return subagentQuestion && !result.error && !result.failureKind && !result.cancelled
+        ? { ...result, ...continuity, subagentQuestion } : { ...result, ...continuity };
+    };
+    try {
+      return await execute();
+    } catch (error) {
+      if (!selected && !original && !policy) throw error;
+      if (!committed) return refusal("This model, effort, working folder or grant could not be verified; nothing ran.");
+      return { text: "", error: "The selected turn could not be certified after dispatch. Inspect before continuing." } as unknown as RuntimeResult;
     }
-    // A child that would receive the built-in desktop server, but whose driver
-    // is missing now, refuses visibly instead of running without it.
-    if (childComputer && config.tools.computerUse !== undefined && request.definition.mcpServerNames?.includes(COMPUTER_USE_SERVER_NAME) === true
-      && !Object.hasOwn(childServers, COMPUTER_USE_SERVER_NAME)) {
-      throw new Error(`Subagent "${request.definition.name}" needs computer use, but the cua-driver executable was not found. Install it separately or set tools.computerUse.command.`);
-    }
-    const recovery = request.instance && request.turnToken && runtime.recoverSession
-      ? { runId: request.turnToken, revision: 0 } : undefined;
-    // Mirrors the harness's main-conversation gate: an unsupported route must
-    // say so through the mailbox, so a parent steer reports unsupported instead
-    // of waiting on a loop that can never read it.
-    let steeringSupported = false;
-    if (request.liveInput !== undefined) {
-      try { steeringSupported = monoRuntimeSupportsLiveInput(); } catch { steeringSupported = false; }
-      if (!steeringSupported) request.liveInput.markUnsupported();
-    }
-    const result = await runtime.run(`${childSystemPrompt}\n\n${HOST_TURN_CONTEXT_GUIDANCE}`, {
-      ...(request.liveInput !== undefined && steeringSupported ? { liveInput: request.liveInput } : {}),
-      ...childCapabilityOptions,
-      ...(recovery ? { sessionRecovery: recovery } : {}),
-      ...(request.instance && request.turnToken ? { sessionTurn: {
-        kind: "instance" as const, ownerKey: request.instance.id, historyBucket: null,
-        turnId: request.turnToken, handleId: request.instance.sessionId, baseRevision: null,
-      } } : {}),
-      ...(config.providers?.piNative?.cacheRetention === undefined ? {} : { cacheRetention: config.providers.piNative.cacheRetention }),
-      ...(config.providers?.piNative?.promptCacheDiagnostics === undefined ? {} : { promptCacheDiagnostics: config.providers.piNative.promptCacheDiagnostics }),
-      ...(commandTimeoutMs === undefined ? {} : { toolLimits: { bashTimeoutMs: commandTimeoutMs } }),
-      ...(askParentController === undefined ? {} : { askParentController }),
-      ...(request.instance === undefined ? {} : {
-        sessionId: request.instance.sessionId,
-        sessionsRoot: request.instance.sessionsRoot,
-        sessionKeepAlive: true,
-        sessionIdleTimeoutMs: subagents.instances?.idleTtlMs ?? 86_400_000,
-        ...(config.runtime.compaction === undefined ? {} : { compaction: config.runtime.compaction }),
-      }),
-      ...configProviderOptions(config, { subagent: true }),
-      model: childModel,
-      ...(config.runtime.context1MModels === undefined ? {} : { context1MModels: config.runtime.context1MModels }),
-      messages: [{ role: "user", content: composeHostTurnEnvelope(formatHostCapabilities({ ...childCapabilityOptions, ...budgetOptions, maxTurns: request.maxTurns }), request.prompt) }],
-      maxTurns: request.maxTurns,
-      ...budgetOptions,
-      ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
-      // Monotonic: the child is confined by the same policy as the parent turn.
-      // This runs outside the harness, which is where the policy is normally
-      // attached, so dropping it would leave the child entirely unsandboxed.
-      ...(request.sandboxPolicy === undefined ? {} : { sandboxPolicy: request.sandboxPolicy }),
-      ...(request.sandboxEngine === undefined ? {} : { sandboxEngine: request.sandboxEngine }),
-      ...(request.toolEnvironment === undefined ? {} : { toolEnvironment: request.toolEnvironment }),
-      // Inherited for the same reason as the sandbox policy above: a child runs
-      // outside the harness and builds its OWN web controller, so without these
-      // it gets `searchConfig: undefined` and silently falls back to keyless
-      // search — which rate-limits into a cooldown where every query fails in
-      // milliseconds. The parent keeps working, so the degradation is invisible
-      // until you read the child's activity log.
-      ...(config.tools.web?.search === undefined ? {} : { webSearchConfig: config.tools.web.search }),
-      ...(config.tools.web?.coordination === "host" ? { webRequestCoordinator: createHostWebRequestCoordinator() } : {}),
-      ...(config.tools.web?.fetch === undefined ? {} : { webFetchConfig: config.tools.web.fetch }),
-      ...(childBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: childBrowserCommandResolver }),
-      // Both keys or neither: pi-bridge builds ReadSkill only when it has the
-      // names AND the root, and a half-set pair fails by silently omitting the
-      // tool rather than erroring.
-      ...(childSkills === undefined
-        ? {}
-        : { skills: childSkills, skillsRoot: request.skillsRoot }),
-      ...((request.definition.effort ?? request.effort) === undefined
-        ? {} : { effort: request.definition.effort ?? request.effort }),
-      allowedTools: [...new Set([...subagentToolPolicy(config, request.definition).allowedTools, ...(askParentExposed ? ["AskParent"] : [])])],
-      disallowedTools: subagentToolPolicy(config, request.definition).disallowedTools,
-      // Only the servers this profile named. A profile that names none gets an
-      // empty map, keeping the app-owned AskUser and channel-send tools
-      // structurally out of reach rather than merely denied by name.
-      mcpServers: withoutBuiltin(childServers),
-      abortSignal: request.abortSignal,
-      ...(request.ownedForegroundProcesses ? { ownedForegroundProcesses: request.ownedForegroundProcesses } : {}),
-      onEvent: request.onEvent,
-      // Depth propagation is the recursion lock the kernel also enforces.
-      subagents: { depth: request.depth },
-    } as unknown as RuntimeRunOptions);
-    // Only the selected runtime can certify its durable tail. A matching id alone
-    // is not recovery evidence; router fallback intentionally drops the receipt.
-    let retained = false;
-    const receipt = result.providerSessionRecovery;
-    if (recovery && receipt && receipt.runId === recovery.runId && receipt.revision === 0
-      && receipt.providerSessionId === request.instance!.sessionId
-      && result.providerSessionId === request.instance!.sessionId
-      && receipt.modelKey === modelReferenceKey(childModel) && typeof receipt.tipId === "string" && receipt.tipId.length > 0) {
-      try { retained = await runtime.recoverSession!(receipt, { appliedInputIds: [] }); } catch { /* Fail closed. */ }
-    }
-    const continuity = request.turnToken ? { subagentContinuity: { turnToken: request.turnToken,
-      state: result.failureKind === "session_continuity_lost" ? "lost" as const : retained ? "retained" as const : "unknown" as const } } : {};
-    // Router retries/backups deliberately withhold session ids. Do not promise
-    // retained child context for an answer that was produced outside this epoch.
-    if (request.instance && !result.error && !result.failureKind && !result.cancelled
-      && result.providerSessionId !== request.instance.sessionId) {
-      return { ...result, ...continuity, ...(request.turnToken ? { subagentContinuity: { turnToken: request.turnToken, state: "lost" as const } } : {}), failureKind: "session_continuity_lost",
-        error: "The child answered outside its persistent session (for example after retry or fallback). This turn was not retained; close the instance and create another with the context it needs." };
-    }
-    return subagentQuestion && !result.error && !result.failureKind && !result.cancelled
-      ? { ...result, ...continuity, subagentQuestion } : { ...result, ...continuity };
   };
 
   const inlineTools = inlineSubagentCeiling(config);
@@ -415,6 +590,7 @@ export function buildSubagentsOptions(
     subagents: {
       ...(scope === undefined || !persistentSubagentsEnabled(config) ? {} : { instances: scope.instances }),
       definitions,
+      ...(definitions.some((role) => "choicePolicy" in role && role.choicePolicy) ? { pinChoice } : {}),
       ...(subagents.models === undefined ? {} : { models: subagents.models.map((choice) => ({
         name: choice.name ?? modelReferenceKey(choice.model),
         model: choice.model,
@@ -503,6 +679,8 @@ export function createConfiguredSubagentRegistry(input: {
         retireSession: async (id, root) => {
           if (!runtime.retireDurableSession) throw new Error("Runtime cannot retire durable subagent sessions.");
           await runtime.retireDurableSession(id, root);
+          // An instance may own an Antigravity conversation binding instead of a Pi session.
+          await retireAntigravityBinding(id, root);
         },
       })
     : undefined;
@@ -515,7 +693,7 @@ export function bindConfiguredManagedSubagents(
   processJobs: ConfiguredAgentInternalHooks["processJobs"],
 ): void {
   if (instanceRegistry && processJobs?.service?.bindManagedSubagents) {
-    processJobs.service.bindManagedSubagents({ root: subagentInstancesRoot(config),
+    processJobs.service.bindManagedSubagents({ root: subagentInstancesRoot(config), roleTurns: instanceRegistry.roleTurns,
       salvage: async (identity) => await (await instanceRegistry.open(identity.conversationId, { existingOnly: true })).salvageReleased(identity),
       verify: async (identity) => await (await instanceRegistry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
       publish: async (phase, publication) => await (await instanceRegistry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication),

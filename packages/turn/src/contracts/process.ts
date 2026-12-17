@@ -81,6 +81,10 @@ export type ProcessJobProcessHandle = {
   readonly completion: Promise<ProcessJobProcessResult>;
   readonly release: () => Promise<void>;
   readonly cancel: () => void;
+  /** Deferred input only: append a bounded frame after release. Await the flush before producing more. */
+  readonly writeInput?: (frame: string) => Promise<void>;
+  /** With deferred input only: write once and end the target's stdin; false when it can no longer be sent. */
+  readonly finishInput?: (data?: string) => boolean;
 };
 
 export type ProcessJobStartRequest = {
@@ -114,6 +118,8 @@ export type ProcessJobsController = {
 };
 
 export type OwnedForegroundProcessRequest = {
+  /** Optional host protocol hook. On rejection only, after durable release or proven no launch and successful cleanup. */
+  readonly onQuiesced?: () => void;
   readonly tool: "Exec" | "Bash";
   readonly callId: string;
   readonly prepared: PreparedSandboxCommand;

@@ -1207,6 +1207,16 @@ describe("background native subagent cards", () => {
     expect(screen.getByText("Showing the latest 50 of 60 calls.")).toHaveClass("process-job-subagent-note");
   });
 
+  it("retains a trusted selection across newer snapshots but refuses changed source or boundary", () => {
+    const job = backgroundSubagentJob();
+    const roleTurn = { alias: "remote", fresh: true, source: "antigravity-cli" as const };
+    const admitted = { ...job, subagentProgress: { ...job.subagentProgress!, runner: "antigravity-cli" as const, roleTurn } };
+    const progress = { ...job.subagentProgress!, revision: 99, runner: "antigravity-cli" as const };
+    expect(mergeProcessJobProjection(admitted, { ...job, subagentProgress: progress })).toMatchObject({ subagentProgress: { revision: 99, roleTurn } });
+    expect(mergeProcessJobProjection(admitted, { ...job, subagentProgress: { ...progress, roleTurn: { ...roleTurn, fresh: false } } })).toBe(admitted);
+    expect(mergeProcessJobProjection(admitted, job)).toBe(admitted);
+  });
+
   it("auto-opens on progress and preserves manual collapse and newer revisions", async () => {
     const job = backgroundSubagentJob();
     vi.spyOn(api, "threadJob").mockImplementation(() => new Promise(() => undefined));

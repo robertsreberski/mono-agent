@@ -1,7 +1,7 @@
 // Pi builtin declarations and execution adaptation.
 import { isAbsolute, resolve, dirname, basename } from "node:path";
 import { requireToolContext, resolveSandboxPolicy } from "./shared/tool-context.js";
-import { isInsidePath } from "./shared/path-resolver.js";
+import { isInsidePath, isWorkdirAllowed, isPathAllowed, isWritablePathAllowed } from "./shared/path-resolver.js";
 import { statsForCompletedChange, fileChangeSummary, readFileChangeSnapshot } from "../telemetry/file-change-stats.js";
 import { normalizeBashTimeoutMs, normalizeProcessTimeoutMs, readToolImpl, writeToolImpl, editToolImpl, globToolImpl, grepToolImpl, bashToolRun, execToolRun } from "./index.js";
 import { objectSchema } from "./shared/tool-schema.js";
@@ -431,6 +431,10 @@ export function getPiBuiltinTools(allowedTools: any, {
   // Host-only, request-current observation capability; no raw environment or
   // executable parameters are exposed through Agent/AgentManage schemas.
   const recoveryAccess = {
+    permitsInstructionFile: (path: string) => isPathAllowed(path, undefined, { ctx, sandboxPolicy }),
+    // Never pass the candidate as its own file-authority root.
+    permitsChildFolder: (folder: string) => isWorkdirAllowed(folder, { ctx, sandboxPolicy }) && isPathAllowed(folder, undefined, { ctx, sandboxPolicy })
+      && isWritablePathAllowed(folder, undefined, { ctx, sandboxPolicy }),
     workspace: (requireToolContext(ctx)).workspace ?? (requireToolContext(ctx)).repoRoot,
     readableRoots: (requireToolContext(ctx)).additionalReadRoots ?? [],
     sandboxPolicy: resolveSandboxPolicy(requireToolContext(ctx), sandboxPolicy),

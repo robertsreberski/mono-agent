@@ -4,6 +4,8 @@ import { isSubagentUuid, SubagentRecoveryError, type SubagentRecoveryFence } fro
 export interface SubagentRecoveryAcknowledgement {
   readonly ack: string;
   readonly message: string;
+  readonly model?: string;
+  readonly effort?: string;
   readonly background?: boolean;
   readonly close?: boolean;
   readonly description?: string;
@@ -42,10 +44,14 @@ export function issueRecoveryAcknowledgement(binding: SubagentRecoveryBinding, i
   return value;
 }
 function requestDigest(binding: SubagentRecoveryBinding, request: SubagentRecoveryAcknowledgement, profile: unknown): string {
-  if (Object.keys(request).some((key) => !["ack", "message", "background", "close", "description"].includes(key)) || !token(request.ack) || typeof request.message !== "string" || !request.message.trim() || Buffer.byteLength(request.message) > 256 * 1024
+  if (Object.keys(request).some((key) => !["ack", "message", "background", "close", "description", "model", "effort"].includes(key)) || !token(request.ack) || typeof request.message !== "string" || !request.message.trim() || Buffer.byteLength(request.message) > 256 * 1024
+    || (request.model !== undefined && (typeof request.model !== "string" || !request.model || request.model.length > 512))
+    || (request.effort !== undefined && (typeof request.effort !== "string" || !request.effort || request.effort.length > 32))
     || (request.background !== undefined && typeof request.background !== "boolean") || (request.close !== undefined && typeof request.close !== "boolean")
     || (request.description !== undefined && (typeof request.description !== "string" || request.description.length > 80))) throw new SubagentRecoveryError("subagent_recovery_ack_invalid");
-  return digest(binding, [request.ack, request.message, request.background === true, request.close === true, request.description ?? null, profile]);
+  return digest(binding, [request.ack, request.message, request.background === true, request.close === true, request.description ?? null, profile,
+    // Preserve the digest of historical no-route acknowledgements byte for byte.
+    ...(request.model === undefined && request.effort === undefined ? [] : [request.model ?? null, request.effort ?? null])]);
 }
 /** Always called before busy checks. Never returns a prior execution receipt. */
 export function checkRecoveryAcknowledgement(binding: SubagentRecoveryBinding | undefined, request: SubagentRecoveryAcknowledgement, profile: unknown): void {

@@ -1,4 +1,5 @@
 import { effectiveSandboxBoundary, effectiveSandboxReport } from "../service/sandbox/effective-sandbox.js";
+import { antigravityDiscoverySandbox } from "../host/app-controller-channels.js";
 import { describe, expect, it } from "vitest";
 
 import type { MonoAgentConfig } from "@mono-agent/config";
@@ -163,5 +164,26 @@ describe("effective subprocess boundary", () => {
     const unsafe = resolve({ coreConfig });
     expect(effectiveSandboxBoundary({ config: coreConfig, posture: unsafe,
       protectedRoots: ["/agent/private/jobs"] }).policy?.mode).toBe("off");
+  });
+});
+
+describe("Antigravity model discovery boundary", () => {
+  it("uses the running boundary, including protection synthesized for retained jobs, and fails closed", () => {
+    const engine = { id: "srt" } as never;
+    const engines: unknown[] = [];
+    const controller = (registry: ProcessJobsRootRegistrySnapshot | undefined, withEngine = true) => ({ processJobsRegistry: registry,
+      agentRootOwnership: { agentRoot: "/agent" }, sandboxEngineFor: (used: MonoAgentConfig) => { engines.push(used.sandbox); return (withEngine ? engine : undefined) as never; } });
+    // Sandbox off in the file, but retained job state: discovery still runs under native protection with its engine.
+    const retained = antigravityDiscoverySandbox(controller({ kind: "ready", roots: [{}], protectedRoots: ["/agent/private/jobs"] } as never), config({ sandbox: "off" }));
+    expect(retained).toMatchObject({ blocked: false, engine, policy: { mode: "native", fallback: "fail-closed", protectedRoots: ["/agent/private/jobs"] } });
+    expect(engines.at(-1)).toBe(retained.policy);
+    expect(antigravityDiscoverySandbox(controller(EMPTY), config({ sandbox: "off" }))).toEqual({ blocked: false, policy: expect.objectContaining({ mode: "off" }) });
+    expect(antigravityDiscoverySandbox(controller(EMPTY), config({ sandbox: "native" }))).toMatchObject({ blocked: false, engine, policy: { mode: "native" } });
+    // Unavailable protection, a missing engine, or no boundary at all: nothing runs.
+    expect(antigravityDiscoverySandbox(controller({ kind: "failed", roots: [], protectedRoots: ["/agent/control"] } as never), config({ sandbox: "native" }))).toEqual({ blocked: true });
+    expect(antigravityDiscoverySandbox(controller(FAILED), config({ sandbox: "native" }))).toEqual({ blocked: true });
+    expect(antigravityDiscoverySandbox(controller(undefined), config({ sandbox: "native" }))).toEqual({ blocked: true });
+    expect(antigravityDiscoverySandbox(controller(EMPTY, false), config({ sandbox: "native" }))).toEqual({ blocked: true });
+    expect(antigravityDiscoverySandbox({}, config({ sandbox: "native" }))).toEqual({ blocked: true });
   });
 });

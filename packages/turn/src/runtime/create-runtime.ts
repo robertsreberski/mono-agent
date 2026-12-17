@@ -155,7 +155,13 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
    * `getPiBuiltinTools` refuses to register the tool at depth >= 1, so a custom
    * callback cannot produce a grandchild even if it ignores the rest.
    */
-  const defaultSubagentRun = async (request: any) => self.run(request.systemPrompt, {
+  const defaultSubagentRun = async (request: any) => {
+    // Only the app host can launch the Antigravity CLI; never run such a profile here instead.
+    if (request.definition?.choicePolicy) throw new Error("Explicit subagent choices require the mono-agent app host.");
+    if (request.definition?.antigravity) throw new Error(`Subagent "${String(request.definition.name)}" runs in Antigravity CLI, which needs the mono-agent app host.`);
+    return defaultNativeSubagentRun(request);
+  };
+  const defaultNativeSubagentRun = async (request: any) => self.run(request.systemPrompt, {
     // The tool merges call-time overrides into the definition; otherwise inherit.
     model: request.definition?.model ?? request.model,
     // A child must never be less confined than its parent. The policy is a

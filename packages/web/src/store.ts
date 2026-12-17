@@ -32,6 +32,8 @@ import {
   classifyNotifySuppression,
   NOTHING_TO_REPORT_SENTINEL,
   type AgentReplyPart,
+  isDelegationTool, isSubagentRoleTurn, type SubagentRoleTurn,
+  operatorDelegationArguments, operatorDelegationValue, operatorSubagentJob,
   parseProcessJobProjection,
   type AgentStreamEvent,
   type AgentStreamWireFrame,
@@ -1684,7 +1686,7 @@ export class WebStore {
     const trust = this.toolPayloadTrust(messageId);
     if (toolPayloadDigests([part], trust).size === 0) return part;
     const store = this.payloadStore();
-    return hydrateToolPayloadPart(part, (digest) => store.get(digest), trust);
+    return presentDelegation(hydrateToolPayloadPart(part, (digest) => store.get(digest), trust));
   }
 
   /**
@@ -3147,6 +3149,17 @@ export class WebStore {
       projection = { ...projection, subagentProgress: priorPart.job.subagentProgress };
       projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
     }
+    if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.subagentProgress?.roleTurn && projection.subagentProgress) {
+      const turn = priorPart.job.subagentProgress.roleTurn;
+      if (turn.source !== (projection.subagentProgress.runner ?? "native")
+        || projection.subagentProgress.roleTurn && !isDeepStrictEqual(turn, projection.subagentProgress.roleTurn)) {
+        throw new WebConsoleError("notification_idempotency_conflict", "The job's admitted role turn cannot change.", 409);
+      }
+      if (!projection.subagentProgress.roleTurn) {
+        projection = { ...projection, subagentProgress: { ...projection.subagentProgress, roleTurn: turn } };
+        projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
+      }
+    }
     // Surface updates may arrive out of order. Settlements are immutable facts
     // from one job owner, so a shorter snapshot is stale.
     if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.steerSettlements
@@ -3523,7 +3536,8 @@ export class WebStore {
     const rows = this.database.prepare(`
       SELECT c.job_id AS job_id, c.thread_id AS thread_id, c.delivery_key AS delivery_key,
              c.updated_at AS updated_at,
-             json_extract(part.value, '$.job') AS job_json
+             json_extract(part.value, '$.job') AS job_json,
+             json_extract(m.parts_json, '$[' || (part.key + 1) || ']') AS marker_json
         FROM process_job_cards c
         JOIN messages m ON m.id = c.message_id AND m.thread_id = c.thread_id
         JOIN json_each(m.parts_json) part
@@ -3543,15 +3557,14 @@ export class WebStore {
       after?.jobId ?? null,
       limit,
     ) as unknown as Array<{
-      job_id: string; thread_id: string; delivery_key: string; updated_at: string; job_json: string;
+      job_id: string; thread_id: string; delivery_key: string; updated_at: string; job_json: string; marker_json: string | null;
     }>;
-    return rows.map((row) => ({
-      jobId: row.job_id,
-      threadId: row.thread_id,
-      deliveryKey: row.delivery_key,
-      updatedAt: row.updated_at,
-      job: parseProcessJobProjection(JSON.parse(row.job_json)),
-    }));
+    return rows.map((row) => {
+      const job = JSON.parse(row.job_json) as unknown;
+      if (row.marker_json) restoreRoleMarker({ type: "process-job", job }, JSON.parse(row.marker_json));
+      return { jobId: row.job_id, threadId: row.thread_id, deliveryKey: row.delivery_key,
+        updatedAt: row.updated_at, job: parseProcessJobProjection(job) };
+    });
   }
 
   /** Exact retained binding used before proxying a single operator job. */
@@ -9797,6 +9810,14 @@ function applyEvent(
   resolveProcessJobWake?: ProcessJobWakeResolver,
   resolveSteer?: SteerResolver,
 ): void {
+  if (event.type === "tool_call_started" || event.type === "tool_call_progress" || event.type === "tool_call_completed") {
+    const tool = event.name ?? existingToolName(parts, event.id);
+    if (tool === undefined || isDelegationTool(tool) || event.metadata?.synthetic === true || findSubagentPart(parts, event.id)) {
+      // Before both live patches and durable preview/offload, including
+      // replays from a host that did not yet filter presentation copies.
+      event = filteredPayloads(event, ["arguments", "partialResult", "content", "structuredContent", "metadata"]);
+    }
+  }
   if (event.type === "assistant_thought") {
     appendTextPart(parts, "reasoning", event.text);
     return;
@@ -9815,7 +9836,9 @@ function applyEvent(
       if (event.metadata?.subagentLifecycle === true) {
         replaceSubagentPart(parts, withEventHistoryUpdate({
           ...group,
-          ...(event.arguments === undefined ? {} : { args: event.arguments }),
+          ...(event.arguments === undefined || subagent.roleTurn && group.args !== undefined ? {} : { args: event.arguments }),
+          ...(subagent.runner === undefined ? {} : { runner: subagent.runner }),
+          ...(subagent.roleTurn ? { roleTurn: subagent.roleTurn } : {}),
           ...(subagent.attribution === undefined ? {} : { attribution: subagent.attribution }),
         }, historyUpdate));
         return;
@@ -9878,6 +9901,10 @@ function applyEvent(
           ...(subagent.costUsd === undefined ? {} : { costUsd: subagent.costUsd }),
           ...(subagent.knownCostUsd === undefined ? {} : { knownCostUsd: subagent.knownCostUsd }),
           ...(subagent.usage === undefined ? {} : { usage: subagent.usage }),
+          ...(subagent.reasoning === undefined ? {} : { reasoning: subagent.reasoning }),
+          ...(subagent.runner === undefined ? {} : { runner: subagent.runner }),
+          ...(subagent.roleTurn ? { roleTurn: subagent.roleTurn } : {}),
+          ...(subagent.pricedAs === undefined ? {} : { pricedAs: subagent.pricedAs }),
           ...(subagent.attribution === undefined ? {} : { attribution: subagent.attribution }),
         }, historyUpdate));
         return;
@@ -10158,6 +10185,10 @@ function subagentOf(
   readonly knownCostUsd?: number;
   readonly usage?: WebUsageTokens;
   readonly attribution?: WebRunAttribution;
+  readonly runner?: "antigravity-cli";
+  readonly roleTurn?: SubagentRoleTurn;
+  readonly pricedAs?: string;
+  readonly reasoning?: number;
 } | undefined {
   const subagent = event.metadata?.subagent;
   if (typeof subagent !== "object" || subagent === null || Array.isArray(subagent)) return undefined;
@@ -10174,14 +10205,23 @@ function subagentOf(
   const costUsd = costAmount(record);
   const knownCostUsd = knownCostAmount(record);
   const usage = validSubagentUsage(record.usage) ? record.usage : undefined;
+  const reasoning = validReasoning(record.reasoning, usage) ? record.reasoning : undefined;
   const attribution = canonicalRunAttribution(record.attribution);
+  const runner = record.runner === "antigravity-cli" ? "antigravity-cli" as const : undefined;
+  const pricedAs = typeof record.pricedAs === "string" && SUBAGENT_PRICED_AS.test(record.pricedAs) ? record.pricedAs : undefined;
   return {
+    ...(event.metadata?.synthetic === true && event.metadata.subagentLifecycle === true && event.id === `agent:${canonicalId}`
+      && isSubagentRoleTurn(record.roleTurn) && (record.runner === undefined || runner !== undefined)
+      && record.roleTurn.source === (runner ?? "native") ? { roleTurn: record.roleTurn } : {}),
+    ...(runner === undefined ? {} : { runner }),
+    ...(pricedAs === undefined ? {} : { pricedAs }),
     id: canonicalId,
     name: name.length === 0 ? "subagent" : name,
     ...(label.length === 0 ? {} : { label }),
     ...(costUsd === undefined ? {} : { costUsd }),
     ...(knownCostUsd === undefined ? {} : { knownCostUsd }),
     ...(usage === undefined ? {} : { usage }),
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(attribution === undefined ? {} : { attribution }),
   };
 }
@@ -10852,7 +10892,34 @@ function durableMessagePart(part: WebMessagePart): WebMessagePart {
 }
 
 function serializeParts(parts: readonly WebMessagePart[]): string {
-  return JSON.stringify(browserCostWire(parts.map(durableMessagePart)));
+  // Old consoles strictly parse the whole v1 process-job envelope. Keep that
+  // envelope byte-shape compatible, using the existing optional marker lane
+  // in the SAME message. Old readers hide unknown kinds; no separate store.
+  const stored: unknown[] = [];
+  for (const part of parts) {
+    if (part.type !== "process-job" || part.job.kind !== "internal" || !part.job.subagentProgress?.roleTurn) {
+      stored.push(durableMessagePart(part));
+      continue;
+    }
+    const { roleTurn, ...progress } = part.job.subagentProgress;
+    stored.push({ ...part, job: { ...part.job, subagentProgress: progress } },
+      { type: "conversation-marker", kind: "subagent-role-turn", jobId: part.job.jobId, roleTurn });
+  }
+  return JSON.stringify(browserCostWire(stored));
+}
+
+/** A role marker is private to the immediately preceding matching job. It
+ * never becomes transcript text, a separate event, a price, or authority. */
+function restoreRoleMarker(part: unknown, marker: unknown): void {
+  if (!part || typeof part !== "object" || !("type" in part) || part.type !== "process-job" || !("job" in part)) return;
+  const job = part.job as Partial<ProcessJobProjection> | undefined;
+  if (job?.kind !== "internal" || !job.subagentProgress || typeof job.subagentProgress !== "object") return;
+  const progress = job.subagentProgress;
+  if (marker && typeof marker === "object" && "type" in marker && marker.type === "conversation-marker"
+    && "kind" in marker && marker.kind === "subagent-role-turn" && "jobId" in marker && marker.jobId === job.jobId
+    && "roleTurn" in marker && isSubagentRoleTurn(marker.roleTurn) && marker.roleTurn.source === (progress.runner ?? "native")) {
+    Object.assign(progress, { roleTurn: marker.roleTurn });
+  }
 }
 
 function validRichId(value: unknown): value is string {
@@ -10888,6 +10955,7 @@ function parseParts(value: string): WebMessagePart[] {
   try {
     parsed = JSON.parse(value) as unknown;
     normalizeBrowserCosts(parsed);
+    if (Array.isArray(parsed)) parsed.forEach((part, index, list) => restoreRoleMarker(part, list[index + 1]));
   } catch {
     throw new WebConsoleError("storage_corrupt", "Persisted message parts are not valid JSON.", 500);
   }
@@ -10913,7 +10981,8 @@ function parseParts(value: string): WebMessagePart[] {
     throw new WebConsoleError("storage_corrupt", "Persisted steer activity is duplicated.", 500);
   }
   quoteFromParts(parts);
-  return parts;
+  return parts.map((part) => part.type === "process-job" && part.job.kind === "internal"
+    ? { ...part, job: operatorSubagentJob(part.job) } : part);
 }
 
 const QUOTE_TELEMETRY_EVENT = "quote";
@@ -11150,18 +11219,22 @@ function canonicalizePersistedPartHistory(value: unknown): unknown {
   if (part.type === "tool-call") return canonicalizePersistedHistoryRecord(part);
   if (part.type === "process-job") return canonicalizePersistedProcessJobUsage(part);
   if (part.type !== "subagent") return value;
-  const canonicalPart = canonicalizePersistedObjectHistory(part);
-  const { attribution: _rawAttribution, usage: _rawUsage, ...withoutOptional } = canonicalPart;
+  const canonicalPart = canonicalizePersistedObjectHistory(filteredPayloads(part, ["args", "result", "label"]));
+  const { roleTurn, attribution: _rawAttribution, usage: _rawUsage, reasoning: rawReasoning, ...withoutOptional } = canonicalPart;
   const attribution = canonicalRunAttribution(part.attribution);
   const rawUsage = part.usage;
   // Old consoles may read newer optional subagent fields. Drop invalid usage,
   // not the message. Canonicalization also runs before writes, so an extension
   // discarded here will not survive a later rewrite by this older console.
   const usage = canonicalizePersistedSubagentUsage(rawUsage);
+  // Reasoning stays only as the validated subset of this part's own output.
+  const reasoning = validReasoning(rawReasoning, usage) ? rawReasoning : undefined;
   return {
     ...withoutOptional,
+    ...(isSubagentRoleTurn(roleTurn) && roleTurn.source === (part.runner ?? "native") ? { roleTurn } : {}),
     ...(attribution === undefined ? {} : { attribution }),
     ...(usage === undefined ? {} : { usage }),
+    ...(reasoning === undefined ? {} : { reasoning }),
     ...(Array.isArray(part.calls)
       ? { calls: part.calls.map((call) => canonicalizePersistedHistoryRecord(call)) }
       : {}),
@@ -11190,14 +11263,38 @@ function canonicalizePersistedProcessJobUsage(part: Record<string, unknown>): Re
   // still use the strict shared progress parser; no other field is relaxed.
   // If this older console later rewrites the card, extra usage fields are lost.
   const usage = canonicalizePersistedSubagentUsage(rawUsage);
+  // Keep reported reasoning only as a subset of the same card's output; it is never another token category.
+  const rawReasoning = typeof rawUsage === "object" && rawUsage !== null ? (rawUsage as Record<string, unknown>).reasoning : undefined;
+  const reasoning = validReasoning(rawReasoning, usage) ? rawReasoning : undefined;
   return { ...part, job: { ...projection, subagentProgress: {
-    ...withoutUsage, ...(usage === undefined ? {} : { usage }),
+    ...withoutUsage, ...(usage === undefined ? {} : { usage: { ...usage, ...(reasoning === undefined ? {} : { reasoning }) } }),
   } } };
+}
+
+function filteredPayloads<T extends object>(record: T, keys: readonly string[]): T {
+  let safe = record;
+  for (const key of keys) {
+    const raw = record[key as keyof T];
+    if (raw === undefined) continue;
+    const value = key === "args" || key === "arguments" ? operatorDelegationArguments(raw) : operatorDelegationValue(raw);
+    if (value !== raw) safe = { ...safe, [key]: value };
+  }
+  return safe;
+}
+
+function presentDelegation<T extends WebMessagePart>(part: T): T {
+  if (part.type === "subagent") {
+    const group = filteredPayloads(part, ["args", "result", "label"]);
+    const calls = part.calls.map((call) => isDelegationTool(call.toolName) ? filteredPayloads(call, ["args", "result", "structuredResult"]) : call);
+    return { ...group, calls };
+  }
+  return part.type === "tool-call" && isDelegationTool(part.toolName) ? filteredPayloads(part, ["args", "result", "structuredResult"]) : part;
 }
 
 function canonicalizePersistedHistoryRecord(value: unknown): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-  return canonicalizePersistedObjectHistory(value as Record<string, unknown>);
+  const call = value as Record<string, unknown>;
+  return canonicalizePersistedObjectHistory(isDelegationTool(call.toolName) ? filteredPayloads(call, ["args", "result", "structuredResult"]) : call);
 }
 
 function canonicalizePersistedObjectHistory(record: Record<string, unknown>): Record<string, unknown> {
@@ -11222,6 +11319,14 @@ function positiveSafeInteger(value: unknown): value is number {
 
 function nonNegativeSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) >= 0;
+}
+
+/** A model reference whose rates priced an external child's usage. */
+const SUBAGENT_PRICED_AS = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u;
+
+/** Reported reasoning tokens: a positive part of the same record's output, never another token category. */
+function validReasoning(value: unknown, usage: WebUsageTokens | undefined): value is number {
+  return usage !== undefined && nonNegativeSafeInteger(value) && value > 0 && value <= usage.output;
 }
 
 function validSubagentUsage(value: unknown): value is WebUsageTokens {
@@ -11264,6 +11369,10 @@ function isWebMessagePart(value: unknown): value is WebMessagePart {
       && (part.costUsd === undefined || part.costUsd === null || typeof part.costUsd === "number")
       && (part.knownCostUsd === undefined || typeof part.knownCostUsd === "number")
       && (part.usage === undefined || validSubagentUsage(part.usage))
+      && (part.reasoning === undefined || validReasoning(part.reasoning, part.usage as WebUsageTokens | undefined))
+      && (part.runner === undefined || part.runner === "antigravity-cli")
+      && (part.roleTurn === undefined || isSubagentRoleTurn(part.roleTurn) && part.roleTurn.source === (part.runner ?? "native"))
+      && (part.pricedAs === undefined || (typeof part.pricedAs === "string" && SUBAGENT_PRICED_AS.test(part.pricedAs)))
       && (part.attribution === undefined || canonicalRunAttribution(part.attribution) !== undefined)
       && (part.history === undefined || isSessionToolHistoryMetadata(part.history))
       && isWebToolCallStatus(part.status)

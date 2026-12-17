@@ -11,10 +11,12 @@ export function prepareNativeDispatchBinding(input: any = {}): any {
   if (!input || typeof input !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(input)) || Reflect.ownKeys(input).some((key) => typeof key !== "string" || !bindingKeys.has(key))) {
     throw new TypeError("Prepared dispatch accepts only host session binding fields");
   }
+  if (input.instanceSessionMode !== undefined && (!["create", "resume"].includes(input.instanceSessionMode) || input.sessionTurn?.kind !== "instance"
+    || !input.sessionId || input.sessionId !== input.sessionTurn.handleId || input.sessionKeepAlive !== true)) throw new TypeError("Invalid prepared instance session binding");
   return snapshotNativeDispatchOptions(input);
 }
 
-const bindingKeys = new Set(["sessionId", "providerSessionId", "providerAttributionSessionId", "sessionKeepAlive",
+const bindingKeys = new Set(["instanceSessionMode", "sessionId", "providerSessionId", "providerAttributionSessionId", "sessionKeepAlive",
   "sessionIdleTimeoutMs", "sessionTurn", "sessionRecovery", "nativeSessionAuthority", "nativeSessionProjection", "retainedSummaryAccess"]);
 const dataKeys = ["model", "messages", "outputSchema", "mcpServers", "requiredMcpTools", "skills", "allowedTools", "disallowedTools",
   "toolLimits", "compaction", "sandboxPolicy", "toolEnvironment", "hostCapabilities", "toolExposure", "piResolvedModel",

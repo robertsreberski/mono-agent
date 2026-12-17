@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+- Keep the agent running when a supervised process resets a pipe during
+  launch or cancellation. A lost command result no longer counts as success.
 - Fix **Test connection** in Chrome extension settings losing its result if
   you click the button as soon as it appears.
+- Fix the model picker's phone sheet staying on screen after it closed, with
+  reduced motion on, blocking taps until a reload. Closing a subagent profile
+  or the **Add model choice** editor no longer moves focus away from a picker
+  you open right after.
 - Add opt-in console time tracking in **Settings → Console → Time tracking**:
   estimated active use while a console window is visible, focused and used
   within the last two minutes, counted once across tabs and devices and
@@ -25,7 +31,46 @@
   While the step runs, the console shows it only if it is a plain phrase from
   a fixed vocabulary and repeats no word typed, chosen, waited for or in an
   address's path or query in that response; otherwise the action's verb. It is never sent to the browser.
-
+- Give one saved subagent role an explicit list of native and Antigravity
+  CLI models (`"model": "@choices"`), with its own default model, effort and
+  sharing consent. `AgentManage` can switch sources between settled turns
+  with a short, explicit handoff. Each switch starts fresh, even on return,
+  keeping the same id, working folder, turn limit and cumulative usage.
+  A failure never switches sources. In **Settings → Subagents**, choose
+  **Several model choices** as a profile's model to tick its models, default
+  and effort, give sharing consent, and set native and Antigravity CLI
+  permissions in separate panels. Job cards and the transcript show the
+  host's selection for each turn, including whether it calls for a fresh
+  session. The console withholds private transfer details. An unavailable
+  instructions file blocks only its role. Interrupted preparation does not
+  spend a turn or replace the previous session. Back up configuration and
+  state before opting in: older versions cannot read these roles or their
+  retained records.
+- Run a saved subagent profile in the official Antigravity CLI (`agy`)
+  instead of the built-in runtime: choose **Antigravity CLI** as its model in
+  **Settings → Subagents** or set `"model": "@antigravity-cli"`. The same
+  `Agent` and `AgentManage` tools start it in the foreground or background,
+  once or as a persistent subagent that continues its exact Antigravity
+  conversation. Its Antigravity mode (auto by default, accept edits, read
+  only, or skip permissions as an explicit high-risk choice) is set only by
+  you. Approve Antigravity models once in the same **Model choices** list as
+  native ones, with the same model picker and Antigravity CLI chosen inside
+  it (optionally listing them from your own `agy`, each model once even when
+  agy lists it at several efforts), and let each profile use all of them or
+  some, with its own default model (required once it can use several) and
+  effort; the agent can pick an
+  approved model and, separately, a supported effort per call, and a
+  persistent subagent can switch them between turns in the same conversation. It runs with a minimal environment inside this agent's
+  sandbox, in project folders you allow and never in the agent's own state,
+  and blocked tools it can't honor refuse the profile. Runs and model listings
+  use `agy` 1.5.32 over ACP with server telemetry disabled. Tasks require
+  confirmed session, model and mode, AI credit overages off, and saved CLI
+  rules covering all required denies, including read-only restrictions.
+  Background runs appear in the existing job cards
+  labeled **Antigravity CLI**, and their reported tokens and estimated spend,
+  priced from the selected exact model when known, count in the
+  usual totals. Install and sign
+  in to `agy` yourself.
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.

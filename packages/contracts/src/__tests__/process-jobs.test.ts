@@ -361,3 +361,29 @@ describe("internal subagent progress projection", () => {
     expect(() => parseProcessJobProjection({ ...internal(), subagentProgress: { ...progress, route } })).toThrow(TypeError);
   });
 });
+
+it("validates optional role-turn projection evidence independently of labels and keeps it consistent with the runner", () => {
+  const progress = { revision: 1, profile: "reviewer", label: "other · fresh session", toolCalls: 0, failedCalls: 0, recent: [] };
+  const turn = { alias: "local", source: "native", fresh: true };
+  expect(isProcessJobSubagentProgress({ ...progress, roleTurn: turn })).toBe(true);
+  expect(isProcessJobSubagentProgress({ ...progress, runner: "antigravity-cli", roleTurn: { ...turn, source: "antigravity-cli" } })).toBe(true);
+  for (const roleTurn of [null, "local · fresh session", {}, { ...turn, fresh: 1 }, { ...turn, alias: "x".repeat(41) },
+    { ...turn, source: "antigravity-cli" }, { ...turn, extra: true }, { ...turn, alias: "bad name" }]) {
+    expect(isProcessJobSubagentProgress({ ...progress, roleTurn })).toBe(false);
+    expect(() => parseProcessJobProjection({ ...projection(), kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: false, subagentProgress: { ...progress, roleTurn } })).toThrow();
+  }
+});
+
+it("withholds retained job previews without changing job identity or other from values", () => {
+  const stamp = "be".repeat(32);
+  const report = `switchStamp: ${stamp}\nReport text: {"from":"Lisbon"}`;
+  const progress = { revision: 1, profile: "helper", label: JSON.stringify({ switchStamp: stamp }), answerHead: report,
+    toolCalls: 1, failedCalls: 0, recent: [{ id: "c1", toolName: "Read", status: "complete", argsSummary: `switchStamp: ${stamp.slice(0, 12)}` }] };
+  const job = { ...projection(), kind: "internal", tool: "AgentManage", instanceId: "helper", childStillBusy: false, subagentProgress: progress,
+    summary: "Summary", output: { ...projection().output, preview: JSON.stringify({ handoff: { from: stamp, decisions: ["private note"] } }) } };
+  const safe = parseProcessJobProjection(job);
+  expect(JSON.stringify(safe)).not.toMatch(/bebebebe|switchStamp|private note/u);
+  expect(safe).toMatchObject({ jobId: job.jobId, subagentProgress: { answerHead: 'Report text: {"from":"Lisbon"}' } });
+  expect(parseProcessJobProjection(safe)).toEqual(safe);
+  expect(job.subagentProgress.answerHead).toContain(stamp);
+});

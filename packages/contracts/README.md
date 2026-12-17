@@ -340,6 +340,8 @@ AGENT_MESSAGE_SENDER_LABEL_MAX_CHARS
 AGENT_PRECEDING_MESSAGES_MAX_COUNT
 AGENT_PRECEDING_MESSAGES_MAX_TOTAL_BYTES
 AGENT_PRECEDING_MESSAGE_MAX_TEXT_BYTES
+ANTIGRAVITY_EFFORT_ORDER
+ANTIGRAVITY_MODEL_ID
 AgentAttachment
 AgentCompactionAccounting
 AgentCompactionPreview
@@ -394,6 +396,8 @@ AgentSurface
 AgentSurfaceMessageBudget
 AgentToolEnvironment
 AgentUpkeepAccounting
+AntigravityChoiceShape
+AntigravityListedModel
 BoundedHttpResponseWriter
 BufferedMessageStream
 BuildIdentity
@@ -554,9 +558,21 @@ SettingsJsonBackup
 SettingsJsonBackupRead
 SettingsJsonError
 SettingsJsonValue
+SubagentChoiceAdmission
+SubagentChoicePin
+SubagentChoicePolicy
+SubagentChoiceRoute
+SubagentRoleTurn
 USAGE_HISTORY_RETENTION_DAYS
 UsageHistoryRange
 agentAttachmentKindFromMimeType
+antigravityChoiceAllows
+antigravityChoiceEfforts
+antigravityChoiceModel
+antigravityDisplayModel
+antigravityEffortOf
+antigravityModelVariant
+antigravityVariantId
 appendReplyPartFallback
 assertAgentContinuationOriginContext
 assertMatchingReplyAttachment
@@ -579,6 +595,7 @@ formatLiveInputActivityLine
 formatProviderUsageLead
 forwardUpkeepAccounting
 generateBearerToken
+groupAntigravityModels
 hostForUrl
 isAgentCompactionAccounting
 isAgentContextForkRequest
@@ -588,6 +605,7 @@ isAgentReplyPartDeliveryOutcomes
 isAgentResponseCancelledError
 isChannelUserCancelReason
 isCompactionOperationId
+isDelegationTool
 isDeliverableConversation
 isLoopbackHost
 isManualCompactionReason
@@ -601,6 +619,7 @@ isProcessJobSubagentRoute
 isProviderUsageId
 isSafePrototypeInstance
 isSilentTurnAlreadyVisible
+isSubagentRoleTurn
 isWildcardHost
 layerJsonOntoEnv
 listen
@@ -614,6 +633,10 @@ normalizeHostForBind
 normalizeOptionalString
 normalizeProcessJobSubagentUsage
 normalizeTrailing
+operatorDelegationArguments
+operatorDelegationText
+operatorDelegationValue
+operatorSubagentJob
 parseAgentStreamFrame
 parseAgentUpkeepAccounting
 parseBuildIdentity
@@ -655,6 +678,7 @@ readSettingsJsonBackup
 readString
 redactedSecret
 registerNativeNotifyRequest
+resolveSubagentChoice
 restoreGuardedSettingsJson
 sameProviderUsageResetPeriod
 sanitizeInboundHttpHeaders
@@ -717,6 +741,17 @@ sameProviderUsageResetPeriod
 usageHistoryBucket
 ```
 
+**`@mono-agent/contracts/subagent-presentation`**
+
+```text
+SubagentRoleTurn
+isDelegationTool
+isSubagentRoleTurn
+operatorDelegationArguments
+operatorDelegationText
+operatorDelegationValue
+```
+
 **`@mono-agent/contracts/upkeep-accounting`**
 
 ```text
@@ -748,6 +783,12 @@ without a `kind` field. Mixed-version network clients are not promised compatibi
 with internal Agent/AgentManage projections, whose discriminant and instance identity
 are required. Detached subagent projections optionally carry `steerSettlements`:
 final delivery facts keyed by offer ID, without the steer text.
+
+`@mono-agent/contracts/subagent-presentation` is dependency-free for browser
+and host use. `SubagentRoleTurn` is optional admission evidence for one turn,
+not execution proof or a routing grant. `operatorDelegationArguments`,
+`operatorDelegationValue` and `operatorDelegationText` filter observer copies;
+never rewrite the parent model's tool inputs or receipt with these functions.
 
 The browser-safe `@mono-agent/contracts/compaction-progress` entrypoint exposes
 `parseCompactionProgress()` for content-free stage updates, operation ID

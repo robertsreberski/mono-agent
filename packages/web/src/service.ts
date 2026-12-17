@@ -397,9 +397,11 @@ function shapeSubagentPart(part: WebSubagentPart, trust: ToolPayloadTrust): WebS
  * child is answered by synthesizing that child as the tool-call part it would
  * have been, which comes back through here as a part in its own right.
  */
-function nameWholePayloads(part: WebToolCallPart | WebSubagentPart, trust: ToolPayloadTrust): WebToolCallPart | WebSubagentPart {
-  const args = wholePayloadDigest(part.args, trust);
-  const result = wholePayloadDigest(part.result, trust);
+function nameWholePayloads(part: WebToolCallPart | WebSubagentPart, trust: ToolPayloadTrust, stored: Pick<WebToolCall, "args" | "result">): WebToolCallPart | WebSubagentPart {
+  // An older sealed body may need filtering after verification. Bind the
+  // repair to the stored preview identity, not to the filtered text.
+  const args = wholePayloadDigest(stored.args, trust);
+  const result = wholePayloadDigest(stored.result, trust);
   if (args === undefined && result === undefined) return part;
   return {
     ...part,
@@ -1737,16 +1739,14 @@ export class WebService {
       (part): part is WebToolCallPart | WebSubagentPart =>
         (part.type === "tool-call" || part.type === "subagent") && part.toolCallId === toolCallId,
     );
-    // Hydrated parts hold no reference any more, so the digest is computed over
-    // the whole body -- the same name the preview carried.
     const trust = this.store.toolPayloadTrust(message.id);
-    if (owned !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, owned), trust);
+    if (owned !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, owned), trust, owned);
     for (const part of message.parts) {
       if (part.type !== "subagent") continue;
       const call = part.calls.find((candidate) => candidate.toolCallId === toolCallId);
       // A subagent's child owns no part of its own, so it answers as the
       // tool-call part it would have been outside the delegation.
-      if (call !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, { type: "tool-call" as const, ...call }), trust);
+      if (call !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, { type: "tool-call" as const, ...call }), trust, call);
     }
     throw new WebConsoleError("tool_call_not_found", "The tool call is unavailable.", 404);
   }
@@ -2712,8 +2712,20 @@ export class WebService {
     return result;
   }
 
+  /** Explicit operator refresh of the Antigravity CLI models the agent's own agy lists; same identity fences as settings. */
+  async antigravityModelsV2(sourceId: string, input: import("@mono-agent/channel-operator/client").SettingsV2AntigravityModelsInput) {
+    const agent = this.store.getAgent(sourceId), connection = this.connections.get(sourceId);
+    const error = (code: keyof typeof AGENT_SETTINGS_ERRORS): never => { const [status, message] = AGENT_SETTINGS_ERRORS[code]; throw new WebConsoleError(code, message, status); };
+    if (agent === undefined) return error("agent_settings_unavailable");
+    if (agent.status !== "online" || connection === undefined || !(connection.info.agentSettingsV2Groups ?? []).includes("delegation")) return error("agent_settings_conflict");
+    if (agent.generation !== connection.processGeneration || connection.pid === undefined || input.process.pid !== connection.pid || input.process.startedAt !== connection.startedAt) return error("agent_settings_conflict");
+    const result = await connection.client.antigravityModelsV2(input);
+    if (result.process.pid !== connection.pid || result.process.startedAt !== connection.startedAt) return error("agent_settings_conflict");
+    return result;
+  }
+
   async settingsV2(sourceId: string, ...call: SettingsV2Call) {
-    const [operation, input, folders, helpers] = call;
+    const [operation, input, folders, helpers, antigravity] = call;
     const agent = this.store.getAgent(sourceId), connection = this.connections.get(sourceId);
     if (agent === undefined) throw new WebConsoleError("agent_settings_unavailable", "Agent not found.", 404);
     const error = (code: keyof typeof AGENT_SETTINGS_ERRORS): never => { const [status, message] = AGENT_SETTINGS_ERRORS[code]; throw new WebConsoleError(code, message, status); };
@@ -2742,7 +2754,8 @@ export class WebService {
     const scoped = groups.some((group) => group === "telegram" || group === "slack" || group === "helpers");
     const forwarded: SettingsV2Call = operation === "preview" && input.groups !== undefined
       ? [operation, { ...input, ...(scoped
-        ? { groups: input.groups.filter((group) => groups.includes(group)) } : {}) }, ...(helpers ? [folders === true, true] as const : folders ? [true] as const : [] as const)]
+        ? { groups: input.groups.filter((group) => groups.includes(group)) } : {}) },
+      ...(antigravity ? [folders === true, helpers === true, true] as const : helpers ? [folders === true, true] as const : folders ? [true] as const : [] as const)]
       : call;
     if (forwarded[0] === "preview" && !scoped) {
       const { groups: _scope, ...legacy } = forwarded[1];

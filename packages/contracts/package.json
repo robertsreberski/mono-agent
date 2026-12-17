@@ -28,6 +28,10 @@
       "types": "./dist/provider-usage.d.ts",
       "import": "./dist/provider-usage.js"
     },
+    "./subagent-presentation": {
+      "types": "./dist/subagent-presentation.d.ts",
+      "import": "./dist/subagent-presentation.js"
+    },
     "./upkeep-accounting": {
       "types": "./dist/upkeep-accounting.d.ts",
       "import": "./dist/upkeep-accounting.js"

@@ -114,6 +114,8 @@ describe("runs list/show diagnostics", () => {
       api_key: "Bearer should-not-print",
       nested: { secret: CREDENTIAL, value: index },
       ...(index === 0 ? {
+        handoff: { from: "b7".repeat(32), decisions: ["nonpublic transfer"] },
+        recovery: { switchStamp: "a7".repeat(32) },
         collection: Array.from({ length: 1_002 }, (_, item) => item),
         ["unsafe\u001bkey"]: "value\u202e",
         [CREDENTIAL]: "credential-key",
@@ -163,6 +165,7 @@ describe("runs list/show diagnostics", () => {
       readonly collection: readonly unknown[];
     };
     expect(firstPayload.authorization).toBe("[redacted]");
+    expect(result.stdout).not.toMatch(/nonpublic transfer|b7b7b7b7|a7a7a7a7|switchStamp/u);
     expect(firstPayload.collection).toHaveLength(1_001);
     expect(firstPayload.collection.at(-1)).toBe("[max-items]");
     expect(Object.keys(firstPayload)).toContain("unsafe\\u001bkey");

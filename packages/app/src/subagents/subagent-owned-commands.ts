@@ -95,16 +95,18 @@ export function createSubagentOwnedCommands(port: SubagentOwnedCommandsPort): {
           }
           // No target before launch, or actual group-settlement proof afterwards.
           if (!handle || result?.groupExitConfirmed === true) await cleanup().catch(() => undefined);
+          let recorded = !admitted;
           if (admitted) {
             await port.mutate((owner, receipts) => {
               if (owner.command?.id !== id) throw new Error("Subagent command identity changed.");
               owner.command.state = cleaned ? "released" : "cleanup_unknown";
               owner.revoked = true;
               retainSubagentCommandReceipt(receipts, subagentCommandReceipt(owner.command, port.now(), result));
-            }).catch(() => undefined); // A failed durable write retains the earlier ownership fence.
+            }).then(() => { recorded = true; }).catch(() => undefined); // A failed durable write retains the earlier ownership fence.
             revoke();
             await port.changed().catch(() => undefined);
           }
+          if (cleaned && recorded) request.onQuiesced?.();
           throw error;
         } finally { inFlight = false; }
       } });

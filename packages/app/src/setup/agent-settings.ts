@@ -31,7 +31,7 @@ import {
   type MutableJson,
 } from "./agent-settings-registry.js";
 import { saveAndRestartManagedSettings, type ManagedSettingsRestartWorker } from "./managed-settings-restart.js";
-import { SETTINGS_V2_CREDENTIAL_CHANNELS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_GROUPS, SETTINGS_V2_RESPONSE_BYTES, isSettingsV2Listener, parseSettingsV2PreviewInput,
+import { SETTINGS_V2_CREDENTIAL_CHANNELS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_GROUPS, SETTINGS_V2_RESPONSE_BYTES, isSettingsV2Listener, parseSettingsV2PreviewInput, parseSettingsV2AntigravityModelsInput,
   parseSettingsV2SaveInput, parseSettingsV2RestartInput, type SettingsV2Edit, type SettingsV2Effect, type SettingsV2Group, type SettingsV2ReadOptions,
   type SettingsV2Intent, type SettingsV2Issue, type SettingsV2Preview, type SettingsV2Sandbox, type SettingsV2Service, type SettingsV2Listener, type SettingsV2ListenerProjection,
 } from "@mono-agent/channel-operator";
@@ -40,7 +40,8 @@ import { evaluateSettingsInverse, evaluateSettingsPolicy, parseSettingsDocument,
 import { canonicalProviderRows } from "./settings-provider-rows.js";
 import { expandedSettingsRegistry } from "./agent-settings-v2-registry.js";
 import type { ProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
-import { helpersBackgroundProjection, helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "./settings-helpers.js";
+import { discoverAntigravityModels, type AntigravityDiscoverySandbox, type AntigravityModelDiscovery } from "../subagents/antigravity-cli.js";
+import { antigravityEditRefused, helpersBackgroundProjection, helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "./settings-helpers.js";
 import { channelEnvNames, channelSetup, channelEnvironmentValue } from "./settings-channel-policy.js";
 import { listenerEnabledField, listenerEnvNames, listenerGroups, listenerProjection, listenerSectionChanged } from "./settings-listener-policy.js";
 import type { SettingsDurableEnvironment } from "./settings-durable-environment.js";
@@ -110,6 +111,10 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
     readonly toolNames?: () => readonly string[] | undefined;
   };
   readonly managedRestart?: { readonly worker: ManagedSettingsRestartWorker; readonly sourceId: string };
+  /** The running agent's effective command sandbox for ACP model discovery; without it discovery runs nothing. */
+  readonly antigravityDiscoverySandbox?: () => AntigravityDiscoverySandbox | Promise<AntigravityDiscoverySandbox>;
+  /** Tests only: stands in for the agent's own ACP model discovery. */
+  readonly discoverAntigravityModels?: typeof discoverAntigravityModels;
 }
 
 interface ReviewedV2 extends Omit<Reviewed, "intent"> {
@@ -117,6 +122,8 @@ interface ReviewedV2 extends Omit<Reviewed, "intent"> {
   readonly policy: string;
   readonly inverseEffects: readonly SettingsV2Effect[];
   readonly groups: readonly SettingsV2Group[];
+  /** The reviewing console negotiated Antigravity CLI profile cells. */
+  readonly antigravity: boolean;
   readonly restartUnavailable: boolean;
   /** Automations' state bound into this review, when it reviews a Scheduled jobs change. */
   readonly cronControl?: string;
@@ -133,6 +140,9 @@ const startFamilies = { cron: CRON_START_KEYS, endpoints: ENDPOINT_START_KEYS } 
 class StartRejected extends Error {
   constructor(readonly start: "managed" | "shell", readonly family: StartFamily, readonly unsafe: boolean) { super("A start would reject the trigger list."); }
 }
+
+/** In-flight ACP model listings, one per agent (its config file), shared by every console asking meanwhile. */
+const antigravityDiscoveries = new Map<string, Promise<AntigravityModelDiscovery>>();
 
 export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {
   const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
@@ -474,7 +484,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
   const managed = input.managedRestart;
   const scopedToken = (receipt: string) => token("v2-receipt", receipt);
   const v2Envelope = { version: 2 as const, process: processIdentity };
-  async function v2Candidate(base: Source, intent: Exclude<SettingsV2Intent, { kind: "undo" }>, helpers: boolean) {
+  async function v2Candidate(base: Source, intent: Exclude<SettingsV2Intent, { kind: "undo" }>, helpers: boolean, antigravity: boolean) {
     const issues: SettingsV2Issue[] = [];
     let edits: readonly SettingsV2Edit[];
     if (intent.kind === "subagents-enable") {
@@ -485,12 +495,14 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         ...(allow === config.tools.allowedTools ? [] : [{ kind: "set" as const, field: "tools.allowedTools" as const, value: allow }])];
     } else edits = intent.kind === "edit" ? intent.edits : [];
     const v1 = evaluate(base, intent.kind === "edit" ? intent.basic : []);
-    const v2 = expanded.evaluate(v1.json, base.digest, edits, input.loaded, desktopSupported, platform, { helpers });
+    const v2 = expanded.evaluate(v1.json, base.digest, edits, input.loaded, desktopSupported, platform, { helpers, antigravity });
     const patch = { ...v1.patch, ...v2.patch };
     // A console without Helpers can't show inherited grants or named models, so
     // it may not turn on delegation for a file that uses them.
     // Nor may it introduce them: it couldn't read or undo what it wrote.
-    if (!helpers && usesHelperSemantics(v2.candidate) && !usesHelperSemantics(base.json)) issues.push({ code: "invalid-value", field: "subagents.definitions" });
+    // A console without Antigravity CLI cells can neither add nor change such profiles.
+    if (antigravityEditRefused(base.json, v2.candidate, antigravity)) issues.push({ code: "invalid-value", field: "subagents.definitions" });
+    else if (!helpers && usesHelperSemantics(v2.candidate) && !usesHelperSemantics(base.json)) issues.push({ code: "invalid-value", field: "subagents.definitions" });
     else if (!helpers && usesHelperSemantics(v2.candidate)) {
       const active = (json: SettingsJson) => { try { const c = resolveJsonMonoAgentConfig({ cwd: input.cwd, json }); return c.subagents?.enabled === true && isAgentToolAllowed(c.tools.allowedTools, c.tools.disallowedTools); } catch { return false; } };
       if (active(v2.candidate) && !active(base.json)) issues.push({ code: "inapplicable", field: "subagents.enabled" });
@@ -605,6 +617,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     groups: SETTINGS_V2_GROUPS,
     read: (group: SettingsV2Group, options?: SettingsV2ReadOptions) => sanitized("read", async () => {
       const helpers = options?.helpers === true;
+      const antigravity = options?.antigravity === true;
       const base = await source();
       const channel = group === "telegram" || group === "slack" ? group : undefined;
       const listenerGroup = isSettingsV2Listener(group) ? group : undefined;
@@ -630,7 +643,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const mcp = typeof mcpPath === "string" && group !== "sandbox" ? input.policy?.loadedMcp?.(resolve(input.cwd, mcpPath.trim())) : undefined;
       const fields = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group)
         .map((id) => {
-          const field = expanded.project(id, base.json, base.digest, input.loaded, desktopSupported, platform, { helpers });
+          const field = expanded.project(id, base.json, base.digest, input.loaded, desktopSupported, platform, { helpers, antigravity });
           if (folders !== undefined && (id === "cron.dir" || id === "webhook.dir")) {
             const folderBinding = folders[id === "cron.dir" ? 0 : 1]!;
             const { source, state } = folderBinding.managed;
@@ -698,6 +711,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       const background = group !== "helpers" ? undefined : await helpersBackgroundProjection({ json: base.json, cwd: input.cwd, configPath: input.configPath, env: input.env,
         platform, inspect: input.policy?.sandboxBoundary ?? inspectEffectiveSandboxBoundary, loaded: input.readBackground?.() });
       const result = { ...v2Envelope, group, revision: revision(base.digest), fields, ...inventory, mcpServers, peers, ...(background === undefined ? {} : { background }),
+        ...(antigravity && group === "delegation" ? { antigravity: true as const } : {}),
         undo: backup.reason === "eligible" && backup.requiresReview ? "requires-v2-review" as const : backup.reason,
         ...(sandbox === undefined ? {} : { sandbox }), ...(setup === undefined ? {} : { channelSetup: setup }),
         ...(loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs }), ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }) };
@@ -705,8 +719,9 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       if ((await source()).digest !== base.digest) return conflict();
       return result;
     }),
-    preview: (raw) => sanitized("preview", async (): Promise<SettingsV2Preview> => {
+    preview: (raw, options) => sanitized("preview", async (): Promise<SettingsV2Preview> => {
       const request = parseSettingsV2PreviewInput(raw);
+      const antigravity = options?.antigravity === true;
       identity(request);
       if (busy) return conflict();
       busy = true;
@@ -741,12 +756,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
           for (const [key, value] of receiptsV2) if (value.expires <= now()) receiptsV2.delete(key);
           if (receiptsV2.size >= MAX_RECEIPTS) receiptsV2.delete(receiptsV2.keys().next().value!);
           receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies: plan.evidence, result: hash(serialized(plan.candidate)),
-            expires, policy: "", groups, effects: [], inverseEffects: effects, changeCount: changes.length, restartUnavailable: true });
+            expires, policy: "", groups, antigravity, effects: [], inverseEffects: effects, changeCount: changes.length, restartUnavailable: true });
           return { ...header, kind: "ready", changes, effects, restartUnavailable: "credential-setup-unfinished", restartChannel: card,
             ...(choice === "keep-disabled" && plan.patch === undefined ? { clearWithoutConfig: true as const } : {}), receipt, expiresAt: new Date(expires).toISOString() };
         }
-        const draft = request.intent.kind === "undo" ? undefined : await v2Candidate(base, request.intent, canShow("helpers"));
-        if (undo?.reason === "eligible" && helpersInverseRefused(base.json, undo.json, canShow("helpers"))) return refuse("undo-unavailable");
+        const draft = request.intent.kind === "undo" ? undefined : await v2Candidate(base, request.intent, canShow("helpers"), antigravity);
+        if (undo?.reason === "eligible" && helpersInverseRefused(base.json, undo.json, canShow("helpers"), antigravity)) return refuse("undo-unavailable");
         const summary = draft === undefined ? header : { ...header, changes: draft.changes, basicChanges: draft.basicChanges, warnings: draft.warnings, basicIssues: draft.basicIssues, issues: draft.issues };
         if (draft && (draft.issues.length || draft.basicIssues.length)) {
           const response = { ...summary, kind: "blocked" as const, warnings: [] };
@@ -821,12 +836,31 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         for (const [key, value] of receiptsV2) if (value.expires <= now()) receiptsV2.delete(key);
         if (receiptsV2.size >= MAX_RECEIPTS) receiptsV2.delete(receiptsV2.keys().next().value!);
         receiptsV2.set(receipt, { digest: base.digest, intent: request.intent, dependencies, result: hash(bytes), effects: result.warnings,
-          policy: policy.dependencies, inverseEffects: policy.effects, groups, expires, changeCount: result.changes.length + result.basicChanges.length,
+          policy: policy.dependencies, inverseEffects: policy.effects, groups, antigravity, expires, changeCount: result.changes.length + result.basicChanges.length,
           restartUnavailable: hasPending || policy.mcpBindingChanged || policy.promptBindingChanged || policy.browserBindingChanged, ...(undo === undefined ? {} : { backupDigest: undo.backupDigest }),
           ...(policy.cronControl === undefined ? {} : { cronControl: policy.cronControl.evidence }) });
         return result;
       } finally { busy = false; }
     }),
+    // The operator's explicit refresh only: runs this agent's own trusted agy with the fixed argument `models`.
+    // One listing at a time per agent: concurrent requests from any console share it.
+    antigravityModels: async (raw: unknown) => {
+      const request = parseSettingsV2AntigravityModelsInput(raw);
+      identity(request);
+      const key = resolve(input.configPath);
+      let discovering = antigravityDiscoveries.get(key);
+      if (discovering === undefined) {
+        const run: Promise<AntigravityModelDiscovery> = Promise.resolve().then(async () => {
+          let sandbox: AntigravityDiscoverySandbox | undefined;
+          try { sandbox = await input.antigravityDiscoverySandbox?.(); } catch { sandbox = { blocked: true }; }
+          return await (input.discoverAntigravityModels ?? discoverAntigravityModels)(input.loaded, sandbox, input.env);
+        }).catch((): AntigravityModelDiscovery => ({ status: "unavailable", reason: "failed", models: [], checkedAt: new Date().toISOString() }))
+          .finally(() => { if (antigravityDiscoveries.get(key) === run) antigravityDiscoveries.delete(key); });
+        antigravityDiscoveries.set(key, run);
+        discovering = run;
+      }
+      return { ...v2Envelope, ...await discovering };
+    },
     save: (raw) => sanitized("save", async () => {
       const request = parseSettingsV2SaveInput(raw);
       identity(request);
@@ -889,7 +923,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       };
       if (undo === undefined && hash(serialized(candidate)) !== reviewed.result) return conflict();
       const policy = await attest();
-      if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent, reviewed.groups.includes("helpers"))).changes,
+      if (reviewed.intent.kind !== "undo" && candidateIssues(current.json, policy, (await v2Candidate(current, reviewed.intent, reviewed.groups.includes("helpers"), reviewed.antigravity)).changes,
         { before: current.json, after: candidate, destinations: await loadedDestinations() }).length) return conflict();
       const evidence = await validate(candidate, candidatePath, catalogScope(undo === undefined ? current.json : candidate).hasDiscoveredRoute, policy.files, policy.retained, policy.channelInputs).catch(blocked);
       if (reviewed.intent.kind !== "undo" && (retainedEffortIssue(current.json, candidate, policy, evidence.cronJobs) !== undefined
@@ -907,10 +941,10 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     };
     if (reviewed.intent.kind === "undo") {
       if (!undo || undo.reason !== "eligible" || undo.backupDigest !== reviewed.backupDigest || hash(undo.bytes) !== reviewed.result) return conflict();
-      if (undo.reason === "eligible" && helpersInverseRefused(base.json, undo.json, reviewed.groups.includes("helpers"))) return conflict();
+      if (undo.reason === "eligible" && helpersInverseRefused(base.json, undo.json, reviewed.groups.includes("helpers"), reviewed.antigravity)) return conflict();
       return await restoreGuardedSettingsJson(path, undo.bytes, { ...saveGuard(base), expectedBackupDigest: undo.backupDigest, validate: held, assertBeforePublish, verifyBeforePublish });
     }
-    const draft = await v2Candidate(base, reviewed.intent, reviewed.groups.includes("helpers"));
+    const draft = await v2Candidate(base, reviewed.intent, reviewed.groups.includes("helpers"), reviewed.antigravity);
     if (draft.issues.length || draft.basicIssues.length || hash(serialized(draft.json)) !== reviewed.result || !equal(draft.warnings, reviewed.effects)) return conflict();
     return await writeSettingsJson({ path, patch: draft.patch, guarded: { ...saveGuard(base), ...(commit === undefined ? {} : { commit }), validate: held, assertBeforePublish, verifyBeforePublish } });
   }

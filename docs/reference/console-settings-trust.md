@@ -95,5 +95,36 @@ doesn't offer these settings can't read or change them: its Undo or managed
 restore of a change that touches them is refused, and no console path writes
 or restores `processJobs.unsafeAllowUnprotectedState`.
 
+A role with [explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
+(`model: "@choices"`) approves only the aliases it lists. Review all native
+permissions as well as the external mode. A native model change can give a
+different provider the full retained transcript and tool context. Adding a
+CLI alias requires explicit consent to share the role instructions, task,
+handoff and working folder with Google. A source change starts a fresh
+session; sharing is not an approval prompt on every turn.
+
+Routing a saved profile through Antigravity CLI (including `@antigravity-cli`), or
+widening its Antigravity mode (read only, then accept edits, then auto, then
+skip permissions), is its own Review effect: Google's agent works with its own
+tools and your Antigravity permission rules in its working folder and
+receives the profile's instructions and tasks under your Google account.
+Choosing skip permissions is a separate, high-risk Review effect. Changing a
+profile's Antigravity models or its default, or the approved
+Antigravity models in Model choices is reviewed as a model change; a model a
+profile uses can't be removed or change source. Antigravity models are listed
+only when you choose Antigravity CLI or **List models from agy** inside a
+model picker: the agent opens and closes a telemetry-disabled ACP session
+without a prompt and shows the rows as untrusted suggestions. Nothing is
+approved until you add a model and save. The `agy` executable and
+the folders its children may work in (`subagents.antigravity`) are never
+editable from the console, and no Undo or managed restore from any console
+changes them. Antigravity CLI profiles are their own capability: a console
+reads, offers and edits them only when it sends
+`X-Mono-Agent-Settings-Antigravity: 2` and the agent's Delegation settings
+confirm it, so a console offers the route only to an agent that runs it. A
+console without it (including one with the Subagents (Helpers) settings from
+before this) sees such profiles as unreadable and cannot add, edit or undo
+them; a managed restore that changes them is left to the owner.
+
 For the edit and recovery workflow, see [Reviewing delegation, tools, and
 sandbox settings](/observability/web-console/#reviewing-delegation-tools-and-sandbox-settings).

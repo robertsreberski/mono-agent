@@ -101,7 +101,7 @@ import {
   mergeStaticRuntimeOptions,
 } from "./configured-runtime-options.js";
 import { configuredMemoryForHarness, createConfiguredMemoryInternal } from "./configured-memory.js";
-import { buildSubagentsOptions, createSubagentsRuntimeExtension, createConfiguredSubagentRegistry, bindConfiguredManagedSubagents } from "./configured-subagents.js";
+import { buildSubagentsOptions, createSubagentsRuntimeExtension, createConfiguredSubagentRegistry, bindConfiguredManagedSubagents, antigravityHostPrivateRoots } from "./configured-subagents.js";
 import { expectedSessionModel, sessionRuntimeSelection } from "./configured-session-model.js";
 import { createConfiguredAgentRuntimeForApp } from "./configured-runtime.js";
 import { configuredRoutesOnlyPiNative } from "./configured-runtime-routes.js";
@@ -266,7 +266,9 @@ async function createConfiguredConversationHarnessInternal(
           ? {}
           : { onUnavailable: options.onMemoryRememberUnavailable }),
       });
-  const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(runtimeForModel === undefined ? {} : { runtimeForModel }) };
+  const roleRuntime = config.subagents?.definitions?.some((role) => role.choicePolicy) ? options.runtimeForModel : runtimeForModel;
+  const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(roleRuntime === undefined ? {} : { runtimeForModel: roleRuntime }),
+    privateRoots: antigravityHostPrivateRoots(config, agentRoot) };
   const instanceRegistry = createConfiguredSubagentRegistry({
     config, runtime, agentRoot, processJobsRegistry, processJobs: internalHooks.processJobs,
     harnessSandboxPolicy, clearSessionsBoundaryOptions, sandboxEngine,
@@ -480,7 +482,9 @@ async function createConfiguredConversationHarnessInternal(
         ...(record.recoveryBlocked ? { recoveryBlocked: true } : {}),
         ...(record.pendingQuestion ? { pendingQuestion: record.pendingQuestion } : {}),
         ageMs: Math.max(0, Date.now() - record.updatedAt),
-        route: [record.definition.model?.reference, record.definition.effort].filter(Boolean).join("/"),
+        route: record.pendingChoiceRoute ? ["pending", record.pendingChoiceRoute.source, record.pendingChoiceRoute.alias, record.pendingChoiceRoute.target, record.pendingChoiceRoute.effort].filter(Boolean).join("/")
+          : record.choiceRoute ? [record.choiceRoute.source, record.choiceRoute.alias, record.choiceRoute.target, record.choiceRoute.effort].filter(Boolean).join("/")
+          : [record.definition.model?.reference, record.definition.effort].filter(Boolean).join("/"),
       })) }),
     ...(runtimeOptionsForRequest === undefined
       ? {}

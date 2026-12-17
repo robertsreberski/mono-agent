@@ -4887,7 +4887,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8398-8430-src_api-contract.ts-8372-8431-src_api-contract.ts-8357-8431-src_api-contract.ts-8355-8433-src_api-contract.ts-8323-8434-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8615-8647-src_api-contract.ts-8589-8648-src_api-contract.ts-8574-8648-src_api-contract.ts-8572-8650-src_api-contract.ts-8540-8651-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
         }
       },
       "required": [
@@ -5149,7 +5149,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6655-6685-src_api-contract.ts-6630-6686-src_api-contract.ts-6598-6687-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5173,7 +5173,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6559-6596-src_api-contract.ts-6534-6597-src_api-contract.ts-6505-6598-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5496,7 +5496,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8590-8619-src_api-contract.ts-8564-8620-src_api-contract.ts-8549-8620-src_api-contract.ts-8547-8622-src_api-contract.ts-8519-8623-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8807-8836-src_api-contract.ts-8781-8837-src_api-contract.ts-8766-8837-src_api-contract.ts-8764-8839-src_api-contract.ts-8736-8840-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
         }
       },
       "required": [
@@ -5899,6 +5899,12 @@
       ],
       "additionalProperties": false
     },
+    "ApiSettingsV2AntigravityModels": {
+      "$ref": "#/definitions/SettingsV2AntigravityModels"
+    },
+    "ApiSettingsV2AntigravityModelsInput": {
+      "$ref": "#/definitions/SettingsV2AntigravityModelsInput"
+    },
     "ApiSettingsV2Cron": {
       "$ref": "#/definitions/SettingsV2CronProjection"
     },
@@ -6086,7 +6092,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7886-7930-src_api-contract.ts-7860-7931-src_api-contract.ts-7845-7931-src_api-contract.ts-7843-7933-src_api-contract.ts-7819-7934-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8103-8147-src_api-contract.ts-8077-8148-src_api-contract.ts-8062-8148-src_api-contract.ts-8060-8150-src_api-contract.ts-8036-8151-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
         }
       },
       "required": [
@@ -7473,7 +7479,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7886-7930-src_api-contract.ts-7860-7931-src_api-contract.ts-7845-7931-src_api-contract.ts-7843-7933-src_api-contract.ts-7819-7934-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8103-8147-src_api-contract.ts-8077-8148-src_api-contract.ts-8062-8148-src_api-contract.ts-8060-8150-src_api-contract.ts-8036-8151-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "anyOf": [
         {
           "type": "object",
@@ -7582,6 +7588,22 @@
               "$ref": "#/definitions/WebRunAttribution",
               "description": "Provider route requested, attempted, and executed by this child."
             },
+            "reasoning": {
+              "type": "number",
+              "description": "Reported reasoning tokens, already counted in `usage.output`; informational, never added to totals."
+            },
+            "runner": {
+              "type": "string",
+              "const": "antigravity-cli",
+              "description": "Host-attested execution route when not the built-in runtime."
+            },
+            "roleTurn": {
+              "$ref": "#/definitions/SubagentRoleTurn"
+            },
+            "pricedAs": {
+              "type": "string",
+              "description": "Model reference whose published rates priced this child's usage (an estimate, not a bill)."
+            },
             "history": {
               "$ref": "#/definitions/SessionToolHistoryEventMetadata",
               "description": "Metadata for the persisted parent `Agent` call; child internals omit it."
@@ -7628,7 +7650,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8398-8430-src_api-contract.ts-8372-8431-src_api-contract.ts-8357-8431-src_api-contract.ts-8355-8433-src_api-contract.ts-8323-8434-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8615-8647-src_api-contract.ts-8589-8648-src_api-contract.ts-8574-8648-src_api-contract.ts-8572-8650-src_api-contract.ts-8540-8651-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7676,7 +7698,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8590-8619-src_api-contract.ts-8564-8620-src_api-contract.ts-8549-8620-src_api-contract.ts-8547-8622-src_api-contract.ts-8519-8623-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8807-8836-src_api-contract.ts-8781-8837-src_api-contract.ts-8766-8837-src_api-contract.ts-8764-8839-src_api-contract.ts-8736-8840-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "type": "object",
       "properties": {
         "type": {
@@ -8690,8 +8712,21 @@
         "profile": {
           "type": "string"
         },
+        "roleTurn": {
+          "$ref": "#/definitions/SubagentRoleTurn",
+          "description": "Projection only; strict v1 job records never contain this field."
+        },
         "label": {
           "type": "string"
+        },
+        "runner": {
+          "type": "string",
+          "const": "antigravity-cli",
+          "description": "Host-attested execution route when not the built-in runtime."
+        },
+        "pricedAs": {
+          "type": "string",
+          "description": "Model reference whose published rates priced this child's measured usage (an estimate, not a bill)."
         },
         "route": {
           "$ref": "#/definitions/ProcessJobSubagentRoute"
@@ -8726,6 +8761,10 @@
             },
             "cacheWrite": {
               "type": "number"
+            },
+            "reasoning": {
+              "type": "number",
+              "description": "Reported reasoning tokens, already included in `output`; informational, never added to totals."
             }
           },
           "required": [
@@ -10007,6 +10046,69 @@
         "durable-env-unavailable"
       ]
     },
+    "SettingsV2AntigravityModels": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "not-found",
+            "failed",
+            "timeout",
+            "invalid-output",
+            "sandbox"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "checkedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "checkedAt",
+        "models",
+        "process",
+        "status",
+        "version"
+      ],
+      "additionalProperties": false,
+      "description": "What `agy models` listed, as untrusted display data: discovery is never an approval, and nothing is saved until the operator adds a model and saves."
+    },
+    "SettingsV2AntigravityModelsInput": {
+      "$ref": "#/definitions/SettingsV2Envelope",
+      "description": "An explicit, operator-only request to list the models the agent's own trusted `agy` offers."
+    },
     "SettingsV2BackgroundProjection": {
       "type": "object",
       "properties": {
@@ -10874,6 +10976,8 @@
       "enum": [
         "delegation-expanded",
         "child-lifetime-expanded",
+        "antigravity-cli",
+        "antigravity-skip-permissions",
         "tools-expanded",
         "desktop-enabled",
         "mcp-exposure",
@@ -11095,6 +11199,23 @@
         "legacy",
         "builtin"
       ]
+    },
+    "SettingsV2Envelope": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 2
+        },
+        "process": {
+          "$ref": "#/definitions/AgentSettingsProcess"
+        }
+      },
+      "required": [
+        "version",
+        "process"
+      ],
+      "additionalProperties": false
     },
     "SettingsV2Field": {
       "type": "string",
@@ -12435,6 +12556,11 @@
         "background": {
           "$ref": "#/definitions/SettingsV2BackgroundProjection",
           "description": "Present only on the Helpers group."
+        },
+        "antigravity": {
+          "type": "boolean",
+          "const": true,
+          "description": "Delegation only, for a caller that negotiated it: this agent runs saved profiles in Antigravity CLI."
         }
       },
       "required": [
@@ -12716,6 +12842,33 @@
         }
       },
       "additionalProperties": false
+    },
+    "SubagentRoleTurn": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "native",
+            "antigravity-cli"
+          ]
+        },
+        "fresh": {
+          "type": "boolean",
+          "description": "Planned session boundary. Not evidence of delivery or execution."
+        }
+      },
+      "required": [
+        "alias",
+        "source",
+        "fresh"
+      ],
+      "additionalProperties": false,
+      "description": "Presentation only. Produced by host admission for a single delegation, never reconstructed from a label or a model-authored tool parameter."
     },
     "WebActiveThreads": {
       "type": "object",
@@ -15273,7 +15426,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6559-6596-src_api-contract.ts-6534-6597-src_api-contract.ts-6505-6598-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "anyOf": [
         {
           "type": "object",
@@ -15324,7 +15477,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6655-6685-src_api-contract.ts-6630-6686-src_api-contract.ts-6598-6687-src_api-contract.ts-495-13053-src_api-contract.ts-0-13054>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "anyOf": [
         {
           "type": "object",
@@ -17874,6 +18027,22 @@
             "attribution": {
               "$ref": "#/definitions/WebRunAttribution",
               "description": "Provider route requested, attempted, and executed by this child."
+            },
+            "reasoning": {
+              "type": "number",
+              "description": "Reported reasoning tokens, already counted in `usage.output`; informational, never added to totals."
+            },
+            "runner": {
+              "type": "string",
+              "const": "antigravity-cli",
+              "description": "Host-attested execution route when not the built-in runtime."
+            },
+            "roleTurn": {
+              "$ref": "#/definitions/SubagentRoleTurn"
+            },
+            "pricedAs": {
+              "type": "string",
+              "description": "Model reference whose published rates priced this child's usage (an estimate, not a bill)."
             },
             "history": {
               "$ref": "#/definitions/SessionToolHistoryEventMetadata",

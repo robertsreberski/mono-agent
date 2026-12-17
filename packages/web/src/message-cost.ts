@@ -371,6 +371,16 @@ export interface MessageUsageRollup {
 }
 
 type PartRecord = CostTelemetryPart & Readonly<Record<string, unknown>>;
+/**
+ * An external CLI reports no executed model, so its usage is grouped by the
+ * route the operator pinned, labeled as that runner rather than as a provider
+ * model it never claimed: `antigravity-cli:<pinned model or "default">`.
+ */
+export function externalRunnerModel(runner: unknown, requested: unknown): string | undefined {
+  if (runner !== "antigravity-cli") return undefined;
+  return `antigravity-cli:${typeof requested === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(requested) ? requested : "default"}`;
+}
+
 const tokenObservation = (value: unknown): MessageUsageSlice["tokens"] => {
   const usage = normalizeUsage(value);
   const values = [usage?.input, usage?.cachedInput, usage?.cacheCreation, usage?.output];
@@ -425,8 +435,9 @@ function inferenceUsageRollup(message: {
       const costUsd = costAmount(record);
       const knownCostUsd = knownCostAmount(record);
       const observed = tokenObservation(record.usage);
+      const model = typeof executed?.model === "string" ? executed.model : externalRunnerModel(record.runner, recordValue(attribution?.requested)?.model);
       subagents.push({ detached: false,
-        ...(typeof executed?.model === "string" ? { model: executed.model } : {}),
+        ...(model === undefined ? {} : { model }),
         ...(costUsd === undefined ? {} : { costUsd }),
         ...(knownCostUsd === undefined ? {} : { knownCostUsd }),
         ...(observed === undefined ? {} : { tokens: observed }),
@@ -440,8 +451,9 @@ function inferenceUsageRollup(message: {
       const costUsd = costAmount(progress);
       const knownCostUsd = knownCostAmount(progress);
       const observed = tokenObservation(progress.usage);
+      const model = typeof executed?.model === "string" ? executed.model : externalRunnerModel(progress.runner, recordValue(route?.requested)?.model);
       subagents.push({ detached: true,
-        ...(typeof executed?.model === "string" ? { model: executed.model } : {}),
+        ...(model === undefined ? {} : { model }),
         ...(costUsd === undefined ? {} : { costUsd }),
         ...(knownCostUsd === undefined ? {} : { knownCostUsd }),
         ...(observed === undefined ? {} : { tokens: observed }),

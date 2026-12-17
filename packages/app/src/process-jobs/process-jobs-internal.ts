@@ -1,4 +1,4 @@
-import type { PeerProcessJobQuestion } from "@mono-agent/contracts";
+import { operatorDelegationText, isDelegationTool, type PeerProcessJobQuestion } from "@mono-agent/contracts";
 import type { ManagedSubagentAdmission, ManagedSubagentExecution } from "../subagents/types.js";
 import type { SubagentProgressEvent } from "./process-job-subagent-progress.js";
 import type { ProcessJobProcessResult, ProcessJobStartResult } from "@mono-agent/turn/host/types";
@@ -76,6 +76,7 @@ export function launchInternalProcessJob(
   let totalBytes = 0;
   const writeOutput = (text: string): void => {
     if (settled) return;
+    if (isDelegationTool(request.tool)) text = operatorDelegationText(text);
     totalBytes += Buffer.byteLength(text);
     const bounded = Buffer.from(text.slice(0, Math.max(0, maxOutputBytes - storedBytes)), "utf8")
       .subarray(0, Math.max(0, maxOutputBytes - storedBytes));

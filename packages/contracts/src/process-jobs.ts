@@ -1,3 +1,4 @@
+import { isDelegationTool, isSubagentRoleTurn, operatorDelegationText, type SubagentRoleTurn } from "./subagent-presentation.js";
 import { AGENT_LIVE_INPUT_MAX_MESSAGES } from "./request.js";
 
 /** Durable lifecycle states shared by process-job hosts and operator clients. */
@@ -144,7 +145,13 @@ interface ProcessJobSubagentRoute {
 export interface ProcessJobSubagentProgress {
   readonly revision: number;
   readonly profile: string;
+  /** Projection only; strict v1 job records never contain this field. */
+  readonly roleTurn?: SubagentRoleTurn;
   readonly label?: string;
+  /** Host-attested execution route when not the built-in runtime. */
+  readonly runner?: "antigravity-cli";
+  /** Model reference whose published rates priced this child's measured usage (an estimate, not a bill). */
+  readonly pricedAs?: string;
   readonly route?: ProcessJobSubagentRoute;
   readonly toolCalls: number;
   readonly failedCalls: number;
@@ -153,7 +160,9 @@ export interface ProcessJobSubagentProgress {
   /** Separately known spend, never a substitute for an unknown total. */
   readonly knownCostUsd?: number;
   /** Non-zero tokens for this detached job's child turn, not the persistent instance's cumulative usage. */
-  readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number };
+  readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number;
+    /** Reported reasoning tokens, already included in `output`; informational, never added to totals. */
+    readonly reasoning?: number };
   readonly recent: readonly {
     readonly id: string;
     readonly toolName: string;
@@ -190,20 +199,26 @@ export function isProcessJobSubagentRoute(value: unknown): value is ProcessJobSu
 
 /** Snapshot only a non-zero, safe, per-child-turn token sample for progress. */
 export function normalizeProcessJobSubagentUsage(value: unknown): ProcessJobSubagentProgress["usage"] {
-  if (!isRecord(value) || !hasExactlyKeys(value, ["input", "output", "cacheRead", "cacheWrite"])) return undefined;
-  const { input, output, cacheRead, cacheWrite } = value;
+  if (!isRecord(value) || !hasExactlyKeys(value, ["input", "output", "cacheRead", "cacheWrite", ...(Object.hasOwn(value, "reasoning") ? ["reasoning"] : [])])) return undefined;
+  const { input, output, cacheRead, cacheWrite, reasoning } = value;
   if (![input, output, cacheRead, cacheWrite].every(nonNegativeInteger)
     || ![input, output, cacheRead, cacheWrite].some((token) => Number(token) > 0)) return undefined;
-  return { input: input as number, output: output as number, cacheRead: cacheRead as number, cacheWrite: cacheWrite as number };
+  const subset = reasoning !== undefined && nonNegativeInteger(reasoning) && Number(reasoning) > 0 && Number(reasoning) <= Number(output);
+  if (reasoning !== undefined && !subset) return undefined;
+  return { input: input as number, output: output as number, cacheRead: cacheRead as number, cacheWrite: cacheWrite as number,
+    ...(subset ? { reasoning: reasoning as number } : {}) };
 }
 
 /** Shared strict validator for both durable records and operator projections. */
 export function isProcessJobSubagentProgress(value: unknown): value is ProcessJobSubagentProgress {
   if (!isRecord(value)
     || !hasExactlyKeys(value, ["revision", "profile", "toolCalls", "failedCalls", "recent",
-      ...["label", "route", "costUsd", "knownCostUsd", "usage", "answerHead", "answerTruncated"].filter((key) => Object.hasOwn(value, key))])
+      ...["label", "roleTurn", "runner", "pricedAs", "route", "costUsd", "knownCostUsd", "usage", "answerHead", "answerTruncated"].filter((key) => Object.hasOwn(value, key))])
     || !nonNegativeInteger(value.revision) || !boundedNonEmptyString(value.profile, 128)
     || (value.label !== undefined && !boundedString(value.label, 256))
+    || (value.runner !== undefined && value.runner !== "antigravity-cli")
+    || (Object.hasOwn(value, "roleTurn") && (!isSubagentRoleTurn(value.roleTurn) || value.roleTurn.source !== (value.runner ?? "native")))
+    || (value.pricedAs !== undefined && (typeof value.pricedAs !== "string" || !PROCESS_JOB_SUBAGENT_MODEL.test(value.pricedAs)))
     || (value.route !== undefined && !isProcessJobSubagentRoute(value.route))
     || !nonNegativeInteger(value.toolCalls) || !nonNegativeInteger(value.failedCalls)
     || (value.costUsd !== undefined && value.costUsd !== null && (typeof value.costUsd !== "number" || !Number.isFinite(value.costUsd)
@@ -435,6 +450,27 @@ const PROJECTION_KEYS = [
   "lastError",
 ] as const;
 
+/** Filter only presentation fields of a validated job. In particular do not
+ * rewrite job ids, owner identity, paths, lifecycle or usage on old records. */
+export function operatorSubagentJob(job: ProcessJobProjection): ProcessJobProjection {
+  if (job.kind !== "internal" || !isDelegationTool(job.tool)) return job;
+  const progress = job.subagentProgress;
+  const summary = operatorDelegationText(job.summary);
+  const preview = operatorDelegationText(job.output.preview);
+  const answerHead = progress?.answerHead === undefined ? undefined : operatorDelegationText(progress.answerHead);
+  const label = progress?.label === undefined ? undefined : operatorDelegationText(progress.label);
+  const recent = progress?.recent.map((call) => {
+    if (call.argsSummary === undefined) return call;
+    const argsSummary = operatorDelegationText(call.argsSummary);
+    return argsSummary === call.argsSummary ? call : { ...call, argsSummary };
+  });
+  if (summary === job.summary && preview === job.output.preview && answerHead === progress?.answerHead && label === progress?.label
+    && !recent?.some((call, index) => call !== progress!.recent[index])) return job;
+  return { ...job, summary, output: { ...job.output, preview },
+    ...(progress && recent ? { subagentProgress: { ...progress, recent,
+      ...(label === undefined ? {} : { label }), ...(answerHead === undefined ? {} : { answerHead }) } } : {}) };
+}
+
 /** Strictly parse one projection, rejecting unknown keys at every depth. */
 export function parseProcessJobProjection(value: unknown): ProcessJobProjection {
   if (!isRecord(value) || !hasExactlyKeys(value, [...PROJECTION_KEYS, ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "subagentProgress", "peerQuestion", "steerSettlements"].filter((key) => Object.prototype.hasOwnProperty.call(value, key))])) {
@@ -470,7 +506,7 @@ export function parseProcessJobProjection(value: unknown): ProcessJobProjection 
     || value.output.stdoutBytes + value.output.stderrBytes > value.limits.maxOutputBytes) {
     throw invalid("output limits");
   }
-  const parsed = value as unknown as ProcessJobProjection;
+  const parsed = operatorSubagentJob(value as unknown as ProcessJobProjection);
   return parsed.lastError === null
     || parsed.lastError.message === PROCESS_JOB_PUBLIC_ERROR_MESSAGES[parsed.lastError.code]
     ? parsed

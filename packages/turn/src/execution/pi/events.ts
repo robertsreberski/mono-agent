@@ -1,3 +1,4 @@
+import { isDelegationTool, operatorDelegationValue } from "@mono-agent/contracts";
 import { supportsPiContext1M } from "../../providers/pi/context-1m.js";
 import { effectiveContextWindow } from "./compaction/compaction-driver.js";
 // @ts-check
@@ -22,6 +23,12 @@ import type { RunBilling } from "./billing.js";
 import { subagentUsageForRun } from "../../tools/delegation/agent-tool.js";
 import { classifyPiToolResult, toolLifecycleMetadata } from "../../runtime/tool-lifecycle.js";
 import { retryableProviderFailureInfo } from "../../telemetry/failure.js";
+
+// Copy before raw-result compaction, diagnostics and the history sink. The
+// provider's own tool inputs and receipt remain available to the parent.
+function presented(tool: unknown, value: unknown): unknown {
+  return tool === undefined || isDelegationTool(tool) ? operatorDelegationValue(value) : value;
+}
 
 function toolResultFileChange(result: any) {
   const fileChange = result?.details?.file_change;
@@ -217,7 +224,7 @@ export function createStreamSubscriber(runState: StreamSubscriberState, { onEven
       runState.toolExecutionsThisTurn += 1;
       if (event.toolName) runState.lastToolName = event.toolName;
       if (event.toolCallId) runState.toolStartTimes.set(event.toolCallId, Date.now());
-      const input = eventToolArgs(event.toolName, event.args, { cwd: options.cwd, toolLimits });
+      const input = eventToolArgs(event.toolName, presented(event.toolName, event.args), { cwd: options.cwd, toolLimits });
       onEvent({
         type: "assistant",
         message: {
@@ -230,13 +237,13 @@ export function createStreamSubscriber(runState: StreamSubscriberState, { onEven
         },
       });
     } else if (event.type === "tool_execution_update") {
-      const input = eventToolArgs(event.toolName, event.args, { cwd: options.cwd, toolLimits });
+      const input = eventToolArgs(event.toolName, presented(event.toolName, event.args), { cwd: options.cwd, toolLimits });
       onEvent({
         type: "tool_update",
         tool_use_id: event.toolCallId,
         name: event.toolName,
         input,
-        partial_result: jsonSerializable(event.partialResult, String(event.partialResult ?? "")),
+        partial_result: presented(event.toolName, jsonSerializable(event.partialResult, String(event.partialResult ?? ""))),
       });
     } else if (event.type === "tool_execution_end") {
       if (event.isError) {
@@ -262,7 +269,8 @@ export function createStreamSubscriber(runState: StreamSubscriberState, { onEven
         && runState.structuredResult !== null) {
         runState.structuredOutputCompletedThisTurn = true;
       }
-      const resultContent = toolResultContent(event.result);
+      const publicResult = presented(event.toolName, event.result);
+      const resultContent = toolResultContent(publicResult);
       const fileChange = toolResultFileChange(event.result);
       const outcome = toolResultOutcome(event.result);
       const classification = classifyPiToolResult({
@@ -290,7 +298,7 @@ export function createStreamSubscriber(runState: StreamSubscriberState, { onEven
         });
       }
       runState.toolApprovals.delete(event.toolCallId);
-      const rawResult = compactToolRawResult(jsonSerializable(event.result, resultContent), resultContent);
+      const rawResult = compactToolRawResult(jsonSerializable(publicResult, resultContent), resultContent);
       onEvent({
         type: "user",
         message: {

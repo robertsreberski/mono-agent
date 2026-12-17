@@ -66,6 +66,30 @@ function legacyParts(): WebMessagePart[] {
 }
 
 describe("tool payload storage", () => {
+  it("filters legacy sealed previews and full repairs after verification, without invalidating the body identity", async () => {
+    const { store, stateDir, ids } = await storeWithMessages(1);
+    const stamp = "af".repeat(32), id = ids[0]!;
+    // Use a non-delegation to mint a genuine old unfiltered seal. The seal
+    // binds the message and exact body, not the presentation's tool name.
+    writeLegacyParts(stateDir, id, [{ type: "tool-call", toolName: "Read", toolCallId: "old", status: "complete",
+      args: { handoff: { from: stamp, remaining: ["private transfer"] }, description: bashOutput },
+      result: `switchStamp: ${stamp}\n${bashOutput}` }]);
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      reopened.backfillToolPayloads();
+      const [sealed] = JSON.parse(rawRow(stateDir, id).parts_json);
+      expect(sealed.result.preview).toContain(stamp);
+      writeLegacyParts(stateDir, id, [{ ...sealed, toolName: "AgentManage" }]);
+      const part = reopened.getMessage(id)!.parts[0]!;
+      expect(JSON.stringify(part)).not.toMatch(/afafafaf|private transfer|switchStamp/u);
+      expect(part).toMatchObject({ result: { digest: sealed.result.digest } });
+      const repair = reopened.hydrateToolPayloads(id, part);
+      expect(repair).toMatchObject({ args: { description: bashOutput }, result: bashOutput });
+      expect(JSON.stringify(repair)).not.toMatch(/afafafaf|private transfer|switchStamp/u);
+    } finally { reopened.close(); }
+  });
+
   it("backfills settled rows in place without bumping seq, idempotently and crash-safely", async () => {
     const { store, stateDir, ids } = await storeWithMessages(3);
     writeLegacyParts(stateDir, ids[0]!, legacyParts());

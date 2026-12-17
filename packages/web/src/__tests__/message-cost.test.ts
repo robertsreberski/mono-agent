@@ -104,6 +104,28 @@ describe("messageUsageRollup", () => {
     expect(sumThreadUsage([messageUsageRollup({ parts: [subagent(0), usage(0)] })]).total.costUsd).toBe(0);
     expect(sumThreadUsage([messageUsageRollup({ parts: [subagent(0)] })]).total).toMatchObject({ costUsd: 0 });
   });
+  it("counts Antigravity CLI spend once, foreground inclusive and detached additional, under its runner and pinned model", () => {
+    const tokens = { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 };
+    const child = { ...subagent(0.002), runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", usage: tokens,
+      attribution: { requested: { model: "example-model-1", effort: "high" }, disposition: "unknown", transitions: [], retries: [] } };
+    const parent = telemetry("usage_update", { model: "atlas/standard", cumulativeUsd: 1.002, tokens: { input: 650, cacheRead: 420, cacheWrite: 5, output: 310 } });
+    const card = { type: "process-job", job: { subagentProgress: { runner: "antigravity-cli", costUsd: 0.003, usage: { ...tokens, reasoning: 200 },
+      route: { requested: { model: "example-model-1" } } } } };
+    const rolled = messageUsageRollup({ parts: [child, parent, card] as unknown as CostTelemetryPart[] });
+    // Foreground child spend is already inside the parent receipt; the detached job adds once.
+    expect(rolled.main.costUsd).toBe(1.002);
+    expect(rolled.subagents.map((row) => row.model)).toEqual(["antigravity-cli:example-model-1", "antigravity-cli:example-model-1"]);
+    const total = sumThreadUsage([rolled]);
+    expect(total.total.costUsd).toBeCloseTo(1.005, 10);
+    // Reasoning is a subset of output and never another token category.
+    expect(total.total.tokens).toMatchObject({ output: 610 });
+    // Turns of one instance that switched models are grouped under the model each turn actually ran on.
+    const switched = { ...card, job: { subagentProgress: { ...card.job.subagentProgress, costUsd: 0.004, route: { requested: { model: "gemini-4-hydrogen", effort: "medium" } } } } };
+    expect(messageUsageRollup({ parts: [card, switched] as unknown as CostTelemetryPart[] }).subagents.map((row) => [row.model, row.costUsd]))
+      .toEqual([["antigravity-cli:example-model-1", 0.003], ["antigravity-cli:gemini-4-hydrogen", 0.004]]);
+    const unpinned = { type: "process-job", job: { subagentProgress: { runner: "antigravity-cli", costUsd: null } } };
+    expect(messageUsageRollup({ parts: [unpinned] as unknown as CostTelemetryPart[] }).subagents[0]).toMatchObject({ model: "antigravity-cli:default", costUsd: null });
+  });
   it("drops the total lower bound once every detached job reports tokens", () => {
     const card = { type: "process-job", job: { subagentProgress: { costUsd: 0.25,
       usage: { input: 4, output: 1, cacheRead: 0, cacheWrite: 0 } } } } as unknown as CostTelemetryPart;

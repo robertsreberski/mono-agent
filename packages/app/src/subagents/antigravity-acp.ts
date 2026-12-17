@@ -1,0 +1,366 @@
+import {
+  ANTIGRAVITY_MODEL_ID, antigravityModelVariant, findDuplicateJsonKeyPaths, groupAntigravityModels,
+} from "@mono-agent/contracts";
+import type { ProcessJobProcessHandle } from "@mono-agent/turn/host/types";
+
+import { AntigravityRefusal } from "./antigravity-policy.js";
+
+// One official ACP v1 process per task or model listing. Exactly one host RPC
+// outstanding; client-bound requests have their own ID direction and no grants.
+type ObjectValue = Record<string, unknown>;
+type Model = { id: string; label?: string };
+type Selector = { current: string; values: Set<string> };
+type Pending = { id: number; method: string; selector?: [string, string]; resolve: (value: ObjectValue) => void; reject: () => void };
+const malformed = "its ACP output stream was malformed";
+const changed = "the selected model, effort or mode was not confirmed by Antigravity CLI";
+const limit = "its ACP output exceeded the limit";
+const foreign = "it reported work in a different conversation than the one it started";
+const fail = (reason: string): never => { throw new AntigravityRefusal(reason); };
+const object = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : fail(malformed);
+const field = (value: unknown, key: string) => value === undefined ? undefined : object(value)[key];
+const equal = (value: unknown, expected: unknown) => { if (value !== expected) fail(changed); };
+const validId = (id: unknown): id is string => typeof id === "string" && ANTIGRAVITY_MODEL_ID.test(id);
+export const ACP_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/u;
+
+function availableModels(value: unknown): Model[] {
+  if (!Array.isArray(value) || !value.length || value.length > 64) return fail(malformed);
+  const seen = new Set<string>();
+  return value.map((row: unknown) => {
+    const { modelId: id, name } = object(row);
+    if (!validId(id) || seen.has(id) || (name !== undefined && typeof name !== "string")) return fail(malformed);
+    seen.add(id);
+    const label = name?.replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/gu, " ").trim().slice(0, 80);
+    return { id, ...(label ? { label } : {}) };
+  });
+}
+
+/** Complete, machine-readable selectors only. Labels cannot select a route. */
+function selectors(value: unknown): Map<string, Selector> {
+  if (!Array.isArray(value) || value.length > 32) return fail(changed);
+  const found = new Map<string, Selector>();
+  for (const raw of value) {
+    const { id, type, currentValue: current, options } = object(raw);
+    if (type !== "select" || !validId(id) || found.has(id) || !validId(current) || !Array.isArray(options) || options.length > 128) return fail(changed);
+    const values = new Set<string>();
+    for (const option of options) {
+      const { value: key } = object(option);
+      if (!validId(key) || values.has(key)) return fail(changed);
+      values.add(key);
+    }
+    if (!values.has(current)) return fail(changed);
+    found.set(id, { current, values });
+  }
+  return found;
+}
+
+export interface AntigravityTask {
+  /** Optional generation fence. Revalidate after the durable write too. */
+  readonly arm?: (sessionId: string) => Promise<void>;
+  readonly sessionId?: string;
+  readonly model?: string;
+  readonly family?: string;
+  readonly effort?: string;
+  readonly mode: string;
+  readonly text: string;
+  readonly onEvent: (event: unknown) => void;
+}
+
+export class AntigravityAcp {
+  readonly #task: AntigravityTask | undefined;
+  #handle?: ProcessJobProcessHandle;
+  #pending: Pending | undefined;
+  #next = 0;
+  #buffer = Buffer.alloc(0);
+  #frames = 0;
+  #bytes = 0;
+  #diagnostics = 0;
+  #opening = false;
+  #earlySession: string | undefined;
+  #expected = new Map<string, string>();
+  #tools = new Map<string, { id: string; done: boolean }>();
+  #serverIds = new Set<unknown>();
+  #promptEnded = false;
+  #cancelled = false;
+  #finished = false;
+  #answer = "";
+  #setupTimer: ReturnType<typeof setTimeout> | undefined;
+  sessionId?: string;
+  models: readonly Model[] = [];
+  selectedModel: string | undefined;
+  invalidRoute = false;
+  sent = false;
+  closed = false;
+  lost = false;
+  error?: string;
+  stopReason?: string;
+  resultUsage?: unknown;
+  lastTurnUsage?: unknown;
+  rejected = 0;
+
+  constructor(task?: AntigravityTask) { this.#task = task; }
+
+  get answer() { return this.#answer.trim(); }
+  get diagnostics() { return this.#diagnostics > 0; }
+
+  /** Called after durable ownership AND gate release, never while detached admission is pending. */
+  async run(handle: ProcessJobProcessHandle, cwd: string, verify: () => Promise<void>, setupMs: number): Promise<void> {
+    if (this.#finished || this.error || this.#cancelled) { handle.cancel(); return; }
+    this.#handle = handle;
+    this.#setupTimer = setTimeout(() => this.#stop("ACP setup did not complete within the time limit"), setupMs);
+    this.#setupTimer.unref?.();
+    try {
+      const init = await this.#request("initialize", { protocolVersion: 1, clientCapabilities: { session: { tokenUsage: {} } },
+        clientInfo: { name: "mono-agent", version: "0.0.0" } });
+      const capabilities = object(init.agentCapabilities);
+      const sessions = object(capabilities.sessionCapabilities);
+      if (init.protocolVersion !== 1 || field(init.agentInfo, "version") !== "1.5.32"
+        || field(field(capabilities._meta, "antigravity"), "turnUsage") !== true
+        || !sessions.close || typeof sessions.close !== "object" || Array.isArray(sessions.close)
+        || !sessions.resume || typeof sessions.resume !== "object" || Array.isArray(sessions.resume)) {
+        return fail("use the supported Antigravity CLI 1.5.32 with ACP v1, resume and close");
+      }
+      await verify();
+      const prior = this.#task?.sessionId;
+      this.#opening = true;
+      const session = await this.#request(prior ? "session/resume" : "session/new", { cwd, mcpServers: [], ...(prior ? { sessionId: prior } : {}) });
+      const id = session.sessionId;
+      if (prior && prior !== id) { this.lost = true; return fail("it resumed a different conversation"); }
+      if (typeof id !== "string" || !ACP_SESSION_ID.test(id)) return fail(malformed);
+      if (this.#earlySession && id !== this.#earlySession) return fail(foreign);
+      this.#opening = false;
+      this.sessionId = id;
+      const models = object(session.models);
+      this.models = availableModels(models.availableModels);
+      if (this.#task) {
+        await this.#select(this.#task, models.currentModelId, session.configOptions);
+        await verify();
+        if (this.#cancelled || this.error || this.#finished) return;
+        if (this.#task.arm) {
+          await this.#task.arm(id);
+          await verify();
+          if (this.#cancelled || this.error || this.#finished) return;
+        }
+        clearTimeout(this.#setupTimer);
+        // Synchronous delivery edge: no work or authority change between
+        // checking the live exchange and enqueuing the sole prompt frame.
+        this.sent = true;
+        const result = await this.#request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: this.#task.text }] });
+        if (typeof result.stopReason !== "string") return fail(malformed);
+        this.stopReason = result.stopReason;
+        if ([...this.#tools.values()].some((tool) => !tool.done)) return fail("it left tool work unresolved");
+      }
+      // Do not let an unresponsive close hold the full (potentially hours-long)
+      // task budget after the server has already produced a final result.
+      clearTimeout(this.#setupTimer);
+      this.#setupTimer = setTimeout(() => this.#stop("ACP session close timed out"), Math.min(5_000, setupMs));
+      this.#setupTimer.unref?.();
+      await this.#request("session/close", { sessionId: id });
+      if (!handle.finishInput?.()) return fail("ACP input closed unexpectedly");
+      this.closed = true;
+    } catch (error) {
+      this.#stop(error instanceof AntigravityRefusal ? error.message : malformed);
+    } finally {
+      // Keep bounding process and descendant drain after the close RPC, too.
+      if (!this.closed) clearTimeout(this.#setupTimer);
+    }
+  }
+
+  async #select(task: AntigravityTask, currentId: unknown, initial: unknown): Promise<void> {
+    let exact = task.model ?? currentId;
+    if (!task.model && task.effort && validId(currentId)) {
+      const current = groupAntigravityModels(this.models).find((row) => row.efforts && Object.values(row.efforts).includes(currentId));
+      if (current?.efforts) exact = current.efforts[task.effort];
+    }
+    if (!validId(exact) || !this.models.some((row) => row.id === exact)) return fail(changed);
+    const grouped = groupAntigravityModels(this.models).find((row) => row.efforts && Object.values(row.efforts).includes(exact));
+    const variant = antigravityModelVariant(exact);
+    // A display name is not authority. Require a saved mapping or a
+    // verified family when an ID differs from the selector value.
+    const family = variant?.family ?? task.family ?? exact;
+    if (task.family && family !== task.family) return fail(changed);
+    if (grouped && grouped.model !== family) return fail(changed);
+    const embedded = variant?.effort ?? Object.entries(grouped?.efforts ?? {}).find(([, id]) => id === exact)?.[0];
+    if (embedded && task.effort && task.effort !== embedded) return fail(changed);
+    if (family !== exact && (!embedded || this.models.some((row) => row.id === family))) return fail(changed);
+    let choices = selectors(initial);
+    const set = async (configId: string, value: string) => {
+      if (!choices.get(configId)?.values.has(value)) return fail(changed);
+      const response = await this.#request("session/set_config_option", { sessionId: this.sessionId, configId, value }, [configId, value]);
+      choices = selectors(response.configOptions);
+      this.#check(choices);
+    };
+    await set("model", family);
+    const effort = embedded ?? task.effort ?? choices.get("thought_level")?.current;
+    if (effort !== undefined) await set("thought_level", effort);
+    await set("mode", task.mode === "auto" || task.mode === "accept-edits" ? task.mode : "default");
+    this.selectedModel = exact;
+  }
+
+  #check(options: Map<string, Selector>) {
+    for (const [key, expected] of this.#expected) equal(options.get(key)?.current, expected);
+  }
+
+  #send(frame: ObjectValue): void {
+    if (this.#finished || this.error || this.closed || !this.#handle?.writeInput) return fail(malformed);
+    void this.#handle.writeInput(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`).catch(() => this.#stop("ACP input failed"));
+  }
+
+  #request(method: string, params: ObjectValue, selector?: [string, string]): Promise<ObjectValue> {
+    if (this.#pending || (this.#cancelled && method !== "session/close")) return fail(malformed);
+    const id = ++this.#next;
+    return new Promise((resolve, reject) => {
+      this.#send({ method, params, id });
+      this.#pending = { method, id, resolve, reject, ...(selector ? { selector } : {}) };
+    });
+  }
+
+  #stop(reason: string): void {
+    this.error ??= reason;
+    this.#pending?.reject();
+    this.#pending = undefined;
+    this.#handle?.cancel();
+  }
+
+  /** Best effort while still owned. Owner revocation and the hard timer always win. */
+  cancel(): boolean {
+    this.#cancelled = true;
+    if (!this.sent || this.#promptEnded || this.error || this.#finished) return false;
+    this.#send({ method: "session/cancel", params: { sessionId: this.sessionId } });
+    return true;
+  }
+
+  end(): void {
+    this.#finished = true;
+    clearTimeout(this.#setupTimer);
+    if (this.#buffer.length) this.#stop(malformed);
+    if (!this.closed) this.#stop("it ended without a result or confirmed session close");
+  }
+
+  stderr = (chunk: Buffer): void => {
+    this.#diagnostics += chunk.length;
+    if (this.#diagnostics > 256 * 1024) this.#stop(limit);
+  };
+
+  push = (chunk: Buffer): void => {
+    if (this.error) return;
+    try {
+      this.#bytes += chunk.length;
+      if (this.#bytes > (this.#task ? 8 * 1024 * 1024 : 64 * 1024)) return this.#stop(limit);
+      const data = this.#buffer.length ? Buffer.concat([this.#buffer, chunk]) : chunk;
+      let start = 0;
+      for (let eol = data.indexOf(10); eol >= 0; eol = data.indexOf(10, start)) {
+        if (eol - start > 256 * 1024 || ++this.#frames > 16_384) return this.#stop(limit);
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data.subarray(start, eol));
+        const frame = object(JSON.parse(text));
+        if (findDuplicateJsonKeyPaths(text).length || frame.jsonrpc !== "2.0") return this.#stop(malformed);
+        this.#receive(frame);
+        start = eol + 1;
+      }
+      if (data.length - start > 256 * 1024) return this.#stop(limit);
+      this.#buffer = Buffer.from(data.subarray(start));
+    } catch (error) { this.#stop(error instanceof AntigravityRefusal ? error.message : malformed); }
+  };
+
+  #receive(frame: ObjectValue): void {
+    const { id, method } = frame;
+    if (method === undefined) {
+      const pending = this.#pending;
+      if (!pending || pending.id !== id || (("result" in frame) === ("error" in frame))) return fail(malformed);
+      if ("error" in frame) {
+        const code = object(frame.error).code;
+        // An authentication or remote failure is NOT evidence that a session
+        // was deleted. Only a positive identity mismatch proves loss here.
+        return fail(code === -32000 ? "authentication required; sign in separately" : `the ACP ${pending.method} request failed`);
+      }
+      const result = object(frame.result);
+      if (this.sessionId && result.sessionId !== undefined && result.sessionId !== this.sessionId) return fail(foreign);
+      // Commit the expected selector *inside* the parser: a conflicting update
+      // can share the same chunk as the response, before the await resumes.
+      if (pending.selector) this.#expected.set(...pending.selector);
+      if (pending.method === "session/prompt") {
+        this.#promptEnded = true;
+        this.resultUsage = result.usage;
+      }
+      this.#pending = undefined;
+      pending.resolve(result);
+      return;
+    }
+    if (typeof method !== "string" || "result" in frame || "error" in frame) return fail(malformed);
+    if (id !== undefined) {
+      if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 128)) || this.#serverIds.has(id) || this.#serverIds.size >= 256) return fail(malformed);
+      this.#serverIds.add(id);
+      if (method !== "session/request_permission") {
+        this.#send({ id, error: { code: -32601, message: "Method not supported" } });
+        return fail("it requested an unsupported client capability");
+      }
+      const params = object(frame.params);
+      if (params.sessionId !== this.sessionId || !this.sent || this.#promptEnded || !Array.isArray(params.options)) return fail(malformed);
+      const choices = params.options.map(object).filter((option) => option.kind === "reject_once");
+      const optionId = choices.length === 1 ? choices[0]?.optionId : undefined;
+      const selected = !this.#cancelled && typeof optionId === "string" && /^[^\s\p{C}]{1,128}$/u.test(optionId)
+        && params.options.filter((option: ObjectValue) => option.optionId === optionId).length === 1;
+      this.#send({ id, result: { outcome: selected ? { outcome: "selected", optionId } : { outcome: "cancelled" } } });
+      this.rejected++;
+      return;
+    }
+    if (method !== "session/update") return fail(malformed);
+    const { sessionId, update } = object(frame.params);
+    if (typeof sessionId !== "string" || !ACP_SESSION_ID.test(sessionId)) return fail(malformed);
+    if (!this.sessionId) {
+      if (!this.#opening) return fail(malformed);
+      this.#earlySession ??= sessionId;
+    }
+    if ((this.sessionId ?? this.#earlySession) !== sessionId) return fail(foreign);
+    this.#update(object(update));
+  }
+
+  #update(update: ObjectValue): void {
+    switch (update.sessionUpdate) {
+      case "config_option_update":
+      case "current_mode_update":
+        // Interleaved updates to dependent selectors are normal during setup.
+        // No update may contradict a selector already confirmed by its setter.
+        try {
+          if (update.sessionUpdate === "config_option_update") this.#check(selectors(update.configOptions));
+          else if (this.#expected.has("mode")) equal(update.currentModeId, this.#expected.get("mode"));
+        } catch { this.invalidRoute = true; fail(changed); }
+        return;
+      case "available_commands_update": case "session_info_update": return;
+      case "usage_update": {
+        const usage = field(field(update._meta, "antigravity"), "turnUsage");
+        if (this.sent && usage !== undefined) this.lastTurnUsage = usage;
+        return; // used/size are context occupancy, never billed tokens.
+      }
+    }
+    if (!this.sent || this.#promptEnded) return fail("unsolicited work or replay outside the prompt turn");
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk": {
+        const content = object(update.content);
+        if (content.type !== "text" || typeof content.text !== "string") return fail(malformed);
+        this.#answer += content.text;
+        if (this.#answer.length > 1024 * 1024) return fail(limit);
+        return;
+      }
+      case "agent_thought_chunk": case "plan": case "token_usage": return;
+      case "tool_call": case "tool_call_update": return this.#tool(update);
+      default: return fail(malformed);
+    }
+  }
+
+  #tool(update: ObjectValue): void {
+    const { toolCallId, status } = update;
+    if (typeof toolCallId !== "string" || !toolCallId || toolCallId.length > 256) return fail(malformed);
+    let tool = this.#tools.get(toolCallId);
+    if (!tool) {
+      if (this.#tools.size >= 1024) return fail(limit);
+      tool = { id: `agy-${this.#tools.size + 1}`, done: false };
+      this.#tools.set(toolCallId, tool);
+      const name = typeof update.kind === "string" && ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode"].includes(update.kind) ? update.kind : "tool";
+      this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: tool.id, name, input: {} }] } });
+    }
+    if (!tool.done && (status === "completed" || status === "failed")) {
+      tool.done = true;
+      this.#task?.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tool.id, is_error: status === "failed" }] } });
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { canSwitchSources, choiceContinuation, externalChoices, handoffSchema } from "./choice-route.js";
 // @ts-check
 import { steerSubagent } from "./agent-manage-steer.js";
 import { stopSubagent } from "./agent-manage-stop.js";
@@ -7,17 +8,20 @@ import { createAgentTool, EFFORT_LEVELS } from "./agent-tool.js";
  * Continue the stored definition through the same execution, timeout, budget and activity path as Agent.
  */
 
-export function createAgentManageTool(subagents: import("../../contracts/runtime.js").RuntimeSubagentsOptions | null | undefined, context: Parameters<typeof createAgentTool>[1] = {}): { name: string; label: string; description: string; parameters: { type: string; additionalProperties: boolean; required: string[]; properties: { model?: { type: string; enum: string[]; description: string }; id: { type: string; pattern: string; description: string }; message: { type: string; minLength: number; description: string }; close: { type: string; description: string }; stop: { type: string; const: boolean; description: string }; steer: { type: string; minLength: number; maxLength: number; description: string }; background: { type: string; description: string }; description: { type: string; maxLength: number; description: string }; inspect: { type: string; description: string }; ack: { type: string; maxLength: number; description: string }; effort: { type: string; enum: string[]; description: string } } }; execute(callId: string, params: { id: string; message?: string; close?: boolean; stop?: boolean; steer?: string; description?: string; background?: boolean; inspect?: boolean; ack?: string; model?: string; effort?: string }, signal?: AbortSignal): Promise<any> } | null {
+export function createAgentManageTool(subagents: import("../../contracts/runtime.js").RuntimeSubagentsOptions | null | undefined, context: Parameters<typeof createAgentTool>[1] = {}): { name: string; label: string; description: string; parameters: { type: string; additionalProperties: boolean; required: string[]; properties: { handoff?: typeof handoffSchema; model?: { type: string; enum: string[]; description: string }; id: { type: string; pattern: string; description: string }; message: { type: string; minLength: number; description: string }; close: { type: string; description: string }; stop: { type: string; const: boolean; description: string }; steer: { type: string; minLength: number; maxLength: number; description: string }; background: { type: string; description: string }; description: { type: string; maxLength: number; description: string }; inspect: { type: string; description: string }; ack: { type: string; maxLength: number; description: string }; effort: { type: string; enum: string[]; description: string } } }; execute(callId: string, params: { id: string; message?: string; close?: boolean; stop?: boolean; steer?: string; description?: string; background?: boolean; inspect?: boolean; ack?: string; model?: string; effort?: string; handoff?: unknown }, signal?: AbortSignal): Promise<any> } | null {
   if (context.instancesEnabled === false || !(context.persistentExposure ?? Boolean(subagents?.instances)) || !subagents?.run || Number(subagents.depth ?? 0) > 0) return null;
   const instances = subagents.instances;
   const background = instances?.reserve && instances?.releaseReservation && subagents.backgroundSubagentController;
   // Same admission as Agent's `model`: the property exists only when the host
   // configured call-time choices, so the schema is self-describing.
   const models = [...(subagents.models ?? [])].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  // Antigravity CLI choices share the `model` input; the instance's own profile decides which apply.
+  const cliChoices = [...new Set((subagents.definitions ?? []).flatMap((definition) => externalChoices(definition).map((choice) => choice.name)))].sort();
+  const modelNames = [...models.map((choice) => choice.name), ...cliChoices];
   return {
     name: "AgentManage", label: "AgentManage",
     description: "Manage a persistent subagent instance created by Agent with persist: true — continue it, run it detached, stop a detached turn, inspect its recovery state, or close it. Instance ids appear in Agent results and the Session envelope. One mode per call:"
-      + "\n- Continue: {id, message} runs one more turn with the instance's full prior context and returns its answer. Add background: true to run it detached — this exact conversation wakes when that turn completes, fails, is interrupted or the child asks through AskParent. Add close: true to close the instance after a successful turn."
+      + "\n- Continue: {id, message} runs one more turn with its prior context on the same source. Any authorized native model may see earlier native transcript/tool context. To cross sources, inspect first and supply model plus handoff; even switching back starts fresh. Add background: true to run it detached — this exact conversation wakes when that turn completes, fails, is interrupted or the child asks through AskParent. Add close: true to close the instance after a successful turn."
       + "\n- Close: {id, close: true} alone closes an instance that is not queued or running, and runs no model."
       + "\n- Stop: {id, stop: true} alone cooperatively stops a queued or running DETACHED turn (a foreground turn cannot be stopped this way; an optional description is accepted and ignored). It sends no instructions, does not force-kill and does not undo external effects. Read the receipt: resumable: true permits a later message or close; stop_requested keeps both blocked until the child actually settles."
       + "\n- Steer: {id, steer: \"<text>\"} alone offers text to a DETACHED turn already in progress, the way live input reaches a running conversation. It starts no turn and forces no answer: read the receipt (applied / pending / not_applied / unsupported). A foreground turn cannot be reached, and an idle instance needs message."
@@ -35,14 +39,19 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         background: { type: "boolean", description: "Run this continuation detached and wake this conversation when it settles; requires message." },
         description: { type: "string", maxLength: 80, description: "Short label for the job card (at most 80 characters); accepted and ignored by stop." },
         inspect: { type: "boolean", description: "Return recovery evidence only, running no model; use alone with id." },
+        ...((subagents.definitions ?? []).some((d) => canSwitchSources(d.choicePolicy)) ? { handoff: handoffSchema } : {}),
         ack: { type: "string", maxLength: 128, description: "Acknowledgement token from the inspect evidence; authorizes one continuation and requires message." },
         effort: { type: "string", enum: [...EFFORT_LEVELS],
-          description: "Run this continuation and every later one at this reasoning effort instead of the instance's retained one; requires message. The child keeps its full prior context." },
-        ...(models.length === 0 ? {} : { model: { type: "string", enum: models.map((choice) => choice.name),
-          description: `Run this continuation and every later one on this model instead of the instance's retained one; requires message. The child keeps its full prior context. Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.` } }),
+          description: "Run this continuation and every later one at this reasoning effort instead of the instance's retained one; requires message. Only same-source changes keep prior context. A source change requires an explicit model and handoff, and always starts fresh." },
+        ...(modelNames.length === 0 ? {} : { model: { type: "string", enum: modelNames,
+          description: `Run this continuation and every later one on this model instead of the instance's retained one; requires message. Only same-source changes keep prior context. A source change requires an explicit model and handoff, and always starts fresh.${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
+            + (cliChoices.length === 0 ? "" : ` Antigravity CLI choices (${cliChoices.join(", ")}) apply only where the role approves them.`) } }),
       },
     },
-    async execute(callId: string, params: { id: string; message?: string; close?: boolean; stop?: boolean; steer?: string; description?: string; background?: boolean; inspect?: boolean; ack?: string; model?: string; effort?: string; }, signal?: AbortSignal) {
+    async execute(callId: string, params: { id: string; message?: string; close?: boolean; stop?: boolean; steer?: string; description?: string; background?: boolean; inspect?: boolean; ack?: string; model?: string; effort?: string; handoff?: unknown; }, signal?: AbortSignal) {
+      if (Object.hasOwn(params, "handoff") && (!params.message || !params.model || ["steer", "stop", "inspect", "ack"].some((key) => Object.hasOwn(params, key)))) {
+        throw new Error("Error: handoff only applies to an explicit cross-source message.");
+      }
       if (Object.hasOwn(params, "steer")) return steerSubagent(subagents, params, signal);
       if (Object.hasOwn(params, "stop")) return stopSubagent(subagents, params, signal, context.recoveryAccess);
       if (!instances) throw new Error("Error: persistent subagent instances are unavailable in this conversation.");
@@ -62,16 +71,19 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         throw new Error("Error: model and effort only apply to a continuation with message.");
       }
       const override = params.model === undefined ? undefined : models.find((choice) => choice.name === params.model);
-      if (params.model !== undefined && override === undefined) {
-        throw new Error(`Error: unknown model "${params.model}". Choices: ${models.map((choice) => choice.name).join(", ") || "none configured"}.`);
+      const cliChoice = params.model !== undefined && override === undefined && cliChoices.includes(params.model) ? params.model : undefined;
+      if (params.model !== undefined && override === undefined && cliChoice === undefined) {
+        throw new Error(`Error: unknown model "${params.model}". Choices: ${modelNames.join(", ") || "none configured"}.`);
       }
       if (params.effort !== undefined && !EFFORT_LEVELS.includes(params.effort)) {
         throw new Error(`Error: unknown effort "${params.effort}". Choices: ${EFFORT_LEVELS.join(", ")}.`);
       }
-      const route = override === undefined && params.effort === undefined ? undefined
-        : { ...(override === undefined ? {} : { model: override.model }), ...(params.effort === undefined ? {} : { effort: params.effort }) };
+      const route = override === undefined && cliChoice === undefined && params.effort === undefined ? undefined
+        : { ...(override === undefined ? {} : { model: override.model }), ...(cliChoice === undefined ? {} : { antigravityChoice: cliChoice }),
+          ...(params.effort === undefined ? {} : { effort: params.effort }) };
       if (params.ack !== undefined && (typeof params.ack !== "string" || !params.ack || params.ack.length > 128 || params.message === undefined || !instances.checkAcknowledgement)) throw new Error("Error: ack requires a recovery-capable instance and a message.");
       const acknowledgement: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest | undefined = params.ack === undefined ? undefined : { ack: params.ack, message: params.message!,
+        ...(params.model === undefined ? {} : { model: params.model }), ...(params.effort === undefined ? {} : { effort: params.effort }),
         ...(params.background === undefined ? {} : { background: params.background }), ...(params.close === undefined ? {} : { close: params.close }),
         ...(params.description === undefined ? {} : { description: params.description }) };
       try {
@@ -94,11 +106,12 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         return { content: [{ type: "text", text: `<subagent: ${record.name} · instance ${record.id} · turn ${record.turns} · closed>` }],
           details: { tool: "AgentManage", subagent: { name: record.name, status: "ok", instance: { id: closed.id, turns: closed.turns, status: closed.status } } } };
       }
-      const tool = createAgentTool(subagents, context, { record, close: params.close, ...(acknowledgement ? { acknowledgement } : {}), ...(route === undefined ? {} : { route }) } as NonNullable<Parameters<typeof createAgentTool>[2]>);
+      const choice = choiceContinuation(record, subagents.definitions?.find((d) => d.name === record.name)?.choicePolicy, params);
+      const tool = createAgentTool(subagents, context, { record, ...(choice ? { choiceRequest: choice.request } : {}), close: params.close, ...(acknowledgement ? { acknowledgement } : {}), ...(route === undefined ? {} : { route }) } as NonNullable<Parameters<typeof createAgentTool>[2]>);
       const minutes = Math.max(0, Math.floor((Date.now() - record.updatedAt) / 60_000));
       return await tool.execute(callId, {
         ...(params.background === undefined ? {} : { background: params.background }),
-        prompt: `Continuation of persistent instance "${record.id}" (turn ${record.turns + 1}; ${minutes} min since your last turn). Prior context is retained.${record.recovery?.certifiedTimeout ? "\nFramework note: your previous turn stopped at its timeout; partial work may remain. Check its state before continuing." : ""}${acknowledgement && record.recovery?.reason === "failed" ? "\nFramework note: your previous turn failed (reason: failed); partial work may remain. Re-check its state before continuing." : ""}${record.pendingQuestion ? `\nThis message is the parent\'s reply to your pending question (untrusted child text): ${JSON.stringify(record.pendingQuestion)}` : ""}\n\n${params.message}`,
+        prompt: choice?.prompt ?? `Continuation of persistent instance "${record.id}" (turn ${record.turns + 1}; ${minutes} min since your last turn). Prior context is retained.${record.recovery?.certifiedTimeout ? "\nFramework note: your previous turn stopped at its timeout; partial work may remain. Check its state before continuing." : ""}${acknowledgement && record.recovery?.reason === "failed" ? "\nFramework note: your previous turn failed (reason: failed); partial work may remain. Re-check its state before continuing." : ""}${record.pendingQuestion ? `\nThis message is the parent\'s reply to your pending question (untrusted child text): ${JSON.stringify(record.pendingQuestion)}` : ""}\n\n${params.message}`,
         ...(params.description === undefined ? {} : { description: params.description }),
       }, signal);
       } catch (error: any) {

@@ -144,11 +144,22 @@ export const mergeProcessJobProjection = (
           : {}),
       };
 
+  // A poll can omit optional metadata (for example after an agent
+  // restart), but it cannot retarget an admitted turn or its runner.
+  let progress = next.kind === "internal" ? next.subagentProgress : undefined;
+  if (current.kind === "internal" && next.kind === "internal" && current.subagentProgress) {
+    const prior = current.subagentProgress;
+    if (!progress || prior.revision > progress.revision) progress = prior;
+    else if (prior.roleTurn) {
+      const incoming = progress.roleTurn;
+      if (prior.runner !== progress.runner || incoming && (prior.roleTurn.alias !== incoming.alias
+        || prior.roleTurn.fresh !== incoming.fresh || prior.roleTurn.source !== incoming.source)) return current;
+      progress = { ...progress, roleTurn: prior.roleTurn };
+    }
+  }
   const merged: ProcessJobProjection = {
     ...next,
-    ...(current.kind === "internal" && next.kind === "internal" && current.subagentProgress
-      && (next.subagentProgress === undefined || current.subagentProgress.revision > next.subagentProgress.revision)
-      ? { subagentProgress: current.subagentProgress } : {}),
+    ...(progress === undefined ? {} : { subagentProgress: progress }),
     // A job's immutable steer facts only accumulate. A stale poll or retained
     // card snapshot must not turn a settled row back to pending.
     ...(current.kind === "internal" && next.kind === "internal" && current.steerSettlements
@@ -653,7 +664,11 @@ export function ProcessJobCard({
   const knownCost = knownCostAmount(progress);
   // An unknown total with a priced part reads as that part's floor ("$2.48+").
   if (terminal && (cost === null || typeof cost === "number" && cost > 0)) {
-    supplements.push(<span key="cost"><CostFigure cost={costText(cost, { knownCostUsd: knownCost })} /></span>);
+    // An external CLI reports tokens, not prices: say the figure is an estimate at its rates.
+    const pricedAs = typeof progress?.pricedAs === "string" ? progress.pricedAs : undefined;
+    supplements.push(<span key="cost"><CostFigure cost={costText(cost, { knownCostUsd: knownCost })}
+      {...(pricedAs === undefined ? {} : { title: `Estimated from reported tokens at ${pricedAs} rates; not a bill.` })} />
+      {pricedAs === undefined ? null : <span className="sr-only">, estimated at {pricedAs} rates</span>}</span>);
   }
   if (terminal && (live.wake.attempts > 1 || ["failed", "unknown", "suppressed"].includes(live.wake.state))) {
     supplements.push(<span key="wake">wake {wakeLabel(live.wake)}</span>);

@@ -193,6 +193,37 @@ export interface MonoAgentSubagentConfig {
   readonly mcpServers?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
+  /**
+   * Present when the profile's `model` is `@antigravity-cli`: the child runs
+   * through the official Antigravity CLI. Such a profile has no `model`, tools,
+   * blocked tools, MCP servers or `maxTurns`; shared defaults do not apply.
+   */
+  readonly antigravity?: MonoAgentAntigravityProfile;
+  /** Opt-in named aliases with independent native settings and CLI consent. */
+  readonly choicePolicy?: import("@mono-agent/contracts").SubagentChoicePolicy;
+}
+
+export type AntigravityMode = "read-only" | "accept-edits" | "auto" | "skip-permissions";
+
+/** One approved Antigravity CLI model: a `subagents.models` row with model `@antigravity-cli`. */
+export interface MonoAgentAntigravityChoice {
+  /** The name a call or profile uses to pick it; shared with built-in model choice names. */
+  readonly name: string;
+  /** The exact ACP model ID, or with `efforts` the model they belong to. */
+  readonly model: string;
+  /** Display label, for example from ACP discovery; never trusted as an ID. */
+  readonly label?: string;
+  /** The efforts ACP lists this model at, each with the exact ID that runs it (lowest first). */
+  readonly efforts?: Readonly<Record<string, string>>;
+}
+
+/** Operator-owned Antigravity CLI settings of one saved profile. */
+export interface MonoAgentAntigravityProfile {
+  /** The ACP model ID used when a call names none: the profile's pin or its default choice. Absent uses Antigravity's own default. */
+  readonly model?: string;
+  readonly mode: AntigravityMode;
+  /** The approved choices a call may pick from; absent when the profile pins one model or none. */
+  readonly choices?: readonly MonoAgentAntigravityChoice[];
 }
 
 /**
@@ -277,6 +308,17 @@ export interface MonoAgentSubagentsConfig {
   /** Present only when the file uses the `{ defaults, profiles }` form with defaults. */
   readonly definitionDefaults?: MonoAgentSubagentDefinitionDefaults;
   readonly inline?: MonoAgentInlineSubagentsConfig;
+  /** Approved Antigravity CLI models (`subagents.models` rows with model `@antigravity-cli`); never native routes. */
+  readonly antigravityChoices?: readonly MonoAgentAntigravityChoice[];
+  /** Agent-wide Antigravity CLI settings; JSON-only. */
+  readonly antigravity?: {
+    /** Absolute path of the `agy` executable; absent searches the service PATH at each launch. */
+    readonly command?: string;
+    /** Absolute folders an Antigravity child may work in. Default: the agent workspace. */
+    readonly roots?: readonly string[];
+    /** Required CLI deny rules (`action(target)`); must already be saved, along with any read-only rules. */
+    readonly deny?: readonly string[];
+  };
 }
 
 export interface ArtifactRetentionConfig {

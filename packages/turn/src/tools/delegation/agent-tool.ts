@@ -1,5 +1,7 @@
-import { SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
-import type { RuntimeSubagentInstance } from "../../contracts/runtime.js";
+import { concreteRole, externalChoices, roleNote } from "./choice-route.js";
+import { resolveSubagentChoice, type SubagentChoiceAdmission } from "@mono-agent/contracts";
+import { SUBAGENT_HARD_DENY, antigravityChoiceAllows, antigravityChoiceEfforts, antigravityChoiceModel, antigravityDisplayModel, antigravityEffortOf, antigravityModelVariant, antigravityVariantId } from "@mono-agent/contracts";
+import type { RuntimeAntigravityChoice, RuntimeAntigravityProfile, RuntimeSubagentInstance, RuntimeSubagentRoute } from "../../contracts/runtime.js";
 // The `Agent` built-in: delegate a self-contained task to a subagent that runs
 // independently and reports back.
 //
@@ -14,7 +16,7 @@ import type { RuntimeSubagentInstance } from "../../contracts/runtime.js";
 
 // @ts-check
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -23,6 +25,121 @@ import { createCountingSemaphore } from "../shared/semaphore.js";
 import { publicBackgroundStartFailure } from "../commands/process-jobs.js";
 
 const GENERAL_PURPOSE_SUBAGENT = "general-purpose";
+/** Label for the operator-selected Antigravity CLI execution route. */
+const ANTIGRAVITY_LABEL = "Antigravity CLI";
+const ANTIGRAVITY_MODE_TEXT: Readonly<Record<string, string>> = { "read-only": "read only", "accept-edits": "accepts edits", auto: "auto", "skip-permissions": "skips permission checks" };
+/** Recognized Antigravity effort levels. Mirrors ANTIGRAVITY_EFFORT_LEVELS in @mono-agent/config. */
+const ANTIGRAVITY_EFFORTS: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
+function antigravityNote(antigravity: RuntimeAntigravityProfile): string {
+  const choices = antigravity.choices?.map((choice) => {
+    const isDefault = antigravityChoiceAllows(choice, antigravity.model);
+    // A model listed at several efforts names them once; the effort is a separate call field.
+    return `${choice.name}${choice.efforts !== undefined ? ` (efforts ${antigravityChoiceEfforts(choice)!.join("/")}${isDefault ? `; default, at ${antigravityEffortOf(antigravity.choices, antigravity.model!)}` : ""})` : isDefault ? " (default)" : ""}`;
+  }).join(", ");
+  return ` (runs in Antigravity CLI, ${ANTIGRAVITY_MODE_TEXT[antigravity.mode] ?? antigravity.mode}, with its own tools and permission rules; no AskParent or steering; optional workdir; `
+    + (choices ? `model: one of ${choices}; effort within that model` : antigravity.model ? `model ${antigravity.model} only` : "Antigravity's default model") + ")";
+}
+
+/** A definition running this turn's Antigravity route: the selected model ID and its effort. */
+function withAntigravityRoute<T extends { effort?: string; antigravity?: RuntimeAntigravityProfile }>(definition: T, route: { model?: string; effort?: string }): T {
+  const { effort: _effort, ...rest } = definition;
+  const { model: _model, ...antigravity } = definition.antigravity!;
+  return { ...rest, ...(route.effort === undefined ? {} : { effort: route.effort }),
+    antigravity: { ...antigravity, ...(route.model === undefined ? {} : { model: route.model }) } } as T;
+}
+
+/**
+ * A follow-up's approved models: those the instance started with that the
+ * current configuration still approves under the same name for the same ID.
+ * A removed profile, a pin, or a changed mapping leaves nothing to choose.
+ */
+function currentAntigravityChoices(started: RuntimeAntigravityProfile, current: RuntimeAntigravityProfile | undefined): RuntimeAntigravityProfile {
+  const still = (started.choices ?? []).flatMap((choice) => {
+    const now = current?.choices?.find((entry) => entry.name === choice.name && entry.model === choice.model && (entry.efforts === undefined) === (choice.efforts === undefined));
+    if (now === undefined) return [];
+    if (choice.efforts === undefined) return [choice];
+    // Only efforts that map to the same exact ID both then and now.
+    const efforts = Object.fromEntries(Object.entries(choice.efforts).filter(([effort, exact]) => now.efforts![effort] === exact));
+    return Object.keys(efforts).length === 0 ? [] : [{ ...choice, efforts }];
+  });
+  return { ...started, choices: still };
+}
+
+/**
+ * The Antigravity model and effort for one turn. `base` is the profile default
+ * on a new subagent, or the instance's last route on a follow-up. A call may
+ * change either within the approved choices (`antigravity.choices`, on a
+ * follow-up already narrowed to what is still approved). The current model is
+ * identified by the choice it was approved under (`origin`, the instance's own
+ * choices on a follow-up), so narrowing never hides which model is running.
+ * Staying on a model keeps its effort, which must still be approved; another
+ * model starts at the profile's default effort when it supports it, else its
+ * lowest, never the previous model's effort. A model whose ID names its effort
+ * runs at exactly that effort. Nothing unapproved, conflicting or ambiguous is
+ * ever chosen in its place: a revoked effort fails rather than falls back.
+ */
+export function resolveAntigravityRoute(name: string, antigravity: RuntimeAntigravityProfile, base: { model?: string | undefined; effort?: string | undefined },
+  call: { model?: string | undefined; effort?: string | undefined }, profileEffort?: string, origin?: RuntimeAntigravityProfile["choices"]): { model?: string; effort?: string } {
+  const choices = antigravity.choices;
+  let model = base.model;
+  let effort = base.effort;
+  if (call.effort !== undefined && !ANTIGRAVITY_EFFORTS.includes(call.effort)) {
+    throw new Error(`Error: ${ANTIGRAVITY_LABEL} effort must be one of ${ANTIGRAVITY_EFFORTS.join(", ")}.`);
+  }
+  // The approved name the current model runs under, from the choices it was approved by.
+  const ownName = model === undefined ? undefined : (origin ?? choices)?.find((entry) => antigravityChoiceAllows(entry, model))?.name;
+  const unsupported = (choice: NonNullable<typeof choices>[number], wanted: string) => new Error(choice.efforts === undefined
+    ? `Error: ${choice.model} runs at effort "${antigravityChoiceEfforts(choice)![0]}"; effort "${wanted}" conflicts with it. Pick the matching model or omit effort.`
+    : `Error: ${ANTIGRAVITY_LABEL} model "${choice.name}" supports effort ${antigravityChoiceEfforts(choice)!.join(", ")}, not "${wanted}"; nothing ran.`);
+  if (call.model !== undefined) {
+    const choice = choices?.find((entry) => entry.name === call.model);
+    if (choice === undefined) {
+      throw new Error(choices === undefined
+        ? `Error: "${name}" runs in ${ANTIGRAVITY_LABEL} on ${antigravity.model ?? "Antigravity's default model"} only; it offers no model choices.`
+        : `Error: "${call.model}" is not an approved ${ANTIGRAVITY_LABEL} model for "${name}". Choices: ${choices.map((entry) => entry.name).join(", ")}.`);
+    }
+    const supported = antigravityChoiceEfforts(choice);
+    if (call.effort !== undefined && supported !== undefined && !supported.includes(call.effort)) throw unsupported(choice, call.effort);
+    const same = ownName === choice.name;
+    if (choice.efforts === undefined) {
+      model = choice.model;
+      effort = call.effort ?? (same ? effort : profileEffort);
+    } else {
+      // The same model keeps its effort, which must still be approved; another starts at the profile's default when supported, else its lowest.
+      const wanted = call.effort ?? (same ? effort : profileEffort !== undefined && supported!.includes(profileEffort) ? profileEffort : undefined);
+      const target = antigravityChoiceModel(choice, wanted);
+      if (target === undefined) throw unsupported(choice, wanted!);
+      model = target;
+      effort = wanted;
+    }
+  } else if (call.effort !== undefined) {
+    const own = ownName === undefined ? undefined : choices?.find((entry) => entry.name === ownName);
+    if (own?.efforts !== undefined) {
+      // Changing only the effort of a model listed at several efforts runs that effort's still-approved exact ID.
+      const target = antigravityChoiceModel(own, call.effort);
+      if (target === undefined) throw unsupported(own, call.effort);
+      model = target;
+    } else if (ownName !== undefined && own === undefined && (origin ?? choices)?.find((entry) => entry.name === ownName)?.efforts !== undefined) {
+      throw new Error(`Error: ${ANTIGRAVITY_LABEL} model "${ownName}" is no longer approved for "${name}" under the same name; nothing ran. Pick an approved model or close this instance.`);
+    } else {
+      const variant = model === undefined ? undefined : antigravityModelVariant(model);
+      if (variant !== undefined && call.effort !== variant.effort) {
+        // An exact verified effort ID: its sibling must itself be approved.
+        const sibling = antigravityVariantId(variant.family, call.effort);
+        const approved = sibling === undefined ? undefined : choices?.find((entry) => antigravityChoiceAllows(entry, sibling));
+        if (approved === undefined) {
+          throw new Error(`Error: effort "${call.effort}" needs ${sibling ?? `a ${variant.family} model at that effort`}, which is not an approved ${ANTIGRAVITY_LABEL} model for "${name}".`);
+        }
+        model = sibling;
+      }
+    }
+    effort = call.effort;
+  }
+  // An exact ID that runs at a known effort runs at exactly that effort.
+  const settled = model === undefined ? undefined : antigravityEffortOf(choices, model) ?? antigravityEffortOf(origin, model);
+  if (settled !== undefined) effort = settled;
+  return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+}
 
 /**
  * Read-only by default. A profile that needs a shell or writes must say so in
@@ -91,7 +208,7 @@ function toolDescription(subagents: RuntimeSubagentsOptions, definitions: readon
   const parallel = `\n\nSeveral Agent calls in ONE message can overlap (up to ${maxConcurrent} at a time). An invoked stateful, mutating, MCP, or unknown tool in that message is an exclusive barrier: later calls wait until its result settles. For long commands, use background process jobs when available rather than holding the batch behind a foreground command.`;
   const named = definitions.length === 0
     ? ""
-    : `\n\nAvailable subagents:\n${definitions.map((d) => `- ${d.name}: ${d.description}`).join("\n")}\n- ${GENERAL_PURPOSE_SUBAGENT}: read-only researcher inheriting the main model. Used when \`name\` is omitted.`;
+    : `\n\nAvailable subagents:\n${definitions.map((d) => `- ${d.name}: ${d.description}${d.choicePolicy ? roleNote(d.choicePolicy) : d.antigravity ? antigravityNote(d.antigravity) : ""}`).join("\n")}\n- ${GENERAL_PURPOSE_SUBAGENT}: read-only researcher inheriting the main model. Used when \`name\` is omitted.`;
   // With authoring on, `name` is a free string rather than an enum, so it is
   // the model's only signal for which of the two shapes it is writing. Left
   // implicit, a caller that wants a configured profile AND a descriptive label
@@ -220,7 +337,7 @@ export function subagentToolEnvironment(
   return AGENT_BROWSER_SESSION === undefined && AGENT_BROWSER_CDP === undefined ? environment : { ...environment, values };
 }
 
-export function createAgentTool(subagents: RuntimeSubagentsOptions | null | undefined, context: { recoveryAccess?: unknown; instancesEnabled?: boolean; persistentExposure?: boolean; model?: any; effort?: string; cwd?: string; parentRunId?: string; sandboxPolicy?: any; sandboxEngine?: any; skills?: { name: string; description?: string }[]; skillsRoot?: string; toolEnvironment?: any; webSearchConfig?: any; webRequestCoordinator?: any; webFetchConfig?: any; webBrowserCommandResolver?: any; onEvent?: (event: any) => void; persistArtifact?: (artifact: { filename: string; buffer: Buffer; toolName: string; toolUseId: string | null }) => string | null } = {}, continuation?: { record: import("../../contracts/runtime.js").RuntimeSubagentInstance; close?: boolean; acknowledgement?: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest; route?: import("../../contracts/runtime.js").RuntimeSubagentRoute }): any | null {
+export function createAgentTool(subagents: RuntimeSubagentsOptions | null | undefined, context: { recoveryAccess?: unknown; instancesEnabled?: boolean; persistentExposure?: boolean; model?: any; effort?: string; cwd?: string; parentRunId?: string; sandboxPolicy?: any; sandboxEngine?: any; skills?: { name: string; description?: string }[]; skillsRoot?: string; toolEnvironment?: any; webSearchConfig?: any; webRequestCoordinator?: any; webFetchConfig?: any; webBrowserCommandResolver?: any; onEvent?: (event: any) => void; persistArtifact?: (artifact: { filename: string; buffer: Buffer; toolName: string; toolUseId: string | null }) => string | null } = {}, continuation?: { choiceRequest?: Pick<SubagentChoiceAdmission, "requestedModel" | "requestedEffort" | "handoff">; record: import("../../contracts/runtime.js").RuntimeSubagentInstance; close?: boolean; acknowledgement?: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest; route?: import("../../contracts/runtime.js").RuntimeSubagentRoute }): any | null {
   if (!subagents || typeof subagents!.run !== "function") return null;
   // Structural recursion lock #1: a subagent's own tool set never contains
   // `Agent`, regardless of what any host-supplied `run` forwards.
@@ -234,6 +351,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
   const maxPerTurn = positiveInt(subagents!.maxPerTurn, DEFAULT_MAX_PER_TURN);
   const names = definitions.map((definition: any) => definition.name);
   const models = [...(subagents!.models ?? [])].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  // Antigravity CLI choices share the `model` input; each profile accepts only its own.
+  const cliChoices = [...new Map(definitions.flatMap(externalChoices)
+    .map((choice) => [choice.name, choice] as const)).values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const modelNames = [...models.map((choice) => choice.name), ...cliChoices.map((choice) => choice.name)];
 
   const slots = slotsForOptions(subagents, maxConcurrent, context.parentRunId);
   // Budget state hangs off the shared `subagents` options object, NOT this
@@ -292,12 +413,13 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       effort: {
         type: "string",
         enum: [...EFFORT_LEVELS],
-        description: "Reasoning effort for the subagent. Omit to inherit your own effective effort.",
+        description: "Reasoning effort for the subagent. Omit to use the profile or selected model default; ordinary unpinned native helpers inherit yours.",
       },
-      ...(models.length === 0 ? {} : { model: {
+      ...(modelNames.length === 0 ? {} : { model: {
         type: "string",
-        enum: models.map((choice) => choice.name),
-        description: `Run the subagent on this model instead of inheriting yours. Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`,
+        enum: modelNames,
+        description: `Choose an approved model alias instead of the default. A role with explicit choices accepts only its own aliases.${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
+          + (cliChoices.length === 0 ? "" : ` ${ANTIGRAVITY_LABEL} profiles only, each from its own list: ${cliChoices.map((choice) => `${choice.name} → ${choice.model}${choice.label ? ` (${choice.label})` : ""}`).join(", ")}.`),
       } }),
       ...(persistentExposure ? {
         verification: { type: "object", additionalProperties: false, required: ["workdir"], properties: {
@@ -306,6 +428,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         persist: { type: "boolean", description: "Keep this subagent alive so you can continue it with AgentManage. Off by default; set it only when a follow-up turn is actually expected, and close the instance when that follow-up is done." },
         id: { type: "string", pattern: INLINE_NAME_RE.source, description: "Instance id; only with persist." },
       } : {}),
+      ...(definitions.some((definition: any) => definition.antigravity || definition.choicePolicy?.shareWithAntigravity) ? { workdir: { type: "string", minLength: 1, maxLength: 1024,
+        description: "For any profile authorizing Antigravity CLI, including mixed profiles: absolute folder the child works in, inside the folders the operator allowed. Omit for your own working folder. A persistent child keeps the folder it started in." } } : {}),
       ...(persistentExposure ? { background: { type: "boolean", description: "Run the child detached (requires persist: true); this conversation wakes on completion or AskParent. Only for sustained work that outlives a reply — a short answer you need now stays foreground. Do not poll or replay." } } : {}),
       description: {
         type: "string",
@@ -325,9 +449,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
     // Agent is shareable in safe-parallel mode even when exclusive tools are
     // offered; the harness gate serializes those tools only when invoked.
     executionMode: undefined,
-    async execute(toolCallId: string, params: { prompt: string; name?: string; description?: string; systemPrompt?: string; tools?: ReadonlyArray<string>; effort?: string; model?: string; persist?: boolean; id?: string; background?: boolean; verification?: { workdir: string; reportPath?: string; }; }, signal?: AbortSignal) {
+    async execute(toolCallId: string, params: { prompt: string; name?: string; description?: string; systemPrompt?: string; tools?: ReadonlyArray<string>; effort?: string; model?: string; persist?: boolean; id?: string; background?: boolean; workdir?: string; verification?: { workdir: string; reportPath?: string; }; }, signal?: AbortSignal) {
       if (signal?.aborted) throw new Error("tool execution aborted");
 
+      if (Object.hasOwn(params, "handoff")) throw new Error("Error: handoff is available only on an explicit AgentManage source change.");
       if (params.background !== undefined && typeof params.background !== "boolean") throw new Error("Error: background must be a boolean.");
       if (params.background === true && !background) throw new Error("Error: background subagents are unavailable in this conversation.");
       if (params.background === true && !continuation && params.persist !== true) throw new Error("Error: background requires persist: true.");
@@ -344,8 +469,9 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         throw new Error("Error: `tools` only applies when you supply `systemPrompt` to build a subagent. A configured profile brings its own.");
       }
       const override = params.model === undefined ? undefined : models.find((choice) => choice.name === params.model);
-      if (params.model !== undefined && override === undefined) {
-        throw new Error(`Error: unknown model "${params.model}". Choices: ${models.map((choice) => choice.name).join(", ") || "none configured"}.`);
+      const cliOverride = params.model === undefined ? undefined : cliChoices.find((choice) => choice.name === params.model);
+      if (params.model !== undefined && override === undefined && cliOverride === undefined) {
+        throw new Error(`Error: unknown model "${params.model}". Choices: ${modelNames.join(", ") || "none configured"}.`);
       }
       if (params.effort !== undefined && !EFFORT_LEVELS.includes(params.effort)) {
         throw new Error(`Error: unknown effort "${params.effort}". Choices: ${EFFORT_LEVELS.join(", ")}.`);
@@ -359,13 +485,75 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         const available = [...names, GENERAL_PURPOSE_SUBAGENT].join(", ");
         throw new Error(`Error: unknown subagent "${params?.name}". Available: ${available}.`);
       }
+      // Resolve an explicit role against the original and request-current grant,
+      // separately from the legacy disjoint routes. Mode never comes from a call.
+      const role = selectedProfile as RuntimeSubagentDefinition;
+      const policy = role.choicePolicy;
+      const currentPolicy = definitions.find((definition) => definition.name === role.name)?.choicePolicy;
+      const promptSnapshot = params.prompt;
+      const choiceRequest = continuation ? continuation.choiceRequest : {
+        ...(params.model === undefined ? {} : { requestedModel: params.model }),
+        ...(params.effort === undefined ? {} : { requestedEffort: params.effort }),
+      };
+      let choice: SubagentChoiceAdmission | undefined;
+      if (policy) {
+        const previous = continuation?.record;
+        if (!choiceRequest || !currentPolicy || !subagents!.pinChoice || previous && (!previous.choicePin || !previous.choiceRoute || !previous.incarnation)
+          || (previous || params.persist) && (!instances?.armChoice || !instances.noteChoice)) throw new Error("Error: this model grant requires a choice-capable host and current role.");
+        const selected = resolveSubagentChoice(policy, { current: currentPolicy, active: previous?.choiceRoute, model: choiceRequest.requestedModel, effort: choiceRequest.requestedEffort });
+        const crossing = previous && previous.choiceRoute!.source !== selected.source;
+        if (!!crossing !== !!choiceRequest.handoff || crossing && (continuation?.acknowledgement || choiceRequest.requestedModel !== selected.alias)) throw new Error("Error: invalid source change.");
+        if (choiceRequest.handoff && createHash("sha256").update(promptSnapshot).digest("hex") !== choiceRequest.handoff.digest) {
+          throw new Error("Error: the handoff does not match the admitted task.");
+        }
+        const pin = await subagents!.pinChoice({ name: role.name, selected, access: context.recoveryAccess,
+          ...(previous?.choicePin ? { prior: previous.choicePin } : {}), ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
+          ...(params.workdir === undefined ? {} : { workdir: params.workdir }) });
+        choice = { pin, selected, ...choiceRequest, ...(previous ? { expected: { sessionId: previous.sessionId, turns: previous.turns, incarnation: previous.incarnation! } } : {}) };
+      }
+      const explicit = choice && concreteRole(role, choice.selected);
+      const antigravity = explicit?.antigravity ?? role.antigravity;
+      const route = choice ? undefined : continuation?.route;
+      if (!choice && antigravity && (override !== undefined || route?.model !== undefined)) {
+        throw new Error(`Error: "${selectedProfile.name}" runs in ${ANTIGRAVITY_LABEL}; built-in model "${params.model ?? route?.model?.provider}" doesn't apply. Pick one of its ${ANTIGRAVITY_LABEL} models.`);
+      }
+      if (!choice && !antigravity && (cliOverride !== undefined || route?.antigravityChoice !== undefined || route?.antigravityModel !== undefined)) {
+        throw new Error(`Error: "${params.model ?? route?.antigravityChoice}" is an ${ANTIGRAVITY_LABEL} model; "${selectedProfile.name}" runs on the built-in runtime.`);
+      }
+      // This turn's Antigravity model and effort: the instance's last route on a follow-up, else the profile default.
+      // A follow-up chooses only among the models it started with that the current configuration still approves
+      // under the same name for the same ID, so a name never sends another model than the one advertised.
+      const authority = explicit ? undefined : antigravity === undefined || !continuation || antigravity.choices === undefined ? antigravity
+        : currentAntigravityChoices(antigravity, definitions.find((definition: any) => definition.name === selectedProfile.name)?.antigravity);
+      if (authority !== undefined && continuation && route?.antigravityChoice !== undefined && antigravity!.choices?.some((choice) => choice.name === route.antigravityChoice)
+        && !authority.choices?.some((choice) => choice.name === route.antigravityChoice)) {
+        throw new Error(`Error: "${route.antigravityChoice}" no longer names the same approved ${ANTIGRAVITY_LABEL} model it did when "${continuation.record.id}" started; nothing ran. Pick another approved model or close this instance and start another.`);
+      }
+      // A model change takes the profile's default effort: the configured profile's on a follow-up, since the
+      // instance's own effort is its last route, never carried to another model.
+      const profileEffort = continuation ? (definitions.find((definition: any) => definition.name === selectedProfile.name) as RuntimeSubagentDefinition | undefined)?.effort
+        : (selectedProfile as RuntimeSubagentDefinition).effort;
+      const agyRoute = explicit?.antigravity ? { model: explicit.antigravity.model!, ...(explicit.effort === undefined ? {} : { effort: explicit.effort }) } : authority === undefined ? undefined : resolveAntigravityRoute(selectedProfile.name, authority,
+        { model: authority.model, effort: (selectedProfile as RuntimeSubagentDefinition).effort },
+        { model: continuation ? route?.antigravityChoice : params.model, effort: continuation ? route?.effort : params.effort },
+        profileEffort, continuation ? antigravity!.choices : undefined);
+      if (authority?.choices !== undefined && continuation && !authority.choices.some((choice) => antigravityChoiceAllows(choice, agyRoute?.model))) {
+        throw new Error(`Error: ${agyRoute?.model ?? "Antigravity's default model"} is no longer an approved ${ANTIGRAVITY_LABEL} model for "${selectedProfile.name}" under the same name; nothing ran. Pick an approved model or close this instance.`);
+      }
+      if (params.workdir !== undefined && (typeof params.workdir !== "string" || (!antigravity && !policy?.shareWithAntigravity) || continuation)) {
+        throw new Error(continuation ? "Error: workdir cannot change for a persistent instance; it keeps the folder it started in."
+          : "Error: workdir only applies to an Antigravity CLI profile.");
+      }
 
       // A retarget applies to this turn and is persisted on the instance inside
       // the same admission transaction, so the route has to be merged here:
       // `requested`, `launch` and `routeLabel` below are computed before
       // `reserve`/`begin` ever runs and would otherwise report the old route.
-      const route = continuation?.route;
-      const profile = continuation ? (route === undefined ? continuation.record.definition : {
+      // An Antigravity route persists as its exact model ID and effort.
+      const persistedRoute: RuntimeSubagentRoute | undefined = choice ? { choice } : agyRoute === undefined ? route : !continuation || route === undefined ? undefined
+        : { ...(agyRoute.model === undefined ? {} : { antigravityModel: agyRoute.model }), ...(agyRoute.effort === undefined ? {} : { effort: agyRoute.effort }) };
+      const profile = explicit ?? (agyRoute !== undefined ? withAntigravityRoute((continuation ? continuation.record.definition : selectedProfile) as RuntimeSubagentDefinition, agyRoute)
+        : continuation ? (route === undefined ? continuation.record.definition : {
         ...continuation.record.definition,
         ...(route.model === undefined ? {} : { model: route.model }),
         ...(route.effort === undefined ? {} : { effort: route.effort }),
@@ -373,10 +561,11 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         ...selectedProfile,
         ...(override === undefined ? {} : { model: override.model }),
         ...(params.effort === undefined ? {} : { effort: params.effort }),
-      };
+      });
       const configuredTimeoutMs = positiveInt(profile.timeoutMs, positiveInt(subagents!.timeoutMs, DEFAULT_TIMEOUT_MS));
       let instance: RuntimeSubagentInstance | undefined;
-      const requested = {
+      // An Antigravity route reads as its model and effort; a verified family's exact ID is that pair, so the effort isn't repeated.
+      const requested = agyRoute !== undefined ? { ...(agyRoute.model === undefined ? {} : { model: antigravityDisplayModel(agyRoute.model, authority?.choices) }), ...(agyRoute.effort === undefined ? {} : { effort: agyRoute.effort }) } : {
         ...(profile.model === undefined ? {} : { model: `${profile.model.provider}:${profile.model.model}` }),
         ...(profile.effort === undefined ? {} : { effort: profile.effort }),
       };
@@ -385,14 +574,15 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       // badges while running. Never recorded as an explicit request: the
       // collector keeps it beside `requested` so completion cannot misread an
       // inherited route as a fallback.
-      const inheritedModel = requested.model === undefined ? modelRouteString(context.model) : undefined;
-      const inheritedEffort = requested.effort === undefined ? boundedRouteString(context.effort, 64) : undefined;
+      // An Antigravity child never runs on the parent's route, so it inherits none.
+      const inheritedModel = requested.model === undefined && !antigravity ? modelRouteString(context.model) : undefined;
+      const inheritedEffort = requested.effort === undefined && !antigravity && !choice ? boundedRouteString(context.effort, 64) : undefined;
       const launch = {
         ...requested,
         ...(inheritedModel === undefined ? {} : { model: inheritedModel }),
         ...(inheritedEffort === undefined ? {} : { effort: inheritedEffort }),
       };
-      const routeLabel = [requested.model, requested.effort].filter(Boolean).join("/");
+      const routeLabel = [antigravity ? ANTIGRAVITY_LABEL : choice ? "Native" : undefined, choice?.selected.alias, requested.model, requested.effort, ...(choice && continuation ? [choice.handoff ? "fresh session" : "same source"] : [])].filter(Boolean).join("/");
 
       // The concurrency cap bounds resources, not cost: a delegation loop can
       // fire calls serially across turns without ever contending the semaphore.
@@ -405,13 +595,15 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       budget.total += 1;
       const callIndex = budget.total;
 
-      const finishInstance = (id: any, outcome: any) => reservation === undefined
+      const finishInstance = (id: any, outcome: any) => choice ? instances!.finish(id, outcome, instance!.activeTurn!.token) : reservation === undefined
         ? instances!.finish(id, outcome) : instances!.finish(id, outcome, reservation!);
       const createInstance = async () => {
-        const { mcpServers, ...retainedProfile } = profile;
+        const { mcpServers, ...retainedProfile } = choice ? role : profile;
         const spec = { ...(params.id === undefined ? {} : { id: params.id }),
           name: profile.name, systemPrompt: profile.systemPrompt,
-          definition: { ...retainedProfile, mcpServerNames: profile.mcpServerNames ?? Object.keys(mcpServers ?? {}), model: profile.model ?? context.model, effort: profile.effort ?? context.effort } };
+          ...(choice ? { claim: { choice, ...(reservation ? { reservation } : {}) } } : {}),
+          definition: choice ? { ...retainedProfile, mcpServerNames: role.mcpServerNames ?? Object.keys(mcpServers ?? {}) } : antigravity ? retainedProfile
+            : { ...retainedProfile, mcpServerNames: profile.mcpServerNames ?? Object.keys(mcpServers ?? {}), model: profile.model ?? context.model, effort: profile.effort ?? context.effort } };
         return params.verification ? await instances!.create({ ...spec, verification: params.verification } as Parameters<NonNullable<typeof instances>["create"]>[0], context.recoveryAccess) : await instances!.create(spec as Parameters<NonNullable<typeof instances>["create"]>[0]);
       };
       if (detached) {
@@ -426,9 +618,9 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           }
           throw new Error("Subagent instance could not be created; check the instance id, recovery state, and configured limits.");
         }
-        instance = continuation?.acknowledgement
-          ? await instances!.reserve!(retained.id, reservation!, continuation.acknowledgement, context.recoveryAccess, route)
-          : await instances!.reserve!(retained.id, reservation!, undefined, context.recoveryAccess, route, !continuation);
+        instance = choice && !continuation ? retained : continuation?.acknowledgement
+          ? await instances!.reserve!(retained.id, reservation!, continuation.acknowledgement, context.recoveryAccess, persistedRoute)
+          : await instances!.reserve!(retained.id, reservation!, undefined, context.recoveryAccess, persistedRoute, !continuation);
         try {
           const started = await background!.startInternal({ kind: "internal", tool: continuation ? "AgentManage" : "Agent",
             jobId: reservation!, instanceId: retained.id,
@@ -451,8 +643,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
               } finally { await instances!.releaseReservation!(retained.id, reservation!); }
             },
           });
-          return { content: [{ type: "text", text: `Background subagent ${started.state === "queued" ? "queued; no child or provider has started" : "running"}. This conversation will wake on completion or AskParent. Do not poll, replay, or report completion yet.\n${JSON.stringify({ jobId: started.jobId, instanceId: retained.id, state: started.state, ...(started.queuePosition === undefined ? {} : { queuePosition: started.queuePosition }), ...(started.queueDeadlineAt === undefined ? {} : { queueDeadlineAt: started.queueDeadlineAt }) })}` }],
-            details: { tool: continuation ? "AgentManage" : "Agent", jobId: started.jobId, instanceId: retained.id, state: started.state,
+          return { content: [{ type: "text", text: `Background subagent ${started.state === "queued" ? "queued; no child or provider has started" : "running"}. This conversation will wake on completion or AskParent. Do not poll, replay, or report completion yet.\n${JSON.stringify({ jobId: started.jobId, instanceId: retained.id, state: started.state, ...(choice ? { selected: choice.selected } : {}), ...(started.queuePosition === undefined ? {} : { queuePosition: started.queuePosition }), ...(started.queueDeadlineAt === undefined ? {} : { queueDeadlineAt: started.queueDeadlineAt }) })}` }],
+            details: { tool: continuation ? "AgentManage" : "Agent", jobId: started.jobId, instanceId: retained.id, state: started.state, ...(choice ? { selected: choice.selected } : {}),
               outcome: { status: "ok", code: "background_started", retryable: false, attempts: 1, durationMs: 0,
                 bytes: 0, truncated: false, exitCode: null, signal: null, timedOut: false, background: true,
                 job_id: started.jobId, state: started.state, started_at: started.startedAt } } };
@@ -489,15 +681,15 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         let begun = false;
         let timeoutMs;
         try {
-          if (detached) { instance = await instances!.begin(instance!.id, reservation, continuation?.acknowledgement, context.recoveryAccess, route); begun = true; }
+          if (detached) { instance = await instances!.begin(instance!.id, reservation, continuation?.acknowledgement, context.recoveryAccess, persistedRoute); begun = true; }
           else if (continuation) {
             instance = continuation.acknowledgement
-              ? await instances!.begin(continuation.record.id, undefined, continuation.acknowledgement, context.recoveryAccess, route)
-              : await instances!.begin(continuation.record.id, undefined, undefined, context.recoveryAccess, route);
+              ? await instances!.begin(continuation.record.id, undefined, continuation.acknowledgement, context.recoveryAccess, persistedRoute)
+              : await instances!.begin(continuation.record.id, undefined, undefined, context.recoveryAccess, persistedRoute);
             begun = true;
           } else if (params.persist) {
             const created = await createInstance();
-            instance = await instances!.begin(created.id);
+            instance = choice ? created : await instances!.begin(created.id);
             begun = true;
           }
           // Registry admission may wait for locks, owner proof or expiry I/O. Take
@@ -513,6 +705,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             // turn or invented failure certificate; linked turns publish through
             // their owner, never through an untracked registry finish.
             if (begun && instance) {
+              if (choice) await instances!.noteChoice!(instance.id, instance.activeTurn!.token, { noDelivery: true });
               if (execution.managed) await execution.managed.report({ status: "busy" });
               else instance = await finishInstance(instance.id, { status: "busy" });
             }
@@ -558,12 +751,14 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         const deadline = new Promise((resolve) => { fireDeadline = () => resolve(DEADLINE); });
 
         const collector = createActivityCollector({
+          ...(antigravity ? { runner: "antigravity-cli" as const } : {}),
           requested,
           launch,
           callId: toolCallId,
           profileName: profile.name,
           callIndex,
-          ...(params.description === undefined ? {} : { label: params.description }),
+          ...(choice ? { roleTurn: { alias: choice.selected.alias, source: choice.selected.source, fresh: !continuation || !!choice.handoff } }
+            : params.description === undefined ? {} : { label: params.description }),
           ...(detached
             ? { emit: (event: any) => reportDetachedProgress(event, reportProgress, launch) }
             : context.onEvent === undefined ? {} : { emit: context.onEvent }),
@@ -592,6 +787,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         // set before the wrap-up run starts so even a re-entrant path cannot
         // issue a second one.
         let wrapUpAttempted = false;
+        let choiceArmed = false;
         /**
          * Issue one child turn against the same instance (or lack of one) with
          * the same route, tools and activity sink. The wrap-up reuses this so
@@ -608,13 +804,27 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             // this route can consume it at all. The wrap-up continuation is not
             // steerable, so it is never handed the mailbox at all.
             ...(phase === "main" && execution.managed.liveInput ? { liveInput: execution.managed.liveInput } : {}) } : {}),
-          ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot } } : {}),
+          ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot,
+            ...(instance.incarnation === undefined ? {} : { incarnation: instance.incarnation }), turns: instance.turns } } : {}),
+          ...(choice ? {
+            ...(choice.handoff ? { previousChoice: continuation!.record.choiceRoute } : {}),
+            // Compare against the exact admitted string in this closure, not
+            // a second digest supplied alongside possibly changed task data.
+            // A wrap-up has its own payload and never replays the transfer.
+            matchesChoicePrompt: (text: string) => text === childPrompt,
+            choicePin: choice.pin, choiceFresh: phase === "main" && (instance?.choiceFresh ?? true), choiceAccess: context.recoveryAccess,
+            ...(instance ? { armChoice: async (cliSessionId?: string) => {
+              await instances!.armChoice!(instance!.id, instance!.activeTurn!.token, instance!.sessionId, phase, cliSessionId);
+              choiceArmed = true;
+            } } : {}),
+            ...(policy?.shareWithAntigravity ? { workdir: choice.pin.folder } : {}),
+          } : params.workdir === undefined ? {} : { workdir: params.workdir }),
           systemPrompt: instance?.systemPrompt ?? profile.systemPrompt,
           prompt: childPrompt,
-          definition: instance?.definition ?? profile,
+          definition: choice ? profile : instance?.definition ?? profile,
           ...(context.model === undefined ? {} : { model: context.model }),
-          ...(context.effort === undefined ? {} : { effort: context.effort }),
-          ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
+          ...(choice || context.effort === undefined ? {} : { effort: context.effort }),
+          ...(choice ? { cwd: choice.pin.folder } : context.cwd === undefined ? {} : { cwd: context.cwd }),
           ...(context.parentRunId === undefined ? {} : { parentRunId: context.parentRunId }),
           // Inherited, never widened: a profile cannot loosen confinement.
           ...(context.sandboxPolicy === undefined ? {} : { sandboxPolicy: context.sandboxPolicy }),
@@ -657,11 +867,13 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           const turnsUsed = turnCountOf(first);
           try {
             const prompt = buildWrapUpPrompt({
-              prompt: params.prompt,
+              // A source transfer is a single delivery, not a second handoff
+              // when the native budget is exhausted. Never inject parent cwd.
+              prompt: choice?.handoff ? "Report only the current session’s progress. Do not retry the handoff or any prior task." : promptSnapshot,
               turnsUsed,
               turnsAllowed: maxTurns,
               activity: collector.entries(),
-              ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
+              ...(choice ? { cwd: choice.pin.folder } : context.cwd === undefined ? {} : { cwd: context.cwd }),
               persistent: instance !== undefined,
             });
             collector.nextRun();
@@ -684,13 +896,22 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         try {
           await execution?.managed?.started();
           const underlying = Promise.resolve().then(async () => {
-            const first = await invokeChildRun(params.prompt, maxTurns);
+            const first = await invokeChildRun(promptSnapshot, maxTurns);
             collector.endPhase(first);
+            if (choice && instance) {
+              if (first && "subagentNoDelivery" in first && first.subagentNoDelivery === true) {
+                await instances!.noteChoice!(instance.id, instance.activeTurn!.token, { noDelivery: true,
+                  ...(first.failureKind === "session_continuity_lost" ? { lost: true as const } : {}) });
+              } else if (choiceArmed) {
+                await instances!.noteChoice!(instance.id, instance.activeTurn!.token, { usage: childReceipt(collector.usage()) });
+              }
+            }
             // The steering mailbox belongs to the main run only. The max-turns
             // wrap-up is a checkpoint-only continuation, so a late steer must
             // read as not applied instead of being injected into it.
             execution?.managed?.liveInput?.close();
             const wrapUp = await maybeRunWrapUp(first);
+            if (choice && instance && wrapUp) await instances!.noteChoice!(instance.id, instance.activeTurn!.token, { usage: childReceipt(collector.usage()) });
             if (!wrapUp || first === null || typeof first !== "object") return first;
             // The host sets session-continuity signals per run
             // (configured-agent.ts): without propagating the wrap-up's, a
@@ -813,7 +1034,9 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           activity: collector.entries(),
           maxBytes: Math.min(RESULT_MAX_BYTES, remaining),
           ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
-          ...(droppedTools.length === 0 ? {} : {
+          ...(droppedTools.length === 0 ? collector.pricedAs() === undefined ? {} : {
+            notice: `cost estimated from ${ANTIGRAVITY_LABEL} token counts at ${collector.pricedAs()} rates (not a bill)`,
+          } : {
             notice: `${droppedTools.join(", ")} ${droppedTools.length === 1 ? "is" : "are"} not available to a subagent you build; it ran with ${profile.allowedTools!.join(", ")}.`,
           }),
           persist: (full) => {
@@ -832,10 +1055,12 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         // spilled subagent result is recorded in tool history like any other.
         return {
           ...(detached ? { answer: outcomeWithWrapUp.answer, resultReference: reference } : {}),
-          content: [{ type: "text", text }],
+          content: [{ type: "text", text: choice && !detached && instance?.switchStamp && outcome.status === "ok" ? `switchStamp: ${instance.switchStamp}\n${text}` : text }],
           details: {
             tool: continuation ? "AgentManage" : "Agent",
-            subagent: { ...(recoveryUnavailable ? { recoveryUnavailable: true } : {}), ...(detached ? { childStillBusy: abandoned, usage: childReceipt(collector.usage()) } : {}), ...(instance ? { instance: { id: instance.id, turns: instance.turns, status: instance.status } } : {}), name: profile.name, callIndex, status: outcome.status, ...(outcome.question ? { question: outcome.question } : {}), toolCalls: collector.entries().length,
+            subagent: { ...(choice ? { selected: choice.selected, fresh: !continuation || !!choice.handoff,
+              ...(!detached && instance?.switchStamp ? { switchStamp: instance.switchStamp } : {}) } : {}), ...(antigravity ? { runner: "antigravity-cli" } : {}), ...(collector.pricedAs() === undefined ? {} : { pricedAs: collector.pricedAs() }),
+              ...(recoveryUnavailable ? { recoveryUnavailable: true } : {}), ...(detached ? { childStillBusy: abandoned, usage: childReceipt(collector.usage()) } : {}), ...(instance ? { instance: { id: instance.id, turns: instance.turns, status: instance.status } } : {}), name: profile.name, callIndex, status: outcome.status, ...(outcome.question ? { question: outcome.question } : {}), toolCalls: collector.entries().length,
               ...(wrapUp === null ? {} : { wrapUp: {
                 budget: "maxTurns",
                 turnsUsed: wrapUp.turnsUsed ?? null,
@@ -950,6 +1175,11 @@ function resolveProfile(definitions: readonly RuntimeSubagentDefinition[], name:
  * must hold on every path, not only the configured-app one.
  */
 function normalizeProfile(definition: RuntimeSubagentDefinition) {
+  // Antigravity runs its own tools; built-in grants would only misdescribe it.
+  if (definition.antigravity) {
+    const { allowedTools: _allowed, disallowedTools: _denied, mcpServers: _servers, mcpServerNames: _names, maxTurns: _turns, model: _model, ...rest } = definition;
+    return rest;
+  }
   const allowed = Array.isArray(definition.allowedTools) && definition.allowedTools.length > 0
     ? definition.allowedTools.filter((tool: any) => !SUBAGENT_HARD_DENY.includes(tool))
     : DEFAULT_SUBAGENT_TOOLS;
@@ -997,11 +1227,16 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
   if (!report) return;
   if (event.phase === "agent_started") {
     report({ type: "started", profile: event.subagent.name,
-      ...(event.subagent.label ? { label: event.subagent.label } : {}) });
+      ...(event.subagent.label ? { label: event.subagent.label } : {}),
+      ...(event.subagent.runner === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
     if (launch.model !== undefined || launch.effort !== undefined) {
       report({ type: "route", requested: launch });
     }
   } else if (event.phase === "agent_completed") {
+    if (typeof event.subagent?.pricedAs === "string" || Number.isSafeInteger(event.subagent?.reasoning)) {
+      report({ type: "pricing", ...(typeof event.subagent?.pricedAs === "string" ? { pricedAs: event.subagent.pricedAs } : {}),
+        ...(Number.isSafeInteger(event.subagent?.reasoning) ? { reasoning: event.subagent.reasoning } : {}) });
+    }
     const attribution = event.subagent?.attribution;
     const routeKnown = attribution?.requested?.model !== undefined
       || attribution?.requested?.effort !== undefined
@@ -1051,7 +1286,7 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
  * answer body, so forwarding them would splice a subagent's prose into the
  * main agent's reply. Its text reaches the parent through the tool result.
  */
-function createActivityCollector({ callId, profileName, callIndex, requested = {}, launch = {}, label, emit, recordUsage }: { callId: string; profileName: string; callIndex: number; requested?: { model?: string; effort?: string; }; launch?: { model?: string; effort?: string; }; label?: string | undefined; emit?: (event: any) => void; recordUsage?: (usage: RuntimeSubagentInstance["usage"], observedCost: boolean) => void; }) {
+function createActivityCollector({ callId, profileName, callIndex, runner, requested = {}, launch = {}, roleTurn, label, emit, recordUsage }: { callId: string; profileName: string; callIndex: number; runner?: "antigravity-cli"; requested?: { model?: string; effort?: string; }; launch?: { model?: string; effort?: string; }; roleTurn?: import("@mono-agent/contracts").SubagentRoleTurn; label?: string | undefined; emit?: (event: any) => void; recordUsage?: (usage: RuntimeSubagentInstance["usage"], observedCost: boolean) => void; }) {
   const open: Map<string, { name: string; args: unknown; startedAt: number; ms?: number | undefined; }> = new Map();
   const done: { name: string; args: unknown; ms?: number | undefined; isError: boolean; }[] = [];
   /**
@@ -1064,7 +1299,9 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
    */
   const phases: ChildPhase[] = [newChildPhase()];
   const currentPhase = () => phases[phases.length - 1]!;
-  const subagent = { id: callId, name: profileName, callIndex, ...(label === undefined ? {} : { label }) };
+  const subagent = { id: callId, name: profileName, callIndex, ...(roleTurn ? { roleTurn } : {}), ...(label === undefined ? {} : { label }), ...(runner === undefined ? {} : { runner }) };
+  /** Pricing provenance a host reported for this child's measured usage. */
+  let pricedAs: string | undefined;
   let finalAttribution: { executed?: { model?: string | undefined; effort?: string | undefined; effectiveEffort?: string | undefined } } | undefined;
   // `requested` is the explicit route only: call-time overrides and profile
   // pins. `launch` completes it with the inherited parent route for display on
@@ -1084,6 +1321,7 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
   return {
     entries: () => done,
     attribution: () => finalAttribution,
+    pricedAs: () => pricedAs,
     /** The combined receipt every settlement path uses (budget, bookend, job, instance). */
     usage: () => combineChildPhases(phases),
     /** Settle the running phase from its provider-run result, when it returned one. */
@@ -1125,7 +1363,9 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
         recordUsage?.({ input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, costUsd: usage.costUsd === undefined ? 0 : usage.costUsd,
           ...(usage.knownCostUsd === undefined ? {} : { knownCostUsd: usage.knownCostUsd }) }, observedCost);
       }
-      const reportedExecuted = ["ok", "awaiting_reply"].includes(status) && result && typeof result === "object"
+      if (result && typeof result === "object" && typeof result.pricedAs === "string") pricedAs = boundedRouteString(result.pricedAs);
+      // Antigravity does not report the model it executed; never claim one.
+      const reportedExecuted = runner === undefined && ["ok", "awaiting_reply"].includes(status) && result && typeof result === "object"
         ? {
             ...(boundedRouteString(result.model) === undefined ? {} : { model: boundedRouteString(result.model) }),
             ...(boundedRouteString(result.effort, 64) === undefined ? {} : { effort: boundedRouteString(result.effort, 64) }),
@@ -1147,7 +1387,7 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
             requested: routeState.requested,
             ...(routeState.attempted === undefined ? {} : { attempted: routeState.attempted }),
             ...(executed === undefined ? {} : { executed }),
-            disposition: requestedModel === undefined ? "unknown" : fallback ? "fallback" : "requested",
+            disposition: requestedModel === undefined || runner !== undefined ? "unknown" : fallback ? "fallback" : "requested",
             transitions: routeState.transitions,
             retries: routeState.retries,
             ...(routeState.truncated ? { truncated: true } : {}),
@@ -1168,6 +1408,9 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
               ...(observedCost ? { costUsd: usage.costUsd } : {}),
               ...(usage.knownCostUsd === undefined ? {} : { knownCostUsd: usage.knownCostUsd }),
               ...(tokenUsage === undefined ? {} : { usage: tokenUsage }),
+              ...(pricedAs === undefined || !observedCost ? {} : { pricedAs }),
+              // Reported reasoning is already inside output: informational, never another token category.
+              ...(tokenUsage === undefined || usage.reasoning === undefined ? {} : { reasoning: usage.reasoning }),
               ...(attribution === undefined ? {} : { attribution }),
             } }
           : {}),
@@ -1330,7 +1573,7 @@ function createActivityCollector({ callId, profileName, callIndex, requested = {
 
 type ChildTokenKey = "input" | "output" | "cacheRead" | "cacheWrite";
 /** A combined child receipt; `costUsd` is absent without any reported cost. */
-type ChildReceipt = Record<ChildTokenKey, number> & { costUsd?: number | null | undefined; knownCostUsd?: number | undefined };
+type ChildReceipt = Record<ChildTokenKey, number> & { costUsd?: number | null | undefined; knownCostUsd?: number | undefined; reasoning?: number };
 type ChildPhase = {
   /** A cost was reported for this phase (a price, zero, or explicit unknown). */
   observed: boolean;
@@ -1339,6 +1582,8 @@ type ChildPhase = {
   /** The phase's cost is a child run's provisional ("so far") receipt, not a final one. */
   provisional?: boolean;
   tokens: Record<ChildTokenKey, number>;
+  /** Reported reasoning tokens, a subset of `output`; informational only. */
+  reasoning?: number;
   settled: boolean;
 };
 
@@ -1379,6 +1624,8 @@ function settleChildPhase(phase: ChildPhase, result: unknown): void {
     const value = tokenCount(counters[key]);
     if (value !== undefined) phase.tokens[key] = value;
   }
+  const reasoning = tokenCount(usage.reasoning ?? usage.reasoning_tokens);
+  if (reasoning !== undefined && reasoning > 0 && reasoning <= phase.tokens.output) phase.reasoning = reasoning;
 }
 
 /**
@@ -1392,15 +1639,17 @@ function settleChildPhase(phase: ChildPhase, result: unknown): void {
 function combineChildPhases(phases: readonly ChildPhase[]): ChildReceipt {
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   for (const phase of phases) for (const key of Object.keys(tokens) as ChildTokenKey[]) tokens[key] += phase.tokens[key];
+  const reasoned = phases.filter((phase) => phase.reasoning !== undefined);
+  const reasoning = reasoned.length === 0 ? {} : { reasoning: reasoned.reduce((sum, phase) => sum + phase.reasoning!, 0) };
   const observed = phases.filter((phase) => phase.observed).map((phase) => phase.provisional === true && phase.costUsd !== null
     ? { ...phase, costUsd: null, knownCostUsd: phase.costUsd } : phase);
   const unpricedWork = phases.some((phase) => !phase.observed && Object.values(phase.tokens).some((value) => value > 0));
-  if (observed.length === 0) return unpricedWork ? { costUsd: null, ...tokens } : tokens;
+  if (observed.length === 0) return unpricedWork ? { costUsd: null, ...tokens, ...reasoning } : { ...tokens, ...reasoning };
   const unknown = unpricedWork || observed.some((phase) => phase.costUsd === null);
   const known = observed.reduce((sum, phase) => sum + (phase.costUsd ?? phase.knownCostUsd ?? 0), 0);
-  if (!unknown) return { costUsd: known, ...tokens };
+  if (!unknown) return { costUsd: known, ...tokens, ...reasoning };
   const hasKnown = observed.some((phase) => phase.costUsd !== null || phase.knownCostUsd !== undefined);
-  return { costUsd: null, ...(hasKnown ? { knownCostUsd: known } : {}), ...tokens };
+  return { costUsd: null, ...(hasKnown ? { knownCostUsd: known } : {}), ...tokens, ...reasoning };
 }
 
 function summarizeForWire(value: unknown) {

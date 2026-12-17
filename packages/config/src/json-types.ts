@@ -186,7 +186,9 @@ export interface MonoAgentConfigJson extends SettingsJson {
     readonly maxTurns?: number;
   };
 
-    readonly models?: readonly (string | { readonly name?: string; readonly model: string; readonly context1M?: boolean })[];
+    /** Built-in model choices, and Antigravity CLI choices (`model: "@antigravity-cli"` with `antigravityModel`, for a model agy lists at several efforts `antigravityEfforts` mapping each to its exact ID, and an optional `label`; each profile picks its own default). */
+    readonly models?: readonly (string | { readonly name?: string; readonly model: string; readonly context1M?: boolean;
+      readonly antigravityModel?: string; readonly antigravityEfforts?: Readonly<Record<string, string>>; readonly label?: string })[];
     readonly enabled?: boolean;
     readonly maxConcurrent?: number;
     readonly maxPerTurn?: number;
@@ -207,6 +209,8 @@ export interface MonoAgentConfigJson extends SettingsJson {
      * Saved profiles: the original array, or the opt-in object form whose
      * `defaults` apply to every profile. Earlier readers refuse the object form.
      */
+    /** Antigravity CLI executable and the folders its children may work in. */
+    readonly antigravity?: { readonly command?: string; readonly roots?: readonly string[]; readonly deny?: readonly string[] };
     readonly definitions?: readonly MonoAgentSubagentDefinitionJson[] | {
       readonly defaults?: MonoAgentSubagentDefinitionDefaultsJson;
       readonly profiles: readonly MonoAgentSubagentDefinitionJson[];
@@ -346,6 +350,19 @@ export type MonoAgentSubagentDefinitionJson = {
   readonly mcpServers?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
+  /** With `model: "@choices"`: a closed subset of explicitly named saved choices. */
+  readonly modelChoices?: readonly string[];
+  readonly defaultModel?: string;
+  /** Required whenever this role permits sharing tasks or handoffs with Antigravity. */
+  readonly shareWithAntigravity?: true;
+  /** With `model: "@antigravity-cli"`: pin this one ACP model ID (instead of approved model choices). */
+  readonly antigravityModel?: string;
+  /** With `model: "@antigravity-cli"`: `auto` (default), `accept-edits`, `read-only` or `skip-permissions`. */
+  readonly antigravityMode?: string;
+  /** With `model: "@antigravity-cli"`: the Antigravity model choice names this profile may use (default: all). */
+  readonly antigravityChoices?: readonly string[];
+  /** With `model: "@antigravity-cli"`: the choice used when a call names none; required when the profile can use several, else its only one. */
+  readonly antigravityDefault?: string;
 };
 
 /** Shared values for saved profiles; own values replace them, blocked tools add up. */

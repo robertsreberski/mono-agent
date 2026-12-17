@@ -67,6 +67,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/agents/:id/agent-settings/v2/:group", "NoBody", "ApiSettingsV2Snapshot", [200], "exact"),
   route("POST", "/agents/:id/agent-settings/v2/preview", "ApiSettingsV2PreviewInput", "ApiSettingsV2Preview", [200], "exact"),
   route("POST", "/agents/:id/agent-settings/v2/save", "ApiSettingsV2SaveInput", "ApiSettingsV2Saved", [200], "exact"),
+  route("POST", "/agents/:id/agent-settings/v2/antigravity-models", "ApiSettingsV2AntigravityModelsInput", "ApiSettingsV2AntigravityModels", [200], "exact"),
   route("POST", "/agents/:id/agent-settings/v2/save-and-restart", "ApiManagedSettingsV2Save", "ApiManagedSettingsStatus", [200], "exact"),
   route("POST", "/agents/:id/agent-settings/v2/operations/:operationId/restore-preview", "ApiManagedSettingsV2RestorePreviewInput", "ApiManagedSettingsV2RestoreReview", [200], "exact"),
   route("POST", "/agents/:id/agent-settings/v2/operations/:operationId/restore", "ApiManagedSettingsV2RestoreInput", "ApiManagedSettingsRestored", [200], "exact"),

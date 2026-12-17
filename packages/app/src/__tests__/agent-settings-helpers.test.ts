@@ -10,7 +10,7 @@ import { configuredRuntimeModels } from "../composition/runtime-routes.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { loadProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
-import { helpersInverseRefused, usesHelperSemantics, type LoadedBackground } from "../setup/settings-helpers.js";
+import { helpersInverseRefused, usesAntigravitySemantics, usesHelperSemantics, type LoadedBackground } from "../setup/settings-helpers.js";
 import { loadedBackground } from "../host/app-controller-channels.js";
 
 const roots: string[] = [];
@@ -34,11 +34,11 @@ async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackg
   const service = createAgentSettingsService({ cwd, configPath, env: { HOME: cwd, PATH: cwd }, loaded: resolved, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
     ...(loaded === undefined ? {} : { readBackground: () => loaded }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspect, ...policy } });
-  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[]) => {
+  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[], antigravity = true) => {
     const { version, process, revision } = await service.v2.read("delegation");
-    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }));
+    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }, { antigravity }));
   };
-  const edit = (edits: readonly SettingsV2Edit[], groups: readonly SettingsV2Group[] | undefined = HELPERS) => review({ kind: "edit", basic: [], edits }, groups);
+  const edit = (edits: readonly SettingsV2Edit[], groups: readonly SettingsV2Group[] | undefined = HELPERS, antigravity = true) => review({ kind: "edit", basic: [], edits }, groups, antigravity);
   const save = async (plan: SettingsV2Preview) => {
     if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
     return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
@@ -152,6 +152,15 @@ it("never lets a console inverse change the trusted-host gate and gates hidden P
   expect(helpersInverseRefused({ subagents: objectForm }, { subagents: { ...objectForm, enabled: false } }, false)).toBe(true);
   expect(helpersInverseRefused({ subagents: objectForm, runtime: { maxTurns: 2 } }, { subagents: objectForm }, false)).toBe(false);
   expect(helpersInverseRefused(plain, { subagents: { ...plain.subagents, enabled: false } }, false)).toBe(false);
+  // The file-only Antigravity CLI command and folders never change through a console restore, negotiated or not.
+  const agy = (command: string) => ({ subagents: { ...plain.subagents, antigravity: { command, roots: ["/fictional/work"] } } });
+  expect(helpersInverseRefused(agy("/fictional/a/agy"), agy("/fictional/b/agy"), true, true)).toBe(true);
+  expect(helpersInverseRefused(agy("/fictional/a/agy"), plain, true, true)).toBe(true);
+  // Antigravity CLI profiles change only for a console with their cells.
+  const routed = { subagents: { ...plain.subagents, definitions: [{ name: "builder", description: "Fictional.", prompt: "Build.", model: "@antigravity-cli" }] } };
+  expect(usesAntigravitySemantics(routed as never)).toBe(true);
+  expect(helpersInverseRefused(plain, routed, true, false)).toBe(true);
+  expect(helpersInverseRefused(plain, routed, true, true)).toBe(false);
   expect(usesHelperSemantics(plain)).toBe(false);
   expect(usesHelperSemantics({ subagents: { definitions: [profile("a", { model: "fable" })] } })).toBe(true);
   expect(usesHelperSemantics({ subagents: { definitions: [profile("a", { model: { model: "fable" } })] } })).toBe(false);
@@ -313,4 +322,168 @@ it("discloses restored skill access when a shared ReadSkill block is removed, fo
   const legacy = await f.edit([{ kind: "set", field: "subagents.definitions.defaults.disallowedTools", value: ["read_skill"] }]);
   await f.save(legacy);
   expect(await f.edit([{ kind: "unset", field: "subagents.definitions.defaults.disallowedTools" }])).toMatchObject({ effects: expect.arrayContaining([{ code: "delegation-expanded" }]) });
+});
+
+it("saves shared Antigravity CLI model choices once, discloses skipped permissions as high risk, and refuses removing a choice in use", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  const read = async () => {
+    const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true, antigravity: true }));
+    const value = (id: string) => { const saved = snapshot.fields.find((field) => field.id === id)!.saved; return saved.state === "value" ? saved.value as { handle: string; cells: Record<string, unknown> }[] : []; };
+    return { profiles: value("subagents.definitions"), models: value("subagents.models") };
+  };
+  const choice = (effort: string, extra: Record<string, unknown> = {}) => ({ name: `hydrogen-${effort}`, model: "@antigravity-cli", antigravityModel: `gemini-4-hydrogen-${effort}`, ...extra });
+  const before = await read();
+  const edits = (builder: Record<string, unknown>, extra: Record<string, unknown> = {}) => [
+    { kind: "rows", field: "subagents.models", rows: [{ cells: choice("low", { label: "Gemini 4 Hydrogen (low)", ...extra }) }, { cells: choice("medium") }] },
+    { kind: "rows", field: "subagents.definitions", rows: [{ handle: before.profiles[0]!.handle, cells: {} },
+      { cells: { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", ...builder } },
+      { cells: { name: "fast", description: "Fictional quick helper.", prompt: "Be quick.", model: "@antigravity-cli", antigravityChoices: ["hydrogen-medium"], antigravityMode: "skip-permissions" } }] },
+  ] as const satisfies readonly SettingsV2Edit[];
+  // A profile that can use both models must pick its default; none is taken from the list order, and a shared mark is refused.
+  expect(await f.edit(edits({}))).toMatchObject({ kind: "blocked" });
+  await expect(f.edit(edits({ antigravityDefault: "hydrogen-low" }, { default: true }))).rejects.toThrow(/Invalid agent settings request/u);
+  const plan = await f.edit([
+    { kind: "rows", field: "subagents.models", rows: [{ cells: choice("low", { label: "Gemini 4 Hydrogen (low)" }) }, { cells: choice("medium") }] },
+    { kind: "rows", field: "subagents.definitions", rows: [{ handle: before.profiles[0]!.handle, cells: {} },
+      { cells: { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", antigravityDefault: "hydrogen-low" } },
+      { cells: { name: "fast", description: "Fictional quick helper.", prompt: "Be quick.", model: "@antigravity-cli", antigravityChoices: ["hydrogen-medium"], antigravityMode: "skip-permissions" } }] },
+  ]);
+  expect(plan).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]) });
+  await f.save(plan);
+  expect((await f.file()).subagents.models).toEqual([choice("low", { label: "Gemini 4 Hydrogen (low)" }), choice("medium")]);
+  const saved = await read();
+  expect(saved.models.map((row) => row.cells.antigravityModel)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"]);
+  // Removing a choice a profile names is refused before anything is written.
+  const text = await f.text();
+  expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: saved.models[0]!.handle, cells: {} }] }])).toMatchObject({ kind: "blocked" });
+  expect(await f.text()).toBe(text);
+  // A model listed at several efforts round-trips its exact IDs as `effort=id` cells; a malformed cell is refused.
+  const family = { name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: ["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-xhigh"] };
+  const keep = saved.models.map((row) => ({ handle: row.handle, cells: {} }));
+  // Malformed, unknown, repeated or empty efforts and repeated IDs are refused before any conversion, never kept last-wins.
+  for (const bad of [["low"], [], ["ultra=gemini-4-hydrogen-high"], ["high=gemini-4-hydrogen-high", "high=gemini-4-hydrogen-xhigh"],
+    ["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-high"], ["high=gemini-4-hydrogen-high=x"]]) {
+    await expect(f.edit([{ kind: "rows", field: "subagents.models", rows: [...keep, { cells: { ...family, antigravityEfforts: bad } }] }])).rejects.toThrow(/Invalid agent settings request/u);
+  }
+  await f.save(await f.edit([{ kind: "rows", field: "subagents.models", rows: [...keep, { cells: family }] }]));
+  expect((await f.file()).subagents.models[2]).toEqual({ ...family, antigravityEfforts: { high: "gemini-4-hydrogen-high", xhigh: "gemini-4-hydrogen-xhigh" } });
+  expect((await read()).models[2]!.cells.antigravityEfforts).toEqual(["high=gemini-4-hydrogen-high", "xhigh=gemini-4-hydrogen-xhigh"]);
+  const afterFamily = await f.text();
+  // Discovery is an explicit action bound to this process; with no agy here it says so and changes nothing.
+  const { process: identity } = await f.service.v2.read("delegation");
+  // Without the running agent's sandbox boundary, discovery runs nothing.
+  expect(await f.service.v2.antigravityModels!({ version: 2, process: identity })).toMatchObject({ version: 2, status: "unavailable", reason: "sandbox", models: [] });
+  await expect(f.service.v2.antigravityModels!({ version: 2, process: { ...identity, pid: identity.pid + 1 } })).rejects.toThrow();
+  expect(await f.text()).toBe(afterFamily);
+  // An earlier console sees the shared choices as opaque too.
+  expect(parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true })).fields.find((field) => field.id === "subagents.models"))
+    .toMatchObject({ unavailable: { code: "opaque-value" } });
+});
+
+it("routes a profile through Antigravity CLI only with Helpers, Review discloses it, and earlier consoles see it as opaque", async () => {
+  const f = await fixture({ subagents: { enabled: true, definitions: [profile("reviewer")] } });
+  const cli = { name: "builder", description: "Builds a fictional change.", prompt: "Build.", model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "read-only" };
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true, antigravity: true }));
+  expect(snapshot.antigravity).toBe(true);
+  const rows = snapshot.fields.find((field) => field.id === "subagents.definitions")!.saved;
+  const handle = rows.state === "value" && Array.isArray(rows.value) ? (rows.value[0] as { handle: string }).handle : "";
+  // Without the Antigravity capability a console can't introduce the route.
+  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: {} }, { cells: cli }] }], HELPERS, false))
+    .toMatchObject({ kind: "blocked", issues: [{ code: "invalid-value", field: "subagents.definitions" }] });
+  const plan = await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: {} }, { cells: cli }] }]);
+  expect(plan).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }]) });
+  await f.save(plan);
+  expect((await f.file()).subagents.definitions).toEqual([profile("reviewer"), cli]);
+  // Widening the mode is reviewed again; a narrower one is not.
+  const saved = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true, antigravity: true })).fields.find((field) => field.id === "subagents.definitions")!.saved;
+  const handles = saved.state === "value" && Array.isArray(saved.value) ? (saved.value as { handle: string; cells: Record<string, unknown> }[]) : [];
+  expect(handles[1]!.cells).toMatchObject({ model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "read-only" });
+  const widen = await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: handles[0]!.handle, cells: {} }, { handle: handles[1]!.handle, cells: { antigravityMode: "accept-edits" } }] }]);
+  expect(widen).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }]) });
+  // An earlier console cannot read or edit profiles it would show as built-in.
+  expect(usesHelperSemantics(await f.file() as never)).toBe(true);
+  const earlier = parseSettingsV2Snapshot(await f.service.v2.read("delegation")).fields.find((field) => field.id === "subagents.definitions");
+  expect(earlier).toMatchObject({ saved: { state: "invalid" }, unavailable: { code: "opaque-value" } });
+  // A Helpers console from before Antigravity CLI gets the same opaque field and no marker, so its parser accepts the snapshot.
+  const helpersV1 = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true }));
+  expect(helpersV1.antigravity).toBeUndefined();
+  expect(helpersV1.fields.find((field) => field.id === "subagents.definitions")).toMatchObject({ saved: { state: "invalid" }, unavailable: { code: "opaque-value" } });
+  expect(JSON.stringify(helpersV1)).not.toContain("antigravity");
+  expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: false }], HELPERS, false)).toMatchObject({ kind: "ready" });
+  // Nor may it change or Undo those profiles.
+  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: handles[0]!.handle, cells: {} }] }], HELPERS, false)).toMatchObject({ kind: "blocked" });
+  // Refused settings never reach the file.
+  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: handles[0]!.handle, cells: {} }, { handle: handles[1]!.handle, cells: { allowedTools: ["Read"] } }] }]))
+    .toMatchObject({ kind: "blocked" });
+});
+
+it("Antigravity model discovery runs one listing per agent at a time, inside the running boundary, and always clears it", async () => {
+  const cwd = trustedTestScratch(".helpers-discovery-"); roots.push(cwd);
+  const configPath = join(cwd, "mono-agent.config.json");
+  const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["*"] } };
+  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  await writeFile(join(cwd, "IDENTITY.md"), "# Atlas\n", { mode: 0o600 });
+  const resolved = resolveJsonMonoAgentConfig({ cwd, json: config });
+  const catalog = buildProviderModelCatalog({ configuredRoutes: configuredRuntimeModels(resolved.runtime), providers: resolveConfiguredProviders(resolved).entries });
+  let release!: () => void;
+  const discover = vi.fn(async (_config: unknown, sandbox: unknown) => {
+    if (sandbox === undefined || (sandbox as { blocked: boolean }).blocked) return { status: "unavailable" as const, reason: "sandbox" as const, models: [] as [], checkedAt: "2026-01-01T00:00:00.000Z" };
+    await new Promise<void>((resolve) => { release = resolve; });
+    return { status: "ok" as const, models: [{ id: "example-model-1" }], checkedAt: "2026-01-01T00:00:00.000Z" };
+  });
+  const boundary = { blocked: false, policy: { mode: "native" } };
+  const service = (sandbox: () => unknown) => createAgentSettingsService({ cwd, configPath, env: { HOME: cwd, PATH: cwd }, loaded: resolved, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
+    log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspectEffectiveSandboxBoundary },
+    antigravityDiscoverySandbox: sandbox as never, discoverAntigravityModels: discover as never });
+  // Two consoles of the same agent (for example across a channel restart) share one listing.
+  const [first, second] = [service(() => boundary), service(() => boundary)];
+  const ask = async (owner: ReturnType<typeof service>) => owner.v2.antigravityModels!({ version: 2, process: (await owner.v2.read("delegation")).process });
+  const pending = [ask(first), ask(second), ask(first)];
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(1));
+  expect(discover.mock.calls[0]![1]).toBe(boundary);
+  release();
+  for (const result of await Promise.all(pending)) expect(result).toMatchObject({ status: "ok", models: [{ id: "example-model-1" }] });
+  // Settled listings are cleared: a later request runs again, and a failure clears too.
+  const again = ask(first); await vi.waitFor(() => expect(discover).toHaveBeenCalledTimes(2)); release(); await again;
+  discover.mockImplementationOnce(async () => { throw new Error("fictional failure"); });
+  expect(await ask(first)).toMatchObject({ status: "unavailable", reason: "failed", models: [] });
+  // A boundary that can't be determined or is unavailable runs nothing.
+  expect(await ask(service(() => { throw new Error("no boundary"); }))).toMatchObject({ status: "unavailable", reason: "sandbox" });
+  expect(await ask(service(() => ({ blocked: true })))).toMatchObject({ status: "unavailable", reason: "sandbox" });
+  expect(discover.mock.calls.at(-1)![1]).toEqual({ blocked: true });
+});
+
+it("retains opaque instructions and defaults across mixed role review, save, grant changes and inverse", async () => {
+  const f = await fixture({ subagents: objectForm });
+  const rows = async (id: string) => {
+    const view = await f.service.v2.read("delegation", { helpers: true, antigravity: true });
+    const value = parseSettingsV2Snapshot(view).fields.find((field) => field.id === id)!.saved;
+    if (value.state !== "value") throw new Error(value.state);
+    return value.value as { handle: string; cells: Record<string, unknown> }[];
+  };
+  const existing = (await rows("subagents.definitions"))[0]!.handle;
+  const native = (await rows("subagents.models"))[0]!.handle;
+  const external = { name: "external", model: "@antigravity-cli", antigravityModel: "fictional-id" };
+  const models = { kind: "rows", field: "subagents.models", rows: [{ handle: native, cells: {} }, { cells: external }] } as const;
+  const cells = { model: "@choices", modelChoices: ["external", "fable"], defaultModel: "fable", shareWithAntigravity: true, antigravityMode: "skip-permissions", effort: "high" };
+  const edits = [models, { kind: "rows", field: "subagents.definitions", rows: [{ handle: existing, cells }] }] as const;
+  expect(await f.edit(edits, HELPERS, false)).toMatchObject({ kind: "blocked" });
+  const preview = await f.edit(edits);
+  expect(preview).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }, { code: "delegation-model-changed" }]) });
+  expect(JSON.stringify(preview)).not.toContain("Work carefully.");
+  await f.save(preview);
+  const saved = await f.file();
+  expect(saved.subagents.definitions).toEqual({ defaults: objectForm.definitions.defaults, profiles: [{ ...objectForm.definitions.profiles[0], ...cells }] });
+  expect((await rows("subagents.definitions"))[0]!.cells).toMatchObject({ ...cells, prompt: { bytes: 15 } });
+  const legacy = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers: true }));
+  for (const id of ["subagents.models", "subagents.definitions"]) expect(legacy.fields.find((p) => p.id === id)).toMatchObject({ saved: { state: "invalid" }, unavailable: { code: "opaque-value" } });
+  const named = await rows("subagents.models");
+  const patch = (change: Record<string, string>) => f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: named[0]!.handle, cells: {} }, { handle: named[1]!.handle, cells: change }] }]);
+  expect(await patch({ antigravityModel: "new-id" })).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "antigravity-cli" }, { code: "delegation-model-changed" }]) });
+  expect(await f.edit([{ kind: "rows", field: "subagents.models", rows: [{ handle: named[0]!.handle, cells: {} }] }])).toMatchObject({ kind: "blocked" });
+  expect(helpersInverseRefused(saved as never, JSON.parse(f.original), true, false)).toBe(true);
+  const inverse = await f.review({ kind: "undo" }, HELPERS);
+  expect(inverse).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-model-changed" }]) });
+  await f.save(inverse);
+  expect((await f.file()).subagents).toEqual(objectForm);
 });

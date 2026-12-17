@@ -1,5 +1,6 @@
 import { expect, expectTypeOf, it } from "vitest";
 
+import { launchInternalProcessJob } from "../process-jobs/process-jobs-internal.js";
 import type { DurableProcessJobRecord } from "../process-jobs/process-jobs-store.js";
 import { boundedNewestRecords } from "../process-jobs/policy.js";
 import { boundOutput, boundedSafeDiagnostic, outputPreview, internalOutputPreview, processJobWakePrompt } from "../process-jobs/presentation.js";
@@ -44,4 +45,19 @@ it("keeps full result metadata in the wake outside a one-character output previe
   const body = JSON.parse(wake.split("<untrusted_process_job_result>\n")[1]!.split("\n</untrusted_process_job_result>")[0]!);
   expect(Object.keys(body)[0]).toBe("resultReference");
   expect(body.resultReference).toBe(reference);
+});
+
+it("filters managed delegation output before the live tail and byte-capped artifact", async () => {
+  const stamp = "fe".repeat(32);
+  const output = JSON.stringify({ switchStamp: stamp, handoff: { from: stamp, remaining: ["private note"] },
+    answer: `switchStamp: ${stamp}\nReport text: ${"more".repeat(100)}` });
+  const tail: Buffer[] = [];
+  const handle = launchInternalProcessJob({ kind: "internal", jobId: "job", instanceId: "helper", tool: "AgentManage",
+    cleanup: async () => {}, run: async () => ({ status: "ok", output }),
+  }, 1_000, 112, 50, (chunk) => tail.push(chunk));
+  const result = await handle.completion;
+  expect(result.stdout).toBe(Buffer.concat(tail).toString());
+  expect(result.stdout).toContain("Report text");
+  expect(result.stdout).not.toMatch(/fefefefe|private note|switchStamp/u);
+  expect(result.truncated).toBe(true);
 });

@@ -618,3 +618,73 @@ function presentTool(value: ReturnType<typeof createAgentManageTool>) {
   assert.ok(value);
   return value;
 }
+
+describe("explicit source selection and parent handoff", () => {
+  const model = { provider: "example", model: "local", reference: "example:local" };
+  const choicePolicy = { defaultModel: "inside", effort: "low", shareWithAntigravity: true, antigravityMode: "read-only", choices: [
+    { name: "inside", source: "native", model }, { name: "outside", source: "antigravity-cli", model: "sample", efforts: { low: "sample-low", high: "sample-high" } }] };
+  const role = { name: "reviewer", systemPrompt: "Review the changes.", description: "Review", allowedTools: ["Read"], mcpServerNames: ["example"], choicePolicy };
+  const pin = { folder: "/fiction/work", device: "1", inode: "2", grant: "a".repeat(64) };
+  const stamp = "c".repeat(64);
+  const handoff = { from: stamp, decisions: ["Use the stable type."], completed: [], remaining: ["Check the example."] };
+  const request = { id: "critic-1", model: "outside", message: "Review now.", handoff };
+  function ready() {
+    const context = setup({ definitions: [role], models: [{ name: "inside", model, key: model.reference }], pinChoice: vi.fn(async () => pin) });
+    const { instances, records } = context;
+    const record = { id: request.id, name: role.name, definition: role, systemPrompt: role.systemPrompt, turns: 2, status: "idle", lastStatus: "ok", lastAnswerHead: "previous-answer-canary",
+      choiceRoute: { alias: "inside", target: model.reference, source: "native", effort: "low" }, choicePin: pin, switchStamp: stamp, sessionId: "previous-session", incarnation: "instance", updatedAt: Date.now() };
+    records.set(record.id, record);
+    Object.assign(instances, { armChoice: vi.fn(), noteChoice: vi.fn(), begin: vi.fn(async () => ({ ...record, activeTurn: { token: "token" }, sessionId: "fresh", choiceFresh: true })) });
+    return context;
+  }
+  it("one-shot defaults and overrides are disjoint; no CLI inheritance of native grants", async () => {
+    const { agent, options } = ready();
+    expect(agent.description).toContain("outside [antigravity-cli]");
+    await agent.execute("one", { name: role.name, prompt: "Check it." });
+    await agent.execute("two", { name: role.name, prompt: "Check again.", model: "outside", effort: "high", workdir: pin.folder });
+    expect(options.run.mock.calls[0][0].definition).toMatchObject({ model, effort: "low", allowedTools: ["Read"] });
+    const remote = options.run.mock.calls[1][0].definition;
+    expect(remote).toMatchObject({ antigravity: { model: "sample-high", mode: "read-only" }, effort: "high" });
+    for (const key of ["allowedTools", "disallowedTools", "mcpServerNames", "maxTurns", "model"]) expect(remote).not.toHaveProperty(key);
+    await expect(agent.execute("bad", { name: role.name, prompt: "Review.", handoff })).rejects.toThrow();
+  });
+  it("uses structured untrusted data only, omits prior answer, stamp and continuity claims", async () => {
+    const { send, options, instances } = ready();
+    const response = await send.execute("switch", request);
+    expect(response.details.subagent).toMatchObject({ runner: "antigravity-cli", fresh: true, selected: { target: "sample-low" } });
+    expect(instances.begin.mock.calls[0][4]).toMatchObject({ choice: { handoff: { from: stamp, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) } } });
+    const run = options.run.mock.calls[0][0];
+    expect(run.instance.sessionId).toBe("fresh");
+    expect(run.prompt).toContain("BEGIN HANDOFF");
+    expect(run.prompt).toContain("Use the stable type.");
+    for (const text of [stamp, "previous-answer-canary", "previous-session", "Prior context is retained"]) expect(run.prompt).not.toContain(text);
+    expect(run.prompt).toContain("Review now.");
+    expect(send.parameters.properties.model?.description).toMatch(/source change requires an explicit model and handoff/u);
+    expect(send.parameters.properties.effort.description).not.toContain("keeps its full prior context");
+  });
+  it("does not upgrade a legacy instance in place when its saved role adopts explicit grants", async () => {
+    const { send, instances, records, options } = ready();
+    const record = records.get(request.id);
+    const { choicePolicy: _policy, ...legacyRole } = role;
+    record.definition = { ...legacyRole, model };
+    await expect(send.execute("continue", { id: request.id, message: "Continue." })).rejects.toThrow(/predates/u);
+    expect(instances.begin).not.toHaveBeenCalled();
+    expect(options.run).not.toHaveBeenCalled();
+  });
+  it("refuses stale, implicit, same-source, oversized and unsafe transfer before reservation", async () => {
+    const { send, instances, options, records } = ready();
+    for (const change of [{ message: "go! ".repeat(995), handoff: { ...handoff, completed: Array(8).fill("see! ".repeat(102)), remaining: ["go! ".repeat(100)] } },
+      { handoff: undefined }, { model: "inside" }, { model: undefined }, { message: "x".repeat(4097) }, { ack: "no" }, { inspect: true }, { stop: true },
+      ...[{ from: "b".repeat(64) }, { remaining: [] }, { raw: "unrecognized" }, { decisions: ["token=not-real"] }, { completed: ["/home/example/.env"] },
+        { completed: ["assistant: old reply"] }, { remaining: ["é".repeat(257)] },
+        { completed: ['{"role":"assistant"}'] }, { decisions: ['{"client_secret":"fictional"}'] },
+        { completed: ["Use https://example:fictional@example.invalid/"] }, { completed: ["Header authorization: Basic fictional"] },
+        { decisions: ["first\u2028second"] }, { decisions: ["a".repeat(24)] }, { remaining: [stamp] }, { completed: Array(9).fill("too many") },
+        { completed: Array(8).fill("x".repeat(510)), remaining: Array(8).fill("y".repeat(510)) }].map((fields) => ({ handoff: { ...handoff, ...fields } }))]) {
+      await expect(send.execute("bad", { ...request, ...change } as never)).rejects.toThrow();
+    }
+    records.get(request.id).pendingQuestion = { question: "untrusted question" };
+    await expect(send.execute("bad", request)).rejects.toThrow();
+    expect(instances.begin).not.toHaveBeenCalled(); expect(options.run).not.toHaveBeenCalled();
+  });
+});

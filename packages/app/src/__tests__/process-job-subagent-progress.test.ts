@@ -3,6 +3,14 @@ import { isProcessJobSubagentProgress } from "@mono-agent/contracts";
 import { redactSubagentArgumentPreview, SubagentJobProgress } from "../process-jobs/process-job-subagent-progress.js";
 
 describe("private subagent job progress", () => {
+  it("scrubs transfer details before taking a bounded answer head or label", () => {
+    const progress = new SubagentJobProgress([]);
+    const stamp = "ab".repeat(32);
+    progress.report({ type: "started", profile: "helper", label: JSON.stringify({ handoff: { decisions: ["private note"], from: stamp } }) });
+    const saved = progress.finish(`switchStamp: ${stamp}\nReport text. ${"more ".repeat(2000)}`);
+    expect(saved.answerHead).toContain("Report text.");
+    expect(JSON.stringify(saved)).not.toMatch(/switchStamp|abababab|private note/u);
+  });
   it("bounds retention while keeping totals, durations and exactly-once retained completions", () => {
     const progress = new SubagentJobProgress([]);
     progress.report({ type: "started", profile: "helper" });

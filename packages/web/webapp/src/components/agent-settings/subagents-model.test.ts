@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2BackgroundProjection, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { availability, capacity, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
+import { asideKey, asideOf, profileActivity, settledAside, sourceTransition, type ProfileAside, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
 
 const process = { pid: 41, startedAt: "2030-01-02T12:00:00.000Z" };
 function group(name: SettingsV2Group, saved: Partial<Record<SettingsV2Field, SettingsV2Value>>, extra: Partial<SettingsV2Snapshot> = {}): SettingsV2Snapshot {
@@ -189,6 +189,19 @@ describe("profiles", () => {
     expect(unavailable.tools.entries).toContainEqual({ name: "AskParent", usable: false, reason: "persistent-unavailable" });
     expect(unavailable.tools.usable).toBe(5);
   });
+  it("reads a role with several model choices as exactly the choices it lists, never as a native choice named @choices", () => {
+    const cells = { name: "mixed", model: "@choices", modelChoices: ["local", "external"], defaultModel: "local", shareWithAntigravity: true, antigravityMode: "read-only" };
+    const view = profileView({ handle: "h", cells: {} }, 0, [{ handle: "h", cells }], {}, []);
+    expect(view.role).toEqual({ choices: ["local", "external"], default: "local", shared: true, mode: "read-only" });
+    expect(view.model.choice).toBeUndefined();
+    expect(view.antigravity).toBeUndefined();
+    const usage = choiceUsage([view], {}, [{ name: "local", model: "morgan:fast" }, { name: "external", model: "@antigravity-cli", antigravityModel: "example-model-1" },
+      { name: "later", model: "@antigravity-cli", antigravityModel: "example-model-2" }]);
+    expect([...usage.entries()]).toEqual([["local", ["mixed"]], ["external", ["mixed"]]]);
+    const consentless = profileView({ cells: { name: "new", model: "@choices", modelChoices: ["local"] } }, 1, [], {}, []);
+    expect(consentless.role).toEqual({ choices: ["local"], shared: false, mode: "auto" });
+  });
+
   it("never deletes saved instructions when the box is cleared, and switching to a file clears them explicitly", () => {
     const row = { handle: stored[0]!.handle, cells: {} };
     expect(changeCell(changeCell(row, stored, "prompt", "New text."), stored, "prompt", null)).toEqual(row);
@@ -199,5 +212,97 @@ describe("profiles", () => {
   });
   it("writes human durations", () => {
     expect([humanDuration(14_400_000), humanDuration(1_800_000), humanDuration(5_400_000)]).toEqual(["4 hours", "30 minutes", "1 hour 30 minutes"]);
+  });
+  it("keeps each profile's set-aside settings with its own row of the draft, never another's", () => {
+    const saved = { handle: "h".repeat(64), cells: { model: "@choices" } };
+    const a = { cells: { name: "alpha", model: "@choices" } }, b = { cells: { name: "beta", model: "@choices" } };
+    const rows = [saved, a, b];
+    expect([0, 1, 2].map((i) => asideKey(rows, i))).toEqual(["h".repeat(64), "new#0", "new#1"]);
+    const pin = { cli: { antigravityModel: "example-model-1" } }, tools = { native: { allowedTools: ["Read"] } };
+    let asides = carryAsides(undefined, rows, rows, { edited: 1, aside: pin });
+    asides = carryAsides(asides, rows, rows, { edited: 2, aside: tools });
+    asides = carryAsides(asides, rows, rows, { edited: 0, aside: { mode: { antigravityMode: "read-only" } } });
+    expect(asideOf(asides, rows, 1)).toEqual(pin);
+    expect(asideOf(asides, rows, 2)).toEqual(tools);
+    // Removing alpha: beta keeps its own, and nothing of alpha's reaches beta at its new place.
+    const after = [saved, b];
+    const kept = carryAsides(asides, rows, after, { removed: 1 });
+    expect(asideOf(kept, after, 1)).toEqual(tools);
+    expect(asideOf(kept, after, 0)).toEqual({ mode: { antigravityMode: "read-only" } });
+    // A restored saved row inserted before the new ones doesn't move them.
+    const restored = [saved, { handle: "g".repeat(64), cells: {} }, a, b];
+    expect(asideOf(carryAsides(asides, rows, restored), restored, 2)).toEqual(pin);
+    // An edit or removal made elsewhere (not through this editor) leaves a new row's entry unrecognized, never misapplied.
+    const elsewhere = [saved, b];
+    expect(asideOf(asides, elsewhere, 1)).toBeUndefined();
+    expect(asideOf(asides, [saved, { cells: { ...a.cells, description: "changed elsewhere" } }, b], 1)).toBeUndefined();
+    // Removing a saved row drops its entry; an empty set-aside is no entry.
+    expect(asideOf(carryAsides(asides, rows, [a, b], { removed: 0 }), [saved, a, b], 0)).toBeUndefined();
+    expect(carryAsides(asides, rows, rows, { edited: 1, aside: {} })["new#0"]).toBeUndefined();
+    // A copy: changing what was read never changes the draft's notes.
+    const read = asideOf(asides, rows, 1)!; read.cli!.antigravityModel = "other";
+    expect(asideOf(asides, rows, 1)).toEqual(pin);
+  });
+  describe("source transitions", () => {
+    const sources: Record<string, "native" | "agy"> = { sprint: "native", fable: "native", hydrogen: "agy", example: "agy" };
+    const sourceOf = (name: string) => sources[name];
+    type Row = Record<string, unknown>;
+    /** Apply changes one after another like the sheet does: merge the resulting cells (null removes) and carry the set-aside. */
+    const run = (start: Row, changes: readonly Record<string, unknown>[], aside: ProfileAside = {}) => {
+      let cells: Row = { ...start }, kept = aside;
+      for (const change of changes) {
+        const result = sourceTransition(cells, kept, change as never, sourceOf);
+        kept = result.aside;
+        cells = { ...cells };
+        for (const [key, value] of Object.entries(result.cells)) { if (value === null) delete cells[key]; else cells[key] = value; }
+      }
+      return { cells, aside: kept };
+    };
+    const cli = { model: "@antigravity-cli" }, role = (list: string[], extra: Row = {}) => ({ model: "@choices", modelChoices: list, ...extra });
+    const tick = (list: string[]) => ({ modelChoices: list });
+
+    it.each([
+      ["a pinned Read only profile through a native-only role and back", { ...cli, antigravityModel: "example-model-1", antigravityMode: "read-only" },
+        [role([]), tick(["sprint"]), cli], { ...cli, antigravityModel: "example-model-1", antigravityMode: "read-only" }],
+      ["Auto chosen last, not the earlier Read only", { ...cli, antigravityModel: "example-model-1" },
+        [role(["sprint"]), cli], { ...cli, antigravityModel: "example-model-1" }],
+      ["Skip replaced by Read only never comes back", { ...cli, antigravityModel: "example-model-1", antigravityMode: "read-only" },
+        [{ model: null }, role(["sprint"]), tick(["sprint", "hydrogen"])], role(["sprint", "hydrogen"], { antigravityMode: "read-only" })],
+      ["native tools come back once and are used up", { allowedTools: ["Bash"], maxTurns: 7 },
+        [cli, { model: null }], { allowedTools: ["Bash"], maxTurns: 7 }],
+      ["a mixed role's mode returns with an external model, consent never", role(["sprint", "hydrogen"], { antigravityMode: "read-only", shareWithAntigravity: true, allowedTools: ["Read"] }),
+        [tick(["sprint"]), tick(["sprint", "example"])], role(["sprint", "example"], { antigravityMode: "read-only", allowedTools: ["Read"] })],
+      ["an external-only role's native settings come back with a native model", role(["sprint", "hydrogen"], { allowedTools: ["Read"], mcpServers: ["harbor-docs"], disallowedTools: ["Bash"], maxTurns: 12 }),
+        [tick(["hydrogen"]), cli, role(["hydrogen", "sprint"])], role(["hydrogen", "sprint"], { allowedTools: ["Read"], mcpServers: ["harbor-docs"], disallowedTools: ["Bash"], maxTurns: 12 })],
+      ["a role's list and default come back after a native detour", role(["sprint", "hydrogen"], { defaultModel: "sprint", shareWithAntigravity: true }),
+        [{ model: "sprint" }, { model: "@choices" }], { model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint" }],
+      ["a native-only effort waits out Antigravity CLI", { effort: "minimal" }, [cli, { model: null }], { effort: "minimal" }],
+      ["an effort chosen in Antigravity CLI is the latest word", { effort: "minimal" }, [cli, { effort: "high" }, { model: null }], { effort: "high" }],
+    ] as const)("%s", (_name, start, changes, end) => {
+      const { cells, aside } = run(start, changes);
+      expect(cells).toEqual(end);
+      // What is in use is never also set aside.
+      expect(settledAside(aside, profileActivity(cells, sourceOf))).toEqual(aside);
+    });
+
+    it("never restores a reset over a later return: explicit shared and Auto are the latest word", () => {
+      // Native own Bash → Antigravity CLI → native (consumed) → reset to shared → a role, then a native model again.
+      let state = run({ allowedTools: ["Bash"], maxTurns: 7 }, [cli, { model: null }]);
+      expect(state.aside.native).toBeUndefined();
+      state = run({ ...state.cells, allowedTools: undefined, maxTurns: undefined }, [role([]), tick(["sprint"])], state.aside);
+      expect(state.cells).toEqual(role(["sprint"]));
+      // Read only, then Auto chosen, then away and back: Auto.
+      state = run({ ...cli, antigravityMode: "read-only" }, [{ antigravityMode: null }, role(["sprint"]), cli]);
+      expect(state.cells).toEqual(cli);
+    });
+
+    it("clears sharing consent whenever external turns stop or start, and sets aside nothing while sources are unknown", () => {
+      const shared = role(["sprint", "hydrogen"], { shareWithAntigravity: true });
+      expect(sourceTransition(shared, {}, { modelChoices: ["sprint"] }, sourceOf).cells.shareWithAntigravity).toBeNull();
+      expect(sourceTransition(shared, {}, { modelChoices: ["sprint", "hydrogen", "example"] }, sourceOf).cells.shareWithAntigravity).toBeUndefined();
+      expect(sourceTransition(shared, {}, { modelChoices: ["sprint"] }, sourceOf, true)).toEqual({ cells: { modelChoices: ["sprint"] }, aside: {} });
+      // A stale set-aside of a source in use is dropped, not kept for later.
+      expect(sourceTransition({ allowedTools: ["Read"] }, { native: { allowedTools: ["Bash"] } }, { model: "sprint" }, sourceOf).aside).toEqual({});
+    });
   });
 });

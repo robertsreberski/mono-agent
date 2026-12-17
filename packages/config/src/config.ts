@@ -58,7 +58,7 @@ import {
   replyFileByteLimit,
 } from "./parse/artifacts.js";
 
-import { readSubagentsConfig } from "./parse/subagents.js";
+import { assertAntigravityPolicy, readSubagentsConfig } from "./parse/subagents.js";
 
 import {
   readComputerUseConfig,
@@ -304,6 +304,7 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
       },
     },
   };
+  assertAntigravityPolicy(subagents, tools.disallowedTools);
 
   const providers: NonNullable<MonoAgentConfig["providers"]> = {
     piAuthPath,

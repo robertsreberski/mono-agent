@@ -451,3 +451,17 @@ it("preserves serializable app-tool policy through native preparation without ex
   f.faux.setResponses([fauxAssistantMessage([fauxToolCall("Lookup", { color: "amber" })]), fauxAssistantMessage([fauxText("Denied")])]);
   await lease.run(); expect(endpoint.calls).toEqual([]);
 });
+
+it("binds a prepared instance generation to create-only or resume-only, without silently replaying on a miss", async () => {
+  const f = await fixture();
+  const handle = "sub-" + "a".repeat(40);
+  const bind = (instanceSessionMode: "create" | "resume") => ({ sessionId: handle, sessionKeepAlive: true, instanceSessionMode,
+    sessionTurn: { kind: "instance" as const, turnId: crypto.randomUUID(), ownerKey: "reviewer", handleId: handle, historyBucket: null, baseRevision: null } });
+  const miss = await prepare(f);
+  expect(miss.snapshot).toMatchObject({ effort: "none", supportedEfforts: expect.arrayContaining(["none"]) });
+  expect((await miss.run(bind("resume"))).failureKind).toBe("session_not_found");
+  f.faux.setResponses([fauxAssistantMessage([fauxText("First fiction.")]), fauxAssistantMessage([fauxText("Retained fiction.")])]);
+  expect((await (await prepare(f)).run(bind("create"))).text).toBe("First fiction.");
+  expect((await (await prepare(f)).run(bind("create"))).failureKind).toBe("session_busy");
+  expect((await (await prepare(f)).run(bind("resume"))).text).toBe("Retained fiction.");
+});

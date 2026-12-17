@@ -407,6 +407,37 @@ export type RuntimeSubagentDefinition = {
   mcpServerNames?: ReadonlyArray<string>;
   maxTurns?: number;
   timeoutMs?: number;
+  /**
+   * Present when the operator routed this saved profile through the official
+   * Antigravity CLI. The host runs it; the child has no built-in tools and
+   * never inherits the parent's route. A call may pick only among `choices`.
+   */
+  antigravity?: RuntimeAntigravityProfile;
+  /** Original role grant. Never used as an implicit parent route. */
+  choicePolicy?: import("@mono-agent/contracts").SubagentChoicePolicy;
+  selectedRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
+};
+
+export type RuntimeAntigravityChoice = {
+  /** Name a call uses (`model`), shared with built-in model choice names. */
+  name: string;
+  /** The exact ACP model ID, or with `efforts` the model they belong to. */
+  model: string;
+  label?: string;
+  /** The efforts this model supports, each with the exact ID that runs it. */
+  efforts?: Readonly<Record<string, string>>;
+};
+
+export type RuntimeAntigravityProfile = {
+  /**
+   * The ACP model ID to run: the profile's default, or on an instance its
+   * last selected choice. Absent uses Antigravity's own default.
+   */
+  model?: string;
+  /** Operator-only; never selectable per call. */
+  mode: "read-only" | "accept-edits" | "auto" | "skip-permissions";
+  /** Approved choices a call may select; absent when the profile pins one model or none. */
+  choices?: ReadonlyArray<RuntimeAntigravityChoice>;
 };
 
 /**
@@ -424,7 +455,13 @@ export type RuntimeSubagentRunRequest = {
     id: string;
     sessionId: string;
     sessionsRoot: string;
+    /** Registry incarnation; binds host-owned continuation state to this instance only. */
+    incarnation?: string;
+    /** Completed turns before this one: 0 is the instance's first turn. */
+    turns?: number;
   };
+  /** Antigravity CLI only: the requested working folder; host-validated against operator roots. */
+  workdir?: string;
 };
 
 /**
@@ -455,6 +492,11 @@ export type RuntimeInlineSubagentsOptions = {
 };
 
 export type RuntimeSubagentInstance = {
+  choiceRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
+  pendingChoiceRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
+  choicePin?: import("@mono-agent/contracts").SubagentChoicePin;
+  choiceFresh?: boolean;
+  switchStamp?: string;
   incarnation?: string;
   activeTurn?: {
     token: string;
@@ -494,6 +536,8 @@ export type RuntimeSubagentInstance = {
 };
 
 export type RuntimeSubagentRecoveryRequest = {
+  model?: string;
+  effort?: string;
   ack: string;
   message: string;
   background?: boolean;
@@ -506,14 +550,21 @@ export type RuntimeSubagentRecoveryRequest = {
  * definition, so later continuations inherit it.
  */
 export type RuntimeSubagentRoute = {
+  choice?: import("@mono-agent/contracts").SubagentChoiceAdmission;
   model?: RuntimeModelRef;
   effort?: string;
+  /** Antigravity CLI instances only, as persisted: the exact approved ACP model ID this and later turns run. */
+  antigravityModel?: string;
+  /** Antigravity CLI instances only, as a call names it: the approved model choice name. Never persisted. */
+  antigravityChoice?: string;
 };
 
 /**
  * Host-owned, conversation-scoped persistent instance facade. No filesystem implementation belongs in the kernel.
  */
 export type RuntimeSubagentInstances = {
+  armChoice?: (id: string, token: string, sessionId: string, phase: "main" | "wrap_up", cliSessionId?: string) => Promise<void>;
+  noteChoice?: (id: string, token: string, observation: { noDelivery?: true; lost?: true; usage?: Partial<RuntimeSubagentInstance["usage"]> }) => Promise<void>;
   list: () => Promise<RuntimeSubagentInstance[]>;
   get: (id: string) => Promise<RuntimeSubagentInstance | undefined>;
   create: (spec: {
@@ -521,6 +572,7 @@ export type RuntimeSubagentInstances = {
     name: string;
     systemPrompt: string;
     definition: RuntimeSubagentDefinition;
+    claim?: { choice: import("@mono-agent/contracts").SubagentChoiceAdmission; reservation?: string };
     verification?: {
       workdir: string;
       reportPath?: string;
@@ -532,7 +584,7 @@ export type RuntimeSubagentInstances = {
   markAwaiting: (id: string, question: {
     question: string;
     options?: string[];
-  }) => Promise<RuntimeSubagentInstance>;
+  }, choiceTurnToken?: string) => Promise<RuntimeSubagentInstance>;
   inspect?: (id: string, access?: unknown) => Promise<unknown>;
   checkAcknowledgement?: (id: string, acknowledgement: RuntimeSubagentRecoveryRequest, access?: unknown) => Promise<void>;
   reserve?: (id: string, token: string, acknowledgement?: RuntimeSubagentRecoveryRequest, access?: unknown, route?: RuntimeSubagentRoute, createdForAdmission?: boolean) => Promise<RuntimeSubagentInstance>;
@@ -559,6 +611,9 @@ export type RuntimeSubagentInstances = {
 };
 
 export type RuntimeSubagentsOptions = {
+  /** App-owned validation at admission and again just before delivery. */
+  pinChoice?: (input: { name: string; selected: import("@mono-agent/contracts").SubagentChoiceRoute; prior?: import("@mono-agent/contracts").SubagentChoicePin;
+    cwd?: string; workdir?: string; access?: unknown }) => Promise<import("@mono-agent/contracts").SubagentChoicePin>;
   /**
    * Named profiles.
    */
@@ -939,6 +994,9 @@ export type TurnToolOptions = {
 };
 
 export type NativeDispatchSnapshot = {
+  /** Post-router effort and the prepared model's advertised choices. */
+  effort?: string;
+  supportedEfforts?: readonly string[];
   /**
    * Effective real-compaction output policy, captured after request extensions.
    */
@@ -975,6 +1033,8 @@ export type NativeDispatchSnapshot = {
 };
 
 export type NativeDispatchBinding = {
+  /** Instance generations cannot open a prior epoch on creation or create on a resume miss. */
+  instanceSessionMode?: "create" | "resume";
   sessionId?: string;
   providerSessionId?: string;
   providerAttributionSessionId?: string;

@@ -6,6 +6,7 @@ import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
 import { formatToolPreview } from "./tool-preview";
+import { roleTurn, roleTurnText, roleTurnTitle } from "./subagent-turn";
 
 type Call = Progress["recent"][number];
 
@@ -37,6 +38,7 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
 }) {
   const capabilities = useRouteCapabilities();
   const directory = jobDirectory(progress);
+  const turn = roleTurn(progress?.roleTurn, progress?.runner);
   const route = progress?.route === undefined ? undefined : resolveSubagentRoute({
     requested: progress.route.requested,
     ...(progress.route.executed === undefined ? {} : { executed: progress.route.executed }),
@@ -46,6 +48,10 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
   }, status, capabilities.agent, capabilities.catalogModels);
   const items: ReactNode[] = [
     ...(progress === undefined ? [] : [<span key="profile" className="process-job-child-profile">{progress.profile}</span>]),
+    // Host-attested selection, even if a queued job was cancelled before it ran.
+    ...(progress?.runner === "antigravity-cli" ? [<span key="runner" className="process-job-runner" title="Selected the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>] : []),
+    // A role turn’s approved model choice and planned session boundary.
+    ...(turn === undefined ? [] : [<span key="turn" className={`subagent-turn${turn.fresh ? " is-fresh" : ""}`} title={roleTurnTitle(turn)}>{roleTurnText(turn)}</span>]),
     ...(route === undefined ? [] : [<RouteBadge
       key="route"
       modelShort={route.modelShort}
@@ -57,7 +63,8 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
       fallback={route.isFallback}
       requestedOnly={route.isRequestedOnly}
     />]),
-    ...(progress === undefined ? [] : [<span key="tools">{progress.toolCalls} {progress.toolCalls === 1 ? "tool" : "tools"}{progress.failedCalls > 0
+    // An external CLI may report steps it does not name; never claim "0 tools" for it.
+    ...(progress === undefined || (progress.runner !== undefined && progress.toolCalls === 0) ? [] : [<span key="tools">{progress.toolCalls} {progress.toolCalls === 1 ? "tool" : "tools"}{progress.failedCalls > 0
       ? `, ${progress.failedCalls} failed` : ""}</span>]),
     ...(directory?.location === undefined ? [] : [<span key="directory" className="process-job-child-directory"
       title={directory.location} aria-label={`Directory: ${directory.location}`}>{directory.locationLabel}</span>]),

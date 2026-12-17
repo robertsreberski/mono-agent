@@ -1,3 +1,4 @@
+import { isDelegationTool, operatorDelegationArguments, operatorDelegationValue } from "@mono-agent/contracts/subagent-presentation";
 import { BranchOrigin, BranchStart } from "./BranchOrigin";
 import { BranchFromHere, ForkBranches } from "./Branches";
 import { findComposerInput } from "../composer-input";
@@ -646,6 +647,10 @@ export function ToolFallback({
         toolCallId={toolCallId}
       />
     );
+  }
+  if (isDelegationTool(toolName)) {
+    args = operatorDelegationArguments(args) as typeof args;
+    result = operatorDelegationValue(result);
   }
   const isRunning = status.type === "running";
   const activity = isRunning ? "running" : isError ? "failed" : "complete";

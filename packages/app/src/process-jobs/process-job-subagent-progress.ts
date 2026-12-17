@@ -1,14 +1,16 @@
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
-import { isProcessJobSubagentRoute, normalizeProcessJobSubagentUsage, type ProcessJobSubagentProgress } from "@mono-agent/contracts";
+import { operatorDelegationText, isProcessJobSubagentRoute, normalizeProcessJobSubagentUsage, type ProcessJobSubagentProgress } from "@mono-agent/contracts";
 import type { InstanceUsage } from "../subagents/types.js";
 import { redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
 
 /** Private transient descriptors, never provider events or tool result bodies. */
 export type SubagentProgressEvent =
-  | { readonly type: "started"; readonly profile: string; readonly label?: string }
+  | { readonly type: "started"; readonly profile: string; readonly label?: string; readonly runner?: "antigravity-cli" }
+  /** Pricing provenance and reported reasoning tokens of the settled child turn (Antigravity CLI). */
+  | { readonly type: "pricing"; readonly pricedAs?: string; readonly reasoning?: number }
   | { readonly type: "route"; readonly requested?: unknown; readonly executed?: unknown; readonly disposition?: unknown }
   | { readonly type: "tool_started"; readonly id: string; readonly toolName: string; readonly argsSummary?: string; readonly workdir?: string }
   | { readonly type: "tool_completed"; readonly id: string; readonly failed: boolean; readonly executionMs?: number };
@@ -210,11 +212,14 @@ export function subagentProgressUsage(value?: Partial<InstanceUsage>): Pick<Proc
 export class SubagentJobProgress {
   private value: ProcessJobSubagentProgress = { revision: 0, profile: "Subagent", toolCalls: 0, failedCalls: 0, recent: [] };
   private sealed = false;
+  private reasoning: number | undefined;
 
-  constructor(private readonly secrets: readonly string[]) {}
+  constructor(private readonly secrets: readonly string[], admitted?: ProcessJobSubagentProgress) {
+    if (admitted) this.value = structuredClone(admitted);
+  }
 
   private safe(value: string, bytes: number, multiline = false): string {
-    const scan = value.slice(0, 16_384);
+    const scan = operatorDelegationText(value).slice(0, 16_384);
     const redacted = redactProcessOutputLine(redactProcessOutput(scan, this.secrets, scan.length < value.length), this.secrets);
     return utf8Head(multiline ? redacted : redactSecrets(redacted, { fallback: "[redacted]", maxChars: bytes }), bytes);
   }
@@ -226,7 +231,13 @@ export class SubagentJobProgress {
     const previous = this.value;
     if (event.type === "started") {
       this.value = { ...previous, profile: this.safe(event.profile, 128),
-        ...(event.label ? { label: this.safe(event.label, 256) } : {}) };
+        ...(event.label ? { label: this.safe(event.label, 256) } : {}),
+        ...(event.runner === "antigravity-cli" ? { runner: "antigravity-cli" as const } : {}) };
+    } else if (event.type === "pricing") {
+      const pricedAs = typeof event.pricedAs === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/u.test(event.pricedAs) ? event.pricedAs : undefined;
+      if (Number.isSafeInteger(event.reasoning) && event.reasoning! > 0) this.reasoning = event.reasoning;
+      if (pricedAs === undefined || pricedAs === previous.pricedAs) return false;
+      this.value = { ...previous, pricedAs };
     } else if (event.type === "route") {
       const requested = routePart(event.requested, ["model", "effort"], this.secrets);
       const executed = event.executed === undefined
@@ -268,7 +279,10 @@ export class SubagentJobProgress {
       this.sealed = true;
       const open = this.value.recent.filter((call) => call.status === "running").length;
       const answerHead = answer === undefined ? undefined : this.safe(answer, 8_000, true);
-      const pricedUsage = subagentProgressUsage(usage);
+      const priced = subagentProgressUsage(usage);
+      // Reasoning is reported inside output; keep it only as an informational subset.
+      const pricedUsage = priced.usage !== undefined && this.reasoning !== undefined && this.reasoning <= priced.usage.output
+        ? { ...priced, usage: { ...priced.usage, reasoning: this.reasoning } } : priced;
       this.value = { ...this.value, revision: this.value.revision + 1,
         failedCalls: Math.min(this.value.toolCalls, this.value.failedCalls + open),
         recent: this.value.recent.map((call) => call.status === "running" ? { ...call, status: "failed" } : call),

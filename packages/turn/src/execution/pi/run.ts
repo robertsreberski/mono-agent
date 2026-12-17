@@ -355,7 +355,7 @@ export async function generateEngineTurnResponse(systemPrompt: string, options: 
   return await executePiNativeResponse(systemPrompt, options);
 }
 
-/** Additive preparation only. No configured host invokes it yet. */
+/** Primary-only preparation; no provider request or session open before lease consumption. */
 export function preparePiNativeDispatch(systemPrompt: any, options?: {}, afterSettlement?: () => Promise<void>): Promise<import("../../contracts/runtime.js").NativePreparedDispatch>;
 export function preparePiNativeDispatch(systemPrompt: string, options: PiOptions = {}, afterSettlement: () => Promise<void> = async () => {}) {
   if (Object.hasOwn(options, "piSessionsRoot")) throw new TypeError("piSessionsRoot was renamed to sessionsRoot; use sessionsRoot instead");
@@ -727,7 +727,10 @@ async function executeTrackedPiNativeResponse(systemPrompt: string, options: PiO
       // attached to this exact runState and are never initialized a second time.
       for (const tool of prepared.tools) tool.parameters = freezeDispatchData(copyDispatchData(tool.parameters));
       systemPrompt = appendStructuredOutputInstruction(systemPrompt, options.outputSchema, options.prompts);
-      const binding = await control!.ready({ systemPrompt, messages: structuredClone(options.messages ?? []),
+      const binding = await control!.ready({ systemPrompt,
+        ...(options.effort === undefined ? {} : { effort: options.effort }),
+        supportedEfforts: reasoningLevelsForPiModel(auth.model).filter((value) => thinkingLevelForEffort(value, prepared.capabilities) === (value === "none" ? "off" : value)),
+        messages: structuredClone(options.messages ?? []),
         model: { provider: auth.model.provider, id: auth.model.id, api: auth.model.api,
           contextWindow: auth.model.contextWindow, maxTokens: auth.model.maxTokens },
         tools: prepared.tools.map(({ name, description, parameters }) => ({ name, description, parameters: structuredClone(parameters) })),

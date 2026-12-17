@@ -1,5 +1,8 @@
 import { AGENT_SETTINGS_EFFORTS, AGENT_SETTINGS_MAX_EDITS, AgentSettingsError, parseAgentSettingsPreview, parseAgentSettingsPreviewInput, parseAgentSettingsSaveAndRestartInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaveInput, parseAgentSettingsSaved, type AgentSettingsChange, type AgentSettingsEdit, type AgentSettingsEffect, type AgentSettingsIssue, type AgentSettingsProcess, type AgentSettingsSaveAndRestartContext, type AgentSettingsSaveAndRestartInput, type AgentSettingsSaveAndRestartResult, type AgentSettingsSaveInput, type AgentSettingsSaved, type AgentSettingsUndoReason } from "./agent-settings.js";
 
+// The efforts `agy --effort` accepts, as ANTIGRAVITY_EFFORT_ORDER in @mono-agent/contracts; kept here because
+// this module also runs in the browser, where the contracts entry point can't be loaded.
+const ANTIGRAVITY_EFFORT_ORDER: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
 export const SETTINGS_V2_REQUEST_BYTES = 64 * 1024;
 export const SETTINGS_V2_RESPONSE_BYTES = 128 * 1024;
 export const SETTINGS_V2_MAX_ROWS = 32;
@@ -9,8 +12,15 @@ export const SETTINGS_V2_GROUPS = ["delegation", "tools", "sandbox", "web", "pro
 export const SETTINGS_V2_CLAIM = { version: 2, groups: SETTINGS_V2_GROUPS } as const;
 
 const profiles = { name: "id", description: "text", prompt: "prompt", promptPath: "path", model: "model", effort: AGENT_SETTINGS_EFFORTS,
-  allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration" } as const;
-const models = { name: "id", model: "model", context1M: "boolean" } as const;
+  allowedTools: "tools", disallowedTools: "tools", mcpServers: "servers", maxTurns: "integer", timeoutMs: "duration",
+  // With model "@antigravity-cli": a pinned model ID, or approved model choices and this profile's own default, and the mode.
+  antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"],
+  antigravityChoices: "tools", antigravityDefault: "id",
+  // With model "@choices": allowed named aliases, one default and operator-approved sharing.
+  modelChoices: "model-aliases", defaultModel: "model-alias", shareWithAntigravity: "consent" } as const;
+// A choice with model "@antigravity-cli" is an approved Antigravity CLI model: an exact ID, or a model agy lists
+// at several efforts with each effort's exact ID (`effort=id` cells), and a label. Each profile picks its own default; pricing is automatic.
+const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", antigravityEfforts: "effort-map", label: "text" } as const;
 const peers = { alias: "id", sourceId: "peer" } as const;
 const searchBackends = ["searxng", "ollama", "codex", "keyless", "duckduckgo", "startpage", "parallel", "local"] as const;
 const fetchProviders = ["local", "parallel"] as const;
@@ -252,7 +262,7 @@ export interface SettingsV2Inventory {
   readonly mcpServers: readonly { readonly name: string; readonly transport: "stdio" | "loopback-http" | "remote" }[];
   readonly peers: readonly string[];
 }
-interface SettingsV2Envelope { readonly version: 2; readonly process: AgentSettingsProcess }
+export interface SettingsV2Envelope { readonly version: 2; readonly process: AgentSettingsProcess }
 export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Inventory {
   readonly group: SettingsV2Group;
   readonly revision: string;
@@ -267,6 +277,8 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   readonly endpoints?: SettingsV2EndpointProjection;
   /** Present only on the Helpers group. */
   readonly background?: SettingsV2BackgroundProjection;
+  /** Delegation only, for a caller that negotiated it: this agent runs saved profiles in Antigravity CLI. */
+  readonly antigravity?: true;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
   | { readonly kind: "credential-reconcile"; readonly card: SettingsV2CredentialChannel; readonly choice: "finish" | "keep-disabled" | "confirm-stored-tokens" }
@@ -279,6 +291,7 @@ export type SettingsV2RestartInput = Omit<AgentSettingsSaveAndRestartInput, "ver
 export type SettingsV2RestartResult = Omit<AgentSettingsSaveAndRestartResult, "version"> & SettingsV2Envelope;
 export const SETTINGS_V2_EFFECTS = {
   "delegation-expanded": ["execution", "subagents"], "child-lifetime-expanded": ["execution", "subagent-instances"],
+  "antigravity-cli": ["execution", "subagents"], "antigravity-skip-permissions": ["protection", "subagents"],
   "tools-expanded": ["execution", "tool-policy"], "desktop-enabled": ["execution", "computer-use"],
   "mcp-exposure": ["execution", "mcp"], "history-access": ["execution", "files-history"],
   "file-access-expanded": ["protection", "files-history"], "sandbox-defaults": ["protection", "sandbox"],
@@ -394,6 +407,19 @@ export const SETTINGS_V2_HELPERS_HEADER_VALUE = "1";
 export function settingsV2HelpersNegotiated(value: string | undefined): boolean {
   return value === SETTINGS_V2_HELPERS_HEADER_VALUE;
 }
+/**
+ * Opt in to Antigravity CLI profiles: the `antigravity*` profile cells, the
+ * `antigravity-cli` effect and the Delegation snapshot's `antigravity` marker.
+ * A caller without it (including a Helpers v1 console) sees saved profiles
+ * that use them as opaque and can't change them; a console offers the route
+ * only when the snapshot carries the marker, so an earlier agent never sees it.
+ */
+export const SETTINGS_V2_ANTIGRAVITY_HEADER = "X-Mono-Agent-Settings-Antigravity";
+// V1 knows only disjoint profiles and may use a pre-ACP discovery command.
+export const SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE = "2";
+export function settingsV2AntigravityNegotiated(value: string | undefined): boolean {
+  return value === SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE;
+}
 /** Opt in to the trigger-folder fields and their start-specific Review data. */
 export const SETTINGS_V2_TRIGGER_FOLDERS_HEADER = "X-Mono-Agent-Settings-Trigger-Folders";
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
@@ -438,11 +464,49 @@ export type SettingsV2Preview = SettingsV2ReviewBody & ({ readonly kind: "ready"
 export interface SettingsV2ReadOptions {
   /** The caller negotiated the Helpers group and its file semantics. */
   readonly helpers?: boolean;
+  /** The caller negotiated Antigravity CLI profile cells. */
+  readonly antigravity?: boolean;
+}
+/** An explicit, operator-only request to list the models the agent's own trusted `agy` offers. */
+export type SettingsV2AntigravityModelsInput = SettingsV2Envelope;
+export const SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS = ["not-found", "failed", "timeout", "invalid-output", "sandbox"] as const;
+/**
+ * What `agy models` listed, as untrusted display data: discovery is never an
+ * approval, and nothing is saved until the operator adds a model and saves.
+ */
+export interface SettingsV2AntigravityModels extends SettingsV2Envelope {
+  readonly status: "ok" | "unavailable";
+  readonly reason?: typeof SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS[number];
+  readonly models: readonly { readonly id: string; readonly label?: string }[];
+  readonly checkedAt: string;
+}
+export function parseSettingsV2AntigravityModelsInput(raw: unknown): SettingsV2AntigravityModelsInput {
+  const r = object(raw, ["version", "process"]);
+  if (r.version !== 2) return invalid();
+  return { version: 2, process: processOf({ ...r, version: 2, revision: "a".repeat(64) }) };
+}
+export function parseSettingsV2AntigravityModels(raw: unknown): SettingsV2AntigravityModels {
+  const r = object(raw, ["version", "process", "status", "reason", "models", "checkedAt"]);
+  if (r.version !== 2) return invalid();
+  const status = choice(r.status, ["ok", "unavailable"] as const);
+  if ((r.reason !== undefined) !== (status === "unavailable")) return invalid();
+  const models = entries(r.models, 64).map((value) => {
+    const row = object(value, ["id", "label"]);
+    if (typeof row.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(row.id)) return invalid();
+    return { id: row.id, ...(row.label === undefined ? {} : { label: text(row.label, 80) }) };
+  });
+  distinct(models.map(({ id }) => id));
+  if (status === "unavailable" && models.length > 0) return invalid();
+  if (typeof r.checkedAt !== "string" || !Number.isFinite(Date.parse(r.checkedAt))) return invalid();
+  return { version: 2, process: processOf({ ...r, revision: "a".repeat(64) }), status, ...(r.reason === undefined ? {} : { reason: choice(r.reason, SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS) }),
+    models, checkedAt: r.checkedAt };
 }
 export interface SettingsV2Service {
   readonly groups: readonly SettingsV2Group[];
+  /** Explicit operator action only: run the agent's own `agy models`. Absent on agents without Antigravity CLI profiles support. */
+  antigravityModels?(input: SettingsV2AntigravityModelsInput): Promise<SettingsV2AntigravityModels>;
   read(group: SettingsV2Group, options?: SettingsV2ReadOptions): Promise<SettingsV2Snapshot>;
-  preview(input: SettingsV2PreviewInput): Promise<SettingsV2Preview>;
+  preview(input: SettingsV2PreviewInput, options?: Pick<SettingsV2ReadOptions, "antigravity">): Promise<SettingsV2Preview>;
   save(input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
   saveAndRestart?(input: SettingsV2RestartInput, context: AgentSettingsSaveAndRestartContext): Promise<SettingsV2RestartResult>;
 }
@@ -657,6 +721,25 @@ function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): Sett
       distinct(values);
       return values;
     }
+    case "consent": return raw === true ? raw : invalid();
+    case "model-alias": return typeof raw === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/u.test(raw) ? raw : invalid();
+    case "model-aliases": {
+      const aliases = entries(raw, SETTINGS_V2_MAX_ROWS).map((name) => scalar(name, "model-alias", false) as string);
+      if (!aliases.length) return invalid();
+      distinct(aliases);
+      return aliases;
+    }
+    case "effort-map": {
+      // `effort=exact-id`: each effort once, from agy's efforts, each mapped to its own exact model ID.
+      const pairs = entries(raw, ANTIGRAVITY_EFFORT_ORDER.length).map((item) => {
+        const match = /^([a-z]+)=([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/u.exec(text(item, 160));
+        return match === null || !ANTIGRAVITY_EFFORT_ORDER.includes(match[1]!) ? invalid() : [match[1]!, match[2]!] as const;
+      });
+      if (pairs.length === 0) return invalid();
+      distinct(pairs.map(([effort]) => effort));
+      distinct(pairs.map(([, id]) => id));
+      return pairs.map(([effort, id]) => `${effort}=${id}`);
+    }
     case "tools": case "servers": case "folders": case "hosts": return entries(raw).map((item) => text(item));
     case "prompt": {
       if (promptProjection) {
@@ -793,7 +876,7 @@ function folderBinding(raw: unknown, field: SettingsV2Field): SettingsV2FolderBi
   return { managed, ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}), ...(r.outside === true ? { outside: true } : {}) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background", "antigravity"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -825,6 +908,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   if ((r.endpoints !== undefined) !== (group === "webhook-endpoints")) return invalid();
   const endpoints = r.endpoints === undefined ? undefined : endpointProjection(r.endpoints);
   if ((r.background !== undefined) !== (group === "helpers")) return invalid();
+  if (r.antigravity !== undefined && (r.antigravity !== true || group !== "delegation")) return invalid();
   const background = r.background === undefined ? undefined : backgroundProjection(r.background);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
   const mcpServers = entries(r.mcpServers).map((value) => {
@@ -837,7 +921,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     ...(channelSetup === undefined ? {} : { channelSetup }),
     ...(r.loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs: milliseconds(r.loadedTelegramPollWatchdogMs, telegramPollWatchdogMaxMs) }),
     ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }),
-    ...(background === undefined ? {} : { background }),
+    ...(background === undefined ? {} : { background }), ...(r.antigravity === true ? { antigravity: true as const } : {}),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 const bool = (raw: unknown): boolean => typeof raw === "boolean" ? raw : invalid();
@@ -1151,6 +1235,8 @@ export function parseSettingsV2Preview(raw: unknown): SettingsV2Preview {
 
 export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, string>> = {
   "delegation-expanded": "Subagents can do more work or use more tools after this change.",
+  "antigravity-cli": "A subagent runs in Antigravity CLI: Google's agent uses its own tools and your Antigravity permission rules in its working folder, and receives its instructions and tasks under your Google account. In auto mode Antigravity may approve work outside that folder; deny rules this agent sends may add to or replace your own Antigravity lists.",
+  "antigravity-skip-permissions": "UNSAFE: a subagent runs in Antigravity CLI with permission checks skipped. It can edit files, run commands and use web and MCP tools without asking, limited only by this agent's sandbox when it is on and the folder it starts in. Antigravity's deny rules and terminal sandbox are not a guarantee in this mode.",
   "child-lifetime-expanded": "The agent can keep more persistent subagents or continue them for more turns.",
   "tools-expanded": "More built-in tools are allowed by the agent’s policy.",
   "desktop-enabled": "The desktop driver can operate the local screen with the permissions it already has.",

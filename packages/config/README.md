@@ -467,6 +467,11 @@ Every symbol exported by each public code entrypoint is listed below.
 
 ```text
 ALLOW_ALL_TOOLS
+ANTIGRAVITY_CAPABLE_TOOLS
+ANTIGRAVITY_CLI_ROUTE
+ANTIGRAVITY_EFFORT_LEVELS
+ANTIGRAVITY_MODES
+AntigravityMode
 ArtifactRetentionConfig
 CORE_CONFIG_FIELD_IDS
 ConfigViewField
@@ -488,6 +493,7 @@ MonoAgentConfigError
 MonoAgentConfigJson
 MonoAgentMemoryEmbeddingsJson
 MonoAgentRuntimeFallbackJson
+MonoAgentSubagentConfig
 MonoAgentSubagentDefinitionDefaultsJson
 MonoAgentSubagentDefinitionJson
 RENAMED_TOOL_NAMES

@@ -20,25 +20,49 @@ const profileRows = (raw: unknown): readonly unknown[] | undefined => Array.isAr
  * model choice name. Such a console may then neither read nor edit profiles or
  * model choices, nor activate delegation.
  */
+/** A saved profile routed through Antigravity CLI, or carrying its cells. */
+export function usesAntigravitySemantics(json: SettingsJson): boolean {
+  const models = lookup(json, "subagents.models");
+  return (profileRows(lookup(json, DEFINITIONS)) ?? []).some((row) => record(row)?.model === "@antigravity-cli" || record(row)?.model === "@choices"
+    || ["modelChoices", "defaultModel", "shareWithAntigravity", "antigravityModel", "antigravityMode", "antigravityChoices", "antigravityDefault"].some((key) => record(row)?.[key] !== undefined))
+    || (Array.isArray(models) && models.some((row) => record(row)?.model === "@antigravity-cli"));
+}
+
+/** A console that did not negotiate Antigravity CLI cells may not change profiles or model choices while either side uses them. */
+export function antigravityEditRefused(active: SettingsJson, next: SettingsJson, negotiated: boolean): boolean {
+  if (negotiated || !(usesAntigravitySemantics(active) || usesAntigravitySemantics(next))) return false;
+  if (!equal(lookup(active, DEFINITIONS), lookup(next, DEFINITIONS)) || !equal(lookup(active, "subagents.models"), lookup(next, "subagents.models"))) return true;
+  // An old Helpers console cannot review activation or grant changes for hidden roles.
+  if (!profileRows(lookup(next, DEFINITIONS))?.some((row) => record(row)?.model === "@choices")) return false;
+  return (lookup(active, "subagents.enabled") !== true && lookup(next, "subagents.enabled") === true)
+    || ["tools.allowedTools", "tools.disallowedTools", "tools.mcpConfigPath", "subagents.instances"].some((key) => !equal(lookup(active, key), lookup(next, key)));
+}
+
 export function usesHelperSemantics(json: SettingsJson): boolean {
   const raw = lookup(json, DEFINITIONS);
   if (raw !== undefined && !Array.isArray(raw)) return true;
   return (profileRows(raw) ?? []).some((row) => {
     const model = record(row)?.model;
-    return typeof model === "string" && !model.includes(":");
+    // Includes "@antigravity-cli": an earlier console would show such a profile as a built-in one.
+    return (typeof model === "string" && !model.includes(":"))
+      || ["antigravityModel", "antigravityMode"].some((key) => record(row)?.[key] !== undefined);
   });
 }
 
 /**
  * A console restore (Undo or managed restore) of `prior` over `active`:
- * - never changes the JSON-only trusted-host gate, for any console;
+ * - never changes the JSON-only trusted-host gate or the file-only Antigravity
+ *   CLI command and folders, for any console;
+ * - never changes Antigravity CLI profiles for a console without their cells;
  * - otherwise needs the Helpers group in review scope when it changes the typed
  *   ProcessJobs keys, or the profiles, model choices, delegation activation or
  *   tool policy of a file using Helpers semantics.
  * The owner terminal restore is not a console path and is not refused here.
  */
-export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, negotiated: boolean): boolean {
+export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, negotiated: boolean, antigravity = false): boolean {
   if (!equal(lookup(active, "processJobs.unsafeAllowUnprotectedState"), lookup(prior, "processJobs.unsafeAllowUnprotectedState"))) return true;
+  if (!equal(lookup(active, "subagents.antigravity"), lookup(prior, "subagents.antigravity"))) return true;
+  if (antigravityEditRefused(active, prior, antigravity)) return true;
   if (negotiated) return false;
   if (!equal(lookup(active, "processJobs"), lookup(prior, "processJobs"))) return true;
   if (!usesHelperSemantics(active) && !usesHelperSemantics(prior)) return false;

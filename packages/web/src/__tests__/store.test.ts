@@ -3472,6 +3472,35 @@ describe("WebStore", () => {
     } finally { reopened.close(); }
   });
 
+  it("retains immutable role-turn evidence with a single card, without extending older readers' job records", async () => {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = { alias: "remote", source: "antigravity-cli", fresh: true } as const;
+    const progress = { revision: 1, profile: "helper", label: "local · same source", runner: "antigravity-cli" as const, toolCalls: 0, failedCalls: 0, recent: [] };
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}`, state: "queued" }), tool: "Agent", kind: "internal", instanceId: "helper", childStillBusy: false } as const;
+    const input = { sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey };
+    const first = store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: { ...progress, roleTurn: turn } } });
+    store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: { ...progress, revision: 2 } } });
+    expect(() => store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: {
+      ...progress, revision: 3, roleTurn: { ...turn, fresh: false },
+    } } })).toThrow(/cannot change/u);
+    const raw = new DatabaseSync(store.paths.database);
+    const row = raw.prepare("SELECT parts_json FROM messages WHERE id = ?").get(first.messageId);
+    const [card, marker] = JSON.parse(String(row!.parts_json));
+    expect(card.job.subagentProgress).not.toHaveProperty("roleTurn");
+    expect(marker).toMatchObject({ type: "conversation-marker", kind: "subagent-role-turn", jobId: job.jobId, roleTurn: turn });
+    raw.close(); store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      expect(reopened.listUnsettledProcessJobCards("agent-one", 1)[0]?.job).toMatchObject({ subagentProgress: { roleTurn: turn } });
+      const parts = reopened.getMessage(first.messageId)?.parts;
+      expect(parts).toHaveLength(1);
+      expect(parts?.[0]).toMatchObject({ type: "process-job", job: { subagentProgress: { revision: 2, roleTurn: turn } } });
+    } finally { reopened.close(); }
+  });
+
   it("reads future or malformed persisted job token usage without relaxing ingest", async () => {
     const base = await temporaryRoot(); cleanup.push(base);
     const store = await WebStore.open({ stateDir: join(base, "state") });
@@ -4304,6 +4333,105 @@ describe("WebStore subagent parts", () => {
     ]);
     expect(parts.filter((part) => part.type === "subagent")).toEqual([]);
     expect(parts.find((part) => part.type === "tool-call")).toMatchObject({ toolCallId: "launch", structuredResult: receipt });
+  });
+
+  it("uses only matching synthetic bookends, never role-shaped arguments, results or descriptions", async () => {
+    const roleTurn = { alias: "local", fresh: false, source: "native" };
+    const rows = await turnWith(["trusted", "legacy", "wrong-source", "invalid", "bad-runner"].flatMap((id) => [
+      { kind: "event" as const, event: { type: "tool_call_started", id, name: "AgentManage", arguments: { roleTurn } } },
+      { kind: "event" as const, event: { type: "tool_call_started", id: `agent:${id}`, name: "Agent(reviewer)", metadata: {
+        synthetic: true, subagentLifecycle: true, subagent: { id, name: "reviewer", label: "external · fresh session", callIndex: 1,
+          ...(id === "trusted" ? { roleTurn } : id === "wrong-source" ? { roleTurn, runner: "antigravity-cli" }
+            : id === "invalid" ? { roleTurn: { ...roleTurn, extra: true } } : {}) },
+      } } },
+      { kind: "event" as const, event: { type: "tool_call_completed", id, name: "AgentManage", content: { roleTurn } } },
+    ]));
+    expect(rows.filter((part) => part.type === "subagent").map((part) => part.roleTurn)).toEqual([roleTurn, undefined, undefined, undefined, undefined]);
+  });
+
+  it("reloads only the admitted foreground turn and cleans its receipt and transfer before any live or retained copy", async () => {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "start", attachmentIds: [] });
+    const roleTurn = { alias: "remote", source: "antigravity-cli", fresh: true };
+    const stamp = "be".repeat(32);
+    const args = { id: "helper", model: "remote", handoff: { from: stamp, remaining: ["private transfer"] }, message: "private task" };
+    const metadata = { subagent: { id: "one", name: "reviewer", roleTurn, runner: "antigravity-cli", callIndex: 1 }, synthetic: true, subagentLifecycle: true };
+    const frames = [
+      { type: "tool_call_started", id: "one", name: "AgentManage", arguments: args },
+      { type: "tool_call_started", id: "agent:one", name: "Agent(reviewer)", arguments: { name: "reviewer" }, metadata },
+      { type: "tool_call_completed", id: "agent:one", name: "Agent(reviewer)", metadata },
+      { type: "tool_call_completed", id: "one", content: `switchStamp: ${stamp}\nReport text.` },
+    ];
+    for (const event of frames) {
+      const update = store.applyStreamFrames(turn.turnId, [{ kind: "event", event }] as never);
+      expect(JSON.stringify(update)).not.toMatch(/bebebebe|switchStamp|private transfer|private task/u);
+    }
+    store.completeTurn(turn.turnId, "done");
+    const raw = new DatabaseSync(store.paths.database);
+    const rows = raw.prepare("SELECT parts_json FROM messages WHERE thread_id = ?").all(thread.id);
+    expect(JSON.stringify(rows)).not.toMatch(/bebebebe|switchStamp|private transfer|private task/u);
+    raw.close(); store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const part = reopened.getThreadDetail(thread.id)!.messages.flatMap((message) => message.parts).find((part) => part.type === "subagent");
+      expect(part).toMatchObject({ roleTurn, runner: "antigravity-cli", args: { id: "helper", message: "[task withheld]" }, result: "Report text." });
+      expect(args.handoff.from).toBe(stamp);
+    } finally { reopened.close(); }
+  });
+
+  it("keeps an Antigravity CLI delegation's runner label and pricing provenance through the store", async () => {
+    const parts = await turnWith([
+      { kind: "event", event: { type: "tool_call_started", id: "call-agy", name: "Agent", arguments: { name: "gemini-builder", prompt: "fictional" } } },
+      { kind: "event", event: { type: "tool_call_started", id: "agent:call-agy", name: "Agent(gemini-builder)",
+        metadata: { subagent: { id: "call-agy", name: "gemini-builder", callIndex: 1, runner: "antigravity-cli" }, synthetic: true, subagentLifecycle: true } } },
+      { kind: "event", event: { type: "tool_call_completed", id: "agent:call-agy", name: "Agent(gemini-builder)",
+        metadata: { subagent: { id: "call-agy", name: "gemini-builder", callIndex: 1, runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", costUsd: 0.002,
+          usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 }, synthetic: true, subagentLifecycle: true } } },
+    ]);
+    expect(parts.find((part) => part.type === "subagent")).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", costUsd: 0.002,
+      usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning: 200 });
+  });
+
+  it("keeps a subagent's reported reasoning across reload only as a subset of its own output", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir });
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "start", attachmentIds: [] });
+    const bookend = (id: string, reasoning: number) => [
+      { kind: "event", event: { type: "tool_call_started", id: `agent:${id}`, name: "Agent(gemini-builder)",
+        metadata: { subagent: { id, name: "gemini-builder", callIndex: 1, runner: "antigravity-cli" }, synthetic: true, subagentLifecycle: true } } },
+      { kind: "event", event: { type: "tool_call_completed", id: `agent:${id}`, name: "Agent(gemini-builder)",
+        metadata: { subagent: { id, name: "gemini-builder", callIndex: 1, runner: "antigravity-cli", costUsd: 0.002,
+          usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, reasoning }, synthetic: true, subagentLifecycle: true } } },
+    ];
+    store.applyStreamFrames(turn.turnId, [...bookend("call-a", 200), ...bookend("call-b", 900)] as never);
+    store.completeTurn(turn.turnId, "done");
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}`, jobId: "33333333-3333-4333-8333-333333333333" }),
+      tool: "Agent", kind: "internal", instanceId: "helper", childStillBusy: false,
+      subagentProgress: { revision: 1, profile: "helper", runner: "antigravity-cli", toolCalls: 0, failedCalls: 0, recent: [],
+        usage: { input: 8, output: 4, cacheRead: 1, cacheWrite: 0, reasoning: 3 } } };
+    store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, processJob: job as unknown as ProcessJobProjection, deliveryKey: job.wake.deliveryKey });
+    const before = await store.threadUsage(thread.id);
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const parts = reopened.getThreadDetail(thread.id)!.messages.flatMap((message) => message.parts);
+      const subagents = parts.filter((part) => part.type === "subagent");
+      expect(subagents.find((part) => part.toolCallId === "call-a")).toMatchObject({ reasoning: 200 });
+      // More reasoning than output is not a subset: dropped, the rest of the part kept.
+      expect(subagents.find((part) => part.toolCallId === "call-b")).not.toHaveProperty("reasoning");
+      const card = parts.find((part) => part.type === "process-job");
+      expect(card?.type === "process-job" && card.job.kind === "internal" ? card.job.subagentProgress?.usage : undefined).toEqual({ input: 8, output: 4, cacheRead: 1, cacheWrite: 0, reasoning: 3 });
+      // Informational only: totals are the same tokens before and after reload, with reasoning never added.
+      expect({ ...await reopened.threadUsage(thread.id), computedAt: before.computedAt }).toEqual(before);
+      expect(before.subagents).toMatchObject({ runs: 3, runsWithTokens: 3 });
+    } finally { reopened.close(); }
   });
 
   it("does not suppress foreground activity for receipt-shaped noncanonical data", async () => {

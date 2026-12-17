@@ -59,6 +59,7 @@ export {
   isProcessJobSubagentRoute,
   MAX_PROCESS_JOB_OUTSTANDING_LIFECYCLES,
   normalizeProcessJobSubagentUsage,
+  operatorSubagentJob,
   parseProcessJobProjection,
   parseProcessJobProjections,
   peerQuestionStateLabel,
@@ -377,3 +378,8 @@ export { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "./subagent-tool
 
 export { AGENT_CONTEXT_FORK_SYSTEM_PROVENANCE, isAgentContextForkRequest, isAgentContextForkResult } from "./context-fork.js";
 export type { AgentContextForkRequest, AgentContextForkResult, AgentContextForkAccounting } from "./context-fork.js";
+
+export { resolveSubagentChoice, type SubagentChoiceAdmission, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "./subagent-choices.js";
+export { ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityChoiceEfforts, antigravityChoiceModel, antigravityDisplayModel, antigravityEffortOf, antigravityModelVariant, antigravityVariantId, groupAntigravityModels, type AntigravityChoiceShape, type AntigravityListedModel } from "./antigravity.js";
+
+export { isSubagentRoleTurn, type SubagentRoleTurn, isDelegationTool, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue } from "./subagent-presentation.js";
