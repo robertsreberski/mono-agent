@@ -17,7 +17,7 @@ import {
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
 import { safeJson } from "./json";
-import { roleTurn, roleTurnText, roleTurnTitle, withoutSwitchStamp } from "./subagent-turn";
+import { ANTIGRAVITY_RUNNER_TITLE, roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
 import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
@@ -423,15 +423,14 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   const route = resolveSubagentRoute(view.attribution, view.status, capabilities.agent, capabilities.catalogModels);
   const badge = (
     <>
-      {task !== undefined && <span className="subagent-profile" title={view.name}>{view.name}</span>}
-      {view.runner === "antigravity-cli" && <span className="process-job-runner" title="Selected the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>}
-      {turn !== undefined && <span className={`subagent-turn${turn.fresh ? " is-fresh" : ""}`} title={roleTurnTitle(turn)}>{roleTurnText(turn)}</span>}
+      {task !== undefined && <span className="subagent-profile" title={route === undefined && view.runner === undefined ? withTurnTitle(view.name, turn) : view.name}>{view.name}</span>}
+      {view.runner === "antigravity-cli" && <span className="process-job-runner" title={route === undefined ? withTurnTitle(ANTIGRAVITY_RUNNER_TITLE, turn) : ANTIGRAVITY_RUNNER_TITLE}>Antigravity</span>}
       {route !== undefined && <RouteBadge
         modelShort={route.modelShort}
         effortShort={route.effortShort}
         effortSignal={route.effortSignal}
         label={route.label}
-        title={route.title}
+        title={withTurnTitle(route.title, turn)}
         compact
         fallback={route.isFallback}
         requestedOnly={route.isRequestedOnly}

@@ -245,6 +245,9 @@
 .sa-pick-text { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; }
 .sa-pick-text > span { overflow: hidden; color: var(--text); font-size: var(--settings-type-body); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .sa-pick-text > code { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--settings-type-meta); line-height: 1.4; }
+/* A profile's model row: alias first, the model's human name (or its exact ID) under it, like a native choice. */
+.sa-pick-text > small { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--settings-type-meta); line-height: 1.4; }
+.sa-pick-text > small > code { font-size: inherit; }
 
 /* A profile's subset: whole rows are the target, with checked, focus and disabled states. */
 .sa-pick { display: grid; width: min(100%, var(--settings-field-width)); box-sizing: border-box; margin-top: var(--settings-space-2); border: 1px solid var(--line); border-radius: var(--settings-control-radius); overflow: hidden; }
@@ -282,6 +285,10 @@
 .sa-pick-row > .sa-pick-source + .settings-chip { margin-inline-start: var(--settings-space-2); }
 .sa-pick-row > .sa-pick-source { margin-inline-start: auto; }
 .sa-pick[aria-invalid="true"] { border-color: var(--danger); }
+.sa-pick-row.is-problem .sa-pick-text > small { color: var(--danger); }
+/* Where the model list points when there are no model choices, and what ticking an Antigravity model shares. */
+.sa-pick-empty { display: grid; justify-items: start; gap: var(--settings-space-2); margin-top: var(--settings-space-2); }
+.sa-agy-disclosure > svg { vertical-align: -2px; }
 /* Sharing consent: a whole-row checkbox with its own focus state. */
 .sa-consent { display: flex; align-items: flex-start; gap: var(--settings-space-2); width: min(100%, var(--settings-field-width)); box-sizing: border-box; padding: 10px var(--settings-space-3);
   border: 1px solid var(--line); border-radius: var(--settings-control-radius); background: var(--settings-card-fill); color: var(--text); font-size: var(--settings-type-body); line-height: 1.4; cursor: pointer; }
@@ -295,7 +302,7 @@
   .sa-consent, .sa-pick[aria-invalid="true"] { border-color: CanvasText; }
   .sa-consent:has(input:focus-visible) { outline: 2px solid CanvasText; }
 }
-/* Secondary facts about Antigravity CLI turns: one quiet line until asked for. */
+/* Secondary facts about Antigravity turns: one quiet line until asked for. */
 .sa-note-more { margin-top: var(--settings-space-2); }
 .sa-note-more > summary { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 600; cursor: pointer; }
 .sa-note-more > summary:hover { color: var(--text); }

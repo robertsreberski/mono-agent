@@ -4,9 +4,13 @@ import { isSubagentRoleTurn, type SubagentRoleTurn as RoleTurn } from "@mono-age
 export function roleTurn(value: unknown, runner?: unknown): RoleTurn | undefined {
   return isSubagentRoleTurn(value) && value.source === (runner ?? "native") ? value : undefined;
 }
-export const roleTurnText = (turn: RoleTurn) => `${turn.alias} · ${turn.fresh ? "fresh session" : "same source"}`;
 export const roleTurnTitle = (turn: RoleTurn) => turn.fresh
   ? `Model choice ${turn.alias} selected for a fresh session. Earlier conversation is not automatically transferred.`
   : `Model choice ${turn.alias} selected on the same source. Earlier conversation and tool results may be available.`;
+
+/** A route or source tooltip with the role turn's session note: the alias and session stay off the visible card. */
+export const withTurnTitle = (title: string, turn: RoleTurn | undefined) => turn === undefined ? title : `${title}. ${roleTurnTitle(turn)}`;
+/** The trusted external-runner badge: host-attested selection, even for a queued or cancelled turn that never ran. */
+export const ANTIGRAVITY_RUNNER_TITLE = "Selected Antigravity, run through the official agy over ACP, not the built-in runtime";
 
 export { operatorDelegationText as withoutSwitchStamp } from "@mono-agent/contracts/subagent-presentation";

@@ -6,7 +6,7 @@ import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
 import { formatToolPreview } from "./tool-preview";
-import { roleTurn, roleTurnText, roleTurnTitle } from "./subagent-turn";
+import { ANTIGRAVITY_RUNNER_TITLE, roleTurn, withTurnTitle } from "./subagent-turn";
 
 type Call = Progress["recent"][number];
 
@@ -30,7 +30,11 @@ function jobDirectory(progress: Progress | undefined): ReturnType<typeof formatT
   return (withDirectory.filter(({ call }) => call.status === "running").at(-1) ?? withDirectory.at(-1))?.preview;
 }
 
-/** One quiet, unlabelled line for child route/calls plus exceptional host facts. */
+/**
+ * One quiet, unlabelled line for child route/calls plus exceptional host facts: the same route badge as a native
+ * child, one model and effort, with only the trusted Antigravity badge added on external turns. A role turn's alias
+ * and session boundary live in the route's tooltip, never as another visible chip.
+ */
 export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
   readonly progress?: Progress;
   readonly status: ToolCallStatus;
@@ -46,19 +50,20 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
     transitions: [],
     retries: [],
   }, status, capabilities.agent, capabilities.catalogModels);
+  const external = progress?.runner === "antigravity-cli";
+  // The role turn's note goes on the route when there is one, else on the source or profile it belongs to.
   const items: ReactNode[] = [
-    ...(progress === undefined ? [] : [<span key="profile" className="process-job-child-profile">{progress.profile}</span>]),
+    ...(progress === undefined ? [] : [<span key="profile" className="process-job-child-profile"
+      {...(route === undefined && !external && turn !== undefined ? { title: withTurnTitle(progress.profile, turn) } : {})}>{progress.profile}</span>]),
     // Host-attested selection, even if a queued job was cancelled before it ran.
-    ...(progress?.runner === "antigravity-cli" ? [<span key="runner" className="process-job-runner" title="Selected the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>] : []),
-    // A role turn’s approved model choice and planned session boundary.
-    ...(turn === undefined ? [] : [<span key="turn" className={`subagent-turn${turn.fresh ? " is-fresh" : ""}`} title={roleTurnTitle(turn)}>{roleTurnText(turn)}</span>]),
+    ...(external ? [<span key="runner" className="process-job-runner" title={route === undefined ? withTurnTitle(ANTIGRAVITY_RUNNER_TITLE, turn) : ANTIGRAVITY_RUNNER_TITLE}>Antigravity</span>] : []),
     ...(route === undefined ? [] : [<RouteBadge
       key="route"
       modelShort={route.modelShort}
       effortShort={route.effortShort}
       effortSignal={route.effortSignal}
       label={route.label}
-      title={route.title}
+      title={withTurnTitle(route.title, turn)}
       compact
       fallback={route.isFallback}
       requestedOnly={route.isRequestedOnly}

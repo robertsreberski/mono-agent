@@ -35,7 +35,7 @@ const dock = (job: ProcessJobProjection) => (
   </div></div></div></section>
 );
 
-/** The same background subagent card, from a child that ran in Antigravity CLI. */
+/** The same background subagent card, from a child that ran in Antigravity. */
 function antigravityJob(finished: boolean, state?: ProcessJobProjection["state"]): ProcessJobProjection {
   const job = backgroundSubagentJob(finished) as Extract<ProcessJobProjection, { kind: "internal" }>;
   const progress = job.subagentProgress!;
@@ -55,7 +55,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { cleanup(); await commands.emulateColorScheme(null); vi.restoreAllMocks(); });
 
-describe("an Antigravity CLI background subagent in the existing job card", () => {
+describe("an Antigravity background subagent in the existing job card", () => {
   it.each([
     { name: "desktop", width: 1_440, height: 1_000 },
     { name: "mobile", width: 390, height: 844 },
@@ -64,8 +64,9 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     const view = render(dock(antigravityJob(false)));
     const card = screen.getByRole("group", { name: /background job running/u });
     card.setAttribute("open", "");
-    await expect.element(page.getByText("Antigravity CLI").first()).toBeVisible();
-    expect(view.container.querySelector(".process-job-runner")).toHaveTextContent("Antigravity CLI");
+    await expect.element(page.getByText("Antigravity", { exact: true }).first()).toBeVisible();
+    expect(view.container.querySelector(".process-job-runner")?.textContent).toBe("Antigravity");
+    expect(view.container.textContent).not.toMatch(/Antigravity CLI/u);
     expect(view.container.textContent).toContain("gemini-builder");
     expect(view.container.textContent).not.toContain("secret");
     await capture(`antigravity-job-running-${name}`, view.container.querySelector(".process-job-stack")!);
@@ -75,7 +76,7 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     screen.getByRole("group", { name: /background job succeeded/u }).setAttribute("open", "");
     const cost = done.container.querySelector("[title^='Estimated from reported tokens at google:gemini-2.5-flash rates']");
     expect(cost).not.toBeNull();
-    expect(done.container.querySelector(".process-job-runner")).toHaveTextContent("Antigravity CLI");
+    expect(done.container.querySelector(".process-job-runner")?.textContent).toBe("Antigravity");
     await capture(`antigravity-job-settled-${name}`, done.container.querySelector(".process-job-stack")!);
   });
 
@@ -91,7 +92,7 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
   it.each([
     { name: "desktop", width: 1_440, height: 1_000 },
     { name: "mobile", width: 390, height: 844 },
-  ])("alternates one role's turns between Antigravity CLI and native, each with its model choice and session, on $name", async ({ name, width, height }) => {
+  ])("alternates one role's turns between Antigravity and native with the native route badge, one model and effort, and only the Antigravity badge added, on $name", async ({ name, width, height }) => {
     await page.viewport(width, height);
     const base = antigravityJob(true) as Extract<ProcessJobProjection, { kind: "internal" }>;
     const turn = (jobId: string, alias: string, fresh: boolean, external: boolean, model: string, effort: string) => {
@@ -112,19 +113,29 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     for (const card of screen.getAllByRole("group", { name: /background job/u })) card.setAttribute("open", "");
     const lines = [...view.container.querySelectorAll(".process-job-live-meta")];
     expect(lines).toHaveLength(4);
-    // Each job keeps its own trusted source: only Antigravity CLI turns carry the runner badge, native ones their own route.
-    expect(lines.map((line) => line.querySelector(".process-job-runner") !== null)).toEqual([false, true, true, false]);
-    expect(lines.map((line) => line.querySelector(".subagent-turn")?.textContent)).toEqual(["local-review · fresh session", "external-review · fresh session",
-      "external-review · same source", "local-review · fresh session"]);
-    expect(lines[0]!.querySelector(".subagent-turn")!.getAttribute("title")).toMatch(/selected for a fresh session/u);
-    expect(lines[2]!.querySelector(".subagent-turn")!.getAttribute("title")).toMatch(/Earlier conversation and tool results may be available/u);
+    // Each job keeps its own trusted source: only Antigravity turns carry the runner badge, and every turn the same route badge.
+    expect(lines.map((line) => line.querySelector(".process-job-runner")?.textContent ?? null)).toEqual([null, "Antigravity", "Antigravity", null]);
+    expect(lines.map((line) => line.querySelectorAll(".route-badge").length)).toEqual([1, 1, 1, 1]);
+    // Native and external read the same: profile, (Antigravity), route, normal counts. No alias or session chip, no repeated model.
+    const shape = (line: Element) => [...line.children].filter((child) => !child.classList.contains("process-job-meta-separator"))
+      .map((child) => child.classList.contains("route-badge") ? "route" : child.classList.contains("process-job-runner") ? "runner" : child.classList.contains("process-job-child-profile") ? "profile" : /cost|\$/u.test(child.textContent ?? "") ? "cost" : child.textContent);
+    expect(lines.map(shape)).toEqual([["profile", "route", "2 tools", "cost"], ["profile", "runner", "route", "2 tools", "cost"], ["profile", "runner", "route", "2 tools", "cost"], ["profile", "route", "2 tools", "cost"]]);
+    expect(view.container.querySelectorAll(".subagent-turn")).toHaveLength(0);
+    for (const line of lines) expect(line.textContent).not.toMatch(/local-review|external-review|fresh session|same source|spoof/u);
+    // Each route names its own model once; the alias and session boundary wait in its tooltip.
+    for (const line of lines) {
+      const model = line.querySelector(".route-badge-model")!.textContent!;
+      expect(line.textContent!.split(model)).toHaveLength(2);
+    }
+    expect(lines[0]!.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Model choice local-review selected for a fresh session/u);
+    expect(lines[2]!.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Model choice external-review selected on the same source\. Earlier conversation and tool results may be available/u);
+    expect(lines[1]!.querySelector(".process-job-runner")!.getAttribute("title")).toMatch(/^Selected Antigravity/u);
     for (const scheme of ["light", "dark"] as const) {
       await commands.emulateColorScheme(scheme);
       for (const [index, line] of lines.entries()) {
         const card = line.closest(".process-job-card")!;
         card.scrollIntoView({ block: "start" });
-        const badge = line.querySelector<HTMLElement>(".subagent-turn")!;
-        expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth + 1);
+        expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth + 1);
         expect(line.querySelector("[title*='gemini-4-hydrogen rates']") !== null).toBe(index === 1 || index === 2);
         expect(card.getBoundingClientRect().height).toBeLessThanOrEqual(card.closest(".process-job-stack-body")!.clientHeight);
         // One frame per expanded job, not a crop of the stack's scrollport.
@@ -133,19 +144,22 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     }
   });
 
-  it.each([{ name: "desktop", width: 1440 }, { name: "mobile", width: 390 }])("shows a role's transcript turn and never the parent's switch stamp on $name", async ({ name, width }) => {
+  it.each([{ name: "desktop", width: 1440 }, { name: "mobile", width: 390 }])("heads a role's transcript turn like a native one and never shows the parent's switch stamp on $name", async ({ name, width }) => {
     await page.viewport(width, 900);
     const view = render(<SubagentPart {...({ data: { type: "subagent", toolCallId: "call-2", name: "mixed-reviewer", roleTurn: { alias: "external-review", source: "antigravity-cli", fresh: true }, status: "complete", runner: "antigravity-cli",
       args: { id: "review", model: "external-review", message: "Check the empty case.", handoff: { from: "7f3a".repeat(16), decisions: [], completed: [], remaining: ["Check the empty case."] } },
       result: `switchStamp: ${"9c1e".repeat(16)}\n<subagent: mixed-reviewer · instance review · turn 2 · external-review · fresh session · ok> Checked.`,
       attribution: { requested: { model: "gemini-4-hydrogen-low", effort: "low" }, disposition: "unknown", transitions: [], retries: [] }, calls: [] } } as unknown as ComponentProps<typeof SubagentPart>)} />);
-    expect(view.container.querySelector(".process-job-runner")).toHaveTextContent("Antigravity CLI");
-    expect(view.container.querySelector(".subagent-turn")).toHaveTextContent("external-review · fresh session");
+    expect(view.container.querySelector(".process-job-runner")?.textContent).toBe("Antigravity");
+    expect(view.container.querySelectorAll(".subagent-turn")).toHaveLength(0);
+    const head = view.container.querySelector<HTMLElement>(".activity-row-badge")!;
+    expect(head.querySelectorAll(".route-badge")).toHaveLength(1);
+    expect(head.textContent).not.toMatch(/external-review|fresh session|same source/u);
+    expect(head.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Model choice external-review selected for a fresh session/u);
     // The label names the turn, not the task.
     expect(view.container.querySelector(".subagent-profile")).toBeNull();
     for (const detail of view.container.querySelectorAll("details")) detail.setAttribute("open", "");
-    const badge = view.container.querySelector<HTMLElement>(".subagent-turn")!;
-    expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth + 1);
+    expect(head.scrollWidth).toBeLessThanOrEqual(head.clientWidth + 1);
     expect(view.container.querySelector(".activity-payload")?.textContent).toContain("Checked.");
     expect(view.container.textContent).not.toMatch(/7f3a7f3a|9c1e9c1e|Check the empty case|0 tools/u);
     await capture(`roles-transcript-${name}`, view.container);
@@ -162,11 +176,12 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
       timestamps: { ...base.timestamps, startedAt: null, runtimeDeadlineAt: null } };
     const view = render(dock(queued));
     const check = () => {
-      const badge = view.container.querySelector(".subagent-turn")!;
-      expect(badge).toHaveTextContent("remote · fresh session");
-      expect(badge.getAttribute("title")).toMatch(/selected for a fresh session/u);
-      expect(view.container.querySelector(".process-job-runner")!.getAttribute("title")).toMatch(/^Selected/u);
-      expect(view.container.querySelector(".process-job-live-meta")!.textContent).not.toMatch(/tools|\$|ran|saw|stayed available/u);
+      // No route yet: the selection's evidence waits in the trusted Antigravity badge's tooltip, never as a visible chip.
+      const runner = view.container.querySelector(".process-job-runner")!;
+      expect(runner.textContent).toBe("Antigravity");
+      expect(runner.getAttribute("title")).toMatch(/^Selected Antigravity.*Model choice remote selected for a fresh session/u);
+      expect(view.container.querySelectorAll(".subagent-turn, .route-badge")).toHaveLength(0);
+      expect(view.container.querySelector(".process-job-live-meta")!.textContent).not.toMatch(/tools|\$|ran|saw|stayed available|remote/u);
     };
     check();
     view.rerender(dock({ ...queued, state: "cancelled", cancelRequested: true, subagentProgress: { ...progress, revision: 2 } }));
@@ -174,10 +189,10 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     check();
     cleanup();
     const restored = render(dock({ ...queued, state: "cancelled", cancelRequested: true }));
-    expect(restored.container.querySelector(".subagent-turn")).toHaveTextContent("remote · fresh session");
+    expect(restored.container.querySelector(".process-job-runner")!.getAttribute("title")).toMatch(/Model choice remote selected for a fresh session/u);
   });
 
-  it("never promotes an exact legacy label, title, raw argument or report into a role badge", () => {
+  it("never promotes an exact legacy label, title, raw argument or report into a role note", () => {
     const label = "local-review · fresh session";
     const base = antigravityJob(true) as Extract<ProcessJobProjection, { kind: "internal" }>;
     const legacy = { ...base, summary: label, subagentProgress: { ...base.subagentProgress!, label } };
@@ -186,6 +201,7 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
       args: { roleTurn: claimed }, result: { roleTurn: claimed }, status: "complete", calls: [] } } as unknown as ComponentProps<typeof SubagentPart>)} /></>);
     expect(view.container.querySelectorAll(".subagent-turn")).toHaveLength(0);
     expect(view.container.querySelectorAll(".process-job-runner")).toHaveLength(1);
+    for (const titled of view.container.querySelectorAll("[title]")) expect(titled.getAttribute("title")).not.toMatch(/Model choice local-review/u);
   });
 
   it("does not leak inspect and handoff fields through a legacy generic AgentManage fallback", () => {
@@ -203,7 +219,7 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     const view = render(<SubagentPart {...({ data: { type: "subagent", toolCallId: "call-1", name: "gemini-builder", label: "Fictional summary", status: "complete", runner: "antigravity-cli",
       pricedAs: "google:gemini-2.5-flash", costUsd: 0.0021, usage: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 },
       attribution: { requested: { model: "example-model-1", effort: "high" }, disposition: "unknown", transitions: [], retries: [] }, calls: [] } } as unknown as ComponentProps<typeof SubagentPart>)} />);
-    expect(view.container.querySelector(".process-job-runner")).toHaveTextContent("Antigravity CLI");
+    expect(view.container.querySelector(".process-job-runner")?.textContent).toBe("Antigravity");
     expect(view.container.querySelector("[title^='Estimated from reported tokens']")).not.toBeNull();
     await capture("antigravity-foreground-desktop", view.container);
   });
