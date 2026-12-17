@@ -1068,4 +1068,13 @@ it.each([[1440, 1300], [390, 1500]] as const)("reviews a role's external sharing
   await shot("roles-review", width);
   await commands.emulateColorScheme("dark");
   await shot("roles-review-dark", width);
+  await commands.emulateColorScheme("light");
+  // Saving uses the reviewed receipt, never a direct write of the draft.
+  const save = vi.spyOn(api, "saveAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    expect(raw).toMatchObject({ version: 2, receipt: "a".repeat(64), confirmed: true });
+    expect(JSON.stringify(raw)).not.toContain("modelChoices");
+    return { version: 2, process: { pid: 1, startedAt: "2026-01-02T03:04:05.000Z" }, kind: "saved", revision: "d".repeat(64), apply: "next-start" } as never;
+  });
+  fireEvent.click(within(review).getByRole("button", { name: "Save only" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
 });
