@@ -1349,6 +1349,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     let rejectedManagedJob: string | undefined;
     let admissionPersistAttempted = false;
     let verification: SubagentVerificationTarget | undefined;
+    let launch: import("../subagents/types.js").VerifiedSubagentOwner["launch"];
     const pending = pendingRequest(isInternal(request) && request.managed ? { ...request, cleanup: async () => {} } : request);
     try {
       if (isInternal(request) && request.managed) {
@@ -1362,6 +1363,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         const verified = await this.withManagedRegistry(async (registry) => await registry.verify({ storeRoot: this.settings.stateDir, jobId: request.jobId, conversationId: origin.conversationId,
           instanceId: request.instanceId, instanceIncarnation: managed.instanceIncarnation, turnToken: managed.turnToken }));
         verification = verified?.verification;
+        launch = verified?.launch;
       }
       const result = await this.withLock(async () => {
         assertAvailable(origin, chainDepth, request, this.settings, this.stopping || this.stopped, this.storageOperational);
@@ -1392,8 +1394,18 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           processDescriptionSecrets(request.prepared?.env),
           this.options.workspace,
         );
+        // Persist an already validated route for queued/cancelled jobs, before
+        // any child callback. Source is never inferred from title/answer text.
+        const initial = launch && new SubagentJobProgress(pending.redactionSecrets);
+        if (initial && launch) {
+          const { route } = launch;
+          initial.report({ type: "started", profile: launch.profile, label: `${route.alias} · ${launch.fresh ? "fresh session" : "same source"}`,
+            ...(route.source === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
+          initial.report({ type: "route", requested: { model: route.target, ...(route.effort ? { effort: route.effort } : {}) } });
+        }
         const record: DurableProcessJobRecord = {
           schemaVersion: 1,
+          ...(initial ? { subagentProgress: initial.snapshot() } : {}),
           ...(isInternal(request) ? { kind: "internal" as const, instanceId: request.instanceId, childStillBusy: false,
             ...(request.managed ? { subagentOwnership: this.newManagedOwnership(request), ...(verification ? { subagentVerification: verification } : {}) } : {}) } : {}),
           generation: randomUUID(),
@@ -1595,7 +1607,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         throw new ProcessJobServiceError("process_job_store_error");
       }
       // PeerAgent reports its answer through output/preview, not subagent telemetry.
-      const progress = pending.request.tool === "PeerAgent" ? undefined : new SubagentJobProgress(pending.redactionSecrets);
+      const progress = pending.request.tool === "PeerAgent" ? undefined : new SubagentJobProgress(pending.redactionSecrets, current.subagentProgress);
       const internalRequest = pending.request;
       this.internalExecutionFlights.add(jobId); this.activityChanged();
       const executionRequest: InternalProcessJobRequest = { ...pending.request,

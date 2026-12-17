@@ -497,6 +497,7 @@ export function createSubagentInstanceRegistry(options: {
               const stamp = choice && !receiptHeld(row) && row.turns < (options.maxTurns ?? 60) ? switchStamp(row) : undefined;
               const candidate = admit ? choice?.pending : undefined;
               return structuredClone({ ...publicRecord,
+                ...(choice?.pending ? { pendingChoiceRoute: choice.pending.route } : {}),
                 ...(choice ? { choicePin: choice.pin, choiceRoute: candidate?.route ?? choice.generation.route } : {}),
                 ...(candidate ? { sessionId: choiceSessionId(row, candidate), choiceFresh: !row.turns || candidate.id !== choice!.generation.id } : {}),
                 ...(stamp ? { switchStamp: stamp } : {}),
@@ -539,7 +540,9 @@ export function createSubagentInstanceRegistry(options: {
           const record = required(records, id);
           const subject = subjectOf(record);
           const stamp = !receiptHeld(record) && record.turns < (options.maxTurns ?? 60) ? switchStamp(record) : undefined;
-          const base = { ...(record.choice ? { choiceRoute: record.choice.generation.route } : {}), schema: "mono-agent.subagent-recovery.v1" as const, instanceId: record.id,
+          const base = { ...(record.choice ? { choiceRoute: record.choice.generation.route, turns: record.turns, usage: record.usage,
+            ...(record.choice.last ? { lastTurnUsage: record.choice.last.usage } : {}),
+            ...(record.choice.pending ? { pendingChoiceRoute: record.choice.pending.route } : {}) } : {}), schema: "mono-agent.subagent-recovery.v1" as const, instanceId: record.id,
             ...(record.incarnation ? { incarnation: record.incarnation } : {}), ...(subject.owner ? { jobId: subject.owner.jobId } : {}),
             ...(record.recovery ? { recovery: structuredClone(record.recovery) } : {}), parentVerificationRequired: true as const };
           if (record.activeTurn || (receiptHeld(record))) {
@@ -569,7 +572,9 @@ export function createSubagentInstanceRegistry(options: {
           if (!record?.ownerLink || !record.activeTurn || !record.incarnation || !sameSubagentOwner(identity, {
             ...record.ownerLink, conversationId, instanceId: record.id, instanceIncarnation: record.incarnation, turnToken: record.activeTurn.token,
           })) throw new SubagentRecoveryError("subagent_stale_turn");
+          const state = record.choice;
           return { retained: record.recoveryBinding?.consumed?.turnToken === record.activeTurn.token,
+            ...(state?.pending ? { launch: { profile: record.name, route: state.pending.route, fresh: !record.turns || state.pending.id !== state.generation.id } } : {}),
             ...(record.verificationTarget ? { verification: structuredClone(record.verificationTarget) } : {}) };
         }),
         publishOwned: async (phase, publication) => {

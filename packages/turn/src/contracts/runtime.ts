@@ -493,6 +493,7 @@ export type RuntimeInlineSubagentsOptions = {
 
 export type RuntimeSubagentInstance = {
   choiceRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
+  pendingChoiceRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
   choicePin?: import("@mono-agent/contracts").SubagentChoicePin;
   choiceFresh?: boolean;
   switchStamp?: string;

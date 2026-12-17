@@ -214,7 +214,9 @@ export class SubagentJobProgress {
   private sealed = false;
   private reasoning: number | undefined;
 
-  constructor(private readonly secrets: readonly string[]) {}
+  constructor(private readonly secrets: readonly string[], admitted?: ProcessJobSubagentProgress) {
+    if (admitted) this.value = structuredClone(admitted);
+  }
 
   private safe(value: string, bytes: number, multiline = false): string {
     const scan = value.slice(0, 16_384);

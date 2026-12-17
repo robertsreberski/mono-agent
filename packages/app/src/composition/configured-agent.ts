@@ -482,7 +482,8 @@ async function createConfiguredConversationHarnessInternal(
         ...(record.recoveryBlocked ? { recoveryBlocked: true } : {}),
         ...(record.pendingQuestion ? { pendingQuestion: record.pendingQuestion } : {}),
         ageMs: Math.max(0, Date.now() - record.updatedAt),
-        route: record.choiceRoute ? [record.choiceRoute.source, record.choiceRoute.alias, record.choiceRoute.target, record.choiceRoute.effort].filter(Boolean).join("/")
+        route: record.pendingChoiceRoute ? ["pending", record.pendingChoiceRoute.source, record.pendingChoiceRoute.alias, record.pendingChoiceRoute.target, record.pendingChoiceRoute.effort].filter(Boolean).join("/")
+          : record.choiceRoute ? [record.choiceRoute.source, record.choiceRoute.alias, record.choiceRoute.target, record.choiceRoute.effort].filter(Boolean).join("/")
           : [record.definition.model?.reference, record.definition.effort].filter(Boolean).join("/"),
       })) }),
     ...(runtimeOptionsForRequest === undefined

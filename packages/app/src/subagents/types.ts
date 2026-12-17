@@ -30,6 +30,7 @@ export interface InstanceUsage { input: number; output: number; cacheRead: numbe
 export interface SubagentInstance {
   /** Derived, never stored. Admission returns the candidate session; ordinary reads show the committed route. */
   choiceRoute?: SubagentChoiceRoute;
+  pendingChoiceRoute?: SubagentChoiceRoute;
   choicePin?: SubagentChoicePin;
   choiceFresh?: boolean;
   switchStamp?: string;
@@ -75,6 +76,10 @@ export interface SubagentRecoveryFacts {
 
 export interface SubagentRecoveryInspection {
   readonly choiceRoute?: SubagentChoiceRoute;
+  readonly pendingChoiceRoute?: SubagentChoiceRoute;
+  readonly turns?: number;
+  readonly usage?: InstanceUsage;
+  readonly lastTurnUsage?: InstanceUsage;
   readonly switchStamp?: string;
   readonly schema: "mono-agent.subagent-recovery.v1";
   readonly instanceId: string;
@@ -97,10 +102,17 @@ export interface InstanceRoute { choice?: SubagentChoiceAdmission; model?: Runti
 
 export interface InstanceOutcome { status: string; certifiedTimeout?: true; continuity?: { turnToken: string; state: "retained" | "lost" | "unknown" }; closeAfterSuccess?: boolean; failureKind?: "session_continuity_lost"; usage?: Partial<InstanceUsage>; answerHead?: string; question?: SubagentQuestion }
 
+export interface VerifiedSubagentOwner {
+  readonly retained: boolean;
+  readonly verification?: SubagentVerificationTarget;
+  /** Derived under the registry lock for this job only. No job schema change. */
+  readonly launch?: { readonly profile: string; readonly route: SubagentChoiceRoute; readonly fresh: boolean };
+}
+
 export interface InstanceRegistryHandle {
   armChoice(id: string, token: string, sessionId: string, phase: "main" | "wrap_up", cliSessionId?: string): Promise<void>;
   noteChoice(id: string, token: string, observation: { noDelivery?: true; usage?: Partial<InstanceUsage> }): Promise<void>;
-  verifyOwner(identity: SubagentOwnerIdentity): Promise<{ retained: boolean; verification?: SubagentVerificationTarget }>;
+  verifyOwner(identity: SubagentOwnerIdentity): Promise<VerifiedSubagentOwner>;
   inspect(id: string, access?: unknown): Promise<SubagentRecoveryInspection>;
   salvageReleased(identity: SubagentOwnerIdentity): Promise<SubagentSalvage | undefined>;
   checkAcknowledgement(id: string, acknowledgement: SubagentRecoveryAcknowledgement, access?: unknown): Promise<void>;
@@ -155,7 +167,7 @@ export interface SubagentRegistryPublication {
 export interface ManagedSubagentRegistry {
   readonly root: string;
   salvage?(identity: SubagentOwnerIdentity): Promise<SubagentSalvage | undefined>;
-  verify(identity: SubagentOwnerIdentity): Promise<void | { readonly retained: boolean; readonly verification?: SubagentVerificationTarget }>;
+  verify(identity: SubagentOwnerIdentity): Promise<void | VerifiedSubagentOwner>;
   publish(phase: "intent" | "confirm" | "finalize" | "acknowledge", publication: SubagentRegistryPublication): Promise<void>;
 }
 /** App-private, bounded evidence. Reporting terminality never discharges ownership. */

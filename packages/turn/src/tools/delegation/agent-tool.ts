@@ -639,8 +639,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
               } finally { await instances!.releaseReservation!(retained.id, reservation!); }
             },
           });
-          return { content: [{ type: "text", text: `Background subagent ${started.state === "queued" ? "queued; no child or provider has started" : "running"}. This conversation will wake on completion or AskParent. Do not poll, replay, or report completion yet.\n${JSON.stringify({ jobId: started.jobId, instanceId: retained.id, state: started.state, ...(started.queuePosition === undefined ? {} : { queuePosition: started.queuePosition }), ...(started.queueDeadlineAt === undefined ? {} : { queueDeadlineAt: started.queueDeadlineAt }) })}` }],
-            details: { tool: continuation ? "AgentManage" : "Agent", jobId: started.jobId, instanceId: retained.id, state: started.state,
+          return { content: [{ type: "text", text: `Background subagent ${started.state === "queued" ? "queued; no child or provider has started" : "running"}. This conversation will wake on completion or AskParent. Do not poll, replay, or report completion yet.\n${JSON.stringify({ jobId: started.jobId, instanceId: retained.id, state: started.state, ...(choice ? { selected: choice.selected } : {}), ...(started.queuePosition === undefined ? {} : { queuePosition: started.queuePosition }), ...(started.queueDeadlineAt === undefined ? {} : { queueDeadlineAt: started.queueDeadlineAt }) })}` }],
+            details: { tool: continuation ? "AgentManage" : "Agent", jobId: started.jobId, instanceId: retained.id, state: started.state, ...(choice ? { selected: choice.selected } : {}),
               outcome: { status: "ok", code: "background_started", retryable: false, attempts: 1, durationMs: 0,
                 bytes: 0, truncated: false, exitCode: null, signal: null, timedOut: false, background: true,
                 job_id: started.jobId, state: started.state, started_at: started.startedAt } } };
@@ -752,7 +752,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           callId: toolCallId,
           profileName: profile.name,
           callIndex,
-          ...(params.description === undefined ? {} : { label: params.description }),
+          ...(choice ? { label: `${choice.selected.alias} · ${!continuation || choice.handoff ? "fresh session" : "same source"}` }
+            : params.description === undefined ? {} : { label: params.description }),
           ...(detached
             ? { emit: (event: any) => reportDetachedProgress(event, reportProgress, launch) }
             : context.onEvent === undefined ? {} : { emit: context.onEvent }),
