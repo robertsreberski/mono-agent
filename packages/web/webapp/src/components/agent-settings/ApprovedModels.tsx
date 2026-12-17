@@ -5,7 +5,7 @@ import { AddApprovedModel } from "./AddApprovedModel";
 import type { SettingsCatalog } from "./AgentSettingsField";
 import { Select, Text } from "./ExpandedSettings";
 import { ModelChoicePicker } from "./ModelChoicePicker";
-import { offersContext1M, takenBy } from "./model-source";
+import { AntigravityConsent, offersContext1M, takenBy } from "./model-source";
 import { aliasProblem, approvedModels, merged, modelUsage, type ApprovedModel, type ProfileView, type SubagentsAction, type SubagentsDraft } from "./subagent-draft";
 import type { AgyListingState } from "./use-agy-listing";
 
@@ -26,8 +26,8 @@ function AliasInput({ draft, index, name, locked, noteId, dispatch, onProblem }:
 }
 
 /** One approved model: its alias, the model it runs from any provider, and which profiles use it. */
-function ModelRow({ draft, model, count, views, catalog, locked, discovery, dispatch, announce }: {
-  readonly draft: SubagentsDraft; readonly model: ApprovedModel; readonly count: number; readonly views: readonly ProfileView[]; readonly catalog: SettingsCatalog; readonly locked: boolean;
+function ModelRow({ draft, model, count, views, catalog, label, locked, discovery, dispatch, announce }: {
+  readonly draft: SubagentsDraft; readonly model: ApprovedModel; readonly count: number; readonly views: readonly ProfileView[]; readonly catalog: SettingsCatalog; readonly label: string; readonly locked: boolean;
   readonly discovery: AgyListingState; readonly dispatch: (action: SubagentsAction) => void; readonly announce: (text: string) => void;
 }) {
   const id = useId();
@@ -37,6 +37,8 @@ function ModelRow({ draft, model, count, views, catalog, locked, discovery, disp
   const note = problem ?? [use.uses.length ? `Used by ${use.uses.join(", ")}` : use.offered.length ? "" : "Not used by a profile",
     use.offered.length ? `${model.saved ? "Offered to" : "Joins"} ${use.offered.join(", ")} (all models)` : "",
     model.explicit ? "Explicit only: just profiles that tick it" : "", model.saved ? "" : "not saved"].filter(Boolean).join(" · ");
+  // Choosing an Antigravity model for an alias approves it as much as adding one does.
+  const consent = model.harness === "antigravity-cli" && model.newTarget;
   const move = (delta: -1 | 1) => {
     dispatch({ type: "model-move", index, delta });
     announce(`${name} moved to position ${index + delta + 1} of ${count}.`);
@@ -46,13 +48,14 @@ function ModelRow({ draft, model, count, views, catalog, locked, discovery, disp
     {model.saved ? <code className="sa-choice-name">{name}</code>
       : <AliasInput draft={draft} index={index} name={name} locked={locked} noteId={`${id}-note`} dispatch={dispatch} onProblem={setProblem} />}
     <span className="sa-choice-route">
-      <ModelChoicePicker catalog={catalog} value={model} label={`Model for ${name}`} disabled={locked} descriptionId={`${id}-note`} taken={takenBy(approvedModels(draft.models), index)} discovery={discovery}
+      <ModelChoicePicker catalog={catalog} value={model} label={`Model for ${name}`} disabled={locked} descriptionId={consent ? `${id}-note ${id}-consent` : `${id}-note`} taken={takenBy(approvedModels(draft.models), index)} discovery={discovery}
         onChange={(target) => { dispatch({ type: "model-target", index, target }); announce(`${name} now runs ${target.label ?? target.model}. Save through Review to approve it.`); }} />
       {offersContext1M(model, catalog) && <Select aria-label={`Context for ${name}`} disabled={locked} value={model.context1M === undefined ? "" : String(model.context1M)}
         onChange={(event) => dispatch({ type: "model-context", index, value: event.currentTarget.value === "" ? null : event.currentTarget.value === "true" })}>
         <option value="">Default context</option><option value="false">Standard</option><option value="true">1M</option></Select>}
     </span>
     <span id={`${id}-note`} className={`settings-row-note${problem ? " cap-error" : ""}`}>{note}</span>
+    {consent && <AntigravityConsent id={`${id}-consent`} label={label} />}
     <span className="sa-choice-actions">
       {([-1, 1] as const).map((delta) => <button key={delta} data-move={delta} type="button" className="settings-button is-ghost cap-drawn" aria-label={`Move ${name} ${delta < 0 ? "up" : "down"}`}
         disabled={locked || index + delta < 0 || index + delta >= count} onClick={() => move(delta)}><Icon name="chevron-down" size={14} strokeWidth={2} className={delta < 0 ? "sa-flip" : undefined} /></button>)}
@@ -63,9 +66,10 @@ function ModelRow({ draft, model, count, views, catalog, locked, discovery, disp
 }
 
 /** Approved models: one inventory, every provider named the same way, Antigravity included. */
-export function ApprovedModels({ draft, views, dispatch, catalog, label, locked, reason, mobile, discovery }: {
-  readonly draft: SubagentsDraft; readonly views: readonly ProfileView[]; readonly dispatch: (action: SubagentsAction) => void; readonly catalog: SettingsCatalog;
-  readonly label: string; readonly locked: boolean; readonly reason: string | undefined; readonly mobile: boolean; readonly discovery: AgyListingState;
+export function ApprovedModels({ draft, views, dispatch, catalog, label, locked, reason, lockReason, mobile, discovery }: {
+  /** Applies an edit; false when it was refused (the page locked meanwhile, or the reducer declined). */
+  readonly draft: SubagentsDraft; readonly views: readonly ProfileView[]; readonly dispatch: (action: SubagentsAction) => boolean; readonly catalog: SettingsCatalog;
+  readonly label: string; readonly locked: boolean; readonly reason: string | undefined; readonly lockReason: string | undefined; readonly mobile: boolean; readonly discovery: AgyListingState;
 }) {
   const [adding, setAdding] = useState(false);
   const [announcement, announce] = useState("");
@@ -78,7 +82,7 @@ export function ApprovedModels({ draft, views, dispatch, catalog, label, locked,
     {reason && <p className="settings-notice">{reason}</p>}
     <p className="settings-row-note">The models subagents may use, each with a short alias {label} is offered. Every provider is listed the same way.
       Profiles that allow all approved models get every one, including ones you add later; a profile can instead tick exactly the ones it may use.</p>
-    <ol className="sa-model-list">{inventory.map((model) => <ModelRow key={model.key} draft={draft} model={model} count={draft.models.rows.length} views={views} catalog={catalog}
+    <ol className="sa-model-list">{inventory.map((model) => <ModelRow key={model.key} draft={draft} model={model} count={draft.models.rows.length} views={views} catalog={catalog} label={label}
       locked={locked} discovery={discovery} dispatch={dispatch} announce={announce} />)}</ol>
     {unusable.map((row, i) => <p key={row.handle ?? i} className="settings-notice">An approved model without a name or model ({String(merged(draft.models, row).name ?? "unnamed")}) is kept as saved. Fix it in the agent folder.</p>)}
     {inventory.length === 0 && reason === undefined && <p className="settings-row-note">No approved models. Profiles run on the parent’s current model until you add some.</p>}
@@ -87,11 +91,10 @@ export function ApprovedModels({ draft, views, dispatch, catalog, label, locked,
     {draft.models.rows.length >= SUBAGENT_MODEL_LIMIT && <p id="sa-models-full" className="settings-row-note">At most {SUBAGENT_MODEL_LIMIT} approved models.</p>}
     <span className="sr-only" role="status">{announcement}</span>
     {adding && <AddApprovedModel draft={draft} catalog={catalog} mobile={mobile} label={label} followers={followers} discovery={discovery}
-      onCancel={() => { setAdding(false); requestAnimationFrame(() => addButton.current?.focus()); }}
-      onAdd={(name, target) => {
-        dispatch({ type: "model-add", name, target });
+      locked={locked} lockReason={reason ?? lockReason} onAdd={(name, target) => dispatch({ type: "model-add", name, target })}
+      onClose={(added) => {
         setAdding(false);
-        announce(`${name} added to your changes. Save through Review to approve it.`);
+        if (added !== undefined) announce(`${added} added to your changes. Save through Review to approve it.`);
         requestAnimationFrame(() => addButton.current?.focus());
       }} />}
   </div>;

@@ -35,10 +35,13 @@ export const background = (patch: Partial<SettingsV2BackgroundProjection> = {}):
 const saved: Partial<Record<SettingsV2Field, SettingsV2Value>> = {
   "subagents.enabled": v(true), "subagents.profiles": v(profiles), "subagents.models": v(models), "tools.allowedTools": v(["*"]),
 };
-/** `negotiated: false` models an agent that predates the v2 subagent grammar (no Delegation echo). */
+/**
+ * `negotiated: false` models an agent that predates the v2 subagent grammar: no Delegation echo, so (as the snapshot
+ * parser admits) no subagent value is projected.
+ */
 export function fixture(group: SettingsV2Group, jobs = background(), extra: Partial<Record<SettingsV2Field, SettingsV2Value>> = {}, negotiated = true): SettingsV2Snapshot {
   return { version: 2, process: baseline.process, revision: baseline.revision, group, undo: "requires-v2-review",
-    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: extra[id] ?? saved[id] ?? { state: "unset" } })),
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: !negotiated && id.startsWith("subagents.") ? { state: "unset" } : extra[id] ?? saved[id] ?? { state: "unset" } })),
     knownTools: ["Read", "Grep", "Glob", "Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch", "Agent", "AgentManage"], callableTools: ["Read"], toolEvidence: "policy", peers: [],
     mcpServers: [{ name: "harbor-docs", transport: "stdio" }],
     ...(group === "helpers" ? { background: jobs } : {}), ...(group === "delegation" && negotiated ? { subagents: 2 as const } : {}),

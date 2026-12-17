@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseSettingsV2PreviewInput, parseSettingsV2Snapshot, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { parseSettingsV2PreviewInput, parseSettingsV2Snapshot, SETTINGS_V2_MAX_ROWS, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { SUBAGENT_ACCESS_LEVELS, SUBAGENT_NATIVE_TOOLS, type SubagentAccess } from "@mono-agent/contracts/subagent-presentation";
 import {
-  ACCESS_RANK, approvedModels, effortChoice, MODELS_FIELD, modelUsage, profileIssues, profileView, profileViews, PROFILES_FIELD, subagentsReducer, table, tableEdit,
+  ACCESS_RANK, aliasProblem, approvedModels, effortChoice, MODELS_FIELD, modelUsage, profileIssues, profileView, profileViews, PROFILES_FIELD, subagentsReducer, table, tableEdit,
   type ApprovedModel, type SubagentsAction, type SubagentsDraft,
 } from "./subagent-draft";
+import type { SettingsCatalog } from "./AgentSettingsField";
+import { catalogEfforts } from "./model-source";
 
 // Fictional inventory: two native models from the fixture catalog, two Antigravity models (one with a verified effort map,
 // one unclassified) and one explicit-only Antigravity model.
@@ -82,11 +84,26 @@ describe("profile views", () => {
   it("offers efforts from the default model: verified Antigravity levels, catalog levels, or every level for the parent", () => {
     const draft = draftOf("mixed", [profile(1, { models: "all", default: "nova" }), profile(2, { models: "all", default: "plain" }), profile(3, { models: "all", default: "deep" }), profile(4, { models: "all" })]);
     const [nova, plain, deep, parent] = profileViews(draft);
-    expect(effortChoice(nova!, nativeEfforts)).toEqual({ options: ["low", "high"], verified: true });
-    expect(effortChoice(plain!, nativeEfforts)).toEqual({ options: [], verified: false });
-    expect(effortChoice(deep!, nativeEfforts)).toEqual({ options: ["none", "low", "high"], verified: true });
-    expect(effortChoice(parent!, nativeEfforts).verified).toBe(false);
+    expect(effortChoice(nova!, nativeEfforts)).toEqual({ options: ["low", "high"], verified: true, basis: "verified" });
+    expect(effortChoice(plain!, nativeEfforts)).toEqual({ options: [], verified: false, basis: "antigravity-unknown" });
+    expect(effortChoice(deep!, nativeEfforts)).toEqual({ options: ["none", "low", "high"], verified: true, basis: "verified" });
+    expect(effortChoice(parent!, nativeEfforts)).toMatchObject({ verified: false, basis: "parent" });
     expect(effortChoice(parent!, nativeEfforts).options).toContain("xhigh");
+  });
+
+  it("offers no effort for a native model without reasoning, keeps a saved one as a problem, and never calls an unlisted native model Antigravity", () => {
+    // Fictional catalog: morgan:standard reasons, morgan:mini doesn't; harbor:custom isn't listed at all.
+    const catalog = { options: [{ id: "morgan:standard", efforts: [{ id: "" }, { id: "low" }, { id: "high" }] }, { id: "morgan:mini", efforts: [{ id: "" }, { id: "none" }] }],
+      nonReasoning: new Set(["morgan:mini"]) } as unknown as SettingsCatalog;
+    const levels = catalogEfforts(catalog);
+    const models = [MODELS.standard, { handle: h(6), cells: { name: "mini", harness: "native", model: "morgan:mini" } }, { handle: h(7), cells: { name: "custom", harness: "native", model: "harbor:custom" } }] as const;
+    const draft: SubagentsDraft = { profiles: table([profile(1, { models: "all", default: "mini", effort: "none" }), profile(2, { models: "all", default: "custom" }), profile(3, { models: "all", default: "standard" })], undefined),
+      models: table(models, undefined) };
+    const [mini, custom, standard] = profileViews(draft);
+    expect(effortChoice(mini!, levels)).toEqual({ options: [], verified: true, basis: "verified" });
+    expect(profileIssues(draft, mini!, levels).map(({ cell, fix }) => [cell, fix])).toEqual([["effort", { type: "profile-effort", index: 0, value: null }]]);
+    expect(effortChoice(custom!, levels)).toMatchObject({ verified: false, basis: "native-unknown" });
+    expect(effortChoice(standard!, levels)).toEqual({ options: ["low", "high"], verified: true, basis: "verified" });
   });
 
   it("names who uses each approved model and who is only offered it by allowing all", () => {
@@ -162,6 +179,17 @@ describe("the reducer never widens implicitly", () => {
     expect(profileView(removed, 0).defaultAlias).toBe("nova");
   });
 
+  it("turns all models off to the empty list a saved profile without one has, and to exactly its saved list, explicit-only names included", () => {
+    // Omitted means none (config semantics): all on then off is exactly what is saved, not a frozen copy of all.
+    const omitted = draftOf("mixed", [profile(1, {})]);
+    expect(run(omitted, { type: "profile-all-models", index: 0, on: true }, { type: "profile-all-models", index: 0, on: false })).toEqual(omitted);
+    expect(profileView(omitted, 0).allowed).toEqual([]);
+    const explicit = draftOf("mixed", [profile(1, { models: ["archive", "deep"] })]);
+    const back = run(explicit, { type: "profile-all-models", index: 0, on: true }, { type: "profile-all-models", index: 0, on: false });
+    expect(back).toEqual(explicit);
+    expect(profileView(back, 0).allowed.map(({ name }) => name)).toEqual(["deep", "archive"]);
+  });
+
   it("turns all models off to exactly what it may use now, or back to its saved list, and on again only when asked", () => {
     const fresh = run(draftOf("mixed", []), { type: "profile-add" });
     expect(profileView(fresh, 0).cells).toEqual({ models: "all", access: "read-only" });
@@ -182,6 +210,50 @@ describe("the reducer never widens implicitly", () => {
     for (const name of ["parent", "standard", "p1", "Bad Name", ""]) expect(run(ticked, { type: "model-rename", index: 2, name })).toBe(ticked);
     expect(run(ticked, { type: "model-rename", index: 0, name: "other" })).toBe(ticked);
     expect(run(ticked, { type: "model-add", name: "standard", target: { harness: "native", model: "morgan:mini" } })).toBe(ticked);
+  });
+});
+
+describe("aliases never reattach a profile's saved grant to another model", () => {
+  // Fictional: profile p1 is saved allowing just `a` (a native model) and defaulting to it.
+  const saved = (): SubagentsDraft => ({ models: table([{ handle: h(1), cells: { name: "a", harness: "native", model: "morgan:standard" } }, MODELS.deep], undefined),
+    profiles: table([profile(1, { models: ["a"], default: "a" }), profile(2, { models: "all" })], undefined) });
+  const fresh = { harness: "antigravity-cli", model: "example-fresh" } as const;
+
+  it("refuses, keystroke by keystroke, a rename that would match an alias the draft removed, and the restored profile never gets the new model", () => {
+    const removed = run(saved(), { type: "profile-remove", index: 0 }, { type: "model-remove", index: 0 }, { type: "model-add", name: "fresh", target: fresh }, { type: "profile-restore", handle: h(101) });
+    expect(profileView(removed, 0).name).toBe("p1");
+    const index = approvedModels(removed.models).find((model) => model.name === "fresh")!.index;
+    let draft = removed;
+    for (const typed of ["a", "am", "amb", "ambe", "amber"]) {
+      const next = subagentsReducer(draft, { type: "model-rename", index, name: typed });
+      if (typed === "a") expect(next).toBe(draft);
+      draft = next;
+      const p1 = profileView(draft, 0);
+      expect(p1.allowed.map(({ model }) => model)).not.toContain("example-fresh");
+      expect(p1.defaultModel).toBeUndefined();
+      expect(p1.cells).toMatchObject({ models: ["a"], default: "a" });
+    }
+    expect(approvedModels(draft.models).map(({ name }) => name)).toEqual(["deep", "amber"]);
+    expect(aliasProblem("a", draft)).toBe("Another approved model already uses this alias.");
+  });
+
+  it("refuses to add a model under an alias that was saved or that a profile still names, removed or not", () => {
+    const removed = run(saved(), { type: "profile-remove", index: 0 }, { type: "model-remove", index: 0 });
+    expect(run(removed, { type: "model-add", name: "a", target: fresh })).toBe(removed);
+    // A name a profile refers to though no model has it: the profile's dangling default stays a problem, never a new grant.
+    const dangling: SubagentsDraft = { models: table([MODELS.deep], undefined), profiles: table([profile(1, { models: ["deep"], default: "ghost" })], undefined) };
+    expect(run(dangling, { type: "model-add", name: "ghost", target: fresh })).toBe(dangling);
+    expect(run(dangling, { type: "model-add", name: "spirit", target: fresh }).models.rows).toHaveLength(2);
+  });
+});
+
+describe("the profile limit", () => {
+  it("keeps Restore within the profile limit: a removed profile comes back only after another is removed", () => {
+    const full = draftOf("none", Array.from({ length: SETTINGS_V2_MAX_ROWS }, (_, n) => profile(n, {})));
+    const swapped = run(full, { type: "profile-remove", index: 3 }, { type: "profile-add" });
+    expect(swapped.profiles.rows).toHaveLength(SETTINGS_V2_MAX_ROWS);
+    expect(run(swapped, { type: "profile-restore", handle: h(103) })).toBe(swapped);
+    expect(run(swapped, { type: "profile-remove", index: SETTINGS_V2_MAX_ROWS - 1 }, { type: "profile-restore", handle: h(103) }).profiles.rows[3]!.handle).toBe(h(103));
   });
 });
 
@@ -272,7 +344,7 @@ describe("drafts survive reopening and rebasing", () => {
 });
 
 describe("the v2 wire contract", () => {
-  it("reads the console's fixture through the operator parser, which refuses saved subagent values without the v2 echo", async () => {
+  it("reads the console's fixture through the operator parser, which refuses saved subagent values without the v2 echo and admits an unnegotiated projection", async () => {
     const { fixture } = await import("../../test/subagents-settings-fixture");
     const snapshot = parseSettingsV2Snapshot(fixture("delegation"));
     const saved = (id: string) => { const field = snapshot.fields.find((item) => item.id === id); return field?.saved.state === "value" ? field.saved.value : undefined; };
@@ -281,6 +353,9 @@ describe("the v2 wire contract", () => {
     expect(profileViews(draft).map((view) => [view.name, view.all, view.listed, view.defaultAlias ?? "parent", view.access])).toEqual([
       ["reviewer", true, [], "parent", "read-only"], ["researcher", true, [], "parent", "read-only"], ["builder", false, ["standard", "hydrogen", "carbon"], "hydrogen", "auto"],
       ["planner", true, [], "deep", "edit"], ["migrator", false, ["carbon"], "carbon", "unrestricted"], ["editor", false, [], "parent", "read-only"]]);
-    expect(() => parseSettingsV2Snapshot(fixture("delegation", undefined, {}, false))).toThrow();
+    // Without the echo the parser refuses saved values; the console's unnegotiated fixture projects none, so it is admitted.
+    const { subagents: _echo, ...unechoed } = fixture("delegation");
+    expect(() => parseSettingsV2Snapshot(unechoed)).toThrow();
+    expect(parseSettingsV2Snapshot(fixture("delegation", undefined, {}, false)).fields.filter(({ id }) => id.startsWith("subagents.")).every(({ saved }) => saved.state === "unset")).toBe(true);
   });
 });

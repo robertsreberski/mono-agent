@@ -81,6 +81,8 @@ export interface ApprovedModel {
   readonly context1M?: boolean;
   /** An Antigravity model's effort → exact ID map. */
   readonly efforts?: Readonly<Partial<Record<string, string>>>;
+  /** It runs a different model than saved (or isn't saved): saving approves this target. */
+  readonly newTarget: boolean;
 }
 function efforts(raw: unknown): ApprovedModel["efforts"] {
   if (!Array.isArray(raw)) return undefined;
@@ -93,7 +95,9 @@ export function approvedModels(models: Table): readonly ApprovedModel[] {
     const harness = SUBAGENT_HARNESSES.find((entry) => entry === cells.harness);
     if (typeof cells.name !== "string" || cells.name === "" || typeof cells.model !== "string" || harness === undefined) return [];
     const map = efforts(cells.efforts);
-    return [{ index, key: row.handle ?? `new-${index}`, saved: savedOf(models, row)?.name !== undefined, name: cells.name, harness, model: cells.model,
+    const saved = savedOf(models, row);
+    return [{ index, key: row.handle ?? `new-${index}`, saved: saved?.name !== undefined, name: cells.name, harness, model: cells.model,
+      newTarget: saved?.harness !== harness || saved.model !== cells.model,
       ...(typeof cells.label === "string" ? { label: cells.label } : {}), explicit: cells.visibility === "explicit",
       ...(typeof cells.context1M === "boolean" ? { context1M: cells.context1M } : {}), ...(map === undefined ? {} : { efforts: map }) }];
   });
@@ -168,15 +172,19 @@ export const profileViews = (draft: SubagentsDraft): readonly ProfileView[] => {
   return draft.profiles.rows.map((_, index) => profileView(draft, index, inventory));
 };
 
-/** What a default model lets a profile's effort be: verified levels, every level, or none known. */
-export interface EffortChoice { readonly options: readonly string[]; readonly verified: boolean }
-/** `nativeEfforts` reads a native model's levels from the agent's catalog; undefined when it doesn't say. */
+/**
+ * What a default model lets a profile's effort be, and why: the parent's model decides at run time (every level),
+ * the levels verified for the default model (none for a model without reasoning), a native model this agent's
+ * catalog doesn't list (every level, checked by the agent on save), or an Antigravity model that doesn't say (none).
+ */
+export interface EffortChoice { readonly options: readonly string[]; readonly verified: boolean; readonly basis: "parent" | "verified" | "native-unknown" | "antigravity-unknown" }
+/** `nativeEfforts` reads a native model's levels from the agent's catalog (empty without reasoning); undefined when the catalog doesn't list it. */
 export function effortChoice(view: ProfileView, nativeEfforts: (model: ApprovedModel) => readonly string[] | undefined): EffortChoice {
   const model = view.defaultModel;
-  if (model === undefined) return { options: SUBAGENT_EFFORT_LEVELS, verified: false };
-  if (model.harness === "antigravity-cli") { const levels = antigravityEfforts(model); return { options: levels ?? [], verified: levels !== undefined }; }
-  const levels = nativeEfforts(model)?.filter((level) => (SUBAGENT_EFFORT_LEVELS as readonly string[]).includes(level));
-  return levels === undefined ? { options: SUBAGENT_EFFORT_LEVELS, verified: false } : { options: levels, verified: true };
+  if (model === undefined) return { options: SUBAGENT_EFFORT_LEVELS, verified: false, basis: "parent" };
+  const levels = model.harness === "antigravity-cli" ? antigravityEfforts(model) : nativeEfforts(model)?.filter((level) => (SUBAGENT_EFFORT_LEVELS as readonly string[]).includes(level));
+  if (levels !== undefined) return { options: levels, verified: true, basis: "verified" };
+  return model.harness === "antigravity-cli" ? { options: [], verified: false, basis: "antigravity-unknown" } : { options: SUBAGENT_EFFORT_LEVELS, verified: false, basis: "native-unknown" };
 }
 
 // ---- Problems a draft must fix, each with the edit that fixes it -----------
@@ -184,12 +192,27 @@ export function effortChoice(view: ProfileView, nativeEfforts: (model: ApprovedM
 export type IssueCell = "name" | "description" | "instructions" | "models" | "default" | "effort" | "native";
 export interface ProfileIssue { readonly cell: IssueCell; readonly text: string; readonly fix?: SubagentsAction }
 
+/** The approved-model names a profile's cells refer to: its list and its default. */
+const referenced = (cells: Cells): readonly string[] => [...(cells.models === "all" ? [] : strings(cells.models)), ...(typeof cells.default === "string" ? [cells.default] : [])];
+/**
+ * Names a new or renamed model can't take, though no drafted model has them: every saved alias (one this draft
+ * removed included) and every name a saved or drafted profile still refers to. A restored profile's grant or
+ * default is never reattached to a different model that happens to take its name, not even while an alias is typed.
+ * The renamed model's own references follow it, so they don't count.
+ */
+function reservedAliases(draft: SubagentsDraft, except?: number): ReadonlySet<string> {
+  const own = except === undefined ? undefined : draft.models.rows[except] === undefined ? undefined : merged(draft.models, draft.models.rows[except]!).name;
+  const saved = [...draft.models.stored.map(({ cells }) => cells.name), ...draft.profiles.stored.flatMap(({ cells }) => referenced(cells))];
+  const drafted = draft.profiles.rows.flatMap((row) => referenced(merged(draft.profiles, row))).filter((name) => name !== own);
+  return new Set([...saved, ...drafted].filter((name): name is string => typeof name === "string"));
+}
+
 /** Why an alias can't be taken, or undefined. */
 export function aliasProblem(name: string, draft: SubagentsDraft, except?: number): string | undefined {
   if (name === "") return "Enter an alias.";
   if (!SUBAGENT_MODEL_ALIAS.test(name)) return "Use lowercase letters, digits and hyphens, up to 40 characters, starting with a letter or digit.";
   if ((SUBAGENT_RESERVED_ALIASES as readonly string[]).includes(name)) return `“${name}” is reserved.`;
-  if (draft.models.rows.some((row, i) => i !== except && merged(draft.models, row).name === name)) return "Another approved model already uses this alias.";
+  if (draft.models.rows.some((row, i) => i !== except && merged(draft.models, row).name === name) || reservedAliases(draft, except).has(name)) return "Another approved model already uses this alias.";
   if (draft.profiles.rows.some((row) => merged(draft.profiles, row).name === name)) return "A profile already uses this name.";
   return undefined;
 }
@@ -301,7 +324,7 @@ export function subagentsReducer(draft: SubagentsDraft, action: SubagentsAction)
       return { ...draft, profiles: withRows(profiles, profiles.rows.filter((_, i) => i !== action.index)) };
     case "profile-restore": {
       const saved = profiles.stored.findIndex(({ handle }) => handle === action.handle);
-      if (saved < 0 || profiles.rows.some(({ handle }) => handle === action.handle)) return draft;
+      if (saved < 0 || profiles.rows.length >= SETTINGS_V2_MAX_ROWS || profiles.rows.some(({ handle }) => handle === action.handle)) return draft;
       const rows = [...profiles.rows];
       const before = rows.findIndex(({ handle }) => profiles.stored.findIndex((entry) => entry.handle === handle) > saved);
       rows.splice(before < 0 ? rows.length : before, 0, { handle: action.handle, cells: {} });
@@ -316,9 +339,11 @@ export function subagentsReducer(draft: SubagentsDraft, action: SubagentsAction)
       return setProfile(draft, action.index, (cells) => {
         if (action.on) return cells.models === "all" ? undefined : { models: "all" };
         if (cells.models !== "all") return undefined;
-        // Off is never wider than on: what it was saved with (as far as still approved), else exactly what "all" allows now.
-        const saved = savedOf(profiles, profiles.rows[action.index]!)?.models;
-        const list = Array.isArray(saved) ? strings(saved).filter((name) => inventory.some((model) => model.name === name))
+        // Off is never wider than on: the list it was saved with (explicit-only names included, removed ones not), the
+        // empty list a saved profile without one has, or for a profile saved with all (or new) exactly what all allows now.
+        const saved = savedOf(profiles, profiles.rows[action.index]!);
+        if (saved !== undefined && saved.models === undefined) return { models: null };
+        const list = Array.isArray(saved?.models) ? strings(saved.models).filter((name) => inventory.some((model) => model.name === name))
           : inventory.filter((model) => !model.explicit).map(({ name }) => name);
         return { models: list };
       });

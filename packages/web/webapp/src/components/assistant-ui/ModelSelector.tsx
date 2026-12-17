@@ -88,6 +88,8 @@ export type ModelSelectorProps = {
     readonly current?: ModelSelectorOption;
     /** The provider tab the popover opens on (Settings: the current value's provider). */
     readonly initialProvider?: string;
+    /** The provider tab changed by hand: a provider, or null for All. */
+    readonly onProviderChange?: (provider: string | null) => void;
     /** Status and deliberate actions for one provider's tab, in place of the generic hints while it is chosen. */
     readonly providerNote?: { readonly provider: string; readonly content: ReactNode };
     /** What an empty list says when nothing is searched. */
@@ -515,6 +517,7 @@ export function ModelSelector({
                       const provider = nextProvider || null;
                       setActiveProvider(provider);
                       if (provider !== null) onProviderRequest?.(provider);
+                      editor?.onProviderChange?.(provider);
                     }}
                     aria-label="Filter by provider"
                     onFocusCapture={(event) => event.target.scrollIntoView({ block: "nearest", inline: "nearest" })}

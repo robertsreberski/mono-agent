@@ -1,4 +1,4 @@
-import type { SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { SETTINGS_V2_MAX_ROWS, type SettingsV2Row } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { Icon } from "../Icon";
 import { ACCESS_TEXT } from "./ProfileAccessSection";
 import type { ProfileView } from "./subagent-draft";
@@ -25,8 +25,10 @@ function ProfileRow({ view, incomplete, onOpen }: { readonly view: ProfileView; 
 }
 
 /** The profile list, removed saved profiles with Restore, or the empty state. */
-export function SubagentProfileList({ views, removed, query, locked, incomplete, emptyNote, onOpen, onRestore }: {
+export function SubagentProfileList({ views, removed, query, locked, full, incomplete, emptyNote, onOpen, onRestore }: {
   readonly views: readonly ProfileView[]; readonly removed: readonly SettingsV2Row[]; readonly query: string; readonly locked: boolean;
+  /** As many profiles as an agent may have: a removed one comes back only after another is removed. */
+  readonly full: boolean;
   readonly incomplete: (view: ProfileView) => boolean; readonly emptyNote: string;
   readonly onOpen: (view: ProfileView) => void; readonly onRestore: (row: SettingsV2Row) => void;
 }) {
@@ -37,6 +39,7 @@ export function SubagentProfileList({ views, removed, query, locked, incomplete,
     {visible.map((view) => <li key={view.key}><ProfileRow view={view} incomplete={incomplete(view)} onOpen={() => onOpen(view)} /></li>)}
     {q !== "" && visible.length === 0 && <li className="settings-row-note sa-no-match">No profile matches “{query}”.</li>}
     {removed.map((row) => <li key={row.handle} className="sa-removed"><s>{String(row.cells.name ?? "profile")}</s><span>Removed</span>
-      <button type="button" className="settings-button" disabled={locked} onClick={() => onRestore(row)}>Restore</button></li>)}
+      <button type="button" className="settings-button" disabled={locked || full} aria-describedby={full ? "sa-profiles-full" : undefined} onClick={() => onRestore(row)}>Restore</button></li>)}
+    {full && removed.length > 0 && <li id="sa-profiles-full" className="settings-row-note">At most {SETTINGS_V2_MAX_ROWS} profiles. Remove another profile to restore one.</li>}
   </ul>;
 }

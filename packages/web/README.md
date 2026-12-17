@@ -264,10 +264,13 @@ that does not echo `subagents: 2` on Delegation is shown read-only.
   model it runs and its provider, named the same way for every model;
   Antigravity is one more provider tab in the model picker,
   where its non-prompting listing status (including not signed in, with the
-  terminal sign-in instruction) and exact-ID entry live. Approving an
-  Antigravity model is the consent that profiles using it send tasks and
-  instructions to Google. A model a profile lists or defaults to can't be
-  removed; a new alias can be renamed until saved, and profiles follow it.
+  terminal sign-in instruction) and exact-ID entry live; with no native
+  provider the picker opens on it. Approving an Antigravity model, by adding
+  it or by pointing an existing alias at it, is the consent that profiles
+  using it send tasks and instructions to Google. A model a profile lists or
+  defaults to can't be removed; a new alias can be renamed until saved, and
+  profiles follow it. A saved alias, even one removed in the draft, and any
+  name a profile still refers to can't be given to another model.
 - **A profile sheet** has Who it is, Instructions, Models ("Allow all approved
   models" or a checklist; default "Parent’s current model" or an allowed
   alias; effort limited to what the default model supports), Access (one

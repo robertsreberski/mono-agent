@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, expect, it, vi } from "vitest";
-import { parseSettingsV2PreviewInput } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { parseSettingsV2PreviewInput, parseSettingsV2Snapshot, SETTINGS_V2_MAX_ROWS } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { api } from "../../api";
 import { CapabilityBrowserPreview } from "../../test/CapabilityBrowserPreview";
 import { tabInModal } from "../../test/modal-focus";
-import { background, fixture, groups, handle, listed, mock, notSignedIn, v } from "../../test/subagents-settings-fixture";
+import { background, fixture, groups, handle, listed, mock, models as savedModels, notSignedIn, profiles as savedProfiles, v } from "../../test/subagents-settings-fixture";
 import "../../styles.css";
 
 declare module "@vitest/browser/context" { interface BrowserCommands { parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>; emulateForcedColors(value: "active" | "none" | null): Promise<void> } }
@@ -326,17 +326,90 @@ it.each([[1440, 1000], [390, 1400]] as const)("says how to sign in from a termin
   await waitFor(() => expect(within(dialog).getByRole("textbox", { name: "Alias" })).toHaveValue("gemini-4-custom"));
 });
 
-it("keeps every subagent setting read-only for an agent without the v2 subagent grammar", async () => {
-  mock(async (group) => fixture(group, background(), {}, false));
+it("keeps every subagent setting read-only for an agent without the v2 subagent grammar, as the snapshot parser admits it", async () => {
+  // What the agent sends goes through the real parser: without the echo, no subagent value is projected.
+  const wire = (group: Parameters<typeof fixture>[0], negotiated: boolean) => parseSettingsV2Snapshot(JSON.parse(JSON.stringify(fixture(group, background(), {}, negotiated))));
+  mock(async (group) => wire(group, false));
   await open(1440, 1000);
   expect(screen.getByText(/uses an earlier subagent format, so its subagent settings are read-only here/u)).toBeVisible();
   expect(screen.getByRole("button", { name: "New profile" })).toBeDisabled();
-  const dialog = await openProfile("builder");
-  expect(within(dialog).getByRole("switch", { name: "Allow all approved models" })).toBeDisabled();
-  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toBeDisabled();
-  expect(within(dialog).getByRole("button", { name: "Remove profile" })).toBeDisabled();
-  await done(dialog);
+  expect(screen.getByText("No profiles yet.")).toBeVisible();
   expect(approvedModels().getByRole("button", { name: "Add approved model" })).toBeDisabled();
+  cleanup();
+  // Saved subagent values without the echo are refused by the parser: nothing is assumed about them.
+  mock(async (group) => { const { subagents: _echo, ...snapshot } = fixture(group); return parseSettingsV2Snapshot(JSON.parse(JSON.stringify(snapshot))); });
+  await commands.prepareCapabilityScreenshots(true);
+  render(<CapabilityBrowserPreview width={1440} editable initialLeaf="subagents" settingsGroups={groups} />);
+  expect(await screen.findByText(/Subagent settings couldn’t be read\. Nothing is assumed about them\./u)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "New profile" })).toBeNull();
+});
+
+it("asks for the same consent when an existing alias is pointed at an Antigravity model", async () => {
+  mock();
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listed());
+  await open(1440, 1100);
+  const models = approvedModels();
+  // Saved Antigravity aliases were approved when saved: no consent is asked again.
+  expect(models.queryByText(/^Approving it is consent/u)).toBeNull();
+  const trigger = models.getByRole("button", { name: "Model for standard" });
+  await userEvent.click(trigger);
+  await userEvent.click(await waitFor(() => chip("Antigravity")));
+  await userEvent.click(await screen.findByRole("option", { name: /Gemini 4 Neon/u }));
+  await waitFor(() => expect(trigger).toHaveTextContent("AntigravityGemini 4 Neon"));
+  expect(models.getByText(/^Approving it is consent: profiles that use it send their tasks and instructions to Google, under the Google account signed in to Antigravity on Atlas’s machine\./u)).toBeVisible();
+  expect(trigger).toHaveAccessibleDescription(/Used by builder .*Approving it is consent: profiles that use it send their tasks and instructions to Google/u);
+});
+
+it("opens Advanced, and says why, when a narrower access level leaves a native override it no longer allows", async () => {
+  mock();
+  await open(1440, 1400);
+  const dialog = await openProfile("builder");
+  const advanced = dialog.querySelector<HTMLDetailsElement>("details.sa-advanced")!;
+  expect(advanced.open).toBe(false);
+  fireEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Level" })).getByRole("radio", { name: /^Read-only/u }));
+  await waitFor(() => expect(advanced.open).toBe(true));
+  expect(within(advanced).getByRole("alert")).toHaveTextContent(/Edit, Bash aren’t allowed at this access level/u);
+  expect(advanced.querySelector("summary")).toHaveTextContent("Needs a fix");
+});
+
+it("offers no effort for a native model without reasoning, keeps a saved one as a problem, and never calls an unlisted native model Antigravity", async () => {
+  // Fictional: Atlas Mini has no reasoning in the fixture catalog; harbor:custom isn't in it at all.
+  const extraModels = [...savedModels, { handle: handle(94), cells: { name: "mini", harness: "native", model: "morgan:mini" } }, { handle: handle(95), cells: { name: "custom", harness: "native", model: "harbor:custom" } }];
+  const extraProfiles = [...savedProfiles, { handle: handle(7), cells: { name: "quick", description: "Answers short fictional questions.", promptPath: "prompts/quick.md", models: ["mini"], default: "mini", effort: "none" } },
+    { handle: handle(8), cells: { name: "odd", description: "Runs on a fictional custom model.", promptPath: "prompts/odd.md", models: ["custom"], default: "custom" } }];
+  mock(async (group) => fixture(group, background(), { "subagents.models": v(extraModels), "subagents.profiles": v(extraProfiles) }));
+  await open(1440, 1400);
+  let dialog = await openProfile("quick");
+  const effort = within(dialog).getByRole("combobox", { name: "Effort" });
+  expect(optionTexts(effort)).toEqual(["Model default", "none (not supported)"]);
+  expect(effort).toBeInvalid();
+  expect(effort).toHaveAccessibleDescription("mini doesn’t support none effort. Choose another.");
+  fireEvent.change(effort, { target: { value: "" } });
+  expect(within(dialog).getByText("Atlas Mini has no reasoning effort, so it runs at its own default.")).toBeVisible();
+  await done(dialog);
+  dialog = await openProfile("odd");
+  expect(checklist(dialog).find(([name]) => name === "custom")).toEqual(["custom", "harbor:custom", "Harbor Labs", true, true]);
+  expect(within(dialog).getByText("harbor:custom isn’t in Atlas’s model catalog, so its efforts can’t be checked here. Atlas checks the effort when you save.")).toBeVisible();
+  expect(dialog.textContent).not.toMatch(/Antigravity doesn’t say/u);
+});
+
+it("restores a removed profile only while there is room for it", async () => {
+  // Fictional: the most profiles an agent may have.
+  const many = Array.from({ length: SETTINGS_V2_MAX_ROWS }, (_, n) => ({ handle: handle(200 + n), cells: { name: `helper-${n}`, description: "A fictional helper.", promptPath: `prompts/helper-${n}.md`, models: [] } }));
+  mock(async (group) => fixture(group, background(), { "subagents.profiles": v(many) }));
+  await open(1440, 1400);
+  expect(screen.getByRole("button", { name: "New profile" })).toBeDisabled();
+  const dialog = await openProfile("helper-5");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Remove profile" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Restore" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "New profile" }));
+  await screen.findByRole("dialog", { name: "New profile" });
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  const restore = screen.getByRole("button", { name: "Restore" });
+  expect(restore).toBeDisabled();
+  expect(restore).toHaveAccessibleDescription(`At most ${SETTINGS_V2_MAX_ROWS} profiles. Remove another profile to restore one.`);
 });
 
 it("locks profiles, approved models and activation that depend on unreadable profiles", async () => {

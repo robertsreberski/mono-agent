@@ -4,7 +4,7 @@ import { SETTINGS_V2_EFFECTS, type SettingsV2EffectCode, type SettingsV2Projecti
 import { expandedIssueContent, ExpandedDiff, ListenerInEffect, SettingsEffects, TelegramWatchdogInEffect, TriggerFolder } from "./ExpandedSettings";
 import type { SettingsCatalog } from "./AgentSettingsField";
 
-const catalog: SettingsCatalog = { options: [], providers: [], labels: new Map(), providerLabels: new Map(), status: "current" };
+const catalog: SettingsCatalog = { options: [], providers: [], labels: new Map(), nonReasoning: new Set(), providerLabels: new Map(), status: "current" };
 const row = (name: string, cells: SettingsV2Row["cells"] = {}): SettingsV2Row => ({ handle: name, cells: { name, ...cells } });
 const value = <T,>(value: T) => ({ state: "value", value }) as const;
 
@@ -35,6 +35,24 @@ it("summarizes additions and removals, ordering, and prompt size without duplica
   expect(screen.queryByText(new RegExp(digest))).toBeNull();
 });
 
+
+it("reviews subagent values as written and names each changed profile and approved model", () => {
+  // Fictional: an alias called `auto`, a `none` effort and an Antigravity model ID are never read as generic choices.
+  const before = row("checker", { models: ["standard"], default: "parent", access: "read-only" });
+  const after = row("checker", { models: ["standard", "auto"], default: "auto", effort: "none", access: "edit" });
+  const { container } = render(<>
+    <ExpandedDiff catalog={catalog} change={{ field: "subagents.profiles", before: value([before]), after: value([after]) }} />
+    <ExpandedDiff catalog={catalog} change={{ field: "subagents.models", before: value([row("auto", { harness: "antigravity-cli", model: "example-one" })]),
+      after: value([row("auto", { harness: "antigravity-cli", model: "none" })]) }} />
+  </>);
+  const [profile, model] = [...container.querySelectorAll(".cap-row-diff")];
+  expect(profile!.querySelector("small")).toHaveTextContent("checker");
+  expect(profile!.querySelector("strong")).toHaveTextContent("Models: standard, auto · Default model: auto · Effort: none · Access: Edit");
+  expect(profile!.querySelector(".cap-before")).toHaveTextContent("Default model: Parent’s current model");
+  expect(model!.querySelector("small")).toHaveTextContent("auto");
+  expect(model!.querySelector("strong")).toHaveTextContent("Model: none");
+  expect(container.textContent).not.toMatch(/Automatic|No network/u);
+});
 
 it("shows strict web search and unavailable Check access without promising a fallback", () => {
   render(<SettingsEffects label="Atlas" effects={[

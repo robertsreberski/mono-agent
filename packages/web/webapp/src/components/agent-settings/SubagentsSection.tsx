@@ -52,6 +52,11 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   // Only an agent that speaks this console's subagent grammar can change anything here.
   const negotiated = delegation?.subagents === 2;
   const locked = !negotiated || !editor.canSubmit || !editor.current || editor.drift || editor.flight !== undefined || editor.saving || editor.error;
+  // Why nothing can be changed now, for a sheet that stays open while the page locks.
+  const lockReason = !locked ? undefined : !negotiated ? `This version of ${label} uses an earlier subagent format, so nothing can be added here.`
+    : !editor.canSubmit ? `${label} isn’t reachable now, so nothing can be added until it is back.`
+    : editor.flight !== undefined || editor.saving ? "A save is in progress. Add once it finishes."
+    : `${label}’s settings changed or couldn’t be read. Reload them, then add.`;
   const blind = unreadable(r.projection(PROFILES_FIELD), "profiles") ?? unreadable(r.projection(MODELS_FIELD), "approved models");
   const tablesLocked = locked || blind !== undefined;
   const draft: SubagentsDraft = { profiles: table(r.saved(PROFILES_FIELD), editor.expanded[PROFILES_FIELD]), models: table(r.saved(MODELS_FIELD), editor.expanded[MODELS_FIELD]) };
@@ -64,11 +69,13 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const id = useId();
   const discovery = useAgyListing(delegation === undefined ? undefined : () => api.antigravityModelsV2(agent.sourceId, delegation.process),
     `${agent.sourceId}\n${delegation?.process.pid}\n${delegation?.process.startedAt}`, delegation?.process);
-  const dispatch = (action: SubagentsAction) => {
-    if (tablesLocked) return;
+  /** Applies one edit to the draft; false when the page is locked or the reducer refused it. */
+  const dispatch = (action: SubagentsAction): boolean => {
+    if (tablesLocked) return false;
     const next = subagentsReducer(draft, action);
     if (next.models !== draft.models) editor.changeExpanded(MODELS_FIELD, tableEdit(MODELS_FIELD, next.models));
     if (next.profiles !== draft.profiles) editor.changeExpanded(PROFILES_FIELD, tableEdit(PROFILES_FIELD, next.profiles));
+    return next !== draft;
   };
   const owned = Object.keys(editor.expanded).every((field) => field !== "peers" && ownedBySubagents(field as SettingsV2Field)) && Object.keys(editor.changes).length === 0;
   const onExpandedIssue = (issue: SettingsV2Issue) => {
@@ -106,9 +113,10 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       {blind && <p className="settings-notice">{blind}</p>}
       <div id={`subagent-setting-${PROFILES_FIELD}`}>{profileServerIssues.map((issue, i) => <p key={i} className="settings-notice cap-error" role="alert">{expandedIssueContent(issue)}</p>)}</div>
       <SubagentProfileList views={views} removed={draft.profiles.stored.filter((row) => !draft.profiles.rows.some(({ handle }) => handle === row.handle))} query={query} locked={tablesLocked}
+        full={draft.profiles.rows.length >= SETTINGS_V2_MAX_ROWS}
         incomplete={(view) => profileIssues(draft, view, catalogEfforts(catalog)).length > 0} onOpen={(view) => setOpen(view.key)}
         emptyNote={`${available.inline === "on" ? `${label} can still start inline subagents it describes itself. ` : ""}A profile gives a subagent a name, instructions, the models it may use and an access level.`}
-        onRestore={(row) => { dispatch({ type: "profile-restore", handle: row.handle }); announce(`${String(row.cells.name ?? "Profile")} restored.`); }} />
+        onRestore={(row) => { if (dispatch({ type: "profile-restore", handle: row.handle })) announce(`${String(row.cells.name ?? "Profile")} restored.`); }} />
     </section>
     <div className="sa-sections">
       <More title="Background and limits" count={cap.mode === "background" ? `${cap.atOnce} at once · ${shortDuration(cap.run.ms)} per run` : !available.delegation ? "Delegation off"
@@ -117,7 +125,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
         <LimitFields r={r} editor={editor} locked={locked} helpersOffered={helpersOffered && helpers !== undefined} background={background} />
       </More>
       <More title="Approved models" count={blind !== undefined ? "Not shown" : `${draft.models.rows.length} ${draft.models.rows.length === 1 ? "model" : "models"}`} summaryId="subagents-models">
-        <ApprovedModels draft={draft} views={views} dispatch={dispatch} catalog={catalog} label={label} locked={tablesLocked} reason={blind} mobile={mobile} discovery={discovery} />
+        <ApprovedModels draft={draft} views={views} dispatch={dispatch} catalog={catalog} label={label} locked={tablesLocked} reason={blind} lockReason={lockReason} mobile={mobile} discovery={discovery} />
       </More>
       <More title="What subagents inherit" count="Read-only" summaryId="subagents-inherit">
         <Inherited label={label} r={r} background={background} denied={available.deniedKnown ? strings(r.value("tools.disallowedTools")) : undefined} navigate={navigate} available={available} />

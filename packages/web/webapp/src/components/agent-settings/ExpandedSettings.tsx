@@ -1833,7 +1833,9 @@ function RowFacts({ row, catalog, subagents = false }: { readonly row: SettingsV
   return <>{facts.map(([key, cell], index) => <span key={key}>{index > 0 && " · "}{key === "prompt" && typeof cell === "object" && "digest" in cell
     ? `Prompt written here, ${cell.bytes} bytes` : <>{subagents ? rowLabels[key] ?? key : modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {subagents && subagentFact(key, cell) !== undefined ? subagentFact(key, cell)
       : key === "model" && typeof cell === "string" && (!subagents || row.cells.harness !== "antigravity-cli") ? <ModelName model={cell} catalog={catalog} />
-      : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off" : choices[String(cell)] ?? String(cell)}</>}</span>)}</>;
+      : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off"
+      // An alias, effort or model ID is shown as written: `auto` is an alias here, not "Automatic".
+      : subagents ? String(cell) : choices[String(cell)] ?? String(cell)}</>}</span>)}</>;
 }
 function ExpandedValues({ value, order = false, megabytes = false }: { readonly value: SettingsV2Value; readonly order?: boolean; readonly megabytes?: boolean }) {
   if (value.state !== "value") return <>{value.state === "unset" ? "Default" : value.state === "oversized" ? `${value.count} retained entries` : "Not representable"}</>;
@@ -1991,6 +1993,9 @@ export function ExpandedDiff({ change, catalog, label: agentLabel = "The agent",
       const subagents = change.field.startsWith("subagents.");
       if (!previous) return [<div key={row.handle}><strong>{label(row)}</strong> Added <small><RowFacts row={row} catalog={catalog} subagents={subagents} /></small></div>];
       if (JSON.stringify(previous.cells) === JSON.stringify(row.cells)) return [];
+      // A changed profile or approved model is named, since its facts leave the name out.
+      if (subagents) return [<div key={row.handle}><small>{label(row)}</small><div className="cap-diff-line"><span className="cap-before"><RowFacts row={previous} catalog={catalog} subagents /></span>
+        <span aria-hidden="true">→</span><strong><RowFacts row={row} catalog={catalog} subagents /></strong></div></div>];
       return [<div className="cap-diff-line" key={row.handle}><span className="cap-before"><RowFacts row={previous} catalog={catalog} subagents={subagents} /></span><span aria-hidden="true">→</span><strong><RowFacts row={row} catalog={catalog} subagents={subagents} /></strong></div>];
     })}
     {orderChanged && <div className="cap-diff-line"><span className="cap-before">{old.map(label).join(", ")}</span><span aria-hidden="true">→</span><strong>{next.map(label).join(", ")}</strong></div>}

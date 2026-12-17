@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { SUBAGENT_NATIVE_TOOLS, type SubagentAccess } from "@mono-agent/contracts/subagent-presentation";
 import { Icon } from "../Icon";
 import { Duration, Text, Tokens } from "./ExpandedSettings";
@@ -42,6 +42,8 @@ export function ProfileAdvanced({ view, dispatch, locked, label, issues, knownTo
   const id = useId();
   const problem = problemOf(issues, "native");
   const [open, setOpen] = useState(problem !== undefined);
+  // A problem that appears while it is closed (a narrower access level, say) opens it, so its alert is seen and heard.
+  useEffect(() => { if (problem !== undefined) setOpen(true); }, [problem]);
   const { index, native } = view;
   const tools = SUBAGENT_NATIVE_TOOLS[view.access];
   const ceiling: readonly string[] = tools.ceiling;
@@ -49,10 +51,10 @@ export function ProfileAdvanced({ view, dispatch, locked, label, issues, knownTo
     dispatch({ type: "profile-cell", index, key, value });
   const fixable = issues.find((issue) => issue.cell === "native" && issue.fix?.type === "profile-clear-native");
   return <details className="sa-advanced" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary><Icon name="chevron" size={12} className="cap-tree-chevron" />Advanced: native tool overrides<small>{view.overrides === 0 ? "None" : `${view.overrides} ${view.overrides === 1 ? "override" : "overrides"}`}</small></summary>
+    <summary><Icon name="chevron" size={12} className="cap-tree-chevron" />Advanced: native tool overrides<small>{problem !== undefined ? "Needs a fix" : view.overrides === 0 ? "None" : `${view.overrides} ${view.overrides === 1 ? "override" : "overrides"}`}</small></summary>
     <div className="sa-advanced-body">
     <p className="settings-row-note"><strong>Native models only.</strong> For turns where {label} runs the tools itself. Antigravity models bring their own tools, so only the access level above applies to them.</p>
-    {problem !== undefined && <div className="settings-notice cap-error" role="alert"><span>{problem}</span>
+    {problem !== undefined && open && <div className="settings-notice cap-error" role="alert"><span>{problem}</span>
       {fixable && <button type="button" className="settings-button" disabled={locked} onClick={() => dispatch({ type: "profile-clear-native", index })}>Clear overrides</button>}</div>}
     <SheetField label={<span id={`${id}-allowed`}>Allowed tools</span>}>
       <div className="sa-segmented" role="radiogroup" aria-labelledby={`${id}-allowed`}>

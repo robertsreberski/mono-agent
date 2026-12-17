@@ -24,8 +24,10 @@ export function ProfileModels({ view, dispatch, locked, label, issues, inventory
       : `${label} picks any approved model per call: ${nameList(view.allowed.map(({ name }) => name))}, and any approved later.${explicit.length ? ` ${nameList(explicit)} ${explicit.length === 1 ? "needs" : "need"} a tick in a list.` : ""}`
     : view.listed.length === 0 ? `None ticked: it runs only on the parent’s current model.`
     : `Only the ticked models; models approved later aren’t added. ${label} picks one of these per call.`;
-  const effortNote = view.defaultModel === undefined ? "The parent’s current model decides which efforts apply."
-    : !effort.verified ? `Antigravity doesn’t say which efforts ${defaultName} supports, so it runs at its own default.`
+  const effortNote = effort.basis === "parent" ? "The parent’s current model decides which efforts apply."
+    : effort.basis === "antigravity-unknown" ? `Antigravity doesn’t say which efforts ${defaultName} supports, so it runs at its own default.`
+    : effort.basis === "native-unknown" ? `${defaultName} isn’t in ${label}’s model catalog, so its efforts can’t be checked here. ${label} checks the effort when you save.`
+    : effort.options.length === 0 ? `${defaultName} has no reasoning effort, so it runs at its own default.`
     : `${defaultName} supports ${effort.options.join(", ")}. ${label} may pick another supported effort per call.`;
   return <section className="sa-sheet-group" aria-labelledby={`${id}-models-head`}><h3 id={`${id}-models-head`}>Models</h3>
     <SheetField label={<span id={`${id}-models`}>Models</span>}>
