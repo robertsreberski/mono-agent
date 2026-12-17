@@ -62,6 +62,14 @@ export function resolveSubagentChoice(policy: SubagentChoicePolicy, input: {
   }
   const current = input.current;
   if (current) {
+    // Crossing authorizes disclosure from the prior route as well as dispatch
+    // to the next one. A removed or remapped prior alias cannot export context.
+    if (active && active.source !== selected.source) {
+      const prior = resolveSubagentChoice(policy, { current, model: active.alias, effort: active.effort });
+      if (prior.source !== active.source || prior.alias !== active.alias || prior.target !== active.target || prior.effort !== active.effort) {
+        throw new Error("The active route changed; close the instance and start another.");
+      }
+    }
     const approved = current.choices.find((entry) => entry.name === choice.name);
     const unchanged = approved && (approved.source === "native" && choice.source === "native"
       ? approved.model.reference === target && approved.context1M === choice.context1M

@@ -81,10 +81,18 @@ export function validChoiceSession(record: RecordWithSession): boolean {
       || !Array.isArray(state.fingerprints) || state.fingerprints.length > 500 || !state.fingerprints.every(token) || new Set(state.fingerprints).size !== state.fingerprints.length
       || !Array.isArray(state.retire) || state.retire.length > 3 || !state.retire.every((g) => generation(g) && (g.id !== state.generation.id || ["closed", "expired"].includes(record.status)))) return false;
     if ((record.turns > 0) !== !!state.last || state.last !== undefined && (!exact(state.last, ["token", "nonce", "usage", "prior"]) || !token(state.last.nonce) || !isInstanceUsage(state.last.prior) || !isSubagentUuid(state.last.token) || !isInstanceUsage(state.last.usage))) return false;
+    const aggregate: InstanceUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 };
+    if (state.last) {
+      if (record.turns === 1 && !isDeepStrictEqual(aggregate, state.last.prior)) return false;
+      Object.assign(aggregate, state.last.prior);
+      addInstanceUsage(aggregate, state.last.usage, record.turns - 1);
+    }
+    if (!isDeepStrictEqual(aggregate, record.usage)) return false;
     const intent = state.pending;
     return intent === undefined ? !record.activeTurn && (record.turns > 0 || record.status === "closed")
       : exact(intent, ["id", "route", "token", "admission", "phase", "usage"]) && valid(intent) && intent.token === record.activeTurn?.token && isSubagentUuid(intent.token)
-        && intent.token !== state.last?.token && token(intent.admission) && (intent.usage === undefined || isInstanceUsage(intent.usage))
+        && intent.token !== state.last?.token && token(intent.admission) && (intent.usage === undefined || ["armed", "wrap_up"].includes(intent.phase) && isInstanceUsage(intent.usage))
+        && (intent.phase !== "wrap_up" || intent.route.source === "native")
         && ["prepared", "unsent", "armed", "wrap_up"].includes(intent.phase) && (record.status === "running" || record.status === "queued" && intent.phase === "prepared")
         && (intent.route.source === state.generation.route.source) === (intent.id === state.generation.id);
   } catch { return false; }

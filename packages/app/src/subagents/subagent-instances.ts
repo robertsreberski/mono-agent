@@ -656,7 +656,7 @@ export function createSubagentInstanceRegistry(options: {
               await restore(record);
               return;
             }
-            if (settlement === "unknown") record.recovery = { turnToken: identity.turnToken, sequence: publication.sequence, reason: "settlement_unknown", continuity: "unknown" };
+            if (settlement === "unknown" || record.choice && disposition.status === "busy") record.recovery = { turnToken: identity.turnToken, sequence: publication.sequence, reason: "settlement_unknown", continuity: "unknown" };
             const wasRunning = record.status === "running";
             const question = publication.outcome?.question;
             if (disposition.status === "awaiting_reply" && question) {
@@ -722,7 +722,7 @@ export function createSubagentInstanceRegistry(options: {
             const path = turnPath(id);
             const held = await acquirePrivateLock(path);
             acquired = { path, release: () => held.release() };
-            turns.set(path, { release: () => held.release(), ...(claim.reservation ? { token } : {}) });
+            turns.set(path, { release: () => held.release(), token });
             record.status = claim.reservation ? "queued" : "running";
             record.activeTurn = { kind: claim.reservation ? "detached" : "foreground", token, settlementPending: true };
             record.createdForAdmission = true;
@@ -814,7 +814,7 @@ export function createSubagentInstanceRegistry(options: {
           const lock = record.status === "queued" ? turns.get(turnPath(id)) : await acquirePrivateLock(turnPath(id));
           if (!lock) throw new Error("Subagent reservation ownership was lost.");
           acquired = lock;
-          turns.set(turnPath(id), lock);
+          turns.set(turnPath(id), record.choice ? { token: turnToken, release: () => lock.release() } : lock);
           if (record.choice || token !== undefined && record.ownerLink && record.activeTurn?.kind === "detached") {
             record.preProvider = { turnToken,
               model: record.definition.model ? structuredClone(record.definition.model) : null,
@@ -840,8 +840,14 @@ export function createSubagentInstanceRegistry(options: {
             throw error;
           }
         },
-        markAwaiting: (id, question) => transaction(async (records) => {
+        markAwaiting: (id, question, choiceTurnToken) => transaction(async (records) => {
           const record = required(records, id);
+          if (record.choice || choiceTurnToken !== undefined) {
+            const pending = record.choice?.pending;
+            if (!pending || choiceTurnToken !== pending.token || pending.route.source !== "native" || !["armed", "wrap_up"].includes(pending.phase)) {
+              throw new SubagentRecoveryError("subagent_stale_turn");
+            }
+          }
           if (record.status !== "running" || !turns.has(turnPath(id))) throw new Error(`Subagent instance "${id}" has no turn owned by this process.`);
           if (!validQuestion(question)) throw new Error("Invalid subagent question.");
           record.pendingQuestion = structuredClone(question);
@@ -854,13 +860,13 @@ export function createSubagentInstanceRegistry(options: {
           try { return await transaction(async (records) => {
           const record = required(records, id);
           const lock = turns.get(turnPath(id));
-          if (record.reservation?.token !== token) throw new Error("Subagent turn ownership changed.");
+          if ((record.choice ? record.activeTurn?.token : record.reservation?.token) !== token) throw new Error("Subagent turn ownership changed.");
           if (record.status !== "running" || !lock) throw new Error(`Subagent instance "${id}" has no turn owned by this process.`);
           if (record.ownerLink) throw new SubagentRecoveryError("subagent_ownership_held");
           const settlement = settleChoice(record, false, outcome.usage);
           if (settlement === "restore") { await restore(record); return record; }
           delete record.preProvider; delete record.createdForAdmission;
-          if (settlement === "unknown") record.recovery = { turnToken: record.activeTurn!.token, sequence: 1, reason: "settlement_unknown", continuity: "unknown" };
+          if (settlement === "unknown" || record.choice && outcome.status === "busy") record.recovery = { turnToken: record.activeTurn!.token, sequence: 1, reason: "settlement_unknown", continuity: "unknown" };
           else if (!["ok", "awaiting_reply", "busy"].includes(outcome.status)) {
             record.recovery = { turnToken: record.activeTurn!.token, sequence: 1,
               reason: outcome.failureKind ?? (["timeout", "cancelled", "empty", "interrupted"].includes(outcome.status) ? outcome.status as "timeout" | "cancelled" | "empty" | "interrupted" : "failed"),

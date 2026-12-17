@@ -101,6 +101,7 @@ export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileT
 }
 
 interface SubagentRunRequest {
+  readonly previousChoice?: SubagentChoiceRoute;
   readonly choicePin?: SubagentChoicePin;
   readonly choiceFresh?: boolean;
   readonly choiceAccess?: unknown;
@@ -298,7 +299,7 @@ export function buildSubagentsOptions(
         || request.choicePin.folder !== request.cwd || typeof request.choiceFresh !== "boolean"
         || request.instance && (!request.armChoice || !request.turnToken) || request.abortSignal.aborted
         || request.deadlineAt !== undefined && Date.now() >= request.deadlineAt
-        || !isDeepStrictEqual(selected, resolveSubagentChoice(original, { current: policy, model: selected.alias, effort: selected.effort }))
+        || !isDeepStrictEqual(selected, resolveSubagentChoice(original, { current: policy, active: request.previousChoice, model: selected.alias, effort: selected.effort }))
         || request.definition.effort !== selected.effort || request.definition.timeoutMs !== current.timeoutMs
         || (selected.source === "native" ? request.definition.model?.reference !== selected.target || !!request.definition.antigravity
           : request.definition.antigravity?.model !== selected.target || request.definition.antigravity.mode !== policy.antigravityMode || !!request.definition.model)) {
@@ -383,7 +384,10 @@ export function buildSubagentsOptions(
         ? { submit: async (question: NonNullable<RuntimeResult["subagentQuestion"]>): Promise<void> => {
           if (submitted) throw new Error("AskParent already submitted a question this turn.");
           submitted = true;
-          try { await scope.instances.markAwaiting(request.instance!.id, question); } catch (error) {
+          try {
+            if (selected) await scope.instances.markAwaiting(request.instance!.id, question, request.turnToken);
+            else await scope.instances.markAwaiting(request.instance!.id, question);
+          } catch (error) {
             submitted = false; // Preserve exclusion while publishing, but permit a retry after rejection.
             throw error;
           }

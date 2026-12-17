@@ -591,7 +591,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       budget.total += 1;
       const callIndex = budget.total;
 
-      const finishInstance = (id: any, outcome: any) => reservation === undefined
+      const finishInstance = (id: any, outcome: any) => choice ? instances!.finish(id, outcome, instance!.activeTurn!.token) : reservation === undefined
         ? instances!.finish(id, outcome) : instances!.finish(id, outcome, reservation!);
       const createInstance = async () => {
         const { mcpServers, ...retainedProfile } = choice ? role : profile;
@@ -801,6 +801,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot,
             ...(instance.incarnation === undefined ? {} : { incarnation: instance.incarnation }), turns: instance.turns } } : {}),
           ...(choice ? {
+            ...(choice.handoff ? { previousChoice: continuation!.record.choiceRoute } : {}),
             choicePin: choice.pin, choiceFresh: phase === "main" && (instance?.choiceFresh ?? true), choiceAccess: context.recoveryAccess,
             ...(instance ? { armChoice: async (cliSessionId?: string) => await instances!.armChoice!(instance!.id, instance!.activeTurn!.token, instance!.sessionId, phase, cliSessionId) } : {}),
             ...(policy?.shareWithAntigravity ? { workdir: choice.pin.folder } : {}),

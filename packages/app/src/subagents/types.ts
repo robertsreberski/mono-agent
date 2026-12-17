@@ -124,7 +124,7 @@ export interface InstanceRegistryHandle {
   releaseReservation(id: string, token: string): Promise<void>;
   begin(id: string, token?: string, acknowledgement?: SubagentRecoveryAcknowledgement, access?: unknown, route?: InstanceRoute): Promise<SubagentInstance>;
   fence(id: string, outcome: { status: "timeout" | "cancelled" }, turnToken?: string): Promise<void>;
-  markAwaiting(id: string, question: SubagentQuestion): Promise<SubagentInstance>;
+  markAwaiting(id: string, question: SubagentQuestion, choiceTurnToken?: string): Promise<SubagentInstance>;
   finish(id: string, outcome: InstanceOutcome, token?: string): Promise<SubagentInstance>;
   close(id: string, access?: unknown): Promise<SubagentInstance>;
 }

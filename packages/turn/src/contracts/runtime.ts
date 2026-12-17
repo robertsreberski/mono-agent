@@ -584,7 +584,7 @@ export type RuntimeSubagentInstances = {
   markAwaiting: (id: string, question: {
     question: string;
     options?: string[];
-  }) => Promise<RuntimeSubagentInstance>;
+  }, choiceTurnToken?: string) => Promise<RuntimeSubagentInstance>;
   inspect?: (id: string, access?: unknown) => Promise<unknown>;
   checkAcknowledgement?: (id: string, acknowledgement: RuntimeSubagentRecoveryRequest, access?: unknown) => Promise<void>;
   reserve?: (id: string, token: string, acknowledgement?: RuntimeSubagentRecoveryRequest, access?: unknown, route?: RuntimeSubagentRoute, createdForAdmission?: boolean) => Promise<RuntimeSubagentInstance>;

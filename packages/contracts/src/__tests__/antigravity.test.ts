@@ -83,6 +83,11 @@ describe("role selection is not a harness or permission override", () => {
     }
     expect(() => resolveSubagentChoice(policy, { current: { ...policy, choices: [{ ...local, context1M: true }] } })).toThrow();
     expect(() => resolveSubagentChoice(policy, { current: { ...policy, antigravityMode: "auto" } })).toThrow();
+    const active = resolveSubagentChoice(policy, { model: "external", effort: "high" });
+    const narrowed = { ...policy, choices: [local, { ...remote, efforts: { low: "sample-low" } }] };
+    expect(() => resolveSubagentChoice(policy, { active, current: narrowed, model: "local" })).toThrow();
+    expect(() => resolveSubagentChoice(policy, { active, current: { ...policy, choices: [local] }, model: "local" })).toThrow();
+    expect(resolveSubagentChoice(policy, { active, current: narrowed, effort: "low" }).target).toBe("sample-low");
     const siblings: SubagentChoicePolicy = { ...policy, defaultModel: "quick", effort: "low", choices: [
       { name: "quick", source: "antigravity-cli", model: "gemini-4-hydrogen-low" }, { name: "deep", source: "antigravity-cli", model: "gemini-4-hydrogen-high" }] };
     expect(resolveSubagentChoice(siblings, { effort: "high" }).alias).toBe("deep");
