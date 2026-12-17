@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { snapshot, unchanged, privateTemp, protectBackup, sameStagedFile, stagedTemp } from "./settings-json-files.js";
+import { snapshot, unchanged, privateTemp, protectBackup, sameStagedFile, stagedTemp, verifyArchive } from "./settings-json-files.js";
 import { syncDirectory } from "./sync-directory.js";
 import { withSettingsJsonLock } from "./settings-json-lock.js";
 export { withSettingsJsonLock } from "./settings-json-lock.js";
@@ -10,6 +10,8 @@ import { findDuplicateJsonKeyPaths, readSettingsJson, SettingsJsonError } from "
 
 export interface GuardedSettingsJsonWrite {
   readonly expectedVersion: string;
+  /** One-off migration: retain the exact prior bytes privately instead of rotating Settings Undo. */
+  readonly archivePrevious?: (backup: string) => void;
   /** Must validate the entire rebuilt candidate, not just the owned patch. No runtime starts. */
   readonly validate: (candidate: SettingsJson, candidatePath: string) => Promise<void>;
   /** Synchronous dependency check immediately before publication, including Undo. */
@@ -69,12 +71,30 @@ export async function writeGuardedSettingsJson(
     if (findDuplicateJsonKeyPaths(serialized).length > 0) refuse();
     const resultHash = digest(serialized);
     // Ignore secret-bearing candidate temps before they exist, not only before backup publication.
-    await protectBackup(path, guard.commit?.signal);
-    const temp = await privateTemp(path, serialized);
+    await protectBackup(path, guard.commit?.signal, guard.archivePrevious !== undefined);
+    const stagedConfig = await stagedTemp(path, serialized);
+    const temp = stagedConfig.path;
     try {
       await guard.validate(rebuilt, temp);
       guard.commit?.signal.throwIfAborted();
       await unchanged(path, before);
+      if (guard.archivePrevious) {
+        if (!before || (before.mode & 0o022) !== 0 || guard.commit) return refuse();
+        const archive = await stagedTemp(path, before.bytes, true);
+        await verifyArchive(archive.path);
+        await syncDirectory(directoryPath);
+        await guard.verifyBeforePublish?.();
+        await assertDirectory();
+        const copy = await snapshot(archive.path);
+        if (!copy?.bytes.equals(before.bytes) || (copy.mode & 0o777) !== 0o600 || !await sameStagedFile(archive.path, archive.identity)) conflict();
+        if (!await sameStagedFile(temp, stagedConfig.identity) || (await snapshot(temp))?.bytes.toString() !== serialized) conflict();
+        await unchanged(path, before);
+        guard.assertBeforePublish?.();
+        guard.archivePrevious(archive.path);
+        await rename(temp, path);
+        await syncDirectory(directoryPath);
+        return { version: resultHash };
+      }
       await protectBackup(path, guard.commit?.signal);
       const backupPath = `${path}.bak`;
       const backupBefore = await snapshot(backupPath);

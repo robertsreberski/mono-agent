@@ -35,8 +35,9 @@ export async function privateTemp(path: string, bytes: Uint8Array | string): Pro
 /** The identity of a staged file, from the handle that wrote it. A rename keeps it. */
 type StagedFileIdentity = { readonly dev: bigint; readonly ino: bigint; readonly size: bigint; readonly mtimeNs: bigint };
 /** A private temp file and the identity of the inode this call wrote. */
-export async function stagedTemp(path: string, bytes: Uint8Array | string): Promise<{ readonly path: string; readonly identity: StagedFileIdentity }> {
-  const temp = `${path}.mono-agent-${randomUUID()}.tmp`;
+export async function stagedTemp(path: string, bytes: Uint8Array | string, archive = false): Promise<{ readonly path: string; readonly identity: StagedFileIdentity }> {
+  const temp = archive ? `${path}.mono-agent-migration-${randomUUID()}.bak` : `${path}.mono-agent-${randomUUID()}.tmp`;
+  if (archive) await verifyArchive(temp);
   const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   let identity: StagedFileIdentity;
   try {
@@ -72,7 +73,7 @@ async function tracked(path: string, signal?: AbortSignal): Promise<boolean> {
     return refuse(); }
 }
 /** Install protection before any lock, staging directory, or config temp exists. */
-export async function protectSettingsJsonArtifacts(path: string): Promise<void> {
+export async function protectSettingsJsonArtifacts(path: string, migration = false): Promise<void> {
   const name = basename(path);
   if (/[\r\n\0]/u.test(name) || name === ".gitignore") refuse();
   const literal = name.replace(/[\\*?[\]#! ]/gu, "\\$&");
@@ -81,7 +82,7 @@ export async function protectSettingsJsonArtifacts(path: string): Promise<void> 
   if (before !== undefined && (before.mode & 0o022) !== 0) refuse();
   const text = before?.bytes.toString("utf8") ?? "";
   if (before !== undefined && !Buffer.from(text).equals(before.bytes)) refuse();
-  const rules = `/${literal}.bak\n/${literal}.tmp\n/${literal}.mono-agent-*.tmp\n/${literal}.write-lock/\n`;
+  const rules = (migration ? `/${literal}.mono-agent-migration-*.bak\n` : "") + `/${literal}.bak\n/${literal}.tmp\n/${literal}.mono-agent-*.tmp\n/${literal}.write-lock/\n`;
   if (!text.endsWith(rules)) {
     const temp = await privateTemp(ignore, `${text}${text.length > 0 && !text.endsWith("\n") ? "\n" : ""}${rules}`);
     try { await unchanged(ignore, before); await rename(temp, ignore); await syncDirectory(dirname(path)); }
@@ -89,7 +90,7 @@ export async function protectSettingsJsonArtifacts(path: string): Promise<void> 
   }
 }
 
-export async function protectBackup(path: string, signal?: AbortSignal): Promise<void> {
+export async function protectBackup(path: string, signal?: AbortSignal, migration = false): Promise<void> {
   const name = basename(path);
   if (!/^[A-Za-z0-9_.-]+$/u.test(name) || name === ".gitignore") refuse();
   const backup = `${path}.bak`;
@@ -99,10 +100,19 @@ export async function protectBackup(path: string, signal?: AbortSignal): Promise
     const stat = await lstat(backup);
     if ((stat.mode & 0o777) !== 0o600) refuse();
   }
-  await protectSettingsJsonArtifacts(path);
+  await protectSettingsJsonArtifacts(path, migration);
+  if (migration) return;
+  await verifyIgnored(backup, signal);
+}
+
+export async function verifyArchive(path: string): Promise<void> {
+  if (await tracked(path)) refuse();
+  await verifyIgnored(path);
+}
+async function verifyIgnored(path: string, signal?: AbortSignal): Promise<void> {
   // Verify effective ignore rules in repositories (including ancestor negations).
   try { await run("git", ["-C", dirname(path), "rev-parse", "--show-toplevel"], { maxBuffer: 4096, signal }); }
   catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error) || (Number((error as { code?: unknown }).code) === 128 && !await hasRepository(path))) return; refuse(); }
-  try { await run("git", ["-C", dirname(path), "check-ignore", "--no-index", "--quiet", "--", basename(backup)], { signal }); }
+  try { await run("git", ["-C", dirname(path), "check-ignore", "--no-index", "--quiet", "--", basename(path)], { signal }); }
   catch (error) { signal?.throwIfAborted(); if (gitUnavailable(error)) return; refuse(); }
 }
