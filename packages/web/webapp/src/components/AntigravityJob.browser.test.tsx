@@ -118,15 +118,15 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
   it("shows a role's transcript turn with its model choice and session, and never the parent's switch stamp", async () => {
     await page.viewport(1_440, 900);
     const view = render(<SubagentPart {...({ data: { type: "subagent", toolCallId: "call-2", name: "mixed-reviewer", label: "external-review · fresh session", status: "complete", runner: "antigravity-cli",
-      args: { id: "review", model: "external-review", message: "Check the empty case.", handoff: { from: "stamp-fictional-7f3a", decisions: [], completed: [], remaining: ["Check the empty case."] } },
-      result: "switchStamp: stamp-fictional-9c1e\n<subagent: mixed-reviewer · instance review · turn 2 · external-review · fresh session · ok> Checked.",
+      args: { id: "review", model: "external-review", message: "Check the empty case.", handoff: { from: "7f3a".repeat(16), decisions: [], completed: [], remaining: ["Check the empty case."] } },
+      result: `switchStamp: ${"9c1e".repeat(16)}\n<subagent: mixed-reviewer · instance review · turn 2 · external-review · fresh session · ok> Checked.`,
       attribution: { requested: { model: "gemini-4-hydrogen-low", effort: "low" }, disposition: "unknown", transitions: [], retries: [] }, calls: [] } } as unknown as ComponentProps<typeof SubagentPart>)} />);
     expect(view.container.querySelector(".process-job-runner")).toHaveTextContent("Antigravity CLI");
     expect(view.container.querySelector(".subagent-turn")).toHaveTextContent("external-review · fresh session");
     // The label names the turn, not the task.
     expect(view.container.querySelector(".subagent-profile")).toBeNull();
     view.container.querySelector("details")?.setAttribute("open", "");
-    expect(view.container.textContent).not.toMatch(/stamp-fictional/u);
+    expect(view.container.textContent).not.toMatch(/7f3a7f3a|9c1e9c1e/u);
     await capture("roles-transcript-desktop", view.container);
     await commands.emulateColorScheme("dark");
     await capture("roles-transcript-desktop-dark", view.container);
