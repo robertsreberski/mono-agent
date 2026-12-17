@@ -14,7 +14,7 @@ interface Generation { id: string; route: SubagentChoiceRoute }
 interface Intent extends Generation {
   token: string;
   admission: string;
-  phase: "prepared" | "unsent" | "armed" | "wrap_up";
+  phase: "prepared" | "unsent" | "lost_unsent" | "armed" | "wrap_up";
   usage?: InstanceUsage;
 }
 /** Private field of the existing instance row, never part of a process job or ownership certificate. */
@@ -93,7 +93,8 @@ export function validChoiceSession(record: RecordWithSession): boolean {
       : exact(intent, ["id", "route", "token", "admission", "phase", "usage"]) && valid(intent) && intent.token === record.activeTurn?.token && isSubagentUuid(intent.token)
         && intent.token !== state.last?.token && token(intent.admission) && (intent.usage === undefined || ["armed", "wrap_up"].includes(intent.phase) && isInstanceUsage(intent.usage))
         && (intent.phase !== "wrap_up" || intent.route.source === "native")
-        && ["prepared", "unsent", "armed", "wrap_up"].includes(intent.phase) && (record.status === "running" || record.status === "queued" && intent.phase === "prepared")
+        && (intent.phase !== "lost_unsent" || intent.route.source === "antigravity-cli" && record.turns > 0 && intent.id === state.generation.id)
+        && ["prepared", "unsent", "lost_unsent", "armed", "wrap_up"].includes(intent.phase) && (record.status === "running" || record.status === "queued" && intent.phase === "prepared")
         && (intent.route.source === state.generation.route.source) === (intent.id === state.generation.id);
   } catch { return false; }
 }
@@ -170,11 +171,11 @@ function measured(source?: Partial<InstanceUsage>): InstanceUsage {
   return usage;
 }
 
-export function noteChoice(record: RecordWithSession, turnToken: string, observation: { noDelivery?: true; usage?: Partial<InstanceUsage> }): void {
+export function noteChoice(record: RecordWithSession, turnToken: string, observation: { noDelivery?: true; lost?: true; usage?: Partial<InstanceUsage> }): void {
   const intent = pending(record, turnToken);
   if (observation.noDelivery) {
     if (intent.phase !== "prepared" || observation.usage) stale();
-    intent.phase = "unsent";
+    intent.phase = observation.lost && record.turns && record.choice!.generation.id === intent.id ? "lost_unsent" : "unsent";
   } else {
     if (!["armed", "wrap_up"].includes(intent.phase) || !observation.usage) stale();
     intent.usage = measured(observation.usage);
@@ -195,7 +196,13 @@ export function settleChoice(record: RecordWithSession, neverStarted: boolean, u
   if (!intent || intent.token !== record.activeTurn?.token || intent.token === state.last?.token) stale();
   if (neverStarted && !["prepared", "unsent"].includes(intent.phase)) stale();
   delete state.pending;
-  if (neverStarted || intent.phase === "unsent") {
+  if (neverStarted || intent.phase === "unsent" || intent.phase === "lost_unsent") {
+    // The local generation is still the committed one, but the prior ACP
+    // session can no longer be trusted. No delivery, so no additional charge.
+    if (intent.phase === "lost_unsent") {
+      record.recovery = { turnToken: intent.token, sequence: record.recovery?.sequence ?? 1, reason: "session_continuity_lost", continuity: "lost" };
+      record.lastStatus = "failed";
+    }
     if (intent.id !== state.generation.id) deferRetire(record, intent);
     return "restore";
   }

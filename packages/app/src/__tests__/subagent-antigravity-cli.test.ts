@@ -13,6 +13,7 @@ import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
 
 import { buildSubagentsOptions } from "../composition/configured-subagents.js";
+import { AntigravityAcp } from "../subagents/antigravity-acp.js";
 import { antigravityBindingPath, discoverAntigravityModels, runAntigravityCli } from "../subagents/antigravity-cli.js";
 import { createSubagentInstanceRegistry } from "../subagents/subagent-instances.js";
 import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
@@ -555,6 +556,20 @@ describe("Antigravity CLI handshake", () => {
     await symlink(target, f.settings);
     expect((await run()).error).toContain("settings.json");
     expect(await f.starts()).toHaveLength(0);
+  });
+
+  it("bounds fragmented frames, diagnostics and the smaller discovery budget without exposing content", () => {
+    const task = { mode: "auto", text: "Synthetic task.", onEvent: () => undefined };
+    for (const [client, maximum, stream] of [
+      [new AntigravityAcp(), 64 * 1024, "push"],
+      [new AntigravityAcp(task), 256 * 1024, "push"],
+      [new AntigravityAcp(task), 256 * 1024, "stderr"],
+    ] as const) {
+      client[stream](Buffer.alloc(maximum, "a"));
+      expect(client.error).toBeUndefined();
+      client[stream](Buffer.from("private"));
+      expect(client.error).toBe("its ACP output exceeded the limit");
+    }
   });
 
   it("does not mistake malformed frames, duplicate replies, mode drift, failed close or late activity for a certified answer", async () => {
@@ -1128,6 +1143,22 @@ describe("one explicit role through native Pi and official ACP", () => {
     await delivered(f.service, holding.details.jobId);
     await vi.waitFor(async () => expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: before.sessionId, status: "idle", switchStamp: before.switchStamp }), { timeout: 10_000 });
     expect(await f.starts()).toHaveLength(1);
+  }, 30_000);
+
+  it.each([false, true])("blocks lost ACP continuity before delivery without spending a turn or authorizing a handoff, detached: %s", async (background) => {
+    const f = await mixed(); const id = "stale-session";
+    await f.scenario([{}, { initConversationId: "conv-9999-fictional-other" }]);
+    await f.agent.execute("start", { name: "reviewer", model: "external", id, persist: true, prompt: "Check the example." });
+    const prior = (await f.instances.get(id))!;
+    const result = await f.manage.execute("lost", { id, message: "Continue.", background });
+    if (background) await delivered(f.service, result.details.jobId);
+    else expect(result.content[0].text).toContain("different conversation");
+    const after = (await f.instances.get(id))!;
+    expect(after).toMatchObject({ turns: 1, sessionId: prior.sessionId, usage: prior.usage, lastStatus: "failed", recovery: { continuity: "lost" } });
+    expect(after.switchStamp).toBeUndefined();
+    expect((await f.rpc(2)).map((row) => row.method)).toEqual(["initialize", "session/resume"]);
+    await expect(f.manage.execute("cross", { id, model: "local", message: "Switch.", handoff: handoff(prior.switchStamp!) })).rejects.toThrow();
+    expect(f.messages).toHaveLength(0);
   }, 30_000);
 
 });

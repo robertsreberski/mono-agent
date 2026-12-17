@@ -111,7 +111,7 @@ export interface VerifiedSubagentOwner {
 
 export interface InstanceRegistryHandle {
   armChoice(id: string, token: string, sessionId: string, phase: "main" | "wrap_up", cliSessionId?: string): Promise<void>;
-  noteChoice(id: string, token: string, observation: { noDelivery?: true; usage?: Partial<InstanceUsage> }): Promise<void>;
+  noteChoice(id: string, token: string, observation: { noDelivery?: true; lost?: true; usage?: Partial<InstanceUsage> }): Promise<void>;
   verifyOwner(identity: SubagentOwnerIdentity): Promise<VerifiedSubagentOwner>;
   inspect(id: string, access?: unknown): Promise<SubagentRecoveryInspection>;
   salvageReleased(identity: SubagentOwnerIdentity): Promise<SubagentSalvage | undefined>;

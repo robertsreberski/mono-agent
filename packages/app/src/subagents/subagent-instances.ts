@@ -364,7 +364,9 @@ export function createSubagentInstanceRegistry(options: {
         if (subjectOf(record).owner && acknowledgement.background !== true) throw new SubagentRecoveryError("subagent_recovery_background_required");
       };
       const restore = async (record: StoredSubagentInstance) => {
+        const lost = record.choice && record.recovery?.reason === "session_continuity_lost" && record.recovery.turnToken === record.activeTurn?.token ? record.recovery : undefined;
         restoreNeverStarted(record);
+        if (lost) record.recovery = lost;
         record.status = record.pendingQuestion ? "awaiting_reply" : "idle";
         delete record.activeTurn; delete record.ownerLink; delete record.reservation;
         if (record.createdForAdmission) { delete record.createdForAdmission; record.status = "closed"; await retire(record); }
@@ -395,7 +397,7 @@ export function createSubagentInstanceRegistry(options: {
         }
         if ((proof.state !== "released" && proof.state !== "not_admitted") || !sameSubagentOwner(identity, proof.identity)
           || !Number.isSafeInteger(proof.sequence) || proof.sequence < 1) return;
-        if (proof.neverStarted || record.choice?.pending?.phase === "unsent") {
+        if (proof.neverStarted || record.choice?.pending?.phase === "unsent" || record.choice?.pending?.phase === "lost_unsent") {
           settleChoice(record, !!proof.neverStarted);
           await restore(record);
           return;

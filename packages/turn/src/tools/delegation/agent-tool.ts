@@ -782,6 +782,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         // set before the wrap-up run starts so even a re-entrant path cannot
         // issue a second one.
         let wrapUpAttempted = false;
+        let choiceArmed = false;
         /**
          * Issue one child turn against the same instance (or lack of one) with
          * the same route, tools and activity sink. The wrap-up reuses this so
@@ -803,7 +804,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           ...(choice ? {
             ...(choice.handoff ? { previousChoice: continuation!.record.choiceRoute } : {}),
             choicePin: choice.pin, choiceFresh: phase === "main" && (instance?.choiceFresh ?? true), choiceAccess: context.recoveryAccess,
-            ...(instance ? { armChoice: async (cliSessionId?: string) => await instances!.armChoice!(instance!.id, instance!.activeTurn!.token, instance!.sessionId, phase, cliSessionId) } : {}),
+            ...(instance ? { armChoice: async (cliSessionId?: string) => {
+              await instances!.armChoice!(instance!.id, instance!.activeTurn!.token, instance!.sessionId, phase, cliSessionId);
+              choiceArmed = true;
+            } } : {}),
             ...(policy?.shareWithAntigravity ? { workdir: choice.pin.folder } : {}),
           } : params.workdir === undefined ? {} : { workdir: params.workdir }),
           systemPrompt: instance?.systemPrompt ?? profile.systemPrompt,
@@ -884,8 +888,12 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             const first = await invokeChildRun(params.prompt, maxTurns);
             collector.endPhase(first);
             if (choice && instance) {
-              const observation = first && "subagentNoDelivery" in first && first.subagentNoDelivery === true ? { noDelivery: true as const } : { usage: childReceipt(collector.usage()) };
-              await instances!.noteChoice!(instance.id, instance.activeTurn!.token, observation);
+              if (first && "subagentNoDelivery" in first && first.subagentNoDelivery === true) {
+                await instances!.noteChoice!(instance.id, instance.activeTurn!.token, { noDelivery: true,
+                  ...(first.failureKind === "session_continuity_lost" ? { lost: true as const } : {}) });
+              } else if (choiceArmed) {
+                await instances!.noteChoice!(instance.id, instance.activeTurn!.token, { usage: childReceipt(collector.usage()) });
+              }
             }
             // The steering mailbox belongs to the main run only. The max-turns
             // wrap-up is a checkpoint-only continuation, so a late steer must

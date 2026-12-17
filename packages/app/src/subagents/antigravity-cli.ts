@@ -269,7 +269,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   return { text: [client.answer, ...notes.map((note) => `\n[note] ${note}`)].join("\n"), ...usage, ...continuity(instance ? "retained" : "unknown") };
 
   function lost(reason: string): AntigravityRunResult {
-    return { text: "", failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL}: ${reason}`, ...continuity("lost") };
+    return { text: "", ...(!armed && request.armChoice ? { subagentNoDelivery: true } : {}), failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL}: ${reason}`, ...continuity("lost") };
   }
 }
 

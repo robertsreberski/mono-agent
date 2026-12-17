@@ -536,7 +536,9 @@ is not signature verification. `mono-agent doctor` does not run it.
 Every launch, including model discovery, starts with
 `agy acp --disable-telemetry --sandbox --include-default-customizations=false`.
 There is no headless fallback, separate login probe or change to the account's
-telemetry setting. Disabling server telemetry does **not** prevent the CLI
+telemetry setting. The deprecated saved `enableTelemetry` field does not
+establish server telemetry status; the launch flag is mandatory regardless
+of that value. Disabling server telemetry does **not** prevent the CLI
 from authenticating, sending your task and workspace context for inference,
 retaining its own history or spending quota. mono-agent retains its usual
 local accounting. It never needs a Google token or API key.
@@ -665,7 +667,11 @@ It checks the returned selectors and updates. Only after these checks (within
 30 seconds) does it send one `session/prompt`, as a single non-command text
 block with an escaped task. Slash-command prompts are refused. Raw protocol,
 reasoning, diagnostic text and tool content are not shown; tool progress uses
-bounded operation kinds and completion or failure status.
+bounded operation kinds and completion or failure status. The host stops
+an exchange exceeding 256 KiB per frame, 16,384 frames, 8 MiB of standard
+output (64 KiB for discovery) or 256 KiB of diagnostics. A large tool result
+can hit these limits even when the answer is small. A stopped exchange is
+not a certified answer; inspect the instance before continuing.
 
 **Continuity.** The owner-only ACP binding pins the instance incarnation,
 working folder identity, settings fingerprint, profile, executable and remote

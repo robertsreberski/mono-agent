@@ -564,7 +564,7 @@ export type RuntimeSubagentRoute = {
  */
 export type RuntimeSubagentInstances = {
   armChoice?: (id: string, token: string, sessionId: string, phase: "main" | "wrap_up", cliSessionId?: string) => Promise<void>;
-  noteChoice?: (id: string, token: string, observation: { noDelivery?: true; usage?: Partial<RuntimeSubagentInstance["usage"]> }) => Promise<void>;
+  noteChoice?: (id: string, token: string, observation: { noDelivery?: true; lost?: true; usage?: Partial<RuntimeSubagentInstance["usage"]> }) => Promise<void>;
   list: () => Promise<RuntimeSubagentInstance[]>;
   get: (id: string) => Promise<RuntimeSubagentInstance | undefined>;
   create: (spec: {
