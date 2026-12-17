@@ -454,7 +454,9 @@ describe("Antigravity CLI subagents through the real host", () => {
     const scenario = { promptSteps: [
       { id: "a", kind: "read", pending: true, start: { rawInput: { AbsolutePath: "docs/orbit.md", prompt: "never-prompt" } } },
       { id: "b", kind: "execute", pending: true, start: { rawInput: { CommandLine: "echo sunrise", headers: { private: "never-header" } } } },
+      { id: "c", kind: "read", pending: true, start: { rawInput: { path: "docs/constellation.md" } } },
     ], changes: [
+      { toolCallId: "private-tool-c", status: "completed", rawOutput: "X-Private: never-display" },
       { toolCallId: "private-tool-b", rawOutput: { stdout: "sunrise", token: "never-token" } },
       { toolCallId: "private-tool-a", rawInput: null, content: [{ type: "content", content: { type: "text", text: "orbit report" } }] },
       { toolCallId: "private-tool-b", status: "completed", rawOutput: null },
@@ -466,21 +468,27 @@ describe("Antigravity CLI subagents through the real host", () => {
     const started = await agent.execute("b1", { name: "builder", prompt: "Check.", persist: true, background: true, id: "preview-1" });
     const id = started.details.jobId;
     const job = await delivered(f.service, id);
-    expect(job).toMatchObject({ state: "succeeded", subagentProgress: { toolCalls: 2, failedCalls: 0, recent: [
+    expect(job).toMatchObject({ state: "succeeded", subagentProgress: { toolCalls: 3, failedCalls: 0, recent: [
       { toolName: "read", status: "complete", argsSummary: "docs/orbit.md", resultPreview: "orbit report" },
       { status: "complete", argsSummary: "echo sunrise", resultPreview: "sunrise" },
+      { toolName: "read", status: "complete", argsSummary: "docs/constellation.md" },
     ] } });
     expect(JSON.stringify(f.surfaceUpdate.mock.calls)).toContain("orbit report");
     expect(JSON.stringify(job)).not.toMatch(/never-|secret-path|private-tool/u);
     const resumed = await manage.execute("b2", { id: "preview-1", message: "Continue." });
     expect(resumed.details.subagent.status).toBe("ok");
-    expect(f.events.filter((event) => event.phase === "completed")).toHaveLength(2);
-    expect(JSON.stringify(await operatorStream(f.events))).toContain("orbit report");
+    expect(f.events.filter((event) => event.phase === "completed")).toHaveLength(3);
+    const web = await operatorStream(f.events);
+    expect(JSON.stringify(web)).toContain("orbit report");
+    const inputOnly = web.find((event) => event.arguments === "docs/constellation.md");
+    expect(inputOnly).toMatchObject({ type: "tool_call_completed", isError: false });
+    expect(inputOnly).not.toHaveProperty("content");
     expect(JSON.stringify([started, resumed, f.events, f.wake.mock.calls, await f.store.get(id), await f.instances.get("preview-1")]))
-      .not.toMatch(/orbit|sunrise|never-|secret-path|private-tool/u);
+      .not.toMatch(/orbit|sunrise|constellation|never-|secret-path|private-tool/u);
     // The operator projection is intentionally not a valid durable v1 job.
     if (job.kind !== "internal" || !job.subagentProgress) throw new Error("missing progress");
     const projected = job.subagentProgress;
+    expect(projected.recent[2]).not.toHaveProperty("resultPreview");
     await expect(f.store.mutate((records) => { records.get(id)!.subagentProgress = projected; })).rejects.toThrow();
   });
 
