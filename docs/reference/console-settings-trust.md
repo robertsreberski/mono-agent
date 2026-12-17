@@ -105,8 +105,9 @@ profile's Antigravity models or its default, or the approved
 Antigravity models in Model choices is reviewed as a model change; a model a
 profile uses can't be removed or change source. Antigravity models are listed
 only when you choose Antigravity CLI or **List models from agy** inside a
-model picker: the agent runs its own `agy models` and shows the rows as
-untrusted suggestions, and nothing is approved until you add a model and save. The `agy` executable and
+model picker: the agent opens and closes a telemetry-disabled ACP session
+without a prompt and shows the rows as untrusted suggestions. Nothing is
+approved until you add a model and save. The `agy` executable and
 the folders its children may work in (`subagents.antigravity`) are never
 editable from the console, and no Undo or managed restore from any console
 changes them. Antigravity CLI profiles are their own capability: a console

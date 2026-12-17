@@ -20,7 +20,7 @@ export const ANTIGRAVITY_CLI_ROUTE = "@antigravity-cli";
 
 /**
  * Antigravity execution modes a profile may pin, from least to most
- * permissive: `read-only` adds deny rules for writes, commands, MCP and web
+ * permissive: `read-only` requires saved deny rules for writes, commands, MCP and web
  * actions; `accept-edits` and `auto` (the default) are Antigravity's own modes
  * over request-review permissions; `skip-permissions` is the CLI's
  * `--dangerously-skip-permissions`, only ever the operator's explicit choice.
@@ -30,7 +30,7 @@ export const ANTIGRAVITY_MODES = ["read-only", "accept-edits", "auto", "skip-per
 /** Tools whose blocks the `read-only` deny rules honor: writes, commands and web access. */
 export const ANTIGRAVITY_READ_ONLY_HONORED_TOOLS = ["Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;
 
-/** Effort levels `agy --effort` accepts (agy 1.5.32 `--help`). */
+/** Recognized CLI efforts. The selected ACP model must also offer the level. */
 export const ANTIGRAVITY_EFFORT_LEVELS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** Tools Antigravity can exercise itself; a block on any of them cannot be honored by its loop. */

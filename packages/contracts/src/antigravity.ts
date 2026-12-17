@@ -1,14 +1,14 @@
 /**
  * Antigravity CLI model IDs that carry their reasoning effort in the name.
- * Each family and its efforts were verified with agy 1.5.32 (`agy models`):
- * `--effort` must match the ID's own effort, so changing only the effort
+ * Each family and its efforts were verified with agy 1.5.32 (ACP):
+ * the ACP thought level must match the ID's own effort, so changing only the effort
  * means choosing the sibling ID. Exact IDs only, never prefix matching.
  */
 const VARIANT_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
 };
 
-/** An exact Antigravity CLI model ID as `agy --model` takes it. */
+/** An exact Antigravity CLI model ID listed in ACP. */
 export const ANTIGRAVITY_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 /** The verified family and effort a model ID names, or undefined for any other ID. */
@@ -24,7 +24,7 @@ export function antigravityVariantId(family: string, effort: string): string | u
   return VARIANT_FAMILIES[family]?.includes(effort) === true ? `${family}-${effort}` : undefined;
 }
 
-/** Efforts `agy --effort` accepts, lowest first. */
+/** Recognized Antigravity efforts, lowest first. */
 export const ANTIGRAVITY_EFFORT_ORDER: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
 
 /**
@@ -72,7 +72,7 @@ export function antigravityDisplayModel(id: string, choices?: readonly Antigravi
   return choices?.find((choice) => choice.efforts !== undefined && antigravityChoiceAllows(choice, id))?.model ?? antigravityModelVariant(id)?.family ?? id;
 }
 
-/** One model `agy models` lists: an exact ID, or one model listed at several efforts with each effort's exact ID. */
+/** One model ACP lists: an exact ID, or one model listed at several efforts with each effort's exact ID. */
 export interface AntigravityListedModel {
   readonly model: string;
   readonly label?: string;

@@ -111,9 +111,9 @@ interface OwnerInput extends Pick<MonoAgentAppConfigInput, "cwd" | "configPath" 
     readonly toolNames?: () => readonly string[] | undefined;
   };
   readonly managedRestart?: { readonly worker: ManagedSettingsRestartWorker; readonly sourceId: string };
-  /** The running agent's effective command sandbox for `agy models`; without it discovery runs nothing. */
+  /** The running agent's effective command sandbox for ACP model discovery; without it discovery runs nothing. */
   readonly antigravityDiscoverySandbox?: () => AntigravityDiscoverySandbox | Promise<AntigravityDiscoverySandbox>;
-  /** Tests only: stands in for the agent's own `agy models`. */
+  /** Tests only: stands in for the agent's own ACP model discovery. */
   readonly discoverAntigravityModels?: typeof discoverAntigravityModels;
 }
 
@@ -141,7 +141,7 @@ class StartRejected extends Error {
   constructor(readonly start: "managed" | "shell", readonly family: StartFamily, readonly unsafe: boolean) { super("A start would reject the trigger list."); }
 }
 
-/** In-flight `agy models` listings, one per agent (its config file), shared by every console asking meanwhile. */
+/** In-flight ACP model listings, one per agent (its config file), shared by every console asking meanwhile. */
 const antigravityDiscoveries = new Map<string, Promise<AntigravityModelDiscovery>>();
 
 export function createAgentSettingsService(input: OwnerInput): AgentSettingsService & { readonly v2: SettingsV2Service } {

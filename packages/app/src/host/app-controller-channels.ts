@@ -79,7 +79,7 @@ export interface ChannelsControllerPort {
   readonly processJobsService: ProcessJobsServiceHandle | undefined;
   readonly processJobsDegradation: { readonly stateDir: string; readonly reason: string } | undefined;
   readonly processJobsProtectionPosture?: ProcessJobsProtectionPosture | undefined;
-  /** The running boundary's retained process-job roots and engine; without them `agy models` runs nothing. */
+  /** The running boundary's retained process-job roots and engine; without them ACP model discovery runs nothing. */
   readonly processJobsRegistry?: ProcessJobsRootRegistrySnapshot | undefined;
   readonly agentRootOwnership?: { readonly agentRoot: string };
   sandboxEngineFor?(coreConfig: MonoAgentConfig): SandboxEngine | undefined;

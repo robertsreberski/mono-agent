@@ -207,17 +207,17 @@ export type AntigravityMode = "read-only" | "accept-edits" | "auto" | "skip-perm
 export interface MonoAgentAntigravityChoice {
   /** The name a call or profile uses to pick it; shared with built-in model choice names. */
   readonly name: string;
-  /** The exact `agy --model` ID, or with `efforts` the model they belong to. */
+  /** The exact ACP model ID, or with `efforts` the model they belong to. */
   readonly model: string;
-  /** Display label, for example from `agy models`; never trusted as an ID. */
+  /** Display label, for example from ACP discovery; never trusted as an ID. */
   readonly label?: string;
-  /** The efforts `agy models` lists this model at, each with the exact ID that runs it (lowest first). */
+  /** The efforts ACP lists this model at, each with the exact ID that runs it (lowest first). */
   readonly efforts?: Readonly<Record<string, string>>;
 }
 
 /** Operator-owned Antigravity CLI settings of one saved profile. */
 export interface MonoAgentAntigravityProfile {
-  /** The `agy --model` used when a call names none: the profile's pin or its default choice. Absent uses Antigravity's own default. */
+  /** The ACP model ID used when a call names none: the profile's pin or its default choice. Absent uses Antigravity's own default. */
   readonly model?: string;
   readonly mode: AntigravityMode;
   /** The approved choices a call may pick from; absent when the profile pins one model or none. */
@@ -314,7 +314,7 @@ export interface MonoAgentSubagentsConfig {
     readonly command?: string;
     /** Absolute folders an Antigravity child may work in. Default: the agent workspace. */
     readonly roots?: readonly string[];
-    /** Extra deny rules (`action(target)`) every Antigravity child gets with the read-only rules. */
+    /** Required CLI deny rules (`action(target)`); must already be saved, along with any read-only rules. */
     readonly deny?: readonly string[];
   };
 }

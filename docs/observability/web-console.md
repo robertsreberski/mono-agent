@@ -90,8 +90,9 @@ default or price in the list. **Add model choice** opens a compact editor:
 **Model**, then a suggested alias you can edit, then **Add** or **Cancel**;
 nothing joins the list until Add. **Native** or **Antigravity CLI** is chosen
 inside the picker, like providers in the composer. Choosing Antigravity CLI
-there, or **List models from agy** in it, asks the agent to run its own
-`agy models`; nothing is listed when the page or a picker opens. The picker
+there, or **List models from agy** in it, asks the agent to list models in a
+telemetry-disabled ACP session without sending a prompt. Nothing is listed
+when the page or a picker opens. The picker
 shows each listed model once (a model listed at several efforts is one entry),
 with models that are already choices unavailable, and an exact ID that isn't
 listed can be typed and used as written. A choice that profiles use keeps its

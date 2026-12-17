@@ -418,7 +418,7 @@ export type RuntimeSubagentDefinition = {
 export type RuntimeAntigravityChoice = {
   /** Name a call uses (`model`), shared with built-in model choice names. */
   name: string;
-  /** The exact `agy --model` ID, or with `efforts` the model they belong to. */
+  /** The exact ACP model ID, or with `efforts` the model they belong to. */
   model: string;
   label?: string;
   /** The efforts this model supports, each with the exact ID that runs it. */
@@ -427,7 +427,7 @@ export type RuntimeAntigravityChoice = {
 
 export type RuntimeAntigravityProfile = {
   /**
-   * The `agy --model` to run: the profile's default, or on an instance its
+   * The ACP model ID to run: the profile's default, or on an instance its
    * last selected choice. Absent uses Antigravity's own default.
    */
   model?: string;
@@ -542,7 +542,7 @@ export type RuntimeSubagentRecoveryRequest = {
 export type RuntimeSubagentRoute = {
   model?: RuntimeModelRef;
   effort?: string;
-  /** Antigravity CLI instances only, as persisted: the exact approved `agy --model` ID this and later turns run. */
+  /** Antigravity CLI instances only, as persisted: the exact approved ACP model ID this and later turns run. */
   antigravityModel?: string;
   /** Antigravity CLI instances only, as a call names it: the approved model choice name. Never persisted. */
   antigravityChoice?: string;

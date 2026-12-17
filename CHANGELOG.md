@@ -27,11 +27,13 @@
   approved model and, separately, a supported effort per call, and a
   persistent subagent can switch them between turns in the same conversation. It runs with a minimal environment inside this agent's
   sandbox, in project folders you allow and never in the agent's own state,
-  and blocked tools it can't honor refuse the profile. The task is sent only
-  after `agy` reports the selected model, the mode's permission level and the
-  expected conversation. Background runs appear in the existing job cards
+  and blocked tools it can't honor refuse the profile. Runs and model listings
+  use `agy` 1.5.32 over ACP with server telemetry disabled. Tasks require
+  confirmed session, model and mode, AI credit overages off, and saved CLI
+  rules covering all required denies, including read-only restrictions.
+  Background runs appear in the existing job cards
   labeled **Antigravity CLI**, and their reported tokens and estimated spend,
-  priced automatically at the exact model that ran (or unknown), count in the
+  priced from the selected exact model when known, count in the
   usual totals. Install and sign
   in to `agy` yourself.
 - Warn during `mono-agent validate` when a built-in provider's `models` list

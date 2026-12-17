@@ -26,7 +26,7 @@ const GENERAL_PURPOSE_SUBAGENT = "general-purpose";
 /** Label for the operator-selected Antigravity CLI execution route. */
 const ANTIGRAVITY_LABEL = "Antigravity CLI";
 const ANTIGRAVITY_MODE_TEXT: Readonly<Record<string, string>> = { "read-only": "read only", "accept-edits": "accepts edits", auto: "auto", "skip-permissions": "skips permission checks" };
-/** Effort levels `agy --effort` accepts. Mirrors ANTIGRAVITY_EFFORT_LEVELS in @mono-agent/config. */
+/** Recognized Antigravity effort levels. Mirrors ANTIGRAVITY_EFFORT_LEVELS in @mono-agent/config. */
 const ANTIGRAVITY_EFFORTS: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
 function antigravityNote(antigravity: RuntimeAntigravityProfile): string {
   const choices = antigravity.choices?.map((choice) => {

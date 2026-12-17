@@ -350,7 +350,7 @@ export type MonoAgentSubagentDefinitionJson = {
   readonly mcpServers?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
-  /** With `model: "@antigravity-cli"`: pin this one `agy --model` id (instead of approved model choices). */
+  /** With `model: "@antigravity-cli"`: pin this one ACP model ID (instead of approved model choices). */
   readonly antigravityModel?: string;
   /** With `model: "@antigravity-cli"`: `auto` (default), `accept-edits`, `read-only` or `skip-permissions`. */
   readonly antigravityMode?: string;
