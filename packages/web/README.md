@@ -1372,11 +1372,16 @@ round trip to a conversation, and an empty Unread never switches to All.
 Opening a row lands on the message the notification is about, not on the
 conversation's latest. A row carries `messageId` only when the server recorded
 the association itself — the turn's reply (or the message a run failed or
-stopped in), the message a `web:new` automation wrote, or the turn whose
-`AskUser` call this service observed asking — and the message is still a
-visible message of that conversation; a question also carries the call's
-`toolCallId`. Nothing is inferred from text or time, and the lean unread index
-carries no targets. The conversation view walks older pages on demand (the same
+stopped in), the message a `web:new` automation wrote, or, for a question, the
+call this service's own watch discovered with exactly that interaction — and
+the message is still a visible message of that conversation; a question also
+carries the call's `toolCallId`. A question first seen by a console poll, or
+answered before the watch saw it, gains its target when the `AskUser` call
+durably records that interaction in its structured result in that
+conversation; the row's events, deliveries and state are untouched, and a
+recorded target never moves. An answer that merely arrives while some other
+call is being watched binds to nothing. Nothing is inferred from text or time,
+and the lean unread index carries no targets. The conversation view walks older pages on demand (the same
 walk a branch's fork-point jump uses, cancelled by a newer row or another
 selection), scrolls the message (or a pending question's card; an answered
 question folded into the message's Activity lands on its message) into view,
@@ -2243,8 +2248,9 @@ message a row is about, and `tool_call_id`, a question's `AskUser` call. New
 rows record them in the transaction that records the row. Retained rows are
 backfilled only where stored facts prove the association: a turn's terminal
 row through its turn's reply message, a `web:new` row through the completed
-delivery receipt whose key digest it carries (read per conversation, from the
-oldest such row on), and a question through the `AskUser` call that recorded
+delivery receipt whose key digest it carries (streamed per conversation through
+its thread index, stopping once every row is matched; no time bound, since a
+receipt is stamped before its row), and a question through the `AskUser` call that recorded
 its interaction in the conversation's last assistant message at the question.
 Everything else stays without a target. The columns carry no foreign key; an
 Inbox page instead serves a target only while it is a visible message of the

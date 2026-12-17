@@ -124,7 +124,7 @@ import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-
 import { applyConsoleTimeAction, consoleTimeDevice, consoleTimeTracking, consoleTimeWriteStatements, pruneConsoleTime, readConsoleTimeReport, recordConsoleTimeActivity } from "./console-time-store.js";
 import { parseConsoleTimeQuery } from "./console-time.js";
 import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking } from "./contracts.js";
-import { BRANCH_OPERATIONS_DDL, BRANCH_THREAD_COLUMNS, notificationPushLogicalKey, runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
+import { BRANCH_OPERATIONS_DDL, BRANCH_THREAD_COLUMNS, notificationPushLogicalKey, runWebStorageMigrations, storedAskInteractionId, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
 import { formatInboxPreview, formatNotification, INPUT_NEEDED_MARKER, notificationThreadTag, previewQueuedNotificationTitle, type NotificationInput } from "./notification-format.js";
 import { webPushPreview } from "./push-preview.js";
 import { nextWakeOccurrence } from "./wake-schedule.js";
@@ -6756,6 +6756,7 @@ export class WebStore {
         WHERE id = ? AND turn_id = ? AND thread_id = ? AND seq = ? RETURNING seq`)
         .get(serialized, now, message.id, turn.id, turn.thread_id, message.seq) as { seq: number } | undefined;
       if (changed === undefined) throw STREAM_SEQUENCE_CONFLICT;
+      this.linkAskNotifications(turn.thread_id, message.id, parts.filter((part, index) => part !== message.parts[index]));
       const digests = toolPayloadDigests(parts, trust);
       const priorDigests = toolPayloadDigests(message.parts, trust);
       if (digests.size !== priorDigests.size || [...digests].some((digest) => !priorDigests.has(digest))) {
@@ -7121,6 +7122,28 @@ export class WebStore {
       });
       return { ...(event === undefined ? {} : { event }), recorded: true };
     });
+  }
+
+  /**
+   * Ties a question's Inbox row that was recorded without its call (a console
+   * poll saw the interaction first, or it was answered before this service's
+   * watch did) to the AskUser call that durably recorded that interaction in
+   * its canonical structured result -- in this message, of this conversation.
+   * Only the row's target moves: no event, delivery or state is created or
+   * revived, and a row that already has a target keeps it.
+   */
+  private linkAskNotifications(threadId: string, messageId: string, parts: readonly WebMessagePart[]): void {
+    let linked = false;
+    for (const part of parts) {
+      if (part.type !== "tool-call" || !isAskUserToolName(part.toolName) || part.toolCallId.length === 0) continue;
+      const interactionId = storedAskInteractionId(part.structuredResult);
+      if (interactionId === undefined) continue;
+      const result = this.database.prepare(`UPDATE push_events SET message_id = ?, tool_call_id = ?
+        WHERE logical_key = ? AND kind = 'input.required' AND thread_id = ? AND message_id IS NULL`)
+        .run(messageId, part.toolCallId, `ask:${interactionId}`, threadId);
+      linked ||= result.changes > 0;
+    }
+    if (linked) this.notifyInboxChanged();
   }
 
   enqueueWebPushTest(subscriptionId: string): StoredWebPushEvent {
@@ -8415,6 +8438,7 @@ export class WebStore {
       task_state = CASE WHEN task_state = 'claimed' THEN ? ELSE task_state END WHERE task_turn_id = ?`)
       .run(now, status, now, claimedOutcome, status === "cancelled" ? "cancelled_before_dispatch" : "failed_before_dispatch", claimedOutcome, turnId);
     const delta = this.writeMessageDelta(existing, parts, now, { status });
+    this.linkAskNotifications(turn.thread_id, existing.id, parts);
     if (status === "complete" && thread.trigger === undefined && replyProcessGeneration !== undefined
       && replyProcessGeneration.length > 0) {
       // The source comes from this message's persisted thread. The generation

@@ -6099,17 +6099,16 @@ export class WebService {
   }
 
   /**
-   * The AskUser call a pending interaction belongs to, when this service has
-   * observed it: the conversation's awaiting question with exactly this
-   * interaction, or else the call the running turn's watch was started for --
-   * the only AskUser that turn can be blocked on. Nothing otherwise.
+   * The AskUser call a pending interaction belongs to, only when this service
+   * already correlated exactly this interaction with a call: the awaiting
+   * question its own watch discovered. A snapshot that merely arrives while
+   * some call is being watched proves nothing -- a slow answer about an
+   * earlier, cancelled question would bind to the new one -- so it records no
+   * target; the call's durable completion can supply it later.
    */
   private askOrigin(threadId: string, interactionId: string): { readonly turnId: string; readonly toolCallId: string } | undefined {
     const waiting = this.awaitingInput.get(threadId);
-    if (waiting?.interactionId === interactionId) return { turnId: waiting.turnId, toolCallId: waiting.toolCallId };
-    const turn = this.store.activeTurn(threadId);
-    const watch = turn === undefined ? undefined : this.askWatches.get(turn.id);
-    return turn === undefined || watch === undefined || watch.controller.signal.aborted ? undefined : { turnId: turn.id, toolCallId: watch.toolCallId };
+    return waiting?.interactionId === interactionId ? { turnId: waiting.turnId, toolCallId: waiting.toolCallId } : undefined;
   }
 
   private noteAskAnswered(interactionId: string): void {

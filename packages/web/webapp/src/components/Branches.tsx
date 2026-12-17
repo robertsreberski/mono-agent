@@ -50,6 +50,14 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
   const [target, setTarget] = useState<JumpTarget | null>(null);
   // Re-run the walk when a page settled without changing what it reads.
   const [pageTick, setPageTick] = useState(0);
+  // Bumped to return to the latest even when no target changes: an operator
+  // scrolled up in the open conversation, with nothing targeted, still has to
+  // be taken to the latest message a fallback promised.
+  const [followKey, setFollowKey] = useState(0);
+  const followLatest = useCallback(() => {
+    setTarget(null);
+    setFollowKey(key => key + 1);
+  }, []);
   // The adapter publishes a prepended page after the store commit. A frame
   // alone is not evidence that the old index-bound rows have been replaced.
   const inRuntime = useAuiState(state => !!target?.messageId && state.thread.messages.some(message => message.id === target.messageId));
@@ -68,7 +76,7 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
       paging.current = null;
       if (request.messageId === undefined) {
         // Nothing to land on: the latest, followed as usual, and said so.
-        setTarget(null);
+        followLatest();
         notice(MESSAGE_TARGET_UNNAMED);
         return;
       }
@@ -81,7 +89,7 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
     };
     window.addEventListener(OPEN_MESSAGE_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_MESSAGE_EVENT, onOpen);
-  }, []);
+  }, [followLatest]);
   useEffect(() => {
     if (!target) return;
     // Functional: a newer target set in the same commit must survive this one's cancellation.
@@ -96,6 +104,9 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
     const fail = () => {
       if (paging.current?.target === target) paging.current = null;
       drop();
+      // The notice promises the latest: re-arm the follow even if nothing else
+      // moves. A newer target keeps reading, since following re-arms only outside one.
+      if (origin === "inbox") setFollowKey(key => key + 1);
       notice(origin === "inbox" ? MESSAGE_TARGET_MISSING : "Could not locate the fork point.");
     };
     if (!detail.messages.some(message => message.id === messageId)) {
@@ -177,6 +188,7 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
   }, [target, inRuntime, runtimeThreadId, selectedThreadId, detail, content, loadOlderMessages, hasOlderMessages, selectionError, selectionLoading, pageTick]);
   return {
     readingFork: target?.threadId === runtimeThreadId,
+    followKey,
     resumeFollow,
     jump: (threadId: string, messageId: string) => {
       paging.current = null;

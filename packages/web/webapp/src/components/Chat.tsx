@@ -47,7 +47,7 @@ const BOTTOM_TOLERANCE_PX = 1;
 function useConversationBottomFollow(selectedThreadId: string | null) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const { jump, readingFork, resumeFollow } = useForkJump(contentRef, selectedThreadId);
+  const { jump, readingFork, followKey, resumeFollow } = useForkJump(contentRef, selectedThreadId);
   const shouldStickToBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
@@ -127,7 +127,9 @@ function useConversationBottomFollow(selectedThreadId: string | null) {
       resizeObserver?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [selectedThreadId, readingFork, resumeFollow]);
+    // `followKey`: an explicit return to the latest re-arms the follow even
+    // when the conversation and the reading state are unchanged.
+  }, [selectedThreadId, readingFork, resumeFollow, followKey]);
 
   return { viewportRef, contentRef, jump, readingFork };
 }

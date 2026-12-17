@@ -547,6 +547,8 @@ const harborMessage = (index: number): WebMessage => {
 const harborHistory = Array.from({ length: 40 }, (_, index) => harborMessage(index));
 const harborRows = (): InboxItem[] => [
   row("harbor-question", harbor, 1, { kind: "question", preview: "Which berth should the fictional ferry use?", messageId: "harbor-m39", toolCallId: "harbor-ask", awaitingAnswer: true }),
+  // The reply of the turn that asked: the same message as the question, a separate notification.
+  row("harbor-asked", harbor, 1.5, { preview: "Asks: Which berth should the fictional ferry use?", invitesReply: true, messageId: "harbor-m39" }),
   row("harbor-late", harbor, 2, { preview: "Latest fictional harbor reply.", messageId: "harbor-m37" }),
   row("harbor-gone", harbor, 6, { kind: "failure", preview: "Run stopped with an error: fictional.", messageId: "harbor-missing" }),
   row("harbor-answered", harbor, 12, { kind: "question", preview: "Paint the bollards today?", messageId: "harbor-m25", toolCallId: "harbor-ask-old" }),
@@ -585,10 +587,10 @@ describe("Inbox opens the notification's own message", () => {
     rows = [...harborRows(), ...fixtureRows()];
     serveHarbor();
     renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 11 unread" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 12 unread" }));
     // All shows the conversation's several notifications together.
     await userEvent.click(screen.getByRole("button", { name: "All" }));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: /Harbor maintenance log/u })).toHaveLength(6));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /Harbor maintenance log/u })).toHaveLength(7));
     const harborRow = (preview: string) => screen.getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: preview });
 
     // The question still waiting: inside its long message, on the card that asks it.
@@ -600,6 +602,13 @@ describe("Inbox opens the notification's own message", () => {
     expectInView(landed());
     expect(currentRows()).toEqual(["harbor-question"]);
     await capture("inbox-target-question-desktop");
+
+    // The reply that asked it shares that message, yet is its own row: it alone is current now.
+    await userEvent.click(harborRow("Asks: Which berth should the fictional ferry use?"));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m39"));
+    expect(currentRows()).toEqual(["harbor-asked"]);
+    expect(document.querySelectorAll("[data-jump-target]")).toHaveLength(1);
+    await capture("inbox-target-same-message-desktop");
 
     // A reply in the same conversation: its own message, a separate current row.
     await userEvent.click(harborRow("Latest fictional harbor reply."));
@@ -654,6 +663,17 @@ describe("Inbox opens the notification's own message", () => {
     expect(currentRows()).toEqual(["harbor-legacy"]);
     await waitFor(() => expect(atBottom()).toBe(true));
 
+    // Nothing targeted, the operator scrolls up, then opens that row again: the
+    // promised latest is honoured even though no target changes.
+    await frames();
+    viewport().scrollTop = 0;
+    viewport().dispatchEvent(new Event("scroll"));
+    await frames();
+    expect(atBottom()).toBe(false);
+    await userEvent.click(harborRow("A fictional note from before targets."));
+    await waitFor(() => expect(atBottom()).toBe(true));
+    expect(currentRows()).toEqual(["harbor-legacy"]);
+
     // Navigating elsewhere retires the current row; coming back another way does not revive it.
     act(() => currentStore!.selectThread(current.id));
     await waitFor(() => expect(currentRows()).toEqual([]));
@@ -669,10 +689,10 @@ describe("Inbox opens the notification's own message", () => {
     rows = [...harborRows(), ...fixtureRows()];
     serveHarbor();
     renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 11 unread" }));
-    expect(screen.getByRole("button", { name: "Unread 11" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 12 unread" }));
+    expect(screen.getByRole("button", { name: "Unread 12" })).toHaveAttribute("aria-pressed", "true");
     const unreadList = () => screen.getByRole("list", { name: "Unread notifications" });
-    await waitFor(() => expect(within(unreadList()).getAllByRole("button")).toHaveLength(11));
+    await waitFor(() => expect(within(unreadList()).getAllByRole("button")).toHaveLength(12));
     await userEvent.click(within(unreadList()).getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: "An early fictional harbor note." }));
     await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m03"));
     await frames();
@@ -683,6 +703,34 @@ describe("Inbox opens the notification's own message", () => {
     expect(landed()).toHaveAttribute("data-fork-message", "harbor-m03");
   });
 
+  it("opens an archived automation result on an older page", async () => {
+    await page.viewport(1440, 900);
+    seedDevice();
+    const hook = thread("hook-archive", "beta", { title: "Fictional deploy hook", revision: 30, archivedAt: minutesAgo(5), trigger: { kind: "webhook" } });
+    const hookMessage = (index: number): WebMessage => {
+      const at = new Date(Date.UTC(2026, 10, 3, 9, index)).toISOString();
+      return { id: `hook-m${String(index).padStart(2, "0")}`, threadId: hook.id, role: "assistant", status: "complete", attachments: [],
+        createdAt: at, updatedAt: at, parts: [{ type: "text", text: `Fictional deploy result ${index}.\n\nAll fictional checks are green.` }] };
+    };
+    const history = Array.from({ length: 30 }, (_, index) => hookMessage(index));
+    rows = [row("hook-old", hook, 4, { preview: "Fictional deploy result 2.", automation: "webhook", archived: true, messageId: "hook-m02" }), ...fixtureRows()];
+    const fallback = vi.mocked(api.thread).getMockImplementation()!;
+    vi.mocked(api.thread).mockImplementation(async (id, ...rest) => id === hook.id
+      ? { thread: hook, messages: history.slice(15), messagesNextCursor: "hook-older" } : fallback(id, ...rest));
+    vi.mocked(api.messages).mockImplementation(async (id, cursor) => id === hook.id && cursor === "hook-older"
+      ? { messages: history.slice(0, 15) } : { messages: [] });
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 6 unread" }));
+    await userEvent.click(screen.getByRole("button", { name: /Webhook result, Juniper: Fictional deploy hook, archived/u }));
+    await waitFor(() => expect(currentStore?.selectedThreadId).toBe(hook.id));
+    expect(currentStore?.showArchived).toBe(true);
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "hook-m02"));
+    expect(api.messages).toHaveBeenCalledTimes(1);
+    await frames();
+    expectInView(landed());
+    expect(screen.getByText("This conversation is archived.")).toBeVisible();
+  });
+
   it("drops a superseded page walk: the last row opened wins, across agents", async () => {
     await page.viewport(1440, 900);
     seedDevice();
@@ -690,9 +738,9 @@ describe("Inbox opens the notification's own message", () => {
     let release: (() => void) | undefined;
     serveHarbor(() => new Promise((resolve) => { release = () => resolve({ messages: harborHistory.slice(0, 20) }); }));
     renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 11 unread" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 12 unread" }));
     await userEvent.click(screen.getByRole("button", { name: "All" }));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: /Harbor maintenance log/u })).toHaveLength(6));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /Harbor maintenance log/u })).toHaveLength(7));
     await userEvent.click(screen.getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: "An early fictional harbor note." }));
     await waitFor(() => expect(api.messages).toHaveBeenCalled());
     // Before the older page answers, the operator opens another agent's question.
@@ -715,9 +763,9 @@ describe("Inbox opens the notification's own message", () => {
     rows = harborRows();
     serveHarbor();
     renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 6 unread" }));
-    expect(await screen.findByRole("button", { name: "Unread 6" })).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() => expect(within(screen.getByRole("list", { name: "Unread notifications" })).getAllByRole("button")).toHaveLength(6));
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 7 unread" }));
+    expect(await screen.findByRole("button", { name: "Unread 7" })).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Unread notifications" })).getAllByRole("button")).toHaveLength(7));
     await capture("inbox-unread-phone");
     await userEvent.click(screen.getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: "Which berth should the fictional ferry use?" }));
     await waitFor(() => expect(window.history.state?.monoAgentMobileNavigation?.surface).toBe("conversation"));

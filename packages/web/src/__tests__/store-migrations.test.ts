@@ -842,6 +842,12 @@ describe("inbox message target migration", () => {
       ]);
       db.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(call("call-proved", "ask-proved"), asked.assistantMessageId);
       db.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(call("call-unproved", "ask-something-else"), unproved.assistantMessageId);
+      // A receipt is stamped from its own clock read, before the row it records:
+      // a few milliseconds apart within one transaction. Only the digest matters.
+      db.prepare(`UPDATE notification_deliveries SET completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', completed_at, '-0.004 seconds')
+        WHERE delivery_key = 'fictional-hook'`).run();
+      expect(db.prepare(`SELECT d.completed_at < e.created_at AS earlier FROM notification_deliveries d, push_events e
+        WHERE d.delivery_key = 'fictional-hook' AND e.logical_key LIKE 'web-new:%'`).get()).toEqual({ earlier: 1 });
     } finally { db.close(); }
 
     const upgraded = await WebStore.open({ stateDir, clock: () => now });

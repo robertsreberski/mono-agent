@@ -149,7 +149,7 @@ export function notificationPushLogicalKey(sourceId: string, deliveryKey: string
  * The AskUser interaction id a stored tool call records, wherever the runtime
  * nested it in its canonical result. Depth-bounded; never guessed.
  */
-function storedAskInteractionId(value: unknown, depth = 0): string | undefined {
+export function storedAskInteractionId(value: unknown, depth = 0): string | undefined {
   if (depth > 6 || value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   if (typeof record.interactionId === "string" && record.interactionId.trim().length > 0) return record.interactionId;
@@ -190,23 +190,29 @@ function backfillInboxTargets(database: DatabaseSync): void {
     WHERE id = ? AND message_id IS NULL
       AND EXISTS (SELECT 1 FROM messages m WHERE m.id = ? AND m.thread_id = push_events.thread_id)`);
 
-  const automations = database.prepare(`SELECT id, logical_key, thread_id, created_at FROM push_events
+  const automations = database.prepare(`SELECT id, logical_key, thread_id FROM push_events
     WHERE message_id IS NULL AND thread_id IS NOT NULL AND kind = 'response.ready' AND logical_key LIKE 'web-new:%'`)
-    .all() as Array<{ id: string; logical_key: string; thread_id: string; created_at: string }>;
-  const byThread = new Map<string, Map<string, { id: string; created_at: string }>>();
+    .all() as Array<{ id: string; logical_key: string; thread_id: string }>;
+  const byThread = new Map<string, Map<string, string>>();
   for (const row of automations) {
-    const keys = byThread.get(row.thread_id) ?? new Map<string, { id: string; created_at: string }>();
-    keys.set(row.logical_key, row);
+    const keys = byThread.get(row.thread_id) ?? new Map<string, string>();
+    keys.set(row.logical_key, row.id);
     byThread.set(row.thread_id, keys);
   }
-  // A receipt completes in the same transaction that records its row.
+  // The conversation's completed receipts through its partial thread index,
+  // streamed rather than collected, stopping once every row is matched. Only
+  // the key digest decides: a receipt is stamped before its row in the same
+  // transaction, so no time bound is a proof (and one would miss rows).
   const receipts = database.prepare(`SELECT source_id, delivery_key, message_id FROM notification_deliveries
-    WHERE thread_id = ? AND completed_at IS NOT NULL AND completed_at >= ? AND message_id IS NOT NULL`);
+    WHERE thread_id = ? AND completed_at IS NOT NULL AND message_id IS NOT NULL`);
   for (const [threadId, keys] of byThread) {
-    const oldest = [...keys.values()].reduce((min, row) => row.created_at < min ? row.created_at : min, "\uffff");
-    for (const receipt of receipts.all(threadId, oldest) as Array<{ source_id: string; delivery_key: string; message_id: string }>) {
-      const event = keys.get(notificationPushLogicalKey(receipt.source_id, receipt.delivery_key));
-      if (event !== undefined) setTarget.run(receipt.message_id, null, event.id, receipt.message_id);
+    for (const receipt of receipts.iterate(threadId) as Iterable<{ source_id: string; delivery_key: string; message_id: string }>) {
+      const key = notificationPushLogicalKey(receipt.source_id, receipt.delivery_key);
+      const eventId = keys.get(key);
+      if (eventId === undefined) continue;
+      setTarget.run(receipt.message_id, null, eventId, receipt.message_id);
+      keys.delete(key);
+      if (keys.size === 0) break;
     }
   }
 

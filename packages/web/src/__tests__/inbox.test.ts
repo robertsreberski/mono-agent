@@ -494,6 +494,64 @@ describe("Inbox message targets", () => {
   });
 });
 
+describe("Inbox question targets from durable AskUser completion", () => {
+  it("links a poll-first row to the call that recorded its interaction, without a new event or delivery", async () => {
+    let now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      subscribe(store, "laptop");
+      const thread = store.createThread("agent-one");
+      const other = store.createThread("agent-one");
+      const record = (threadId: string, interactionId: string) => store.recordAskNotification({
+        interactionId, threadId, sourceId: "agent-one", title: "❓ Trip", body: "Needs your answer: Which day?",
+        preview: "Which day?", questionIndex: 0, expiresAt: "2026-08-14T08:00:00.000Z",
+      });
+      // A console poll saw the question before any watch: no call to point at yet.
+      record(thread.id, "ask-quick");
+      record(other.id, "ask-elsewhere");
+      // Answered at once: the delivery is retired.
+      store.staleWebPushEvent("ask:ask-quick", "answered");
+      const deliveries = () => count(store, "SELECT COUNT(*) AS count FROM push_deliveries");
+      const stale = () => count(store, "SELECT COUNT(*) AS count FROM push_deliveries WHERE status = 'stale'");
+      const [beforeDeliveries, beforeStale, beforeEvents] = [deliveries(), stale(), count(store, "SELECT COUNT(*) AS count FROM push_events")];
+      expect(beforeStale).toBeGreaterThan(0);
+
+      now = new Date("2026-08-13T08:00:01.000Z");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Plan", attachmentIds: [] });
+      store.applyStreamFrames(turn.turnId, [
+        // Free text naming an interaction proves nothing.
+        { kind: "append", delta: "Asked about ask-elsewhere and ask-quick." },
+        { kind: "event", event: { type: "tool_call_started", id: "call-text", name: "mcp__interaction__AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-text", name: "mcp__interaction__AskUser", content: "interactionId ask-quick" } },
+        { kind: "event", event: { type: "tool_call_started", id: "call-quick", name: "mcp__interaction__AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-quick", name: "mcp__interaction__AskUser",
+          content: "Answered.", structuredContent: { ok: true, interactionId: "ask-quick", answered: true } } },
+        // Another conversation's interaction recorded here is not that row's call.
+        { kind: "event", event: { type: "tool_call_started", id: "call-foreign", name: "mcp__interaction__AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-foreign", name: "mcp__interaction__AskUser",
+          content: "Answered.", structuredContent: { ok: true, interactionId: "ask-elsewhere", answered: true } } },
+      ] as never);
+      const byId = (threadId: string) => store.listInbox().items.find((item) => item.threadId === threadId)!;
+      expect(byId(thread.id)).toMatchObject({ messageId: turn.assistantMessageId, toolCallId: "call-quick" });
+      expect(byId(other.id)).not.toHaveProperty("messageId");
+      expect([deliveries(), stale(), count(store, "SELECT COUNT(*) AS count FROM push_events")]).toEqual([beforeDeliveries, beforeStale, beforeEvents]);
+
+      // A recorded target is never moved by a later completion naming the same interaction.
+      now = new Date("2026-08-13T08:00:02.000Z");
+      store.completeTurn(turn.turnId, "Booked.");
+      const later = store.beginTurn({ threadId: thread.id, text: "Again", attachmentIds: [] });
+      store.applyStreamFrames(later.turnId, [
+        { kind: "event", event: { type: "tool_call_started", id: "call-again", name: "AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-again", name: "AskUser",
+          structuredContent: { interactionId: "ask-quick", answered: true } } },
+      ] as never);
+      store.completeTurn(later.turnId, "Done.");
+      expect(store.listInbox().items.find((item) => item.kind === "question" && item.threadId === thread.id))
+        .toMatchObject({ messageId: turn.assistantMessageId, toolCallId: "call-quick" });
+    } finally { store.close(); }
+  });
+});
+
 describe("Inbox service", () => {
   it("projects a pending question only while it is awaiting an answer and announces changes", async () => {
     const base = await temporaryRoot();
@@ -605,6 +663,66 @@ describe("Inbox service questions", () => {
       expect(service.inbox().items).toHaveLength(1);
       expect(JSON.stringify(service.inbox())).not.toContain("private framing");
     } finally {
+      await service.stop();
+    }
+  });
+});
+
+describe("Inbox service question provenance", () => {
+  it("never binds a late poll answer to whichever call is being watched", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const snapshot = (interactionId: string) => ({
+      interactionId, message: "private framing",
+      questions: [{ id: "q1", header: "Ferry", question: "Take the early ferry?", options: [{ id: "yes", label: "Yes" }], multiSelect: false }],
+      answers: [], activeQuestionIndex: 0, status: "pending", createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    let hold: ((ask: Record<string, unknown>) => void) | undefined;
+    let armed = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const fallback = operatorFetch({
+      supportsAskUser: true,
+      turns: () => new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+          controller.enqueue(new TextEncoder().encode(`${JSON.stringify({
+            kind: "event", event: { type: "tool_call_started", id: "call-b", name: "mcp__mono-agent-interaction__AskUser" },
+          })}\n`));
+        },
+      }),
+    });
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).endsWith("/ask")) return fallback(url, init);
+      if (!armed) return Response.json({ ask: null });
+      armed = false;
+      return Response.json({ ask: await new Promise<Record<string, unknown>>((resolve) => { hold = resolve; }) });
+    }) as typeof fetch;
+    const service = await WebService.create({
+      stateDir: join(base, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+      discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl,
+    });
+    try {
+      await service.refreshAgents();
+      const thread = service.createThread("agent-one");
+      await service.startTurn(thread.id, { text: "Plan the trip" });
+      // Call B is being watched; its question has not appeared yet.
+      await waitFor(() => service.store.activeTurn(thread.id) !== undefined && hold === undefined);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      // A console poll goes out and answers late, about another interaction.
+      armed = true;
+      let settled = false;
+      const poll = service.pendingAsk(thread.id).finally(() => { settled = true; });
+      await waitFor(() => hold !== undefined);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(settled).toBe(false);
+      hold!(snapshot("ask-a"));
+      await poll;
+      const row = service.inbox().items.find((item) => item.kind === "question")!;
+      expect(row).toBeDefined();
+      expect(row).not.toHaveProperty("messageId");
+      expect(row).not.toHaveProperty("toolCallId");
+    } finally {
+      streamController?.close();
       await service.stop();
     }
   });
