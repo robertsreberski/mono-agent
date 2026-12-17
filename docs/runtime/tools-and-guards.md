@@ -465,8 +465,8 @@ unpublished result or recovery. Don't send a handoff for a same-source call.
 
 Supply a plain, nonblank task (`message`, at most 4,096 UTF-8 bytes) and
 all three lists. Each holds up to eight single-line items of at most 512
-UTF-8 bytes each. `remaining` needs at least one. The serialized `handoff`
-is limited to 8,192 bytes. Its stamp is checked locally, not transferred.
+UTF-8 bytes each. `remaining` needs at least one. The serialized `message` and
+`handoff` together are limited to 8,192 bytes. Its stamp is checked locally, not transferred.
 The recipient sees an explicitly unverified parent summary with source,
 alias and logical turn. Never include secrets, private paths, transcripts
 or raw tools. The structural checks cannot recognize all sensitive text.

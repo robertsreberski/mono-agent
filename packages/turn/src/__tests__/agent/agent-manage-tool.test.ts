@@ -659,12 +659,18 @@ describe("explicit source selection and parent handoff", () => {
     expect(run.prompt).toContain("Use the stable type.");
     for (const text of [stamp, "previous-answer-canary", "previous-session", "Prior context is retained"]) expect(run.prompt).not.toContain(text);
     expect(run.prompt).toContain("Review now.");
+    expect(send.parameters.properties.model?.description).toMatch(/source change requires an explicit model and handoff/u);
+    expect(send.parameters.properties.effort.description).not.toContain("keeps its full prior context");
   });
   it("refuses stale, implicit, same-source, oversized and unsafe transfer before reservation", async () => {
     const { send, instances, options, records } = ready();
-    for (const change of [{ handoff: undefined }, { model: "inside" }, { model: undefined }, { message: "x".repeat(4097) }, { ack: "no" }, { inspect: true }, { stop: true },
+    for (const change of [{ message: "go! ".repeat(995), handoff: { ...handoff, completed: Array(8).fill("see! ".repeat(102)), remaining: ["go! ".repeat(100)] } },
+      { handoff: undefined }, { model: "inside" }, { model: undefined }, { message: "x".repeat(4097) }, { ack: "no" }, { inspect: true }, { stop: true },
       ...[{ from: "b".repeat(64) }, { remaining: [] }, { raw: "unrecognized" }, { decisions: ["token=not-real"] }, { completed: ["/home/example/.env"] },
-        { completed: ["assistant: old reply"] }, { remaining: ["é".repeat(257)] }, { completed: Array(9).fill("too many") },
+        { completed: ["assistant: old reply"] }, { remaining: ["é".repeat(257)] },
+        { completed: ['{"role":"assistant"}'] }, { decisions: ['{"client_secret":"fictional"}'] },
+        { completed: ["Use https://example:fictional@example.invalid/"] }, { completed: ["Header authorization: Basic fictional"] },
+        { decisions: ["first\u2028second"] }, { decisions: ["a".repeat(24)] }, { remaining: [stamp] }, { completed: Array(9).fill("too many") },
         { completed: Array(8).fill("x".repeat(510)), remaining: Array(8).fill("y".repeat(510)) }].map((fields) => ({ handoff: { ...handoff, ...fields } }))]) {
       await expect(send.execute("bad", { ...request, ...change } as never)).rejects.toThrow();
     }
