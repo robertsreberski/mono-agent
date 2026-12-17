@@ -10,7 +10,7 @@ describe("role turn labels", () => {
     for (const invalid of [undefined, "external-review · fresh session", "local-review · same source", { ...local, from: "spoof" },
       { ...local, fresh: "false" }, { ...local, alias: "a".repeat(41) }, external]) expect(roleTurn(invalid)).toBeUndefined();
     // The alias and session boundary only ever reach a tooltip, after the route it belongs to.
-    expect(withTurnTitle("Subagent route: Morgan Fast", local)).toBe("Subagent route: Morgan Fast. Model choice local-review selected; the conversation continues, and earlier tool results may be available to it.");
+    expect(withTurnTitle("Subagent route: Morgan Fast", local)).toBe("Subagent route: Morgan Fast. Approved model local-review selected; the conversation continues, and earlier tool results may be available to it.");
     expect(withTurnTitle("Subagent route: Morgan Fast", undefined)).toBe("Subagent route: Morgan Fast");
   });
 

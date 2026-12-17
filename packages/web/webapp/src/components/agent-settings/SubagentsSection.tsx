@@ -87,8 +87,8 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const profilesReadable = definitions !== undefined && !definitions.unavailable && (definitions.saved.state === "value" || definitions.saved.state === "unset");
   // Profiles, shared settings, model choices and activation depend on each
   // other. When one of them can't be read, edits to the others would be blind.
-  const blind = !profilesReadable ? "The saved profiles can’t be read here, so shared settings, model choices and activation that depend on them are locked. Edit them in the agent folder."
-    : helpersOffered && helpers === undefined ? "Shared profile settings couldn’t be read, so profiles, model choices and activation are locked until they are. Refresh to try again." : undefined;
+  const blind = !profilesReadable ? "The saved profiles can’t be read here, so shared settings, approved models and activation that depend on them are locked. Edit them in the agent folder."
+    : helpersOffered && helpers === undefined ? "Shared profile settings couldn’t be read, so profiles, approved models and activation are locked until they are. Refresh to try again." : undefined;
   const profilesLocked = locked || blind !== undefined;
   const shared = sharedDefaults(r);
   const available = availability(r, background, label);
@@ -146,8 +146,8 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   // Saved model choices can be unset or read; anything else (too many to edit here, or unreadable) is not "none":
   // edits that depend on them (a profile's model, pin or Antigravity models, the shared model) stay locked.
   const choicesUnreadable = modelsProjection !== undefined && (modelsProjection.unavailable !== undefined || (modelsProjection.saved.state !== "value" && modelsProjection.saved.state !== "unset"))
-    ? modelsProjection.saved.state === "oversized" ? `${modelsProjection.saved.count} saved model choices exceed what the console edits, so model choices and the models of profiles stay as saved. Edit them in the agent folder.`
-      : "Saved model choices can’t be read here, so model choices and the models of profiles stay as saved. Edit them in the agent folder." : undefined;
+    ? modelsProjection.saved.state === "oversized" ? `${modelsProjection.saved.count} approved models exceed what the console edits, so they and the models of profiles stay as saved. Edit them in the agent folder.`
+      : "Approved models can’t be read here, so they and the models of profiles stay as saved. Edit them in the agent folder." : undefined;
   const choices = (() => { const raw = r.saved("subagents.models"); const draft = editor.expanded["subagents.models"];
     const base = Array.isArray(raw) ? raw as readonly SettingsV2Row[] : [];
     return draft?.kind === "rows" ? draft.rows.map((row) => ({ handle: row.handle, cells: { ...base.find(({ handle }) => handle === row.handle)?.cells, ...row.cells } }))
@@ -168,13 +168,13 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const allModels = delegation.subagentAllModels === true && delegation.antigravity === true;
   const followers = allModels ? choiceFollowers(profiles, roleChoices) : new Map<string, readonly string[]>();
   const following = allModels ? profiles.filter((profile) => profile.role?.all === true) : [];
-  const joiners = { native: following.map(({ name }) => name || "New profile"), agy: following.filter((profile) => profile.role?.shared === true).map(({ name }) => name || "New profile") };
+  const joiners = following.map(({ name }) => name || "New profile");
   // A new profile allows every approved model where the agent offers it and native choices can be read: its default is
   // the shared model when that is a native choice, else asked for (never the list's first). Without a native choice it
   // runs the shared or the agent's own model, and points to Model choices.
-  const nativeChoiceNames = roleChoices.filter(({ source }) => source === "native").map(({ name }) => name);
-  const newProfileCells: Record<string, SettingsV2Scalar> = allModels && choicesUnreadable === undefined && nativeChoiceNames.length > 0
-    ? { model: CHOICES_ROUTE, modelChoices: ALL_CHOICES, ...(shared.model !== undefined && nativeChoiceNames.includes(shared.model) ? { defaultModel: shared.model } : {}) } : {};
+  const approvedNames = roleChoices.map(({ name }) => name);
+  const newProfileCells: Record<string, SettingsV2Scalar> = allModels && choicesUnreadable === undefined && approvedNames.length > 0
+    ? { model: CHOICES_ROUTE, modelChoices: ALL_CHOICES, ...(shared.model !== undefined && approvedNames.includes(shared.model) ? { defaultModel: shared.model } : {}) } : {};
   /**
    * Model choices changed in the draft can give a profile that follows every choice a source it didn't have, or take one
    * away, without the profile being edited. Its set-aside settings for that source come back (or are set aside) in the
@@ -201,7 +201,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
     <span className="sr-only" role="status">{announcement}</span>
     <AgentSettingsNotices editor={editor} catalog={catalog} />
     {!helpersOffered && <p className="settings-notice">This version of {label} doesn’t offer shared profile settings or background work to the console. They stay read-only here; update the agent to change them.</p>}
-    {helpersFailed && <div className="settings-notice" role="alert"><strong>Shared profile settings couldn’t be read.</strong> Profiles, model choices and activation are locked so they aren’t changed without them.
+    {helpersFailed && <div className="settings-notice" role="alert"><strong>Shared profile settings couldn’t be read.</strong> Profiles, approved models and activation are locked so they aren’t changed without them.
       <button type="button" className="settings-button" disabled={editor.loading} onClick={editor.refresh}>Retry</button></div>}
     <Summary cap={cap} available={available} label={label} r={r} background={background} editor={editor} locked={locked} activationLocked={blind !== undefined || available.tools === "unknown"} />
     <section className="sa-profiles" aria-labelledby={`${id}-profiles`}>
@@ -239,7 +239,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       <SharedSettings r={r} editor={editor} catalog={catalog} label={label} choices={choiceNames} profiles={profiles} modelLocked={choicesUnreadable !== undefined}
         locked={locked || !helpersOffered || helpers === undefined || !profilesReadable} reason={!helpersOffered ? `Update ${label} to change shared profile settings here.` : blind} />
     </More>
-    <More title="Model choices" count={choicesUnreadable !== undefined ? "Not shown" : choices.length ? plural(choices.length, "choice") : "None"} summaryId="subagents-models">
+    <More title="Approved models" count={choicesUnreadable !== undefined ? "Not shown" : choices.length ? plural(choices.length, "model") : "None"} summaryId="subagents-models">
       <ModelChoices editor={editor} catalog={catalog} label={label} rows={choices} usage={usage} followers={followers} allModels={allModels} joiners={joiners} onRows={reconcilePools} antigravityOffered={delegation.antigravity === true} mobile={mobile}
         reserved={["general-purpose", ANTIGRAVITY_ROUTE, ...profiles.map(({ name }) => name).filter(Boolean)]} implicit={implicit}
         discover={() => api.antigravityModelsV2(agent.sourceId, delegation.process)} scope={`${agent.sourceId}\n${delegation.process.pid}\n${delegation.process.startedAt}`} process={delegation.process}
@@ -271,12 +271,12 @@ function ProfileRow({ profile, catalog, label, roleChoices, choicesKnown, allMod
   const role = profile.role;
   // Without readable model choices, where a role's turns run is unknown: never "Native", and its saved sharing and mode stay in view.
   // Following every choice, its sources are every native choice, and Antigravity ones only while it includes them.
-  const roleSources = role === undefined || !choicesKnown ? undefined : role.all ? { native: roleChoices.some((choice) => choice.source === "native"), agy: role.shared && roleChoices.some((choice) => choice.source === "agy") }
+  const roleSources = role === undefined || !choicesKnown ? undefined : role.all ? { native: roleChoices.some((choice) => choice.source === "native"), agy: roleChoices.some((choice) => choice.source === "agy") }
     : { native: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "native")),
       agy: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "agy")) };
   const roleModels = role === undefined ? "" : role.all ? `All models${role.default ? ` · ${role.default}` : ""}`
     : `${plural(role.choices.length, "model")}${role.default ? ` · ${role.default}` : role.choices.length === 1 ? ` · ${role.choices[0]}` : ""}`;
-  const roleTitle = role === undefined ? undefined : role.all ? "Every approved model choice it may use, now and later" : `Picks among ${role.choices.join(", ")}`;
+  const roleTitle = role === undefined ? undefined : role.all ? "Every approved model, now and later" : `Picks among ${role.choices.join(", ")}`;
   const model = profile.model.value;
   const instructions = profile.instructions;
   // Facts name only what this profile sets itself; shared values are the norm.
@@ -286,12 +286,12 @@ function ProfileRow({ profile, catalog, label, roleChoices, choicesKnown, allMod
     <span className="sa-profile-facts">
       {role && !roleSources ? <>
         <span className="sa-fact is-own" title={roleTitle}><Icon name="agent" size={12} />{roleModels}</span>
-        <span className="sa-fact" title="Model choices can’t be read here">Sources not known</span>
-        {(role.shared || profile.cells.antigravityMode !== undefined) && <span className={`sa-fact${role.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[role.mode] ?? role.mode}{role.shared ? " · shared with Antigravity" : " · not shared"}</span>}
+        <span className="sa-fact" title="Approved models can’t be read here">Sources not known</span>
+        {(role.shared || role.all || profile.cells.antigravityMode !== undefined) && <span className={`sa-fact${role.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[role.mode] ?? role.mode}{role.shared || role.all ? " · shared with Antigravity" : " · not shared"}</span>}
       </> : role && roleSources ? <>
         <span className={`sa-fact${role.all ? "" : " is-own"}`} title={roleTitle}><Icon name="agent" size={12} />{roleModels}</span>
         <span className="sa-fact" title="Where its turns run">{roleSources.native && roleSources.agy ? "Native + Antigravity" : roleSources.agy ? "Antigravity" : "Native"}</span>
-        {roleSources.agy && <span className={`sa-fact${role.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[role.mode] ?? role.mode}{role.shared ? "" : " · not shared"}</span>}
+        {roleSources.agy && <span className={`sa-fact${role.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[role.mode] ?? role.mode}{role.shared || role.all ? "" : " · not shared"}</span>}
         {roleSources.native && <span className={`sa-fact${profile.tools.source === "own" ? " is-own" : ""}`} title="Native tools"><Icon name="settings" size={12} />{plural(profile.tools.usable, "tool")}{profile.tools.source === "read-only" ? " · read-only" : ""}</span>}
       </> : profile.antigravity ? <>
         <span className="sa-fact is-own" title="Runs in Antigravity"><Icon name="agent" size={12} />Antigravity{profile.antigravity.model ? ` · ${profile.antigravity.model}`
@@ -537,7 +537,7 @@ function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, 
       <Select id="sa-shared-model" disabled={locked || modelLocked} value={typeof model === "string" ? model.includes(":") ? "model" : `choice:${model}` : ""} onChange={(event) => {
         const next = event.currentTarget.value;
         if (next === "") setModel(undefined); else if (next.startsWith("choice:")) setModel(next.slice(7));
-      }}><option value="">{label}’s model</option>{choices.map((name) => <option key={name} value={`choice:${name}`}>Choice · {name}</option>)}{typeof model === "string" && model.includes(":") && <option value="model">Specific model</option>}</Select>
+      }}><option value="">{label}’s model</option>{choices.map((name) => <option key={name} value={`choice:${name}`}>Approved · {name}</option>)}{typeof model === "string" && model.includes(":") && <option value="model">Specific model</option>}</Select>
       <RoutePicker catalog={catalog} used={new Map()} label="Shared specific model" disabled={locked || modelLocked} empty="Pick a specific model" route={typeof model === "string" && model.includes(":") ? { model } : undefined} onModel={(next) => setModel(next)} />
       <p className="settings-row-note">Used by {plural(using("model"), "profile")}.</p></div>
       <div className="cap-v2-aside">{r.dirty(DEFAULT_FIELDS.model) && <button type="button" className="cap-revert" disabled={locked || modelLocked} onClick={revertModel}>Revert</button>}</div></div>
@@ -570,14 +570,14 @@ function roleChoicesOf(choices: readonly ChoiceRow[]): RoleChoice[] {
 type ImplicitDefaults = { readonly sole: string; readonly profiles: readonly string[]; readonly keep: (choice: string) => void };
 const CHOICE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/u;
 
-function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map(), allModels = false, joiners = { native: [], agy: [] }, onRows, locked, reason, antigravityOffered = false, discover, scope = "", process, mobile, reserved, implicit }: { readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
+function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map(), allModels = false, joiners = [], onRows, locked, reason, antigravityOffered = false, discover, scope = "", process, mobile, reserved, implicit }: { readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
   readonly rows: readonly ChoiceRow[]; readonly usage: ReadonlyMap<string, readonly string[]>; readonly locked: boolean; readonly reason: string | undefined;
   /** Profiles offered each choice because they allow all approved models: an impact of changes, never a reason to keep one. */
   readonly followers?: ReadonlyMap<string, readonly string[]>;
   /** The agent offers "Allow all approved models". */
   readonly allModels?: boolean;
   /** Profiles that would be offered a newly added choice of each source. */
-  readonly joiners?: { readonly native: readonly string[]; readonly agy: readonly string[] };
+  readonly joiners?: readonly string[];
   /** The choices as this edit leaves them (saved cells with the draft's), so profiles that follow every choice keep up. */
   readonly onRows?: (rows: readonly ChoiceRow[]) => void;
   /** The agent offers Antigravity models to this console. */
@@ -626,10 +626,10 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
   const takenBy = (model: AntigravityListedModel, except: number) => {
     const wanted = [model.model, ...Object.values(model.efforts ?? {})];
     const row = rows.findIndex((entry, i) => i !== except && isAntigravityChoice(entry.cells) && ids(entry.cells).some((exact) => wanted.includes(exact)));
-    return row < 0 ? undefined : isSaved(rows[row]!) ? "Already a choice" : "Added · not saved";
+    return row < 0 ? undefined : isSaved(rows[row]!) ? "Already approved" : "Added · not saved";
   };
   const usedNative = (except: number) => new Map(rows.flatMap(({ cells }, i) => i !== except && !isAntigravityChoice(cells) && typeof cells.model === "string"
-    ? [[canonicalRef(cells.model), `a choice${typeof cells.name === "string" ? ` (${cells.name})` : ""}`] as const] : []));
+    ? [[canonicalRef(cells.model), `approved${typeof cells.name === "string" ? ` as ${cells.name}` : ""}`] as const] : []));
   const agyCells = (model: AntigravityListedModel) => ({ model: ANTIGRAVITY_ROUTE, context1M: null, antigravityModel: model.model,
     antigravityEfforts: model.efforts === undefined ? null : antigravityEffortCells(model.efforts), label: model.label ?? null });
   const nativeCells = (model: string) => ({ model, antigravityModel: null, antigravityEfforts: null, label: null });
@@ -641,15 +641,15 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
   const names = rows.flatMap(({ cells }) => typeof cells.name === "string" ? [cells.name] : []);
   return <div className="sa-models" id="subagent-setting-subagents.models">
     {reason && <p className="settings-notice">{reason}</p>}
-    <p className="settings-row-note">Short names for the models subagents may use, native or in Antigravity. {label} is offered choices by name; the order here is only the file’s order. {allModels
-      ? "Profiles that allow all approved models get the native ones you add here, now and later, and Antigravity ones only where you included them; a profile can instead tick exactly the ones it may use. Each sets its own default model and effort."
-      : "Each profile ticks exactly the choices it may use and sets its own default model and effort."}</p>
+    <p className="settings-row-note">The models subagents may use, native or in Antigravity, each with a short alias {label} is offered. The order here is only the file’s order. {allModels
+      ? "Profiles that allow all approved models get every one, including ones you add later; a profile can instead tick exactly the ones it may use. Each sets its own default model and effort."
+      : "Each profile ticks exactly the ones it may use and sets its own default model and effort."}</p>
     <ol className="sa-model-list">{rows.map((row, index) => {
       const name = String(row.cells.name ?? "");
       const users = usage.get(name) ?? [];
       // Profiles following every choice that don't depend on this one: they gain or lose it, nothing blocks.
       const offered = (followers.get(name) ?? []).filter((profile) => !users.some((user) => user === profile || user.startsWith(`${profile}’s `)));
-      const display = name || "new choice";
+      const display = name || "new approved model";
       const agy = kinds[index]!;
       const fresh = !isSaved(row);
       const model = typeof row.cells.antigravityModel === "string" ? row.cells.antigravityModel : "";
@@ -684,9 +684,9 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
         </span>
       </li>;
     })}</ol>
-    {rows.length === 0 && reason === undefined && <p className="settings-row-note">No model choices. Subagents use {label}’s model unless a profile names one.</p>}
+    {rows.length === 0 && reason === undefined && <p className="settings-row-note">No approved models. Subagents use {label}’s model unless a profile names one.</p>}
     <button ref={addButton} type="button" className="settings-button is-ghost cap-drawn sa-add-choice" disabled={locked || rows.length >= SETTINGS_V2_MAX_ROWS}
-      title={rows.length >= SETTINGS_V2_MAX_ROWS ? `At most ${SETTINGS_V2_MAX_ROWS} model choices.` : undefined} onClick={() => setAdding(true)}><Icon name="new" size={14} />Add model choice</button>
+      title={rows.length >= SETTINGS_V2_MAX_ROWS ? `At most ${SETTINGS_V2_MAX_ROWS} approved models.` : undefined} onClick={() => setAdding(true)}><Icon name="new" size={14} />Add approved model</button>
     <span className="sr-only" role="status">{announcement}</span>
     {adding && <AddModelChoice catalog={catalog} mobile={mobile} label={label} names={[...names, ...reserved]} usedNative={usedNative(-1)} joiners={joiners}
       agy={antigravityOffered ? { ...agyPicker, taken: (entry) => takenBy(entry, -1), ...(cliFull ? { full: cliFull } : {}) } : undefined}
@@ -716,7 +716,7 @@ function suggestAlias(model: string, taken: readonly string[]): string {
  */
 function AddModelChoice({ catalog, mobile, label, names, usedNative, joiners, agy, implicit, firstAgy, onCancel, onAdd }: {
   readonly catalog: SettingsCatalog; readonly mobile: boolean; readonly label: string; readonly names: readonly string[]; readonly usedNative: ReadonlyMap<string, string>;
-  readonly joiners: { readonly native: readonly string[]; readonly agy: readonly string[] };
+  readonly joiners: readonly string[];
   readonly agy: { readonly listing: AgyListing; readonly loading?: boolean; readonly list?: () => void; readonly ensure?: (owner: object) => void; readonly release?: (owner: object) => void;
     readonly taken: (model: AntigravityListedModel) => string | undefined; readonly full?: string } | undefined;
   readonly implicit: ImplicitDefaults | undefined; readonly firstAgy: boolean;
@@ -732,7 +732,7 @@ function AddModelChoice({ catalog, mobile, label, names, usedNative, joiners, ag
   const picked = value.source === "agy" ? value.id !== "" : value.model !== undefined;
   const pick = (next: ChoiceValue, model: string) => { setValue(next); if (!aliasEdited || alias === "") { setAlias(suggestAlias(model, names)); setAliasEdited(false); } };
   const problem = alias === "" ? "Enter an alias." : !CHOICE_NAME.test(alias) ? "Use lowercase letters, digits and hyphens, up to 40 characters."
-    : names.includes(alias) ? "Another model choice, profile or route already uses this name." : undefined;
+    : names.includes(alias) ? "Another approved model, profile or route already uses this name." : undefined;
   const agyPick = value.source === "agy" && value.id !== "";
   const submit = () => {
     if (!picked || problem !== undefined) return;
@@ -744,10 +744,10 @@ function AddModelChoice({ catalog, mobile, label, names, usedNative, joiners, ag
       <Dialog.Backdrop className="cap-review-backdrop" />
       <Dialog.Popup className={`settings-surface cap-editor sa-sheet sa-add-sheet${mobile ? " is-page" : ""}`} initialFocus={title} aria-describedby={`${id}-desc`}>
         <header className="sa-sheet-head">
-          {mobile && <button type="button" className="project-back sa-sheet-back" aria-label="Cancel adding a model choice" onClick={onCancel}><Icon name="chevron-left" size={18} /></button>}
-          <div><Dialog.Title ref={title} tabIndex={-1}>Add model choice</Dialog.Title>
+          {mobile && <button type="button" className="project-back sa-sheet-back" aria-label="Cancel adding an approved model" onClick={onCancel}><Icon name="chevron-left" size={18} /></button>}
+          <div><Dialog.Title ref={title} tabIndex={-1}>Add approved model</Dialog.Title>
             <Dialog.Description id={`${id}-desc`}>Joins your unsaved changes; save through Review</Dialog.Description></div>
-          {!mobile && <button type="button" className="icon-button" aria-label="Cancel adding a model choice" onClick={onCancel}><Icon name="close" size={16} /></button>}
+          {!mobile && <button type="button" className="icon-button" aria-label="Cancel adding an approved model" onClick={onCancel}><Icon name="close" size={16} /></button>}
         </header>
         <form className="cap-v2 sa-sheet-body" onSubmit={(event) => { event.preventDefault(); submit(); }}>
           <div className="sa-sheet-group">
@@ -757,8 +757,8 @@ function AddModelChoice({ catalog, mobile, label, names, usedNative, joiners, ag
                 onNative={(model) => { setEfforts(undefined); pick({ source: "native", model }, model); }}
                 onAgy={(model) => { setEfforts(model.efforts); pick({ source: "agy", id: model.model, ...(model.label === undefined ? {} : { label: model.label }) }, model.model); }} />
               <p id={`${id}-model-note`} className="settings-row-note">{!picked ? `Choose Native or Antigravity inside the picker${agy === undefined ? "" : "; choosing Antigravity lists its models"}.`
-                : value.source === "agy" ? `Runs in Antigravity${value.label !== undefined ? ` as ${value.id}` : ""}. A profile that ticks it shares that work with Google.${joiners.agy.length ? ` ${joiners.agy.join(", ")} ${joiners.agy.length === 1 ? "includes" : "include"} Antigravity models, so ${joiners.agy.length === 1 ? "it" : "they"} can use it once saved.` : ""}`
-                : `A native model.${joiners.native.length ? ` ${joiners.native.join(", ")} ${joiners.native.length === 1 ? "allows" : "allow"} all approved models, so ${joiners.native.length === 1 ? "it" : "they"} can use it once saved.` : ""}`}</p></div></div>
+                : value.source === "agy" ? `Runs in Antigravity${value.label !== undefined ? ` as ${value.id}` : ""}: profiles that use it share that work with Google.` : `A native model.`}
+                {picked && joiners.length > 0 ? ` ${joiners.join(", ")} ${joiners.length === 1 ? "allows" : "allow"} all approved models, so ${joiners.length === 1 ? "it" : "they"} can use it once saved.` : ""}</p></div></div>
             <div className="sa-sheet-field"><label htmlFor={`${id}-alias`}>Alias</label><div>
               <Text id={`${id}-alias`} maxLength={40} value={alias} placeholder="alias" aria-invalid={picked && problem !== undefined} aria-describedby={`${id}-alias-note`}
                 onChange={(event) => { setAlias(event.currentTarget.value.trim()); setAliasEdited(true); }} />

@@ -127,8 +127,8 @@ describe("an Antigravity background subagent in the existing job card", () => {
       const model = line.querySelector(".route-badge-model")!.textContent!;
       expect(line.textContent!.split(model)).toHaveLength(2);
     }
-    expect(lines[0]!.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Model choice local-review selected for a fresh session/u);
-    expect(lines[2]!.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Model choice external-review selected; the conversation continues, and earlier tool results may be available to it/u);
+    expect(lines[0]!.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Approved model local-review selected for a fresh session/u);
+    expect(lines[2]!.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Approved model external-review selected; the conversation continues, and earlier tool results may be available to it/u);
     expect(lines[1]!.querySelector(".process-job-runner")!.getAttribute("title")).toMatch(/^Selected Antigravity/u);
     // Hydrogen reads as its resolved name with its own effort bars (four verified efforts), never the raw ID or "· low".
     for (const [index, filled] of [[1, "1"], [2, "3"]] as const) {
@@ -170,7 +170,7 @@ describe("an Antigravity background subagent in the existing job card", () => {
     const head = view.container.querySelector<HTMLElement>(".activity-row-badge")!;
     expect(head.querySelectorAll(".route-badge")).toHaveLength(1);
     expect(head.textContent).not.toMatch(/external-review|fresh session|same source/u);
-    expect(head.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Model choice external-review selected for a fresh session/u);
+    expect(head.querySelector(".route-badge")!.getAttribute("title")).toMatch(/Approved model external-review selected for a fresh session/u);
     expect(head.querySelector(".route-badge-model")!.textContent).toBe("Gemini 4 Hydrogen");
     expect(head.querySelector(".effort-signal")!.getAttribute("data-filled")).toBe("1");
     expect(head.querySelector(".route-badge-model")!.scrollWidth).toBeLessThanOrEqual(head.querySelector<HTMLElement>(".route-badge-model")!.clientWidth + 1);
@@ -197,7 +197,7 @@ describe("an Antigravity background subagent in the existing job card", () => {
       // No route yet: the selection's evidence waits in the trusted Antigravity badge's tooltip, never as a visible chip.
       const runner = view.container.querySelector(".process-job-runner")!;
       expect(runner.textContent).toBe("Antigravity");
-      expect(runner.getAttribute("title")).toMatch(/^Selected Antigravity.*Model choice remote selected for a fresh session/u);
+      expect(runner.getAttribute("title")).toMatch(/^Selected Antigravity.*Approved model remote selected for a fresh session/u);
       expect(view.container.querySelectorAll(".subagent-turn, .route-badge")).toHaveLength(0);
       expect(view.container.querySelector(".process-job-live-meta")!.textContent).not.toMatch(/tools|\$|ran|saw|stayed available|remote/u);
     };
@@ -207,7 +207,7 @@ describe("an Antigravity background subagent in the existing job card", () => {
     check();
     cleanup();
     const restored = render(dock({ ...queued, state: "cancelled", cancelRequested: true }));
-    expect(restored.container.querySelector(".process-job-runner")!.getAttribute("title")).toMatch(/Model choice remote selected for a fresh session/u);
+    expect(restored.container.querySelector(".process-job-runner")!.getAttribute("title")).toMatch(/Approved model remote selected for a fresh session/u);
   });
 
   it("never promotes an exact legacy label, title, raw argument or report into a role note", () => {
@@ -219,7 +219,7 @@ describe("an Antigravity background subagent in the existing job card", () => {
       args: { roleTurn: claimed }, result: { roleTurn: claimed }, status: "complete", calls: [] } } as unknown as ComponentProps<typeof SubagentPart>)} /></>);
     expect(view.container.querySelectorAll(".subagent-turn")).toHaveLength(0);
     expect(view.container.querySelectorAll(".process-job-runner")).toHaveLength(1);
-    for (const titled of view.container.querySelectorAll("[title]")) expect(titled.getAttribute("title")).not.toMatch(/Model choice local-review/u);
+    for (const titled of view.container.querySelectorAll("[title]")) expect(titled.getAttribute("title")).not.toMatch(/Approved model local-review/u);
   });
 
   it("does not leak inspect and handoff fields through a legacy generic AgentManage fallback", () => {
