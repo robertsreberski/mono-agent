@@ -37,7 +37,7 @@ that; how long each run may take; and the protection subagents inherit, as
 saved. **Set up background…** jumps to the setup before the profile list.
 Below it, search the saved profiles or start a **New profile**. Each profile
 opens in a panel (a full page on a phone, where Back closes it first) for its
-description, instructions written here or kept in a file, model choice or a
+description, instructions written here or kept in a file, approved model or a
 specific model, effort, tools and MCP servers (shared or its own), and time and
 turn limits, showing the values it inherits. Saved instructions are never
 shown; the panel and Review give only their size. Removing a profile can be
@@ -61,7 +61,7 @@ stops if background job storage can't be used. Background work protects its
 storage with the native sandbox; the trusted-host exception is never set from
 the console (see
 [Unsafe trusted-host posture](../tools/background-process-jobs.md#unsafe-trusted-host-posture)).
-**Shared profile settings**, **Model choices** (with
+**Shared profile settings**, **Approved models** (with
 context and order) and **What subagents inherit** follow, along with what is
 still set in the agent folder. Saved values, what the running agent loaded at
 start, and unsaved edits are shown apart, and nothing claims a free slot or a
@@ -72,12 +72,12 @@ settings that depend on them and turning delegation on are locked rather than
 guessed. Capabilities summarizes **Subagents**, **Persistent subagents** and
 **Background shell jobs** and links here.
 
-Every profile chooses its model in one **Models** list: the saved model
-choices, native and Antigravity, each shown by its alias with the model's
+Every profile chooses its model in one **Models** list: the approved models,
+native and Antigravity, each shown by its alias with the model's
 name (or exact ID) under it, and a small **Antigravity** badge on external
 ones. There is no mode menu. Tick one model, or several to let the agent pick
 per call as a [role with explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices);
-no choice you add later is used until you tick it, and the last ticked model
+no model approved later is used until you tick it, and the last ticked model
 can't be unticked. Below the list come the profile's **Default model** (its
 only model, or one you choose; a second model keeps the current one as the
 default, never the list order) and its **Effort**, offered from what that
@@ -85,17 +85,66 @@ default supports; a single model is its own default and is stated, not
 offered as a menu. Whatever you tick is saved as exactly those models, even a
 single native one, so the agent can't pick another per call. An agent from
 before Antigravity saves one default model instead, and the list says that
-the agent may still pick another native model choice per call. With no model
-choices yet, the list points to **Add a model choice**, which closes the
-profile and opens **Model choices**.
+the agent may still pick another approved native model per call. With no
+approved models yet, the list points to **Add an approved model**, which closes
+the profile and opens **Approved models**.
+
+Where the agent offers it, a compact **Allow all approved models** switch sits
+above the list and is on by default; choosing only a few models is a
+customization. On means every approved model, native or Antigravity alike, now
+and any approved later: the list is hidden, there is no separate step for
+Antigravity, and the setting itself authorizes them. Approved Antigravity models
+still run under your Google account with their own mode panel, and a short note
+in the profile and Review says that Google receives instructions, each task,
+any handoff and eligible files in the working folder, even with telemetry off.
+**Default model** and **Effort** stay available either way. Following every
+approved model, the default is always one of them, named even with one model
+today, and choosing it never changes the switch; it is asked for rather than
+taken from the list order. New profiles start with the switch on, also when only
+Antigravity models are approved. With none approved they run the shared or
+agent's model and point to **Add an approved model**; a new profile not saved yet
+then allows every approved model once the first is added, asking for its default
+unless the shared model is approved (one with its own native tools or limits
+waits for a native model or the switch). Off shows the exact checklist; a list is
+always exactly those models, even when it ticks all of today's.
+
+Only following every approved model reads as on. A profile saved in an earlier
+form (the shared or agent's model, a specific model, one model as a default, or
+an earlier Antigravity-only profile) is limited to one source and doesn't gain
+later approvals, so it reads as off even while nothing of the other source is
+approved, keeps its own row, and is never rewritten when opened or saved for
+another reason. Turning the switch on is the deliberate conversion: it keeps the
+model the profile runs by default when that is approved (a plain default, a
+role's default or only model, an earlier Antigravity-only profile's default,
+pinned or only model, or the shared model it inherits), and otherwise asks.
+Ticking a model beside a plain default keeps that default ticked and as the
+default, with its native settings; untick it to drop it. Turning the switch off
+brings back the form the profile had in this draft or as saved, without any
+model no longer approved (a list without a model left is replaced by every
+approved model now), or else every approved model now in list order, keeping the
+default. Narrowing every approved model to a list keeps the Antigravity models
+it had authorized, while a fixed list's own sharing never carries into all
+models, and a list left without Antigravity models has none. A form you narrowed
+and then switched back on is remembered on this page even when nothing is left
+unsaved, until any other change, a discard or a save; only which models it had
+is kept then, never a mode, tools or limits set aside in the abandoned draft. In
+**Approved models**, a profile that follows every approved model keeps its
+default, its last native model while it has its own native tools or limits, and
+its last Antigravity model while it has its own Antigravity mode; the alias of a
+new model a profile depends on is locked the same way. Any other model can be
+removed, and the list says which profiles gain or lose it. When a change there
+gives such a profile its first model of a source (or takes its last), the
+settings it set aside for that source come back (or are set aside) in the same
+draft, before Review. Agents that don't offer the switch keep the list as
+described here.
 
 Whatever else a profile runs stays truthful as a row of its own: the shared
 profile model (or the agent's own), a saved default model marked **default
-only** because the agent may pick another native choice per call, a specific
-model that isn't a model choice, a name that isn't a saved choice, and an
+only** because the agent may pick another native model per call, a specific
+model that isn't an approved model, a name that isn't an approved model, and an
 earlier Antigravity-only profile's pinned model ID, Antigravity's default, or
 **Antigravity models approved later**. Opening a profile never rewrites them.
-Ticking a model choice replaces such a row (a saved default stays ticked with
+Ticking an approved model replaces such a row (a saved default stays ticked with
 it); ticking the alias a saved default names limits the profile to that one
 model. Ticking the row again goes back to exactly what is saved. An earlier
 Antigravity-only profile keeps its format while it ticks only Antigravity
@@ -111,7 +160,7 @@ Google processes the profile's instructions, each task, any handoff and
 eligible files in its working folder under your Google account. The required
 `shareWithAntigravity` setting is written only when you tick an Antigravity
 model, and cleared when its last Antigravity model is unticked; opening a
-profile, listing models, an unrelated edit or a change in Model choices never
+profile, listing models, an unrelated edit or a change in Approved models never
 sets it. Ticking a native model in an earlier Antigravity-only profile makes
 it a role whose work can be handed between native and Antigravity turns, so
 it asks for **Allow Google to handle them** rather than assuming it; a role
@@ -125,7 +174,7 @@ profile in your unsaved changes, even after you close and reopen it, and is
 forgotten when you discard, save or the agent's settings change underneath.
 A set-aside setting comes back once, when its source is used again; from then
 on what you choose, including a reset to the shared setting or **Auto**, is
-what a later change sets aside. While saved model choices can't be read, a
+what a later change sets aside. While approved models can't be read, a
 profile's models, mode and saved sharing stay visible but locked, a role reads
 **Sources not known**, and both permission panels show. Secondary facts about
 Antigravity turns sit under **What else applies on these turns**. Choices a
@@ -144,7 +193,7 @@ Antigravity, only from the model families verified in the framework (for
 example Gemini 4 Hydrogen with low, medium, high and extra high). Another
 Antigravity model keeps its exact ID and shows its effort as a word; the
 parent agent's own efforts never apply to it. The full model ID and effort
-are in the badge's accessible name and tooltip. A role turn's admitted model choice and session
+are in the badge's accessible name and tooltip. A role turn's admitted approved model and session
 boundary (same source, or a fresh session) are in the route's tooltip, never
 another visible label. A queued or cancelled turn may never run: the
 selection describes what was admitted, not execution or delivery, and a
@@ -166,15 +215,15 @@ notice, is flagged in Review and only you can choose; **Read only** needs its
 deny rules already saved in your Antigravity settings, or runs are refused).
 Usage is priced automatically from the exact model each turn runs, or shown
 as unknown; there is no price setting. Antigravity models live in the one
-**Model choices** list beside native ones, in the file's order. Every row,
+**Approved models** list beside native ones, in the file's order. Every row,
 saved or new, shows its alias, the same model picker as other settings models
 (an Antigravity model is marked quietly inside it) and which profiles use it;
-there is no effort, default or price in the list. **Add model choice** opens
+there is no effort, default or price in the list. **Add approved model** opens
 a compact editor: **Model**, then a suggested alias you can edit, then
 **Add** or **Cancel**; nothing joins the list until Add. **Native** or
 **Antigravity** is chosen inside the picker, like providers in the composer.
 The picker lists Antigravity models when it needs them: opened on a saved
-Antigravity choice, or switched to Antigravity. The agent reads them in a
+Antigravity model, or switched to Antigravity. The agent reads them in a
 telemetry-disabled ACP session without sending a prompt, one request at a
 time for that agent process; nothing is listed when the page loads, and
 nothing is polled. A recent listing is reused; a missing, empty, stale or
@@ -185,12 +234,12 @@ follow-up. After three automatic attempts in a row without a usable answer,
 only **Try again** asks again. An answer for another agent
 or process is never shown. The picker shows each listed model once (a model
 listed at several efforts is one entry), with models that are already
-choices unavailable, and an exact ID that isn't listed can be typed and used
-as written; picking a choice's own model again never replaces its saved
-mapping. Listing never approves a model. A choice that profiles use keeps its
+approved unavailable, and an exact ID that isn't listed can be typed and used
+as written; picking an approved model's own model again never replaces its saved
+mapping. Listing never approves a model. An approved model that profiles use keeps its
 source. Approving a second Antigravity model offers to keep the first as the
 default of each earlier profile that used every model, as a change Review
-shows. When saved model choices can't be shown (too many, or unreadable),
+shows. When approved models can't be shown (too many, or unreadable),
 they and every profile's model, pin and Antigravity models stay as saved and
 can't be edited here. Tools and MCP servers give way to a plain account of
 what Antigravity decides and what the agent still fixes, and an agent-wide or
@@ -222,7 +271,7 @@ when the Console can verify managed restart and recovery. Changed MCP or
 prompt file bindings and newly activated or changed browser bindings require
 Save only.
 
-- **Delegation:** profiles, model choices and limits are edited in
+- **Delegation:** profiles, approved models and limits are edited in
   **Subagents** (above). Peers stay here. Removing or renaming a peer alias
   leaves existing peer threads under their old alias.
 - **Tools:** Default is distinct from an explicitly empty list. Deny rules

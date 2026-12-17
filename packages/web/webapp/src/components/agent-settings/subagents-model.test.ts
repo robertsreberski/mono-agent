@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2BackgroundProjection, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { asideKey, asideOf, modelFormOf, profileActivity, selectionChange, settledAside, sourceTransition, type ProfileAside, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
+import { allModelsMode, allModelsOff, allModelsOn, choiceFollowers, choicePool, poolTransition, type RoleChoice, asideKey, asideOf, modelFormOf, profileActivity, selectionChange, settledAside, sourceTransition, type ProfileAside, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
 
 const process = { pid: 41, startedAt: "2030-01-02T12:00:00.000Z" };
 function group(name: SettingsV2Group, saved: Partial<Record<SettingsV2Field, SettingsV2Value>>, extra: Partial<SettingsV2Snapshot> = {}): SettingsV2Snapshot {
@@ -192,14 +192,14 @@ describe("profiles", () => {
   it("reads a role with several model choices as exactly the choices it lists, never as a native choice named @choices", () => {
     const cells = { name: "mixed", model: "@choices", modelChoices: ["local", "external"], defaultModel: "local", shareWithAntigravity: true, antigravityMode: "read-only" };
     const view = profileView({ handle: "h", cells: {} }, 0, [{ handle: "h", cells }], {}, []);
-    expect(view.role).toEqual({ choices: ["local", "external"], default: "local", shared: true, mode: "read-only" });
+    expect(view.role).toEqual({ choices: ["local", "external"], all: false, default: "local", shared: true, mode: "read-only" });
     expect(view.model.choice).toBeUndefined();
     expect(view.antigravity).toBeUndefined();
     const usage = choiceUsage([view], {}, [{ name: "local", model: "morgan:fast" }, { name: "external", model: "@antigravity-cli", antigravityModel: "example-model-1" },
       { name: "later", model: "@antigravity-cli", antigravityModel: "example-model-2" }]);
     expect([...usage.entries()]).toEqual([["local", ["mixed"]], ["external", ["mixed"]]]);
     const consentless = profileView({ cells: { name: "new", model: "@choices", modelChoices: ["local"] } }, 1, [], {}, []);
-    expect(consentless.role).toEqual({ choices: ["local"], shared: false, mode: "auto" });
+    expect(consentless.role).toEqual({ choices: ["local"], all: false, shared: false, mode: "auto" });
   });
 
   it("never deletes saved instructions when the box is cleared, and switching to a file clears them explicitly", () => {
@@ -355,5 +355,189 @@ describe("profiles", () => {
         expect(change(legacy, ["sprint"])).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
       });
     });
+  });
+});
+
+describe("allow all approved models", () => {
+  // Fictional approved models in the list's order: two native, two Antigravity.
+  const choices: readonly RoleChoice[] = [{ name: "fable", source: "native", id: "morgan:fast" }, { name: "hydrogen", source: "agy", id: "gemini-4-hydrogen" },
+    { name: "sprint", source: "native", id: "harbor:deep" }, { name: "example", source: "agy", id: "example-model-1" }];
+  const nativeOnly = choices.filter(({ source }) => source === "native"), agyOnly = choices.filter(({ source }) => source === "agy");
+  const sourceOf = (name: string) => choices.find((choice) => choice.name === name)?.source;
+  const pool = choicePool(choices);
+  const all = (extra: Record<string, unknown> = {}) => ({ model: "@choices", modelChoices: "@all", ...extra });
+  type Row = Record<string, unknown>;
+  const merge = (cells: Row, patch: Record<string, unknown>) => {
+    const out = { ...cells };
+    for (const [key, value] of Object.entries(patch)) { if (value === null) delete out[key]; else out[key] = value; }
+    return out;
+  };
+  /** One switch or change through the shared rule, like the sheet: the merged cells and the kept set-aside. */
+  const step = (cells: Row, aside: ProfileAside, change: Record<string, unknown>, grant = false, list = choices) => {
+    const result = sourceTransition(cells, aside, change as never, (name) => list.find((choice) => choice.name === name)?.source, false, grant, choicePool(list));
+    return { cells: merge(cells, result.cells), aside: result.aside };
+  };
+
+  it("reads on only for every-model roles while models are approved: earlier forms limited to one source are off, even with nothing of the other source", () => {
+    const mode = (cells: Row, list = choices) => allModelsMode(cells, choicePool(list));
+    expect(mode(all())).toBe("on");
+    expect(mode(all(), [])).toBe("on");
+    expect(mode(all(), nativeOnly)).toBe("on");
+    // The shared, agent's or a specific model, and a plain default: custom whatever the approved models' sources.
+    for (const list of [choices, nativeOnly, agyOnly]) expect([{}, { model: "morgan:mini" }, { model: "sprint" }].map((cells) => mode(cells, list))).toEqual(["off", "off", "off"]);
+    // An earlier Antigravity-only profile with every approved Antigravity model: custom too, even with no native one approved.
+    for (const list of [choices, nativeOnly, agyOnly]) expect(mode({ model: "@antigravity-cli" }, list)).toBe("off");
+    // Nothing approved yet: the shared, agent's or a specific model leaves nothing out.
+    expect([{}, { model: "morgan:mini" }, { model: "sprint" }, { model: "@antigravity-cli" }].map((cells) => mode(cells, []))).toEqual(["on", "on", "off", "off"]);
+    expect([{ model: "hydrogen" }, { model: "gone" }, { model: "@choices", modelChoices: ["fable", "hydrogen", "sprint", "example"] }, { model: "@choices" },
+      { model: "@antigravity-cli", antigravityModel: "example-model-1" }, { model: "@antigravity-cli", antigravityChoices: ["hydrogen"] }].map((cells) => mode(cells))).toEqual(["off", "off", "off", "off", "off", "off"]);
+  });
+
+  it("counts each source of an every-model role whenever one of its models is approved, with no sharing flag", () => {
+    expect(profileActivity(all(), sourceOf, false, pool)).toMatchObject({ native: true, mode: true, consent: true });
+    expect(profileActivity(all(), sourceOf, false, choicePool(nativeOnly))).toMatchObject({ native: true, mode: false, consent: false });
+    expect(profileActivity(all(), sourceOf, false, choicePool(agyOnly))).toMatchObject({ native: false, mode: true });
+    expect(profileActivity(all(), sourceOf, true, choicePool([]))).toMatchObject({ native: true, mode: true });
+  });
+
+  it("turns on as every approved model with the default it runs now when that is approved, else asking; never an earlier form or the list order", () => {
+    const on = (cells: Row, sharedModel?: string, aside: ProfileAside = {}, saved?: Row, list = choices) => allModelsOn(cells, aside, { choices: list, sharedModel, saved });
+    const role = (list: string[], extra: Row = {}) => ({ model: "@choices", modelChoices: list, ...extra });
+    const unified = (defaultModel: string | null) => ({ model: "@choices", modelChoices: "@all", defaultModel, shareWithAntigravity: null, antigravityModel: null, antigravityChoices: null, antigravityDefault: null });
+    expect(on(role(["sprint", "hydrogen"], { defaultModel: "hydrogen", shareWithAntigravity: true }))).toEqual(unified("hydrogen"));
+    // A list without its own default asks: the shared model isn't what it runs.
+    expect(on(role(["hydrogen", "example"]), "fable")).toEqual(unified(null));
+    // A single listed model is its default, kept explicitly; never the first in the list otherwise.
+    expect(on(role(["example"]))).toEqual(unified("example"));
+    // A plain default, alone of its source too, is converted with it; the shared model only for a profile that inherits it.
+    expect(on({ model: "sprint" }, "fable", {}, undefined, [choices[2]!])).toEqual(unified("sprint"));
+    expect(on({ model: "sprint" })).toEqual(unified("sprint"));
+    expect(on({}, "fable")).toEqual(unified("fable"));
+    expect(on({}, "morgan:mini")).toEqual(unified(null));
+    expect(on({ model: "morgan:mini" }, "fable")).toEqual(unified(null));
+    // An earlier Antigravity-only profile: its own default, its pin's model, else its only allowed model; never the shared one.
+    expect(on({ model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: "read-only" })).toEqual(unified("example"));
+    expect(on({ model: "@antigravity-cli", antigravityModel: "unlisted-id" }, "fable")).toEqual(unified(null));
+    expect(on({ model: "@antigravity-cli" }, "fable", {}, undefined, [choices[0]!, choices[1]!])).toEqual(unified("hydrogen"));
+    expect(on({ model: "@antigravity-cli" }, "fable")).toEqual(unified(null));
+    expect(on({ model: "@antigravity-cli", antigravityChoices: ["example"] }, "fable")).toEqual(unified("example"));
+    expect(on({ model: "@antigravity-cli", antigravityDefault: "hydrogen" }, "fable")).toEqual(unified("hydrogen"));
+    // The every-model form it had in this draft, or as saved, comes back; an earlier form never does, and no sharing flag.
+    expect(on(role(["sprint"]), undefined, { all: all({ defaultModel: "example" }) as never })).toEqual({ model: "@choices", modelChoices: "@all", defaultModel: "example", shareWithAntigravity: null });
+    expect(on(role(["sprint"]), undefined, { all: { model: "morgan:mini", modelChoices: null, defaultModel: null } }, undefined, nativeOnly)).toEqual(unified("sprint"));
+    expect(on(role(["sprint"]), undefined, {}, { model: "sprint" }, nativeOnly)).toEqual(unified("sprint"));
+    expect(on(role(["sprint"]), undefined, {}, all({ defaultModel: "fable" }))).toMatchObject({ modelChoices: "@all", defaultModel: "fable", shareWithAntigravity: null });
+    // Nothing approved: the shared or agent's model; an earlier Antigravity-only profile then has nothing to allow.
+    expect(on(role(["gone"]), undefined, {}, undefined, [])).toEqual({ model: null, modelChoices: null, defaultModel: null, shareWithAntigravity: null });
+    expect(on({ model: "@antigravity-cli", antigravityModel: "unlisted-id" }, undefined, {}, undefined, [])).toBeUndefined();
+  });
+
+  it("turns off to a limited form that still holds, else exactly the approved models now in list order, its default kept", () => {
+    const off = (cells: Row, sharedModel?: string, aside: ProfileAside = {}, saved?: Row, list = choices) => allModelsOff(cells, aside, { choices: list, sharedModel, saved });
+    const listed = (modelChoices: string[], defaultModel: string | null) => ({ model: "@choices", modelChoices, defaultModel, antigravityModel: null, antigravityChoices: null, antigravityDefault: null });
+    expect(off(all({ defaultModel: "hydrogen" }))).toEqual(listed(["fable", "hydrogen", "sprint", "example"], "hydrogen"));
+    expect(off(all())).toEqual(listed(["fable", "hydrogen", "sprint", "example"], null));
+    expect(off(all(), undefined, { subset: { model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint" } })).toEqual({ model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint" });
+    expect(off(all(), undefined, {}, { model: "@choices", modelChoices: ["sprint"], defaultModel: "sprint" })).toMatchObject({ modelChoices: ["sprint"] });
+    // An earlier form it was narrowed from (or is saved with) is limited: it comes back as it is, and reads off.
+    const plain = { model: "sprint", modelChoices: null, defaultModel: null, antigravityModel: null, antigravityChoices: null, antigravityDefault: null };
+    expect(off(all({ defaultModel: "sprint" }), undefined, { subset: plain }, undefined, nativeOnly)).toEqual(plain);
+    expect(allModelsMode(off(all({ defaultModel: "sprint" }), undefined, { subset: plain }, undefined, nativeOnly)!, choicePool(nativeOnly))).toBe("off");
+    expect(off(all({ defaultModel: "sprint" }), undefined, {}, { model: "sprint" }, nativeOnly)).toEqual(plain);
+    // After approved models changed: names no longer approved leave the kept list and its default; nothing left, the next form.
+    expect(off(all({ defaultModel: "sprint" }), undefined, { subset: { model: "@choices", modelChoices: ["hydrogen", "sprint"], defaultModel: "hydrogen" } }, undefined, nativeOnly))
+      .toEqual({ model: "@choices", modelChoices: ["sprint"], defaultModel: null });
+    expect(off(all({ defaultModel: "sprint" }), undefined, { subset: { model: "@choices", modelChoices: ["hydrogen"], defaultModel: "hydrogen" } }, undefined, nativeOnly))
+      .toEqual(listed(["fable", "sprint"], "sprint"));
+    expect(off(all({ defaultModel: "fable" }), undefined, { subset: { ...plain, model: "gone" } }, undefined, nativeOnly)).toEqual(listed(["fable", "sprint"], "fable"));
+    expect(off(all({ defaultModel: "example" }), undefined, { subset: { model: "@antigravity-cli", antigravityChoices: ["hydrogen", "example"], antigravityDefault: "hydrogen" } }, undefined, [choices[0]!, choices[3]!]))
+      .toEqual({ model: "@antigravity-cli", antigravityChoices: ["example"], antigravityDefault: null });
+    expect(allModelsOff({}, {}, { choices: [] })).toBeUndefined();
+  });
+
+  it("clears any sharing flag on the way to every approved model and keeps its authorization when narrowed to a list", () => {
+    const start = { model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint", shareWithAntigravity: true, antigravityMode: "read-only", allowedTools: ["Read"] };
+    let state = step(start, {}, allModelsOn(start, {}, { choices })!);
+    // Every approved model: its Antigravity models are authorized by it, mode and native tools stay in use.
+    expect(state.cells).toEqual({ model: "@choices", modelChoices: "@all", defaultModel: "sprint", antigravityMode: "read-only", allowedTools: ["Read"] });
+    expect(state.aside.subset).toEqual({ model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint", antigravityModel: null, antigravityChoices: null, antigravityDefault: null });
+    // Narrowed again to the same few: the authorization it had stays with the list, never by itself a wider one.
+    state = step(state.cells, state.aside, allModelsOff(state.cells, state.aside, { choices })!);
+    expect(state.cells).toEqual(start);
+    // Narrowed to a list without the removed Antigravity model: no sharing left behind.
+    const shrunk = step(all({ defaultModel: "sprint" }), {}, allModelsOff(all({ defaultModel: "sprint" }), { subset: { model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint" } }, { choices: nativeOnly })!, false, nativeOnly);
+    expect(shrunk.cells).toEqual({ model: "@choices", modelChoices: ["sprint"], defaultModel: "sprint" });
+    // Narrowed to native models only: no sharing, and the mode steps aside.
+    const native = step(all({ defaultModel: "sprint", antigravityMode: "read-only" }), {}, { modelChoices: ["sprint"] });
+    expect(native.cells).toEqual({ model: "@choices", modelChoices: ["sprint"], defaultModel: "sprint" });
+    expect(native.aside.mode).toEqual({ antigravityMode: "read-only" });
+    // A fixed list still needs a deliberate tick to authorize Antigravity: a restore alone grants nothing.
+    expect(step({ model: "@choices", modelChoices: ["sprint"] }, {}, { modelChoices: ["sprint", "hydrogen"] }).cells.shareWithAntigravity).toBeUndefined();
+    expect(step({ model: "@choices", modelChoices: ["sprint"] }, {}, { modelChoices: ["sprint", "hydrogen"] }, true).cells.shareWithAntigravity).toBe(true);
+  });
+
+  it("depends on an every-model role's default and on the last model of a source while it has settings only that source uses", () => {
+    const view = (cells: Row, name: string) => profileView({ handle: name, cells: {} }, 0, [{ handle: name, cells: { name, ...cells } }], {}, []);
+    const profiles = [view(all({ defaultModel: "sprint" }), "broad"), view(all({ defaultModel: "hydrogen", antigravityMode: "read-only", maxTurns: 4 }), "careful"),
+      view({ model: "@choices", modelChoices: ["sprint"] }, "narrow")];
+    expect(profiles[0]!.role).toEqual({ choices: [], all: true, default: "sprint", shared: false, mode: "auto" });
+    const rows = (list: readonly RoleChoice[]) => list.map(({ name, source, id }) => source === "agy" ? { name, model: "@antigravity-cli", antigravityModel: id } : { name, model: id });
+    expect(Object.fromEntries(choiceUsage(profiles, {}, rows(choices)))).toEqual({ sprint: ["broad", "narrow"], hydrogen: ["careful"] });
+    // The last native model while careful has its own turn limit; the last Antigravity one while it has its own mode.
+    expect(Object.fromEntries(choiceUsage(profiles, {}, rows(choices.filter(({ name }) => name !== "fable"))))).toMatchObject({ sprint: ["broad", "careful’s native settings", "narrow"] });
+    expect(Object.fromEntries(choiceUsage([view(all({ defaultModel: "sprint", antigravityMode: "read-only" }), "moded")], {}, rows(choices.filter(({ name }) => name !== "hydrogen")))))
+      .toEqual({ sprint: ["moded"], example: ["moded’s Antigravity mode"] });
+    // Without a mode or default there, the last Antigravity model is an ordinary member.
+    expect(Object.fromEntries(choiceUsage([view(all({ defaultModel: "sprint" }), "plain-all")], {}, rows(choices.filter(({ name }) => name !== "hydrogen"))))).toEqual({ sprint: ["plain-all"] });
+    expect(Object.fromEntries(choiceFollowers(profiles, choices))).toEqual({ fable: ["broad", "careful"], hydrogen: ["broad", "careful"], sprint: ["broad", "careful"], example: ["broad", "careful"] });
+  });
+});
+
+describe("model-pool transitions", () => {
+  const agyOnly: readonly RoleChoice[] = [{ name: "hydrogen", source: "agy", id: "gemini-4-hydrogen" }];
+  const withNative: readonly RoleChoice[] = [...agyOnly, { name: "mini", source: "native", id: "morgan:mini" }];
+  const view = (list: readonly RoleChoice[]) => ({ sourceOf: (name: string) => list.find((choice) => choice.name === name)?.source, pool: choicePool(list) });
+  const role = { model: "@choices", modelChoices: "@all", defaultModel: "hydrogen" };
+  const own = { allowedTools: ["Read"], disallowedTools: ["WebFetch"], mcpServers: ["harbor-docs"], maxTurns: 9 };
+
+  it("gives back exactly what a profile set aside when its first native choice is saved, and sets it aside again when the last one goes", () => {
+    const back = poolTransition(role, { native: own, mode: { antigravityMode: "read-only" } }, view(agyOnly), view(withNative))!;
+    expect(back.cells).toEqual(own);
+    // Only the native slot is used up; sharing is never part of it.
+    expect(back.aside).toEqual({ mode: { antigravityMode: "read-only" } });
+    expect(back.cells.shareWithAntigravity).toBeUndefined();
+    const away = poolTransition({ ...role, ...own }, {}, view(withNative), view(agyOnly))!;
+    expect(away.cells).toEqual({ allowedTools: null, disallowedTools: null, mcpServers: null, maxTurns: null });
+    expect(away.aside.native).toEqual(own);
+  });
+
+  it("keeps an explicit reset as the latest word, touches profiles with nothing to change, and leaves fixed lists alone", () => {
+    // Reset to inherited before the native choice went: nothing comes back but the reset.
+    const reset = poolTransition(role, { native: { allowedTools: null, disallowedTools: null, mcpServers: null, maxTurns: null } }, view(agyOnly), view(withNative))!;
+    expect(reset.cells).toEqual({ allowedTools: null, disallowedTools: null, mcpServers: null, maxTurns: null });
+    // A profile with no set-aside gets nothing of another's.
+    expect(poolTransition(role, {}, view(agyOnly), view(withNative))!.cells).toEqual({});
+    // Not following every choice: the pool doesn't change what it may use.
+    expect(poolTransition({ model: "@choices", modelChoices: ["hydrogen"], shareWithAntigravity: true }, { native: own }, view(agyOnly), view(withNative))).toBeUndefined();
+    expect(poolTransition({}, { native: own }, view(agyOnly), view(withNative))).toBeUndefined();
+  });
+
+  it("starts an every-model role's Antigravity turns with the first approved Antigravity model, with no sharing flag or stale mode", () => {
+    const native = [{ name: "mini", source: "native" as const, id: "morgan:mini" }];
+    // Nothing set aside: Auto, and nothing written.
+    expect(poolTransition(role, {}, view(native), view(withNative))!.cells).toEqual({});
+    // Its last Antigravity model leaves: an own mode is set aside, not left dormant.
+    const away = poolTransition({ ...role, defaultModel: "mini", antigravityMode: "read-only" }, {}, view(withNative), view(native))!;
+    expect(away.cells).toEqual({ antigravityMode: null });
+    expect(away.aside.mode).toEqual({ antigravityMode: "read-only" });
+  });
+
+  it("keeps the last native choice while an every-model role has its own native settings", () => {
+    const rows = [{ name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen" }, { name: "mini", model: "morgan:mini" }];
+    const profile = (cells: Record<string, unknown>) => profileView({ handle: "s", cells: {} }, 0, [{ handle: "s", cells: { name: "split", ...cells } }], {}, []);
+    expect(Object.fromEntries(choiceUsage([profile({ ...role, maxTurns: 7 })], {}, rows))).toEqual({ hydrogen: ["split"], mini: ["split’s native settings"] });
+    // Inheriting them, or a second native choice, lets it go.
+    expect(Object.fromEntries(choiceUsage([profile(role)], {}, rows))).toEqual({ hydrogen: ["split"] });
+    expect(Object.fromEntries(choiceUsage([profile({ ...role, maxTurns: 7 })], {}, [...rows, { name: "quill", model: "harbor:deep" }]))).toEqual({ hydrogen: ["split"] });
   });
 });

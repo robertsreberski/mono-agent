@@ -377,11 +377,15 @@ hosts without a conversation registry retain stateless `Agent` and reject
 
 ### One role with explicit model choices
 
-A saved role can approve a fixed set of model aliases. Each alias selects its
-own source, either the native runtime or the official Antigravity CLI. No call
-can pick a different source for an alias. Adding another model to
-`subagents.models` never expands such a role. Existing native profiles and
-inline helpers do **not** gain an external route.
+A saved role can approve an exact alias list or follow saved choices with
+`"modelChoices": "@all"`. Each alias selects the native runtime or the official
+Antigravity CLI. No call can pick a different source for an alias. A fixed list
+never expands. `"@all"` follows all current and future named Approved models
+(`subagents.models`) on the next configuration load, including Antigravity
+models. Provider discovery and unnamed legacy references don't count. Plain
+native profiles and inline helpers do **not** gain an external route. An existing explicit-role instance never acquires an alias
+or route it did not start with. Older loaders refuse `"@all"`; before downgrading,
+use reviewed Undo or replace it with an explicit reviewed alias list.
 
 ```json
 {
@@ -412,8 +416,10 @@ inline helpers do **not** gain an external route.
 }
 ```
 
-Use the app host and 1–32 different **named** saved choices. `defaultModel`
-is required with more than one. Set `effort` on the profile, not the choice.
+Use the app host and 1–32 eligible **named** saved choices. `defaultModel`
+is required with `"@all"` or more than one listed choice. Removing the default
+requires naming another eligible alias; there is no fallback to list order.
+Set `effort` on the profile, not the choice.
 The shared defaults do not select a route here. Do not mix in legacy CLI
 pins, subsets or defaults. Omission on a follow-up keeps the last committed
 alias and effort. A new alias uses its own supported effort, preferring the
@@ -423,11 +429,16 @@ another source. Only aliases and mappings still approved under the original
 and the current policy qualify.
 
 **Review both permissions and data sharing.** Only native turns use the role's
-native tools, servers and `maxTurns`. Every role allowing a CLI choice needs
-`shareWithAntigravity: true`: Google's agent can receive the shared role
-instructions, tasks, explicit handoffs and working folder contents, with its
-own permissions. This is operator consent for the role, **not** a fresh
-human confirmation for each transfer. Read the [CLI setup and mode
+native tools, servers and `maxTurns`. With `"@all"`, selecting the policy and
+confirming Review authorizes all approved aliases, including Antigravity
+models you approve later. The Review for a new approval discloses if the model
+can then run in Antigravity. Omit `shareWithAntigravity` in all-mode; an exact
+list that includes a CLI choice still requires `shareWithAntigravity: true`.
+On an Antigravity turn, Google's agent can receive the shared instructions,
+task, explicit handoff and working folder contents under its own permissions.
+This is operator consent for the role, **not** a new human confirmation per
+transfer. Clear any explicit `antigravityMode` when removing the last eligible
+CLI choice. Read the [CLI setup and mode
 requirements](#antigravity-cli-profiles), including the exact saved denies
 required for the example. Native providers are not necessarily local.
 Changing models on the **same** source can expose the full conversation and
@@ -599,7 +610,7 @@ among those its default model supports (else that model's lowest), so two
 profiles can share one model at different efforts. A profile can instead pin
 one exact `antigravityModel`; without either it runs Antigravity's own default
 model. The earlier `antigravityRates` key is refused: pricing is automatic. In
-Settings → Subagents → Model choices, a choice's model picker offers
+Settings → Subagents → Approved models, the model picker offers
 **Antigravity** beside **Native**. Switching to Antigravity or opening a
 saved Antigravity choice automatically requests a listing if the picker
 has no recent usable one. The agent reads model IDs in a fresh ACP session

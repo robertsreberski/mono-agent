@@ -4,6 +4,7 @@ import {
   AgentSettingsError, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES, parseSettingsV2Group, parseSettingsV2Groups, parseSettingsV2PreviewInput, parseSettingsV2SaveInput,
   AGENT_SETTINGS_ERRORS, AGENT_SETTINGS_REQUEST_BYTES, AGENT_SETTINGS_RESPONSE_BYTES,
   SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2WatchdogView, type SettingsV2Group,
+  SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER, settingsV2SubagentAllModelsNegotiated,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, SETTINGS_V2_HELPERS_HEADER, settingsV2HelpersNegotiated, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated, parseSettingsV2AntigravityModelsInput,
   isAgentSettingsOperationId, parseAgentSettingsPreviewInput, parseAgentSettingsSaveInput, type AgentSettingsErrorCode,
 } from "@mono-agent/channel-operator/client";
@@ -125,7 +126,7 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     fail(res, (error as { status?: number })?.status === 413 ? "agent_settings_request_too_large" : "agent_settings_invalid");
   };
   const watchdogClaim = (req: Request, res: Response, next: NextFunction) => {
-    res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); res.vary(SETTINGS_V2_TRIGGER_FOLDERS_HEADER); res.vary(SETTINGS_V2_HELPERS_HEADER); res.vary(SETTINGS_V2_ANTIGRAVITY_HEADER); next();
+    res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); res.vary(SETTINGS_V2_TRIGGER_FOLDERS_HEADER); res.vary(SETTINGS_V2_HELPERS_HEADER); res.vary(SETTINGS_V2_ANTIGRAVITY_HEADER); res.vary(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER); next();
   };
   const wantsWatchdog = (req: Request) => req.get(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER) === "1";
   // Scheduled jobs reach only consoles that opted in. Older consoles keep the
@@ -139,23 +140,26 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
   const wantsHelpers = (req: Request) => settingsV2HelpersNegotiated(req.get(SETTINGS_V2_HELPERS_HEADER));
   // Antigravity CLI profile cells likewise: an earlier bundle sees such profiles as opaque.
   const wantsAntigravity = (req: Request) => settingsV2AntigravityNegotiated(req.get(SETTINGS_V2_ANTIGRAVITY_HEADER));
+  const wantsAllModels = (req: Request) => settingsV2SubagentAllModelsNegotiated(req.get(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER), wantsHelpers(req), wantsAntigravity(req));
   const hidden = (req: Request, group: SettingsV2Group) => group === "cron" && !wantsCron(req) || group === "webhook-endpoints" && !wantsEndpoints(req) || group === "trigger-folders" && !wantsFolders(req)
     || group === "helpers" && !wantsHelpers(req);
   const scope = (req: Request, groups: readonly SettingsV2Group[]) => groups.filter((group) => !hidden(req, group));
   app.get("/api/v1/agents/:id/agent-settings/v2/:group", exact((req) => exactRequestOrigin(req)), watchdogClaim, compound(async (source, req) => {
     const group = parseSettingsV2Group(req.params.group);
     if (hidden(req, group)) return unsupported();
-    const view = await (wantsAntigravity(req) ? service.settingsV2(source, "read", group, wantsFolders(req), wantsHelpers(req), true)
+    const view = await (wantsAllModels(req) ? service.settingsV2(source, "read", group, wantsFolders(req), true, true, true)
+      : wantsAntigravity(req) ? service.settingsV2(source, "read", group, wantsFolders(req), wantsHelpers(req), true)
       : wantsHelpers(req) ? service.settingsV2(source, "read", group, wantsFolders(req), true)
       : wantsFolders(req) ? service.settingsV2(source, "read", group, true) : service.settingsV2(source, "read", group));
     return "group" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true));
   app.post("/api/v1/agents/:id/agent-settings/v2/preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, watchdogClaim, compound(async (source, req) => {
-    const parsed = parseSettingsV2PreviewInput(req.body);
+    const parsed = parseSettingsV2PreviewInput(req.body, { subagentAllModels: wantsAllModels(req) });
     req.body = undefined;
     if (parsed.intent.kind === "edit" && parsed.intent.edits.some(({ field }) => hidden(req, SETTINGS_V2_FIELDS[field][0]))) return unsupported();
     const input = parsed.groups === undefined ? parsed : { ...parsed, groups: scope(req, parsed.groups) };
-    const view = await (wantsAntigravity(req) ? service.settingsV2(source, "preview", input, wantsFolders(req), wantsHelpers(req), true)
+    const view = await (wantsAllModels(req) ? service.settingsV2(source, "preview", input, wantsFolders(req), true, true, true)
+      : wantsAntigravity(req) ? service.settingsV2(source, "preview", input, wantsFolders(req), wantsHelpers(req), true)
       : wantsHelpers(req) ? service.settingsV2(source, "preview", input, wantsFolders(req), true)
       : wantsFolders(req) ? service.settingsV2(source, "preview", input, true) : service.settingsV2(source, "preview", input));
     return "effects" in view ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;

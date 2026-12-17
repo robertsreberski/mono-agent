@@ -375,6 +375,13 @@ Pi catalog: `openai` or `openai-codex` GPT chat models with a 272,000-token wind
 and a matching long-input pricing tier. It is not a subscription guarantee.
 The normalized runtime map is an internal resolved form, not a JSON config field.
 
+For saved subagent roles with `model: "@choices"`, `modelChoices` is an exact
+alias list or `"@all"`. All-mode authorizes all 1–32 named `subagents.models`
+approvals at load, including Antigravity, with an explicit `defaultModel`.
+Future approvals apply to new starts; provider discovery is not approval.
+`shareWithAntigravity` is required for exact lists with Antigravity aliases and
+must be omitted for `"@all"`.
+
 ## Architecture
 
 Summary reasoning uses `runtime.compaction.effort` (default `auto`: none when

@@ -11014,6 +11014,7 @@
         "mcp-context",
         "child-expiry-changed",
         "delegation-model-changed",
+        "subagent-all-models",
         "model-route-restored",
         "search-audience",
         "ollama-credential-required",
@@ -12583,6 +12584,11 @@
           "type": "boolean",
           "const": true,
           "description": "Delegation only, for a caller that negotiated it: this agent runs saved profiles in Antigravity CLI."
+        },
+        "subagentAllModels": {
+          "type": "boolean",
+          "const": true,
+          "description": "Delegation only, for a caller that negotiated dynamic role model choices."
         }
       },
       "required": [

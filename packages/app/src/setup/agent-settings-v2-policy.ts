@@ -18,6 +18,7 @@ import { ADAPTER_SEND_TOOL_NAMES, APP_TOOL_NAMES, BUILTIN_TOOL_NAMES, CHILD_ONLY
 import { projectSettingsMcpInventory, type SettingsMcpIdentity } from "../tools/settings-mcp-inventory.js";
 import { withConfigCandidate } from "./config-candidate-validation.js";
 import { lookup, record } from "./agent-settings-registry.js";
+import { allModelRoleNames } from "./settings-helpers.js";
 import { npmBrowserSecondLink } from "./browser-executable-layout.js";
 import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "./settings-path-trust.js";
 
@@ -133,9 +134,11 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
   const binding = (config: MonoAgentConfig) => new Map((config.subagents?.definitions ?? []).flatMap((profile) =>
     profile.promptPath === undefined ? [] : [[profile.name, profile.promptPath] as const]));
   const priorPrompts = binding(before), nextPrompts = binding(after);
-  // Keeping the same instruction file while enabling sharing is a new disclosure.
+  // A first approved Antigravity model can enable sharing without any change to an all-model profile row.
   const shared = new Set((before.subagents?.definitions ?? []).filter((p) => p.antigravity || p.choicePolicy?.shareWithAntigravity).map((p) => p.name));
-  const newlyShared = new Set((after.subagents?.definitions ?? []).filter((p) => (p.antigravity || p.choicePolicy?.shareWithAntigravity) && !shared.has(p.name)).map((p) => p.name));
+  const priorAll = allModelRoleNames(old), nextAll = allModelRoleNames(next);
+  const newlyShared = new Set((after.subagents?.definitions ?? []).filter((p) => (p.antigravity || p.choicePolicy?.shareWithAntigravity)
+    && (!shared.has(p.name) || nextAll.has(p.name) && !priorAll.has(p.name))).map((p) => p.name));
   const retainedPrompts = new Set<string>(), changedPrompts = new Set<string>();
   for (const [name, path] of nextPrompts) {
     if (priorPrompts.get(name) === path && !newlyShared.has(name)) retainedPrompts.add(path);
@@ -330,11 +333,15 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
     && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
   // Compare effective maps, not just aliases: a saved row edit can retarget an unchanged role.
   const choiceChanged = (subs?.definitions ?? []).filter((p) => !equal(oldProfiles.get(p.name)?.choicePolicy, p.choicePolicy));
-  if (choiceChanged.length || [...oldProfiles.values()].some((p) => p.choicePolicy && !subs?.definitions?.some((q) => q.name === p.name))) emit("delegation-model-changed");
+  const priorAll = allModelRoleNames(old), nextAll = allModelRoleNames(next);
+  if (choiceChanged.length || !equal(priorAll, nextAll) || [...oldProfiles.values()].some((p) => p.choicePolicy && !subs?.definitions?.some((q) => q.name === p.name))) emit("delegation-model-changed");
+  const allModelChanged = (subs?.definitions ?? []).filter((p) => nextAll.has(p.name)
+    && (!priorAll.has(p.name) || agent && !oldAgent || choiceChanged.includes(p)));
+  if (allModelChanged.length) emit("subagent-all-models");
   for (const p of subs?.definitions ?? []) {
     if (!p.choicePolicy?.shareWithAntigravity) continue;
     const prior = oldProfiles.get(p.name);
-    if ((agent && !oldAgent) || choiceChanged.includes(p) || p.prompt !== prior?.prompt || p.promptPath !== prior?.promptPath) {
+    if ((agent && !oldAgent) || choiceChanged.includes(p) || allModelChanged.includes(p) || p.prompt !== prior?.prompt || p.promptPath !== prior?.promptPath) {
       emit("antigravity-cli");
       if (p.choicePolicy.antigravityMode === "skip-permissions") emit("antigravity-skip-permissions");
     }

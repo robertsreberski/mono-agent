@@ -96,14 +96,22 @@ restore of a change that touches them is refused, and no console path writes
 or restores `processJobs.unsafeAllowUnprotectedState`.
 
 A role with [explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
-(`model: "@choices"`) approves only the aliases it lists. Review all native
-permissions as well as the external mode. A native model change can give a
-different provider the full retained transcript and tool context. Adding a
-CLI alias requires explicit consent to share the role instructions, task,
-handoff and working folder with Google. A source change starts a fresh
-session. Selecting an Antigravity model and confirming the change in Review
-authorizes sharing for the role, not just one turn. Disabling telemetry does
-not stop Google from processing the work.
+(`model: "@choices"`) uses the exact aliases it lists, or all current and
+future named Approved models with `modelChoices: "@all"`. Review discloses the
+ongoing authorization even when today's aliases would not change. An all-model
+role can use the first Antigravity model you approve, without a profile edit;
+Review discloses the Google data boundary and rechecks instruction file trust.
+An exact list still requires explicit sharing consent to add a CLI alias. A
+plain native profile does not gain any external access.
+
+Older consoles cannot edit or activate hidden all-model roles or undo their
+configuration changes. Offline managed recovery affecting these roles remains
+owner-terminal only. Review native permissions as well as the external mode.
+On the same source, another model can see the full retained transcript and tool
+context. On a source change, the new session gets only the new task, the
+explicit handoff and the role instructions, not the earlier transcript.
+Antigravity runs with its own permissions and can access eligible working-folder
+contents. Disabling telemetry does not stop Google from processing the work.
 
 Routing a saved profile through Antigravity CLI (including `@antigravity-cli`), or
 widening its Antigravity mode (read only, then accept edits, then auto, then
@@ -112,8 +120,9 @@ tools and your Antigravity permission rules in its working folder and
 receives the profile's instructions and tasks under your Google account.
 Choosing skip permissions is a separate, high-risk Review effect. Changing a
 profile's Antigravity models or its default, or the approved
-Antigravity models in Model choices is reviewed as a model change; a model a
-profile uses can't be removed or change source. Opening a saved Antigravity choice or
+Antigravity models in Approved models is reviewed as a model change. A fixed
+selection or role default cannot be stranded. Removing a non-default choice
+from an all-model role is a reviewed change; it never retargets a live child. Opening a saved Antigravity choice or
 switching the model picker to **Antigravity** automatically lists models
 when needed. A listing can also be refreshed manually. The agent opens and
 closes a telemetry-disabled ACP session without a prompt. The picker can

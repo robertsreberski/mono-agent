@@ -182,3 +182,46 @@ describe("explicit role choices", () => {
     expect(() => load({ models, definitions: { profiles: [role], defaults: { disallowedTools: ["Bash"] } } })).toThrow(/blocked tools/u);
   });
 });
+
+describe("all saved role choices", () => {
+  const local = { name: "local", model: "google:gemini-2.5-flash" };
+  const outside = { name: "outside", model: "@antigravity-cli", antigravityModel: "example-flash", antigravityEfforts: { low: "example-low", high: "example-high" } };
+  const all = profile("reviewer", { model: "@choices", modelChoices: "@all", defaultModel: "local", effort: "high" });
+  const policy = (models: unknown[], row: Record<string, unknown> = all) => load({ models, definitions: [row] }).subagents!.definitions![0]!.choicePolicy!;
+
+  it("follows all named approvals, including the first external alias, without widening legacy or exact lists", () => {
+    const later = { name: "later", model: "google:gemini-2.5-pro" };
+    const models = [outside, local, "anthropic:claude-sonnet-4-6", later];
+    const original = policy([local]);
+    expect(original).toMatchObject({ defaultModel: "local", effort: "high", choices: [{ name: "local", source: "native" }] });
+    expect(original).not.toHaveProperty("shareWithAntigravity");
+    expect(original).not.toHaveProperty("antigravityMode");
+    expect(policy([local, outside])).toMatchObject({ defaultModel: "local", effort: "high", shareWithAntigravity: true, antigravityMode: "auto" });
+    expect(policy(models).choices.map(({ name }) => name)).toEqual(["outside", "local", "later"]);
+    expect(policy(models, { ...all, modelChoices: ["local"] })).toEqual(original);
+    expect(() => policy(models, { ...all, modelChoices: ["local", "outside"] })).toThrow(/require explicit shareWithAntigravity/u);
+    const plain = load({ models, definitions: [profile("native", { model: local.name })] }).subagents!;
+    expect(plain.models).toHaveLength(3);
+    expect(plain.definitions?.[0]).not.toHaveProperty("choicePolicy");
+  });
+
+  it("requires a stable default and refuses empty, over-cap or dormant modes and redundant share flags", () => {
+    expect(() => policy([local], { ...all, defaultModel: undefined })).toThrow(/explicit defaultModel/u);
+    expect(() => policy(["google:gemini-2.5-flash"])).toThrow(/1–32 named approved/u);
+    expect(() => policy([outside])).toThrow(/explicit defaultModel/u); // cannot remove the profile default
+    for (const choices of [[local], [local, outside]]) for (const shareWithAntigravity of [true, false]) {
+      expect(() => policy(choices, { ...all, shareWithAntigravity })).toThrow(/cannot set shareWithAntigravity/u);
+    }
+    expect(() => policy([local], { ...all, antigravityMode: "read-only" })).toThrow(/Antigravity settings require/u);
+    expect(() => policy([local, outside], { ...all, antigravityMode: "invalid" })).toThrow(/Invalid antigravityMode/u);
+    expect(() => policy([local, outside], { ...all, defaultModel: "outside", effort: "medium" })).toThrow(/effort is unsupported/u);
+    expect(() => policy([outside], { ...all, defaultModel: "outside", allowedTools: ["Read"] })).toThrow(/Only roles with native choices/u);
+    expect(policy([outside], { ...all, defaultModel: "outside", antigravityMode: "read-only" })).toMatchObject({ defaultModel: "outside", effort: "high",
+      shareWithAntigravity: true, antigravityMode: "read-only", choices: [{ name: "outside", source: "antigravity-cli" }] });
+    expect(() => load({ models: [local, outside], definitions: [all] }, { tools: { disallowedTools: ["Read"] } })).toThrow(/blocked tools/u);
+    const native = [local, ...Array.from({ length: 31 }, (_, i) => ({ name: `choice-${i}`, model: `google:fixture-${i}` }))];
+    expect(policy([...native.slice(1), outside], { ...all, defaultModel: "outside" }).choices).toHaveLength(32);
+    expect(() => policy([...native, outside])).toThrow(/found 33/u);
+    expect(() => policy([local], { ...all, model: "local" })).toThrow(/require model "@choices"/u);
+  });
+});

@@ -12,7 +12,7 @@ const agyKey = (model: string) => `agy:${model}`;
 export type ChoiceSource = "native" | "agy";
 /** The agent's own Antigravity model listing (over ACP, no prompt): not asked yet, in flight, failed to reach, or its answer. */
 export type AgyListing = SettingsV2AntigravityModels | "loading" | "error" | undefined;
-/** What a model choice runs: a native model reference, or an approved Antigravity model. */
+/** What an approved model runs: a native model reference, or an approved Antigravity model. */
 export type ChoiceValue =
   | { readonly source: "native"; readonly model?: string }
   | { readonly source: "agy"; readonly id: string; readonly label?: string };
@@ -28,7 +28,7 @@ export const listedAgyModels = (listing: AgyListing): readonly AntigravityListed
   typeof listing === "object" && listing.status === "ok" ? groupAntigravityModels(listing.models) : [];
 
 /**
- * One model choice's model, in the same picker as native settings models.
+ * One approved model's model, in the same picker as native settings models.
  * Native or Antigravity is chosen inside it, like provider navigation. The
  * picker asks for Antigravity models when it needs them: opened on an
  * Antigravity choice, or switched to Antigravity. Never when the page loads.

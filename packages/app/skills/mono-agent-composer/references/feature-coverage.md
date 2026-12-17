@@ -166,6 +166,13 @@ fingerprints in existing run artifacts. Use the framework script
 changes; see [measurement](https://docs.mono-agent.dev/runtime/prompt-cache-measurement/).
 
 
+A saved `@choices` role can use all named Approved models with
+`modelChoices: "@all"`, or keep an exact list. All-mode requires an explicit
+`defaultModel` and 1–32 names. It includes present and future Antigravity
+approvals, so disclose what Google can receive during Review. Omit
+`shareWithAntigravity` in all-mode; exact lists with Antigravity still require
+it. Existing instances do not gain new grants after a config edit.
+
 For built-in `Agent` helpers, `subagents.models` offers call-time model choices as
 reference strings or `{name?, model}` objects. Explicit aliases are unique
 lowercase kebab-case names (1–40 characters), distinct from profile names and

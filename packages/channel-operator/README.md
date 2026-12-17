@@ -511,6 +511,15 @@ and reason without emitting raw filesystem or adapter errors. Older consoles
 retain the separate job and endpoint groups and receive `other-config-restored`
 when Undo also restores a folder binding.
 
+All-model subagent roles add `X-Mono-Agent-Settings-Subagent-All-Models: 1`
+on top of Helpers and Antigravity v2. A negotiated Delegation snapshot reports
+`subagentAllModels: true`. Preview accepts `modelChoices: "@all"` only under
+that trusted negotiation; Review binds the policy and its authorization for all
+current and future named Approved models. Adding the first Antigravity approval
+for an all-model role also discloses sharing with Google and rechecks instruction
+file trust. Earlier readers cannot change or activate opaque roles or undo their
+policy changes.
+
 ### Start here
 
 | API | Use it for |
@@ -650,6 +659,8 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER
+SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
@@ -784,6 +795,7 @@ settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
 settingsV2HelpersNegotiated
 settingsV2Rows
+settingsV2SubagentAllModelsNegotiated
 settingsV2WatchdogView
 settingsV2WebBackendLabel
 startTuiAdapter
@@ -890,6 +902,8 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER
+SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
@@ -1002,6 +1016,7 @@ settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
 settingsV2HelpersNegotiated
 settingsV2Rows
+settingsV2SubagentAllModelsNegotiated
 settingsV2WatchdogView
 settingsV2WebBackendLabel
 ```

@@ -1,15 +1,20 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_PROMPT_BYTES, type SettingsV2Issue, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Scalar } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { antigravityModelVariant } from "../../../../../contracts/src/antigravity.js";
 import { Icon } from "../Icon";
 import type { SettingsCatalog } from "./AgentSettingsField";
 import { Duration, Select, Text, Tokens, expandedIssueContent } from "./ExpandedSettings";
-import { ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_EFFORTS, ANTIGRAVITY_MODES, PROFILE_NAME, READ_ONLY_TOOLS, SLOT_KEYS, changeCell, humanDuration, modelFormOf, neverForProfiles, profileActivity, selectionChange, settledAside, sourceTransition, type ProfileAside, type ProfileView, type RoleChoice, type SharedDefaults, type carryAsides } from "./subagents-model";
+import { ALL_CHOICES, ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_EFFORTS, ANTIGRAVITY_MODES, PROFILE_NAME, READ_ONLY_TOOLS, SLOT_KEYS, allModelsMode, allModelsOff, allModelsOn, changeCell, choicePool, humanDuration, modelFormOf, neverForProfiles, profileActivity, selectionChange, settledAside, sourceTransition, type ProfileAside, type ProfileView, type RoleChoice, type SharedDefaults, type carryAsides } from "./subagents-model";
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const efforts = SETTINGS_V2_FIELDS["subagents.definitions.defaults.effort"][2];
 const SHEET_STATE = "monoAgentSubagentSheet";
+/** List rows of earlier forms that stood for "all"; where the switch is offered, each shows only while it is the profile's form. */
+const ALL_FORM_ROWS: readonly string[] = ["@shared", "@direct", "@plain", "@later"];
+
+/** Names in a sentence: a few in full, a longer list by its first three and a count. */
+const nameList = (names: readonly string[]) => names.length <= 4 ? names.join(", ") : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 
 /** The quiet source mark on an Antigravity model, as in the model picker. */
 const AgyBadge = () => <span className="sa-pick-source" title="Runs in Antigravity"><Icon name="agent" size={12} />Antigravity</span>;
@@ -18,25 +23,31 @@ const AgyBadge = () => <span className="sa-pick-source" title="Runs in Antigravi
  * One profile, edited in place in the shared draft. A dialog on desktop and a
  * full-screen page on a phone, where browser Back closes it first.
  */
-export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, inherited, antigravityOffered, cliChoices = [], roleChoices = [], choicesUnreadable, aside, persist, onClose }: {
+export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, inherited, antigravityOffered, allModels = false, cliChoices = [], roleChoices = [], choicesUnreadable, aside, persist, onClose }: {
   readonly profile: ProfileView; readonly index: number; readonly rows: readonly SettingsV2RowEdit[]; readonly stored: readonly SettingsV2Row[];
   readonly shared: SharedDefaults; readonly label: string; readonly catalog: SettingsCatalog;
   readonly locked: boolean; readonly mobile: boolean; readonly promptFileUnavailable: boolean; readonly knownTools: readonly string[]; readonly servers: readonly string[];
   readonly names: readonly string[]; readonly issues: readonly SettingsV2Issue[];
   /** The run limits this profile inherits, draft-aware. */
   readonly inherited: { readonly timeoutMs: number; readonly maxTurns: number };
-  /** The agent negotiated Antigravity models and roles with several model choices with this console. */
+  /** The agent negotiated Antigravity models and roles with several approved models with this console. */
   readonly antigravityOffered: boolean;
-  /** Approved Antigravity models from Model choices (draft-aware): name, exact ID, label and listed efforts. */
+  /**
+   * The agent negotiated "Allow all approved models" (`subagentAllModels`): a switch above the model list, on unless the
+   * profile is limited to a few; the list shows only while it is off.
+   */
+  readonly allModels?: boolean;
+  /** The approved models that run in Antigravity (draft-aware): name, exact ID, label and listed efforts. */
   readonly cliChoices?: readonly { readonly name: string; readonly id: string; readonly label?: string; readonly efforts?: Readonly<Record<string, string>> }[];
-  /** Every saved, named model choice, native or Antigravity, in the list's order: what a profile may tick. */
+  /** Every approved model, native or Antigravity, in the list's order: what a profile may tick. */
   readonly roleChoices?: readonly RoleChoice[];
-  /** Why saved model choices can't be read here; its model, pin and Antigravity models then stay as saved. */
+  /** Why approved models can't be read here; its model, pin and Antigravity models then stay as saved. */
   readonly choicesUnreadable?: string;
   /** What this profile's earlier source changes in this draft set aside; it belongs to the draft, not to this sheet. */
   readonly aside: ProfileAside;
-  readonly persist: (rows: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => void;
-  /** `then: "models"` closes the sheet to add a model choice in Model choices. */
+  /** Returns the profile's set-aside when the edit leaves no draft: then only its model forms are kept. */
+  readonly persist: (rows: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => ProfileAside | undefined;
+  /** `then: "models"` closes the sheet to add an approved model in Approved models. */
   readonly onClose: (announcement?: string, then?: "models") => void;
 }) {
   // Without the saved choices, a model edit could drop a pin or widen to "every model" unseen: those stay as saved.
@@ -49,7 +60,8 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const cells = profile.cells;
   // Every edit carries what is set aside, so it survives closing this sheet for as long as the draft does.
   const setAside = useRef<ProfileAside>(aside);
-  const save = (next: readonly SettingsV2RowEdit[]) => persist(next, { edited: index, aside: { ...setAside.current } });
+  // Once an edit leaves no draft, permissions, tools and limits set aside end with it here too, not only after closing.
+  const save = (next: readonly SettingsV2RowEdit[]) => { const kept = persist(next, { edited: index, aside: { ...setAside.current } }); if (kept !== undefined) setAside.current = kept; };
   const set = (key: string, value: SettingsV2Scalar | null) => save(rows.map((item, i) => i === index ? changeCell(item, stored, key, value) : item));
   const [promptMode, setPromptMode] = useState<"prompt" | "promptPath">(typeof cells.promptPath === "string" ? "promptPath" : "prompt");
   const ownModel = typeof cells.model === "string" ? cells.model : undefined;
@@ -58,7 +70,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const savedForm = saved === undefined ? undefined : modelFormOf(savedCells.model);
   /** An earlier Antigravity-only profile (`@antigravity-cli`): kept in its format until a deliberate change needs another. */
   const legacy = form === "legacy";
-  /** A role choosing among its own listed model choices; each choice decides whether a turn runs natively or in Antigravity. */
+  /** A role choosing among its own listed approved models; each choice decides whether a turn runs natively or in Antigravity. */
   const role = form === "role";
   /** Agents from before Antigravity and roles run exactly one model per profile. */
   const multi = antigravityOffered;
@@ -67,24 +79,37 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     ? Object.entries(values).reduce((next, [key, value]) => changeCell(next, stored, key, value), item) : item));
   const roleOf = (name: string | undefined) => roleChoices.find((choice) => choice.name === name);
   const sourceOf = (name: string) => roleOf(name)?.source;
-  // A role lists saved model choices by name; names it lists that aren't saved choices stay as written and are flagged.
-  const roleList = role && Array.isArray(cells.modelChoices) ? (cells.modelChoices as readonly unknown[]).filter((name): name is string => typeof name === "string") : [];
+  /** A fixed list's operator sharing; following every approved model carries none. */
+  const roleShared = cells.shareWithAntigravity === true;
+  /** Following every approved model, now and later, native or Antigravity alike. */
+  const roleAll = role && cells.modelChoices === ALL_CHOICES;
+  // A role lists approved models by name; names it lists that aren't approved stay as written and are flagged.
+  const roleList = roleAll ? roleChoices.map((choice) => choice.name)
+    : role && Array.isArray(cells.modelChoices) ? (cells.modelChoices as readonly unknown[]).filter((name): name is string => typeof name === "string") : [];
   const roleNative = roleList.some((name) => sourceOf(name) === "native"), roleAgy = roleList.some((name) => sourceOf(name) === "agy");
   const roleDefaultName = role && typeof cells.defaultModel === "string" ? cells.defaultModel : undefined;
-  // Its only model, else the one it names; never the list order.
-  const roleDefault = roleDefaultName !== undefined ? roleList.includes(roleDefaultName) ? roleOf(roleDefaultName) : undefined : roleList.length === 1 ? roleOf(roleList[0]) : undefined;
-  const roleNeedsDefault = role && roleList.length > 1 && roleDefault === undefined;
-  const roleShared = cells.shareWithAntigravity === true;
+  // Its only model, else the one it names; never the list order. Following every approved model, it always names one: the
+  // models it may use change as choices are saved, so even a single one today isn't its default by itself.
+  const roleDefault = roleDefaultName !== undefined ? roleList.includes(roleDefaultName) ? roleOf(roleDefaultName) : undefined : roleList.length === 1 && !roleAll ? roleOf(roleList[0]) : undefined;
+  const roleNeedsDefault = role && (roleList.length > 1 || roleAll) && roleDefault === undefined;
   const roleUnknown = roleList.filter((name) => roleOf(name) === undefined);
-  /** Saved model choices can't be read: where a role's turns run isn't known, so neither side is ruled out. */
+  /** Approved models can't be read: where a role's turns run isn't known, so neither side is ruled out. */
   const roleSourcesUnknown = role && choicesUnreadable !== undefined;
   /** Turns that run in Antigravity, and turns that run on a native model: each side has its own permissions. */
   const runsAgy = legacy || (role && (roleAgy || roleSourcesUnknown));
   const runsNative = !legacy && (!role || roleNative || roleSourcesUnknown);
   const splitPanels = role && (roleAgy || roleSourcesUnknown);
+  /** Which approved models exist per source; offered to the shared rule only where the agent negotiated "Allow all approved models". */
+  const pool = choicePool(roleChoices);
+  const allOffered = allModels && antigravityOffered && choicesUnreadable === undefined;
+  /** On: it may use every approved model, now and later; off: limited, to the few it ticks or an earlier form. */
+  const allMode = allOffered ? allModelsMode(cells, pool) : undefined;
+  // Turned off with nothing to tick yet: the list shows, and it stays as it is until a model is ticked.
+  const [customizing, setCustomizing] = useState(false);
+  const showAll = allMode === "on" && !customizing;
   // What is in use now is the latest word: a set-aside never shadows it (for example after an edit made elsewhere).
   const settled = useRef(false);
-  if (!settled.current) { settled.current = true; setAside.current = settledAside(setAside.current, profileActivity(cells, sourceOf, roleSourcesUnknown)); }
+  if (!settled.current) { settled.current = true; setAside.current = settledAside(setAside.current, profileActivity(cells, sourceOf, roleSourcesUnknown, pool), allMode); }
   /**
    * Every change of sources (ticking models, the shared model, going back to a saved one, in any order) goes through
    * one rule, `sourceTransition`: what a source stops using is set aside and cleared, what comes back into use is
@@ -92,7 +117,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
    * to Google handling its work.
    */
   const shift = (change: Record<string, SettingsV2Scalar | null>, grant = false) => {
-    const result = sourceTransition(cells, setAside.current, change, sourceOf, roleSourcesUnknown, grant);
+    const result = sourceTransition(cells, setAside.current, change, sourceOf, roleSourcesUnknown, grant, allOffered ? pool : undefined);
     setAside.current = result.aside;
     setCells(result.cells);
   };
@@ -110,20 +135,20 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const keepingDefault = (next: readonly string[]): Readonly<Record<string, SettingsV2Scalar>> => ownDefault === undefined && resolvedDefault !== undefined && next.length > 1 && next.includes(resolvedDefault.name)
     ? { antigravityDefault: resolvedDefault.name } : {};
   /**
-   * One saved model choice by name (`model: "fable"`), or a name that isn't a saved choice. It is only a default: the
-   * agent may pick another native choice per call. Where the agent can limit a profile, it is a row of its own, so the
+   * One approved model by name (`model: "fable"`), or a name that isn't an approved model. It is only a default: the
+   * agent may pick another approved native model per call. Where the agent can limit a profile, it is a row of its own, so the
    * ticked rows always mean "only these"; an earlier agent shows its one model ticked, honestly as a default.
    */
   const plain = form === "choice" ? roleOf(ownModel) : undefined;
   const plainDefault = multi && plain?.source === "native";
-  // What the list shows ticked among the model choices; anything else it runs is one truthful row of its own.
+  // What the list shows ticked among the approved models; anything else it runs is one truthful row of its own.
   const picked: readonly string[] = role ? roleList : form === "choice" ? !multi && ownModel !== undefined ? [ownModel] : [] : allowedChoices.map((choice) => choice.name);
-  /** What it runs now is a row of its own (shared, specific, a default only, pinned or unknown): ticking a model choice replaces it. */
+  /** What it runs now is a row of its own (shared, specific, a default only, pinned or unknown): ticking an approved model replaces it. */
   const exclusive = form === "inherit" || form === "direct" || (form === "choice" && (multi || plain === undefined)) || pinned;
-  /** It runs a native model by default while the agent may still pick another native choice per call. */
+  /** It runs a native model by default while the agent may still pick another approved native model per call. */
   const overridable = form === "inherit" || form === "direct" || form === "choice";
   const previousDefault = role ? roleDefault?.name : plain !== undefined ? ownModel : legacy && !pinned ? resolvedDefault?.name : undefined;
-  /** Tick or untick one model choice: the list it leaves is what the profile may use, nothing more. */
+  /** Tick or untick one approved model: the list it leaves is what the profile may use, nothing more. */
   const toggle = (name: string, on: boolean) => {
     // A saved default stays in the list a tick starts; anything else of its own (shared, specific, pinned) is replaced.
     const base = plainDefault ? [ownModel!] : exclusive ? [] : picked;
@@ -188,6 +213,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     const savedPrompt = saved?.cells ?? {};
     setPromptMode(typeof savedPrompt.promptPath === "string" ? "promptPath" : "prompt");
     setAside.current = {};
+    setCustomizing(false);
     save(rows.map((item, i) => i === index ? { ...item, cells: {} } : item));
   };
   /** A model's human name under its alias: the catalog's name for a native one, the listed label (else the exact ID) for Antigravity. */
@@ -206,7 +232,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 : `This profile’s default effort${supported === ANTIGRAVITY_EFFORTS ? "" : `, from what ${resolvedDefault?.name ?? defaultId} supports`}. ${label} may pick another supported effort per call.`}</p>}
               {role && <p id={`${id}-effort-note`} className={`settings-row-note${effortUnsupported ? " cap-error" : ""}`}>{effortUnsupported
                 ? `${roleDefault?.name ?? "Its default model"} doesn’t support effort ${ownEffort}; choose one it supports.`
-                : roleSourcesUnknown ? "Kept as saved while model choices can’t be read." : roleDefault === undefined ? "Effort for its default model, once it has one." : `Effort for ${roleDefault.name}${roleSupported !== undefined && roleSupported !== ANTIGRAVITY_EFFORTS ? `, from what it supports` : ""}. ${label} may pick another supported effort per call.`}</p>}</div></div>
+                : roleSourcesUnknown ? "Kept as saved while approved models can’t be read." : roleDefault === undefined ? "Effort for its default model, once it has one." : `Effort for ${roleDefault.name}${roleSupported !== undefined && roleSupported !== ANTIGRAVITY_EFFORTS ? `, from what it supports` : ""}. ${label} may pick another supported effort per call.`}</p>}</div></div>
   </>;
   const agyMode = typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto";
   const modeField = <>
@@ -221,7 +247,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                     : agyMode === "accept-edits" ? "Edits in its working folder can proceed; anything else follows your saved Antigravity permissions, and an action needing approval is declined."
                     : "Antigravity decides: it can approve commands and work outside the working folder. If Auto isn’t offered or confirmed, the task isn’t sent. This agent’s sandbox, when it is on, still limits it."} {label} can’t change the mode per call.</p>}</div></div>
   </>;
-  /** One row of the model list. Special rows say truthfully what the profile runs when it isn't a list of model choices. */
+  /** One row of the model list. Special rows say truthfully what the profile runs when it isn't a list of approved models. */
   const pickRow = (key: string, props: { readonly checked: boolean; readonly disabled: boolean; readonly title?: string | undefined; readonly onChange: (on: boolean) => void;
     readonly primary: ReactNode; readonly secondary?: ReactNode; readonly agy?: boolean; readonly chip?: ReactNode; readonly problem?: boolean }) =>
     <label key={key} className={`sa-pick-row${props.problem ? " is-problem" : ""}`} title={props.title} data-pick={key}>
@@ -232,7 +258,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     </label>;
   const defaultChip = <span className="settings-chip is-accent">Default</span>;
   const sharedRow = pickRow("@shared", {
-    checked: form === "inherit", disabled: modelLocked || form === "inherit", title: form === "inherit" ? "Tick a model choice to give this profile its own." : undefined,
+    checked: form === "inherit", disabled: modelLocked || form === "inherit", title: form === "inherit" ? "Tick an approved model to give this profile its own." : undefined,
     onChange: (on) => { if (on) shift({ model: null }); },
     primary: shared.model === undefined ? `${label}’s model` : sharedChoice !== undefined ? shared.model : catalog.labels.get(shared.model) ?? shared.model,
     secondary: shared.model === undefined ? "Not set here · the agent’s own model" : sharedChoice !== undefined ? `${human(sharedChoice)} · shared profile setting` : "Shared profile setting",
@@ -240,21 +266,21 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const specialRows: ReactNode[] = [sharedRow];
   const directId = form === "direct" ? ownModel : savedForm === "direct" ? savedCells.model as string : undefined;
   if (directId !== undefined) specialRows.push(pickRow("@direct", {
-    checked: form === "direct", disabled: modelLocked || form === "direct", title: form === "direct" ? "Tick a model choice to replace it." : "Back to the specific model it is saved with.",
+    checked: form === "direct", disabled: modelLocked || form === "direct", title: form === "direct" ? "Tick an approved model to replace it." : "Back to the specific model it is saved with.",
     onChange: (on) => { if (on) restoreSaved(); }, primary: catalog.labels.get(directId) ?? directId,
-    secondary: <><code>{directId}</code> · specific model, not a model choice</> }));
+    secondary: <><code>{directId}</code> · specific model, not an approved model</> }));
   const plainShown = plainDefault ? plain : multi && savedForm === "choice" && form !== "choice" && roleOf(savedCells.model as string)?.source === "native" ? roleOf(savedCells.model as string) : undefined;
   if (plainShown !== undefined) specialRows.push(pickRow("@plain", {
     checked: plainDefault, disabled: modelLocked || plainDefault, title: plainDefault ? `Tick ${plainShown.name} below to allow only it.` : "Back to the default it is saved with.",
     onChange: (on) => { if (on) restoreSaved(); }, primary: plainShown.name,
-    secondary: `${human(plainShown)} · default only; ${label} may pick another native choice per call`, chip: plainDefault ? defaultChip : undefined }));
+    secondary: `${human(plainShown)} · default only; ${label} may pick another approved native model per call`, chip: plainDefault ? defaultChip : undefined }));
   if (form === "choice" && plain?.source !== "native" && ownModel !== undefined) specialRows.push(pickRow("@unknown", {
     checked: true, disabled: true, problem: true, onChange: () => undefined, primary: ownModel,
-    secondary: plain?.source === "agy" ? "An Antigravity model can’t be a default alone. Tick it below." : "Not a saved model choice. Tick one to replace it." }));
+    secondary: plain?.source === "agy" ? "An Antigravity model can’t be a default alone. Tick it below." : "Not an approved model. Tick one to replace it." }));
   const savedPinned = savedForm === "legacy" && (typeof savedCells.antigravityModel === "string" || cliChoices.length === 0);
   const pinShown = pinned ? pinId : typeof savedCells.antigravityModel === "string" ? savedCells.antigravityModel : undefined;
   if (pinned || (savedPinned && !pinned)) specialRows.push(pickRow("@pin", {
-    checked: pinned, disabled: modelLocked || pinned, agy: true, title: pinned ? "Tick a model choice to replace it." : "Back to the model it is saved with.",
+    checked: pinned, disabled: modelLocked || pinned, agy: true, title: pinned ? "Tick an approved model to replace it." : "Back to the model it is saved with.",
     onChange: (on) => { if (on) restoreSaved(); },
     primary: pinShown !== undefined ? <code>{pinShown}</code> : "Antigravity’s default model",
     secondary: pinShown !== undefined ? "Exact Antigravity model ID, pinned for every run · earlier format" : "Whichever model Antigravity runs by default · earlier format" }));
@@ -275,7 +301,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     secondary: laterCurrent ? "Also runs any Antigravity model you approve later · earlier format" : `As saved: all ${cliChoices.length} approved today and any approved later · earlier format` }));
   for (const missing of roleUnknown) specialRows.push(pickRow(`@missing-${missing}`, {
     checked: true, disabled: modelLocked || picked.length === 1, problem: true, onChange: (on) => { if (!on) toggle(missing, false); },
-    primary: missing, secondary: "Not a saved model choice" }));
+    primary: missing, secondary: "Not an approved model" }));
   const choiceRows = roleChoices.map((choice) => {
     const checked = picked.includes(choice.name);
     // The last model stays until another is ticked: a profile never runs "no model" or widens to every one.
@@ -291,7 +317,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const agyOffered = antigravityOffered && roleChoices.some((choice) => choice.source === "agy");
   const listedNames = role ? roleList.filter((entry) => roleOf(entry) !== undefined) : legacy ? allowedChoices.map((choice) => choice.name) : [];
   // One model is its own default: shown, not offered as a choice between identical options.
-  const sole = role ? listedNames.length === 1 && roleUnknown.length === 0 && (roleDefaultName === undefined || roleDefaultName === listedNames[0]) ? roleOf(listedNames[0]) : undefined
+  const sole = role ? !roleAll && listedNames.length === 1 && roleUnknown.length === 0 && (roleDefaultName === undefined || roleDefaultName === listedNames[0]) ? roleOf(listedNames[0]) : undefined
     : legacy && !pinned && allowedChoices.length === 1 && (ownDefault === undefined || ownDefault === allowedChoices[0]!.name) ? roleOf(allowedChoices[0]!.name) : undefined;
   const defaultSelect = sole !== undefined ? <p id={`${id}-default`} className="sa-static">Its only model · {optionText(sole)}</p>
     : role ? <Select id={`${id}-default`} disabled={modelLocked || roleList.length === 0} value={roleDefaultName ?? ""} aria-invalid={roleNeedsDefault || (roleDefaultName !== undefined && roleDefault === undefined) || undefined}
@@ -306,7 +332,49 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
       {allowedChoices.map((choice) => <option key={choice.name} value={choice.name}>{roleOf(choice.name) ? optionText(roleOf(choice.name)!) : choice.name}</option>)}</Select>
     : undefined;
   const needsChoice = role ? roleNeedsDefault : needsDefault;
-  const consentMissing = role && roleAgy && !roleShared && !roleSourcesUnknown;
+  /** The earlier-form rows that describe what the profile runs now. */
+  const currentRows = [...(form === "inherit" ? ["@shared"] : []), ...(form === "direct" ? ["@direct"] : []), ...(plainDefault ? ["@plain"] : []),
+    ...(laterCurrent && ownChoices === undefined ? ["@later"] : [])];
+  // A fixed list's Antigravity models need the operator's sharing; following every approved model is its own authorization.
+  const consentMissing = role && !roleAll && roleAgy && !roleShared && !roleSourcesUnknown;
+  // ---- Allow all approved models: one switch above the list; the list only while it is off ----
+  const scope = { choices: roleChoices, sharedModel: shared.model, saved: saved === undefined ? undefined : savedCells };
+  /** An earlier form that lets the agent pick any native model per call: shared, the agent's, a specific model or a native default. */
+  const existingNative = form === "inherit" || form === "direct" || (form === "choice" && plain?.source === "native");
+  const allNames = roleChoices.map((choice) => choice.name);
+  const canTurnOn = allMode === "on" || allModelsOn(cells, setAside.current, scope) !== undefined;
+  const switchAll = (on: boolean) => {
+    if (on) {
+      setCustomizing(false);
+      if (allMode === "on") return;
+      const next = allModelsOn(cells, setAside.current, scope);
+      if (next !== undefined) shift(next);
+      return;
+    }
+    const next = allModelsOff(cells, setAside.current, scope);
+    // Nothing it may use yet: the list shows, and nothing changes until a model is ticked.
+    if (next === undefined) { setCustomizing(true); return; }
+    setCustomizing(false);
+    shift(next);
+  };
+  /** Following every approved model, it needs one of them as its default: missing, or no longer approved. */
+  const allDefaultProblem = roleAll && roleDefault === undefined;
+  // Only approved models: choosing a default never turns it back into an earlier form limited to one source.
+  const allDefaultSelect = <Select id={`${id}-default`} disabled={modelLocked} value={roleDefaultName ?? ""} aria-invalid={allDefaultProblem || undefined}
+    aria-describedby={`${id}-default-note`} onChange={(event) => { if (event.currentTarget.value !== "") set("defaultModel", event.currentTarget.value); }}>
+    {roleDefaultName === undefined && <option value="">Choose a default model</option>}
+    {roleDefaultName !== undefined && roleDefault === undefined && <option value={roleDefaultName}>{roleDefaultName} (not one it may use)</option>}
+    {allNames.map((entry) => <option key={entry} value={entry}>{optionText(roleOf(entry)!)}</option>)}</Select>;
+  /** With nothing approved yet it runs the shared, the agent's or a specific model: said, not offered. */
+  const fallbackText = form === "direct" && ownModel !== undefined ? `${catalog.labels.get(ownModel) ?? ownModel} · specific model`
+    : shared.model === undefined ? `${label}’s model` : sharedChoice !== undefined ? `Shared · ${shared.model}` : `Shared · ${catalog.labels.get(shared.model) ?? shared.model}`;
+  const allScope = !showAll ? undefined
+    : allNames.length === 0 ? `No approved models yet, so it runs ${form === "direct" ? "the specific model below" : shared.model === undefined ? `${label}’s model` : "the shared model"}.`
+    : `${label} picks any approved model per call: ${nameList(allNames)}, and any approved later.${pool.native && pool.agy ? ` Moving between a native and an Antigravity model starts a fresh session with only ${label}’s handoff.` : ""}`;
+  // The default a fixed list can't keep (a specific model, the agent's own), said where it is asked for.
+  const carried = role && !roleAll && roleDefaultName === undefined && roleNeedsDefault ? setAside.current.all : undefined;
+  const carriedText = carried === undefined ? undefined : typeof carried.model === "string" && carried.model.includes(":") ? `${catalog.labels.get(carried.model) ?? carried.model} isn’t an approved model, so a fixed list can’t keep it as the default. `
+    : carried.model === null && (shared.model === undefined || !allNames.includes(shared.model)) ? `${shared.model === undefined ? `${label}’s own model` : `The shared model ${shared.model}`} isn’t an approved model, so a fixed list can’t keep it as the default. ` : undefined;
   return <Dialog.Root open onOpenChange={(open) => { if (!open) dismiss(); }}>
     <Dialog.Portal>
       <Dialog.Backdrop className="cap-review-backdrop" />
@@ -348,33 +416,54 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             {choicesUnreadable !== undefined ? <>
               <p className="settings-notice" role="note">{choicesUnreadable}</p>
               <div className="sa-sheet-field"><span>Models</span><div>
-                <p className="settings-row-note">{role ? <>Only {roleList.join(", ") || "none"}{roleDefaultName !== undefined ? `, default ${roleDefaultName}` : ""}. Kept as saved. Where its turns run isn’t known here, so both permission sets below apply as saved.</>
+                <p className="settings-row-note">{role && cells.modelChoices === ALL_CHOICES ? <>All approved models, now and later{roleDefaultName !== undefined ? `, default ${roleDefaultName}` : ""}. Kept as saved. Where its turns run isn’t known here, so both permission sets below apply as saved.</>
+                  : role ? <>Only {roleList.join(", ") || "none"}{roleDefaultName !== undefined ? `, default ${roleDefaultName}` : ""}. Kept as saved. Where its turns run isn’t known here, so both permission sets below apply as saved.</>
                   : legacy ? <>{typeof cells.antigravityModel === "string" ? <>Pinned to <code>{cells.antigravityModel}</code>.</>
                     : Array.isArray(cells.antigravityChoices) ? <>Only {(cells.antigravityChoices as readonly string[]).join(", ")}{typeof cells.antigravityDefault === "string" ? `, default ${cells.antigravityDefault}` : ""}.</>
                     : <>Every approved model{typeof cells.antigravityDefault === "string" ? `, default ${cells.antigravityDefault}` : ""}.</>} Kept as saved.</>
                   : <>{ownModel === undefined ? shared.model === undefined ? `${label}’s model` : `Shared · ${shared.model}` : ownModel}. Kept as saved.</>}</p>
-                {role && <p className={`settings-row-note${roleShared ? " sa-saved-consent" : ""}`}>{roleShared ? <><strong>Google handles its Antigravity turns</strong> (saved): instructions, each task, any handoff {label} writes and eligible files in its working folder, under your Google account.</>
+                {role && !roleAll && <p className={`settings-row-note${roleShared ? " sa-saved-consent" : ""}`}>{roleShared ? <><strong>Google handles its Antigravity turns</strong> (saved): instructions, each task, any handoff {label} writes and eligible files in its working folder, under your Google account.</>
                   : "Not shared with Google: no Antigravity model can run for it."} Kept as saved.</p>}</div></div>
               {effortField}
             </> : <>
               <div className="sa-sheet-field"><span id={`${id}-models`}>Models</span><div>
-                <div className="sa-pick is-role" role="group" aria-labelledby={`${id}-models`} aria-describedby={`${id}-models-note`} aria-invalid={roleUnknown.length > 0 || (form === "choice" && plain?.source !== "native") || undefined}>{specialRows}{choiceRows}</div>
-                {roleUnknown.length > 0 && <p className="settings-notice cap-error" role="alert">{roleUnknown.join(", ")} {roleUnknown.length === 1 ? "isn’t a" : "aren’t"} saved model choice{roleUnknown.length === 1 ? "" : "s"}; Review refuses the role until {roleUnknown.length === 1 ? "it’s" : "they’re"} added or unticked.</p>}
-                {roleChoices.length === 0 && <div className="sa-pick-empty"><p className="settings-row-note">No model choices yet. Add the models subagents may use in Model choices, each with a short alias; profiles tick them here.</p>
-                  <button type="button" className="settings-button" disabled={locked} onClick={() => dismiss(undefined, "models")}><Icon name="new" size={14} />Add a model choice</button></div>}
-                <p id={`${id}-models-note`} className="settings-row-note">{!multi ? `This version of ${label} saves one default model; ${label} may still pick another native model choice per call.`
-                  : overridable ? `This is a default only: ${label} may pick another native model choice per call. Tick the models it may use to allow only those.`
+                {allOffered && <button type="button" role="switch" aria-checked={showAll} className="sa-all-switch" disabled={modelLocked || !canTurnOn} aria-describedby={`${id}-models-note`}
+                  title={!canTurnOn ? "Add an approved model first." : undefined} onClick={() => switchAll(!showAll)}>
+                  <span>Allow all approved models</span>
+                  <span aria-hidden="true" className="settings-switch" data-checked={showAll || undefined}><span className="settings-switch-thumb" /></span></button>}
+                {showAll ? <>
+                  <p id={`${id}-models-note`} className="settings-row-note sa-all-scope">{allScope}</p>
+                  {pool.agy && <p className="settings-row-note sa-agy-disclosure"><Icon name="agent" size={12} /> Antigravity models run under your Google account. Google receives each task, any handoff and eligible files in the working folder, even with telemetry off.</p>}
+                  {allNames.length === 0 && <div className="sa-pick-empty"><p className="settings-row-note">Add the models subagents may use in Approved models, each with a short alias.</p>
+                    <button type="button" className="settings-button" disabled={locked} onClick={() => dismiss(undefined, "models")}><Icon name="new" size={14} />Add an approved model</button></div>}
+                </> : <>
+                <div className="sa-pick is-role" role="group" aria-labelledby={`${id}-models`} aria-describedby={`${id}-models-note`} aria-invalid={roleUnknown.length > 0 || (form === "choice" && plain?.source !== "native") || undefined}>{allOffered ? specialRows.filter((row) => !ALL_FORM_ROWS.includes(String((row as ReactElement).key)) || currentRows.includes(String((row as ReactElement).key))) : specialRows}{choiceRows}</div>
+                {roleUnknown.length > 0 && <p className="settings-notice cap-error" role="alert">{roleUnknown.join(", ")} {roleUnknown.length === 1 ? "isn’t an approved model" : "aren’t approved models"}; Review refuses the role until {roleUnknown.length === 1 ? "it’s" : "they’re"} added or unticked.</p>}
+                {roleChoices.length === 0 && <div className="sa-pick-empty"><p className="settings-row-note">No approved models yet. Add the models subagents may use in Approved models, each with a short alias; profiles tick them here.</p>
+                  <button type="button" className="settings-button" disabled={locked} onClick={() => dismiss(undefined, "models")}><Icon name="new" size={14} />Add an approved model</button></div>}
+                <p id={`${id}-models-note`} className="settings-row-note">{!multi ? `This version of ${label} saves one default model; ${label} may still pick another approved native model per call.`
+                  : allOffered && allMode === "on" ? `Tick the models it may use. Until one is ticked, it keeps allowing all approved models.`
+                  : allOffered && existingNative ? `Saved in an earlier form: a default only. ${label} may pick another native model per call, never an Antigravity one, approved now or later. Tick the models it may use, or allow all approved models.`
+                  : allOffered && role ? `Only the ticked models; models approved later aren’t added. ${label} picks one of these per call. Moving between a native and an Antigravity model starts a fresh session with only ${label}’s handoff; otherwise the conversation continues.`
+                  : allOffered && !role && !legacy ? "Tick the models it may use."
+                  : overridable ? `This is a default only: ${label} may pick another approved native model per call. Tick the models it may use to allow only those.`
                   : role ? `${label} picks one of these per call. Moving between a native and an Antigravity model starts a fresh session with only ${label}’s handoff; otherwise the conversation continues.`
-                  : legacy ? "An earlier Antigravity-only profile. It keeps that format while only Antigravity models are ticked."
+                  : legacy ? `An earlier Antigravity-only profile${allOffered ? ": it never runs a native model, approved now or later" : ""}. It keeps that format while only Antigravity models are ticked.`
                   : null}</p>
                 {agyOffered && <p className="settings-row-note sa-agy-disclosure"><Icon name="agent" size={12} /> Antigravity models run under your Google account. Google receives each task, any handoff and eligible files in the working folder, even with telemetry off.</p>}
+                </>}
                 {consentMissing && <div className="settings-notice cap-error" role="alert"><span>{savedForm === "legacy" && legacy === false
                   ? `With a native model, ${label} can hand work between native and Antigravity turns, sending handoffs to Google. Allow that, or untick its Antigravity models; Review refuses it until then.`
                   : "Google isn’t allowed to handle this role’s Antigravity turns yet, so Review refuses it. Allow it, or untick its Antigravity models."}</span>
                   <button type="button" className="settings-button" disabled={modelLocked} onClick={() => set("shareWithAntigravity", true)}>Allow Google to handle them</button></div>}
               </div></div>
-              {defaultSelect !== undefined && <div className="sa-sheet-field">{sole !== undefined ? <span>Default model</span> : <label htmlFor={`${id}-default`}>Default model</label>}<div>{defaultSelect}
-                <p id={`${id}-default-note`} className={`settings-row-note${needsChoice ? " cap-error" : ""}`}>{needsChoice ? `It can use ${listedNames.length} models, so choose the one it runs when ${label} names none.`
+              {showAll && allNames.length === 0 ? <div className="sa-sheet-field"><span>Default model</span><div><p id={`${id}-default`} className="sa-static">{fallbackText}</p>
+                <p className="settings-row-note">Nothing to choose until a model is approved.</p></div></div>
+              : showAll ? <div className="sa-sheet-field"><label htmlFor={`${id}-default`}>Default model</label><div>{allDefaultSelect}
+                <p id={`${id}-default-note`} className={`settings-row-note${allDefaultProblem ? " cap-error" : ""}`}>{allDefaultProblem ? `${roleDefaultName === undefined ? "" : `${roleDefaultName} isn’t one it may use now. `}Choose the model it runs when ${label} names none. With every model allowed, it’s never taken from the list order.`
+                  : `Used when ${label} names no model.`} Usage is priced from the model each turn selects when its rates are known, otherwise shown as unknown.</p></div></div>
+              : defaultSelect !== undefined && <div className="sa-sheet-field">{sole !== undefined ? <span>Default model</span> : <label htmlFor={`${id}-default`}>Default model</label>}<div>{defaultSelect}
+                <p id={`${id}-default-note`} className={`settings-row-note${needsChoice ? " cap-error" : ""}`}>{needsChoice ? `${carriedText ?? ""}It can use ${listedNames.length} models, so choose the one it runs when ${label} names none.`
                   : `Used when ${label} names no model.`} Usage is priced from the model each turn selects when its rates are known, otherwise shown as unknown.</p></div></div>}
               {effortField}
             </>}

@@ -10,8 +10,8 @@ This playbook shows how one orchestrator agent delegates subtasks to named speci
 For in-process helpers, the built-in [Agent tool](/runtime/tools-and-guards/#subagents-agent)
 provides a config-first option. Configure `subagents.models` to offer model choices,
 then select `model` and `effort` on each call; omitted values inherit profile pins
-or the parent's effective route for ordinary native profiles. To restrict one
-role to named models or allow a fresh-session handoff between native and
+or the parent's effective route for ordinary native profiles. For a fixed
+subset, all named approved models, or a fresh-session handoff between native and
 Antigravity CLI turns, see [Explicit model choices](/runtime/tools-and-guards/#one-role-with-explicit-model-choices).
 For continued work in one conversation, create a
 helper with `persist: true` and resume or close it using `AgentManage`; configure
