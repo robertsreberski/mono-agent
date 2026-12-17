@@ -16,7 +16,7 @@ import { Checkbox, Duration, More, Select, Text, Tokens, expandedIssueContent, e
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { SubagentProfileSheet } from "./SubagentProfileSheet";
 import {
-  ALL_CHOICES, ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, ASIDES_NOTE, asideKey, type ProfileAside, CHOICES_ROUTE, choiceFollowers, choicePool, mergedCells, poolTransition, asideOf, carryAsides, type ProfileAsides, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
+  ALL_CHOICES, ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, ASIDES_NOTE, asideKey, type ProfileAside, CHOICES_ROUTE, choiceFollowers, choicePool, mergedCells, modelFormOf, poolTransition, SLOT_KEYS, sourceTransition, asideOf, carryAsides, type ProfileAsides, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
   profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type FeatureState, type ProfileView, type Reader, type SetupPlan,
 } from "./subagents-model";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -59,7 +59,7 @@ function openSetup() {
   });
 }
 
-/** Open Model choices and put the keyboard on Add model choice: where a profile's empty model list points. */
+/** Open Approved models and put the keyboard on Add approved model: where a profile's empty model list points. */
 function openModelChoices() {
   const details = document.getElementById("subagents-models")?.closest("details");
   if (details && !details.open) details.open = true;
@@ -85,7 +85,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const helpersFailed = helpersOffered && editor.groupFailures.helpers !== undefined;
   const definitions = r.projection("subagents.definitions");
   const profilesReadable = definitions !== undefined && !definitions.unavailable && (definitions.saved.state === "value" || definitions.saved.state === "unset");
-  // Profiles, shared settings, model choices and activation depend on each
+  // Profiles, shared settings, approved models and activation depend on each
   // other. When one of them can't be read, edits to the others would be blind.
   const blind = !profilesReadable ? "The saved profiles can’t be read here, so shared settings, approved models and activation that depend on them are locked. Edit them in the agent folder."
     : helpersOffered && helpers === undefined ? "Shared profile settings couldn’t be read, so profiles, approved models and activation are locked until they are. Refresh to try again." : undefined;
@@ -143,7 +143,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   if (!delegation) return <p className="settings-row-note" role="status">Reading subagent settings…</p>;
   const visible = profiles.filter((profile) => matchesSearch(profile, query));
   const modelsProjection = r.projection("subagents.models");
-  // Saved model choices can be unset or read; anything else (too many to edit here, or unreadable) is not "none":
+  // Approved models can be unset or read; anything else (too many to edit here, or unreadable) is not "none":
   // edits that depend on them (a profile's model, pin or Antigravity models, the shared model) stay locked.
   const choicesUnreadable = modelsProjection !== undefined && (modelsProjection.unavailable !== undefined || (modelsProjection.saved.state !== "value" && modelsProjection.saved.state !== "unset"))
     ? modelsProjection.saved.state === "oversized" ? `${modelsProjection.saved.count} approved models exceed what the console edits, so they and the models of profiles stay as saved. Edit them in the agent folder.`
@@ -152,7 +152,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
     const base = Array.isArray(raw) ? raw as readonly SettingsV2Row[] : [];
     return draft?.kind === "rows" ? draft.rows.map((row) => ({ handle: row.handle, cells: { ...base.find(({ handle }) => handle === row.handle)?.cells, ...row.cells } }))
       : base.map(({ handle, cells }) => ({ handle, cells })); })();
-  // Built-in model choices and approved Antigravity models share one list and name space, never each other's routes.
+  // Native and Antigravity approved models share one list and name space, never each other's routes.
   const choiceNames = choices.filter(({ cells }) => !isAntigravityChoice(cells)).map(({ cells }) => String(cells.name ?? "")).filter(Boolean);
   const cliChoices = choices.filter(({ cells }) => isAntigravityChoice(cells) && typeof cells.name === "string" && typeof cells.antigravityModel === "string")
     .map(({ cells }) => ({ name: String(cells.name), id: String(cells.antigravityModel), ...(typeof cells.label === "string" ? { label: cells.label } : {}),
@@ -169,24 +169,32 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const followers = allModels ? choiceFollowers(profiles, roleChoices) : new Map<string, readonly string[]>();
   const following = allModels ? profiles.filter((profile) => profile.role?.all === true) : [];
   const joiners = following.map(({ name }) => name || "New profile");
-  // A new profile allows every approved model where the agent offers it and native choices can be read: its default is
-  // the shared model when that is a native choice, else asked for (never the list's first). Without a native choice it
-  // runs the shared or the agent's own model, and points to Model choices.
+  // A new profile allows every approved model where the agent offers it and approved models can be read: its default is
+  // the shared model when that is approved, else asked for (never the list's first). With none approved yet it runs the
+  // shared or the agent's own model, and points to Approved models.
   const approvedNames = roleChoices.map(({ name }) => name);
   const newProfileCells: Record<string, SettingsV2Scalar> = allModels && choicesUnreadable === undefined && approvedNames.length > 0
     ? { model: CHOICES_ROUTE, modelChoices: ALL_CHOICES, ...(shared.model !== undefined && approvedNames.includes(shared.model) ? { defaultModel: shared.model } : {}) } : {};
   /**
-   * Model choices changed in the draft can give a profile that follows every choice a source it didn't have, or take one
-   * away, without the profile being edited. Its set-aside settings for that source come back (or are set aside) in the
-   * same draft at once, so Review never sees it widened to shared tools or left with settings it can't use.
+   * Approved models changed in the draft can give a profile that follows every approved model a source it didn't have, or
+   * take one away, without the profile being edited. Its set-aside settings for that source come back (or are set aside)
+   * in the same draft at once, so Review never sees it widened to shared tools or left with settings it can't use.
+   * A new, unsaved profile that only ran the shared or agent's model because nothing was approved yet starts allowing
+   * every approved model with the first one, as it would have been created; its default is asked for unless the shared
+   * model is approved. Saved profiles are never widened, and own native settings are never set aside for it.
    */
   const reconcilePools = (next: readonly ChoiceRow[]) => {
     if (!allModels || choicesUnreadable !== undefined || !profilesReadable) return;
     const view = (list: readonly RoleChoice[]) => ({ sourceOf: (name: string) => list.find((choice) => choice.name === name)?.source, pool: choicePool(list) });
     const before = view(roleChoices), after = view(roleChoicesOf(next));
+    const nextNames = roleChoicesOf(next).map(({ name }) => name);
+    const firstApproved = approvedNames.length === 0 && nextNames.length > 0;
     let current = rows, kept = asides, changed = false;
     for (let i = 0; i < current.length; i++) {
-      const result = poolTransition(mergedCells(current[i]!, stored), asideOf(kept, current, i) ?? {}, before, after);
+      const cells = mergedCells(current[i]!, stored), aside = asideOf(kept, current, i) ?? {};
+      const widen = firstApproved && current[i]!.handle === undefined && modelFormOf(cells.model) === "inherit" && (after.pool.native || SLOT_KEYS.native.every((key) => cells[key] === undefined));
+      const result = widen ? sourceTransition(cells, aside, { model: CHOICES_ROUTE, modelChoices: ALL_CHOICES, defaultModel: shared.model !== undefined && nextNames.includes(shared.model) ? shared.model : null },
+        after.sourceOf, false, false, after.pool) : poolTransition(cells, aside, before, after);
       if (result === undefined) continue;
       const nextRows = current.map((row, j) => j === i ? Object.entries(result.cells).reduce((acc, [key, value]) => changeCell(acc, stored, key, value), row) : row);
       kept = carryAsides(kept, current, nextRows, { edited: i, aside: result.aside });
@@ -216,7 +224,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       </header>
       {blind && profilesReadable && <p className="settings-notice">{blind}</p>}
       <div id="subagent-setting-subagents.definitions">{editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions").map((issue, i) => <p key={i} className="settings-notice cap-error" role="alert">{expandedIssueContent(issue)}</p>)}</div>
-      {!profilesReadable ? <p className="settings-notice">{definitions?.saved.state === "oversized" ? `${definitions.saved.count} saved profiles exceed what the console edits.` : "The saved profiles can’t be shown safely here."} They stay intact, and shared settings, model choices and activation are locked with them. Run <code>mono-agent validate</code>, then edit them in the agent folder.</p>
+      {!profilesReadable ? <p className="settings-notice">{definitions?.saved.state === "oversized" ? `${definitions.saved.count} saved profiles exceed what the console edits.` : "The saved profiles can’t be shown safely here."} They stay intact, and shared settings, approved models and activation are locked with them. Run <code>mono-agent validate</code>, then edit them in the agent folder.</p>
         : profiles.length === 0 && removed.length === 0 ? <div className="sa-empty"><strong>No profiles yet.</strong><p className="settings-row-note">{available.inline === "on" ? `${label} can still start inline subagents it describes itself. ` : ""}A profile gives a subagent a name, instructions, a model and tools you choose.</p></div>
         : <ul className="sa-profile-list" aria-label="Profiles">
           {visible.map((profile) => <li key={profile.key}><ProfileRow profile={profile} catalog={catalog} label={label} roleChoices={roleChoices} choicesKnown={choicesUnreadable === undefined} allModels={allModels} onOpen={() => setOpen(profile.key)} /></li>)}
@@ -269,8 +277,8 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
 function ProfileRow({ profile, catalog, label, roleChoices, choicesKnown, allModels, onOpen }: { readonly profile: ProfileView; readonly catalog: SettingsCatalog; readonly label: string;
   readonly roleChoices: readonly RoleChoice[]; readonly choicesKnown: boolean; readonly allModels: boolean; readonly onOpen: () => void }) {
   const role = profile.role;
-  // Without readable model choices, where a role's turns run is unknown: never "Native", and its saved sharing and mode stay in view.
-  // Following every choice, its sources are every native choice, and Antigravity ones only while it includes them.
+  // Without readable approved models, where a role's turns run is unknown: never "Native", and its saved sharing and mode stay in view.
+  // Following every approved model, its sources are those of every approved model.
   const roleSources = role === undefined || !choicesKnown ? undefined : role.all ? { native: roleChoices.some((choice) => choice.source === "native"), agy: roleChoices.some((choice) => choice.source === "agy") }
     : { native: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "native")),
       agy: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "agy")) };
@@ -298,7 +306,7 @@ function ProfileRow({ profile, catalog, label, roleChoices, choicesKnown, allMod
           : profile.antigravity.choices ? ` · ${plural(profile.antigravity.choices.length, "model")}` : profile.antigravity.default ? ` · ${profile.antigravity.default}` : " · approved models"}</span>
         <span className={`sa-fact${profile.antigravity.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[profile.antigravity.mode] ?? profile.antigravity.mode} · own tools</span>
       </> : <>
-      <span className={`sa-fact${profile.model.source === "own" ? " is-own" : ""}`} title={`${profile.model.source === "own" ? "Own model" : "Model"}${allModels ? `; ${label} may pick any native model choice per call` : ""}`}><Icon name="agent" size={12} />{model === undefined ? `${label}’s model` : profile.model.choice ? profile.model.choice : <ModelName model={model} catalog={catalog} />}</span>
+      <span className={`sa-fact${profile.model.source === "own" ? " is-own" : ""}`} title={`${profile.model.source === "own" ? "Own model" : "Model"}${allModels ? `; ${label} may pick another approved native model per call` : ""}`}><Icon name="agent" size={12} />{model === undefined ? `${label}’s model` : profile.model.choice ? profile.model.choice : <ModelName model={model} catalog={catalog} />}</span>
       <span className={`sa-fact${profile.tools.source === "own" ? " is-own" : ""}`} title={profile.tools.source === "own" ? "Own tools" : profile.tools.source === "read-only" ? "Read-only set" : "Shared tools"}><Icon name="settings" size={12} />{plural(profile.tools.usable, "tool")}{profile.tools.source === "read-only" ? " · read-only" : ""}</span>
       </>}
       <span className="sa-fact" title="Instructions">{instructions.kind === "file" ? <code>{instructions.path}</code> : instructions.kind === "none" ? "No instructions" : `${instructions.bytes.toLocaleString()} B written here`}</span>
@@ -517,7 +525,7 @@ function LimitFields({ r, editor, locked, helpersOffered, background }: { readon
 
 function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, reason, modelLocked = false }: { readonly r: Reader; readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
   readonly choices: readonly string[]; readonly locked: boolean; readonly profiles: readonly ProfileView[]; readonly reason: string | undefined;
-  /** Model choices can't be read, so the shared model (which may name one) stays as saved. */
+  /** Approved models can't be read, so the shared model (which may name one) stays as saved. */
   readonly modelLocked?: boolean }) {
   const known = r.group("helpers")?.knownTools ?? r.group("delegation")?.knownTools ?? [];
   const tools = known.filter((tool) => !neverForProfiles(tool));
@@ -578,7 +586,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
   readonly allModels?: boolean;
   /** Profiles that would be offered a newly added choice of each source. */
   readonly joiners?: readonly string[];
-  /** The choices as this edit leaves them (saved cells with the draft's), so profiles that follow every choice keep up. */
+  /** The choices as this edit leaves them (saved cells with the draft's), so profiles that follow every approved model keep up. */
   readonly onRows?: (rows: readonly ChoiceRow[]) => void;
   /** The agent offers Antigravity models to this console. */
   readonly antigravityOffered?: boolean;
@@ -647,7 +655,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
     <ol className="sa-model-list">{rows.map((row, index) => {
       const name = String(row.cells.name ?? "");
       const users = usage.get(name) ?? [];
-      // Profiles following every choice that don't depend on this one: they gain or lose it, nothing blocks.
+      // Profiles following every approved model that don't depend on this one: they gain or lose it, nothing blocks.
       const offered = (followers.get(name) ?? []).filter((profile) => !users.some((user) => user === profile || user.startsWith(`${profile}’s `)));
       const display = name || "new approved model";
       const agy = kinds[index]!;
@@ -711,7 +719,7 @@ function suggestAlias(model: string, taken: readonly string[]): string {
 }
 
 /**
- * Adds one model choice: its model (Native or Antigravity, chosen inside
+ * Adds one approved model: its model (Native or Antigravity, chosen inside
  * the picker), then a suggested, editable alias. Nothing joins the list until Add.
  */
 function AddModelChoice({ catalog, mobile, label, names, usedNative, joiners, agy, implicit, firstAgy, onCancel, onAdd }: {

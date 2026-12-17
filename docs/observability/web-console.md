@@ -98,29 +98,36 @@ still run under your Google account with their own mode panel, and a short note
 in the profile and Review says that Google receives instructions, each task,
 any handoff and eligible files in the working folder, even with telemetry off.
 **Default model** and **Effort** stay available either way. Following every
-approved model, the default is always named, even with one model today: the
-current default stays when it is approved (or the shared model is), otherwise it
-is asked for, never taken from the list order. New profiles start with the
-switch on, also when only Antigravity models are approved; with none approved
-they use the shared or agent's model and point to **Add an approved model**.
-Off shows the exact checklist: the few the profile was limited to in this draft
-or as saved, or else every approved model now, in list order; a list is always
-exactly those models, even when it ticks all of today's. A default a list can't
-hold, such as a specific model, is named and asked for.
+approved model, the default is always one of them, named even with one model
+today, and choosing it never changes the switch; it is asked for rather than
+taken from the list order. New profiles start with the switch on, also when only
+Antigravity models are approved. With none approved they run the shared or
+agent's model and point to **Add an approved model**; a new profile not saved yet
+then allows every approved model once the first is added, asking for its default
+unless the shared model is approved (one with its own native tools or limits
+waits for a native model or the switch). Off shows the exact checklist; a list is
+always exactly those models, even when it ticks all of today's.
 
-A profile saved in an earlier form is never rewritten when opened or saved for
-another reason. The shared or agent's model, a specific model, or one native
-model as a default lets the agent pick any native model per call, so it reads
-as on only while no Antigravity model is approved; otherwise it is off, shown by
-its own row, and turning the switch on moves it to every approved model. The
-same holds for an earlier Antigravity-only profile with every approved
-Antigravity model while no native one is approved. Switching back and forth,
-also after closing the profile, brings each form back: narrowing every approved
-model to a list keeps the Antigravity models it had authorized, while a fixed
-list's own sharing never carries into all models. A form you narrowed and then
-switched back on is remembered on this page even when nothing is left unsaved,
-until any other change, a discard or a save; only which models it had is kept
-then, never a mode, tools or limits set aside in the abandoned draft. In
+Only following every approved model reads as on. A profile saved in an earlier
+form (the shared or agent's model, a specific model, one model as a default, or
+an earlier Antigravity-only profile) is limited to one source and doesn't gain
+later approvals, so it reads as off even while nothing of the other source is
+approved, keeps its own row, and is never rewritten when opened or saved for
+another reason. Turning the switch on is the deliberate conversion: it keeps the
+model the profile runs by default when that is approved (a plain default, a
+role's default or only model, an earlier Antigravity-only profile's default,
+pinned or only model, or the shared model it inherits), and otherwise asks.
+Ticking a model beside a plain default keeps that default ticked and as the
+default, with its native settings; untick it to drop it. Turning the switch off
+brings back the form the profile had in this draft or as saved, without any
+model no longer approved (a list without a model left is replaced by every
+approved model now), or else every approved model now in list order, keeping the
+default. Narrowing every approved model to a list keeps the Antigravity models
+it had authorized, while a fixed list's own sharing never carries into all
+models, and a list left without Antigravity models has none. A form you narrowed
+and then switched back on is remembered on this page even when nothing is left
+unsaved, until any other change, a discard or a save; only which models it had
+is kept then, never a mode, tools or limits set aside in the abandoned draft. In
 **Approved models**, a profile that follows every approved model keeps its
 default, its last native model while it has its own native tools or limits, and
 its last Antigravity model while it has its own Antigravity mode; the alias of a

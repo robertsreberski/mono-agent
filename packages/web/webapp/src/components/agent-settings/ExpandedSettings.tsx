@@ -308,7 +308,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
         const alias = cells.alias ?? cells.name;
         const model = typeof cells.model === "string" ? cells.model : "Same as agent";
         const channelName = channelRow && (cells.label ?? cells[channelRow.key]);
-        const name = channelRow ? (channelName == null ? `New ${singular}` : `${flatTopic ? "Topic " : channelRow.key === "command" && !String(channelName).startsWith("/") ? "/" : ""}${String(channelName)}`) : typeof alias === "string" && alias ? alias : profile ? "New profile" : peers ? "New peer" : row.handle === undefined ? "New model choice" : model;
+        const name = channelRow ? (channelName == null ? `New ${singular}` : `${flatTopic ? "Topic " : channelRow.key === "command" && !String(channelName).startsWith("/") ? "/" : ""}${String(channelName)}`) : typeof alias === "string" && alias ? alias : profile ? "New profile" : peers ? "New peer" : row.handle === undefined ? "New approved model" : model;
         const open = opened === key;
         const saved = row.handle !== undefined;
         const offline = peers && saved && typeof cells.sourceId === "string" && !snapshot.peers.includes(cells.sourceId);
@@ -1846,7 +1846,7 @@ export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
 function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog }) {
   const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias", "id"].includes(key));
   return <>{facts.map(([key, cell], index) => <span key={key}>{index > 0 && " · "}{key === "prompt" && typeof cell === "object" && "digest" in cell
-    ? `Prompt written here, ${cell.bytes} bytes` : <>{modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {key === "model" && cell === "@choices" ? "Its model choices" : key === "model" && typeof cell === "string" ? <ModelName model={cell} catalog={catalog} />
+    ? `Prompt written here, ${cell.bytes} bytes` : <>{modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {key === "model" && cell === "@choices" ? "Picks per call from its approved models" : key === "model" && typeof cell === "string" ? <ModelName model={cell} catalog={catalog} />
       : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off" : choices[String(cell)] ?? String(cell)}</>}</span>)}</>;
 }
 function ExpandedValues({ value, order = false, megabytes = false }: { readonly value: SettingsV2Value; readonly order?: boolean; readonly megabytes?: boolean }) {
