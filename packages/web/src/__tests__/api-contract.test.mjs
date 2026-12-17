@@ -3,6 +3,16 @@ import { describe, expect, it } from "vitest";
 import Ajv from "ajv";
 import { assertRouteCoverage, discoverRoutes } from "../../scripts/contract/route-coverage.mjs";
 import { browserCostWire } from "../cost-wire.ts";
+import { parseSettingsV2PreviewInput, parseSettingsV2Snapshot } from "@mono-agent/channel-operator/client";
+import { SUBAGENTS_SNAPSHOT, SUBAGENTS_PREVIEW_INPUT } from "../../scripts/contract/fixtures.ts";
+
+it("uses operator-decodable subagent snapshot and partial edit fixtures", () => {
+  const snapshot = parseSettingsV2Snapshot(SUBAGENTS_SNAPSHOT);
+  expect(snapshot).toEqual(SUBAGENTS_SNAPSHOT);
+  expect(snapshot.subagents).toBe(2);
+  expect(() => parseSettingsV2PreviewInput(SUBAGENTS_PREVIEW_INPUT)).toThrow();
+  expect(parseSettingsV2PreviewInput(SUBAGENTS_PREVIEW_INPUT, { subagents: true })).toEqual(SUBAGENTS_PREVIEW_INPUT);
+});
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const schema = JSON.parse(read("../../schema/console-api.v1.schema.json"));

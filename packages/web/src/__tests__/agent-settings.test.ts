@@ -8,6 +8,7 @@ import { OperatorClient } from "../operator-client.js";
 import { fakeDiscoveredAgent, temporaryRoot } from "./helpers.js";
 
 const roots: string[] = [];
+const noOptions = { folders: false, helpers: false, subagents: false };
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
 const processIdentity = { pid: process.pid, startedAt: "2030-01-02T12:00:00.000Z" };
 const save: AgentSettingsSaveInput = { version: 1, process: processIdentity, receipt: "a".repeat(64), confirmed: true };
@@ -179,7 +180,11 @@ it("routes literal v2 paths before the legacy catch-all and refuses origin, scop
     expect(tooBig.status).toBe(413);
     expect(await tooBig.json()).toMatchObject({ error: { code: "agent_settings_request_too_large" } });
     expect((await post(edit("sandbox.readableRoots", Array(33).fill("Grove")))).status).toBe(413);
-    expect((await post(edit("subagents.enabled", true))).status).toBe(501);
+    expect((await post(edit("subagents.enabled", true))).status).toBe(400);
+    expect((await fetch(`${base}/v2/preview`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-Mono-Agent-Settings-Subagents": "2" },
+      body: edit("subagents.enabled", true),
+    })).status).toBe(501);
     expect((await post(edit("sandbox.mode", "off"), "/preview")).status).toBe(400);
     expect((await post(`{"version":2,${edit("sandbox.mode", "off").slice(1)}`)).status).toBe(400);
     for (const path of ["/v2/web", "/v2/providers"]) {
@@ -357,13 +362,13 @@ it("negotiates Scheduled jobs at both Web hops; older consoles keep earlier grou
   const edit = { ...common, groups: ["telegram", "cron"], intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "cron.jobs", rows: [] }] } };
   expect(await request("preview", false, edit)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   await request("preview", false, { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram"] }));
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram"] }), noOptions);
   await request("preview", true, { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram", "cron"] }));
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram", "cron"] }), noOptions);
   // The header value is pinned: any other value is an older console's request.
   expect(await request(":group", "2")).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   await request("preview", "2", { ...common, groups: ["telegram", "cron"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram"] }));
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["telegram"] }), noOptions);
   await request("operations/:operationId/restore-preview", false, { groups: ["slack", "cron"] });
   expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["slack"]);
   await request("operations/:operationId/restore-preview", true, { groups: ["slack", "cron"] });
@@ -442,9 +447,9 @@ it("negotiates Webhook endpoints at both Web hops; older consoles keep earlier g
   const edit = { ...common, groups: ["webhook", "webhook-endpoints"], intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "webhook.endpoints", rows: [] }] } };
   expect(await request("preview", false, edit)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   await request("preview", false, { ...common, groups: ["webhook", "cron", "webhook-endpoints"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron"] }));
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron"] }), noOptions);
   await request("preview", true, { ...common, groups: ["webhook", "cron", "webhook-endpoints"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron", "webhook-endpoints"] }));
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron", "webhook-endpoints"] }), noOptions);
   expect(await request(":group", "2")).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   await request("operations/:operationId/restore-preview", false, { groups: ["webhook", "webhook-endpoints"] });
   expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["webhook"]);
@@ -501,10 +506,10 @@ it("forwards folder negotiation at both hops and binds it to compound restore sc
   expect(await request("preview", false, edit)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   expectedHeader = null;
   await request("preview", false, { ...common, groups: ["webhook", "cron", "trigger-folders"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron"] }));
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron"] }), noOptions);
   expectedHeader = "1";
   await request("preview", true, { ...common, groups: ["webhook", "cron", "trigger-folders"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron", "trigger-folders"] }), true);
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["webhook", "cron", "trigger-folders"] }), { ...noOptions, folders: true });
   expect(await request(":group", "2")).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   await request("operations/:operationId/restore-preview", false, { groups: ["webhook", "trigger-folders"] });
   expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["webhook"]);
@@ -570,27 +575,27 @@ it("negotiates Helpers per browser request at both Web hops and scopes restore",
   expect(await request(":group", "helpers", false)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   expectedHeader = null;
   expect(await request(":group", "delegation", false)).toMatchObject({ group: "delegation" });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation");
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation", noOptions);
   expectedHeader = "1";
   expect(await request(":group", "helpers", true)).toMatchObject({ group: "helpers", background: { support: "supported" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "helpers", false, true);
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "helpers", { ...noOptions, helpers: true });
   const edit = { ...common, groups: ["delegation", "helpers"], intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.enabled", value: true }] } };
   expect(await request("preview", "", false, edit)).toEqual({ error: expect.objectContaining({ code: "agent_settings_unsupported" }) });
   expectedHeader = null;
   await request("preview", "", false, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["delegation"] }));
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["delegation"] }), noOptions);
   expectedHeader = "1";
   await request("preview", "", true, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["delegation", "helpers"] }), false, true);
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ groups: ["delegation", "helpers"] }), { ...noOptions, helpers: true });
   await request("operations/:operationId/restore-preview", "", false, { groups: ["delegation", "helpers"] });
   expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["delegation"]);
   await request("operations/:operationId/restore-preview", "", true, { groups: ["delegation", "helpers"] });
   expect(restoreReview).toHaveBeenLastCalledWith("atlas", expect.any(String), ["delegation", "helpers"]);
 });
 
-it("negotiates Antigravity CLI profile cells per browser request at both Web hops", async () => {
+it("negotiates the subagent grammar per browser request at both Web hops", async () => {
   const { registerAgentSettingsRoutes } = await import("../agent-settings-routes.js");
-  const { SETTINGS_V2_ANTIGRAVITY_HEADER: header, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("@mono-agent/channel-operator/client");
+  const { SETTINGS_V2_SUBAGENTS_HEADER: header, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("@mono-agent/channel-operator/client");
   const common = { process: processIdentity, version: 2, revision: "a".repeat(64) };
   const preview = { ...common, kind: "no-op", intent: "undo", changes: [], basicChanges: [], basicIssues: [], warnings: [], issues: [], effects: [] };
   let expectedHeader: string | null = "2";
@@ -598,7 +603,7 @@ it("negotiates Antigravity CLI profile cells per browser request at both Web hop
     expect(new Headers(init?.headers).get(header)).toBe(expectedHeader);
     return Response.json(init?.method === "GET" ? { ...common, group: "delegation", undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy",
       fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "delegation").map((id) => ({ id, saved: { state: "unset" } })),
-      ...(expectedHeader === "2" ? { antigravity: true } : {}) } : preview);
+      ...(expectedHeader === "2" ? { subagents: 2 } : {}) } : preview);
   });
   const client = new OperatorClient({ baseUrl: "http://127.0.0.1:1234/gui", fetchImpl });
   const settingsV2 = vi.fn((_source: string, ...call: import("../operator-client.js").SettingsV2Call) => client.settingsV2(...call));
@@ -620,35 +625,33 @@ it("negotiates Antigravity CLI profile cells per browser request at both Web hop
   }
   // An earlier bundle's reads carry no header and get no marker; a current one gets both.
   expectedHeader = null;
-  expect(await request(":group", false)).not.toHaveProperty("antigravity");
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation");
-  expect(await request(":group", "legacy")).not.toHaveProperty("antigravity");
+  expect(await request(":group", false)).not.toHaveProperty("subagents");
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation", noOptions);
+  expect(await request(":group", "legacy")).not.toHaveProperty("subagents");
   expectedHeader = "2";
-  expect(await request(":group", true)).toMatchObject({ group: "delegation", antigravity: true });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation", false, false, true);
+  expect(await request(":group", true)).toMatchObject({ group: "delegation", subagents: 2 });
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "read", "delegation", { ...noOptions, subagents: true });
   await request("preview", true, { ...common, intent: { kind: "undo" } });
-  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ intent: { kind: "undo" } }), false, false, true);
+  expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ intent: { kind: "undo" } }), { ...noOptions, subagents: true });
 });
 
-it("forwards Helpers and all-model negotiation through the real server and service", async () => {
+it("forwards Helpers and subagent negotiation independently through the real server and service", async () => {
   const root = await temporaryRoot(); roots.push(root);
-  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header, SETTINGS_V2_ANTIGRAVITY_HEADER: agy, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER: all, SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER: agentDefault } = await import("@mono-agent/channel-operator/client");
+  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header, SETTINGS_V2_SUBAGENTS_HEADER: subagents } =
+    await import("@mono-agent/channel-operator/client");
   const revision = "f".repeat(64);
   const background = { support: "supported", defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
   const bodies: unknown[] = [];
-  const allOffers: (string | null)[] = [];
-  const defaultOffers: (string | null)[] = [];
-  let olderDefaultOperator = false;
+  const offers: (string | null)[] = [];
   let olderOperator = false;
   const forward = vi.fn(async (url: string, _negotiated: string | null, settingsHeaders: Headers) => {
-    allOffers.push(settingsHeaders.get(all));
-    defaultOffers.push(settingsHeaders.get(agentDefault));
+    offers.push(settingsHeaders.get(subagents));
     const group = ["delegation", "helpers"].find((item) => url.endsWith(`/${item}`));
     return group === undefined ? Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] })
       : Response.json({ version: 2, process: processIdentity, revision, group, undo: "requires-v2-review",
         fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })),
-        ...(group === "helpers" ? { background } : settingsHeaders.get(agy) === "2" ? {
-          antigravity: true, ...(!olderOperator && settingsHeaders.get(all) === "1" ? { subagentAllModels: true, ...(!olderDefaultOperator && settingsHeaders.get(agentDefault) === "1" ? { subagentAgentDefault: true } : {}) } : {}) } : {}), peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
+        ...(group === "helpers" ? { background } : !olderOperator && settingsHeaders.get(subagents) === "2" ? { subagents: 2 } : {}),
+        peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
   });
   const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
     discoverImpl: async () => [discovered()], fetchImpl: async (url, init) => String(url).endsWith("/info")
@@ -676,42 +679,26 @@ it("forwards Helpers and all-model negotiation through the real server and servi
     expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/preview$/u), "1", expect.any(Headers));
     // An agent claiming Helpers but no channel group still receives the review scope, intersected with its claim.
     expect(bodies.at(-1)).toMatchObject({ groups: ["delegation", "helpers"] });
-    expect(allOffers.every((offer) => offer === null)).toBe(true);
-    expect(await (await get("delegation", true, { [all]: "1" })).json()).not.toHaveProperty("subagentAllModels");
-    expect(allOffers.at(-1)).toBe(null);
-    const negotiated = { [all]: "1", [agy]: "2" };
-    const view = await get("delegation", true, negotiated);
-    expect(view.headers.get("vary")).toContain(all);
-    expect(await view.json()).toMatchObject({ subagentAllModels: true });
-    expect(allOffers.at(-1)).toBe("1");
-    const dynamic = { ...edit, groups: ["delegation", "helpers", "telegram"], intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions",
-      rows: [{ cells: { model: "@choices", modelChoices: "@all", defaultModel: "local" } }] }] } };
+    expect(offers.every((offer) => offer === null)).toBe(true);
+    const negotiated = { [subagents]: "2" };
+    const view = await get("delegation", false, negotiated);
+    expect(view.headers.get("vary")).toContain(subagents);
+    expect(await view.json()).toMatchObject({ subagents: 2 });
+    expect(offers.at(-1)).toBe("2");
+    const dynamic = { ...edit, groups: ["delegation", "helpers", "telegram"], intent: { kind: "edit", basic: [], edits: [
+      { kind: "rows", field: "subagents.profiles", rows: [{ handle: revision, cells: { models: "all", default: "parent" } }] },
+    ] } };
     const before = forward.mock.calls.length;
-    expect((await post(dynamic, true, { [agy]: "2" })).status).toBe(400);
+    expect((await post(dynamic, true, { "X-Mono-Agent-Settings-Antigravity": "2" })).status).toBe(400);
     expect(forward.mock.calls.length).toBe(before);
+    expect((await post(dynamic, false, negotiated)).status).toBe(200);
+    expect(offers.at(-1)).toBe("2");
+    expect(bodies.at(-1)).toMatchObject({ ...dynamic, groups: ["delegation"] });
     expect((await post(dynamic, true, negotiated)).status).toBe(200);
-    expect(allOffers.at(-1)).toBe("1");
     expect(bodies.at(-1)).toMatchObject({ ...dynamic, groups: ["delegation", "helpers"] });
-    const defaultEdit = { ...dynamic, intent: { ...dynamic.intent, edits: [{ kind: "rows", field: "subagents.definitions", rows: [
-      { handle: revision, cells: { defaultModel: "@agent-default" } },
-    ] }] } };
-    expect((await post(defaultEdit, true, negotiated)).status).toBe(400);
-    expect((await post(defaultEdit, true, { [agy]: "2", [agentDefault]: "1" })).status).toBe(400);
-    const defaultScope = { ...negotiated, [agentDefault]: "1" };
-    const offeredDefault = await get("delegation", true, defaultScope);
-    expect(offeredDefault.headers.get("vary")).toContain(agentDefault);
-    expect(await offeredDefault.json()).toMatchObject({ subagentAllModels: true, subagentAgentDefault: true });
-    expect((await post(defaultEdit, true, defaultScope)).status).toBe(200);
-    expect(defaultOffers.at(-1)).toBe("1");
-    expect(bodies.at(-1)).toMatchObject({ ...defaultEdit, groups: ["delegation", "helpers"] });
-    const oldBrowser = await get("delegation", true, negotiated);
-    expect(await oldBrowser.json()).not.toHaveProperty("subagentAgentDefault");
-    expect(defaultOffers.at(-1)).toBeNull();
-    olderDefaultOperator = true;
-    expect(await (await get("delegation", true, defaultScope)).json()).not.toHaveProperty("subagentAgentDefault");
-    expect(allOffers.at(-1)).toBe("1");
+    expect(await (await get("delegation", true)).json()).not.toHaveProperty("subagents");
+    expect(offers.at(-1)).toBeNull();
     olderOperator = true;
-    expect(await (await get("delegation", true, negotiated)).json()).toMatchObject({ antigravity: true });
-    expect(await (await get("delegation", true, negotiated)).json()).not.toHaveProperty("subagentAllModels");
+    expect(await (await get("delegation", true, negotiated)).json()).not.toHaveProperty("subagents");
   } finally { await web.stop(); }
 });

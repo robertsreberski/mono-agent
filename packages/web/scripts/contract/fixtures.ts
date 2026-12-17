@@ -127,6 +127,53 @@ function fixture<K extends keyof WebApiDtos>(name: string, type: K, value: WebAp
   return { name, type, value };
 }
 
+/** These are the same table cells as the operator API. A saved inline prompt exposes only its mask. */
+const modelRows = [
+  { handle: "1".repeat(64), cells: { name: "standard", harness: "native", model: "openai:gpt-6-sol", context1M: true } },
+  { handle: "2".repeat(64), cells: {
+    name: "nova", harness: "antigravity-cli", model: "example-nova", label: "Example Nova", efforts: ["low=example-nova-low", "high=example-nova-high"],
+  } },
+  { handle: "3".repeat(64), cells: { name: "archive", harness: "antigravity-cli", model: "example-archive", visibility: "explicit" } },
+] as const satisfies readonly { handle: string; cells: W.SettingsV2SubagentModelCells }[];
+const profileRows = [
+  { handle: "4".repeat(64), cells: {
+    name: "reviewer", description: "Check the proposed change.", prompt: { bytes: 42, digest: "abcdef123456" },
+    models: "all", default: "parent", access: "read-only",
+  } },
+  { handle: "5".repeat(64), cells: {
+    name: "builder", description: "Implement the requested change.", promptPath: "prompts/builder.md",
+    models: ["standard", "nova"], default: "nova", effort: "high", access: "edit", timeoutMs: 300000,
+    "native.allowedTools": ["Read", "Edit"], "native.disallowedTools": ["WebFetch"], "native.mcpServers": ["docs"], "native.maxTurns": 12,
+  } },
+  { handle: "6".repeat(64), cells: { name: "reader", description: "Read the notes.", promptPath: "prompts/reader.md", models: [] } },
+] as const satisfies readonly { handle: string; cells: W.SettingsV2SubagentProfileCells }[];
+
+export const SUBAGENTS_SNAPSHOT = {
+  version: 2, process: settingsProcess, group: "delegation", subagents: 2, revision: settingsRevision,
+  fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "delegation").map((id) => ({
+    id, saved: id === "subagents.profiles" ? { state: "value", value: profileRows }
+      : id === "subagents.models" ? { state: "value", value: modelRows }
+      : id === "subagents.enabled" ? { state: "value", value: true } : { state: "unset" },
+  })),
+  undo: "missing", knownTools: ["Read", "Edit", "WebFetch"], callableTools: ["Read"], toolEvidence: "policy",
+  mcpServers: [{ name: "docs", transport: "stdio" }], peers: [],
+} satisfies WebApiDtos["ApiSettingsV2Snapshot"];
+
+export const SUBAGENTS_PREVIEW_INPUT = {
+  version: 2, process: settingsProcess, revision: settingsRevision, groups: ["delegation"],
+  intent: { kind: "edit", basic: [], edits: [
+    { kind: "rows", field: "subagents.models", rows: [
+      ...modelRows.map(({ handle }) => ({ handle, cells: {} })),
+      { cells: { name: "extra", harness: "antigravity-cli", model: "example-extra" } satisfies W.SettingsV2SubagentModelEditCells },
+    ] },
+    { kind: "rows", field: "subagents.profiles", rows: [
+      { handle: profileRows[0].handle, cells: {} },
+      { handle: profileRows[1].handle, cells: { "native.allowedTools": [], "native.maxTurns": null } satisfies W.SettingsV2SubagentProfileEditCells },
+      { handle: profileRows[2].handle, cells: { models: ["extra"], default: "extra" } satisfies W.SettingsV2SubagentProfileEditCells },
+    ] },
+  ] },
+} satisfies WebApiDtos["ApiSettingsV2PreviewInput"];
+
 export const FIXTURES = [
   fixture("agent-with-logo", "ApiAgent", { agent: { ...logoAgent, logoUrl: `/api/v1/agents/${logoAgent.sourceId}/logo/${"d".repeat(64)}` } }),
   fixture("agent-without-logo", "ApiAgent", { agent: logoAgent }),
@@ -181,13 +228,8 @@ export const FIXTURES = [
   fixture("agent-settings-review", "ApiAgentSettingsPreview", { version: 1, process: settingsProcess, revision: settingsRevision, intent: "edit", kind: "ready", changes: [{ field: "agent.name", before: { state: "unset" }, after: { state: "value", value: "Atlas" } }], issues: [], warnings: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
   fixture("agent-settings-save-input", "ApiAgentSettingsSaveInput", { version: 1, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),
   fixture("agent-settings-saved", "ApiAgentSettingsSaved", { version: 1, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
-  fixture("settings-v2-delegation-agent-default", "ApiSettingsV2Snapshot", { version: 2, process: settingsProcess, group: "delegation", revision: settingsRevision,
-    antigravity: true, subagentAllModels: true, subagentAgentDefault: true,
-    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "delegation").map((id) => ({ id,
-      saved: id === "subagents.definitions" ? { state: "value", value: [{ handle: settingsReceipt, cells: {
-        name: "reviewer", model: "@choices", modelChoices: "@all", defaultModel: "@agent-default",
-      } }] } : { state: "unset" } })),
-    undo: "missing", knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [] }),
+  fixture("settings-v2-subagents", "ApiSettingsV2Snapshot", SUBAGENTS_SNAPSHOT),
+  fixture("settings-v2-subagents-preview-input", "ApiSettingsV2PreviewInput", SUBAGENTS_PREVIEW_INPUT),
   fixture("settings-v2-sandbox", "ApiSettingsV2Snapshot", { version: 2, process: settingsProcess, group: "sandbox", revision: settingsRevision,
     fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "sandbox").map((id) => ({ id, saved: { state: "unset" } })),
     undo: "requires-v2-review", knownTools: ["Read", "Bash"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
@@ -258,7 +300,7 @@ export const FIXTURES = [
   fixture("settings-v2-helpers", "ApiSettingsV2Snapshot", {
     version: 2, process: settingsProcess, group: "helpers", revision: settingsRevision,
     fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "helpers").map((id) => ({ id,
-      saved: id === "subagents.definitions.defaults.allowedTools" ? { state: "value", value: ["Read", "Grep"] } : id === "processJobs.enabled" ? { state: "value", value: true } : { state: "unset" } })),
+      saved: id === "processJobs.enabled" ? { state: "value", value: true } : { state: "unset" } })),
     background: { support: "supported",
       saved: { enabled: true, maxActivePerConversation: 4, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300000, maxChainDepth: 4 },
       protection: { required: true, retainedRoots: 1 }, defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 },
@@ -266,7 +308,7 @@ export const FIXTURES = [
     undo: "requires-v2-review", knownTools: ["Read", "Grep"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],
   }),
   fixture("settings-v2-helpers-preview-input", "ApiSettingsV2PreviewInput", { version: 2, process: settingsProcess, revision: settingsRevision, groups: ["delegation", "tools", "helpers"],
-    intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.maxActivePerConversation", value: 8 }, { kind: "set", field: "subagents.definitions.defaults.model", value: "fable" }] } }),
+    intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.maxActivePerConversation", value: 8 }] } }),
   fixture("settings-v2-helpers-effects", "ApiSettingsV2Preview", { version: 2, process: settingsProcess, revision: settingsRevision,
     intent: "edit", kind: "ready", changes: [{ field: "processJobs.maxActivePerConversation", before: { state: "unset" }, after: { state: "value", value: 8 } }], basicChanges: [], basicIssues: [], warnings: [], effects: [
       { code: "background-enabled", channel: "helpers" }, { code: "background-capacity-expanded", channel: "helpers" }, { code: "background-protection-required", channel: "helpers" },
