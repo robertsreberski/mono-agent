@@ -46,6 +46,8 @@
         "../src/browser-design-notes.ts",
         "../src/project-context.ts",
         "../src/contracts.ts",
+        "../src/console-time.ts",
+        "../src/errors.ts",
         "../src/managed-settings.ts",
         "../src/appearance-contract.ts",
 

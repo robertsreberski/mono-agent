@@ -4,6 +4,20 @@
 
 - Fix **Test connection** in Chrome extension settings losing its result if
   you click the button as soon as it appears.
+- Add opt-in console time tracking in **Settings → Console → Time tracking**:
+  estimated active use while a console window is visible, focused and used
+  within the last two minutes, counted once across tabs and devices and
+  attributed to the conversation on screen. Reports cover today, 7 or 30 days
+  or a custom range by agent, project and conversation, in the browser's time
+  zone, with a **By device** breakdown of named browser profiles (a random key
+  in each browser's site storage, named under **This browser**; a browser that
+  cannot store one counts as unnamed). Pause keeps history; deleting it needs
+  confirmation and also deletes device names. History is console-wide on the
+  console host for 90 days (older minutes leave reports at once and the file at
+  the next hourly cleanup), readable by anyone who can open the console.
+  `mono-agent web time [--date] [--days] [--json]` prints the same report,
+  devices included, offline. Web state moves to schema 51.
+
 - Show web chat Browser steps as a quieter activity feed: each row leads with
   its outcome, such as **Clicked “Continue”**, and the Chrome session card has
   a flat tab list with its summary shown once.

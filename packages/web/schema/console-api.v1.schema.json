@@ -4887,7 +4887,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8164-8196-src_api-contract.ts-8138-8197-src_api-contract.ts-8123-8197-src_api-contract.ts-8121-8199-src_api-contract.ts-8089-8200-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8615-8647-src_api-contract.ts-8589-8648-src_api-contract.ts-8574-8648-src_api-contract.ts-8572-8650-src_api-contract.ts-8540-8651-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
         }
       },
       "required": [
@@ -5034,6 +5034,27 @@
     "ApiConsoleIdentity": {
       "$ref": "#/definitions/WebConsoleIdentity"
     },
+    "ApiConsoleTimeActivity": {
+      "$ref": "#/definitions/WebConsoleTimeActivity"
+    },
+    "ApiConsoleTimeDevice": {
+      "$ref": "#/definitions/WebConsoleTimeDeviceResponse"
+    },
+    "ApiConsoleTimeDeviceRequest": {
+      "$ref": "#/definitions/WebConsoleTimeDeviceRequest"
+    },
+    "ApiConsoleTimeQuery": {
+      "$ref": "#/definitions/WebConsoleTimeQuery"
+    },
+    "ApiConsoleTimeReport": {
+      "$ref": "#/definitions/WebConsoleTimeReport"
+    },
+    "ApiConsoleTimeTracking": {
+      "$ref": "#/definitions/WebConsoleTimeTrackingResponse"
+    },
+    "ApiConsoleTimeTrackingChange": {
+      "$ref": "#/definitions/WebConsoleTimeTrackingChange"
+    },
     "ApiCreateBranch": {
       "type": "object",
       "properties": {
@@ -5128,7 +5149,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6421-6451-src_api-contract.ts-6396-6452-src_api-contract.ts-6364-6453-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5152,7 +5173,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6325-6362-src_api-contract.ts-6300-6363-src_api-contract.ts-6271-6364-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5475,7 +5496,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8356-8385-src_api-contract.ts-8330-8386-src_api-contract.ts-8315-8386-src_api-contract.ts-8313-8388-src_api-contract.ts-8285-8389-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8807-8836-src_api-contract.ts-8781-8837-src_api-contract.ts-8766-8837-src_api-contract.ts-8764-8839-src_api-contract.ts-8736-8840-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
         }
       },
       "required": [
@@ -6071,7 +6092,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-7652-7696-src_api-contract.ts-7626-7697-src_api-contract.ts-7611-7697-src_api-contract.ts-7609-7699-src_api-contract.ts-7585-7700-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8103-8147-src_api-contract.ts-8077-8148-src_api-contract.ts-8062-8148-src_api-contract.ts-8060-8150-src_api-contract.ts-8036-8151-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
         }
       },
       "required": [
@@ -7458,7 +7479,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-7652-7696-src_api-contract.ts-7626-7697-src_api-contract.ts-7611-7697-src_api-contract.ts-7609-7699-src_api-contract.ts-7585-7700-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8103-8147-src_api-contract.ts-8077-8148-src_api-contract.ts-8062-8148-src_api-contract.ts-8060-8150-src_api-contract.ts-8036-8151-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "anyOf": [
         {
           "type": "object",
@@ -7626,7 +7647,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8164-8196-src_api-contract.ts-8138-8197-src_api-contract.ts-8123-8197-src_api-contract.ts-8121-8199-src_api-contract.ts-8089-8200-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8615-8647-src_api-contract.ts-8589-8648-src_api-contract.ts-8574-8648-src_api-contract.ts-8572-8650-src_api-contract.ts-8540-8651-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7674,7 +7695,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8356-8385-src_api-contract.ts-8330-8386-src_api-contract.ts-8315-8386-src_api-contract.ts-8313-8388-src_api-contract.ts-8285-8389-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8807-8836-src_api-contract.ts-8781-8837-src_api-contract.ts-8766-8837-src_api-contract.ts-8764-8839-src_api-contract.ts-8736-8840-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "type": "object",
       "properties": {
         "type": {
@@ -14489,6 +14510,627 @@
       ],
       "additionalProperties": false
     },
+    "WebConsoleTimeAction": {
+      "type": "string",
+      "enum": [
+        "enable",
+        "pause",
+        "resume",
+        "clear",
+        "disable"
+      ]
+    },
+    "WebConsoleTimeActivity": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "device": {
+          "type": "string",
+          "description": "This browser profile's random device key (32 lowercase hex); absent when it cannot keep one."
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebConsoleTimeSegment"
+          }
+        }
+      },
+      "required": [
+        "epoch",
+        "segments"
+      ],
+      "additionalProperties": false
+    },
+    "WebConsoleTimeDevice": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "number",
+          "description": "Opaque per-console number; not the browser's key."
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "WebConsoleTimeDeviceRequest": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "device": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "device"
+      ],
+      "additionalProperties": false,
+      "description": "Look up (registering with a default name) or rename this browser profile, under the current epoch."
+    },
+    "WebConsoleTimeDeviceResponse": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebConsoleTimeDevice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tracking": {
+          "$ref": "#/definitions/WebConsoleTimeTracking"
+        }
+      },
+      "required": [
+        "device",
+        "tracking"
+      ],
+      "additionalProperties": false,
+      "description": "`device` is null when the console already keeps the maximum number of devices."
+    },
+    "WebConsoleTimeOmitted": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "number"
+        },
+        "seconds": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "count",
+        "seconds"
+      ],
+      "additionalProperties": false
+    },
+    "WebConsoleTimeQuery": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "days": {
+          "type": [
+            "number",
+            "string"
+          ]
+        },
+        "timeZone": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "timeZone"
+      ],
+      "additionalProperties": false,
+      "description": "Inclusive local end date, a day count and the viewer's IANA zone; at most one scope filter."
+    },
+    "WebConsoleTimeReport": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "mono-agent.console-time.v1"
+        },
+        "computedAt": {
+          "type": "string"
+        },
+        "timeZone": {
+          "type": "string"
+        },
+        "startDate": {
+          "type": "string",
+          "description": "Inclusive local calendar dates."
+        },
+        "endDate": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "estimate": {
+          "type": "object",
+          "properties": {
+            "idleCapSeconds": {
+              "type": "number",
+              "const": 120
+            },
+            "slotSeconds": {
+              "type": "number",
+              "const": 5
+            },
+            "attention": {
+              "type": "string",
+              "const": "visible-focused-input"
+            }
+          },
+          "required": [
+            "idleCapSeconds",
+            "slotSeconds",
+            "attention"
+          ],
+          "additionalProperties": false
+        },
+        "tracking": {
+          "$ref": "#/definitions/WebConsoleTimeTracking"
+        },
+        "retainedFrom": {
+          "type": "string",
+          "description": "Older activity has been removed by retention."
+        },
+        "partialRange": {
+          "type": "boolean",
+          "description": "The range starts before `retainedFrom`, so early days can be incomplete."
+        },
+        "scope": {
+          "$ref": "#/definitions/WebConsoleTimeScope"
+        },
+        "totals": {
+          "type": "object",
+          "properties": {
+            "seconds": {
+              "type": "number"
+            },
+            "conversationSeconds": {
+              "type": "number"
+            },
+            "otherSeconds": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "seconds",
+            "conversationSeconds"
+          ],
+          "additionalProperties": false,
+          "description": "`otherSeconds` (time outside a retained conversation) is reported only for the console scope."
+        },
+        "days": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string"
+              },
+              "start": {
+                "type": "string"
+              },
+              "end": {
+                "type": "string"
+              },
+              "seconds": {
+                "type": "number"
+              },
+              "conversationSeconds": {
+                "type": "number"
+              },
+              "otherSeconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "date",
+              "start",
+              "end",
+              "seconds",
+              "conversationSeconds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sourceId": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "seconds": {
+                "type": "number"
+              },
+              "unassignedSeconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "sourceId",
+              "label",
+              "seconds",
+              "unassignedSeconds"
+            ],
+            "additionalProperties": false
+          },
+          "description": "`unassignedSeconds`: this agent's conversations without a project, computed from every row."
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "projectId",
+              "sourceId",
+              "name",
+              "seconds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "conversations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "threadId": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "projectId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "seconds": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "threadId",
+              "sourceId",
+              "projectId",
+              "title",
+              "archived",
+              "seconds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "seconds": {
+                "type": "number"
+              },
+              "deviceId": {
+                "type": "number",
+                "description": "Opaque per-console number; not the browser's key."
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deviceId",
+              "name",
+              "seconds"
+            ]
+          },
+          "description": "Console scope only (empty otherwise): each named browser profile's own active time, counted once across its tabs and retries. Profiles used at the same moment each count it, so these can add up to more than the total."
+        },
+        "unattributedDeviceSeconds": {
+          "type": "number",
+          "description": "Console scope only: time from browsers that could not keep a device key, or beyond the device limit."
+        },
+        "omitted": {
+          "type": "object",
+          "properties": {
+            "agents": {
+              "$ref": "#/definitions/WebConsoleTimeOmitted"
+            },
+            "projects": {
+              "$ref": "#/definitions/WebConsoleTimeOmitted"
+            },
+            "conversations": {
+              "$ref": "#/definitions/WebConsoleTimeOmitted"
+            },
+            "devices": {
+              "$ref": "#/definitions/WebConsoleTimeOmitted"
+            }
+          },
+          "required": [
+            "agents",
+            "projects",
+            "conversations",
+            "devices"
+          ],
+          "additionalProperties": false,
+          "description": "Rows beyond the list caps, with their exact total."
+        }
+      },
+      "required": [
+        "schema",
+        "computedAt",
+        "timeZone",
+        "startDate",
+        "endDate",
+        "from",
+        "to",
+        "estimate",
+        "tracking",
+        "retainedFrom",
+        "partialRange",
+        "scope",
+        "totals",
+        "days",
+        "agents",
+        "projects",
+        "conversations",
+        "devices",
+        "unattributedDeviceSeconds",
+        "omitted"
+      ],
+      "additionalProperties": false
+    },
+    "WebConsoleTimeScope": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "console"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            },
+            "sourceId": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sourceId",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "project"
+            },
+            "projectId": {
+              "type": "string"
+            },
+            "sourceId": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "sourceId",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conversation"
+            },
+            "threadId": {
+              "type": "string"
+            },
+            "sourceId": {
+              "type": "string"
+            },
+            "projectId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "archived": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "threadId",
+            "sourceId",
+            "projectId",
+            "title",
+            "archived"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WebConsoleTimeSegment": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "number"
+        },
+        "end": {
+          "type": "number"
+        },
+        "threadId": {
+          "type": "string",
+          "description": "The conversation on screen; absent means other console time."
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false,
+      "description": "One active stretch, in server-clock epoch milliseconds frozen at capture."
+    },
+    "WebConsoleTimeState": {
+      "type": "string",
+      "enum": [
+        "off",
+        "on",
+        "paused"
+      ],
+      "description": "Opt-in console time tracking. Console-wide on the console host, never per person: every browser and device that reaches the console shares one state and one history. `epoch` fences buffered activity across pause, resume and clear; `serverTime` lets a browser stamp activity on the server's clock. Browser profiles may be named devices (a random key kept in that profile's site storage); a device is a browser profile, never a person."
+    },
+    "WebConsoleTimeTracking": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/WebConsoleTimeState"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "description": "When the current on/paused period began."
+        },
+        "retentionDays": {
+          "type": "number",
+          "const": 90
+        },
+        "hasHistory": {
+          "type": "boolean"
+        },
+        "serverTime": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "retentionDays",
+        "hasHistory",
+        "serverTime"
+      ],
+      "additionalProperties": false
+    },
+    "WebConsoleTimeTrackingChange": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/WebConsoleTimeAction"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "description": "`clear` and `disable` delete history and require `confirmed: true`."
+    },
+    "WebConsoleTimeTrackingResponse": {
+      "type": "object",
+      "properties": {
+        "tracking": {
+          "$ref": "#/definitions/WebConsoleTimeTracking"
+        }
+      },
+      "required": [
+        "tracking"
+      ],
+      "additionalProperties": false
+    },
     "WebConversationMarkerPart": {
       "anyOf": [
         {
@@ -14750,7 +15392,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6325-6362-src_api-contract.ts-6300-6363-src_api-contract.ts-6271-6364-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "anyOf": [
         {
           "type": "object",
@@ -14801,7 +15443,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6421-6451-src_api-contract.ts-6396-6452-src_api-contract.ts-6364-6453-src_api-contract.ts-558-12819-src_api-contract.ts-0-12820>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
       "anyOf": [
         {
           "type": "object",

@@ -115,6 +115,9 @@ import { projectSummaryCost, sumScopedThreadUsage, sumThreadUsage } from "./thre
 import { aggregateUsageAnalytics, validateUsageAnalyticsRange } from "./usage-analytics.js";
 import type { WebUsageAnalytics, WebUsageAnalyticsQuery } from "./contracts.js";
 import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-activity.js";
+import { applyConsoleTimeAction, consoleTimeDevice, consoleTimeTracking, consoleTimeWriteStatements, pruneConsoleTime, readConsoleTimeReport, recordConsoleTimeActivity } from "./console-time-store.js";
+import { parseConsoleTimeQuery } from "./console-time.js";
+import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking } from "./contracts.js";
 import { BRANCH_OPERATIONS_DDL, BRANCH_THREAD_COLUMNS, runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
 import { formatNotification, notificationThreadTag, previewQueuedNotificationTitle } from "./notification-format.js";
 import { webPushPreview } from "./push-preview.js";
@@ -1224,6 +1227,48 @@ export class WebStore {
 
   writeConsoleAppearance(stored: StoredWebConsoleAppearance): void {
     this.setSetting(CONSOLE_APPEARANCE_KEY, JSON.stringify(stored));
+  }
+
+  consoleTimeTracking(): WebConsoleTimeTracking {
+    return consoleTimeTracking(this.database, this.clock());
+  }
+
+  /** One owner action and the resulting state, in one write transaction. */
+  changeConsoleTimeTracking(action: WebConsoleTimeAction, confirmed: boolean): WebConsoleTimeTracking {
+    return this.transaction(() => {
+      const now = this.clock();
+      applyConsoleTimeAction(this.database, action, confirmed, now);
+      return consoleTimeTracking(this.database, now);
+    });
+  }
+
+  /** Admit buffered browser activity under the current epoch; 409 when tracking changed. */
+  recordConsoleTime(activity: WebConsoleTimeActivity): WebConsoleTimeTracking {
+    return this.transaction(() => {
+      const now = this.clock();
+      recordConsoleTimeActivity(this.database, consoleTimeWriteStatements(this.database), activity, now);
+      return consoleTimeTracking(this.database, now);
+    });
+  }
+
+  /** Look up (registering) or rename this browser profile under the current epoch. */
+  consoleTimeDevice(request: WebConsoleTimeDeviceRequest): WebConsoleTimeDeviceResponse {
+    return this.transaction(() => {
+      const now = this.clock();
+      const device = consoleTimeDevice(this.database, request, now);
+      return { device, tracking: consoleTimeTracking(this.database, now) };
+    });
+  }
+
+  /** A report from one consistent read snapshot. */
+  consoleTimeReport(query: unknown): WebConsoleTimeReport {
+    const now = this.clock();
+    const range = parseConsoleTimeQuery(query, now.getTime());
+    return this.readSnapshot(() => readConsoleTimeReport(this.database, range, consoleTimeTracking(this.database, now), now));
+  }
+
+  pruneConsoleTime(): number {
+    return this.transaction(() => pruneConsoleTime(this.database, this.clock()));
   }
 
   close(): void {
@@ -8940,6 +8985,19 @@ export class WebStore {
 
   private readonly pendingBranchChanges = new Set<string>();
   onBranchChanged?: (id: string) => void;
+
+  /** A deferred read transaction: every statement sees one snapshot. */
+  private readSnapshot<T>(operation: () => T): T {
+    if (this.transactionDepth > 0) return operation();
+    this.database.exec("BEGIN");
+    this.transactionDepth += 1;
+    try {
+      return operation();
+    } finally {
+      this.transactionDepth -= 1;
+      this.database.exec("COMMIT");
+    }
+  }
 
   private transaction<T>(operation: () => T): T {
     if (this.transactionDepth > 0) return operation();

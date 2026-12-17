@@ -10,6 +10,9 @@ import type { WebCapabilityActionsSnapshot, WebCapabilityActionInput, WebCapabil
 import type { WebCapabilitySetupSnapshot } from "./types.js";
 import { normalizeBrowserCosts } from "../../src/cost-wire.js";
 import { parseProviderUsageSnapshot, parseProviderUsageHistory, parseUsageHistoryRange, type UsageHistoryRange } from "@mono-agent/contracts/provider-usage";
+import type {
+  WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking,
+} from "../../src/contracts.js";
 import type { PatchWebConsoleAppearance, WebConsoleIdentity, WebCompactionPreview, WebThreadUsage, WebUsageSlice, WebUsageAnalytics } from "../../src/contracts.js";
 import type { TagSummary, TagColor, ProjectColor } from "./types";
 import type {
@@ -437,6 +440,77 @@ export function parseThreadUsage(value: unknown): WebThreadUsage {
     throw new Error("Invalid conversation usage response.");
   }
   return usage as unknown as WebThreadUsage;
+}
+
+/** Strict console time tracking state; anything else is refused rather than guessed. */
+export function parseConsoleTimeTracking(value: unknown): WebConsoleTimeTracking {
+  const fail = (): never => { throw new Error("Invalid console time tracking response."); };
+  const outer = recordOf(value);
+  const t = recordOf(outer?.tracking);
+  if (!outer || !t || Object.keys(outer).length !== 1) return fail();
+  const date = (v: unknown) => typeof v === "string" && v.length <= 35 && Number.isFinite(Date.parse(v));
+  if (Object.keys(t).some(key => !["state", "epoch", "since", "retentionDays", "hasHistory", "serverTime"].includes(key))
+    || !["off", "on", "paused"].includes(t.state as string) || t.retentionDays !== 90 || typeof t.hasHistory !== "boolean" || !date(t.serverTime)
+    || (t.state === "off" ? t.epoch !== undefined || t.since !== undefined : typeof t.epoch !== "string" || !/^[0-9a-f-]{36}$/u.test(t.epoch) || !date(t.since))) fail();
+  return t as unknown as WebConsoleTimeTracking;
+}
+
+const consoleTimeDeviceName = (v: unknown) => typeof v === "string" && [...v].length >= 1 && [...v].length <= 40;
+const consoleTimeDeviceId = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+
+/** This browser profile's device answer; `device` is null at the console's device limit. */
+export function parseConsoleTimeDevice(value: unknown): WebConsoleTimeDeviceResponse {
+  const fail = (): never => { throw new Error("Invalid console time device response."); };
+  const outer = recordOf(value);
+  if (!outer || Object.keys(outer).some(key => key !== "device" && key !== "tracking")) return fail();
+  const tracking = parseConsoleTimeTracking({ tracking: outer.tracking });
+  if (outer.device === null) return { device: null, tracking };
+  const device = recordOf(outer.device);
+  if (!device || !consoleTimeDeviceId(device.deviceId) || !consoleTimeDeviceName(device.name)) fail();
+  return { device: { deviceId: device!.deviceId as number, name: device!.name as string }, tracking };
+}
+
+/**
+ * Shape check of the bounded console time report: every field the screen
+ * renders is checked here, so a malformed answer is an error, never a crash.
+ * Titles stay untrusted text for rendering.
+ */
+export function parseConsoleTimeReport(value: unknown): WebConsoleTimeReport {
+  const fail = (): never => { throw new Error("Invalid console time report."); };
+  const r = recordOf(value);
+  const dateText = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(v);
+  const instant = (v: unknown) => typeof v === "string" && v.length <= 35 && Number.isFinite(Date.parse(v));
+  const text = (v: unknown) => typeof v === "string" && v.length <= 4_096;
+  const id = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 512;
+  const seconds = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const optionalSeconds = (v: unknown) => v === undefined || seconds(v);
+  const list = (v: unknown, max: number) => Array.isArray(v) && v.length <= max && v.every(item => recordOf(item) !== null) ? v as Record<string, unknown>[] : fail();
+  if (!r || r.schema !== "mono-agent.console-time.v1" || !text(r.timeZone) || !dateText(r.startDate) || !dateText(r.endDate)
+    || !instant(r.computedAt) || !instant(r.retainedFrom) || typeof r.partialRange !== "boolean") return fail();
+  parseConsoleTimeTracking({ tracking: r.tracking });
+  const totals = recordOf(r.totals);
+  if (!totals || !seconds(totals.seconds) || !seconds(totals.conversationSeconds) || !optionalSeconds(totals.otherSeconds)) fail();
+  const days = list(r.days, 90);
+  if (days.length < 1) fail();
+  for (const day of days) if (!dateText(day.date) || !seconds(day.seconds) || !seconds(day.conversationSeconds) || !optionalSeconds(day.otherSeconds)) fail();
+  for (const row of list(r.agents, 50)) if (!id(row.sourceId) || !text(row.label) || !seconds(row.seconds) || !seconds(row.unassignedSeconds)) fail();
+  for (const row of list(r.projects, 50)) if (!id(row.projectId) || !id(row.sourceId) || !text(row.name) || !seconds(row.seconds)) fail();
+  for (const row of list(r.devices, 20)) if (!consoleTimeDeviceId(row.deviceId) || !consoleTimeDeviceName(row.name) || !seconds(row.seconds)) fail();
+  if (!seconds(r.unattributedDeviceSeconds)) fail();
+  for (const row of list(r.conversations, 100)) {
+    if (!id(row.threadId) || !id(row.sourceId) || !(row.projectId === null || id(row.projectId)) || !text(row.title)
+      || typeof row.archived !== "boolean" || !seconds(row.seconds)) fail();
+  }
+  const scope = recordOf(r.scope);
+  const scopeValid = scope !== null && (scope.kind === "console"
+    || (scope.kind === "agent" && id(scope.sourceId) && text(scope.label))
+    || (scope.kind === "project" && id(scope.projectId) && id(scope.sourceId) && text(scope.name))
+    || (scope.kind === "conversation" && id(scope.threadId) && id(scope.sourceId) && text(scope.title)));
+  if (!scopeValid) fail();
+  const omitted = recordOf(r.omitted);
+  const omittedRow = (v: unknown) => { const row = recordOf(v); return row !== null && seconds(row.count) && seconds(row.seconds); };
+  if (!omitted || !omittedRow(omitted.agents) || !omittedRow(omitted.projects) || !omittedRow(omitted.conversations) || !omittedRow(omitted.devices)) fail();
+  return value as WebConsoleTimeReport;
 }
 
 export function parseUsageAnalytics(value: unknown): WebUsageAnalytics {
@@ -1054,6 +1128,26 @@ export const api = {
     { method: "POST", body: "{}", headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal === undefined ? {} : { signal }) },
   ).then(parseProviderUsageSnapshot),
 
+  consoleTimeTracking: (signal?: AbortSignal) => request<unknown>("/api/v1/console/time/tracking", {
+    headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store", ...(signal ? { signal } : {}),
+  }).then(parseConsoleTimeTracking),
+  changeConsoleTimeTracking: (action: WebConsoleTimeAction, confirmed = false) => request<unknown>("/api/v1/console/time/tracking", {
+    method: "POST", body: JSON.stringify({ action, ...(confirmed ? { confirmed: true } : {}) }),
+    headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store",
+  }).then(parseConsoleTimeTracking),
+  /** `keepalive` lets a flush outlive the page as it is hidden or closed. */
+  recordConsoleTime: (activity: WebConsoleTimeActivity, keepalive = false) => request<unknown>("/api/v1/console/time/activity", {
+    method: "POST", body: JSON.stringify(activity), keepalive,
+    headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store",
+  }).then(parseConsoleTimeTracking),
+  /** Look up (registering) or rename this browser profile. The key is sent only in this body. */
+  consoleTimeDevice: (input: WebConsoleTimeDeviceRequest) => request<unknown>("/api/v1/console/time/device", {
+    method: "POST", body: JSON.stringify(input),
+    headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store",
+  }).then(parseConsoleTimeDevice),
+  consoleTimeReport: (query: Readonly<Record<string, string>>, signal?: AbortSignal) => request<unknown>(`/api/v1/console/time/report?${new URLSearchParams(query)}`, {
+    headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, cache: "no-store", ...(signal ? { signal } : {}),
+  }).then(parseConsoleTimeReport),
   usageAnalytics: (sourceId: string, range: UsageHistoryRange, signal?: AbortSignal) => request<unknown>(
     `/api/v1/agents/${encodeURIComponent(sourceId)}/usage-analytics?${new URLSearchParams(Object.entries(range))}`,
     { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, ...(signal ? { signal } : {}) },

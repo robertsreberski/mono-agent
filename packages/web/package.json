@@ -40,7 +40,8 @@
     "test": "pnpm run check:api-contract && vitest run src/__tests__ extension/src && pnpm --dir webapp run test",
     "generate:api-contract": "node scripts/generate-api-contract.mjs",
     "check:api-contract": "node scripts/generate-api-contract.mjs --check",
-    "smoke:pdf": "node scripts/smoke-pdf-export.mjs"
+    "smoke:pdf": "node scripts/smoke-pdf-export.mjs",
+    "smoke:console-time": "node scripts/smoke-console-time.mjs"
   },
   "dependencies": {
     "@mono-agent/channel-operator": "workspace:0.31.0",

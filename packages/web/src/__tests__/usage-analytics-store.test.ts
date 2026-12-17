@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,23 +8,35 @@ import type { WebAgentSummary } from "../contracts.js";
 import * as costs from "../message-cost.js";
 import { fakeProcessJob } from "./helpers.js";
 
-const roots: string[] = [];
-const stores: WebStore[] = [];
-afterEach(async () => { for (const s of stores.splice(0)) s.close(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); vi.restoreAllMocks(); });
+interface FixtureResources {
+  roots: string[];
+  stores: WebStore[];
+}
+const defaultFixtures: FixtureResources = { roots: [], stores: [] };
+async function disposeFixtures({ roots, stores }: FixtureResources) {
+  for (const s of stores.splice(0)) s.close();
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+}
+afterEach(async () => { await disposeFixtures(defaultFixtures); vi.restoreAllMocks(); });
 const query = { from: "2026-10-01T00:00:00.000Z", to: "2026-11-01T00:00:00.000Z", bucket: "day" as const, timeZone: "UTC" };
 const agent = (id: string): WebAgentSummary => ({ sourceId: id, label: "Fictional agent", status: "offline", supportsAttachments: false, updatedAt: query.from,
   runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } } });
-async function fixture() {
+async function fixture({ roots, stores }: FixtureResources = defaultFixtures) {
   const cache = new URL("../../node_modules/.cache/", import.meta.url).pathname;
   await mkdir(cache, { recursive: true }); const root = await mkdtemp(join(cache, "usage-analytics-")); roots.push(root);
   const stateDir = join(root, "state");
   const store = await WebStore.open({ stateDir, clock: () => new Date("2026-10-25T12:00:00Z") }); stores.push(store);
   store.replaceAgents([agent("fictional"), agent("another")]);
   const first = store.createThread("fictional"), archived = store.createThread("fictional"), other = store.createThread("another");
-  const db = new DatabaseSync(join(stateDir, "state.sqlite"));
   const project = store.createProject({ sourceId: "fictional", name: "Fictional seed catalog" });
-  db.prepare("UPDATE threads SET project_id=? WHERE id IN (?,?)").run(project.id, first.id, archived.id);
-  db.prepare("UPDATE threads SET archived_at=? WHERE id=?").run(query.from, archived.id);
+  const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+  try {
+    db.prepare("UPDATE threads SET project_id=? WHERE id IN (?,?)").run(project.id, first.id, archived.id);
+    db.prepare("UPDATE threads SET archived_at=? WHERE id=?").run(query.from, archived.id);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   let id = 0;
   function append(thread: string, price: number, at = "2026-10-25T12:00:00.000Z", role = "assistant") {
     const message = `fictional-message-${id++}`;
@@ -104,7 +116,7 @@ describe("indexed usage analytics store", () => {
       ) SELECT m.id FROM candidate c JOIN messages m ON m.id=c.id`).all("fictional", query.from, query.to);
       expect(JSON.stringify(scoped)).toContain("COVERING INDEX messages_usage_range");
       f.store.close(); f.db.exec("DROP INDEX messages_usage_range; PRAGMA user_version=43");
-      const reopened = await WebStore.open({ stateDir: f.root }); stores.push(reopened);
+      const reopened = await WebStore.open({ stateDir: f.root }); defaultFixtures.stores.push(reopened);
       expect(f.db.prepare("SELECT name FROM sqlite_master WHERE name='messages_usage_range'").get()).toBeTruthy();
       expect((f.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(WEB_STORAGE_SCHEMA_VERSION);
     } finally { f.db.close(); }
@@ -117,22 +129,54 @@ describe("indexed usage analytics store", () => {
       await expect(f.store.usageAnalytics("fictional", query, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
     } finally { f.db.close(); }
   });
-  it("refuses over-budget rows/bytes instead of presenting incomplete top rankings", async () => {
-    const f = await fixture();
-    try {
-      const large = "x".repeat(1024 * 1024);
-      const insert = f.db.prepare("INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status) VALUES(?,?,'assistant',?, ?,?,'running')");
-      f.db.exec("BEGIN");
-      for (let i = 0; i < 65; i++) insert.run(`large-${i}`, f.first.id, JSON.stringify([{ type: "text", text: large }]), "2026-10-25T12:00:00.000Z", "2026-10-25T12:00:00.000Z");
-      f.db.exec("COMMIT");
-      await expect(f.store.usageAnalytics("fictional", query)).rejects.toMatchObject({ code: "usage_range_too_large", status: 413 });
-      f.db.exec("DELETE FROM messages");
-      f.db.prepare(`INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status)
+  describe("refuses over-budget rows/bytes instead of presenting incomplete top rankings", () => {
+    function testBudget(name: string, seed: (db: DatabaseSync, threadId: string) => void) {
+      describe(name, () => {
+        const owned: FixtureResources = { roots: [], stores: [] };
+        let setup: Promise<WebStore>;
+        // Bulk SQLite writes have their own deadline, separate from the 20s query check.
+        beforeEach(async ({ signal }) => {
+          setup = fixture(owned).then(({ db, first, store }) => {
+            try {
+              signal.throwIfAborted();
+              seed(db, first.id);
+              return store;
+            } finally { db.close(); }
+          });
+          await setup;
+        }, 60_000);
+        afterEach(async () => {
+          // A hook timeout need not stop an in-flight open. Wait before closing or removing its files.
+          await setup?.catch(() => undefined);
+          await disposeFixtures(owned);
+        });
+
+        it("rejects before reading message rollups", async ({ signal }) => {
+          const store = await setup;
+          // The rollup reader's deadline uses the same error; require the size preflight instead.
+          const readRollups = vi.spyOn(store as unknown as { readUsageRollups(): Promise<unknown> }, "readUsageRollups");
+          await expect(store.usageAnalytics("fictional", query, signal)).rejects.toMatchObject({ code: "usage_range_too_large", status: 413 });
+          expect(readRollups).not.toHaveBeenCalled();
+        }, 20_000);
+      });
+    }
+
+    testBudget("rejects 65 large messages that exceed the byte limit alone", (db, threadId) => {
+      const partsJson = JSON.stringify([{ type: "text", text: "x".repeat(1024 * 1024) }]);
+      const at = "2026-10-25T12:00:00.000Z";
+      const insert = db.prepare(`INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status)
+        VALUES(?,?,'assistant',?,?,?,'running')`);
+      db.exec("BEGIN");
+      for (let i = 0; i < 65; i++) insert.run(`large-${i}`, threadId, partsJson, at, at);
+      db.exec("COMMIT");
+    });
+
+    testBudget("rejects 100001 small messages that exceed the row limit alone", (db, threadId) => {
+      db.prepare(`INSERT INTO messages(id,thread_id,role,parts_json,created_at,updated_at,status)
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100001)
-        SELECT 'row-'||i,?,'assistant','[]','2026-10-25T12:00:00.000Z','2026-10-25T12:00:00.000Z','running' FROM n`).run(f.first.id);
-      await expect(f.store.usageAnalytics("fictional", query)).rejects.toMatchObject({ code: "usage_range_too_large" });
-    } finally { f.db.close(); }
-  }, 20_000);
+        SELECT 'row-'||i,?,'assistant','[]','2026-10-25T12:00:00.000Z','2026-10-25T12:00:00.000Z','running' FROM n`).run(threadId);
+    });
+  });
 });
 
 it("keeps NUL-bearing conversation and project labels in usage analytics", async () => {
