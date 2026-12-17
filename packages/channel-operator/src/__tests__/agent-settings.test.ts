@@ -68,6 +68,53 @@ it("accepts an Antigravity model's efforts only as distinct known efforts mapped
 });
 
 
+it("carries all-model role choices only through an opted-in settings preview", async () => {
+  const { SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE, settingsV2SubagentAllModelsNegotiated } = await import("../agent-settings-v2.js");
+  expect(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER).toBe("X-Mono-Agent-Settings-Subagent-All-Models");
+  expect(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE).toBe("1");
+  expect(settingsV2SubagentAllModelsNegotiated("1", true, true)).toBe(true);
+  expect(settingsV2SubagentAllModelsNegotiated("1", false, true)).toBe(false);
+  expect(settingsV2SubagentAllModelsNegotiated("1", true, false)).toBe(false);
+  for (const bad of [undefined, "2", "1, 1", "1 "]) expect(settingsV2SubagentAllModelsNegotiated(bad, true, true)).toBe(false);
+
+  const edit = (modelChoices: unknown) => ({ kind: "rows", field: "subagents.definitions", rows: [{ cells: { model: "@choices", modelChoices, defaultModel: "local" } }] });
+  const preview = (modelChoices: unknown) => ({ ...base, version: 2, revision, intent: { kind: "edit", basic: [], edits: [edit(modelChoices)] } });
+  expect(parseSettingsV2Edit(edit("@all"))).toEqual(edit("@all"));
+  expect(() => parseSettingsV2PreviewInput(preview("@all"))).toThrow();
+  expect(() => parseSettingsV2PreviewInput(preview("@all"), { subagentAllModels: false })).toThrow();
+  expect(parseSettingsV2PreviewInput(preview("@all"), { subagentAllModels: true })).toEqual(preview("@all"));
+  for (const list of [["local", "backup"], Array.from({ length: 32 }, (_, i) => `choice-${i}`)]) {
+    expect(parseSettingsV2PreviewInput(preview(list))).toEqual(preview(list));
+  }
+  for (const bad of [[], ["@all"], "all", "@ALL", "@all ", true, ["local", "local"], Array.from({ length: 33 }, (_, i) => `choice-${i}`)]) {
+    expect(() => parseSettingsV2Edit(edit(bad))).toThrow();
+  }
+  const wrongCell = (field: string, cells: object) => () => parseSettingsV2Edit({ kind: "rows", field, rows: [{ cells }] });
+  expect(wrongCell("subagents.definitions", { defaultModel: "@all" })).toThrow();
+  expect(wrongCell("subagents.definitions", { antigravityChoices: "@all" })).toThrow();
+  expect(wrongCell("subagents.models", { modelChoices: "@all" })).toThrow();
+});
+
+it("carries the all-model marker on Delegation and the effect in Review", async () => {
+  const { parseSettingsV2Snapshot, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("../agent-settings-v2.js");
+  const common = { ...base, version: 2, revision, undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy" };
+  const allModels = { state: "value", value: [{ handle: "a".repeat(64), cells: { model: "@choices", modelChoices: "@all", defaultModel: "local" } }] };
+  const fields = (group: string) => SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group)
+    .map((id) => ({ id, saved: id === "subagents.definitions" ? allModels : { state: "unset" } }));
+  const delegation = { ...common, group: "delegation", fields: fields("delegation"), antigravity: true };
+  const negotiated = { ...delegation, subagentAllModels: true };
+  expect(parseSettingsV2Snapshot(negotiated)).toEqual(negotiated);
+  expect(() => parseSettingsV2Snapshot(delegation)).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...negotiated, antigravity: undefined })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...negotiated, subagentAllModels: false })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...common, group: "tools", fields: fields("tools"), subagentAllModels: true })).toThrow();
+
+  const review = { ...base, version: 2, revision, kind: "ready", intent: "edit", receipt: "a".repeat(64), expiresAt: processIdentity.startedAt,
+    changes: [{ field: "subagents.definitions", before: { state: "unset" }, after: allModels }],
+    basicChanges: [], warnings: [], basicIssues: [], issues: [], effects: [{ code: "subagent-all-models" }] };
+  expect(parseSettingsV2Preview(review)).toEqual(review);
+});
+
 it("carries deny-write syntax to the owning registry while keeping wire shape and collection limits", () => {
   const field = "sandbox.denyWrite";
   const value = ["/fictional/private/**", "future/", "bad\u0000pattern"];

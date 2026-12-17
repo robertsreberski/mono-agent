@@ -16,8 +16,8 @@ const profiles = { name: "id", description: "text", prompt: "prompt", promptPath
   // With model "@antigravity-cli": a pinned model ID, or approved model choices and this profile's own default, and the mode.
   antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"],
   antigravityChoices: "tools", antigravityDefault: "id",
-  // With model "@choices": allowed named aliases, one default and operator-approved sharing.
-  modelChoices: "model-aliases", defaultModel: "model-alias", shareWithAntigravity: "consent" } as const;
+  // With model "@choices": a fixed list or "@all", one default and operator-approved sharing.
+  modelChoices: "role-model-choices", defaultModel: "model-alias", shareWithAntigravity: "consent" } as const;
 // A choice with model "@antigravity-cli" is an approved Antigravity CLI model: an exact ID, or a model agy lists
 // at several efforts with each effort's exact ID (`effort=id` cells), and a label. Each profile picks its own default; pricing is automatic.
 const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", antigravityEfforts: "effort-map", label: "text" } as const;
@@ -279,6 +279,8 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   readonly background?: SettingsV2BackgroundProjection;
   /** Delegation only, for a caller that negotiated it: this agent runs saved profiles in Antigravity CLI. */
   readonly antigravity?: true;
+  /** Delegation only, for a caller that negotiated dynamic role model choices. */
+  readonly subagentAllModels?: true;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
   | { readonly kind: "credential-reconcile"; readonly card: SettingsV2CredentialChannel; readonly choice: "finish" | "keep-disabled" | "confirm-stored-tokens" }
@@ -299,6 +301,7 @@ export const SETTINGS_V2_EFFECTS = {
   "retained-job-protection": ["protection", "sandbox"],
   "peer-audience": ["audience", "peers"], "peer-alias-retained": ["audience", "peers"], "mcp-context": ["audience", "mcp"],
   "child-expiry-changed": ["model", "subagent-instances"], "delegation-model-changed": ["model", "subagents"],
+  "subagent-all-models": ["model", "subagents"],
   "model-route-restored": ["model", "settings"],
   "search-audience": ["audience", "web-search"], "ollama-credential-required": ["audience", "web-search"], "fetch-audience": ["audience", "web-fetch"],
   "browser-rendering": ["execution", "web-fetch"], "browser-rendering-disabled": ["execution", "web-fetch"], "host-web-coordination": ["protection", "web-search"],
@@ -420,6 +423,12 @@ export const SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE = "2";
 export function settingsV2AntigravityNegotiated(value: string | undefined): boolean {
   return value === SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE;
 }
+/** Opt in to dynamic role choices and their Review effect on top of Helpers and Antigravity v2. */
+export const SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER = "X-Mono-Agent-Settings-Subagent-All-Models";
+export const SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE = "1";
+export function settingsV2SubagentAllModelsNegotiated(value: string | undefined, helpers: boolean, antigravity: boolean): boolean {
+  return helpers && antigravity && value === SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE;
+}
 /** Opt in to the trigger-folder fields and their start-specific Review data. */
 export const SETTINGS_V2_TRIGGER_FOLDERS_HEADER = "X-Mono-Agent-Settings-Trigger-Folders";
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
@@ -466,6 +475,8 @@ export interface SettingsV2ReadOptions {
   readonly helpers?: boolean;
   /** The caller negotiated Antigravity CLI profile cells. */
   readonly antigravity?: boolean;
+  /** The caller negotiated dynamic role model choices with both prerequisites. */
+  readonly subagentAllModels?: boolean;
 }
 /** An explicit, operator-only request to list the models the agent's own trusted `agy` offers. */
 export type SettingsV2AntigravityModelsInput = SettingsV2Envelope;
@@ -506,7 +517,7 @@ export interface SettingsV2Service {
   /** Explicit operator action only: run the agent's own `agy models`. Absent on agents without Antigravity CLI profiles support. */
   antigravityModels?(input: SettingsV2AntigravityModelsInput): Promise<SettingsV2AntigravityModels>;
   read(group: SettingsV2Group, options?: SettingsV2ReadOptions): Promise<SettingsV2Snapshot>;
-  preview(input: SettingsV2PreviewInput, options?: Pick<SettingsV2ReadOptions, "antigravity">): Promise<SettingsV2Preview>;
+  preview(input: SettingsV2PreviewInput, options?: Pick<SettingsV2ReadOptions, "antigravity" | "subagentAllModels">): Promise<SettingsV2Preview>;
   save(input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
   saveAndRestart?(input: SettingsV2RestartInput, context: AgentSettingsSaveAndRestartContext): Promise<SettingsV2RestartResult>;
 }
@@ -723,7 +734,8 @@ function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): Sett
     }
     case "consent": return raw === true ? raw : invalid();
     case "model-alias": return typeof raw === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/u.test(raw) ? raw : invalid();
-    case "model-aliases": {
+    case "role-model-choices": {
+      if (raw === "@all") return raw;
       const aliases = entries(raw, SETTINGS_V2_MAX_ROWS).map((name) => scalar(name, "model-alias", false) as string);
       if (!aliases.length) return invalid();
       distinct(aliases);
@@ -815,7 +827,8 @@ export function parseSettingsV2Value(id: SettingsV2Field, raw: unknown): Setting
   return { state: "value", value: rows };
 }
 function v1(r: Record<string, unknown>) { if (r.version !== 2) invalid(); return { ...r, version: 1 }; }
-export function parseSettingsV2PreviewInput(raw: unknown): SettingsV2PreviewInput {
+/** An all-model edit requires trusted negotiation, not a flag in the request body. */
+export function parseSettingsV2PreviewInput(raw: unknown, options?: Pick<SettingsV2ReadOptions, "subagentAllModels">): SettingsV2PreviewInput {
   const r = object(raw, ["version", "process", "revision", "intent", "groups"]);
   const i = object(r.intent, ["kind", "edits", "basic", "card", "choice"]);
   const kind = choice(i.kind, ["edit", "undo", "subagents-enable", "credential-reconcile"]);
@@ -832,6 +845,8 @@ export function parseSettingsV2PreviewInput(raw: unknown): SettingsV2PreviewInpu
   if (i.card !== undefined || i.choice !== undefined) return invalid();
   if (kind !== "edit") return Object.keys(i).length !== 1 ? invalid() : { ...base, version: 2, ...scope, intent: { kind } };
   const edits = entries(i.edits, AGENT_SETTINGS_MAX_EDITS).map(parseSettingsV2Edit);
+  if (options?.subagentAllModels !== true && edits.some((edit) => edit.field === "subagents.definitions"
+    && edit.kind === "rows" && edit.rows.some((row) => row.cells.modelChoices === "@all"))) return invalid();
   const basic = base.intent.kind === "edit" ? base.intent.edits : [];
   if (edits.length + basic.length > AGENT_SETTINGS_MAX_EDITS) size("agent_settings_collection_too_large");
   distinct(edits.map((edit) => edit.field));
@@ -876,7 +891,7 @@ function folderBinding(raw: unknown, field: SettingsV2Field): SettingsV2FolderBi
   return { managed, ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}), ...(r.outside === true ? { outside: true } : {}) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background", "antigravity"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background", "antigravity", "subagentAllModels"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -890,7 +905,10 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
       || (isSettingsV2Listener(group) ? !(group === "webhook" ? /^MONO_AGENT_WEBHOOK_[A-Z_]+$/u : /^MONO_AGENT_OPENAI_API_[A-Z_]+$/u).test(f.environment)
         : group === "cron" ? f.environment !== "MONO_AGENT_CRON_JOBS_JSON" : group === "webhook-endpoints" ? f.environment !== "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON"
         : !isChannel(group) || !/^MONO_AGENT_(TELEGRAM|SLACK)_[A-Z_]+$/u.test(f.environment)))) return invalid();
-    return { id, ...(f.folderBinding === undefined ? {} : { folderBinding: folderBinding(f.folderBinding, id) }), ...(f.environment === undefined ? {} : { environment: f.environment }), saved: parseSettingsV2Value(id, f.saved),
+    const saved = parseSettingsV2Value(id, f.saved);
+    if (id === "subagents.definitions" && r.subagentAllModels !== true && saved.state === "value" && Array.isArray(saved.value)
+      && saved.value.some((row) => typeof row === "object" && "cells" in row && row.cells.modelChoices === "@all")) return invalid();
+    return { id, ...(f.folderBinding === undefined ? {} : { folderBinding: folderBinding(f.folderBinding, id) }), ...(f.environment === undefined ? {} : { environment: f.environment }), saved,
       ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
       ...(f.defaultTokens === undefined ? {} : { defaultTokens: entries(f.defaultTokens).map((token) => text(token)) }), ...(reason === undefined ? {} : { unavailable: {
       code: choice(reason.code, reasons), ...(reason.target === undefined ? {} : { target: choice(reason.target, targets) }),
@@ -909,6 +927,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   const endpoints = r.endpoints === undefined ? undefined : endpointProjection(r.endpoints);
   if ((r.background !== undefined) !== (group === "helpers")) return invalid();
   if (r.antigravity !== undefined && (r.antigravity !== true || group !== "delegation")) return invalid();
+  if (r.subagentAllModels !== undefined && (r.subagentAllModels !== true || group !== "delegation" || r.antigravity !== true)) return invalid();
   const background = r.background === undefined ? undefined : backgroundProjection(r.background);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
   const mcpServers = entries(r.mcpServers).map((value) => {
@@ -922,6 +941,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     ...(r.loadedTelegramPollWatchdogMs === undefined ? {} : { loadedTelegramPollWatchdogMs: milliseconds(r.loadedTelegramPollWatchdogMs, telegramPollWatchdogMaxMs) }),
     ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }),
     ...(background === undefined ? {} : { background }), ...(r.antigravity === true ? { antigravity: true as const } : {}),
+    ...(r.subagentAllModels === true ? { subagentAllModels: true as const } : {}),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 const bool = (raw: unknown): boolean => typeof raw === "boolean" ? raw : invalid();
@@ -1252,6 +1272,7 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "mcp-context": "Additional MCP servers can receive request context or report continuation work.",
   "child-expiry-changed": "The time persistent helper conversations stay available changes.",
   "delegation-model-changed": "Helper model choices, routes or retry budget change; model usage or cost may change too.",
+  "subagent-all-models": "Subagent profiles follow current and future named Model choices they are allowed to use. Antigravity requires separate approval.",
   "model-route-restored": "The earlier model routes will be used for future turns.",
   "ollama-credential-required": "Hosted Ollama Web Search stays unavailable until a key is bound.",
   "search-audience": "The order or destination of recipients for search queries changes.",
