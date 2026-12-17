@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { EFFORT_LEVELS } from "@mono-agent/config";
@@ -23,7 +23,7 @@ export interface ChoiceSession {
   pin: SubagentChoicePin;
   generation: Generation;
   pending?: Intent;
-  last?: { token: string; usage: InstanceUsage; prior: InstanceUsage };
+  last?: { token: string; nonce: string; usage: InstanceUsage; prior: InstanceUsage };
   fingerprints: string[];
   retire: Generation[];
 }
@@ -80,7 +80,7 @@ export function validChoiceSession(record: RecordWithSession): boolean {
     if (!generation(state.generation) || choiceSessionId(record, state.generation) !== record.sessionId
       || !Array.isArray(state.fingerprints) || state.fingerprints.length > 500 || !state.fingerprints.every(token) || new Set(state.fingerprints).size !== state.fingerprints.length
       || !Array.isArray(state.retire) || state.retire.length > 3 || !state.retire.every((g) => generation(g) && (g.id !== state.generation.id || ["closed", "expired"].includes(record.status)))) return false;
-    if ((record.turns > 0) !== !!state.last || state.last !== undefined && (!exact(state.last, ["token", "usage", "prior"]) || !isInstanceUsage(state.last.prior) || !isSubagentUuid(state.last.token) || !isInstanceUsage(state.last.usage))) return false;
+    if ((record.turns > 0) !== !!state.last || state.last !== undefined && (!exact(state.last, ["token", "nonce", "usage", "prior"]) || !token(state.last.nonce) || !isInstanceUsage(state.last.prior) || !isSubagentUuid(state.last.token) || !isInstanceUsage(state.last.usage))) return false;
     const intent = state.pending;
     return intent === undefined ? !record.activeTurn && (record.turns > 0 || record.status === "closed")
       : exact(intent, ["id", "route", "token", "admission", "phase", "usage"]) && valid(intent) && intent.token === record.activeTurn?.token && isSubagentUuid(intent.token)
@@ -95,8 +95,9 @@ export function switchStamp(record: RecordWithSession): string | undefined {
   const state = record.choice;
   if (!state?.last || record.status !== "idle" || record.lastStatus !== "ok" || record.activeTurn || record.recovery || record.pendingQuestion
     || !record.recoveryBinding || state.retire.length || !record.definition.choicePolicy?.shareWithAntigravity) return undefined;
-  return createHmac("sha256", Buffer.from(record.recoveryBinding.key, "hex")).update(JSON.stringify(["switch.v1", record.conversationId,
-    record.id, record.incarnation, record.turns, state.generation, state.pin, record.definition, state.last.token])).digest("hex");
+  // This is the settled row's random nonce, not a process/recovery token.
+  // stageChoice also compares incarnation, session, logical turn and grant.
+  return state.last.nonce;
 }
 
 /** Called under the instance transaction before status changes, or to check a detached claim at begin. */
@@ -193,7 +194,7 @@ export function settleChoice(record: RecordWithSession, neverStarted: boolean, u
   if (intent.id !== state.generation.id) deferRetire(record);
   state.generation = { id: intent.id, route: intent.route };
   record.sessionId = choiceSessionId(record, state.generation);
-  state.last = { token: intent.token, prior: structuredClone(record.usage), usage: measured(usage ?? intent.usage) };
+  state.last = { token: intent.token, nonce: randomBytes(32).toString("hex"), prior: structuredClone(record.usage), usage: measured(usage ?? intent.usage) };
   addInstanceUsage(record.usage, state.last.usage, record.turns);
   record.turns++;
   return intent.phase === "prepared" ? "unknown" : "promoted";

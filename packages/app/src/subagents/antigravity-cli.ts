@@ -37,6 +37,9 @@ const VERIFIED_RATES: ReadonlyMap<string, string> = new Map(
 type AntigravityDefinition = NonNullable<MonoAgentSubagentConfig["antigravity"]>;
 
 export interface AntigravityRunRequest {
+  readonly choiceFresh?: boolean;
+  readonly armChoice?: (sessionId: string) => Promise<void>;
+  readonly verifyChoice?: () => Promise<void>;
   readonly definition: { readonly name: string; readonly effort?: string; readonly timeoutMs?: number; readonly antigravity: AntigravityDefinition };
   readonly systemPrompt: string;
   readonly prompt: string;
@@ -148,11 +151,12 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   request.liveInput?.markUnsupported();
   const token = request.turnToken;
   const instance = request.instance;
-  const first = instance === undefined || (instance.turns ?? 0) === 0;
+  const first = instance === undefined || (request.choiceFresh ?? (instance.turns ?? 0) === 0);
+  let armed = false;
   const continuity = (state: "retained" | "unknown" | "lost") => token === undefined ? {} : { subagentContinuity: { turnToken: token, state } };
   // Nothing ran. A continuation's conversation is exactly as it was; a first
   // turn has no conversation to retain, so it is never called retained.
-  const refuse = (message: string): AntigravityRunResult => ({ text: "", error: message, subagentNoDelivery: true, ...(request.abortSignal.aborted ? { cancelled: true } : {}), ...continuity(first ? "unknown" : "retained") });
+  const refuse = (message: string): AntigravityRunResult => ({ text: "", error: message, ...(armed ? {} : { subagentNoDelivery: true }), ...(request.abortSignal.aborted ? { cancelled: true } : {}), ...continuity(first || armed ? "unknown" : "retained") });
 
   let binding: Binding | undefined;
   let cwd: string;
@@ -183,7 +187,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
         if (!sameProfile(binding.profile, boundProfile(request))) throw new Refusal(`The "${request.definition.name}" profile changed since this instance started; close it and start another.`);
       }
     }
-    cwd = await resolveWorkdir(binding?.cwd ?? request.workdir ?? request.cwd ?? deps.config.runtime.workspace, request, deps);
+    cwd = await resolveAntigravityWorkdir(binding?.cwd ?? request.workdir ?? request.cwd ?? deps.config.runtime.workspace, request, deps);
     if (binding !== undefined && cwd !== binding.cwd) throw new Refusal("This instance's working folder is no longer the one it started in; close it and start another.");
     executable = await resolveExecutable(deps.config.subagents?.antigravity?.command, env);
     folder = await folderIdentity(cwd);
@@ -205,15 +209,20 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   const text = `Follow this delegated task (JSON): ${envelope}`;
   if (Buffer.byteLength(JSON.stringify(text)) > PROMPT_MAX_BYTES) return refuse("The task is too large to send to Antigravity CLI (over 1 MiB).");
   const verify = async () => {
+    await request.verifyChoice?.();
     assertCurrentProfile(request, deps.current);
     if (request.abortSignal.aborted || (request.deadlineAt !== undefined && Date.now() >= request.deadlineAt)
-      || await resolveWorkdir(cwd, request, deps) !== cwd || await folderIdentity(cwd) !== folder
+      || await resolveAntigravityWorkdir(cwd, request, deps) !== cwd || await folderIdentity(cwd) !== folder
       || (instance && JSON.stringify(await readBinding(instance)) !== JSON.stringify(binding)) || await readStamp() !== stamp) {
       throw new Refusal("Antigravity CLI approval, settings, folder or session changed");
     }
   };
   const mapped = profile.choices?.find((choice) => choice.efforts && antigravityChoiceAllows(choice, profile.model));
   const client = new AntigravityAcp({ mode: profile.mode, text, onEvent: request.onEvent,
+    ...(request.armChoice ? { arm: async (id: string) => {
+      try { await request.armChoice!(id); armed = true; }
+      catch { throw new Refusal("the destination session or turn authority could not be confirmed"); }
+    } } : {}),
     ...(mapped ? { family: mapped.model } : {}),
     ...(profile.model ? { model: profile.model } : {}), ...(request.definition.effort ? { effort: request.definition.effort } : {}),
     ...(binding ? { sessionId: binding.conversationId } : {}) });
@@ -235,7 +244,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     const reason = client.error ?? (client.stopReason === "cancelled" && client.rejected ? "the CLI stopped after a denied permission request" : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally" : !client.answer ? "no answer was returned"
       : `reported success but exited with code ${outcome.code ?? "unknown"}`);
     return { text: "", error: `Antigravity CLI: ${reason}${client.sent ? "" : "; stopped before it received the task"}.`,
-      ...(!client.sent && outcome.groupExitConfirmed === true ? { subagentNoDelivery: true } : {}),
+      ...(!armed && !client.sent && outcome.groupExitConfirmed === true ? { subagentNoDelivery: true } : {}),
       ...(cancelled ? { cancelled: true } : {}), ...usage, ...continuity("unknown") };
   }
   try {
@@ -389,7 +398,7 @@ async function canonical(path: string): Promise<string | undefined> {
  * writable area, and never overlap host-private state, whether or not a
  * sandbox is on: Antigravity reads its whole working folder.
  */
-async function resolveWorkdir(candidate: string, request: AntigravityRunRequest, deps: AntigravityRunDeps): Promise<string> {
+export async function resolveAntigravityWorkdir(candidate: string, request: Pick<AntigravityRunRequest, "sandboxPolicy">, deps: Pick<AntigravityRunDeps, "config" | "privateRoots">): Promise<string> {
   if (!isAbsolute(candidate)) throw new Refusal("workdir must be an absolute folder.");
   const path = await canonical(candidate);
   const info = path === undefined ? undefined : await stat(path).catch(() => undefined);

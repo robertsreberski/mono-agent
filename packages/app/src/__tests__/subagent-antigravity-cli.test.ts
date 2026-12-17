@@ -7,6 +7,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createMonoRuntime } from "@mono-agent/turn/host";
+import { createModels, fauxProvider, fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
 
@@ -70,10 +72,10 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
   const events: any[] = [];
-  const tools = (subagents = built.subagents, gated: typeof instances = instances) => {
+  const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work) => {
     const opts = { ...subagents, instances: gated, backgroundSubagentController: service.internalController(origin as never, 0) };
     const context = { cwd: work, model: config.runtime.model, effort: "medium", onEvent: (event: any) => events.push(event),
-      recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
+      recoveryAccess: { permitsChildFolder, workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
   };
   const rpc = async (call: number) => (await readFile(resolve(bin, `rpc-${call}.jsonl`), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -83,7 +85,7 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
   const received = async (call: number) => await readFile(resolve(bin, `stdin-${call}.txt`), "utf8").catch(() => "");
   const scenario = async (next: Scenario | Scenario[]) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true });
     for (const name of await readdir(bin)) if (name.startsWith("stdin-") || name.startsWith("rpc-")) await rm(resolve(bin, name), { force: true }); };
-  return { root, work, bin, agy, config, env, settings, rpc, service, instances, events, tools, calls, starts, received, scenario, retired, rebuild: (next: Record<string, unknown>) =>
+  return { root, work, bin, agy, config, json, env, settings, rpc, service, registry, instances, events, tools, calls, starts, received, scenario, retired, rebuild: (next: Record<string, unknown>) =>
     (buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: root, json: { ...json, subagents: { ...json.subagents, ...next } } as never }), { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> }).subagents };
 }
 
@@ -978,4 +980,133 @@ describe("Antigravity CLI instance routes in the registry", () => {
     await expect(reopened.create({ id: "wide", name: "builder", systemPrompt: "Build.", definition: sized(32) } as never)).resolves.toMatchObject({ id: "wide" });
     await expect(reopened.create({ id: "wider", name: "builder", systemPrompt: "Build.", definition: sized(33) } as never)).rejects.toThrow();
   });
+});
+
+describe("one explicit role through native Pi and official ACP", () => {
+  const models = [{ name: "local", model: "openai-codex:gpt-5.5" }, { name: "alternate", model: "openai-codex:gpt-5.4" },
+    { name: "external", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: { low: "gemini-4-hydrogen-low", medium: "gemini-4-hydrogen-medium" } }];
+  const role = { name: "reviewer", description: "Reviews work", prompt: "Check the change, then report.", model: "@choices", modelChoices: ["local", "alternate", "external"], defaultModel: "local",
+    shareWithAntigravity: true, antigravityMode: "read-only", allowedTools: ["Read"], maxTurns: 4 };
+  const handoff = (from: string) => ({ from, decisions: ["Keep the fictional example."], completed: [], remaining: ["Check the result."] });
+  const contexts: Array<ReturnType<typeof createMonoRuntime>> = [];
+  afterEach(async () => { for (const runtime of contexts.splice(0)) await runtime.disposeAllSessions?.(); });
+  async function mixed() {
+    const f = await setup();
+    await writeFile(f.settings, JSON.stringify({ permissions: { deny: readOnlyDeny } }));
+    const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-5.5" }, { id: "gpt-5.4" }], tokensPerSecond: undefined! });
+    const catalogue = createModels(); catalogue.setProvider(faux.provider);
+    const messages: string[] = [];
+    faux.setResponses(Array.from({ length: 10 }, (_, index) => (input: unknown) => {
+      messages.push(JSON.stringify(input));
+      return fauxAssistantMessage([fauxText(`Fictional native receipt ${index}.`)]);
+    }));
+    const native = createMonoRuntime({ workspace: f.work }); contexts.push(native);
+    const prepare = native.prepareNativeDispatch!.bind(native);
+    const ordinary = vi.fn(async () => { throw new Error("must not run the shared router"); });
+    native.run = ordinary;
+    const runtimeForModel = vi.fn((target: typeof f.config.runtime.model) => ({ ...native, prepareNativeDispatch: (prompt: string, input: Parameters<typeof prepare>[1]) =>
+      prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model as "gpt-5.5" | "gpt-5.4"), piResolvedModels: catalogue }) }));
+    const build = (patch: Record<string, unknown> = {}, named = models) => {
+      const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: { ...f.json, subagents: { ...f.json.subagents, models: named, definitions: [{ ...role, ...patch }] } } as never });
+      return (buildSubagentsOptions(config, { baseModel: config.runtime.model, runtime: native, runtimeForModel, env: f.env }) as { subagents: Record<string, unknown> }).subagents;
+    };
+    return { ...f, build, native, ordinary, runtimeForModel, messages, ...f.tools(build()) };
+  }
+  it("retains within each source, reopens on another host handle, crosses back fresh without transcript or side-channel transfer", async () => {
+    const f = await mixed(); const id = "mixed";
+    const first = await f.agent.execute("native", { name: "reviewer", persist: true, id, prompt: "native-canary", effort: "none", workdir: f.work });
+    expect(first.details.subagent.status, first.content[0].text).toBe("ok");
+    const initial = (await f.instances.get(id))!;
+    expect(initial.choiceRoute).toMatchObject({ alias: "local", effort: "none" });
+    const same = await f.manage.execute("n2", { id, model: "alternate", message: "Continue native." });
+    expect(same.details.subagent.status, same.content[0].text).toBe("ok");
+    expect(f.messages[1]).toContain("native-canary");
+    expect((await f.instances.get(id))!.sessionId).toBe(initial.sessionId);
+    const stale = handoff(initial.switchStamp!);
+    await expect(f.manage.execute("stale", { id, model: "external", message: "Change.", handoff: stale })).rejects.toThrow();
+    const change = await f.manage.execute("c1", { id, model: "external", message: "external-canary", handoff: handoff(same.details.subagent.switchStamp) });
+    expect(change.details.subagent.status, change.content[0].text).toBe("ok");
+    const outside = (await f.instances.get(id))!;
+    expect(outside.sessionId).not.toBe(initial.sessionId);
+    expect(outside.choiceRoute).toMatchObject({ alias: "external", effort: "low" });
+    expect(await f.received(1)).toContain("external-canary");
+    for (const value of ["native-canary", "Fictional native receipt", initial.switchStamp!, same.details.subagent.switchStamp, "host_turn_context"]) expect(await f.received(1)).not.toContain(value);
+    const resumed = await f.registry.open(origin.conversationId);
+    const { manage } = f.tools(f.build(), resumed);
+    const sameCli = await manage.execute("c2", { id, message: "Continue outside.", effort: "medium" });
+    expect(sameCli.details.subagent.status, sameCli.content[0].text).toBe("ok");
+    expect((await f.rpc(2)).some((call) => call.method === "session/resume")).toBe(true);
+    expect((await resumed.get(id))!.sessionId).toBe(outside.sessionId);
+    const back = await manage.execute("n3", { id, model: "local", message: "Return native.", handoff: handoff(sameCli.details.subagent.switchStamp) });
+    expect(back.details.subagent.status, back.content[0].text).toBe("ok");
+    expect(f.messages[2]).toContain("Return native.");
+    for (const value of ["native-canary", "external-canary", "Fictional native receipt", "Fictional answer."]) expect(f.messages[2]).not.toContain(value);
+    const final = (await resumed.get(id))!;
+    expect(final).toMatchObject({ id, incarnation: initial.incarnation, turns: 5, status: "idle", choiceRoute: { alias: "local" } });
+    expect(final.usage.input).toBeGreaterThanOrEqual(2000);
+    expect(new Set([initial.sessionId, outside.sessionId, final.sessionId]).size).toBe(3);
+    expect(f.retired).toEqual(expect.arrayContaining([initial.sessionId, outside.sessionId]));
+    expect(f.ordinary).not.toHaveBeenCalled();
+    expect(f.runtimeForModel).toHaveBeenCalledTimes(3);
+  }, 30_000);
+  it("preserves the original folder, grant and route when permission, id or selector validation refuses before delivery", async () => {
+    const f = await mixed(); const id = "guarded";
+    const denied = f.tools(f.build(), f.instances, () => false);
+    await expect(denied.agent.execute("forbidden", { name: "reviewer", prompt: "No grant.", workdir: f.work })).rejects.toThrow(/working folder/u);
+    await f.agent.execute("native", { name: "reviewer", persist: true, id, prompt: "Start." });
+    const initial = (await f.instances.get(id))!;
+    const input = { id, model: "external", message: "Do not forward.", handoff: handoff(initial.switchStamp!) };
+    await expect(denied.manage.execute("denied", input)).rejects.toThrow();
+    await expect(f.tools(f.build({ allowedTools: ["Read", "Bash"] })).manage.execute("changed", input)).rejects.toThrow();
+    await expect(f.tools(f.build({ prompt: "Different instructions." })).manage.execute("changed", input)).rejects.toThrow();
+    expect(await f.starts()).toHaveLength(0);
+    await f.scenario({ wrong: "model" });
+    const declined = await f.manage.execute("declined", input);
+    expect(declined.details.subagent.status, declined.content[0].text).toBe("failed");
+    expect(await f.starts()).toHaveLength(1);
+    expect(await f.received(1)).toBe("");
+    expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: initial.sessionId, choiceRoute: initial.choiceRoute, switchStamp: initial.switchStamp });
+  }, 30_000);
+  it("switches ACP to native to fresh ACP in managed jobs without double publication or inherited context", async () => {
+    const f = await mixed(); const id = "detached-role";
+    const started = await f.agent.execute("detached-first", { name: "reviewer", model: "external", id, persist: true, background: true, prompt: "outside-first-canary" });
+    const first = await delivered(f.service, started.details.jobId);
+    expect(first).toMatchObject({ state: "succeeded", subagentProgress: { runner: "antigravity-cli", pricedAs: "google:gemini-4-hydrogen", usage: { input: 1000 } } });
+    const before = (await f.instances.get(id))!;
+    expect(before).toMatchObject({ turns: 1, choiceRoute: { alias: "external", effort: "low" }, usage: { input: 1000 } });
+    expect(before.switchStamp).toBeDefined();
+    const switchBack = await f.manage.execute("detach-native", { id, model: "local", message: "private-native-canary", handoff: handoff(before.switchStamp!), background: true });
+    const second = await delivered(f.service, switchBack.details.jobId);
+    expect(second).toMatchObject({ state: "succeeded", subagentProgress: { route: { requested: { model: "openai-codex:gpt-5.5" } } } });
+    expect(JSON.stringify(second)).not.toContain("private-native-canary");
+    expect(f.messages[0]).not.toContain("outside-first-canary");
+    const middle = (await f.instances.get(id))!;
+    expect(middle).toMatchObject({ turns: 2, choiceRoute: { alias: "local" } });
+    expect((await f.instances.inspect(id, { workspace: f.work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.work }) })).switchStamp).toBe(middle.switchStamp);
+    const finalStart = await f.manage.execute("detach-outside", { id, model: "external", effort: "medium", message: "Review again.", handoff: handoff(middle.switchStamp!), background: true });
+    const third = await delivered(f.service, finalStart.details.jobId);
+    expect(third).toMatchObject({ state: "succeeded", subagentProgress: { runner: "antigravity-cli", route: { requested: { model: "gemini-4-hydrogen", effort: "medium" } }, usage: { input: 1000 } } });
+    expect((await f.rpc(2)).filter((call) => call.method === "session/new")).toHaveLength(1);
+    for (const text of ["outside-first-canary", "private-native-canary", "Fictional native receipt", middle.switchStamp!]) expect(await f.received(2)).not.toContain(text);
+    const after = (await f.instances.get(id))!;
+    expect(after).toMatchObject({ turns: 3, choiceRoute: { alias: "external", effort: "medium" }, usage: { input: middle.usage.input + 1000 } });
+    expect(new Set([before.sessionId, middle.sessionId, after.sessionId]).size).toBe(3);
+    expect(JSON.stringify(first)).not.toContain(before.switchStamp!);
+    expect((await f.service.get(started.details.jobId))).toMatchObject({ subagentProgress: { runner: "antigravity-cli", route: { requested: { effort: "low" } } } });
+    await f.manage.execute("close", { id, close: true });
+    expect((await f.instances.get(id))!.status).toBe("closed");
+  }, 30_000);
+  it("does not consume an admitted detached crossing when ACP refuses the mode before input", async () => {
+    const f = await mixed(); const id = "declined-role";
+    await f.agent.execute("native", { name: "reviewer", persist: true, id, prompt: "Start." });
+    const before = (await f.instances.get(id))!;
+    await f.scenario({ wrong: "mode" });
+    const started = await f.manage.execute("refuse", { id, model: "external", message: "Not delivered.", handoff: handoff(before.switchStamp!), background: true });
+    expect((await delivered(f.service, started.details.jobId)).state).toBe("failed");
+    expect(await f.received(1)).toBe("");
+    const restored = await f.instances.get(id);
+    expect(restored).toMatchObject({ turns: 1, sessionId: before.sessionId, choiceRoute: before.choiceRoute, usage: before.usage, switchStamp: before.switchStamp });
+    expect(restored?.recovery).toBeUndefined();
+  }, 30_000);
+
 });

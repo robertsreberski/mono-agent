@@ -54,6 +54,8 @@ function selectors(value: unknown): Map<string, Selector> {
 }
 
 export interface AntigravityTask {
+  /** Optional generation fence. Revalidate after the durable write too. */
+  readonly arm?: (sessionId: string) => Promise<void>;
   readonly sessionId?: string;
   readonly model?: string;
   readonly family?: string;
@@ -133,6 +135,11 @@ export class AntigravityAcp {
         await this.#select(this.#task, models.currentModelId, session.configOptions);
         await verify();
         if (this.#cancelled || this.error || this.#finished) return;
+        if (this.#task.arm) {
+          await this.#task.arm(id);
+          await verify();
+          if (this.#cancelled || this.error || this.#finished) return;
+        }
         clearTimeout(this.#setupTimer);
         // Synchronous delivery edge: no work or authority change between
         // checking the live exchange and enqueuing the sole prompt frame.
