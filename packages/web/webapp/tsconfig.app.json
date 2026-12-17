@@ -54,11 +54,13 @@
 
         "../../channel-operator/src/agent-settings.ts",
         "../../channel-operator/src/agent-settings-v2.ts",
+        "../../channel-operator/src/agent-settings-subagents.ts",
         "../../contracts/src/compaction-progress.ts",
         "../../contracts/src/provider-usage.ts",
         "../../contracts/src/antigravity.ts",
         "../../contracts/src/subagent-tools.ts",
         "../../contracts/src/subagent-presentation.ts",
+        "../../contracts/src/subagent-routes.ts",
         "../../contracts/src/upkeep-accounting.ts"
       ],
       "exclude": ["src/stories/**", "src/**/*.stories.tsx"]

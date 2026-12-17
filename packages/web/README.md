@@ -252,6 +252,36 @@ can reach it. After restart, dotenv credentials also remain inherited by
 Exec/Bash tools; credential entry does not prevent deliberate tool-driven
 credential access or exfiltration. There is no new authentication layer.
 
+### Settings → Subagents
+
+**Settings → Agent → Subagents** edits delegation limits, background setup,
+profiles and the approved-models inventory in the same draft and Review as
+Capabilities. It negotiates the one v2 subagent grammar
+(`X-Mono-Agent-Settings-Subagents: 2`) on every Settings v2 request; an agent
+that does not echo `subagents: 2` on Delegation is shown read-only.
+
+- **Approved models** is one ordered inventory. Every row is an alias, the
+  model it runs and its provider, named the same way for every model;
+  Antigravity is one more provider tab in the model picker,
+  where its non-prompting listing status (including not signed in, with the
+  terminal sign-in instruction) and exact-ID entry live. Approving an
+  Antigravity model is the consent that profiles using it send tasks and
+  instructions to Google. A model a profile lists or defaults to can't be
+  removed; a new alias can be renamed until saved, and profiles follow it.
+- **A profile sheet** has Who it is, Instructions, Models ("Allow all approved
+  models" or a checklist; default "Parent’s current model" or an allowed
+  alias; effort limited to what the default model supports), Access (one
+  level: Read-only, Edit, Auto or Unrestricted, marked high risk), Advanced
+  native tool overrides (closed by default; lists only narrow the level) and
+  Limits. New profiles allow all approved models, follow the parent's model
+  and are read-only.
+- Every edit is one action of the pure `subagentsReducer`
+  (`webapp/src/components/agent-settings/subagent-draft.ts`): nothing widens a
+  profile unless the action is that widening, an emptied list stays empty
+  rather than becoming "all", and a default or effort is never switched
+  silently. A draft the agent would refuse stays visible, with each problem
+  named at its field.
+
 ### Usage analytics screen
 
 Open **Settings → Agent → Usage analytics**, follow **View usage history** from
@@ -3378,7 +3408,7 @@ Decisions the system makes:
 
 Covered: directory and agent switcher; New conversations; Providers (rows,
 compact actions, sign-in flow, add provider); Subagents (summary, profiles,
-setup, shared settings, model choices, profile sheet); Capabilities (tree,
+setup, approved models, profile sheet); Capabilities (tree,
 field grid, lists, tokens, fallback routes, credentials, draft bar, recovery,
 Review); Restart & status; About; Appearance; Chrome extension; Data & cache;
 Notifications; the discard, clear-cache and undo dialogs. States drawn and
@@ -3401,8 +3431,10 @@ Exceptions, on purpose:
   charts, tables). Embedded in Settings they take the type steps, buttons,
   selects and dialogs; chart axis labels stay at 11px. Updates keeps 44px
   actions on any window up to 900px wide.
-- The model picker's popover belongs to chat and is unchanged; only its
-  trigger is drawn as a Settings field.
+- The model picker's popover belongs to chat; only its trigger is drawn as
+  a Settings field. In Settings → Subagents it also offers the agent's
+  Antigravity models as one more provider tab, with that tab's listing status
+  and exact-ID entry inside it.
 
 For labelled evidence frames at 1440px (fine pointer) and 390px (coarse
 pointer), light and dark, plus the narrow unsaved states at 320px and the

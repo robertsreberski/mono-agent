@@ -51,6 +51,7 @@
 .sa-fact small::before { content: "·"; margin-right: var(--settings-space-1); }
 .sa-fact code { overflow: hidden; max-width: 14em; text-overflow: ellipsis; font-size: var(--settings-type-meta); }
 .sa-fact.is-own { color: var(--text); background: var(--accent-soft); }
+.sa-fact.is-danger { color: var(--danger); background: var(--settings-danger-fill); }
 .sa-profile-chevron { color: var(--text-muted); }
 .sa-removed { display: flex; align-items: center; gap: 10px; padding: 10px var(--settings-space-4); color: var(--text-muted); font-size: var(--settings-type-body); }
 .sa-removed span { margin-right: auto; }
@@ -67,7 +68,7 @@
 .sa-sections > .cap-v2-advanced > summary .cap-tree-chevron { transition: transform 0.15s ease; }
 .sa-sections > .cap-v2-advanced[open] > summary .cap-tree-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .sa-sections > .cap-v2-advanced > summary .cap-tree-chevron, .sa-profile { transition: none; } }
-.sa-setup, .sa-limits, .sa-shared, .sa-models, .sa-inherit { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-space-3); padding: var(--settings-space-1) 0 var(--settings-space-4); }
+.sa-setup, .sa-limits, .sa-models, .sa-inherit { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-space-3); padding: var(--settings-space-1) 0 var(--settings-space-4); }
 .sa-limits > h3 { display: flex; align-items: center; gap: 6px; margin-top: var(--settings-space-3); }
 /* Setup: the one inset panel on the page, because it drafts several settings at once. */
 .sa-setup { padding: var(--settings-space-4); background: var(--surface-subtle); border-radius: var(--settings-card-radius); }
@@ -104,7 +105,7 @@
 .sa-inherit dl > div { display: grid; grid-template-columns: minmax(0, 12em) minmax(0, 1fr); gap: 2px var(--settings-space-4); padding: 10px 0; border-bottom: 1px solid var(--line); font-size: var(--settings-type-body); line-height: var(--settings-leading); }
 .sa-inherit dt { color: var(--text-soft); }
 .sa-inherit dd { margin: 0; }
-.sa-inherit p, .sa-shared > p, .sa-models > p { margin: 0; }
+.sa-inherit p, .sa-models > p { margin: 0; }
 .sa-inherit > .settings-button { justify-self: start; }
 .sa-short { padding: 10px var(--settings-space-3); border-radius: 10px; color: var(--text); background: var(--settings-warning-fill); border: 1px solid var(--settings-warning-line); font-size: var(--settings-type-body); line-height: var(--settings-leading); }
 .sa-short ul { margin: var(--settings-space-1) 0 0; padding-left: 18px; }
@@ -128,7 +129,7 @@
 .sa-sheet-body > .sa-sheet-group:first-of-type { margin-top: 0; border-top: 0; }
 .sa-sheet-group > h3 { margin: 0; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 700; letter-spacing: 0.08em; line-height: 1.3; text-transform: uppercase; }
 .sa-sheet-field { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: start; gap: var(--settings-space-1) var(--settings-space-4); font-size: var(--settings-type-body); }
-.sa-sheet-field > label { min-height: var(--settings-control-height); display: flex; align-items: center; color: var(--text-soft); font-weight: 500; line-height: 1.35; }
+.sa-sheet-field > :is(label, .sa-sheet-label) { min-height: var(--settings-control-height); display: flex; align-items: center; color: var(--text-soft); font-weight: 500; line-height: 1.35; }
 .sa-sheet-field.is-wide { grid-template-columns: minmax(0, 1fr); }
 .sa-sheet-field > div { display: grid; justify-items: start; gap: 6px; min-width: 0; }
 .sa-sheet-field > div > :is(textarea, .cap-tokens, p) { justify-self: stretch; }
@@ -143,11 +144,6 @@
 .sa-sheet .cap-v2 > * + * { border-top: 0; }
 .sa-sheet-body > .sa-sheet-group + .sa-sheet-group { border-top: 1px solid var(--line); }
 .sa-segmented { justify-self: start; }
-.sa-effective { display: flex; flex-wrap: wrap; gap: 6px; }
-/* What the profile ends up with: read-only, so outlined rather than filled. */
-.sa-chip { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 10px; background: transparent; border: 1px solid var(--line-strong); border-radius: 999px; font-size: var(--settings-type-help); font-weight: 500; line-height: 1.5; }
-.sa-chip small { color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 400; }
-.sa-chip.is-blocked { color: var(--text-muted); border-style: dashed; }
 .sa-sheet-foot { display: flex; align-items: center; gap: var(--settings-space-2); flex: none; padding: var(--settings-space-3) 20px calc(var(--settings-space-3) + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--panel); }
 .sa-sheet-foot { flex-wrap: wrap; }
 .sa-sheet-foot .is-primary { margin-left: auto; min-width: 96px; }
@@ -197,7 +193,7 @@
   .sa-sheet-body { padding-inline: 17px; }
   /* A phone field: its label above, the control across the column. */
   .sa-sheet-field { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .sa-sheet-field > label { min-height: 0; }
+  .sa-sheet-field > :is(label, .sa-sheet-label) { min-height: 0; }
   .sa-sheet-field > div { justify-items: stretch; }
   .sa-sheet-field > div > code { min-height: 0; }
   .sa-sheet .sa-sheet-field .cap-text-wrap, .sa-sheet .sa-sheet-field .cap-tap:has(> select), .sa-sheet .sa-sheet-field .cap-select, .sa-sheet .model-selector__trigger { width: 100%; }
@@ -212,129 +208,80 @@
   .sa-sections > .cap-v2-advanced > summary { min-height: 56px; }
 }
 
-/* Antigravity CLI: approved models, discovery, per-profile choices and the high-risk mode. */
-.sa-fact.is-danger { color: var(--danger); background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface)); }
-.sa-modes label.is-danger.is-selected { color: var(--danger); }
-.sa-segmented.sa-modes { display: grid; grid-auto-flow: row; width: min(100%, var(--settings-field-width)); grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(calc(var(--settings-control-height) - 6px), auto); }
-
-/* Model choices: one list in the file's order. Each row is its alias, the same model picker as native
-   settings (an Antigravity CLI model marked quietly inside it) and its use; no effort, default or price. */
-.sa-models code, .sa-pick-text code { font-family: var(--font-mono, ui-monospace, monospace); }
-.sa-model-list .sa-choice-route > .model-selector__trigger { flex: 1 1 16em; min-width: 0; max-width: var(--settings-field-width); }
-.sa-add-choice { justify-self: start; }
-.model-selector__source { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--text-muted); font-size: 11px; font-weight: 600; }
+/* ---- One provider word, everywhere a model is named ------------------- */
+.sa-source { flex: none; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 600; white-space: nowrap; }
+.model-selector__value > .sa-source { margin-inline-end: 6px; }
 .model-selector__status { margin: 0; }
 .model-selector__status .model-selector__change-hint { margin-block: 8px; }
-.model-selector__inline-action { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; color: var(--accent); background: transparent; border: 1px solid var(--line); border-radius: 999px; font: inherit; font-weight: 600; cursor: pointer; vertical-align: middle; }
+.model-selector__inline-action { display: inline-flex; align-items: center; gap: 4px; min-height: var(--settings-compact-height); padding: 0 8px; color: var(--accent); background: transparent; border: 1px solid var(--line); border-radius: 999px; font: inherit; font-weight: 600; cursor: pointer; vertical-align: middle; }
 .model-selector__inline-action[aria-disabled="true"] { color: var(--text-muted); cursor: progress; }
 .model-selector__inline-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* Add model choice: a compact editor with the model, then its alias; nothing joins the list until Add. */
+/* ---- Approved models: alias, the model from any provider, who uses it ---- */
+.sa-models code { font-family: var(--font-mono, ui-monospace, monospace); }
+.sa-model-list .sa-choice-route > .model-selector__trigger { flex: 1 1 16em; min-width: 0; max-width: var(--settings-field-width); }
+.sa-model-list .cap-text-wrap { width: 100%; }
+.sa-add-choice { justify-self: start; }
 .sa-sheet.sa-add-sheet { width: min(440px, 100vw); }
 .sa-sheet.sa-add-sheet.is-page { width: 100%; }
 .sa-add-sheet .sa-sheet-field { grid-template-columns: 72px minmax(0, 1fr); }
-.sa-add-sheet .model-selector__trigger { width: min(100%, 320px); }
-.sa-keep-default { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--settings-space-2); color: var(--text-soft); font-size: var(--settings-type-help); line-height: 1.45; }
-.sa-keep-default > input { margin-top: 2px; }
+
+/* ---- A profile's models: an all-models switch, else a checklist --------- */
+.sa-all-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-3); width: min(100%, var(--settings-field-width)); box-sizing: border-box;
+  min-height: var(--settings-control-height); padding: 6px var(--settings-space-3); color: var(--text); font: inherit; font-size: var(--settings-type-body); font-weight: 500; text-align: start;
+  background: var(--settings-card-fill); border: 1px solid var(--line); border-radius: var(--settings-control-radius); cursor: pointer; }
+.sa-all-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sa-all-switch:disabled { cursor: not-allowed; opacity: 0.6; }
+.sa-all-switch > .settings-switch { pointer-events: none; }
+.sa-pick, .sa-access { display: grid; width: min(100%, var(--settings-field-width)); box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--settings-control-radius); overflow: hidden; }
+.sa-pick-row, .sa-access-row { display: flex; align-items: flex-start; gap: var(--settings-space-3); min-height: var(--settings-control-height); padding: var(--settings-space-2) var(--settings-space-3); background: var(--settings-card-fill); cursor: pointer; }
+.sa-pick-row + .sa-pick-row, .sa-access-row + .sa-access-row { border-top: 1px solid var(--line); }
+.sa-pick-row > input, .sa-access-row > input { flex: none; margin: 1px 0 0; }
+.sa-pick-row:has(input:checked), .sa-access-row:has(input:checked) { background: color-mix(in srgb, var(--accent-soft) 60%, var(--settings-card-fill)); }
+.sa-pick-row:has(input:focus-visible), .sa-access-row:has(input:focus-visible) { position: relative; z-index: 1; outline: 2px solid var(--accent); outline-offset: -2px; }
+.sa-pick-row:has(input:disabled), .sa-access-row:has(input:disabled) { cursor: not-allowed; }
+.sa-pick-text, .sa-access-text { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; }
+.sa-pick-text > span, .sa-access-text > span { color: var(--text); font-size: var(--settings-type-body); font-weight: 500; overflow-wrap: anywhere; }
+.sa-pick-text > small, .sa-access-text > small { color: var(--text-muted); font-size: var(--settings-type-help); line-height: 1.4; overflow-wrap: anywhere; }
+.sa-pick-row > .sa-source { margin-top: 2px; }
+.sa-pick-row.is-problem .sa-pick-text > small { color: var(--danger); }
+/* Access: a radio per row; Unrestricted is red when chosen, with the danger notice under the list. */
+.sa-access-row > input { width: 18px; height: 18px; accent-color: var(--accent-strong); }
+.sa-access-row.is-danger > .sa-access-text > span { color: var(--danger); }
+.sa-access-row.is-danger:has(input:checked) { background: var(--settings-danger-fill); }
+.sa-access-row.is-danger > input { accent-color: var(--danger); }
+.sa-risk { width: min(100%, var(--settings-field-width)); box-sizing: border-box; }
+/* Advanced: the sheet's own disclosure row, closed by default. */
+.sa-sheet-body > .sa-advanced { margin-top: 20px; padding-top: var(--settings-space-3); border-top: 1px solid var(--line); }
+.sa-sheet-body > .sa-advanced + .sa-sheet-group { border-top: 1px solid var(--line); }
+.sa-advanced-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--settings-space-3); padding-top: var(--settings-space-3); }
+.sa-advanced > summary { display: flex; align-items: center; gap: var(--settings-space-2); min-height: var(--settings-control-height); color: var(--text); font-size: var(--settings-type-title); font-weight: 650; list-style: none; cursor: pointer; }
+.sa-advanced > summary::-webkit-details-marker { display: none; }
+.sa-advanced > summary small { margin-left: auto; color: var(--text-muted); font-size: var(--settings-type-help); font-weight: 500; }
+.sa-advanced > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.sa-advanced > summary .cap-tree-chevron { transition: transform 0.15s ease; }
+.sa-advanced[open] > summary .cap-tree-chevron { transform: rotate(90deg); }
+.sa-advanced-body p { margin: 0; }
+
 @media (max-width: 560px) {
   .sa-add-sheet .sa-sheet-field { grid-template-columns: minmax(0, 1fr); }
   .sa-add-sheet .model-selector__trigger { width: 100%; }
+  .sa-pick, .sa-access, .sa-all-switch, .sa-risk { width: 100%; }
 }
-
-/* A name over its exact ID, shared by listed models and a profile's choices. */
-.sa-pick-text { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; }
-.sa-pick-text > span { overflow: hidden; color: var(--text); font-size: var(--settings-type-body); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.sa-pick-text > code { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--settings-type-meta); line-height: 1.4; }
-/* A profile's model row: alias first, the model's human name (or its exact ID) under it, like a native choice. */
-.sa-pick-text > small { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--settings-type-meta); line-height: 1.4; }
-.sa-pick-text > small > code { font-size: inherit; }
-
-/* A profile's subset: whole rows are the target, with checked, focus and disabled states. */
-.sa-pick { display: grid; width: min(100%, var(--settings-field-width)); box-sizing: border-box; margin-top: var(--settings-space-2); border: 1px solid var(--line); border-radius: var(--settings-control-radius); overflow: hidden; }
-.sa-pick-row { display: flex; align-items: center; gap: var(--settings-space-3); min-height: 48px; padding: 6px var(--settings-space-3); background: var(--settings-card-fill); cursor: pointer; transition: background 120ms ease; }
-.sa-pick-row + .sa-pick-row { border-top: 1px solid var(--line); }
-.sa-pick-row:hover:not(:has(input:disabled)) { background: var(--surface-subtle); }
-.sa-pick-row:has(input:checked) { background: color-mix(in srgb, var(--accent-soft) 60%, var(--settings-card-fill)); }
-.sa-pick-row:has(input:focus-visible) { position: relative; z-index: 1; outline: 2px solid var(--accent); outline-offset: -2px; }
-.sa-pick-row:has(input:focus-visible) > input:focus-visible { outline: 0; }
-.sa-pick-row:has(input:disabled) { cursor: not-allowed; }
-.sa-pick-row:has(input:disabled:not(:checked)) .sa-pick-text { opacity: 0.6; }
-/* The kept last model stays legible: its box shows it can't be cleared, not that it's off. */
-.sa-pick-row:has(input:disabled:checked) > input { opacity: 0.7; }
-.sa-pick-row > .settings-chip { margin-inline-start: auto; }
-
 @container settings (max-width: 560px) {
   .sa-model-list .sa-choice-route > .model-selector__trigger { flex-basis: 100%; max-width: none; }
 }
 @media (any-pointer: coarse), (hover: none) {
-  .sa-pick-row { min-height: var(--settings-hit-height); }
+  .sa-pick-row, .sa-access-row, .sa-all-switch { min-height: var(--settings-hit-height); }
+  .sa-advanced > summary { min-height: var(--settings-hit-height); }
+  .model-selector__inline-action { min-height: var(--settings-hit-height); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .sa-pick-row { transition: none; }
-}
+@media (prefers-reduced-motion: reduce) { .sa-advanced > summary .cap-tree-chevron { transition: none; } }
 @media (forced-colors: active) {
-  .sa-pick { border-color: CanvasText; }
-  .sa-pick-row:has(input:checked) { forced-color-adjust: none; color: CanvasText; background: Canvas; box-shadow: inset 4px 0 0 Highlight; }
-  .sa-pick-row:has(input:checked) .sa-pick-text > * { color: CanvasText; }
-  .sa-pick-row:has(input:focus-visible) { outline: 2px solid CanvasText; }
-}
-
-/* A role's model choices: one list of both sources, each row naming where it runs quietly. */
-.sa-pick-alias { color: var(--text-muted); font-weight: 400; }
-.sa-pick-source { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 600; white-space: nowrap; }
-.sa-pick-row > .sa-pick-source + .settings-chip { margin-inline-start: var(--settings-space-2); }
-.sa-pick-row > .sa-pick-source { margin-inline-start: auto; }
-.sa-pick[aria-invalid="true"] { border-color: var(--danger); }
-.sa-pick-row.is-problem .sa-pick-text > small { color: var(--danger); }
-/* Where the model list points when there are no model choices, and what ticking an Antigravity model shares. */
-.sa-pick-empty { display: grid; justify-items: start; gap: var(--settings-space-2); margin-top: var(--settings-space-2); }
-.sa-agy-disclosure > svg { vertical-align: -2px; }
-/* Sharing consent: a whole-row checkbox with its own focus state. */
-.sa-consent { display: flex; align-items: flex-start; gap: var(--settings-space-2); width: min(100%, var(--settings-field-width)); box-sizing: border-box; padding: 10px var(--settings-space-3);
-  border: 1px solid var(--line); border-radius: var(--settings-control-radius); background: var(--settings-card-fill); color: var(--text); font-size: var(--settings-type-body); line-height: 1.4; cursor: pointer; }
-.sa-consent > input { flex: none; margin-top: 2px; }
-.sa-consent:has(input:checked) { background: color-mix(in srgb, var(--accent-soft) 60%, var(--settings-card-fill)); }
-.sa-consent:has(input[aria-invalid="true"]) { border-color: var(--danger); }
-.sa-consent:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.sa-consent:has(input:disabled) { cursor: not-allowed; opacity: 0.7; }
-@media (any-pointer: coarse), (hover: none) { .sa-consent { min-height: var(--settings-hit-height); } }
-@media (forced-colors: active) {
-  .sa-consent, .sa-pick[aria-invalid="true"] { border-color: CanvasText; }
-  .sa-consent:has(input:focus-visible) { outline: 2px solid CanvasText; }
-}
-/* Secondary facts about Antigravity turns: one quiet line until asked for. */
-.sa-note-more { margin-top: var(--settings-space-2); }
-.sa-note-more > summary { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 600; cursor: pointer; }
-.sa-note-more > summary:hover { color: var(--text); }
-.sa-note-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-.sa-note-more > .settings-row-note { margin-top: var(--settings-space-2); }
-@media (any-pointer: coarse), (hover: none) { .sa-note-more > summary { min-height: var(--settings-hit-height); } }
-@media (forced-colors: active) { .sa-note-more > summary:focus-visible { outline-color: CanvasText; } }
-/* A role row's name and alias wrap on a narrow sheet instead of being cut off. */
-.sa-pick.is-role .sa-pick-text > span { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
-.sa-pick.is-role .sa-pick-row { align-items: flex-start; }
-.sa-pick.is-role .sa-pick-row > input, .sa-pick.is-role .sa-pick-row > .sa-pick-source, .sa-pick.is-role .sa-pick-row > .settings-chip { margin-top: 2px; }
-.sa-note-more > summary { list-style: none; }
-.sa-note-more > summary::-webkit-details-marker { display: none; }
-.sa-note-more > summary::before { content: ""; flex: none; width: 0; height: 0; border-block: 4px solid transparent; border-inline-start: 5px solid currentColor; transition: transform 120ms ease; }
-.sa-note-more[open] > summary::before { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) { .sa-note-more > summary::before { transition: none; } }
-/* A single model is its own default: stated, not a menu of one. */
-.sa-static { display: flex; align-items: center; min-height: 36px; margin: 0; color: var(--text); font-size: var(--settings-type-body); overflow-wrap: anywhere; }
-/* Allow all approved models: one compact switch row above the list, which shows only while it is off. */
-.sa-all-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--settings-space-3); width: min(100%, var(--settings-field-width)); box-sizing: border-box; min-height: 44px;
-  padding: 6px var(--settings-space-3); color: var(--text); font: inherit; font-size: var(--settings-type-body); font-weight: 500; text-align: start; background: var(--settings-card-fill);
-  border: 1px solid var(--line); border-radius: var(--settings-control-radius); cursor: pointer; transition: background 120ms ease; }
-.sa-all-switch:hover:not(:disabled) { background: var(--surface-subtle); }
-.sa-all-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.sa-all-switch:disabled { cursor: not-allowed; opacity: 0.6; }
-.sa-all-switch > .settings-switch { pointer-events: none; }
-.sa-all-switch + .sa-all-scope, .sa-all-switch + .sa-pick { margin-top: var(--settings-space-2); }
-@media (any-pointer: coarse), (hover: none) { .sa-all-switch { min-height: var(--settings-hit-height); } }
-@media (prefers-reduced-motion: reduce) { .sa-all-switch { transition: none; } }
-@media (forced-colors: active) {
-  .sa-all-switch { border-color: CanvasText; }
-  .sa-all-switch:focus-visible { outline-color: CanvasText; }
+  .sa-pick, .sa-access, .sa-all-switch { border-color: CanvasText; }
+  .sa-pick-row:has(input:checked), .sa-access-row:has(input:checked) { forced-color-adjust: none; color: CanvasText; background: Canvas; box-shadow: inset 4px 0 0 Highlight; }
+  .sa-pick-row:has(input:checked) :is(.sa-pick-text, .sa-access-text) > *, .sa-access-row:has(input:checked) .sa-access-text > * { color: CanvasText; }
+  .sa-pick-row:has(input:focus-visible), .sa-access-row:has(input:focus-visible), .sa-all-switch:focus-visible { outline: 2px solid CanvasText; }
   .sa-all-switch .settings-switch { forced-color-adjust: none; background: Canvas; box-shadow: inset 0 0 0 1px CanvasText; }
   .sa-all-switch .settings-switch-thumb { background: CanvasText; }
   .sa-all-switch .settings-switch[data-checked] { background: Highlight; }

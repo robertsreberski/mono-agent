@@ -3,7 +3,7 @@ import { expandedNodes, expandedTitles } from "./ExpandedSettings";
 import type { FieldIdV1 } from "@mono-agent/channel-operator/agent-settings";
 import { editorGroups, knownLoadedDifferent, settingLabels } from "./agent-settings-presentation";
 import { type AgentSettingsEditor } from "./use-agent-settings-editor";
-import { availability, capacity, ownedBySubagents, profileRows, reader, shortDuration } from "./subagents-model";
+import { availability, capacity, ownedBySubagents, profileCount, reader, shortDuration } from "./subagents-model";
 import type { AgentSummary, WebCapabilityActionsSnapshot, WebCapabilitySetupSnapshot, WebCredentialSaveRequest } from "../../types";
 
 export type CapabilityCard = WebCapabilitySetupSnapshot["cards"][number];
@@ -237,7 +237,7 @@ function subagentsLink(node: CapabilityNode, editor: AgentSettingsEditor): Capab
   const background = editor.groups.find(({ group }) => group === "helpers")?.background;
   const available = availability(r, background, "The agent");
   const cap = capacity(r, background, available);
-  const profiles = profileRows(r, editor.expanded).rows.length;
+  const profiles = profileCount(r, editor.expanded);
   const dirty = Object.keys(editor.expanded).filter((field) => field !== "peers" && ownedBySubagents(field as Parameters<typeof ownedBySubagents>[0])
     && (node.id === "shell-jobs" ? field.startsWith("processJobs.") : node.id === "persistent-subagents" ? field.startsWith("subagents.instances.") : !field.startsWith("processJobs.") && !field.startsWith("subagents.instances."))).length;
   const count = `${profiles} ${profiles === 1 ? "profile" : "profiles"}`;

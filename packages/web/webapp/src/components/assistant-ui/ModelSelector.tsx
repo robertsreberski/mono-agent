@@ -82,26 +82,18 @@ export type ModelSelectorProps = {
     readonly id?: string;
     /** What an unset value means, shown instead of "Select model". */
     readonly empty?: string;
-    /**
-     * Where the models come from, chosen inside the picker like provider
-     * navigation (Settings model choices only). The caller swaps `models`.
-     */
-    readonly sources?: {
-      readonly label: string;
-      readonly value: string;
-      readonly options: readonly { readonly id: string; readonly label: string; readonly disabledReason?: string }[];
-      readonly onChange: (id: string) => void;
-    };
-    /** A subdued source marker shown in the trigger beside the value. */
+    /** A subdued provider marker shown in the trigger before the value. */
     readonly marker?: ReactNode;
-    /** Shown for the value when it isn't one of `models` (another source, or not listed yet). */
+    /** Shown for the value when it isn't one of `models` (not listed yet). */
     readonly current?: ModelSelectorOption;
-    /** Status and deliberate actions for this list, in place of the generic hints. */
-    readonly status?: ReactNode;
+    /** The provider tab the popover opens on (Settings: the current value's provider). */
+    readonly initialProvider?: string;
+    /** Status and deliberate actions for one provider's tab, in place of the generic hints while it is chosen. */
+    readonly providerNote?: { readonly provider: string; readonly content: ReactNode };
     /** What an empty list says when nothing is searched. */
     readonly emptyList?: string;
-    /** A typed value that isn't listed may be chosen as written. */
-    readonly freeform?: { readonly accepts: (query: string) => boolean; readonly label: (query: string) => string; readonly onSelect: (query: string) => void };
+    /** A typed value that isn't listed may be chosen as written, on one provider's tab only. */
+    readonly freeform?: { readonly provider: string; readonly accepts: (query: string) => boolean; readonly label: (query: string) => string; readonly onSelect: (query: string) => void };
     /** Close once a model is chosen. */
     readonly closeOnSelect?: boolean;
   };
@@ -213,12 +205,14 @@ export function ModelSelector({
   const { attach: attachProviders } = useHorizontalOverflow();
   const keyboardOpenRef = useRef(false);
   const open = controlledOpen ?? internalOpen;
+  const initialProvider = editor?.initialProvider;
   const setOpen = useCallback(
     (nextOpen: boolean) => {
+      if (nextOpen && initialProvider !== undefined) setActiveProvider(initialProvider);
       if (controlledOpen === undefined) setInternalOpen(nextOpen);
       onOpenChange?.(nextOpen);
     },
-    [controlledOpen, onOpenChange],
+    [controlledOpen, initialProvider, onOpenChange],
   );
   const selectedModel = useMemo<ModelSelectorOption | undefined>(() => {
     const exact = models.find((model) => model.id === value);
@@ -400,7 +394,9 @@ export function ModelSelector({
       : editor?.emptyList ?? "No models found."
     : "No models match.";
   const typed = query.trim();
-  const freeform = editor?.freeform !== undefined && typed !== "" && editor.freeform.accepts(typed) && !models.some((model) => model.id === typed) ? editor.freeform : undefined;
+  const freeform = editor?.freeform !== undefined && activeProvider === editor.freeform.provider && typed !== "" && editor.freeform.accepts(typed)
+    && !models.some((model) => model.id === typed) ? editor.freeform : undefined;
+  const providerNote = editor?.providerNote !== undefined && activeProvider === editor.providerNote.provider ? editor.providerNote.content : undefined;
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -498,22 +494,6 @@ export function ModelSelector({
                 />
               </div>
 
-              {editor?.sources !== undefined && (
-                <div data-slot="model-selector-sources" className="model-selector__providers model-selector__sources"
-                  onKeyDown={(event) => {
-                    if (event.key === "Home" || event.key === "End") event.stopPropagation();
-                    if (event.key === "ArrowUp" || event.key === "ArrowDown") searchRef.current?.focus();
-                  }}>
-                  <RadioGroup className="model-selector__provider-options" value={editor.sources.value} aria-label={editor.sources.label}
-                    onValueChange={(next) => { if (typeof next === "string" && next !== editor.sources!.value) editor.sources!.onChange(next); }}>
-                    {editor.sources.options.map((option) => (
-                      <Radio.Root key={option.id} data-slot="model-selector-source-option" className="model-selector__provider-option" value={option.id}
-                        disabled={option.disabledReason !== undefined} title={option.disabledReason}>{option.label}</Radio.Root>
-                    ))}
-                  </RadioGroup>
-                </div>
-              )}
-
               {provides.length > 1 && editor?.catalog !== "stale" && (
                 <div
                   data-slot="model-selector-providers"
@@ -562,7 +542,7 @@ export function ModelSelector({
 
               {editor?.catalog === "stale" && <p className="model-selector__change-hint" role="status">The model list is out of date. Restart the agent before choosing a different model.</p>}
               {editor?.catalog === "loading" && <p className="model-selector__change-hint" role="status">Loading this agent’s models…</p>}
-              {editor?.status !== undefined ? <div className="model-selector__status" onKeyDown={(event) => { if (["Enter", " ", "Home", "End"].includes(event.key)) event.stopPropagation(); }}>{editor.status}</div>
+              {providerNote !== undefined ? <div className="model-selector__status" onKeyDown={(event) => { if (["Enter", " ", "Home", "End"].includes(event.key)) event.stopPropagation(); }}>{providerNote}</div>
                 : editor?.catalog === "current" && models.every((model) => model.retained || model.unavailableReason || model.id === value) && <p className="model-selector__change-hint">No other models are available.</p>}
               {/* One vertical scroller: stars sit above the model rows, outside the
                   cmdk listbox so their buttons are never nested in an option. */}

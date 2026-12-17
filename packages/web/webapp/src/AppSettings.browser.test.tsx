@@ -345,15 +345,15 @@ describe("settings screen navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
     await waitFor(() => expect(storeMock.setConversationVisible).toHaveBeenLastCalledWith(true));
   });
-  it("closes a Subagents profile sheet with phone Back before leaving the page, keeping its draft and focus", async () => {
+  it("closes a Subagents profile sheet and the add-model sheet with phone Back before leaving the page, keeping its draft and focus", async () => {
     await page.viewport(390, 844);
     const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("../../../channel-operator/src/agent-settings-v2.js");
     const process = { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" };
     vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ version: 2, process, revision: "a".repeat(64), group, undo: "missing",
       fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: id === "subagents.enabled" ? { state: "value" as const, value: true }
-        : id === "subagents.definitions" ? { state: "value" as const, value: [{ handle: "1".repeat(64), cells: { name: "reviewer", description: "Checks a fictional draft.", prompt: { bytes: 40, digest: "d".repeat(12) } } }] }
+        : id === "subagents.profiles" ? { state: "value" as const, value: [{ handle: "1".repeat(64), cells: { name: "reviewer", description: "Checks a fictional draft.", prompt: { bytes: 40, digest: "d".repeat(12) }, models: "all" } }] }
         : { state: "unset" as const } })),
-      knownTools: ["Read", "Grep"], callableTools: ["Read"], toolEvidence: "policy" as const, peers: [], mcpServers: [],
+      knownTools: ["Read", "Grep"], callableTools: ["Read"], toolEvidence: "policy" as const, peers: [], mcpServers: [], ...(group === "delegation" ? { subagents: 2 as const } : {}),
       ...(group === "helpers" ? { background: { support: "supported" as const, defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" as const } } } : {}) }));
     storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true }, status: "online", agentSettingsV2Groups: ["delegation", "tools"], agentSettingsV2Helpers: true }) as never;
     render(<App />);
@@ -377,6 +377,18 @@ describe("settings screen navigation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(position()).toBe(leafPosition));
     expect(screen.getByRole("heading", { name: "Subagents", level: 1 })).toBeVisible();
+    // Adding an approved model is a sheet of its own: Back closes it, and Cancel also returns through history.
+    document.getElementById("subagents-models")!.closest("details")!.open = true;
+    fireEvent.click(await screen.findByRole("button", { name: "Add approved model" }));
+    await screen.findByRole("dialog", { name: "Add approved model" });
+    expect(position()).toBe(leafPosition + 1);
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(position()).toBe(leafPosition);
+    fireEvent.click(screen.getByRole("button", { name: "Add approved model" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Add approved model" })).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(position()).toBe(leafPosition));
     // The next Back leaves the page.
     window.history.back();
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Profiles" })).toBeNull());

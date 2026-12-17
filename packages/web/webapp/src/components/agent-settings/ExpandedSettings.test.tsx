@@ -23,7 +23,7 @@ it("summarizes additions and removals, ordering, and prompt size without duplica
   render(<>
     <ExpandedDiff catalog={catalog} change={{ field: "tools.allowedTools", before: value(["Read", "Exec"]), after: value(["Read", "WebFetch"]) }} />
     <ExpandedDiff catalog={catalog} change={{ field: "subagents.models", before: value([quick, deep]), after: value([deep, quick]) }} />
-    <ExpandedDiff catalog={catalog} change={{ field: "subagents.definitions", before: { state: "unset" }, after: value([row("reviewer", { description: "Fictional helper", prompt: { bytes: 42, digest } })]) }} />
+    <ExpandedDiff catalog={catalog} change={{ field: "subagents.profiles", before: { state: "unset" }, after: value([row("reviewer", { description: "Fictional helper", prompt: { bytes: 42, digest } })]) }} />
   </>);
   expect(within(screen.getByRole("list")).getByText("WebFetch").tagName).toBe("STRONG");
   expect(within(screen.getByRole("list")).getByText("Exec").tagName).toBe("S");

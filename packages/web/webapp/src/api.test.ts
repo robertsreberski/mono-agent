@@ -1282,13 +1282,12 @@ describe("Webhook endpoints negotiation", () => {
   });
 });
 
-describe("All-model subagent role negotiation", () => {
+describe("Subagent grammar negotiation", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
   const process = { pid: 4242, startedAt: "2030-01-02T12:00:00.000Z" };
   const revision = "a".repeat(64);
-  const headersOf = (init: RequestInit | undefined) => new Headers(init?.headers);
 
-  it("offers all-model roles with Helpers and Antigravity v2 on every v2 read and Preview, Undo included, and never on Save, restore or listing", async () => {
+  it("offers the one v2 subagent grammar on every v2 read, Review, save, restart, restore and listing, and no retired subagent header", async () => {
     const blocked = { version: 2, process, revision, intent: "undo", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] };
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.endsWith("/preview") ? blocked : url.endsWith("/restore-preview") ? { status: "unavailable", reason: "busy" }
       : url.endsWith("/save") ? { version: 2, process, revision, kind: "saved" } : {}), { status: 200, headers: { "Content-Type": "application/json" } }));
@@ -1296,38 +1295,23 @@ describe("All-model subagent role negotiation", () => {
     await api.previewAgentSettingsV2("agent-one", { version: 2, process, revision, groups: ["delegation"], intent: { kind: "undo" } });
     await api.agentSettingsV2("agent-one", "delegation").catch(() => undefined);
     await api.saveAgentSettingsV2("agent-one", { version: 2, process, receipt: "c".repeat(64), confirmed: true }).catch(() => undefined);
+    await api.saveAndRestartSettings("agent-one", { version: 2, process, receipt: "c".repeat(64), confirmed: true } as never).catch(() => undefined);
     await api.previewRestoreSettingsV2("agent-one", "operation-one");
+    await api.restoreAndRestartSettings("agent-one", "operation-one", "c".repeat(64), 2).catch(() => undefined);
     await api.antigravityModelsV2("agent-one", process).catch(() => undefined);
+    const retired = ["X-Mono-Agent-Settings-Antigravity", "X-Mono-Agent-Settings-Subagent-All-Models", "X-Mono-Agent-Settings-Subagent-Agent-Default"];
     const sent = fetchMock.mock.calls.map(([url, init]) => {
-      const headers = headersOf(init);
-      return [String(url).split("/").slice(-1)[0], headers.get("X-Mono-Agent-Settings-Subagent-All-Models"), headers.get("X-Mono-Agent-Settings-Helpers"), headers.get("X-Mono-Agent-Settings-Antigravity")];
+      const headers = new Headers(init?.headers);
+      expect(retired.map((name) => headers.get(name))).toEqual([null, null, null]);
+      return [String(url).split("/").slice(-1)[0], headers.get("X-Mono-Agent-Settings-Subagents")];
     });
-    expect(sent).toEqual([["preview", "1", "1", "2"], ["delegation", "1", "1", "2"], ["save", null, null, null], ["restore-preview", null, "1", null], ["antigravity-models", null, null, "2"]]);
-  });
-});
-
-describe("Agent-default subagent model negotiation", () => {
-  afterEach(() => { vi.unstubAllGlobals(); });
-  const process = { pid: 4242, startedAt: "2030-01-02T12:00:00.000Z" };
-  const revision = "a".repeat(64);
-
-  it("asks for the agent's default model beside every existing header on v2 reads and Preview only, never on Save, restore or listing", async () => {
-    const blocked = { version: 2, process, revision, intent: "undo", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] };
-    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.endsWith("/preview") ? blocked : url.endsWith("/restore-preview") ? { status: "unavailable", reason: "busy" }
-      : url.endsWith("/save") ? { version: 2, process, revision, kind: "saved" } : {}), { status: 200, headers: { "Content-Type": "application/json" } }));
-    vi.stubGlobal("fetch", fetchMock);
-    await api.previewAgentSettingsV2("agent-one", { version: 2, process, revision, groups: ["delegation"], intent: { kind: "undo" } });
-    await api.agentSettingsV2("agent-one", "delegation").catch(() => undefined);
-    await api.saveAgentSettingsV2("agent-one", { version: 2, process, receipt: "c".repeat(64), confirmed: true }).catch(() => undefined);
-    await api.previewRestoreSettingsV2("agent-one", "operation-one");
-    await api.antigravityModelsV2("agent-one", process).catch(() => undefined);
-    const names = ["X-Mono-Agent-Settings-Subagent-Agent-Default", "X-Mono-Agent-Settings-Subagent-All-Models", "X-Mono-Agent-Settings-Helpers", "X-Mono-Agent-Settings-Antigravity"];
-    const sent = fetchMock.mock.calls.map(([url, init]) => [String(url).split("/").slice(-1)[0], ...names.map((name) => new Headers(init?.headers).get(name))]);
-    expect(sent).toEqual([["preview", "1", "1", "1", "2"], ["delegation", "1", "1", "1", "2"], ["save", null, null, null, null], ["restore-preview", null, null, "1", null], ["antigravity-models", null, null, null, "2"]]);
+    expect(sent).toEqual([["preview", "2"], ["delegation", "2"], ["save", "2"], ["save-and-restart", "2"], ["restore-preview", "2"], ["restore", "2"], ["antigravity-models", "2"]]);
     // Every header an earlier console sent still goes with the read and Preview.
     for (const index of [0, 1]) {
       const headers = new Headers(fetchMock.mock.calls[index]![1]?.headers);
-      for (const name of ["X-Mono-Agent-Web-Origin", "X-Mono-Agent-Settings-Cron", "X-Mono-Agent-Settings-Webhook-Endpoints", "X-Mono-Agent-Settings-Trigger-Folders", "X-Mono-Agent-Settings-Telegram-Watchdog"]) expect(headers.get(name)).not.toBeNull();
+      for (const name of ["X-Mono-Agent-Web-Origin", "X-Mono-Agent-Settings-Cron", "X-Mono-Agent-Settings-Webhook-Endpoints", "X-Mono-Agent-Settings-Trigger-Folders", "X-Mono-Agent-Settings-Telegram-Watchdog", "X-Mono-Agent-Settings-Helpers"]) {
+        expect(headers.get(name)).not.toBeNull();
+      }
     }
   });
 });
