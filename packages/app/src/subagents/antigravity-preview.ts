@@ -4,12 +4,15 @@ import { redactSubagentArgumentPreview } from "../process-jobs/process-job-subag
 type Fields = Record<string, unknown>;
 const record = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value as Fields : undefined;
 const fileKeys = ["path", "file_path", "filePath", "absolute_path", "absolutePath", "AbsolutePath", "TargetFile", "target_file", "FilePath"];
+const urlKeys = ["url", "Url", "URL"];
 const inputKeys = new Map([
   ["read", fileKeys], ["edit", fileKeys], ["move", fileKeys], ["delete", fileKeys],
   ["execute", ["command", "CommandLine", "commandLine", "command_line", "cmd"]],
   ["search", ["pattern", "query", "Query", "SearchTerm", "SearchPath", "path"]],
-  ["fetch", ["url", "Url", "URL"]],
+  ["fetch", urlKeys],
 ]);
+const targetKeys = new Set([...inputKeys.values()].flat());
+const maxRows = 8;
 const outputKeys = ["stdout", "Stdout", "output", "Output", "CommandOutput", "command_output", "text", "content", "FileContent", "file_content", "result", "stderr", "Stderr"];
 
 function visible(fields: Fields): boolean {
@@ -75,7 +78,8 @@ export class AntigravityPreviews {
     // Reject before even trimming. Only admitted scans consume the shared
     // budget; the minimum charge also bounds repeated tiny updates.
     const cost = Math.max(value.length, 128);
-    if (value.length > maxField || cost > this.scan) return preview.withhold(side);
+    if (value.length > maxField || cost > this.scan || (side === "input" && cost > preview.targetBudget)) return preview.withhold(side);
+    if (side === "input") preview.targetBudget -= cost;
     this.scan -= cost;
     if (!value.trim()) return undefined;
     if (denial.test(value) || sensitiveTarget.test(value)) return preview.withhold("input");
@@ -89,47 +93,87 @@ export class AntigravityPreviews {
     return safe === "[REDACTED]" || safe === "[redacted]" ? preview.withhold(side) : safe;
   }
 
+  // A tool-level result cannot be attributed to just the first visible target.
+  // Check every recognized candidate, even under a hidden wrapper or before
+  // the kind arrives. Only a selected, scrubbed value can be displayed.
+  private target(preview: ToolPreview, value: unknown, url = false): string | undefined {
+    if (typeof value !== "string") return preview.withhold("input");
+    const safe = this.clean(value, preview, "input");
+    if (!safe || (url && !/^https?:\/\/[^\s?@#]+$/iu.test(value))) return preview.withhold("input");
+    return safe;
+  }
+
+  private targets(preview: ToolPreview, fields: Fields, selected?: unknown): string | undefined {
+    let input: string | undefined;
+    for (const key of targetKeys) {
+      const candidate = fields[key];
+      if (candidate == null) continue;
+      const safe = this.target(preview, candidate, urlKeys.includes(key));
+      if (!safe) return undefined;
+      if (candidate === selected) input = safe;
+    }
+    return input;
+  }
+
   update(preview: ToolPreview, change: Fields): void {
     // A kind can first arrive on an update. Never reinterpret already
     // collected data after a conflicting kind, in particular `think`.
     if (preview.kind === "tool" && typeof change.kind === "string" && inputKeys.has(change.kind)) preview.kind = change.kind;
     if (change.kind != null && change.kind !== preview.kind) preview.blocked = true;
     const keys = inputKeys.get(preview.kind);
-    if (preview.blocked || !keys || this.remaining <= 0) return;
+    if (preview.blocked || (!keys && preview.kind !== "tool") || this.remaining <= 0) return;
+    // Never inspect a prefix and assume the unexamined tail is public.
+    const { locations, content } = change;
+    if ((locations != null && (!Array.isArray(locations) || locations.length > maxRows))
+      || (content != null && (!Array.isArray(content) || content.length > maxRows))) return preview.withhold("input");
     // ACP rawInput/rawOutput replace independently. A missing or null field
     // is not a request to discard a previous value.
     if (change.rawInput != null) {
-      const input = field(change.rawInput, keys);
-      if (preview.kind === "fetch" && (typeof input !== "string" || input.length > maxField
-        || input.length > this.scan || !/^https?:\/\/[^\s?@#]+$/iu.test(input))) preview.blocked = true;
-      preview.input = head(this.clean(input, preview, "input"), 256);
+      const fields = record(change.rawInput);
+      const input = fields ? this.targets(preview, fields, keys && field(fields, keys))
+        : this.target(preview, change.rawInput, preview.kind === "fetch");
+      if (preview.blocked || (preview.kind === "fetch" && !input)) return preview.withhold("input");
+      if (keys) preview.input = head(input, 256);
     }
-    if (change.rawOutput != null) preview.output = head(this.clean(field(change.rawOutput, outputKeys), preview, "output"), 512);
-    if (Array.isArray(change.locations)) {
-      const location = record(change.locations[0]);
-      const path = head(this.clean(location?.path, preview, "input"), 224);
-      const line = location?.line;
-      preview.location = path && typeof line === "number" && Number.isSafeInteger(line) && line >= 0 ? `${path}:${line}` : path;
+    if (Array.isArray(locations)) {
+      preview.location = undefined;
+      for (const item of locations) {
+        const location = record(item);
+        if (!location) return preview.withhold("input");
+        const path = head(this.targets(preview, location, location.path), 224);
+        if (!path) return preview.withhold("input");
+        const line = location.line;
+        if (keys) preview.location ??= typeof line === "number" && Number.isSafeInteger(line) && line >= 0 ? `${path}:${line}` : path;
+      }
     }
-    if (!Array.isArray(change.content)) return;
+    if (change.rawOutput != null) {
+      const fields = record(change.rawOutput);
+      if (fields) this.targets(preview, fields); // Target echoes can veto, never supply display input.
+      if (preview.blocked) return;
+      if (keys) preview.output = head(this.clean(field(change.rawOutput, outputKeys), preview, "output"), 512);
+    }
+    if (!Array.isArray(content)) return;
     preview.content = undefined;
     preview.diffPath = undefined;
-    for (const item of change.content.slice(0, 8)) {
+    for (const item of content) {
       const part = record(item);
-      if (part?.type === "content") {
-        const block = record(part.content);
-        if (block?.type === "text" && visible(block)) {
-          preview.content = head(this.clean(block.text, preview, "output"), 512);
-        }
-      } else if (part?.type === "diff" && preview.kind === "edit") {
-        preview.diffPath = head(this.clean(part.path, preview, "input"), 256);
+      if (part?.type === "diff") {
+        const path = this.targets(preview, part, part.path);
+        if (!path) return preview.withhold("input");
+        if (preview.kind !== "edit" || preview.content) continue;
+        preview.diffPath = head(path, 256);
         const before = this.clean(part.oldText, preview, "output");
         const after = this.clean(part.newText, preview, "output");
         if (typeof part.newText === "string" && (part.oldText == null || typeof part.oldText === "string")) {
           preview.content = diffExcerpt(before, after);
         }
+      } else if (keys && !preview.content && part?.type === "content") {
+        const block = record(part.content);
+        if (block?.type === "text" && visible(block)) {
+          preview.content = head(this.clean(block.text, preview, "output"), 512);
+        }
       }
-      if (preview.content || preview.blocked) break;
+      if (preview.blocked) return;
     }
   }
 
@@ -149,6 +193,8 @@ export class AntigravityPreviews {
 export class ToolPreview {
   blocked = false;
   outputBlocked = false;
+  // Limit repeated targets on one call independently of the turn-wide scan.
+  targetBudget = maxField;
   input: string | undefined;
   output: string | undefined;
   location: string | undefined;

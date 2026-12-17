@@ -47,6 +47,71 @@ describe("Antigravity preview filtering", () => {
     expect(previews.finish(tool)).toBeUndefined();
   });
 
+  const note = { type: "content", content: { type: "text", text: "orbit report" } };
+  const diff = { type: "diff", path, oldText: "north", newText: "east" };
+  const privatePath = "fixtures/.env";
+  it.each([
+    ["secondary location", "read", { locations: [{ path }, { path: privatePath }] }],
+    ["location alias", "read", { locations: [{ path, TargetFile: privatePath }] }],
+    ["output target echo", "read", { rawOutput: { path: privatePath, text: "orbit report" } }],
+    ["diff alias", "edit", { content: [{ ...diff, absolutePath: privatePath }] }],
+    ["secondary file alias", "edit", { rawInput: { path, TargetFile: privatePath } }],
+    ["hidden input", "read", { rawInput: { annotations: { audience: ["assistant"] }, path: privatePath } }],
+    ["unrecognized wrapper", "edit", { rawInput: { type: "other", filePath: privatePath } }],
+    ["search path", "search", { rawInput: { query: "orbit", SearchPath: privatePath } }],
+    ["search file alias", "search", { rawInput: { Query: "orbit", file_path: privatePath } }],
+    ["secondary command", "execute", { rawInput: { command: "echo orbit", CommandLine: "cat fixtures/.env" } }],
+    ["secondary URL", "fetch", { rawInput: { url: "https://example.test/", URL: "https://example.test/orbit?private" } }],
+    ["diff after text", "edit", { content: [note, { ...diff, path: privatePath }] }],
+    ["diff after diff", "edit", { content: [diff, { ...diff, path: privatePath }] }],
+    ["diff on another kind", "read", { content: [{ ...diff, path: privatePath }] }],
+    ["uncheckable alias", "edit", { rawInput: { path, TargetFile: [privatePath] } }],
+  ] as const)("withholds the whole call for a private or uncheckable %s", (_label, kind, update) => {
+    const previews = turn();
+    const tool = new ToolPreview(kind);
+    previews.update(tool, { rawOutput: "earlier excerpt" });
+    previews.update(tool, update);
+    previews.update(tool, { locations: [{ path }], rawOutput: "later excerpt", content: [note] });
+    expect(previews.finish(tool)).toBeUndefined();
+  });
+
+  it("does not forget private targets that arrived before the kind", () => {
+    const previews = turn();
+    const tool = new ToolPreview("tool");
+    previews.update(tool, { rawInput: { path: privatePath } });
+    previews.update(tool, { kind: "read", rawInput: { path }, rawOutput: "orbit report" });
+    expect(previews.finish(tool)).toBeUndefined();
+  });
+
+  it("preserves display priority and independent output filtering on safe multi-target calls", () => {
+    const previews = turn();
+    const search = new ToolPreview("search");
+    previews.update(search, { rawInput: { SearchPath: "docs", query: "orbit", path }, rawOutput: "two matches" });
+    expect(previews.finish(search)).toEqual({ argsSummary: "orbit", resultPreview: "two matches" });
+    const edit = new ToolPreview("edit");
+    previews.update(edit, { locations: [{ path, line: 8 }, { path: "map.md" }], content: [note, diff] });
+    expect(previews.finish(edit)).toEqual({ argsSummary: `${path}:8`, resultPreview: "orbit report" });
+    const read = new ToolPreview("read");
+    previews.update(read, { rawInput: { TargetFile: "map.md", path }, rawOutput: "X-Private: withheld" });
+    expect(previews.finish(read)).toEqual({ argsSummary: path });
+  });
+
+  it("fails closed on over-limit collections and repeated targets without disabling the next call", () => {
+    const previews = turn();
+    for (const change of [{ locations: Array(9).fill({ path }) }, { content: Array(9).fill(note) }]) {
+      const tool = new ToolPreview("edit");
+      previews.update(tool, { rawInput: { path }, rawOutput: "early result" });
+      previews.update(tool, change);
+      expect(previews.finish(tool)).toBeUndefined();
+    }
+    const many = new ToolPreview("read");
+    for (let i = 0; i < 256; i++) previews.update(many, { locations: [{ path }] });
+    expect(previews.finish(many)).toBeUndefined();
+    const later = new ToolPreview("edit");
+    previews.update(later, { locations: Array(8).fill({ path }), content: Array(8).fill(diff) });
+    expect(previews.finish(later)).toEqual({ argsSummary: path, resultPreview: "- north\n+ east" });
+  });
+
   it("does not charge rejected over-limit fields against later small tools", () => {
     const previews = turn();
     for (let index = 0; index < 2; index++) {

@@ -416,6 +416,9 @@ describe("Antigravity CLI subagents through the real host", () => {
             { type: "content", content: { type: "image", data: "never-image" } }] } },
         { id: "annotation", kind: "read", finish: { rawOutput: { type: "text", annotations: { audience: ["assistant"] }, text: "never-audience" } } },
         { id: "sensitive", kind: "read", start: { rawInput: { path: ".env" } }, finish: { rawOutput: "never-file" } },
+        { id: "multi", kind: "edit", start: { rawInput: { path: "map.md" }, rawOutput: "never-aggregate" },
+          updates: [{ content: [{ type: "content", content: { type: "text", text: "never-first" } },
+            { type: "diff", path: "fixtures/.env", newText: "never-second" }] }], finish: { locations: [{ path: "map.md" }] } },
         { id: "changed", kind: "read", start: { rawInput: { path: "never-before" } }, finish: { kind: "think", rawOutput: "never-after" } },
         ...blocked.map((rawOutput, id) => ({ id, kind: "read", finish: { rawOutput } })),
       ] } });
