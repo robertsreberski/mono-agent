@@ -5,7 +5,7 @@ import { antigravityModelVariant } from "../../../../../contracts/src/antigravit
 import { Icon } from "../Icon";
 import { RoutePicker, type SettingsCatalog } from "./AgentSettingsField";
 import { Duration, Select, Text, Tokens, expandedIssueContent } from "./ExpandedSettings";
-import { ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_EFFORTS, ANTIGRAVITY_MODES, ANTIGRAVITY_ROUTE, CHOICES_ROUTE, PROFILE_NAME, READ_ONLY_TOOLS, changeCell, humanDuration, neverForProfiles, type ProfileView, type RoleChoice, type SharedDefaults } from "./subagents-model";
+import { ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_EFFORTS, ANTIGRAVITY_MODES, ANTIGRAVITY_ROUTE, CHOICES_ROUTE, PROFILE_NAME, READ_ONLY_TOOLS, changeCell, humanDuration, neverForProfiles, type ProfileAside, type ProfileView, type RoleChoice, type SharedDefaults, type carryAsides } from "./subagents-model";
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const efforts = SETTINGS_V2_FIELDS["subagents.definitions.defaults.effort"][2];
@@ -16,7 +16,7 @@ const AGY_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
  * One profile, edited in place in the shared draft. A dialog on desktop and a
  * full-screen page on a phone, where browser Back closes it first.
  */
-export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, choices, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, inherited, antigravityOffered, cliChoices = [], roleChoices = [], choicesUnreadable, persist, onClose }: {
+export function SubagentProfileSheet({ profile, index, rows, stored, shared, label, choices, catalog, locked, mobile, promptFileUnavailable, knownTools, servers, names, issues, inherited, antigravityOffered, cliChoices = [], roleChoices = [], choicesUnreadable, aside, persist, onClose }: {
   readonly profile: ProfileView; readonly index: number; readonly rows: readonly SettingsV2RowEdit[]; readonly stored: readonly SettingsV2Row[];
   readonly shared: SharedDefaults; readonly label: string; readonly choices: readonly string[]; readonly catalog: SettingsCatalog;
   readonly locked: boolean; readonly mobile: boolean; readonly promptFileUnavailable: boolean; readonly knownTools: readonly string[]; readonly servers: readonly string[];
@@ -31,7 +31,9 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   readonly roleChoices?: readonly RoleChoice[];
   /** Why saved model choices can't be read here; its model, pin and Antigravity models then stay as saved. */
   readonly choicesUnreadable?: string;
-  readonly persist: (rows: readonly SettingsV2RowEdit[]) => void; readonly onClose: (announcement?: string) => void;
+  /** What this profile's earlier source changes in this draft set aside; it belongs to the draft, not to this sheet. */
+  readonly aside: ProfileAside;
+  readonly persist: (rows: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => void; readonly onClose: (announcement?: string) => void;
 }) {
   // Without the saved choices, a model edit could drop a pin or widen to "every model" unseen: those stay as saved.
   const modelLocked = locked || choicesUnreadable !== undefined;
@@ -40,7 +42,10 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const row = rows[index]!;
   const saved = stored.find(({ handle }) => handle === row.handle);
   const cells = profile.cells;
-  const set = (key: string, value: SettingsV2Scalar | null) => persist(rows.map((item, i) => i === index ? changeCell(item, stored, key, value) : item));
+  // Every edit carries what is set aside, so it survives closing this sheet for as long as the draft does.
+  const setAside = useRef<ProfileAside>(aside);
+  const save = (next: readonly SettingsV2RowEdit[]) => persist(next, { edited: index, aside: { ...setAside.current } });
+  const set = (key: string, value: SettingsV2Scalar | null) => save(rows.map((item, i) => i === index ? changeCell(item, stored, key, value) : item));
   const [promptMode, setPromptMode] = useState<"prompt" | "promptPath">(typeof cells.promptPath === "string" ? "promptPath" : "prompt");
   const ownModel = typeof cells.model === "string" ? cells.model : undefined;
   const modelModeOf = (model: unknown) => typeof model !== "string" ? "shared" as const : model === ANTIGRAVITY_ROUTE ? "antigravity" as const
@@ -50,22 +55,28 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   /** A role choosing among its own listed model choices; each choice decides whether a turn runs natively or in Antigravity CLI. */
   const role = modelMode === "choices";
   /** Several cells of this profile in one draft edit. */
-  const setCells = (values: Readonly<Record<string, SettingsV2Scalar | null>>) => persist(rows.map((item, i) => i === index
+  const setCells = (values: Readonly<Record<string, SettingsV2Scalar | null>>) => save(rows.map((item, i) => i === index
     ? Object.entries(values).reduce((next, [key, value]) => changeCell(next, stored, key, value), item) : item));
   // Switching between the built-in runtime and Antigravity CLI sets aside what the other can't use and
   // brings it back on the way back, so a round trip before saving loses nothing.
   const BUILTIN_ONLY = ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"] as const;
   const AGY_ONLY = ["antigravityModel", "antigravityMode", "antigravityChoices", "antigravityDefault"] as const;
   const ROLE_ONLY = ["modelChoices", "defaultModel", "shareWithAntigravity"] as const;
-  const setAside = useRef<{ builtin?: Record<string, SettingsV2Scalar | null>; antigravity?: Record<string, SettingsV2Scalar | null>;
-    role?: Record<string, SettingsV2Scalar | null>; roleMode?: SettingsV2Scalar | null }>({});
   const current = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, (cells[key] ?? null) as SettingsV2Scalar | null]));
   const cleared = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, null]));
   const enterAntigravity = () => {
-    setAgyPin(typeof setAside.current.antigravity?.antigravityModel === "string");
+    const kept = setAside.current.antigravity;
+    // From a role, its current mode carries over; nothing kept means its own Antigravity CLI models, never every approved one.
+    const { antigravityMode: _mode, ...keptModels } = kept ?? {};
+    const agyNames = roleList.filter((name) => roleOf(name)?.source === "agy");
+    const restored = !role ? kept ?? {} : kept !== undefined ? keptModels : agyNames.length === 0 ? {} : { antigravityChoices: agyNames,
+      ...(agyNames.length > 1 && roleDefault?.source === "agy" ? { antigravityDefault: roleDefault.name } : {}) };
+    setAgyPin(typeof restored.antigravityModel === "string");
+    // Its mode now carries into any role it becomes; an older role's mode is no longer the one to restore.
+    setAside.current.roleMode = undefined;
     const effortKept = typeof cells.effort !== "string" || (ANTIGRAVITY_EFFORTS as readonly string[]).includes(cells.effort);
-    setAside.current.builtin = current([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]);
-    return { ...cleared([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]), ...setAside.current.antigravity, model: ANTIGRAVITY_ROUTE };
+    if (BUILTIN_ONLY.some((key) => cells[key] !== undefined) || setAside.current.builtin === undefined) setAside.current.builtin = current([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]);
+    return { ...cleared([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]), ...restored, model: ANTIGRAVITY_ROUTE };
   };
   const leaveAntigravity = () => {
     setAside.current.antigravity = current(AGY_ONLY);
@@ -79,7 +90,6 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   /** Text being typed into the pin that isn't a valid ID yet; the draft keeps its last valid pin meanwhile. */
   const [pinDraft, setPinDraft] = useState<string>();
   /** The explicit subset, kept while "All approved" is chosen so choosing "Only some" again brings it back. */
-  const lastSubset = useRef<readonly string[] | undefined>(undefined);
   const ownChoices = Array.isArray(cells.antigravityChoices) ? cells.antigravityChoices as readonly string[] : undefined;
   const allowedChoices = ownChoices === undefined ? cliChoices : cliChoices.filter((choice) => ownChoices.includes(choice.name));
   const ownDefault = typeof cells.antigravityDefault === "string" ? cells.antigravityDefault : undefined;
@@ -97,9 +107,12 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const roleNeedsDefault = role && roleList.length > 1 && roleDefault === undefined;
   const roleShared = cells.shareWithAntigravity === true;
   const roleUnknown = roleList.filter((name) => roleOf(name) === undefined);
+  /** Saved model choices can't be read: where a role's turns run isn't known, so neither side is ruled out. */
+  const roleSourcesUnknown = role && choicesUnreadable !== undefined;
   /** Turns that run in Antigravity CLI, and turns that run on a native model: each side has its own permissions. */
-  const runsAgy = antigravity || (role && roleAgy);
-  const runsNative = !antigravity && (!role || roleNative);
+  const runsAgy = antigravity || (role && (roleAgy || roleSourcesUnknown));
+  const runsNative = !antigravity && (!role || roleNative || roleSourcesUnknown);
+  const splitPanels = role && (roleAgy || roleSourcesUnknown);
   /**
    * The role's cells for a new list of choices: its default stays only while listed (a sole default is kept explicitly
    * once it gains a second model), and settings the remaining sources can't use are set aside, never kept.
@@ -131,9 +144,12 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     setCells(roleCells(from, { model: CHOICES_ROUTE, antigravityModel: null, antigravityChoices: null, antigravityDefault: null,
       defaultModel: preferred !== undefined && from.includes(preferred) ? preferred : null }));
   };
-  const leaveRole = (): Record<string, SettingsV2Scalar | null> => {
-    setAside.current.role = current(ROLE_ONLY);
-    return { ...cleared(ROLE_ONLY), ...(roleNative ? {} : setAside.current.builtin ?? {}) };
+  /** Out of a role: its list and default are kept aside, and its mode too unless it carries on into Antigravity CLI. Never its consent. */
+  const leaveRole = (to: string): Record<string, SettingsV2Scalar | null> => {
+    setAside.current.role = current(["modelChoices", "defaultModel"]);
+    if (to === "antigravity") setAside.current.roleMode = undefined;
+    else if (roleAgy) setAside.current.roleMode = (cells.antigravityMode ?? null) as SettingsV2Scalar | null;
+    return { ...cleared(ROLE_ONLY), ...(to === "antigravity" ? {} : { antigravityMode: null }), ...(roleNative ? {} : setAside.current.builtin ?? {}) };
   };
   /** A change to the models it may use keeps the model it runs now as its explicit default once it can use several. */
   const keepingDefault = (next: readonly string[]): Readonly<Record<string, SettingsV2Scalar>> => ownDefault === undefined && resolvedDefault !== undefined && next.length > 1 && next.includes(resolvedDefault.name)
@@ -156,9 +172,10 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const effortUnsupported = effortAgy && ownEffort !== undefined && !effortOptions.includes(ownEffort);
   const agyConflicts = runsAgy ? profile.blocked.filter((entry) => entry.source !== "own" && (ANTIGRAVITY_CAPABLE_TOOLS as readonly string[]).includes(entry.name)) : [];
   const ownTools = Array.isArray(cells.allowedTools) ? cells.allowedTools as readonly string[] : undefined;
-  const [toolsMode, setToolsMode] = useState<"shared" | "own">(ownTools === undefined ? "shared" : "own");
+  // Read from the draft, so settings brought back from a set-aside show as they are.
+  const toolsMode: "shared" | "own" = ownTools === undefined ? "shared" : "own";
   const ownServers = Array.isArray(cells.mcpServers) ? cells.mcpServers as readonly string[] : undefined;
-  const [serversMode, setServersMode] = useState<"shared" | "own">(ownServers === undefined ? "shared" : "own");
+  const serversMode: "shared" | "own" = ownServers === undefined ? "shared" : "own";
   const name = typeof cells.name === "string" ? cells.name : "";
   const fixedName = saved !== undefined && typeof saved.cells.name === "string";
   const nameProblem = !fixedName && name !== "" && !PROFILE_NAME.test(name) ? "Use lowercase letters, digits and hyphens, up to 40 characters." : names.includes(name) && name !== "" ? "Another profile already has this name." : undefined;
@@ -186,7 +203,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     onClose(message);
   };
   const remove = () => {
-    persist(rows.filter((_, i) => i !== index));
+    persist(rows.filter((_, i) => i !== index), { removed: index });
     dismiss(`${name || "New profile"} removed.${saved ? " Restore is available until you save." : ""}`);
   };
   // Revert also returns every local choice to what is saved.
@@ -194,11 +211,9 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
     const savedCells = saved?.cells ?? {};
     setModelMode(modelModeOf(savedCells.model));
     setPromptMode(typeof savedCells.promptPath === "string" ? "promptPath" : "prompt");
-    setToolsMode(Array.isArray(savedCells.allowedTools) ? "own" : "shared");
-    setServersMode(Array.isArray(savedCells.mcpServers) ? "own" : "shared");
     setAside.current = {};
-    setAgyPin(typeof savedCells.antigravityModel === "string"); setPinDraft(undefined); lastSubset.current = undefined;
-    persist(rows.map((item, i) => i === index ? { ...item, cells: {} } : item));
+    setAgyPin(typeof savedCells.antigravityModel === "string"); setPinDraft(undefined);
+    save(rows.map((item, i) => i === index ? { ...item, cells: {} } : item));
   };
   const sharedModel = shared.model === undefined ? `${label}’s model` : shared.model.includes(":") ? catalog.labels.get(shared.model) ?? shared.model : `Choice · ${shared.model}`;
   const blockedOwn = Array.isArray(cells.disallowedTools) ? cells.disallowedTools as readonly string[] : [];
@@ -213,13 +228,13 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 : `This profile’s default effort${supported === ANTIGRAVITY_EFFORTS ? "" : `, from what ${resolvedDefault?.label ?? defaultId} supports`}. ${label} may pick another supported effort per call.`}</p>}
               {role && <p id={`${id}-effort-note`} className={`settings-row-note${effortUnsupported ? " cap-error" : ""}`}>{effortUnsupported
                 ? `${roleDefault?.name ?? "Its default model"} doesn’t support effort ${ownEffort}; choose one it supports.`
-                : roleDefault === undefined ? "Effort for its default model, once it has one." : `Effort for ${roleDefault.name}${roleSupported !== undefined && roleSupported !== ANTIGRAVITY_EFFORTS ? `, from what it supports` : ""}. ${label} may pick another supported effort per call.`}</p>}</div></div>
+                : roleSourcesUnknown ? "Kept as saved while model choices can’t be read." : roleDefault === undefined ? "Effort for its default model, once it has one." : `Effort for ${roleDefault.name}${roleSupported !== undefined && roleSupported !== ANTIGRAVITY_EFFORTS ? `, from what it supports` : ""}. ${label} may pick another supported effort per call.`}</p>}</div></div>
   </>;
   const modeField = <>
               <div className="sa-sheet-field"><span id={`${id}-agy-mode-label`}>Mode</span><div>
                 <div className="sa-segmented sa-modes" role="radiogroup" aria-labelledby={`${id}-agy-mode-label`}>
                   {ANTIGRAVITY_MODES.map(([mode, text]) => <label key={mode} className={`${agyMode === mode ? "is-selected" : ""}${mode === "skip-permissions" ? " is-danger" : ""}`.trim() || undefined}>
-                    <input type="radio" name={`${id}-agy-mode`} checked={agyMode === mode} disabled={locked} onChange={() => set("antigravityMode", mode === "auto" ? null : mode)} />{text}</label>)}
+                    <input type="radio" name={`${id}-agy-mode`} checked={agyMode === mode} disabled={locked || roleSourcesUnknown} onChange={() => set("antigravityMode", mode === "auto" ? null : mode)} />{text}</label>)}
                 </div>
                 {agyMode === "skip-permissions"
                   ? <p className="settings-notice cap-error" role="alert"><span><strong>High risk.</strong> Antigravity skips every permission check: it can edit files, run commands and use web pages and MCP tools without asking. Only this agent’s sandbox, when it is on, and the folder it starts in limit it; Antigravity’s deny rules and terminal sandbox aren’t a guarantee in this mode. Only you can choose it, never {label}, and Review flags it. Runs are refused while your Antigravity settings save asks or denies, use strict permissions, or the agent file lists deny rules.</span></p>
@@ -270,7 +285,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                 const next = event.currentTarget.value;
                 if (next === "choices") { if (!role) enterRole(); return; }
                 // A role leaves its list, default and sharing consent behind; going native it also leaves its Antigravity mode.
-                const leaving = antigravity && next !== "antigravity" ? leaveAntigravity() : role ? { ...leaveRole(), ...(next === "antigravity" ? {} : { antigravityMode: null }) } : {};
+                const leaving = antigravity && next !== "antigravity" ? leaveAntigravity() : role ? leaveRole(next) : {};
                 if (next === "shared") { setModelMode("shared"); setCells({ ...leaving, model: null }); }
                 else if (next === "model") { setModelMode("model"); if (antigravity || role) setCells({ ...leaving, model: null }); }
                 else if (next === "antigravity") { if (!antigravity) { setModelMode("antigravity"); setCells({ ...leaving, ...enterAntigravity() }); } }
@@ -287,11 +302,17 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             {!antigravity && !role && effortField}
             {choicesUnreadable !== undefined && <p className="settings-notice" role="note">{choicesUnreadable}</p>}
             {role && <>
-              {choicesUnreadable !== undefined ? <div className="sa-sheet-field"><span>Model choices</span><div>
-                <p className="settings-row-note">Only {roleList.join(", ") || "none"}{roleDefaultName !== undefined ? `, default ${roleDefaultName}` : ""}. Kept as saved.</p></div></div>
+              {choicesUnreadable !== undefined ? <>
+                <div className="sa-sheet-field"><span>Model choices</span><div>
+                  <p className="settings-row-note">Only {roleList.join(", ") || "none"}{roleDefaultName !== undefined ? `, default ${roleDefaultName}` : ""}. Kept as saved. Where its turns run isn’t known here, so both permission sets below apply as saved.</p></div></div>
+                {effortField}
+                <div className="sa-sheet-field"><span>Sharing</span><div>
+                  <p className={`settings-row-note${roleShared ? " sa-saved-consent" : ""}`}>{roleShared ? <><strong>Shared with Google’s Antigravity CLI</strong> (saved consent). On an Antigravity CLI model, Google’s agent receives this role’s instructions, each task, any handoff {label} writes and the files in its working folder, under your Google account.</>
+                    : "Not shared with Antigravity CLI. No Antigravity CLI model can run for it until you give consent."} Kept as saved.</p></div></div>
+              </>
               : <>
                 <div className="sa-sheet-field"><span id={`${id}-role-which`}>Models</span><div>
-                  <div className="sa-pick" role="group" aria-labelledby={`${id}-role-which`} aria-describedby={`${id}-role-pick-note`} aria-invalid={roleList.length === 0 || undefined}>{roleChoices.map((choice) => {
+                  <div className="sa-pick is-role" role="group" aria-labelledby={`${id}-role-which`} aria-describedby={`${id}-role-pick-note`} aria-invalid={roleList.length === 0 || undefined}>{roleChoices.map((choice) => {
                     const checked = roleList.includes(choice.name);
                     // The last model stays until another is ticked: a role never runs "no model" or widens to the shared one.
                     const last = checked && roleList.length === 1;
@@ -310,7 +331,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                   })}</div>
                   {roleUnknown.length > 0 && <p className="settings-notice cap-error" role="alert">{roleUnknown.join(", ")} {roleUnknown.length === 1 ? "isn’t a" : "aren’t"} saved model choice{roleUnknown.length === 1 ? "" : "s"}; Review refuses the role until {roleUnknown.length === 1 ? "it’s" : "they’re"} added or unticked.</p>}
                   <p id={`${id}-role-pick-note`} className={`settings-row-note${roleList.length === 0 ? " cap-error" : ""}`}>{roleList.length === 0 ? "Tick at least one model. " : "At least one stays ticked. "}
-                    {label} may pick among these per call. Another model on the same source keeps the conversation, so it sees earlier messages and tool results, including on another native provider. Changing source starts a fresh session that receives only the handoff {label} writes; switching back starts fresh too.</p></div></div>
+                    {label} may pick among these per call. A model on the same source keeps the conversation, earlier messages and tool results included, even on another native provider; a source change, either way, starts fresh with only {label}’s handoff.</p></div></div>
                 <div className="sa-sheet-field"><label htmlFor={`${id}-role-default`}>Default model</label><div>
                   <Select id={`${id}-role-default`} disabled={modelLocked || roleList.length === 0} value={roleDefaultName ?? ""} aria-invalid={roleNeedsDefault || (roleDefaultName !== undefined && roleDefault === undefined) || undefined}
                     aria-describedby={`${id}-role-default-note`} onChange={(event) => set("defaultModel", event.currentTarget.value || null)}>
@@ -353,8 +374,8 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                     {([["all", `All approved (${cliChoices.length})`], ["some", "Only some"]] as const).map(([which, text]) => <label key={which} className={(ownChoices === undefined) === (which === "all") ? "is-selected" : undefined}>
                       <input type="radio" name={`${id}-agy-which`} checked={(ownChoices === undefined) === (which === "all")} disabled={modelLocked}
                         onChange={() => {
-                          if (which === "all") { lastSubset.current = ownChoices; setCells({ antigravityChoices: null, ...keepingDefault(cliChoices.map((choice) => choice.name)) }); return; }
-                          const kept = lastSubset.current?.filter((name) => cliChoices.some((choice) => choice.name === name));
+                          if (which === "all") { setAside.current.lastSubset = ownChoices; setCells({ antigravityChoices: null, ...keepingDefault(cliChoices.map((choice) => choice.name)) }); return; }
+                          const kept = setAside.current.lastSubset?.filter((name) => cliChoices.some((choice) => choice.name === name));
                           const next = kept?.length ? [...kept] : allowedChoices.map((choice) => choice.name);
                           setCells({ antigravityChoices: next, ...keepingDefault(next) });
                         }} />{text}</label>)}
@@ -392,19 +413,21 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             </>}
           </section>
           {runsAgy && <section className="sa-sheet-group" aria-labelledby={`${id}-agy-tools`}><h3 id={`${id}-agy-tools`}>{role ? "Antigravity CLI turns" : "Tools and permissions"}</h3>
-            {role && <p className="settings-row-note">Only for turns on an Antigravity CLI model. None of the native tools, MCP servers or model turns below apply there.</p>}
+            {role && <p className="settings-row-note">Only for turns on an Antigravity CLI model; the native tools, MCP servers and model turns below don’t apply there.</p>}
             {role && modeField}
             {agyConflicts.length > 0 && <p className="settings-notice cap-error" role="alert">Antigravity uses its own tools, so it can’t honor the blocks on {agyConflicts.map((entry) => entry.name).join(", ")} ({agyConflicts.some((entry) => entry.source === "agent") ? `blocked for ${label}` : "shared blocks"}). Remove them or keep a built-in model.</p>}
-            <p className="settings-row-note">Antigravity decides with its own tools, your saved Antigravity settings in <code>~/.gemini/antigravity-cli</code>, its terminal sandbox, and the MCP servers, rules and plugins it trusts in the working folder. {label}’s tool lists and MCP servers don’t apply. Blocks still count: a block for {label} or a shared block on a tool Antigravity runs itself stops this profile, except that Read only honors blocks on writes, commands and web access through its saved deny rules.</p>
-            <p className="settings-row-note">{label} never edits your Antigravity settings. Read only’s deny rules, and any in <code>subagents.antigravity.deny</code> in the agent file, must already be saved there exactly; otherwise the run is refused before anything is sent.</p>
-            <p className="settings-row-note">{label} fixes the mode, a working folder inside the folders allowed in the agent file, a minimal environment, this agent’s sandbox when it is on, and the time per run. Antigravity CLI always starts with its telemetry turned off. Instructions and tasks go to Google’s agent under your Google account and its terms. It can’t ask {label} questions or be steered mid-run.</p>
+            <p className="settings-row-note">{role ? "" : "Instructions, tasks and the files in its working folder go to Google’s agent under your Google account and its terms. "}{label} never edits your Antigravity settings: any deny rules in <code>subagents.antigravity.deny</code> in the agent file must already be saved there exactly too, or the run is refused before anything is sent.</p>
+            <details className="sa-note-more"><summary>What else applies on these turns</summary>
+              <p className="settings-row-note">Antigravity decides with its own tools, your saved settings in <code>~/.gemini/antigravity-cli</code>, its terminal sandbox, and the MCP servers, rules and plugins it trusts in the working folder; {label}’s tool lists and MCP servers don’t apply. A block for {label} or a shared block on a tool Antigravity runs itself stops these turns, except that Read only honors blocks on writes, commands and web access through its saved deny rules.</p>
+              <p className="settings-row-note">{label} fixes the mode, a working folder inside the folders allowed in the agent file, a minimal environment, this agent’s sandbox when it is on, and the time per run. Antigravity CLI starts with its telemetry turned off. It can’t ask {label} questions or be steered mid-run.</p>
+            </details>
           </section>}
           {runsNative && <>
-          <section className="sa-sheet-group" aria-labelledby={`${id}-tools`}><h3 id={`${id}-tools`}>{role && roleAgy ? "Native turns: tools" : "Tools"}</h3>
-            {role && roleAgy && <p className="settings-row-note">Only for turns on a native model, with {label}’s own sandbox and blocks.</p>}
+          <section className="sa-sheet-group" aria-labelledby={`${id}-tools`}><h3 id={`${id}-tools`}>{splitPanels ? "Native turns: tools" : "Tools"}</h3>
+            {splitPanels && <p className="settings-row-note">Only for turns on a native model, with {label}’s own sandbox and blocks.</p>}
             <div className="sa-segmented" role="radiogroup" aria-label="Tools source">
               {([["shared", shared.allowedTools ? `Shared (${shared.allowedTools.length})` : "Read-only set"], ["own", "Own list"]] as const).map(([mode, text]) => <label key={mode} className={toolsMode === mode ? "is-selected" : undefined}>
-                <input type="radio" name={`${id}-tools-mode`} checked={toolsMode === mode} disabled={locked} onChange={() => { setToolsMode(mode); set("allowedTools", mode === "shared" ? null : profile.tools.entries.filter((entry) => !entry.reason?.startsWith("persistent") && entry.reason !== "never").map(({ name }) => name)); }} />{text}</label>)}
+                <input type="radio" name={`${id}-tools-mode`} checked={toolsMode === mode} disabled={locked} onChange={() => { set("allowedTools", mode === "shared" ? null : profile.tools.entries.filter((entry) => !entry.reason?.startsWith("persistent") && entry.reason !== "never").map(({ name }) => name)); }} />{text}</label>)}
             </div>
             {toolsMode === "own" && <Tokens value={ownTools ?? []} options={helperTools} ineffective={neverForProfiles} noun="tool" disabled={locked} set={(list) => set("allowedTools", list)} />}
             <div className="sa-effective" aria-label={toolsMode === "own" ? "Blocked or added for this subagent" : "Tools this subagent can use"}>{(toolsMode === "own" ? profile.tools.entries.filter((entry) => !entry.usable || entry.reason === "persistent") : profile.tools.entries).map((entry) => {
@@ -416,10 +439,10 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
             <div className="sa-sheet-field"><label>Also block</label><div><Tokens value={blockedOwn} options={knownTools} noun="tool" disabled={locked} set={(list) => set("disallowedTools", list.length ? list : null)} />
               <p className="settings-row-note">{shared.disallowedTools?.length ? `Shared blocks always apply too: ${shared.disallowedTools.join(", ")}.` : "Shared blocks and tools blocked for the agent always apply too."}</p></div></div>
           </section>
-          <section className="sa-sheet-group" aria-labelledby={`${id}-servers`}><h3 id={`${id}-servers`}>{role && roleAgy ? "Native turns: MCP servers" : "MCP servers"}</h3>
+          <section className="sa-sheet-group" aria-labelledby={`${id}-servers`}><h3 id={`${id}-servers`}>{splitPanels ? "Native turns: MCP servers" : "MCP servers"}</h3>
             <div className="sa-segmented" role="radiogroup" aria-label="MCP servers source">
               {([["shared", shared.mcpServers ? `Shared (${shared.mcpServers.length})` : "None"], ["own", "Own list"]] as const).map(([mode, text]) => <label key={mode} className={serversMode === mode ? "is-selected" : undefined}>
-                <input type="radio" name={`${id}-servers-mode`} checked={serversMode === mode} disabled={locked} onChange={() => { setServersMode(mode); set("mcpServers", mode === "shared" ? null : [...profile.servers.value]); }} />{text}</label>)}
+                <input type="radio" name={`${id}-servers-mode`} checked={serversMode === mode} disabled={locked} onChange={() => { set("mcpServers", mode === "shared" ? null : [...profile.servers.value]); }} />{text}</label>)}
             </div>
             {serversMode === "own" && <Tokens value={ownServers ?? []} options={servers} noun="server" disabled={locked} set={(list) => set("mcpServers", list)} />}
           </section>

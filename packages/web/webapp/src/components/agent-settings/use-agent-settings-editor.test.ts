@@ -234,3 +234,32 @@ it("negotiates advertised channel groups even while the channel read is unavaila
   await act(() => result.current.reviewChanges());
   expect(preview).toHaveBeenCalledWith("atlas", expect.objectContaining({ groups: ["tools", "telegram", "slack"] }));
 });
+
+it("keeps console-only notes with the draft, never sends them, and drops them with the draft on discard or save", async () => {
+  vi.spyOn(api, "agentSettings").mockRejectedValue(new ApiError("Unsupported", 501, "agent_settings_unsupported"));
+  const base = fixtureSettings();
+  vi.spyOn(api, "agentSettingsV2").mockResolvedValue({ version: 2, group: "tools", process: base.process, revision: base.revision, undo: "eligible",
+    fields: [{ id: "tools.disallowedTools", saved: { state: "unset" } }], knownTools: [], callableTools: [], toolEvidence: "policy", mcpServers: [], peers: [] });
+  const preview = vi.spyOn(api, "previewAgentSettingsV2").mockResolvedValue({ version: 2, process: base.process, revision: base.revision,
+    intent: "edit", kind: "ready", receipt: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString(), effects: [], basicIssues: [], issues: [], warnings: [], basicChanges: [],
+    changes: [{ field: "tools.disallowedTools", before: { state: "unset" }, after: { state: "value", value: ["Exec"] } }] });
+  const save = vi.spyOn(api, "saveAgentSettingsV2").mockResolvedValue({ version: 2, process: base.process, kind: "saved", revision: "d".repeat(64), apply: "next-start" });
+  const { result } = renderHook(() => useAgentSettingsEditor({ ...atlas, agentSettingsVersion: undefined, agentSettingsV2Groups: ["tools"] }, true));
+  await waitFor(() => expect(result.current.groups).toHaveLength(1));
+  const edit = { kind: "set", field: "tools.disallowedTools", value: ["Exec"] } as const;
+  act(() => result.current.changeExpanded("tools.disallowedTools", edit, { aside: "fictional" }));
+  expect(result.current.notes).toEqual({ aside: "fictional" });
+  // A later edit without notes keeps them; discarding drops them with the draft.
+  act(() => result.current.changeExpanded("tools.disallowedTools", { ...edit, value: ["Exec", "Bash"] }));
+  expect(result.current.notes).toEqual({ aside: "fictional" });
+  act(() => result.current.discard());
+  expect(result.current.notes).toBeUndefined();
+  act(() => result.current.changeExpanded("tools.disallowedTools", edit));
+  expect(result.current.notes).toBeUndefined();
+  act(() => result.current.changeExpanded("tools.disallowedTools", edit, { aside: "fictional-2" }));
+  await act(() => result.current.reviewChanges());
+  expect(JSON.stringify(preview.mock.calls)).not.toContain("fictional");
+  await act(() => result.current.save());
+  expect(JSON.stringify(save.mock.calls)).not.toContain("fictional");
+  expect(result.current.notes).toBeUndefined();
+});

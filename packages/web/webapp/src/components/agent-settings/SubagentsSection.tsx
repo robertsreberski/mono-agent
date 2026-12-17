@@ -15,7 +15,7 @@ import { Checkbox, Duration, More, Select, Text, Tokens, expandedIssueContent, e
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { SubagentProfileSheet } from "./SubagentProfileSheet";
 import {
-  ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
+  ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, ASIDES_NOTE, asideOf, carryAsides, type ProfileAsides, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
   profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type FeatureState, type ProfileView, type Reader, type SetupPlan,
 } from "./subagents-model";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -67,7 +67,11 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const [open, setOpen] = useState<string>();
   const [announcement, announce] = useState("");
   const id = useId();
-  const persistProfiles = (next: readonly SettingsV2RowEdit[]) => editor.changeExpanded("subagents.definitions", rowsEdit(next, stored));
+  // What a profile's source change set aside lives with the draft itself, per profile: it survives closing the sheet and
+  // leaving the page, and goes with the draft on discard, save or a rebase.
+  const asides = editor.notes?.[ASIDES_NOTE] as ProfileAsides | undefined;
+  const persistProfiles = (next: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => editor.changeExpanded("subagents.definitions", rowsEdit(next, stored),
+    { ...editor.notes, [ASIDES_NOTE]: carryAsides(asides, rows, next, change) });
   const owned = Object.keys(editor.expanded).every((field) => field !== "peers" && ownedBySubagents(field as SettingsV2Field)) && Object.keys(editor.changes).length === 0;
   const onExpandedIssue = (issue: SettingsV2Issue) => {
     if (!issue.field) return;
@@ -135,7 +139,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       {!profilesReadable ? <p className="settings-notice">{definitions?.saved.state === "oversized" ? `${definitions.saved.count} saved profiles exceed what the console edits.` : "The saved profiles can’t be shown safely here."} They stay intact, and shared settings, model choices and activation are locked with them. Run <code>mono-agent validate</code>, then edit them in the agent folder.</p>
         : profiles.length === 0 && removed.length === 0 ? <div className="sa-empty"><strong>No profiles yet.</strong><p className="settings-row-note">{available.inline === "on" ? `${label} can still start inline subagents it describes itself. ` : ""}A profile gives a subagent a name, instructions, a model and tools you choose.</p></div>
         : <ul className="sa-profile-list" aria-label="Profiles">
-          {visible.map((profile) => <li key={profile.key}><ProfileRow profile={profile} catalog={catalog} label={label} roleChoices={roleChoices} onOpen={() => setOpen(profile.key)} /></li>)}
+          {visible.map((profile) => <li key={profile.key}><ProfileRow profile={profile} catalog={catalog} label={label} roleChoices={roleChoices} choicesKnown={choicesUnreadable === undefined} onOpen={() => setOpen(profile.key)} /></li>)}
           {query && visible.length === 0 && <li className="settings-row-note sa-no-match">No profile matches “{query}”.</li>}
           {removed.map((row) => { const name = String(row.cells.name ?? "profile"); return <li key={row.handle} className="sa-removed"><s>{name}</s><span>Removed</span>
             <button type="button" className="settings-button" id={`${id}-${row.handle}-restore`} disabled={profilesLocked} onClick={() => {
@@ -174,17 +178,18 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       inherited={{ timeoutMs: typeof r.value("subagents.timeoutMs") === "number" ? r.value("subagents.timeoutMs") as number : SUBAGENT_DEFAULTS.timeoutMs,
         maxTurns: typeof r.value("subagents.maxTurns") === "number" ? r.value("subagents.maxTurns") as number : SUBAGENT_DEFAULTS.maxTurns }}
       issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} cliChoices={cliChoices} roleChoices={roleChoices} {...(choicesUnreadable === undefined ? {} : { choicesUnreadable })}
-      persist={persistProfiles} onClose={(message) => {
+      aside={asideOf(asides, rows, profiles.indexOf(sheetProfile)) ?? {}} persist={persistProfiles} onClose={(message) => {
         const key = sheetProfile.key; setOpen(undefined); if (message) announce(message);
         requestAnimationFrame(() => (document.getElementById(`subagent-profile-${key}`) ?? document.querySelector<HTMLElement>(".sa-new"))?.focus());
       }} />}
   </div>;
 }
 
-function ProfileRow({ profile, catalog, label, roleChoices, onOpen }: { readonly profile: ProfileView; readonly catalog: SettingsCatalog; readonly label: string;
-  readonly roleChoices: readonly RoleChoice[]; readonly onOpen: () => void }) {
+function ProfileRow({ profile, catalog, label, roleChoices, choicesKnown, onOpen }: { readonly profile: ProfileView; readonly catalog: SettingsCatalog; readonly label: string;
+  readonly roleChoices: readonly RoleChoice[]; readonly choicesKnown: boolean; readonly onOpen: () => void }) {
   const role = profile.role;
-  const roleSources = role === undefined ? undefined : { native: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "native")),
+  // Without readable model choices, where a role's turns run is unknown: never "Native", and its saved sharing and mode stay in view.
+  const roleSources = role === undefined || !choicesKnown ? undefined : { native: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "native")),
     agy: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "agy")) };
   const model = profile.model.value;
   const instructions = profile.instructions;
@@ -193,7 +198,11 @@ function ProfileRow({ profile, catalog, label, roleChoices, onOpen }: { readonly
     <span className="sa-profile-main"><span className="sa-profile-name">{profile.name || "New profile"}{profile.isNew ? <span className="settings-chip is-accent">New</span> : profile.dirty && <span className="settings-chip is-warning">Edited</span>}</span>
       <span className="sa-profile-desc">{profile.description || "No description yet"}</span></span>
     <span className="sa-profile-facts">
-      {role && roleSources ? <>
+      {role && !roleSources ? <>
+        <span className="sa-fact is-own" title={`Picks among ${role.choices.join(", ")}`}><Icon name="agent" size={12} />{plural(role.choices.length, "model")}{role.default ? ` · ${role.default}` : role.choices.length === 1 ? ` · ${role.choices[0]}` : ""}</span>
+        <span className="sa-fact" title="Model choices can’t be read here">Sources not known</span>
+        {(role.shared || profile.cells.antigravityMode !== undefined) && <span className={`sa-fact${role.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[role.mode] ?? role.mode}{role.shared ? " · shared with Antigravity CLI" : " · not shared"}</span>}
+      </> : role && roleSources ? <>
         <span className="sa-fact is-own" title={`Picks among ${role.choices.join(", ")}`}><Icon name="agent" size={12} />{plural(role.choices.length, "model")}{role.default ? ` · ${role.default}` : role.choices.length === 1 ? ` · ${role.choices[0]}` : ""}</span>
         <span className="sa-fact" title="Where its turns run">{roleSources.native && roleSources.agy ? "Native + Antigravity CLI" : roleSources.agy ? "Antigravity CLI" : "Native"}</span>
         {roleSources.agy && <span className={`sa-fact${role.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[role.mode] ?? role.mode}{role.shared ? "" : " · not shared"}</span>}

@@ -522,3 +522,69 @@ export function planSetup(r: Reader, background: SettingsV2BackgroundProjection 
 export function ownedBySubagents(field: SettingsV2Field): boolean {
   return field === "tools.allowedTools" || field.startsWith("subagents.") || field.startsWith("processJobs.");
 }
+
+type Cells = Record<string, SettingsV2Scalar | null>;
+/**
+ * What a profile's source change set aside in the unsaved draft, so a round trip brings it back exactly, even after
+ * the sheet was closed and opened again. Sharing consent is never kept here: it is given again each time.
+ */
+export interface ProfileAside {
+  /** Native-only settings (tools, MCP servers, model turns) while no native model may run. */
+  builtin?: Cells;
+  /** A legacy Antigravity CLI profile's pin, subset and default while it is something else. */
+  antigravity?: Cells;
+  /** A role's list and default while it is something else. */
+  role?: Cells;
+  /** A role's Antigravity mode while no Antigravity CLI model may run (null: Auto). */
+  roleMode?: SettingsV2Scalar | null;
+  /** The explicit subset kept while "All approved" is chosen. */
+  lastSubset?: readonly string[];
+}
+/** Set-asides of one draft by profile; a new profile's entry also names the row it was written for. */
+export type ProfileAsides = Readonly<Record<string, ProfileAside & { readonly row?: string }>>;
+export const ASIDES_NOTE = "subagentAsides";
+
+/** A saved profile by its handle; a new one by its place among new profiles, which only changes when one is removed. */
+export function asideKey(rows: readonly SettingsV2RowEdit[], index: number): string {
+  const row = rows[index]!;
+  return row.handle ?? `new#${rows.slice(0, index).filter(({ handle }) => handle === undefined).length}`;
+}
+const stamp = (aside: ProfileAside, row: SettingsV2RowEdit) => row.handle === undefined ? { ...aside, row: JSON.stringify(row.cells) } : { ...aside };
+const emptyAside = (aside: ProfileAside) => Object.values(aside).every((value) => value === undefined);
+
+/**
+ * The set-aside settings of the profile at `index`, or none. A new profile's entry counts only while the row is exactly
+ * as this editor last left it: an edit or removal elsewhere never lets one profile's settings reach another.
+ */
+export function asideOf(asides: ProfileAsides | undefined, rows: readonly SettingsV2RowEdit[], index: number): ProfileAside | undefined {
+  const row = rows[index];
+  const kept = row === undefined ? undefined : asides?.[asideKey(rows, index)];
+  if (kept === undefined || (row!.handle === undefined && kept.row !== JSON.stringify(row!.cells))) return undefined;
+  const { row: _row, ...aside } = kept;
+  return structuredClone(aside);
+}
+
+/**
+ * The set-asides after `before` became `after` through this editor: each profile keeps its own (saved ones by handle,
+ * new ones by their place among new ones), a removed profile's are dropped, and the edited profile's are replaced.
+ */
+export function carryAsides(asides: ProfileAsides | undefined, before: readonly SettingsV2RowEdit[], after: readonly SettingsV2RowEdit[],
+  change?: { readonly edited: number; readonly aside: ProfileAside } | { readonly removed: number }): ProfileAsides {
+  const out: Record<string, ProfileAside & { row?: string }> = {};
+  const removed = change !== undefined && "removed" in change ? change.removed : undefined;
+  const removedNew = removed === undefined || before[removed]?.handle !== undefined ? undefined : Number(asideKey(before, removed).slice(4));
+  const newAt = (ordinal: number) => { let seen = -1; return after.findIndex(({ handle }) => handle === undefined && ++seen === ordinal); };
+  for (let i = 0; i < before.length; i++) {
+    if (i === removed) continue;
+    const aside = asideOf(asides, before, i);
+    if (aside === undefined) continue;
+    const row = before[i]!;
+    let j: number;
+    if (row.handle !== undefined) j = after.findIndex(({ handle }) => handle === row.handle);
+    else { const ordinal = Number(asideKey(before, i).slice(4)); j = newAt(removedNew !== undefined && ordinal > removedNew ? ordinal - 1 : ordinal); }
+    if (j < 0 || (change !== undefined && "edited" in change && j === change.edited)) continue;
+    out[asideKey(after, j)] = stamp(aside, after[j]!);
+  }
+  if (change !== undefined && "edited" in change && after[change.edited] !== undefined && !emptyAside(change.aside)) out[asideKey(after, change.edited)] = stamp(change.aside, after[change.edited]!);
+  return out;
+}

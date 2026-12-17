@@ -87,7 +87,15 @@ clears that consent and its mode; adding one again asks again. Its
 permissions stay in two separate panels, **Antigravity CLI turns** (mode and
 the saved settings it needs) and **Native turns** (tools, MCP servers and
 model turns); settings a role's remaining sources can't use are set aside
-until a model of that source is ticked again. Choices a role lists can't be
+until a model of that source is ticked again. What a source change sets
+aside, such as a pinned Antigravity model, a role's mode or native tools and
+limits, stays with that profile in your unsaved changes, even after you close
+and reopen it, and is forgotten when you discard, save or the agent's settings
+change underneath; sharing consent is never brought back. While saved model
+choices can't be read, a role reads **Sources not known**, keeps its models,
+mode and saved sharing visible but locked, and shows both permission panels.
+Secondary facts about Antigravity CLI turns sit under **What else applies on
+these turns**. Choices a role lists can't be
 removed or change source. Opening a profile changes nothing; turning one into
 a role is a deliberate choice, starting from its current model choice and
 without sharing. If your console cannot edit this form, it leaves those
@@ -96,7 +104,10 @@ handoff. Same-source changes may share earlier tool and transcript context
 with another provider. Background job cards and the transcript name each
 role turn's model choice and session, such as `external-review · fresh
 session` or `local-review · same source`, beside **Antigravity CLI** for an
-external turn; the parent's source-switch stamp is never shown.
+external turn; the parent's source-switch stamp is never shown, whether in
+a report's first line, in host metadata or as a handoff's `from`, even when
+the text was cut short. Other text, including other `from` values, is shown
+as written.
 
 A profile's **Model** can also be **Antigravity CLI**: the profile then runs in
 the official, separately installed Antigravity CLI instead of the built-in

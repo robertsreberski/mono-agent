@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2BackgroundProjection, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { availability, capacity, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
+import { asideKey, asideOf, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
 
 const process = { pid: 41, startedAt: "2030-01-02T12:00:00.000Z" };
 function group(name: SettingsV2Group, saved: Partial<Record<SettingsV2Field, SettingsV2Value>>, extra: Partial<SettingsV2Snapshot> = {}): SettingsV2Snapshot {
@@ -212,5 +212,35 @@ describe("profiles", () => {
   });
   it("writes human durations", () => {
     expect([humanDuration(14_400_000), humanDuration(1_800_000), humanDuration(5_400_000)]).toEqual(["4 hours", "30 minutes", "1 hour 30 minutes"]);
+  });
+  it("keeps each profile's set-aside settings with its own row of the draft, never another's", () => {
+    const saved = { handle: "h".repeat(64), cells: { model: "@choices" } };
+    const a = { cells: { name: "alpha", model: "@choices" } }, b = { cells: { name: "beta", model: "@choices" } };
+    const rows = [saved, a, b];
+    expect([0, 1, 2].map((i) => asideKey(rows, i))).toEqual(["h".repeat(64), "new#0", "new#1"]);
+    const pin = { antigravity: { antigravityModel: "example-model-1" } }, tools = { builtin: { allowedTools: ["Read"] } };
+    let asides = carryAsides(undefined, rows, rows, { edited: 1, aside: pin });
+    asides = carryAsides(asides, rows, rows, { edited: 2, aside: tools });
+    asides = carryAsides(asides, rows, rows, { edited: 0, aside: { roleMode: "read-only" } });
+    expect(asideOf(asides, rows, 1)).toEqual(pin);
+    expect(asideOf(asides, rows, 2)).toEqual(tools);
+    // Removing alpha: beta keeps its own, and nothing of alpha's reaches beta at its new place.
+    const after = [saved, b];
+    const kept = carryAsides(asides, rows, after, { removed: 1 });
+    expect(asideOf(kept, after, 1)).toEqual(tools);
+    expect(asideOf(kept, after, 0)).toEqual({ roleMode: "read-only" });
+    // A restored saved row inserted before the new ones doesn't move them.
+    const restored = [saved, { handle: "g".repeat(64), cells: {} }, a, b];
+    expect(asideOf(carryAsides(asides, rows, restored), restored, 2)).toEqual(pin);
+    // An edit or removal made elsewhere (not through this editor) leaves a new row's entry unrecognized, never misapplied.
+    const elsewhere = [saved, b];
+    expect(asideOf(asides, elsewhere, 1)).toBeUndefined();
+    expect(asideOf(asides, [saved, { cells: { ...a.cells, description: "changed elsewhere" } }, b], 1)).toBeUndefined();
+    // Removing a saved row drops its entry; an empty set-aside is no entry.
+    expect(asideOf(carryAsides(asides, rows, [a, b], { removed: 0 }), [saved, a, b], 0)).toBeUndefined();
+    expect(carryAsides(asides, rows, rows, { edited: 1, aside: {} })["new#0"]).toBeUndefined();
+    // A copy: changing what was read never changes the draft's notes.
+    const read = asideOf(asides, rows, 1)!; read.antigravity!.antigravityModel = "other";
+    expect(asideOf(asides, rows, 1)).toEqual(pin);
   });
 });

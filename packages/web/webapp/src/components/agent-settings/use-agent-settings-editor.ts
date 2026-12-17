@@ -15,7 +15,12 @@ export type EditorRows = readonly AgentSettingsRoute[];
 export type DraftValue = AgentSettingsValue | { readonly state: "invalid"; readonly text: string };
 export type DraftEdits = Partial<Record<FieldIdV1, DraftValue>>;
 type Base = { readonly generation: string | undefined; readonly snapshot: AgentSettingsSnapshot; readonly groups?: readonly SettingsV2Snapshot[] };
-interface Draft { readonly source: string; readonly base: Base; readonly values: DraftEdits; readonly expanded?: ExpandedEdits }
+/**
+ * `notes` is console-only state that belongs to this draft and nothing else (never sent, never reviewed): it is
+ * dropped with the draft on discard, save or a rebase onto another revision.
+ */
+interface Draft { readonly source: string; readonly base: Base; readonly values: DraftEdits; readonly expanded?: ExpandedEdits; readonly notes?: DraftNotes }
+export type DraftNotes = Readonly<Record<string, unknown>>;
 type ExpandedEdits = Partial<Record<SettingsV2Edit["field"], SettingsV2Edit>>;
 interface Flight { readonly expanded?: true; readonly generation: string | undefined; readonly intent: AgentSettingsIntent["kind"]; readonly changes: readonly AgentSettingsChange[]; readonly draft?: Draft; readonly refreshed?: true }
 type Notice = "stale" | "expired" | "refused" | "offline" | "automations";
@@ -80,7 +85,8 @@ export function reconcileDraft(old: Draft, fresh: Base, useCurrentRoutes = false
       return { ...route, handle: newRows[i]!.handle };
     }) };
   }
-  return { ...old, base: fresh, values };
+  const { notes: _notes, ...kept } = old;
+  return { ...kept, base: fresh, values };
 }
 
 /** Replace or remove one source's draft without touching another source's. */
@@ -238,7 +244,8 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     setReview(undefined);
     setIssues((prior) => prior.filter((issue) => issue.field !== field));
   };
-  const changeExpanded = (field: SettingsV2Edit["field"], edit?: SettingsV2Edit) => {
+  /** `notes` replaces this draft's console-only notes; without it they stay as they are. */
+  const changeExpanded = (field: SettingsV2Edit["field"], edit?: SettingsV2Edit, notes?: DraftNotes) => {
     if (source === undefined || writeInFlight.current || flight !== undefined) return;
     ++call.current;
     setDrafts((prior) => {
@@ -250,7 +257,8 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
       if (edit === undefined || (edit.kind === "unset" && saved?.state === "unset")
         || (edit.kind === "set" && saved?.state === "value" && draftMatches(edit.value, saved.value))) delete next[field];
       else next[field] = edit;
-      const updated = { source, base, expanded: next, values: existing?.values ?? {} };
+      const kept = notes ?? existing?.notes;
+      const updated = { source, base, expanded: next, values: existing?.values ?? {}, ...(kept === undefined ? {} : { notes: kept }) };
       return withDraft(prior, source, countDraft(updated) ? updated : undefined);
     });
     setReview(undefined);
@@ -383,7 +391,7 @@ export function useAgentSettingsEditor(agent: AgentSummary | null | undefined, a
     return (isSettingsV2Listener(baseline.group) || baseline.group === "cron" || baseline.group === "webhook-endpoints" || baseline.group === "trigger-folders") && !drift && group !== undefined ? group : baseline;
   });
   return { source, snapshot: draft?.base.snapshot ?? view?.snapshot, current: current?.snapshot, groups,
-    groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,
+    groupFailures: current?.groupFailures ?? {}, expandedUnavailable, undo: current?.groups?.[0]?.undo ?? current?.snapshot.undo, expanded, notes: draft?.notes, expandedIssues, changeExpanded, changes, count, discardableCount, reloadLossRisk, drift, issues, review: ownReview,
     saving: savingSource === source && savingSource !== undefined, flight, complete, settled, error, loading: pending === source && pending !== undefined,
     canSubmit: canSubmit && !paused, reconcilePossible, change, discard, closeReview, refresh, acceptReconciliation, reviewChanges, save,
     dismiss: () => setCompletion((prior) => prior === undefined ? undefined : { ...prior, dismissed: true }) };

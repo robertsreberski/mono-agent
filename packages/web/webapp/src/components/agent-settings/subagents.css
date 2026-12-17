@@ -295,3 +295,20 @@
   .sa-consent, .sa-pick[aria-invalid="true"] { border-color: CanvasText; }
   .sa-consent:has(input:focus-visible) { outline: 2px solid CanvasText; }
 }
+/* Secondary facts about Antigravity CLI turns: one quiet line until asked for. */
+.sa-note-more { margin-top: var(--settings-space-2); }
+.sa-note-more > summary { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 600; cursor: pointer; }
+.sa-note-more > summary:hover { color: var(--text); }
+.sa-note-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.sa-note-more > .settings-row-note { margin-top: var(--settings-space-2); }
+@media (any-pointer: coarse), (hover: none) { .sa-note-more > summary { min-height: var(--settings-hit-height); } }
+@media (forced-colors: active) { .sa-note-more > summary:focus-visible { outline-color: CanvasText; } }
+/* A role row's name and alias wrap on a narrow sheet instead of being cut off. */
+.sa-pick.is-role .sa-pick-text > span { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.sa-pick.is-role .sa-pick-row { align-items: flex-start; }
+.sa-pick.is-role .sa-pick-row > input, .sa-pick.is-role .sa-pick-row > .sa-pick-source, .sa-pick.is-role .sa-pick-row > .settings-chip { margin-top: 2px; }
+.sa-note-more > summary { list-style: none; }
+.sa-note-more > summary::-webkit-details-marker { display: none; }
+.sa-note-more > summary::before { content: ""; flex: none; width: 0; height: 0; border-block: 4px solid transparent; border-inline-start: 5px solid currentColor; transition: transform 120ms ease; }
+.sa-note-more[open] > summary::before { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sa-note-more > summary::before { transition: none; } }
