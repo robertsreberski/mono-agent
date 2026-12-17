@@ -3166,7 +3166,9 @@
             "preview": "Which day should the ferry leave?",
             "createdAt": "2030-01-02T12:00:00.000Z",
             "revision": 4,
-            "awaitingAnswer": true
+            "awaitingAnswer": true,
+            "messageId": "message-question",
+            "toolCallId": "call-question"
           },
           {
             "id": "inbox-reply",
@@ -3178,7 +3180,8 @@
             "createdAt": "2030-01-02T12:00:00.000Z",
             "revision": 3,
             "automation": "cron",
-            "markedRead": true
+            "markedRead": true,
+            "messageId": "message-reply"
           },
           {
             "id": "inbox-failure",

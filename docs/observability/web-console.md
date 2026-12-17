@@ -2071,10 +2071,17 @@ across every agent, of the replies, blocking questions and stopped runs that
 push would announce, recorded whether or not push is on, for 30 days. Use it to
 find finished work after missing a notification, with notifications disabled,
 or after the console was closed. Each row names the agent and conversation and
-opens that exact conversation; a question shows **Needs your answer** only
-while it is still waiting. **All**/**Unread** and **Mark all read** work on
-this device only, like the sidebar's unread dots; opening the Inbox marks
-nothing read. While push notifications are on for this device the bell is
+opens it at the message the notification is about — the reply, the failed or
+stopped run, the automation result, or a still-waiting question's card —
+loading earlier history when needed, then highlights that message. A row the
+console cannot tie to a message (some recorded before this
+console version) opens at the latest message and says so. Only the row you
+opened is highlighted, even when several notifications share a conversation.
+A question shows **Needs your answer** only while it is still waiting. The
+Inbox opens on **Unread**, even when you are caught up; **All** shows the full
+history, and your choice stays while the Inbox is open. **Unread**, **All** and
+**Mark all read** work on this device only, like the sidebar's unread dots;
+opening the Inbox marks nothing read. While push notifications are on for this device the bell is
 drawn in the accent colour, whatever the unread count, and its tooltip says
 so; a blocked, unsupported, off or disconnected push setting leaves it plain.
 

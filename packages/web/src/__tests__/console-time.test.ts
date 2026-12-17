@@ -444,7 +444,7 @@ describe("console time migration", () => {
     const reopened = await WebStore.open({ stateDir: f.stateDir });
     stores.push(reopened);
     expect(f.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: WEB_STORAGE_SCHEMA_VERSION });
-    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(52);
+    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(53);
     expect(f.db.prepare("SELECT id, title FROM threads ORDER BY id").all()).toEqual(before);
     expect(reopened.consoleTimeTracking().state).toBe("off");
     validateWebStorageShape(f.db);

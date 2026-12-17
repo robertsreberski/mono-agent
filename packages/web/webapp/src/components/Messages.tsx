@@ -621,7 +621,7 @@ function AskUserTool({
     : terminalStatus !== undefined ? { status: terminalStatus }
     : snapshot !== undefined ? { status: "pending", snapshot, submitting, error, onSubmit: (answers) => { void submit(answers); } }
     : { status: cardState?.unavailable === true ? "unavailable" : "loading" };
-  return <AskUserCard state={state} message={snapshot?.message ?? (typeof input.message === "string" ? input.message : undefined)} />;
+  return <AskUserCard state={state} message={snapshot?.message ?? (typeof input.message === "string" ? input.message : undefined)} toolCallId={toolCallId} />;
 }
 
 export function ToolFallback({

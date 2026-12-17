@@ -318,8 +318,8 @@ export const FIXTURES = [
   fixture("upkeep-thread-usage", "ApiThreadUsage", { usage: { total: { costUsd: null, knownCostUsd: 0.01, costPartial: true }, upkeep: { operations: 1, pending: true, costUsd: null, knownCostUsd: 0, costPartial: true, tokensPartial: true }, byModel: [{ model: "fictional:answer-a", costUsd: 0.01 }, { model: upkeep.model, costUsd: null, knownCostUsd: 0 }], computedAt: at } }),
   fixture("upkeep-running", "ApiActiveThreads", { threads: [{ ...thread, runState: { status: "running", activity: { toolCallCount: 0, phase: "working", cumulativeUsd: null, knownCostUsd: 0.01, upkeep: { operations: 1, pending: true, models: [upkeep.model], costUsd: null, knownCostUsd: 0 } } } }], runningCounts: { [thread.sourceId]: 1 }, total: 1, truncated: false }),
   fixture("inbox", "ApiInbox", { items: [
-    { id: "inbox-question", kind: "question", threadId: thread.id, sourceId: thread.sourceId, title: "Fictional trip plan", preview: "Which day should the ferry leave?", createdAt: at, revision: 4, awaitingAnswer: true },
-    { id: "inbox-reply", kind: "reply", threadId: thread.id, sourceId: thread.sourceId, title: "Morning brief", preview: "Three fictional items are ready.", createdAt: at, revision: 3, automation: "cron", markedRead: true },
+    { id: "inbox-question", kind: "question", threadId: thread.id, sourceId: thread.sourceId, title: "Fictional trip plan", preview: "Which day should the ferry leave?", createdAt: at, revision: 4, awaitingAnswer: true, messageId: "message-question", toolCallId: "call-question" },
+    { id: "inbox-reply", kind: "reply", threadId: thread.id, sourceId: thread.sourceId, title: "Morning brief", preview: "Three fictional items are ready.", createdAt: at, revision: 3, automation: "cron", markedRead: true, messageId: "message-reply" },
     { id: "inbox-failure", kind: "failure", threadId: thread.id, sourceId: thread.sourceId, title: "Archive sweep", preview: "Run stopped with an error: Open the conversation for details.", createdAt: at, archived: true },
   ], nextCursor: "WyIyMDMwLTAxLTAyVDEyOjAwOjAwLjAwMFoiLCJpbmJveC1mYWlsdXJlIl0" }),
   fixture("inbox-index", "ApiInboxIndex", { entries: [

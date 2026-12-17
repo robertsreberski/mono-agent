@@ -348,8 +348,10 @@ describe("Inbox questions, index and wake repair", () => {
 
       const plan = (sql: string, ...values: Array<string | number | null>) =>
         (database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as Array<{ detail: string }>).map((row) => row.detail);
-      for (const columns of ["e.id", "e.id, e.logical_key, e.body"]) {
-        const details = plan(inboxRowsSql(columns), now.toISOString(), null, null, null, null, 31);
+      for (const [columns, withTarget] of [["e.id", false], ["e.id, e.logical_key, e.body", false], ["e.id, m.id, e.tool_call_id", true]] as const) {
+        const details = plan(inboxRowsSql(columns, withTarget), now.toISOString(), null, null, null, null, 31);
+        // The target is one primary-key probe per row, never a scan.
+        if (withTarget) expect(details).toContainEqual(expect.stringMatching(/^SEARCH m USING INDEX \S+ \(id=\?\)( LEFT-JOIN)?$/u));
         expect(details.some((detail) => /CORRELATED/u.test(detail))).toBe(false);
         expect(details.filter((detail) => /process_job_wake_deliveries|\bj\b/u.test(detail)))
           .toEqual([expect.stringMatching(/USING COVERING INDEX process_job_wake_deliveries_held/u)]);
@@ -388,6 +390,164 @@ describe("Inbox questions, index and wake repair", () => {
       expect(store.claimDueWebPushDeliveries(10)).toEqual([]);
       store.completeProcessJobWake({ ...input, disposition: "steered", turnId: turn.turnId });
       expect(store.listInbox().items).toEqual([]);
+    } finally { store.close(); }
+  });
+});
+
+describe("Inbox message targets", () => {
+  const write = (store: WebStore, sql: string, ...values: string[]) => {
+    const database = new DatabaseSync(store.paths.database);
+    try { database.prepare(sql).run(...values); } finally { database.close(); }
+  };
+
+  it("names each row's own message, keeps row identity separate and serves only verified targets", async () => {
+    let now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      // Several notifications in ONE conversation: two replies, a failure and an interruption.
+      const thread = store.createThread("agent-one");
+      const first = store.beginTurn({ threadId: thread.id, text: "First", attachmentIds: [] });
+      store.completeTurn(first.turnId, "The first fictional answer.");
+      now = new Date("2026-08-13T08:00:01.000Z");
+      const second = store.beginTurn({ threadId: thread.id, text: "Second", attachmentIds: [] });
+      store.completeTurn(second.turnId, "The second fictional answer.");
+      now = new Date("2026-08-13T08:00:02.000Z");
+      const failed = store.beginTurn({ threadId: thread.id, text: "Third", attachmentIds: [] });
+      store.failTurn(failed.turnId, { message: "Provider failed" });
+      now = new Date("2026-08-13T08:00:03.000Z");
+      const stopped = store.beginTurn({ threadId: thread.id, text: "Fourth", attachmentIds: [] });
+      store.interruptTurn(stopped.turnId);
+
+      const items = store.listInbox().items;
+      expect(items.map((item) => [item.kind, item.messageId])).toEqual([
+        ["interruption", stopped.assistantMessageId],
+        ["failure", failed.assistantMessageId],
+        ["reply", second.assistantMessageId],
+        ["reply", first.assistantMessageId],
+      ]);
+      expect(new Set(items.map((item) => item.id)).size).toBe(4);
+      expect(items.every((item) => item.threadId === thread.id && !("toolCallId" in item))).toBe(true);
+      // The lean unread index never carries targets.
+      expect(Object.keys(store.listInboxIndex().entries[0]!).sort()).toEqual(["createdAt", "id", "revision", "threadId"]);
+
+      // A recorded target that is not a visible message of the row's own
+      // conversation is dropped rather than pointing somewhere else.
+      const other = reply(store, "agent-two", "Another conversation.");
+      const otherMessage = store.getThreadDetail(other.threadId)!.messages.find((message) => message.role === "assistant")!.id;
+      write(store, "UPDATE push_events SET message_id = ? WHERE logical_key = ?", otherMessage, `turn:${first.turnId}:terminal`);
+      write(store, "UPDATE messages SET cron_suppressed = 1 WHERE id = ?", second.assistantMessageId);
+      const scoped = store.listInbox().items.filter((item) => item.threadId === thread.id);
+      expect(scoped.map((item) => item.messageId)).toEqual([stopped.assistantMessageId, failed.assistantMessageId, undefined, undefined]);
+      expect(scoped[2]).not.toHaveProperty("messageId");
+    } finally { store.close(); }
+  });
+
+  it("points a question at its turn's message and AskUser call, shared with the reply but a separate row", async () => {
+    let now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Plan", attachmentIds: [] });
+      const ask = (interactionId: string, origin?: { turnId: string; toolCallId: string }) => store.recordAskNotification({
+        interactionId, threadId: thread.id, sourceId: "agent-one", title: "❓ Trip", body: "Needs your answer: Which day?",
+        preview: "Which day?", questionIndex: 0, expiresAt: "2026-08-14T08:00:00.000Z", ...(origin === undefined ? {} : { origin }),
+      });
+      // First seen by a console poll, before the stream named the call: no target yet.
+      ask("ask-one");
+      expect(store.listInbox().items[0]).not.toHaveProperty("messageId");
+      // The observed call fills it in once; a later, different claim never moves it.
+      ask("ask-one", { turnId: turn.turnId, toolCallId: "call-one" });
+      ask("ask-one", { turnId: turn.turnId, toolCallId: "call-other" });
+      expect(store.listInbox().items[0]).toMatchObject({ messageId: turn.assistantMessageId, toolCallId: "call-one" });
+      // A turn of another conversation is not this question's.
+      const elsewhere = store.createThread("agent-two");
+      const foreign = store.beginTurn({ threadId: elsewhere.id, text: "Other", attachmentIds: [] });
+      now = new Date("2026-08-13T08:00:01.000Z");
+      ask("ask-two", { turnId: foreign.turnId, toolCallId: "call-two" });
+      expect(store.listInbox().items[0]).not.toHaveProperty("messageId");
+      expect(store.listInbox().items[0]).not.toHaveProperty("toolCallId");
+
+      now = new Date("2026-08-13T08:00:02.000Z");
+      store.completeTurn(turn.turnId, "Booked.");
+      const rows = store.listInbox().items.filter((item) => item.threadId === thread.id);
+      // The reply and the question it asked share one message; they stay two rows.
+      expect(rows.map((item) => [item.kind, item.messageId, item.toolCallId])).toEqual([
+        ["reply", turn.assistantMessageId, undefined],
+        ["question", undefined, undefined],
+        ["question", turn.assistantMessageId, "call-one"],
+      ]);
+      expect(rows[0]!.id).not.toBe(rows[2]!.id);
+    } finally { store.close(); }
+  });
+
+  it("names the message a web automation result wrote", async () => {
+    const now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      const reservation = store.reserveNotification({ sourceId: "agent-one", triggerKind: "webhook", deliveryKey: "fictional-hook-1", text: "Hook result." });
+      const completed = store.completeNotification(reservation);
+      expect(completed.messageId).toBeDefined();
+      expect(store.listInbox().items).toEqual([expect.objectContaining({
+        threadId: completed.thread!.id, automation: "webhook", messageId: completed.messageId,
+      })]);
+    } finally { store.close(); }
+  });
+});
+
+describe("Inbox question targets from durable AskUser completion", () => {
+  it("links a poll-first row to the call that recorded its interaction, without a new event or delivery", async () => {
+    let now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      subscribe(store, "laptop");
+      const thread = store.createThread("agent-one");
+      const other = store.createThread("agent-one");
+      const record = (threadId: string, interactionId: string) => store.recordAskNotification({
+        interactionId, threadId, sourceId: "agent-one", title: "❓ Trip", body: "Needs your answer: Which day?",
+        preview: "Which day?", questionIndex: 0, expiresAt: "2026-08-14T08:00:00.000Z",
+      });
+      // A console poll saw the question before any watch: no call to point at yet.
+      record(thread.id, "ask-quick");
+      record(other.id, "ask-elsewhere");
+      // Answered at once: the delivery is retired.
+      store.staleWebPushEvent("ask:ask-quick", "answered");
+      const deliveries = () => count(store, "SELECT COUNT(*) AS count FROM push_deliveries");
+      const stale = () => count(store, "SELECT COUNT(*) AS count FROM push_deliveries WHERE status = 'stale'");
+      const [beforeDeliveries, beforeStale, beforeEvents] = [deliveries(), stale(), count(store, "SELECT COUNT(*) AS count FROM push_events")];
+      expect(beforeStale).toBeGreaterThan(0);
+
+      now = new Date("2026-08-13T08:00:01.000Z");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Plan", attachmentIds: [] });
+      store.applyStreamFrames(turn.turnId, [
+        // Free text naming an interaction proves nothing.
+        { kind: "append", delta: "Asked about ask-elsewhere and ask-quick." },
+        { kind: "event", event: { type: "tool_call_started", id: "call-text", name: "mcp__interaction__AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-text", name: "mcp__interaction__AskUser", content: "interactionId ask-quick" } },
+        { kind: "event", event: { type: "tool_call_started", id: "call-quick", name: "mcp__interaction__AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-quick", name: "mcp__interaction__AskUser",
+          content: "Answered.", structuredContent: { ok: true, interactionId: "ask-quick", answered: true } } },
+        // Another conversation's interaction recorded here is not that row's call.
+        { kind: "event", event: { type: "tool_call_started", id: "call-foreign", name: "mcp__interaction__AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-foreign", name: "mcp__interaction__AskUser",
+          content: "Answered.", structuredContent: { ok: true, interactionId: "ask-elsewhere", answered: true } } },
+      ] as never);
+      const byId = (threadId: string) => store.listInbox().items.find((item) => item.threadId === threadId)!;
+      expect(byId(thread.id)).toMatchObject({ messageId: turn.assistantMessageId, toolCallId: "call-quick" });
+      expect(byId(other.id)).not.toHaveProperty("messageId");
+      expect([deliveries(), stale(), count(store, "SELECT COUNT(*) AS count FROM push_events")]).toEqual([beforeDeliveries, beforeStale, beforeEvents]);
+
+      // A recorded target is never moved by a later completion naming the same interaction.
+      now = new Date("2026-08-13T08:00:02.000Z");
+      store.completeTurn(turn.turnId, "Booked.");
+      const later = store.beginTurn({ threadId: thread.id, text: "Again", attachmentIds: [] });
+      store.applyStreamFrames(later.turnId, [
+        { kind: "event", event: { type: "tool_call_started", id: "call-again", name: "AskUser" } },
+        { kind: "event", event: { type: "tool_call_completed", id: "call-again", name: "AskUser",
+          structuredContent: { interactionId: "ask-quick", answered: true } } },
+      ] as never);
+      store.completeTurn(later.turnId, "Done.");
+      expect(store.listInbox().items.find((item) => item.kind === "question" && item.threadId === thread.id))
+        .toMatchObject({ messageId: turn.assistantMessageId, toolCallId: "call-quick" });
     } finally { store.close(); }
   });
 });
@@ -448,6 +608,9 @@ describe("Inbox service", () => {
       const items = service.inbox().items;
       expect(items.map((item) => item.kind)).toEqual(["reply", "question"]);
       expect(items.some((item) => item.awaitingAnswer === true)).toBe(false);
+      // Both rows open the turn's message; the question names the call that asked it.
+      const message = service.store.getThreadDetail(thread.id)!.messages.find((row) => row.role === "assistant")!.id;
+      expect(items.map((item) => [item.messageId, item.toolCallId])).toEqual([[message, undefined], [message, "ask-tool"]]);
     } finally {
       await service.stop();
     }
@@ -483,6 +646,8 @@ describe("Inbox service questions", () => {
       expect(service.store.getThread(thread.id)!.revision).toBe(before + 1);
       expect(changed).toContain(thread.id);
       expect(service.inbox().items).toEqual([expect.objectContaining({ kind: "question", preview: "Take the early ferry? (1 of 2)" })]);
+      // No turn of this console was observed asking it: nothing to point at.
+      expect(service.inbox().items[0]).not.toHaveProperty("messageId");
       await service.submitAsk(thread.id, "ask-partial", [{ questionId: "q1", selectedOptionIds: ["yes"] }]);
       expect(service.inbox().items[0]?.preview).toBe("Book a cabin? (2 of 2)");
       // A poll that raced the answer still reports question one.
@@ -498,6 +663,66 @@ describe("Inbox service questions", () => {
       expect(service.inbox().items).toHaveLength(1);
       expect(JSON.stringify(service.inbox())).not.toContain("private framing");
     } finally {
+      await service.stop();
+    }
+  });
+});
+
+describe("Inbox service question provenance", () => {
+  it("never binds a late poll answer to whichever call is being watched", async () => {
+    const base = await temporaryRoot();
+    cleanup.push(base);
+    const snapshot = (interactionId: string) => ({
+      interactionId, message: "private framing",
+      questions: [{ id: "q1", header: "Ferry", question: "Take the early ferry?", options: [{ id: "yes", label: "Yes" }], multiSelect: false }],
+      answers: [], activeQuestionIndex: 0, status: "pending", createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    let hold: ((ask: Record<string, unknown>) => void) | undefined;
+    let armed = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const fallback = operatorFetch({
+      supportsAskUser: true,
+      turns: () => new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+          controller.enqueue(new TextEncoder().encode(`${JSON.stringify({
+            kind: "event", event: { type: "tool_call_started", id: "call-b", name: "mcp__mono-agent-interaction__AskUser" },
+          })}\n`));
+        },
+      }),
+    });
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).endsWith("/ask")) return fallback(url, init);
+      if (!armed) return Response.json({ ask: null });
+      armed = false;
+      return Response.json({ ask: await new Promise<Record<string, unknown>>((resolve) => { hold = resolve; }) });
+    }) as typeof fetch;
+    const service = await WebService.create({
+      stateDir: join(base, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
+      discoverImpl: async () => [fakeDiscoveredAgent()], fetchImpl,
+    });
+    try {
+      await service.refreshAgents();
+      const thread = service.createThread("agent-one");
+      await service.startTurn(thread.id, { text: "Plan the trip" });
+      // Call B is being watched; its question has not appeared yet.
+      await waitFor(() => service.store.activeTurn(thread.id) !== undefined && hold === undefined);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      // A console poll goes out and answers late, about another interaction.
+      armed = true;
+      let settled = false;
+      const poll = service.pendingAsk(thread.id).finally(() => { settled = true; });
+      await waitFor(() => hold !== undefined);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(settled).toBe(false);
+      hold!(snapshot("ask-a"));
+      await poll;
+      const row = service.inbox().items.find((item) => item.kind === "question")!;
+      expect(row).toBeDefined();
+      expect(row).not.toHaveProperty("messageId");
+      expect(row).not.toHaveProperty("toolCallId");
+    } finally {
+      streamController?.close();
       await service.stop();
     }
   });
@@ -530,7 +755,7 @@ describe("Inbox route", () => {
         return body.items.length === 1;
       });
       expect(body.items[0]).toMatchObject({ kind: "reply", threadId, sourceId: "agent-one", preview: "Fictional answer." });
-      expect(Object.keys(body.items[0]!).sort()).toEqual(["createdAt", "id", "kind", "preview", "revision", "sourceId", "threadId", "title"]);
+      expect(Object.keys(body.items[0]!).sort()).toEqual(["createdAt", "id", "kind", "messageId", "preview", "revision", "sourceId", "threadId", "title"]);
       const index = await (await fetch(`${baseUrl}/api/v1/inbox/index`)).json() as { entries: Array<Record<string, unknown>> };
       expect(index.entries).toEqual([expect.objectContaining({ id: body.items[0]!.id, threadId })]);
       expect((await fetch(`${baseUrl}/api/v1/inbox/index?limit=501`)).status).toBe(400);

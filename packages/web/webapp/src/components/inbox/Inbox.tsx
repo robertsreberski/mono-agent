@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, t
 import { useConsoleStore } from "../../console-store";
 import { inboxBadgeText, useInbox } from "../../inbox";
 import { NotificationsContext, type NotificationsValue } from "../../notifications-context";
+import { requestMessageTarget } from "../../message-target";
 import type { InboxItem } from "../../types";
 import { Icon, type IconName } from "../Icon";
 import { relativeTime, shortDateTime } from "../time";
@@ -166,6 +167,14 @@ function InboxRow({
  * open conversation, and the phone's entrance screen with a conversation
  * pushed over it. Opening it reads nothing; a row is read when it is opened,
  * when its conversation is on screen, or by "Mark all read".
+ *
+ * It opens on **Unread**, caught up or not; **All** is the full history. A
+ * choice made while it is open stays through refreshes, arrivals and a phone's
+ * round trip to a conversation.
+ *
+ * One row is current at a time: the one last opened, while its conversation
+ * is still the one on screen. Rows of the same conversation are separate
+ * notifications, so they are never current together.
  */
 export function InboxPage({ onClose, onNavigate, highlightSelected = true }: {
   readonly onClose: () => void;
@@ -174,7 +183,8 @@ export function InboxPage({ onClose, onNavigate, highlightSelected = true }: {
 }) {
   const inbox = useInbox();
   const { agents, selectedAgentId, selectAgent, selectThread, setShowArchived, selectedThreadId } = useConsoleStore();
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<Filter>("unread");
+  const [opened, setOpened] = useState<{ readonly id: string; readonly threadId: string } | null>(null);
   const rootRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
@@ -188,11 +198,24 @@ export function InboxPage({ onClose, onNavigate, highlightSelected = true }: {
     [filter, inbox],
   );
 
+  // Navigating anywhere else retires the current row; coming back by another
+  // route does not revive it.
+  useEffect(() => {
+    if (opened !== null && opened.threadId !== selectedThreadId) setOpened(null);
+  }, [opened, selectedThreadId]);
+
   const openItem = useCallback((item: InboxItem) => {
     inbox.markRead(item);
     if (item.sourceId !== selectedAgentId) selectAgent(item.sourceId);
     setShowArchived(item.archived === true);
     selectThread(item.threadId);
+    setOpened({ id: item.id, threadId: item.threadId });
+    // The message this notification is about, not the conversation's latest.
+    requestMessageTarget({
+      threadId: item.threadId,
+      ...(item.messageId === undefined ? {} : { messageId: item.messageId }),
+      ...(item.messageId === undefined || item.toolCallId === undefined ? {} : { toolCallId: item.toolCallId }),
+    });
     onNavigate?.();
   }, [inbox, onNavigate, selectAgent, selectThread, selectedAgentId, setShowArchived]);
 
@@ -243,12 +266,12 @@ export function InboxPage({ onClose, onNavigate, highlightSelected = true }: {
         <h1 id="inbox-heading" className="inbox-heading">Inbox</h1>
         <p className="inbox-subtitle">Replies, questions and stopped runs from every agent</p>
         <div className="dashboard-chips inbox-filters" role="group" aria-label="Show">
-          <button type="button" className={`dashboard-chip${filter === "all" ? " is-active" : ""}`} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
-            All
-          </button>
           <button type="button" className={`dashboard-chip${filter === "unread" ? " is-active" : ""}`} aria-pressed={filter === "unread"} onClick={() => setFilter("unread")}>
             Unread
             {inbox.unreadCount > 0 && <>{" "}<span className="dashboard-chip-count">{inboxBadgeText(inbox.unreadCount, inbox.unreadMayBeMore)}</span></>}
+          </button>
+          <button type="button" className={`dashboard-chip${filter === "all" ? " is-active" : ""}`} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
+            All
           </button>
         </div>
       </div>
@@ -290,7 +313,7 @@ export function InboxPage({ onClose, onNavigate, highlightSelected = true }: {
                 unread={inbox.isUnread(item)}
                 agentLabel={agentLabels.get(item.sourceId) ?? "Agent"}
                 title={item.title}
-                active={highlightSelected && item.threadId === selectedThreadId}
+                active={highlightSelected && opened?.id === item.id && item.threadId === selectedThreadId}
                 onOpen={openItem}
               />
             ))}

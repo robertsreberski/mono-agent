@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { parseProcessJobProjection } from "@mono-agent/contracts";
 
 import { AGENT_LOGO_MAX_BYTES } from "./agent-logo.js";
 import { WebConsoleError } from "./errors.js";
+import { isAskUserToolName } from "./run-activity.js";
 
 /** Bootstrap and transaction ownership stay with WebStore.initialize. */
 export interface WebStorageMigrationContext {
@@ -135,6 +137,107 @@ export const HIDE_VERIFIED_SILENT_WAKE_REPLIES_SQL = `
             OR json_extract(p.value, '$.type') IN ('attachment', 'mcp_app', 'restart_proposal', 'reply_options', 'failure')
         ) ELSE 0 END
     )`;
+
+/** The logical key of a completed `web:new` delivery's response push. */
+export function notificationPushLogicalKey(sourceId: string, deliveryKey: string): string {
+  const hash = createHash("sha256");
+  for (const value of [sourceId, deliveryKey]) hash.update(value).update("\0");
+  return `web-new:${hash.digest("hex").slice(0, 32)}`;
+}
+
+/**
+ * The AskUser interaction id a stored tool call records, wherever the runtime
+ * nested it in its canonical result. Depth-bounded; never guessed.
+ */
+export function storedAskInteractionId(value: unknown, depth = 0): string | undefined {
+  if (depth > 6 || value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.interactionId === "string" && record.interactionId.trim().length > 0) return record.interactionId;
+  for (const key of ["structuredContent", "data", "result", "value"]) {
+    const nested = storedAskInteractionId(record[key], depth + 1);
+    if (nested !== undefined) return nested;
+  }
+  return undefined;
+}
+
+/**
+ * Records, for Inbox rows retained from before schema 53, the message each
+ * one is about -- only where stored facts prove it:
+ *
+ * - a turn's terminal row names its turn in its key, and the turn names its
+ *   reply message;
+ * - a `web:new` row's key is a digest of its delivery, whose completed
+ *   receipt names the message it wrote;
+ * - a question's key is its AskUser interaction, and the tool call that a
+ *   finished interaction recorded names it. Only the conversation's last
+ *   assistant message at the question is read, and only an exact match counts.
+ *
+ * Every association must also name a message still in the row's own
+ * conversation. Each read is keyed or bounded to retained rows: no transcript
+ * scan, no text or time matching.
+ */
+function backfillInboxTargets(database: DatabaseSync): void {
+  database.exec(`UPDATE push_events SET message_id = (
+      SELECT t.assistant_message_id FROM turns t
+      JOIN messages m ON m.id = t.assistant_message_id AND m.thread_id = push_events.thread_id
+      WHERE t.id = substr(push_events.logical_key, 6, length(push_events.logical_key) - 14)
+    )
+    WHERE message_id IS NULL AND thread_id IS NOT NULL
+      AND kind IN ('response.ready', 'run.failed', 'run.interrupted')
+      AND logical_key LIKE 'turn:%:terminal'`);
+
+  const setTarget = database.prepare(`UPDATE push_events SET message_id = ?, tool_call_id = ?
+    WHERE id = ? AND message_id IS NULL
+      AND EXISTS (SELECT 1 FROM messages m WHERE m.id = ? AND m.thread_id = push_events.thread_id)`);
+
+  const automations = database.prepare(`SELECT id, logical_key, thread_id FROM push_events
+    WHERE message_id IS NULL AND thread_id IS NOT NULL AND kind = 'response.ready' AND logical_key LIKE 'web-new:%'`)
+    .all() as Array<{ id: string; logical_key: string; thread_id: string }>;
+  const byThread = new Map<string, Map<string, string>>();
+  for (const row of automations) {
+    const keys = byThread.get(row.thread_id) ?? new Map<string, string>();
+    keys.set(row.logical_key, row.id);
+    byThread.set(row.thread_id, keys);
+  }
+  // The conversation's completed receipts through its partial thread index,
+  // streamed rather than collected, stopping once every row is matched. Only
+  // the key digest decides: a receipt is stamped before its row in the same
+  // transaction, so no time bound is a proof (and one would miss rows).
+  const receipts = database.prepare(`SELECT source_id, delivery_key, message_id FROM notification_deliveries
+    WHERE thread_id = ? AND completed_at IS NOT NULL AND message_id IS NOT NULL`);
+  for (const [threadId, keys] of byThread) {
+    for (const receipt of receipts.iterate(threadId) as Iterable<{ source_id: string; delivery_key: string; message_id: string }>) {
+      const key = notificationPushLogicalKey(receipt.source_id, receipt.delivery_key);
+      const eventId = keys.get(key);
+      if (eventId === undefined) continue;
+      setTarget.run(receipt.message_id, null, eventId, receipt.message_id);
+      keys.delete(key);
+      if (keys.size === 0) break;
+    }
+  }
+
+  const questions = database.prepare(`SELECT id, logical_key, thread_id, created_at FROM push_events
+    WHERE message_id IS NULL AND thread_id IS NOT NULL AND kind = 'input.required' AND logical_key LIKE 'ask:%'`)
+    .all() as Array<{ id: string; logical_key: string; thread_id: string; created_at: string }>;
+  const candidate = database.prepare(`SELECT id, parts_json FROM messages
+    WHERE thread_id = ? AND role = 'assistant' AND created_at <= ? ORDER BY created_at DESC, id DESC LIMIT 1`);
+  for (const question of questions) {
+    const interactionId = question.logical_key.slice("ask:".length);
+    const message = candidate.get(question.thread_id, question.created_at) as { id: string; parts_json: string } | undefined;
+    if (message === undefined || interactionId.length === 0) continue;
+    let parts: unknown;
+    try { parts = JSON.parse(message.parts_json); } catch { continue; }
+    if (!Array.isArray(parts)) continue;
+    const call = parts.find((part: unknown) => {
+      if (part === null || typeof part !== "object") return false;
+      const record = part as Record<string, unknown>;
+      return record.type === "tool-call" && typeof record.toolName === "string" && isAskUserToolName(record.toolName)
+        && typeof record.toolCallId === "string" && record.toolCallId.length > 0
+        && (storedAskInteractionId(record.structuredResult) ?? storedAskInteractionId(record.result)) === interactionId;
+    }) as { toolCallId: string } | undefined;
+    if (call !== undefined) setTarget.run(message.id, call.toolCallId, question.id, message.id);
+  }
+}
 
 export interface WebStorageMigration {
   readonly version: number;
@@ -564,6 +667,13 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
     // a foreground acknowledgement suppresses visible replies too.
     database.exec(HIDE_VERIFIED_SILENT_WAKE_REPLIES_SQL);
   } },
+  // The message each Inbox row is about, so opening a row lands on it rather
+  // than on the conversation's latest message. Inbox-only, like migration 52.
+  { version: 53, name: "inbox-message-target", up: ({ database }) => {
+    addColumn(database, "push_events", "message_id", "TEXT");
+    addColumn(database, "push_events", "tool_call_id", "TEXT");
+    backfillInboxTargets(database);
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -630,7 +740,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       attachments: ["origin"],
       monitor_wake_deliveries: ["projection_json", "thread_id", "payload_sha256"],
       notification_deliveries: ["message_id", "job_id", "run_id"],
-      push_events: ["thread_revision", "preview", "inbox_hidden", "question_index"],
+      push_events: ["thread_revision", "preview", "inbox_hidden", "question_index", "message_id", "tool_call_id"],
       agent_run_overrides: ["source_id", "model", "effort", "context_1m", "updated_at"],
       restart_operations: ["id", "source_id", "generation", "operation_id", "requested_at", "deadline", "stage", "outcome", "reason", "uncertain", "approximate_running_turns", "kind", "parent_operation_id"],
       restart_proposal_bindings: ["message_id", "part_id", "thread_id", "source_id", "generation", "operation_id"],
