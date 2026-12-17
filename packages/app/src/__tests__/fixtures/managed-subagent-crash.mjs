@@ -16,7 +16,7 @@ const turnDistRoot = new URL("../../../../turn/dist/", import.meta.url).href;
 const agentToolUrl = new URL("tools/delegation/agent-tool.js", turnDistRoot).href;
 const ownerTimerModule = new URL("./managed-crash-owner-timers.mjs", import.meta.url).href;
 const mode = process.argv[2] ?? "running";
-const simulatedOwnerDeadline = mode === "owner" && (process.argv[4] === "terminal" || process.argv[4]?.startsWith("certificate-"));
+const simulatedOwnerDeadline = mode === "owner" && (process.argv[4] === "terminal" || process.argv[4]?.replace(/^choices-/u, "").startsWith("certificate-"));
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const resolved = nextResolve(specifier, context);
@@ -129,6 +129,8 @@ async function sessionFile(instances) {
 }
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 async function owner(root, scenario) {
+  const explicitRole = scenario.startsWith("choices-");
+  if (explicitRole) scenario = scenario.slice("choices-".length);
   setInterval(() => {}, 1000); // Scoped to this deliberately SIGKILLed fixture owner.
   const phaseProgress = (phase) => process.send({ phase });
   phaseProgress("opening managed store and registry");
@@ -157,7 +159,9 @@ async function owner(root, scenario) {
     tools: { allowedTools: ["Agent", "AgentManage", "Exec"] },
     sandbox: { mode: "off" },
     subagents: { enabled: true, timeoutMs, commandTimeoutMs: 300_000, instances: { root: resolve(root, "children") },
-      definitions: [{ name: "verifier", description: "Bounded verification", prompt: "Run the supplied verification once.", allowedTools: ["Exec"] }] },
+      ...(explicitRole ? { models: [{ name: "local", model: "openai-codex:gpt-5.5" }] } : {}),
+      definitions: [{ name: "verifier", description: "Bounded verification", prompt: "Run the supplied verification once.", allowedTools: ["Exec"],
+        ...(explicitRole ? { model: "@choices", modelChoices: ["local"] } : {}) }] },
   }));
   const config = await loadMonoAgentConfig({ cwd: root, jsonPath: configPath });
   const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
@@ -168,7 +172,11 @@ async function owner(root, scenario) {
     run: (prompt, options) => engine.run(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key" }),
   };
   const runtime = createMonoRuntime({ fallbackChain: [{ model: config.runtime.model }], resolveAttempt: () => ({ runtime: driver }) });
-  const subagents = buildSubagentsOptions(config, { runtime, baseModel: config.runtime.model }, { conversationId: origin.conversationId, runId: "crash", instances: f.instances }).subagents;
+  const selected = explicitRole ? createMonoRuntime({ workspace: root }) : undefined;
+  const runtimeForModel = () => ({ ...selected, prepareNativeDispatch: (prompt, input) => selected.prepareNativeDispatch(prompt, {
+    ...input, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key",
+  }) });
+  const subagents = buildSubagentsOptions(config, { runtime, baseModel: config.runtime.model, ...(explicitRole ? { runtimeForModel } : {}) }, { conversationId: origin.conversationId, runId: "crash", instances: f.instances }).subagents;
   subagents.backgroundSubagentController = f.service.internalController(origin, 0);
   if (shortCommand) {
     // Hold the actual provider settlement, never its already-settled reporting race.
@@ -198,7 +206,8 @@ async function owner(root, scenario) {
       fauxAssistantMessage([fauxText("Verification returned.")])]
     : [fauxAssistantMessage([command("start", shortCommand ? "done" : undefined)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
   phaseProgress("admitting managed child");
-  const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root }).execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
+  const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root,
+    ...(explicitRole ? { recoveryAccess: { workspace: root, permitsChildFolder: (folder) => folder === root } } : {}) }).execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
   if (shortCommand) {
     phaseProgress("waiting for native result and physical command exit");
     // The test needs a timeout disposition, not six seconds of real sleep or
@@ -250,7 +259,14 @@ async function owner(root, scenario) {
     assert.equal(record.wake.state, "delivered"); assert.equal(f.wakes(), 1);
   }
   const sessionHash = midOperation ? digest(await readFile((await sessionFile(f.instances)).path)) : undefined;
-  const evidence = { jobId: record.jobId, command: record.subagentOwnership.command, targetStarted: !phase, wakes: f.wakes(), certificateScenario, scenario, sessionHash };
+  if (explicitRole) {
+    const [row] = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8"));
+    assert.equal(record.subagentProgress.label, "local · fresh session");
+    assert.equal(row.choice.generation.route.alias, "local");
+    if (certificateScenario) assert.equal(row.choice.last.token, record.jobId);
+    else assert.equal(row.choice.pending.phase, "armed");
+  }
+  const evidence = { explicitRole, jobId: record.jobId, command: record.subagentOwnership.command, targetStarted: !phase, wakes: f.wakes(), certificateScenario, scenario, sessionHash };
   await writeFile(resolve(root, "proof.json"), JSON.stringify(evidence));
   process.send({ ready: true });
   // Kept alive only until the foreground proof parent sends physical SIGKILL.
@@ -289,6 +305,11 @@ async function recover(root, expectedWakes, attempt) {
       }
       const instance = await f.instances.get("proof");
       assert.equal(instance.activeTurn, undefined);
+      if (proof.explicitRole) {
+        assert.equal(instance.turns, 1);
+        assert.equal(instance.choiceRoute.alias, "local");
+        assert.equal(instance.pendingChoiceRoute, undefined);
+      }
       assert.deepEqual(instance.recovery && {
         reason: instance.recovery.reason, continuity: instance.recovery.continuity,
         certifiedTimeout: instance.recovery.certifiedTimeout,
@@ -316,6 +337,12 @@ async function recover(root, expectedWakes, attempt) {
     if (proof.command.pgid !== null) assert.throws(() => process.kill(-proof.command.pgid, 0), { code: "ESRCH" });
     const instance = await f.instances.get("proof");
     assert.equal(instance.activeTurn, undefined); assert.equal(instance.recovery.continuity, "unknown");
+    if (proof.explicitRole) {
+      assert.equal(instance.turns, 1);
+      assert.equal(instance.choiceRoute.alias, "local");
+      assert.equal(instance.pendingChoiceRoute, undefined);
+      assert.equal(instance.switchStamp, undefined);
+    }
     await assert.rejects(f.instances.begin("proof"), { code: "subagent_recovery_required" });
     const executions = await readFile(resolve(root, "executions.txt"), "utf8").catch((error) => { if (error.code === "ENOENT") return ""; throw error; });
     assert.equal(executions.trim(), ["mid-operation", "reader-failure"].includes(proof.scenario) ? "first\nsecond" : proof.targetStarted ? "start" : "");
@@ -379,7 +406,7 @@ if (mode === "owner" || mode === "recover") {
     else await recover(root, Number(process.argv[4]), Number(process.argv[5]));
   } finally { process.off("disconnect", driverLost); }
 } else {
-  assert(["running", "mid-operation", "reader-failure", "terminal", "preparing", "attested", "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
+  assert(["choices-running", "choices-certificate-after-copy", "running", "mid-operation", "reader-failure", "terminal", "preparing", "attested", "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
   // Scratch belongs to the caller. A peer driver never scans or removes it.
   const root = await mkdtemp(resolve(verification, "managed-crash-"));
   const host = child(["owner", root, mode]);
