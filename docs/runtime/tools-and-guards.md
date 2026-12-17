@@ -478,7 +478,10 @@ records that delivery may begin, an uncertain outcome consumes a turn and
 blocks automatic resumption. Never retry a suspected partial action without
 checking the result. Inspect the committed and pending choices separately;
 individual background jobs retain their own selection and reported usage.
-Missing spend is unknown, not free.
+Missing spend is unknown, not free. A native max-turns checkpoint can run
+only in that same generation, under the original deadline and as part of
+the same logical turn. If the first native turn left no resumable session,
+the checkpoint fails rather than replaying the handoff.
 
 **Downgrade:** back up configuration and private state together before
 opting in. Older readers reject `@choices` and can reject the private

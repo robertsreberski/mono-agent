@@ -42,10 +42,10 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         ...((subagents.definitions ?? []).some((d) => d.choicePolicy?.shareWithAntigravity) ? { handoff: handoffSchema } : {}),
         ack: { type: "string", maxLength: 128, description: "Acknowledgement token from the inspect evidence; authorizes one continuation and requires message." },
         effort: { type: "string", enum: [...EFFORT_LEVELS],
-          description: "Run this continuation and every later one at this reasoning effort instead of the instance's retained one; requires message. The child keeps its full prior context." },
+          description: "Run this continuation and every later one at this reasoning effort instead of the instance's retained one; requires message. Only same-source changes keep prior context. A source change requires an explicit model and handoff, and always starts fresh." },
         ...(modelNames.length === 0 ? {} : { model: { type: "string", enum: modelNames,
-          description: `Run this continuation and every later one on this model instead of the instance's retained one; requires message. The child keeps its full prior context.${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
-            + (cliChoices.length === 0 ? "" : ` An Antigravity CLI instance takes only its own profile's Antigravity choices (${cliChoices.join(", ")}) and keeps the same conversation.`) } }),
+          description: `Run this continuation and every later one on this model instead of the instance's retained one; requires message. Only same-source changes keep prior context. A source change requires an explicit model and handoff, and always starts fresh.${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
+            + (cliChoices.length === 0 ? "" : ` Antigravity CLI choices (${cliChoices.join(", ")}) apply only where the role approves them.`) } }),
       },
     },
     async execute(callId: string, params: { id: string; message?: string; close?: boolean; stop?: boolean; steer?: string; description?: string; background?: boolean; inspect?: boolean; ack?: string; model?: string; effort?: string; handoff?: unknown; }, signal?: AbortSignal) {

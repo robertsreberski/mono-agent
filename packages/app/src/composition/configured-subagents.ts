@@ -433,8 +433,14 @@ export function buildSubagentsOptions(
         && !Object.hasOwn(childServers, COMPUTER_USE_SERVER_NAME)) {
         throw new Error(`Subagent "${request.definition.name}" needs computer use, but the cua-driver executable was not found. Install it separately or set tools.computerUse.command.`);
       }
-      const recovery = request.instance && request.turnToken && runtime.recoverSession
-        ? { runId: request.turnToken, revision: 0 } : undefined;
+      // Each native journal begin needs a distinct id. The optional checkpoint
+      // is a second journal operation in the SAME fenced instance turn. Only
+      // the native descriptor/receipt use this phase-specific id; ownership,
+      // aggregate billing and the returned continuity proof keep the token.
+      const nativeRunId = selected && request.turnToken && request.turnBudget?.phase === "wrap_up"
+        ? `${request.turnToken}:wrap_up` : request.turnToken;
+      const recovery = request.instance && nativeRunId && runtime.recoverSession
+        ? { runId: nativeRunId, revision: 0 } : undefined;
       // Mirrors the harness's main-conversation gate: an unsupported route must
       // say so through the mailbox, so a parent steer reports unsupported instead
       // of waiting on a loop that can never read it.
@@ -448,9 +454,9 @@ export function buildSubagentsOptions(
         ...(request.liveInput !== undefined && steeringSupported ? { liveInput: request.liveInput } : {}),
         ...childCapabilityOptions,
         ...(recovery ? { sessionRecovery: recovery } : {}),
-        ...(request.instance && request.turnToken ? { sessionTurn: {
+        ...(request.instance && nativeRunId ? { sessionTurn: {
           kind: "instance" as const, ownerKey: request.instance.id, historyBucket: null,
-          turnId: request.turnToken, handleId: request.instance.sessionId, baseRevision: null,
+          turnId: nativeRunId, handleId: request.instance.sessionId, baseRevision: null,
         } } : {}),
         ...(config.providers?.piNative?.cacheRetention === undefined ? {} : { cacheRetention: config.providers.piNative.cacheRetention }),
         ...(config.providers?.piNative?.promptCacheDiagnostics === undefined ? {} : { promptCacheDiagnostics: config.providers.piNative.promptCacheDiagnostics }),

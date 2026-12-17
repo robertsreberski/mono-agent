@@ -413,12 +413,12 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       effort: {
         type: "string",
         enum: [...EFFORT_LEVELS],
-        description: "Reasoning effort for the subagent. Omit to inherit your own effective effort.",
+        description: "Reasoning effort for the subagent. Omit to use the profile or selected model default; ordinary unpinned native helpers inherit yours.",
       },
       ...(modelNames.length === 0 ? {} : { model: {
         type: "string",
         enum: modelNames,
-        description: `Run the subagent on this model instead of inheriting yours (an Antigravity CLI profile: instead of its default).${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
+        description: `Choose an approved model alias instead of the default. A role with explicit choices accepts only its own aliases.${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
           + (cliChoices.length === 0 ? "" : ` ${ANTIGRAVITY_LABEL} profiles only, each from its own list: ${cliChoices.map((choice) => `${choice.name} → ${choice.model}${choice.label ? ` (${choice.label})` : ""}`).join(", ")}.`),
       } }),
       ...(persistentExposure ? {
@@ -429,7 +429,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         id: { type: "string", pattern: INLINE_NAME_RE.source, description: "Instance id; only with persist." },
       } : {}),
       ...(definitions.some((definition: any) => definition.antigravity || definition.choicePolicy?.shareWithAntigravity) ? { workdir: { type: "string", minLength: 1, maxLength: 1024,
-        description: "Profiles authorizing Antigravity CLI only: absolute folder the child works in, inside the folders the operator allowed. Omit for your own working folder. A persistent child keeps the folder it started in." } } : {}),
+        description: "For any profile authorizing Antigravity CLI, including mixed profiles: absolute folder the child works in, inside the folders the operator allowed. Omit for your own working folder. A persistent child keeps the folder it started in." } } : {}),
       ...(persistentExposure ? { background: { type: "boolean", description: "Run the child detached (requires persist: true); this conversation wakes on completion or AskParent. Only for sustained work that outlives a reply — a short answer you need now stays foreground. Do not poll or replay." } } : {}),
       description: {
         type: "string",
@@ -858,11 +858,13 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           const turnsUsed = turnCountOf(first);
           try {
             const prompt = buildWrapUpPrompt({
-              prompt: params.prompt,
+              // A source transfer is a single delivery, not a second handoff
+              // when the native budget is exhausted. Never inject parent cwd.
+              prompt: choice?.handoff ? "Report only the current session’s progress. Do not retry the handoff or any prior task." : params.prompt,
               turnsUsed,
               turnsAllowed: maxTurns,
               activity: collector.entries(),
-              ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
+              ...(choice ? { cwd: choice.pin.folder } : context.cwd === undefined ? {} : { cwd: context.cwd }),
               persistent: instance !== undefined,
             });
             collector.nextRun();

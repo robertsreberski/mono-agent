@@ -1,14 +1,14 @@
 // Antigravity CLI subagents through the real host: configured run, instance
 // registry, process jobs with owned processes, and the Agent/AgentManage tools,
 // against a deterministic fake `agy` executable. Fictional data only.
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createMonoRuntime } from "@mono-agent/turn/host";
-import { createModels, fauxProvider, fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
 
@@ -1024,9 +1024,10 @@ describe("one explicit role through native Pi and official ACP", () => {
       prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model as "gpt-5.5" | "gpt-5.4"), piResolvedModels: catalogue }) }));
     const build = (patch: Record<string, unknown> = {}, named = models) => {
       const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: { ...f.json, subagents: { ...f.json.subagents, models: named, definitions: [{ ...role, ...patch }] } } as never });
-      return (buildSubagentsOptions(config, { baseModel: config.runtime.model, runtime: native, runtimeForModel, env: f.env }) as { subagents: Record<string, unknown> }).subagents;
+      return (buildSubagentsOptions(config, { baseModel: config.runtime.model, runtime: native, runtimeForModel, env: f.env },
+        { conversationId: origin.conversationId, runId: "parent", instances: f.instances }) as { subagents: Record<string, unknown> }).subagents;
     };
-    return { ...f, build, native, ordinary, runtimeForModel, messages, ...f.tools(build()) };
+    return { ...f, build, native, ordinary, runtimeForModel, messages, faux, ...f.tools(build()) };
   }
   it("retains within each source, reopens on another host handle, crosses back fresh without transcript or side-channel transfer", async () => {
     const f = await mixed(); const id = "mixed";
@@ -1159,6 +1160,89 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect((await f.rpc(2)).map((row) => row.method)).toEqual(["initialize", "session/resume"]);
     await expect(f.manage.execute("cross", { id, model: "local", message: "Switch.", handoff: handoff(prior.switchStamp!) })).rejects.toThrow();
     expect(f.messages).toHaveLength(0);
+  }, 30_000);
+
+  it("refuses an unexpected prepared native primary without running it or abandoning the prior ACP session", async () => {
+    const f = await mixed(); const id = "exact-primary";
+    await f.agent.execute("start", { name: "reviewer", model: "external", id, persist: true, prompt: "Check the example." });
+    const prior = (await f.instances.get(id))!;
+    const create = f.runtimeForModel.getMockImplementation()!;
+    f.runtimeForModel.mockImplementationOnce((target) => {
+      const runtime = create(target);
+      return { ...runtime, prepareNativeDispatch: async (system, options) => {
+        const lease = await runtime.prepareNativeDispatch(system, options);
+        return { ...lease, snapshot: { ...lease.snapshot, model: { ...lease.snapshot.model, id: "gpt-5.4" } } };
+      } };
+    });
+    const result = await f.manage.execute("mismatch", { id, model: "local", message: "Check the boundary.", handoff: handoff(prior.switchStamp!) });
+    expect(result.details.subagent.status).toBe("failed");
+    expect(result.content[0].text).toContain("prepared native model");
+    expect(f.messages).toHaveLength(0);
+    expect(f.ordinary).not.toHaveBeenCalled();
+    expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: prior.sessionId, switchStamp: prior.switchStamp, usage: prior.usage });
+    expect((await f.manage.execute("again", { id, message: "Check another case." })).details.subagent.status).toBe("ok");
+    expect((await f.calls())[1].resumed).toBe("conv-0001-fictional");
+  });
+
+  it("does not delegate from a replaced worktree, even at the same path or behind a symlink", async () => {
+    const f = await mixed(); const id = "same-path";
+    await f.agent.execute("start", { name: "reviewer", id, persist: true, prompt: "Start native." });
+    const prior = (await f.instances.get(id))!;
+    const input = { id, model: "external", message: "Check.", handoff: handoff(prior.switchStamp!) };
+    const original = resolve(f.root, "previous");
+    await rename(f.work, original);
+    await mkdir(f.work);
+    await expect(f.manage.execute("replaced", input)).rejects.toThrow(/working folder/u);
+    await rm(f.work, { recursive: true });
+    await symlink(original, f.work);
+    await expect(f.manage.execute("link", input)).rejects.toThrow(/working folder/u);
+    expect(await f.starts()).toHaveLength(0);
+    expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: prior.sessionId, switchStamp: prior.switchStamp });
+  });
+
+  it.each([true, false])("never replays a handoff or creates a replacement for a max-turns checkpoint, fresh generation: %s", async (fresh) => {
+    const f = await mixed(); const id = "wrap-up";
+    const { agent, manage } = f.tools(f.build({ maxTurns: 1 }));
+    const calls: string[] = [];
+    await writeFile(resolve(f.work, "notes.txt"), "Example text.");
+    await agent.execute("start", { name: "reviewer", ...(fresh ? { model: "external" } : {}), id, persist: true, prompt: "Check the example." });
+    const prior = (await f.instances.get(id))!;
+    f.faux.setResponses([(input) => { calls.push(JSON.stringify(input)); return fauxAssistantMessage([fauxToolCall("Read", { file_path: "notes.txt" }, { id: "read-sample" })], { stopReason: "toolUse" }); },
+      (input) => { calls.push(JSON.stringify(input)); return fauxAssistantMessage([fauxText("Example checkpoint.")]); }]);
+    const result = await manage.execute("checkpoint", { id, model: "local", message: "Read the note.", ...(fresh ? { handoff: handoff(prior.switchStamp!) } : {}) });
+    expect(result.details.subagent, result.content[0].text).toMatchObject({ status: "failed", wrapUp: { budget: "maxTurns", turnsAllowed: 1 } });
+    if (fresh) {
+      // A stopped first native turn has no committed predecessor to resume.
+      // Refuse the checkpoint rather than creating a replacement generation.
+      expect(result.details.subagent.wrapUp, result.content[0].text).toMatchObject({ status: "failed" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toContain("BEGIN HANDOFF");
+    } else {
+      expect(result.details.subagent.wrapUp, result.content[0].text).toMatchObject({ status: "ok" });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toContain("MAX-TURNS CHECKPOINT");
+    }
+    expect(await f.instances.get(id)).toMatchObject({ turns: 2, choiceRoute: { alias: "local" } });
+    expect(await f.calls()).toHaveLength(fresh ? 1 : 0);
+  });
+
+  it("keeps a native question on its generation and transfers neither the question nor its reply", async () => {
+    const f = await mixed(); const id = "question";
+    f.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("AskParent", { question: "Which fictional-scope-canary?" })]),
+      fauxAssistantMessage([fauxText("The scope is clear.")]),
+    ]);
+    const first = await f.agent.execute("ask", { name: "reviewer", id, persist: true, prompt: "Check the scope." });
+    expect(first.details.subagent, first.content[0].text).toMatchObject({ status: "awaiting_reply" });
+    expect((await f.instances.get(id))!.switchStamp).toBeUndefined();
+    await expect(f.manage.execute("transfer", { id, model: "external", handoff: handoff("a".repeat(64)), message: "Check." })).rejects.toThrow();
+    expect(await f.starts()).toHaveLength(0);
+    const second = await f.manage.execute("reply", { id, message: "Use the fictional-reply-canary." });
+    expect(second.details.subagent.status).toBe("ok");
+    const third = await f.manage.execute("transfer", { id, model: "external", handoff: handoff(second.details.subagent.switchStamp), message: "Check.", background: true });
+    expect((await delivered(f.service, third.details.jobId)).state).toBe("succeeded");
+    expect(await f.received(1)).not.toMatch(/fictional-scope-canary|fictional-reply-canary/u);
+    expect(await f.instances.get(id)).toMatchObject({ turns: 3, choiceRoute: { alias: "external" } });
   }, 30_000);
 
 });
