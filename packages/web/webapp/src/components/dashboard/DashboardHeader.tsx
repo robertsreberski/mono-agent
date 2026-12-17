@@ -2,18 +2,24 @@ import { ThreadListPrimitive } from "@assistant-ui/react";
 import { useConsoleStore } from "../../console-store";
 import { Icon } from "../Icon";
 import { hasSettingsDraft, useSettingsDraft } from "../../settings-drafts";
-import { NotificationBell } from "../../notifications";
+import { InboxButton } from "../inbox/Inbox";
 import { HostUpdateIndicator } from "../host-updates/HostUpdateIndicator";
 
 /**
  * Who this console is, which agent it is pointed at, and the three controls
- * that belong to the console rather than to one conversation: notifications,
- * the agent's defaults, and a new conversation.
+ * that belong to the console rather than to one conversation: the Inbox, the
+ * agent's defaults, and a new conversation. Push notifications are switched
+ * inside the Inbox and in Settings, never by opening it.
  *
  * The command palette keeps its shortcut (⌘K) and has no button here; the
  * connection state is announced, not drawn.
  */
-export function DashboardHeader({ onNavigate, settingsOpen = false }: { readonly onNavigate?: () => void; readonly settingsOpen?: boolean }) {
+export function DashboardHeader({ onNavigate, settingsOpen = false, inboxOpen = false, onOpenInbox }: {
+  readonly onNavigate?: () => void;
+  readonly settingsOpen?: boolean;
+  readonly inboxOpen?: boolean;
+  readonly onOpenInbox?: () => void;
+}) {
   const {
     bootstrap,
     connection,
@@ -41,7 +47,7 @@ export function DashboardHeader({ onNavigate, settingsOpen = false }: { readonly
       </div>
       <div className="dashboard-header-actions">
         <HostUpdateIndicator />
-        <NotificationBell />
+        {onOpenInbox !== undefined && <InboxButton open={inboxOpen} onOpen={onOpenInbox} />}
         <button
           type="button"
           className="agent-settings-button"

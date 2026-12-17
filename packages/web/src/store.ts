@@ -43,6 +43,10 @@ import {
 
 import {
   WEB_ACTIVE_THREAD_LIMIT,
+  WEB_INBOX_INDEX_MAX_PAGE_LIMIT,
+  WEB_INBOX_INDEX_PAGE_LIMIT,
+  WEB_INBOX_MAX_PAGE_LIMIT,
+  WEB_INBOX_PAGE_LIMIT,
   WEB_MAX_FILES_PER_TURN,
   WEB_MAX_LIVE_INPUTS_PER_THREAD,
   WEB_MAX_TURN_TEXT_CHARACTERS,
@@ -121,7 +125,7 @@ import { applyConsoleTimeAction, consoleTimeDevice, consoleTimeTracking, console
 import { parseConsoleTimeQuery } from "./console-time.js";
 import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking } from "./contracts.js";
 import { BRANCH_OPERATIONS_DDL, BRANCH_THREAD_COLUMNS, runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
-import { formatNotification, notificationThreadTag, previewQueuedNotificationTitle } from "./notification-format.js";
+import { formatInboxPreview, formatNotification, INPUT_NEEDED_MARKER, notificationThreadTag, previewQueuedNotificationTitle, type NotificationInput } from "./notification-format.js";
 import { webPushPreview } from "./push-preview.js";
 import { nextWakeOccurrence } from "./wake-schedule.js";
 import { prepareWebStatePaths, type WebStatePathOptions, type WebStatePaths } from "./state-paths.js";
@@ -583,6 +587,40 @@ export interface StoredWebPushSubscription extends WebPushSubscriptionStatus {
   readonly auth: string;
   readonly expirationTime?: number;
   readonly siteOrigin: string;
+}
+
+/** One Inbox row as stored, before the service projects live question state. */
+export interface StoredWebInboxItem {
+  readonly id: string;
+  readonly kind: "reply" | "question" | "failure" | "interruption";
+  readonly threadId: string;
+  readonly sourceId: string;
+  readonly title: string;
+  readonly preview: string;
+  readonly createdAt: string;
+  readonly revision?: number;
+  readonly archived?: true;
+  readonly automation?: WebThreadNotificationTriggerKind;
+  readonly invitesReply?: true;
+  readonly markedRead?: true;
+  /** AskUser interaction for a question row; service-internal, never on the wire. */
+  readonly interactionId?: string;
+}
+
+export interface StoredWebInboxIndexPage {
+  readonly entries: ReadonlyArray<{
+    readonly id: string;
+    readonly threadId: string;
+    readonly createdAt: string;
+    readonly revision?: number;
+    readonly markedRead?: true;
+  }>;
+  readonly nextCursor?: string;
+}
+
+export interface StoredWebInboxPage {
+  readonly items: readonly StoredWebInboxItem[];
+  readonly nextCursor?: string;
 }
 
 export interface StoredWebPushEvent {
@@ -1149,6 +1187,11 @@ export class WebStore {
   private readonly streamSnapshots = new Map<string, WebMessage>();
   /** Invisible, bounded replay fences for benign skips, scoped to active turns. */
   private readonly hiddenCompactionSkips = new Map<string, ReadonlySet<string>>();
+  /**
+   * Told when the Inbox projection may have changed. Called inside the
+   * writing transaction, so a listener must only schedule work.
+   */
+  onInboxChange: (() => void) | undefined;
   readonly paths: WebStatePaths;
   private readonly database: DatabaseSync;
   private readonly clock: () => Date;
@@ -2254,18 +2297,20 @@ export class WebStore {
         UPDATE notification_deliveries SET thread_id = ?, message_id = ?, completed_at = ?
         WHERE source_id = ? AND delivery_key = ? AND completed_at IS NULL
       `).run(completedThreadId, assistantMessageId, now, reservation.sourceId, reservation.deliveryKey);
-      const notification = formatNotification({
+      const notificationInput = {
         kind: "response.ready",
         ...this.notificationContext(this.requireThread(completedThreadId)),
         triggerKind: reservation.triggerKind,
         text: reservation.text,
-      });
+      } as const;
+      const notification = formatNotification(notificationInput);
       if (notification) this.enqueueWebPushEventInTransaction({
         logicalKey: notificationPushLogicalKey(reservation.sourceId, reservation.deliveryKey),
         kind: "response.ready",
         threadId: completedThreadId,
         sourceId: reservation.sourceId,
         ...notification,
+        preview: formatInboxPreview(notificationInput) ?? notification.body,
         expiresAt: new Date(new Date(now).getTime() + 24 * 60 * 60 * 1_000).toISOString(),
         notBefore: new Date(new Date(now).getTime() + 3_000).toISOString(),
       });
@@ -3302,6 +3347,20 @@ export class WebStore {
     readonly disposition: "steered" | "follow_up";
     readonly turnId?: string;
   }): WebMessage | undefined {
+    // One transaction: the receipt's completion releases the push and Inbox
+    // hold, so it must commit together with the transcript normalization and
+    // the silent-reply repair, or not at all.
+    return this.transaction(() => this.completeProcessJobWakeInTransaction(input));
+  }
+
+  private completeProcessJobWakeInTransaction(input: {
+    readonly sourceId: string;
+    readonly jobId: string;
+    readonly deliveryKey: string;
+    readonly attemptToken?: string;
+    readonly disposition: "steered" | "follow_up";
+    readonly turnId?: string;
+  }): WebMessage | undefined {
     const result = this.database.prepare(`
       UPDATE process_job_wake_deliveries
       SET state = 'completed', disposition = ?, turn_id = ?, completed_at = ?
@@ -3318,6 +3377,7 @@ export class WebStore {
     if (result.changes !== 1) {
       throw new WebConsoleError("notification_reservation_lost", "The process-job wake reservation was lost.", 409);
     }
+    this.notifyInboxChanged();
     if (input.turnId !== undefined) {
       const turn = this.requireTurn(input.turnId);
       if (turn.status === "complete" && this.hasProcessJobTurnAssociation(input.turnId)) {
@@ -3342,6 +3402,7 @@ export class WebStore {
     if (result.changes !== 1) {
       throw new WebConsoleError("notification_reservation_lost", "The process-job wake turn association was lost.", 409);
     }
+    this.notifyInboxChanged();
   }
 
   private hasProcessJobTurnAssociation(turnId: string, deliveryKey?: string): boolean {
@@ -3384,10 +3445,12 @@ export class WebStore {
 
   /** Release only a pending notification hold; the ambiguous delivery reservation remains durable. */
   releaseProcessJobWakeTurn(deliveryKey: string, turnId: string, attemptToken?: string): void {
-    this.database.prepare(`
+    const result = this.database.prepare(`
       UPDATE process_job_wake_deliveries SET turn_id = NULL
       WHERE delivery_key = ? AND turn_id = ? AND state = 'accepted' AND attempt_token IS ?
     `).run(deliveryKey, turnId, attemptToken ?? null);
+    // A held reply becomes an Inbox row once its hold is released.
+    if (result.changes > 0) this.notifyInboxChanged();
   }
 
   /** Release a reservation only while no operator delivery has begun, proving the exact claim was removed. */
@@ -3407,15 +3470,18 @@ export class WebStore {
   private repairWakeResponsePush(turn: Pick<TurnRow, "id" | "thread_id">, parts: readonly WebMessagePart[]): void {
     const key = `turn:${turn.id}:terminal`;
     if (hasWakeReplyContent(parts)) {
-      const notification = formatNotification({
+      const notificationInput = {
         kind: "response.ready",
         ...this.notificationContext(this.requireThread(turn.thread_id)),
         parts: [{ type: "text", text: wakeReplyText(parts) }, ...parts.filter((part) => part.type === "reply_options")],
-      });
-      if (notification) this.database.prepare("UPDATE push_events SET title = ?, body = ? WHERE logical_key = ? AND kind = 'response.ready'")
-        .run(notification.title, notification.body, key);
+      } as const;
+      const notification = formatNotification(notificationInput);
+      if (notification) this.database.prepare("UPDATE push_events SET title = ?, body = ?, preview = ? WHERE logical_key = ? AND kind = 'response.ready'")
+        .run(notification.title, notification.body, webPushPreview(formatInboxPreview(notificationInput) ?? notification.body), key);
     } else {
       const now = this.now();
+      // A wake that ended silently is not a reply the operator has to find.
+      this.database.prepare("UPDATE push_events SET inbox_hidden = 1 WHERE logical_key = ? AND kind = 'response.ready'").run(key);
       this.database.prepare(`
         UPDATE push_deliveries SET status = 'suppressed', updated_at = ?, finished_at = ?
         WHERE status = 'pending' AND event_id IN (
@@ -3423,6 +3489,7 @@ export class WebStore {
         )
       `).run(now, now, key);
     }
+    this.notifyInboxChanged();
   }
 
   /** Resolve only an exact process-job live-input receipt belonging to this turn. */
@@ -6974,8 +7041,62 @@ export class WebStore {
     readonly expiresAt: string;
     readonly notBefore?: string;
     readonly subscriptionId?: string;
+    /** Inbox preview; the push body stays the delivery's own text. */
+    readonly preview?: string;
   }): StoredWebPushEvent | undefined {
     return this.transaction(() => this.enqueueWebPushEventInTransaction(input));
+  }
+
+  /**
+   * Record one pending AskUser interaction as a single logical notification.
+   *
+   * A NEW interaction advances the conversation revision once, so a device
+   * that looked at the conversation before the question existed has not seen
+   * it, and neither does an older agent read watermark. Repeated observations
+   * never advance it again and never add deliveries; an authoritative
+   * observation of a LATER active question refreshes only the Inbox preview,
+   * so a partly answered form shows the question still waiting while a stale
+   * poll of an earlier one cannot move it back.
+   */
+  recordAskNotification(input: {
+    readonly interactionId: string;
+    readonly threadId: string;
+    readonly sourceId: string;
+    readonly title: string;
+    readonly body: string;
+    readonly preview: string;
+    readonly questionIndex: number;
+    readonly expiresAt: string;
+  }): { readonly event?: StoredWebPushEvent; readonly recorded: boolean } {
+    const logicalKey = `ask:${input.interactionId}`;
+    return this.transaction(() => {
+      const existing = this.database.prepare("SELECT id, question_index FROM push_events WHERE logical_key = ?")
+        .get(logicalKey) as { id: string; question_index: number | null } | undefined;
+      if (existing !== undefined) {
+        if (input.questionIndex > (existing.question_index ?? -1)) {
+          this.database.prepare("UPDATE push_events SET preview = ?, question_index = ? WHERE id = ?")
+            .run(webPushPreview(input.preview), input.questionIndex, existing.id);
+          this.notifyInboxChanged();
+        }
+        return { ...(this.hasPushDeliveries(existing.id) ? { event: this.webPushEventByLogicalKey(logicalKey)! } : {}), recorded: false };
+      }
+      if (this.getThread(input.threadId) === undefined) return { recorded: false };
+      const now = this.now();
+      this.database.prepare("UPDATE threads SET revision = revision + 1 WHERE id = ?").run(input.threadId);
+      this.recordThreadRevision(input.threadId, "question_recorded", now);
+      const event = this.enqueueWebPushEventInTransaction({
+        logicalKey,
+        kind: "input.required",
+        threadId: input.threadId,
+        sourceId: input.sourceId,
+        title: input.title,
+        body: input.body,
+        preview: input.preview,
+        questionIndex: input.questionIndex,
+        expiresAt: input.expiresAt,
+      });
+      return { ...(event === undefined ? {} : { event }), recorded: true };
+    });
   }
 
   enqueueWebPushTest(subscriptionId: string): StoredWebPushEvent {
@@ -7007,9 +7128,14 @@ export class WebStore {
     return event;
   }
 
+  /** The push for a logical event, if one was ever addressed to a device. */
   webPushEventByLogicalKey(logicalKey: string): StoredWebPushEvent | undefined {
     const row = this.database.prepare("SELECT * FROM push_events WHERE logical_key = ?").get(logicalKey) as unknown as PushEventRow | undefined;
-    return row === undefined ? undefined : mapPushEvent(row);
+    return row === undefined || !this.hasPushDeliveries(row.id) ? undefined : mapPushEvent(row);
+  }
+
+  private hasPushDeliveries(eventId: string): boolean {
+    return this.database.prepare("SELECT 1 FROM push_deliveries WHERE event_id = ? LIMIT 1").get(eventId) !== undefined;
   }
 
   acknowledgeWebPushEvent(eventId: string, subscriptionId: string): boolean {
@@ -7176,6 +7302,85 @@ export class WebStore {
       WHERE status = 'sending' OR (status = 'pending' AND next_attempt_at <= ?)
     `).get(this.now()) as unknown as { count: number };
     return row.count;
+  }
+
+  private notifyInboxChanged(): void {
+    try {
+      this.onInboxChange?.();
+    } catch {
+      // A listener only schedules an invalidation hint; it never fails a write.
+    }
+  }
+
+  /**
+   * The newest logical notifications, across every discovered agent.
+   *
+   * Reads the push outbox's events, never its deliveries: an Inbox row exists
+   * whether or not any device was subscribed. Bounded by page size and by the
+   * same 30-day horizon the outbox is purged at; held process-job wake replies
+   * stay out exactly as long as their push does, and a conversation that was
+   * deleted or whose agent is no longer discovered has nowhere to open.
+   */
+  listInbox(input: { readonly limit?: number; readonly before?: string } = {}): StoredWebInboxPage {
+    const { rows, nextCursor } = this.inboxRows(input, WEB_INBOX_PAGE_LIMIT, WEB_INBOX_MAX_PAGE_LIMIT, false);
+    return { items: rows.map(mapInboxRow), ...(nextCursor === undefined ? {} : { nextCursor }) };
+  }
+
+  /**
+   * The same rows as {@link listInbox}, in the same order and under the same
+   * filters, carrying only what a device needs to decide which are unread:
+   * identity, conversation, position, recorded revision and the agent's read
+   * watermark. No titles or previews, so a console can count beyond the rows
+   * it draws without fetching their content.
+   */
+  listInboxIndex(input: { readonly limit?: number; readonly before?: string } = {}): StoredWebInboxIndexPage {
+    const { rows, nextCursor } = this.inboxRows(input, WEB_INBOX_INDEX_PAGE_LIMIT, WEB_INBOX_INDEX_MAX_PAGE_LIMIT, true);
+    return {
+      entries: rows.map((row) => {
+        const revision = inboxRevision(row.thread_revision);
+        return {
+          id: row.id,
+          threadId: row.thread_id,
+          createdAt: row.created_at,
+          ...(revision === undefined ? {} : { revision }),
+          ...(revision !== undefined && row.read_revision >= revision ? { markedRead: true as const } : {}),
+        };
+      }),
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+    };
+  }
+
+  private inboxRows(
+    input: { readonly limit?: number; readonly before?: string },
+    defaultLimit: number,
+    maxLimit: number,
+    lean: boolean,
+  ): { readonly rows: InboxRow[]; readonly nextCursor?: string } {
+    const limit = input.limit ?? defaultLimit;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxLimit) {
+      throw new WebConsoleError("invalid_inbox_query", `Inbox limit must be 1 to ${maxLimit}.`, 400);
+    }
+    const cursor = input.before === undefined ? undefined : decodeInboxCursor(input.before);
+    const horizon = new Date(this.clock().getTime() - PUSH_RETENTION_MS).toISOString();
+    const columns = lean
+      ? "e.id, e.thread_revision, e.created_at, t.id AS thread_id, t.read_revision"
+      : `e.id, e.kind, e.logical_key, e.title AS event_title, e.body, e.preview, e.thread_revision,
+        e.created_at, t.id AS thread_id, t.source_id, CAST(t.title AS BLOB) AS title, t.archived_at,
+        t.trigger_kind, t.read_revision`;
+    const rows = sqliteTextQuery(this.database, inboxRowsSql(columns)).all(
+      horizon,
+      cursor?.createdAt ?? null,
+      cursor?.createdAt ?? null,
+      cursor?.createdAt ?? null,
+      cursor?.id ?? null,
+      limit + 1,
+    ) as unknown as InboxRow[];
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      rows: page,
+      ...(rows.length > limit && last !== undefined ? { nextCursor: encodeInboxCursor(last.created_at, last.id) } : {}),
+    };
   }
 
   purgeWebPushState(): void {
@@ -8215,17 +8420,19 @@ export class WebStore {
       && !(status === "complete" && suppressResponsePush)) {
       const context = this.notificationContext(thread);
       const kind = status === "complete" ? "response.ready" : status === "interrupted" ? "run.interrupted" : "run.failed";
-      const notification = formatNotification(kind === "response.ready"
+      const notificationInput: NotificationInput = kind === "response.ready"
         ? { ...context, kind, parts }
         : kind === "run.interrupted"
           ? { ...context, kind, agentRestart: errorCode === "agent_restart_interrupted" }
-          : { ...context, kind, error: errorMessage });
+          : { ...context, kind, error: errorMessage };
+      const notification = formatNotification(notificationInput);
       if (notification) this.enqueueWebPushEventInTransaction({
         logicalKey: `turn:${turnId}:terminal`,
         kind,
         threadId: turn.thread_id,
         sourceId: thread.sourceId,
         ...notification,
+        preview: formatInboxPreview(notificationInput) ?? notification.body,
         expiresAt: new Date(new Date(now).getTime() + (status === "complete" ? 24 : 1) * 60 * 60 * 1_000).toISOString(),
         notBefore: new Date(new Date(now).getTime() + 3_000).toISOString(),
       });
@@ -8806,17 +9013,22 @@ export class WebStore {
     readonly expiresAt: string;
     readonly notBefore?: string;
     readonly subscriptionId?: string;
+    readonly preview?: string;
+    readonly questionIndex?: number;
   }): StoredWebPushEvent | undefined {
     const existing = this.database.prepare("SELECT * FROM push_events WHERE logical_key = ?")
       .get(input.logicalKey) as unknown as PushEventRow | undefined;
-    if (existing !== undefined) return mapPushEvent(existing);
+    // A logical event recorded for the Inbox while nothing was subscribed is
+    // not a push: a later subscription never receives it retroactively.
+    if (existing !== undefined) return this.hasPushDeliveries(existing.id) ? mapPushEvent(existing) : undefined;
 
     const targets = input.subscriptionId === undefined
       ? this.database.prepare("SELECT id FROM push_subscriptions WHERE state = 'active' ORDER BY created_at, id")
         .all() as unknown as Array<{ id: string }>
       : this.database.prepare("SELECT id FROM push_subscriptions WHERE id = ? AND state = 'active'")
         .all(input.subscriptionId) as unknown as Array<{ id: string }>;
-    if (targets.length === 0) return undefined;
+    // Tests are delivery checks, not notifications; they exist only as pushes.
+    if (targets.length === 0 && (input.kind === "test" || input.threadId === undefined)) return undefined;
 
     const now = this.now();
     const expiry = new Date(input.expiresAt);
@@ -8832,10 +9044,13 @@ export class WebStore {
       .digest("base64url")
       .slice(0, 32);
     const tag = input.threadId === undefined ? `mono-agent-${id}` : notificationThreadTag(input.threadId);
+    const revision = input.threadId === undefined ? undefined
+      : (this.database.prepare("SELECT revision FROM threads WHERE id = ?").get(input.threadId) as { revision: number } | undefined)?.revision;
     this.database.prepare(`
       INSERT INTO push_events (
-        id, logical_key, kind, thread_id, source_id, title, body, tag, topic, expires_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, logical_key, kind, thread_id, source_id, title, body, tag, topic, expires_at, created_at,
+        thread_revision, preview, question_index
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       input.logicalKey,
@@ -8848,7 +9063,13 @@ export class WebStore {
       topic,
       expiry.toISOString(),
       now,
+      revision ?? null,
+      input.preview === undefined ? null : webPushPreview(input.preview),
+      input.questionIndex ?? null,
     );
+    if (input.kind !== "test") this.notifyInboxChanged();
+    // Recorded for the Inbox; there is no device to deliver it to.
+    if (targets.length === 0) return undefined;
     const insert = this.database.prepare(`
       INSERT INTO push_deliveries (
         event_id, subscription_id, status, attempts, next_attempt_at,
@@ -9275,6 +9496,123 @@ function notificationPayloadSha256(kind: WebThreadNotificationTriggerKind, text:
     .update("\0")
     .update(text)
     .digest("hex");
+}
+
+interface InboxRow {
+  id: string;
+  kind: string;
+  logical_key: string;
+  event_title: string;
+  body: string;
+  preview: string | null;
+  thread_revision: number | null;
+  created_at: string;
+  thread_id: string;
+  source_id: string;
+  title: string;
+  archived_at: string | null;
+  trigger_kind: string | null;
+  read_revision: number;
+}
+
+const INBOX_KINDS: Readonly<Record<string, StoredWebInboxItem["kind"]>> = {
+  "response.ready": "reply",
+  "input.required": "question",
+  "run.failed": "failure",
+  "run.interrupted": "interruption",
+};
+
+function inboxRevision(value: number | null): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
+}
+
+/**
+ * Held wake replies are the few receipts still `accepted`; completed receipts
+ * accumulate. The hold is one uncorrelated list over the partial
+ * `process_job_wake_deliveries_held` index, built once per read, rather than a
+ * correlated probe of every receipt for every row.
+ */
+export const INBOX_HELD_WAKE_KEYS_SQL = `SELECT 'turn:' || turn_id || ':terminal' FROM process_job_wake_deliveries
+  WHERE state = 'accepted' AND turn_id IS NOT NULL`;
+
+/** Exported for the query-plan regression; `columns` is a source-owned constant. */
+export function inboxRowsSql(columns: string): string {
+  return `
+      SELECT ${columns}
+      FROM push_events e
+      JOIN threads t ON t.id = e.thread_id
+      JOIN agents a ON a.source_id = t.source_id AND a.discovered = 1
+      WHERE e.kind IN ('response.ready', 'input.required', 'run.failed', 'run.interrupted')
+        AND e.inbox_hidden = 0
+        AND e.created_at >= ?
+        AND (? IS NULL OR e.created_at < ? OR (e.created_at = ? AND e.id < ?))
+        AND (e.kind <> 'response.ready' OR e.logical_key NOT IN (${INBOX_HELD_WAKE_KEYS_SQL}))
+      ORDER BY e.created_at DESC, e.id DESC
+      LIMIT ?
+    `;
+}
+
+const LEGACY_INBOX_FALLBACK = "Open the conversation for details.";
+const LEGACY_QUESTION_FALLBACK = "Open the conversation to see the question.";
+
+/**
+ * A row recorded before the Inbox kept its own preview lists by its push body.
+ * That body was already cut and masked by an earlier formatter, whose masking
+ * could stop short of a value (a credential label alone in a table cell left
+ * the next cell in place). Re-redaction cannot tell what that mask missed, so
+ * a body bearing any mask shows neutral text instead of guessing. A question
+ * body leads with "Needs your answer"; the row's kind and live state say
+ * whether it still does, so only the question itself is kept.
+ */
+function legacyInboxPreview(kind: StoredWebInboxItem["kind"], body: string): string {
+  const fallback = kind === "question" ? LEGACY_QUESTION_FALLBACK : LEGACY_INBOX_FALLBACK;
+  if (/\[redacted\]/iu.test(body)) return fallback;
+  if (kind !== "question") return body;
+  return /^(?:[^:\n]{0,80} )?needs your answer: (.+)$/isu.exec(body)?.[1] ?? fallback;
+}
+
+function mapInboxRow(row: InboxRow): StoredWebInboxItem {
+  const kind = INBOX_KINDS[row.kind];
+  if (kind === undefined) throw new WebConsoleError("storage_corrupt", "Stored Inbox event kind is invalid.", 500);
+  const revision = inboxRevision(row.thread_revision);
+  // Re-run the preview pass on read as well as on write: rows recorded by an
+  // earlier build, or before a redaction rule existed, never leave unredacted.
+  const stored = row.preview ?? legacyInboxPreview(kind, row.body);
+  return {
+    id: row.id,
+    kind,
+    threadId: row.thread_id,
+    sourceId: row.source_id,
+    title: webPushPreview(row.title, "Untitled conversation", { maxCodePoints: 120 }),
+    preview: webPushPreview(stored, LEGACY_INBOX_FALLBACK),
+    createdAt: row.created_at,
+    ...(revision === undefined ? {} : { revision }),
+    ...(row.archived_at === null ? {} : { archived: true as const }),
+    ...(row.trigger_kind === "cron" || row.trigger_kind === "webhook" ? { automation: row.trigger_kind } : {}),
+    ...(kind === "reply" && row.event_title.startsWith(INPUT_NEEDED_MARKER) ? { invitesReply: true as const } : {}),
+    ...(revision !== undefined && row.read_revision >= revision ? { markedRead: true as const } : {}),
+    ...(kind === "question" && row.logical_key.startsWith("ask:") ? { interactionId: row.logical_key.slice("ask:".length) } : {}),
+  };
+}
+
+function encodeInboxCursor(createdAt: string, id: string): string {
+  return Buffer.from(JSON.stringify([createdAt, id]), "utf8").toString("base64url");
+}
+
+function decodeInboxCursor(value: string): { readonly createdAt: string; readonly id: string } {
+  const invalid = () => new WebConsoleError("invalid_inbox_query", "Inbox cursor is invalid.", 400);
+  if (value.length === 0 || value.length > 512 || !/^[A-Za-z0-9_-]+$/u.test(value)) throw invalid();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+  } catch {
+    throw invalid();
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2) throw invalid();
+  const [createdAt, id] = parsed as unknown[];
+  if (typeof createdAt !== "string" || typeof id !== "string" || id.length === 0 || id.length > 128
+    || !Number.isFinite(Date.parse(createdAt)) || new Date(createdAt).toISOString() !== createdAt) throw invalid();
+  return { createdAt, id };
 }
 
 export function notificationPushLogicalKey(sourceId: string, deliveryKey: string): string {

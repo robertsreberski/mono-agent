@@ -1057,6 +1057,30 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/inbox/index",
+      "requestType": "NoBody",
+      "responseType": "ApiInboxIndex",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host",
+      "queryType": "ApiInboxQuery"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/inbox",
+      "requestType": "NoBody",
+      "responseType": "ApiInbox",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host",
+      "queryType": "ApiInboxQuery"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/threads/:threadId/messages/:messageId/tool-calls/:toolCallId",
       "requestType": "NoBody",
       "responseType": "ApiToolCall",

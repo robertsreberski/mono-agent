@@ -34,6 +34,15 @@ async function payloadSnapshot(version) {
   upgraded.backfillToolPayloads();
   upgraded.close();
   const snapshot = join(dir, "web.sqlite"), state = new DatabaseSync(join(stateDir, "state.sqlite"));
+  if (version <= 51) state.exec(`
+    DROP INDEX push_events_by_created;
+    DROP INDEX process_job_wake_deliveries_held;
+    ALTER TABLE push_events DROP COLUMN thread_revision;
+    ALTER TABLE push_events DROP COLUMN preview;
+    ALTER TABLE push_events DROP COLUMN inbox_hidden;
+    ALTER TABLE push_events DROP COLUMN question_index;
+    PRAGMA user_version = 51;
+  `);
   if (version <= 50) state.exec(`
     DROP TABLE console_time_device_minutes;
     DROP TABLE console_time_devices;
@@ -61,7 +70,7 @@ async function payloadSnapshot(version) {
   return { dir, snapshot, messageId: turn.assistantMessageId, conversationId, big, lookalike };
 }
 
-it.each([47, 48, 49, 50, 51])("admits a schema-%i snapshot and reads only its genuine stored references as previews", async version => {
+it.each([47, 48, 49, 50, 51, 52])("admits a schema-%i snapshot and reads only its genuine stored references as previews", async version => {
   const f = await payloadSnapshot(version);
   const db = openSnapshot(f.snapshot, "web");
   try {
@@ -111,7 +120,7 @@ it.each([
   ["malformed", "short", "WEB_TOOL_PAYLOAD_KEY_MISSING"],
   ["replaced", Buffer.alloc(32, 3).toString("base64url"), "WEB_TOOL_PAYLOAD_KEY_MISMATCH"],
 ])("refuses a snapshot whose reference key is %s, in both readers", async (_label, value, code) => {
-  const f = await payloadSnapshot(51);
+  const f = await payloadSnapshot(52);
   withKey(f.snapshot, value);
   const db = openSnapshot(f.snapshot, "web");
   try {

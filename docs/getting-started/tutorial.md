@@ -243,7 +243,8 @@ The published release covers every step above. Use a source build only to evalua
 **Coming in the next release:** A source build already includes **Settings →
 This browser**. Open **Data & cache** to change data mode or clear the saved
 cache, and **Notifications** to check permission or send a test. Neither page
-changes other devices’ settings. The Dashboard footer and bell remain shortcuts.
+changes other devices’ settings. The Dashboard footer remains a shortcut, and
+the Dashboard bell opens the Inbox, whose footer holds the push control.
 
 ```bash
 git clone https://github.com/robertsreberski/mono-agent.git

@@ -45,6 +45,10 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { readAgentLogoBody } from "./agent-logo.js";
 import {
   WEB_API_VERSION,
+  WEB_INBOX_INDEX_MAX_PAGE_LIMIT,
+  WEB_INBOX_INDEX_PAGE_LIMIT,
+  WEB_INBOX_MAX_PAGE_LIMIT,
+  WEB_INBOX_PAGE_LIMIT,
   WEB_MAX_PROJECT_CONTEXT_CHARACTERS,
   WEB_MAX_PROJECT_NAME_CHARACTERS,
   WEB_MAX_TURN_TEXT_CHARACTERS,
@@ -1345,6 +1349,35 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
         query: optionalSearchQuery(req.query.q, 512),
         limit: boundedQueryLimit(req.query.limit, WEB_THREAD_SEARCH_MAX, WEB_THREAD_SEARCH_MAX),
         scope: optionalThreadListScope(req.query.scope),
+      }));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // The Inbox: logical notifications across every discovered agent, newest
+  // first, in bounded keyset pages. Read-only; read state stays on the device.
+  // Registered before `/inbox` only for readability; both are literal paths.
+  // Lean unread metadata for the same rows, so a console counts beyond the
+  // page it draws without fetching previews.
+  app.get("/api/v1/inbox/index", (req, res, next) => {
+    try {
+      const before = optionalQueryString(req.query.before, 512);
+      res.status(200).json(service.inboxIndex({
+        limit: boundedQueryLimit(req.query.limit, WEB_INBOX_INDEX_MAX_PAGE_LIMIT, WEB_INBOX_INDEX_PAGE_LIMIT),
+        ...(before === undefined ? {} : { before }),
+      }));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get("/api/v1/inbox", (req, res, next) => {
+    try {
+      const before = optionalQueryString(req.query.before, 512);
+      res.status(200).json(service.inbox({
+        limit: boundedQueryLimit(req.query.limit, WEB_INBOX_MAX_PAGE_LIMIT, WEB_INBOX_PAGE_LIMIT),
+        ...(before === undefined ? {} : { before }),
       }));
     } catch (error) {
       next(error);

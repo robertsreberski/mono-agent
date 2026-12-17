@@ -115,6 +115,27 @@ export const BRANCH_OPERATIONS_DDL = `CREATE TABLE IF NOT EXISTS branch_operatio
   updated_at TEXT NOT NULL
 ) STRICT;`;
 
+/**
+ * Mirrors `hasWakeReplyContent` over stored parts. Set-based: the completed
+ * receipts are read once and each names at most one event through the unique
+ * `logical_key`, instead of probing every receipt for every stored event.
+ */
+export const HIDE_VERIFIED_SILENT_WAKE_REPLIES_SQL = `
+  UPDATE push_events SET inbox_hidden = 1
+  WHERE kind = 'response.ready' AND inbox_hidden = 0
+    AND logical_key IN (
+      SELECT 'turn:' || t.id || ':terminal' FROM process_job_wake_deliveries j
+      JOIN turns t ON t.id = j.turn_id
+      JOIN messages m ON m.id = t.assistant_message_id
+      WHERE j.state = 'completed' AND t.status = 'complete'
+        AND CASE WHEN json_valid(m.parts_json) AND json_type(m.parts_json) = 'array' THEN NOT EXISTS (
+          SELECT 1 FROM json_each(m.parts_json) p
+          WHERE (json_extract(p.value, '$.type') = 'text'
+              AND trim(coalesce(json_extract(p.value, '$.text'), ''), ' ' || char(9, 10, 11, 12, 13)) <> '')
+            OR json_extract(p.value, '$.type') IN ('attachment', 'mcp_app', 'restart_proposal', 'reply_options', 'failure')
+        ) ELSE 0 END
+    )`;
+
 export interface WebStorageMigration {
   readonly version: number;
   readonly name: string;
@@ -525,6 +546,24 @@ export const WEB_STORAGE_MIGRATIONS: readonly WebStorageMigration[] = Object.fre
       CREATE TABLE IF NOT EXISTS console_time_devices ${CONSOLE_TIME_DEVICES_SHAPE};
       CREATE TABLE IF NOT EXISTS console_time_device_minutes ${CONSOLE_TIME_DEVICE_MINUTES_SHAPE};`);
   } },
+  // The Inbox reads logical notifications from the push outbox's event table,
+  // which now records every eligible event whether or not a device subscribed.
+  // Delivery rows stay the only push state; these columns are Inbox-only.
+  { version: 52, name: "notification-inbox", up: ({ database }) => {
+    addColumn(database, "push_events", "thread_revision", "INTEGER");
+    addColumn(database, "push_events", "preview", "TEXT");
+    addColumn(database, "push_events", "inbox_hidden", "INTEGER NOT NULL DEFAULT 0 CHECK (inbox_hidden IN (0,1))");
+    addColumn(database, "push_events", "question_index", "INTEGER");
+    database.exec("CREATE INDEX IF NOT EXISTS push_events_by_created ON push_events(created_at, id)");
+    database.exec(`CREATE INDEX IF NOT EXISTS process_job_wake_deliveries_held ON process_job_wake_deliveries(turn_id)
+      WHERE state = 'accepted' AND turn_id IS NOT NULL`);
+    // A process-job wake reply that a host-certified wake later settled as
+    // silent was already repaired in the transcript and its push suppressed.
+    // Hide exactly those: a verified wake association whose stored answer has
+    // no visible reply content. Delivery suppression alone is not evidence --
+    // a foreground acknowledgement suppresses visible replies too.
+    database.exec(HIDE_VERIFIED_SILENT_WAKE_REPLIES_SQL);
+  } },
 ] satisfies WebStorageMigration[]).map((step) => Object.freeze(step)));
 
 export const WEB_STORAGE_SCHEMA_VERSION = WEB_STORAGE_MIGRATIONS.at(-1)!.version;
@@ -591,6 +630,7 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       attachments: ["origin"],
       monitor_wake_deliveries: ["projection_json", "thread_id", "payload_sha256"],
       notification_deliveries: ["message_id", "job_id", "run_id"],
+      push_events: ["thread_revision", "preview", "inbox_hidden", "question_index"],
       agent_run_overrides: ["source_id", "model", "effort", "context_1m", "updated_at"],
       restart_operations: ["id", "source_id", "generation", "operation_id", "requested_at", "deadline", "stage", "outcome", "reason", "uncertain", "approximate_running_turns", "kind", "parent_operation_id"],
       restart_proposal_bindings: ["message_id", "part_id", "thread_id", "source_id", "generation", "operation_id"],
@@ -713,6 +753,8 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       ["cron_run_messages_by_order", ["source_id", "job_id", "ordered_at", "sequence", "run_id"]],
       ["monitor_wake_deliveries_by_thread", ["thread_id", "created_at"]],
       ["notification_deliveries_by_thread", ["thread_id"]],
+      ["push_events_by_created", ["created_at", "id"]],
+      ["process_job_wake_deliveries_held", ["turn_id"]],
       ...THREAD_READ_INDEXES,
       ["cron_reply_operations_one_pending_run", ["source_id", "job_id", "run_id"]],
       ["thread_tags_by_tag", ["tag_id", "thread_id"]],
@@ -729,6 +771,11 @@ export function validateWebStorageShape(database: DatabaseSync): void {
       .get() as { sql: string } | undefined;
     if (!/\bUNIQUE\s+INDEX\b/iu.test(bindingIndex?.sql ?? "") || !/\bWHERE\s+project_id\s+IS\s+NOT\s+NULL\b/iu.test(bindingIndex?.sql ?? "")) {
       throw new Error("Invalid external conversation binding fence.");
+    }
+    const heldWakeIndex = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'process_job_wake_deliveries_held'")
+      .get() as { sql: string } | undefined;
+    if (!/\bWHERE\s+state\s*=\s*'accepted'\s+AND\s+turn_id\s+IS\s+NOT\s+NULL\s*$/iu.test(heldWakeIndex?.sql ?? "")) {
+      throw new Error("Invalid held wake index.");
     }
     const restartIndex = database.prepare("SELECT sql FROM sqlite_master WHERE name = 'restart_operations_one_active_source'")
       .get() as { sql: string } | undefined;

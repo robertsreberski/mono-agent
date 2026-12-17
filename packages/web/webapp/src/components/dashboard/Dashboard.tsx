@@ -11,6 +11,8 @@ import { ProjectsSection } from "./ProjectsSection";
 import { RecentSection } from "./RecentSection";
 import { RunningSection } from "./RunningSection";
 import { ProjectPage } from "../project/ProjectPage";
+import { InboxPage } from "../inbox/Inbox";
+import { useInboxSurface } from "../inbox/inbox-surface";
 import { flattenCatalogModels } from "../route-label";
 
 /**
@@ -60,6 +62,7 @@ export function Dashboard({
   const [query, setQuery] = useState("");
   const chats = navigationDestination === "chats";
   const [expandedAgentIds, setExpandedAgentIds] = useState<ReadonlySet<string>>(new Set());
+  const inboxSurface = useInboxSurface();
 
   // Searching goes to the server, which reads every conversation of this agent
   // rather than only the page the list has loaded.
@@ -148,9 +151,15 @@ export function Dashboard({
     );
   }
 
+  // The Inbox takes the same slot, so a conversation opened from it sits
+  // beside it on a desktop and is pushed over it on a phone.
+  if (inboxSurface.open) {
+    return <InboxPage onClose={inboxSurface.close} onNavigate={onNavigate} highlightSelected={highlightSelected} />;
+  }
+
   return (
     <div className="dashboard">
-      <DashboardHeader onNavigate={onNavigate} settingsOpen={settingsOpen} />
+      <DashboardHeader onNavigate={onNavigate} settingsOpen={settingsOpen} inboxOpen={inboxSurface.open} onOpenInbox={inboxSurface.openInbox} />
       <AgentStrip runningCounts={runningCounts} />
       <DashboardSearch
         value={query}

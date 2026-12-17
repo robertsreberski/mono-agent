@@ -103,6 +103,9 @@ import {
   type WebEvent,
   type WebEventType,
   type WebEventPayloadMap,
+  type WebInboxIndexPage,
+  type WebInboxItem,
+  type WebInboxPage,
   type WebBrowserStatus,
   type WebLiveInputReceipt,
   type WebSubmissionReceipt,
@@ -164,7 +167,7 @@ import {
   type WebPushDnsResolver,
   type WebPushSend,
 } from "./push.js";
-import { formatNotification } from "./notification-format.js";
+import { formatInboxPreview, formatNotification } from "./notification-format.js";
 import { acquireWebStateLease, prepareWebStatePaths, type WebStateLease, type WebStatePathOptions } from "./state-paths.js";
 import {
   cronChannelReadOnlyError,
@@ -203,6 +206,9 @@ const TOOL_PAYLOAD_GC_BODIES_PER_TICK = 512;
 /** At most one "deletion deferred by WAL size" warning per hour. */
 const TOOL_PAYLOAD_GC_SKIP_LOG_INTERVAL_MS = 60 * 60 * 1_000;
 const INFO_TIMEOUT_MS = 2_500;
+/** One `inbox.changed` hint per burst of notification writes. */
+const INBOX_CHANGED_COALESCE_MS = 100;
+const ANSWERED_ASK_MEMORY = 500;
 /** Only bound a human steer after its target turn has settled. */
 export const SETTLED_TURN_LIVE_INPUT_GRACE_MS = 60_000;
 /**
@@ -754,6 +760,9 @@ export class WebService {
     batches: 0, scanned: 0, rewritten: 0, skipped: 0, failures: 0, lowSpaceLogged: false, lastFailureLogAt: -Infinity, lastSkipLogAt: -Infinity,
   };
   private toolPayloadGcTimer: ReturnType<typeof setTimeout> | undefined;
+  private inboxChangedTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Interactions this service saw answered, so a late poll cannot re-record them. */
+  private readonly answeredAsks = new Set<string>();
   private toolPayloadGcWalSkips = 0;
   private toolPayloadGcWalSkipLogAt = Number.NEGATIVE_INFINITY;
   private refreshPromise: Promise<void> | undefined;
@@ -780,6 +789,7 @@ export class WebService {
     store.branchWaiting = id => this.waitingBranches(id);
     store.onBranchChanged = id => this.emitStoredThread(id, ["thread.changed", "threads.changed"]);
     store.onConversationMarker = ({ threadId, messageId, updatedAt }) => this.emit("message.changed", threadId, { messageId, updatedAt });
+    store.onInboxChange = () => this.scheduleInboxChanged();
     this.lease = lease;
     this.options = options;
     this.knownSecrets = knownSecrets;
@@ -1962,8 +1972,9 @@ export class WebService {
       this.store.cronConversationIdForThread(thread.id) ?? `web:${thread.id}`,
       AbortSignal.timeout(INFO_TIMEOUT_MS),
     );
-    if (!this.stopped && snapshot !== undefined && isFuturePendingAsk(snapshot, this.currentDate())) {
-      this.enqueueAskPush(thread.id, snapshot);
+    if (!this.stopped && snapshot !== undefined && isFuturePendingAsk(snapshot, this.currentDate())
+      && this.enqueueAskPush(thread.id, snapshot)) {
+      this.emitStoredThread(thread.id, ["thread.changed", "threads.changed"]);
     }
     return snapshot;
   }
@@ -1993,8 +2004,13 @@ export class WebService {
     const result = await connection.client.submitAsk(conversationId, interactionId, answers);
     if (result.accepted) {
       this.store.staleWebPushEvent(`ask:${interactionId}`, "answered");
-      // An accepted partial answer is still waiting for the remaining answers.
+      // An accepted partial answer is still waiting for the remaining answers:
+      // the Inbox row now names the question that is.
+      if (result.snapshot?.status === "pending" && result.snapshot.interactionId === interactionId) {
+        this.enqueueAskPush(thread.id, result.snapshot);
+      }
       if (result.snapshot?.status !== "pending") {
+        this.noteAskAnswered(interactionId);
         const watch = turnId === undefined ? undefined : this.askWatches.get(turnId);
         if (watch !== undefined) watch.answeredInteractionId = interactionId;
         const waiting = this.awaitingInput.get(thread.id);
@@ -3820,6 +3836,7 @@ export class WebService {
     if (this.wakeTimer !== undefined) clearInterval(this.wakeTimer);
     if (this.toolPayloadBackfillTimer !== undefined) clearTimeout(this.toolPayloadBackfillTimer);
     if (this.toolPayloadGcTimer !== undefined) clearTimeout(this.toolPayloadGcTimer);
+    if (this.inboxChangedTimer !== undefined) clearTimeout(this.inboxChangedTimer);
     const pendingRefresh = this.refreshPromise;
     const pendingPurge = this.purgePromise;
     this.refreshController?.abort(new Error("Web service is stopping."));
@@ -5855,6 +5872,47 @@ export class WebService {
     this.emit("message.delta", threadId, shaped);
   }
 
+  /**
+   * Coalesce Inbox invalidations into one content-free hint. Store writers call
+   * this inside their transaction, so the hint is sent only after they commit.
+   */
+  private scheduleInboxChanged(): void {
+    if (this.stopped || this.inboxChangedTimer !== undefined) return;
+    this.inboxChangedTimer = setTimeout(() => {
+      this.inboxChangedTimer = undefined;
+      this.emit("inbox.changed");
+    }, INBOX_CHANGED_COALESCE_MS);
+    this.inboxChangedTimer.unref?.();
+  }
+
+  /**
+   * The Inbox: logical notifications across every discovered agent, newest
+   * first. A question row says it is awaiting an answer only while this
+   * service holds that exact interaction as the conversation's pending
+   * question; after a restart it stays quiet until the question is seen again.
+   */
+  inbox(input: { readonly limit?: number; readonly before?: string } = {}): WebInboxPage {
+    const page = this.store.listInbox(input);
+    const now = this.currentDate().getTime();
+    return {
+      items: page.items.map(({ interactionId, ...item }): WebInboxItem => {
+        if (interactionId === undefined) return item;
+        const waiting = this.awaitingInput.get(item.threadId);
+        const thread = waiting?.interactionId === interactionId ? this.store.getThread(item.threadId) : undefined;
+        const pending = waiting !== undefined && thread !== undefined
+          && thread.runState.status === "running" && thread.runState.id === waiting.turnId
+          && (waiting.expiresAt === null || waiting.expiresAt > now);
+        return pending ? { ...item, awaitingAnswer: true } : item;
+      }),
+      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    };
+  }
+
+  /** Lean unread metadata for the same rows as {@link inbox}. */
+  inboxIndex(input: { readonly limit?: number; readonly before?: string } = {}): WebInboxIndexPage {
+    return this.store.listInboxIndex(input);
+  }
+
   private emit<K extends WebEventType>(type: K, threadId?: string, payload?: WebEventPayloadMap[K]): void {
     if (this.stopped) return;
     const event = this.createEvent(type, threadId, payload);
@@ -5910,6 +5968,7 @@ export class WebService {
     if (this.awaitingInput.get(threadId) !== waiting) return;
     if (waiting.timer !== undefined) clearTimeout(waiting.timer);
     this.awaitingInput.delete(threadId);
+    this.scheduleInboxChanged();
     if (emit) this.emitStoredThread(threadId, ["thread.changed", "threads.changed"]);
   }
 
@@ -5925,6 +5984,7 @@ export class WebService {
       expiresAt: snapshot.expiresAt === null ? null : Date.parse(snapshot.expiresAt),
     };
     this.awaitingInput.set(threadId, waiting);
+    this.scheduleInboxChanged();
     const expire = () => {
       if (this.awaitingInput.get(threadId) !== waiting || waiting.expiresAt === null) return;
       const remaining = waiting.expiresAt - this.currentDate().getTime();
@@ -5974,8 +6034,10 @@ export class WebService {
             if (isFuturePendingAsk(snapshot, this.currentDate())) {
               if (this.stopped || signal.aborted || this.store.activeTurn(threadId)?.id !== turnId) return;
               if (this.askWatches.get(turnId)?.answeredInteractionId === snapshot.interactionId) return;
-              this.setAwaitingInput(threadId, turnId, toolCallId, snapshot);
+              // Record first: a new question advances the revision, and the
+              // summary `setAwaitingInput` emits then carries it.
               this.enqueueAskPush(threadId, snapshot);
+              this.setAwaitingInput(threadId, turnId, toolCallId, snapshot);
             }
             return;
           }
@@ -5992,32 +6054,53 @@ export class WebService {
     }
   }
 
-  private enqueueAskPush(threadId: string, snapshot: ChannelAskSnapshot): void {
+  /**
+   * Record (or refresh) the Inbox row for a pending AskUser snapshot and push
+   * it once. Returns whether this observation recorded a NEW question, which
+   * advanced the conversation revision and so owes subscribers a summary.
+   * A poll that answers with an interaction this service already saw answered
+   * is stale and records nothing.
+   */
+  private enqueueAskPush(threadId: string, snapshot: ChannelAskSnapshot): boolean {
     const question = snapshot.questions[snapshot.activeQuestionIndex];
-    if (this.stopped || question === undefined || !isFuturePendingAsk(snapshot, this.currentDate())) return;
+    if (this.stopped || question === undefined || snapshot.status !== "pending"
+      || !isFuturePendingAsk(snapshot, this.currentDate()) || this.answeredAsks.has(snapshot.interactionId)) return false;
     const thread = this.store.getThread(threadId);
-    if (thread === undefined) return;
-    const notification = formatNotification({
+    if (thread === undefined) return false;
+    const notificationInput = {
       kind: "input.required",
       ...this.store.notificationContext(thread),
       question: question.question,
       header: question.header,
       questionIndex: snapshot.activeQuestionIndex,
       questionCount: snapshot.questions.length,
-    });
-    if (notification === undefined) return;
-    const event = this.store.enqueueWebPushEvent({
-      logicalKey: `ask:${snapshot.interactionId}`,
-      kind: "input.required",
+    } as const;
+    const notification = formatNotification(notificationInput);
+    if (notification === undefined) return false;
+    const { event, recorded } = this.store.recordAskNotification({
+      interactionId: snapshot.interactionId,
       threadId,
       sourceId: thread.sourceId,
       ...notification,
+      preview: formatInboxPreview(notificationInput) ?? notification.body,
+      questionIndex: snapshot.activeQuestionIndex,
       // Push delivery remains bounded even when the underlying AskUser wait is
       // unbounded. Expiring this notification does not expire the interaction.
       expiresAt: snapshot.expiresAt
         ?? new Date(this.currentDate().getTime() + ASK_PUSH_DELIVERY_TTL_MS).toISOString(),
     });
     if (event !== undefined) this.announcePushEvent(event.logicalKey);
+    return recorded;
+  }
+
+  private noteAskAnswered(interactionId: string): void {
+    this.answeredAsks.delete(interactionId);
+    this.answeredAsks.add(interactionId);
+    while (this.answeredAsks.size > ANSWERED_ASK_MEMORY) {
+      const oldest = this.answeredAsks.values().next().value;
+      if (oldest === undefined) break;
+      this.answeredAsks.delete(oldest);
+    }
   }
 
   private async pushEventStillRelevant(

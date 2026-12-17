@@ -1103,6 +1103,81 @@ export interface WebActiveThreads {
   readonly runningCounts: Readonly<Record<string, number>>;
 }
 
+/** Default and maximum page sizes for `GET /api/v1/inbox`. */
+export const WEB_INBOX_PAGE_LIMIT = 30;
+export const WEB_INBOX_MAX_PAGE_LIMIT = 100;
+
+/**
+ * What an Inbox row is about. Derived from the logical notification, never
+ * from a delivery attempt: `reply` is a finished response (including a web
+ * automation's result), `question` is a blocking AskUser request, and
+ * `failure`/`interruption` are runs that stopped without finishing.
+ */
+export type WebInboxItemKind = "reply" | "question" | "failure" | "interruption";
+
+/**
+ * One logical notification, recorded whether or not any device was subscribed
+ * to Web Push. Carries only what a console row draws: no delivery state,
+ * subscription, acknowledgement token or raw message content.
+ */
+export interface WebInboxItem {
+  /** Stable identity of the logical notification. */
+  readonly id: string;
+  readonly kind: WebInboxItemKind;
+  readonly threadId: string;
+  readonly sourceId: string;
+  /** The conversation's current title. */
+  readonly title: string;
+  /** Redacted plain-text preview, bounded like a push body. */
+  readonly preview: string;
+  readonly createdAt: string;
+  /**
+   * The conversation revision this notification was recorded at. A device
+   * that has looked at the conversation at or past it has seen this item.
+   * Absent for rows recorded before the Inbox existed.
+   */
+  readonly revision?: number;
+  /** The conversation now lives on the archive shelf. */
+  readonly archived?: true;
+  /** Web automation that produced the conversation. */
+  readonly automation?: WebThreadNotificationTriggerKind;
+  /** A reply that closes with a question or offers quick replies. */
+  readonly invitesReply?: true;
+  /** This question is still waiting for an answer right now. */
+  readonly awaitingAnswer?: true;
+  /** The agent explicitly marked the conversation read at or past this item. */
+  readonly markedRead?: true;
+}
+
+/** Default and maximum page sizes for `GET /api/v1/inbox/index`. */
+export const WEB_INBOX_INDEX_PAGE_LIMIT = 300;
+export const WEB_INBOX_INDEX_MAX_PAGE_LIMIT = 500;
+
+/**
+ * What a device needs to decide whether an Inbox row is unread, without its
+ * content: the same rows, order and filters as {@link WebInboxPage}.
+ */
+export interface WebInboxIndexEntry {
+  readonly id: string;
+  readonly threadId: string;
+  readonly createdAt: string;
+  readonly revision?: number;
+  readonly markedRead?: true;
+}
+
+export interface WebInboxIndexPage {
+  readonly entries: readonly WebInboxIndexEntry[];
+  /** Opaque cursor for the next older page. */
+  readonly nextCursor?: string;
+}
+
+/** Newest first, `createdAt DESC, id DESC`, within the 30-day notification horizon. */
+export interface WebInboxPage {
+  readonly items: readonly WebInboxItem[];
+  /** Opaque cursor for the next older page. */
+  readonly nextCursor?: string;
+}
+
 export interface WebMessagePage {
   readonly messages: readonly WebMessage[];
   readonly nextCursor?: string;
@@ -1382,6 +1457,7 @@ export type WebEventType =
   | "turn.changed"
   | "attachment.changed"
   | "push.pending"
+  | "inbox.changed"
   | "browser.changed";
 
 /** One console conversation's tab group in shared Chrome, as the browser relay sees it. */
@@ -1789,6 +1865,8 @@ export interface WebEventPayloadMap {
   readonly "turn.changed": { readonly turn: WebRunState };
   readonly "attachment.changed": { readonly attachment: WebAttachment } | { readonly attachmentId: string; readonly removed: true };
   readonly "push.pending": { readonly eventId: string; readonly threadId: string; readonly ackToken: string };
+  /** Invalidation hint: re-read the first Inbox page. Carries no item content. */
+  readonly "inbox.changed": undefined;
   readonly "browser.changed": WebBrowserStatus;
 }
 

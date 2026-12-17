@@ -115,6 +115,11 @@ export type ThreadSearchHit = Omit<Wire.WebThreadSearchHit, "thread"> & { readon
 export type ThreadSearchPage = Omit<Wire.WebThreadSearchPage, "hits"> & { readonly hits: readonly ThreadSearchHit[] };
 export type MessagePage = Omit<Wire.WebMessagePage, "messages"> & { readonly messages: readonly WebMessage[] };
 export type CronRunPage = Omit<Wire.WebCronRunPage, "messages"> & { readonly messages?: readonly WebMessage[] };
+export type InboxItem = Wire.WebInboxItem;
+export type InboxItemKind = Wire.WebInboxItemKind;
+export type InboxPage = Wire.WebInboxPage;
+export type InboxIndexEntry = Wire.WebInboxIndexEntry;
+export type InboxIndexPage = Wire.WebInboxIndexPage;
 export type ActiveThreads = Omit<Wire.WebActiveThreads, "threads"> & { readonly threads: readonly ThreadSummary[] };
 export type Bootstrap = Omit<Wire.WebBootstrap, "threads" | "activeThreads"> & {
   readonly threads: readonly ThreadSummary[];

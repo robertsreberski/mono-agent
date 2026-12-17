@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatNotification } from "../notification-format.js";
+import { formatInboxPreview, formatNotification } from "../notification-format.js";
 import { MAX_NOTIFICATION_QUESTION_SCAN_LENGTH } from "../push-preview.js";
 
 const context = { threadTitle: "Quarterly budget review", agentLabel: "Atlas", multipleAgents: true };
@@ -129,5 +129,42 @@ describe("conversation notification formatting", () => {
     expect(formatNotification({ kind: "test" })).toEqual({
       title: "Notifications are on", body: "You'll be notified when an agent replies or needs your input.",
     });
+  });
+});
+
+describe("Inbox preview formatting", () => {
+  it("drops the agent label, automation prefix and any pending-action wording", () => {
+    expect(formatInboxPreview({ ...context, kind: "response.ready", text: "The draft is ready." })).toBe("The draft is ready.");
+    expect(formatInboxPreview({ ...context, kind: "response.ready", triggerKind: "cron", text: "Three fictional items." }))
+      .toBe("Three fictional items.");
+    expect(formatInboxPreview({ ...context, kind: "response.ready", text: "Draft saved.\n\nWho should review it?" }))
+      .toBe("Asks: Who should review it?");
+    expect(formatInboxPreview({ ...context, kind: "input.required", question: "Use the early ferry?", header: "Ferry", questionIndex: 1, questionCount: 2 }))
+      .toBe("Use the early ferry? (2 of 2)");
+    expect(formatInboxPreview({ ...context, kind: "input.required", question: " ", header: "", questionIndex: 0, questionCount: 1 }))
+      .toBe("Open the conversation to see the question.");
+    expect(formatInboxPreview({ ...context, kind: "run.failed", error: "token=secret-value broke" })).toBe("Run stopped with an error: token=[redacted] broke");
+    expect(formatInboxPreview({ kind: "run.cancelled" })).toBeUndefined();
+  });
+});
+
+describe("table-aware credential redaction outside replies", () => {
+  const leaks = (value: string | undefined) => expect(value ?? "").not.toMatch(/fictional-(?:value|cell|header|title)/u);
+  it.each([
+    "| Password: | fictional-value |",
+    "|Password:|fictional-value|",
+    "| password | fictional-cell |",
+    "| API key = | fictional-value | next |",
+  ])("masks the value cell in a question, header, title and failure: %s", (row) => {
+    leaks(formatNotification({ ...context, kind: "input.required", question: `Confirm this?\n${row}`, header: "", questionIndex: 0, questionCount: 1 })?.body);
+    leaks(formatInboxPreview({ ...context, kind: "input.required", question: row, header: "", questionIndex: 0, questionCount: 1 }));
+    leaks(formatInboxPreview({ ...context, kind: "input.required", question: " ", header: row.replace("fictional-value", "fictional-header"), questionIndex: 0, questionCount: 1 }));
+    leaks(formatNotification({ ...context, threadTitle: row.replace("fictional-value", "fictional-title"), kind: "run.failed" })?.title);
+    leaks(formatInboxPreview({ ...context, kind: "run.failed", error: row }));
+    leaks(formatInboxPreview({ ...context, kind: "response.ready", text: `Done.\n\n${row}` }));
+  });
+  it("keeps ordinary table text", () => {
+    expect(formatInboxPreview({ ...context, kind: "input.required", question: "| Day | Ferry |", header: "", questionIndex: 0, questionCount: 1 }))
+      .toBe("| Day | Ferry |");
   });
 });

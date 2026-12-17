@@ -123,6 +123,8 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/threads", "NoBody", "ApiThreadPage", [200], "host", { queryType: "ApiThreadsQuery" }),
   route("GET", "/threads/search", "NoBody", "ApiSearch", [200], "host", { queryType: "ApiSearchQuery" }),
   route("GET", "/threads/active", "NoBody", "ApiActiveThreads"),
+  route("GET", "/inbox/index", "NoBody", "ApiInboxIndex", [200], "host", { queryType: "ApiInboxQuery" }),
+  route("GET", "/inbox", "NoBody", "ApiInbox", [200], "host", { queryType: "ApiInboxQuery" }),
   route("GET", "/threads/:threadId/messages/:messageId/tool-calls/:toolCallId", "NoBody", "ApiToolCall"),
   route("POST", "/threads/:threadId/messages/:messageId/parts/:partId/restart", "ApiEmpty", "ApiRestart", [200], "exact"),
   route("GET", "/threads/:threadId/messages/:messageId", "NoBody", "ApiMessage", [200], "host", { queryType: "ApiFullQuery" }),

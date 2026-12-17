@@ -1339,8 +1339,69 @@ while the inline marker is loaded; other channels still show the completed
 `↪️ Steered: “<safe preview>”` tool row with result `Consumed by current run`,
 which carries only a one-line, redacted, 40-code-point preview.
 
-**Settings → This browser → Notifications** and the Dashboard bell explicitly
-enable standards-based Web Push on this device. Permission and
+**Inbox.** The Dashboard bell opens the Inbox in the Dashboard's own slot:
+the desktop left column beside the open conversation, or the phone's entrance
+screen with conversations pushed over it and popped back to it by Back. It
+lists, newest first across every discovered agent, the same logical
+notifications push would send — replies (including cron and webhook `web:new`
+results), blocking `AskUser` questions, and failed or interrupted runs —
+whether or not any device ever turned push on. Tests, cancellations, retries
+and silent wake replies never appear, and one logical notification is one row
+however many devices it was pushed to. A row shows the agent, the
+conversation's current title, its age, what it is in words and the same
+redacted, bounded preview push uses, without the agent prefix. A question says
+**Needs your answer** only while the service holds that exact interaction as
+the conversation's pending question; once answered, expired or interrupted it
+is just a **Question**; a partly answered form previews the question still
+waiting, and a stale poll never moves it back. A new question advances its
+conversation's revision once (repeats never do), so neither an earlier look at
+the running conversation nor an earlier agent read watermark counts as having
+seen it. Rows come from `GET /api/v1/inbox` in keyset pages of 30 (at most 100)
+within the outbox's 30-day horizon, hide conversations that were deleted or
+whose agent discovery no longer reports, and carry no delivery state,
+subscription, token or raw content. Titles and previews are the server's
+redacted, bounded text — credential labels in Markdown table rows mask the
+neighbouring cell in every preview, title and stored legacy row — and the
+Inbox never substitutes a raw conversation title.
+
+**Show older** pages through all 30 days. At most 300 rows are drawn at once:
+paging past that drops the newest pages and offers **Back to newest**. A
+content-free `inbox.changed` event, every stream `ready`, agent or deletion
+changes, and a summary showing that a drawn conversation changed title or
+archive shelf, or that a drawn or counted conversation's agent read watermark
+moved, re-read exactly the drawn window, so a burst cannot leave a hole, a
+deleted conversation cannot linger in older pages, and an older page that
+answers after a refresh is dropped. Other summaries, including a streaming
+conversation's, cost no request; the Inbox keeps only a short title
+fingerprint per drawn conversation, never the title.
+
+Unread is counted over every page, not only the drawn rows. `GET
+/api/v1/inbox/index` returns the same rows with only id, conversation,
+position, recorded revision and agent watermark, newest first in pages of 300
+(at most 500); a refresh reads it until it reaches this device's read-through
+position, at most three pages. Beyond that the count is shown as a floor
+(`12+`, or `99+`). **Unread** names unread rows outside the drawn window, and
+**Mark all read** stays available while any may exist; once it reads past the
+index's oldest row, the floor clears at once.
+
+Read state follows the sidebar's device-local convention and is never sent to
+the server: it is shared by the origin's tabs, kept in `localStorage`
+(`mono-agent.web.inbox-read`) and cleared with site data. Opening the Inbox
+reads nothing. A row is read when it is opened from the Inbox, when its
+conversation was on screen at or past the revision the row was recorded at,
+when the agent's `MarkConversationRead` watermark covers it, or by **Mark all
+read**, which reads through the newest row this device was told about so an
+arrival during the click stays unread. A device's first Inbox load counts what
+is already there as read. Once every row after the read-through position is
+known, the position moves over the oldest run of read rows, so later counts
+only look past the oldest unread row. Arrow keys, Home and End move between
+rows, and Escape closes the Inbox and returns focus to the bell. The Inbox
+footer shows this device's push state with an explicit **Turn on**/**Turn
+off**/**Reconnect** control and a link to Settings; opening the Inbox never
+asks for permission.
+
+**Settings → This browser → Notifications** and the Inbox's push control
+explicitly enable standards-based Web Push on this device. Permission and
 subscription creation happen only after that click; the server keeps one
 owner-private VAPID identity, subscription secrets, and a durable SQLite
 outbox. Replies, cron/webhook `web:new` results, blocking `AskUser` questions,
@@ -1373,7 +1434,7 @@ standard, the encrypted request is relayed by the push service selected by the
 browser vendor. The server validates and re-resolves public push endpoints,
 pins each HTTPS request to a validated address, never follows redirects, and
 never returns or logs endpoint/key material. On iPhone and iPad, use the HTTPS
-installed-PWA form (Add to Home Screen) before enabling the bell.
+installed-PWA form (Add to Home Screen) before turning push on.
 
 The browser stores only the opaque server subscription id and a one-way
 endpoint digest. A service-worker rotation atomically swaps the old server row
@@ -2148,6 +2209,28 @@ Registry validation runs before bootstrap writes, and schema postconditions run
 before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
+
+### Notification Inbox (schema 52)
+
+Migration 52 adds four Inbox-only columns to the push outbox's `push_events`
+(`thread_revision`, `preview`, `inbox_hidden` defaulting to `0`, and
+`question_index`, the AskUser question the preview names) and a
+`(created_at, id)` index. Process-job wake replies that a completed wake receipt already settled
+as silent — a verified wake association whose stored answer has no visible
+reply content — are hidden; delivery suppression alone, which a foreground
+acknowledgement also causes, hides nothing. Completing a wake receipt,
+normalizing its transcript and repairing its push and Inbox row now commit in
+one transaction. Every eligible logical notification is now
+recorded there even when no subscription is active; delivery rows are still
+created only for subscriptions active at that moment, so enabling push later
+never delivers older events. Rows recorded before the upgrade list with their
+push body as the preview and without a revision; a body an earlier formatter
+masked (`[redacted]`) lists neutral text instead, since that mask could stop
+short of the value. The silent-reply repair reads completed wake receipts once
+and finds each event by its unique key, and held receipts are read through a
+partial `process_job_wake_deliveries_held` index once per Inbox page. The existing 30-day purge
+bounds both. Older binaries refuse schema 52; restore a compatible backup of
+the stopped state directory to roll back.
 
 ### Console time (schema 51)
 
