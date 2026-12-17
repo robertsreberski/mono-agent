@@ -1598,3 +1598,106 @@ it("keeps the earlier list without the switch on an agent that doesn't offer it,
   expect(within(dialog).getByText("Google handles its Antigravity turns")).toBeVisible();
   expect(within(dialog).getByRole("combobox", { name: "Effort" })).toBeDisabled();
 });
+
+// ---- Round 2: model-pool transitions and transient forms ----
+/** Adds a native model choice through the compact editor, by the catalog model's name; its alias is suggested. */
+const addNativeChoice = async (model: RegExp) => {
+  const { section } = modelChoices();
+  await userEvent.click(section.getByRole("button", { name: "Add model choice" }));
+  const add = await screen.findByRole("dialog", { name: "Add model choice" });
+  await userEvent.click(within(add).getByRole("button", { name: "Model" }));
+  await userEvent.click(await screen.findByRole("option", { name: model }));
+  await waitFor(() => expect(within(add).getByRole("button", { name: "Add" })).toBeEnabled());
+  await userEvent.click(within(add).getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+};
+
+it("brings back a profile's own native restrictions in the same draft when its first native choice is added, never another's and never sharing", async () => {
+  const keeper = { handle: handle(51), cells: { name: "keeper", description: "Keeps a fictional reading list.", prompt: prompt(200), allowedTools: ["Read"], disallowedTools: ["WebFetch"],
+    mcpServers: ["harbor-docs"], maxTurns: 9 } };
+  const plainOne = { handle: handle(52), cells: { name: "plain", description: "Reads fictional notes.", prompt: prompt(210) } };
+  mock(allFixture({ "subagents.definitions": v([keeper, plainOne]), "subagents.models": v([hydrogenRow]), "subagents.definitions.defaults.allowedTools": v(["Read", "Write"]) }));
+  const seen = reviewingAll();
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  let dialog = await openProfile("keeper");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Include Antigravity models" }));
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Default model" }), { target: { value: "hydrogen" } });
+  // No native model yet: its native settings can't apply, so they are set aside, not dropped.
+  expect(within(dialog).queryByRole("radiogroup", { name: "Tools source" })).toBeNull();
+  await done(dialog);
+  await addNativeChoice(/Atlas Mini/u);
+  // Before Review and without reopening: its own tools, blocks, servers and turns are back, so nothing widens to the shared Write.
+  const rows = await reviewedRows(seen);
+  expect(rows.find((entry) => entry.handle === handle(51))!.cells).toEqual({ model: "@choices", modelChoices: "@all", defaultModel: "hydrogen", shareWithAntigravity: true });
+  expect(rows.find((entry) => entry.handle === handle(52))!.cells).toEqual({});
+  fireEvent.click(within(screen.getByRole("dialog", { name: /^Review/u })).getByRole("button", { name: /Back|Close|Cancel/u }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Review/u })).toBeNull());
+  dialog = await openProfile("keeper");
+  expect(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" })).toBeChecked();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(9);
+  // Another profile never receives them.
+  await done(dialog);
+  dialog = await openProfile("plain");
+  expect(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Shared (2)" })).toBeChecked();
+});
+
+it("keeps the last native choice of an every-model role with an Antigravity default and its own native settings, saying why, and lets other choices go", async () => {
+  const split = { handle: handle(53), cells: { name: "split", description: "Splits fictional work.", prompt: prompt(220), model: "@choices", modelChoices: "@all", defaultModel: "hydrogen",
+    shareWithAntigravity: true, allowedTools: ["Read"], maxTurns: 7 } };
+  const models = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow, { handle: handle(94), cells: { name: "example", model: "@antigravity-cli", antigravityModel: "example-model-1" } },
+    { handle: handle(95), cells: { name: "quill", model: "harbor:deep" } }]);
+  mock(allFixture({ "subagents.definitions": v([split]), "subagents.models": models }));
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  const { section } = modelChoices();
+  // Two native choices: either can go; Antigravity ones other than its default too.
+  expect(section.getByRole("button", { name: "Remove fable" })).toBeEnabled();
+  expect(section.getByRole("button", { name: "Remove quill" })).toBeEnabled();
+  expect(section.getByRole("button", { name: "Remove example" })).toBeEnabled();
+  expect(section.getByRole("button", { name: "Remove hydrogen" })).toBeDisabled();
+  await userEvent.click(section.getByRole("button", { name: "Remove quill" }));
+  // The last native one keeps its own tools and turn limit meaningful: it stays, and says why.
+  const remove = section.getByRole("button", { name: "Remove fable" });
+  expect(remove).toBeDisabled();
+  expect(remove).toHaveAttribute("title", "Used by split’s native settings. Change those first.");
+  expect(remove.closest("li")).toHaveTextContent("Used by split’s native settings");
+  expect(remove.closest("li")).not.toHaveTextContent("Offered to split");
+  remove.closest("li")!.scrollIntoView({ block: "center" });
+  await shot("all-last-native", 1440);
+  await userEvent.click(section.getByRole("button", { name: "Model for fable" }));
+  expect(sourceOption("Antigravity")).toHaveAttribute("aria-disabled", "true");
+  await closePicker(section.getByRole("button", { name: "Model for fable" }));
+  await userEvent.click(section.getByRole("button", { name: "Remove example" }));
+  // Once it inherits native settings, the last native choice can go too.
+  const dialog = await openProfile("split");
+  await userEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: /^Shared|Read-only set/u }));
+  fireEvent.change(within(dialog).getByLabelText("Model turns"), { target: { value: "" } });
+  await done(dialog);
+  expect(modelChoices().section.getByRole("button", { name: "Remove fable" })).toBeEnabled();
+});
+
+it("brings back a narrowed list after switching back to all models with no other change, across reopening, and forgets it on discard", async () => {
+  mock(allFixture());
+  await open(1440, 1500);
+  let dialog = await openProfile("broad");
+  await userEvent.click(allSwitch(dialog));
+  await userEvent.click(pick(dialog, "sprint"));
+  expect(ticked(dialog)).toEqual(["fable"]);
+  await userEvent.click(allSwitch(dialog));
+  await done(dialog);
+  // Back to exactly what is saved: nothing to review.
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  dialog = await openProfile("broad");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["fable"]);
+  await done(dialog);
+  // Discarding the draft forgets it: off again offers what it may use now.
+  fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull());
+  dialog = await openProfile("broad");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["fable", "sprint"]);
+});

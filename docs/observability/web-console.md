@@ -114,10 +114,16 @@ list is always exactly those models, even when it ticks all of today's. A
 default a list can't hold, such as a specific model, is named and asked for.
 Switching back and forth, also after closing the profile, brings each form back,
 but never sharing: a fixed list's sharing doesn't carry into all models, and a
-shared list turned back on asks again. In **Model choices**, the default and the
+shared list turned back on asks again. A form you narrowed and then switched
+back on is remembered on this page even when nothing is left unsaved, until any
+other change, a discard or a save. In **Model choices**, the default and the
 last included Antigravity model of a profile that follows every choice can't be
-removed; any other choice can, and the list says which profiles gain or lose
-it. Agents that don't offer the switch keep the list as described here.
+removed, nor its last native model while it has its own native tools or limits;
+any other choice can, and the list says which profiles gain or lose it. When a
+change there gives such a profile its first native model (or takes its last), the
+native tools, blocks, servers and turn limit it set aside come back (or are set
+aside) in the same draft, before Review. Agents that don't offer the switch keep
+the list as described here.
 
 Whatever else a profile runs stays truthful as a row of its own: the shared
 profile model (or the agent's own), a saved default model marked **default

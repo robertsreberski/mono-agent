@@ -381,6 +381,7 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
   const used = new Map<string, string[]>();
   const add = (name: string, by: string) => { if (!used.get(name)?.includes(by)) used.set(name, [...(used.get(name) ?? []), by]); };
   const cli = choices.filter(isAntigravityChoice).map((cells) => String(cells.name ?? "")).filter(Boolean);
+  const native = choices.filter((cells) => !isAntigravityChoice(cells) && typeof cells.model === "string").map((cells) => String(cells.name ?? "")).filter(Boolean);
   if (shared.model !== undefined && isChoice(shared.model)) add(shared.model, "Shared profile settings");
   for (const profile of profiles) {
     const own = profile.cells.model;
@@ -393,6 +394,9 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
       // One following every choice depends only on its default, and on its last Antigravity model while it includes
       // them: removing that would leave Google's approval with nothing to cover. Other members can come and go.
       if (profile.cells.modelChoices === ALL_CHOICES && profile.cells.shareWithAntigravity === true && cli.length === 1) add(cli[0]!, by);
+      // Its own native tools, blocks, servers or turn limit only mean something with a native choice: the last one stays
+      // until they are inherited again, so they are never left invalid or set aside unseen across a save.
+      if (profile.cells.modelChoices === ALL_CHOICES && profile.cells.shareWithAntigravity === true && native.length === 1 && SLOT_KEYS.native.some((key) => profile.cells[key] !== undefined)) add(native[0]!, `${by}’s native settings`);
       continue;
     }
     if (own !== ANTIGRAVITY_ROUTE) continue;
@@ -713,6 +717,32 @@ export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside
 }
 
 // ---- Allow all approved models ---------------------------------------------
+
+/** What a profile's sources are read against: the saved model choices' sources by name, and which sources have any. */
+export interface PoolView { readonly sourceOf: (name: string) => "native" | "agy" | undefined; readonly pool: ChoicePool }
+/**
+ * Model choices changed in the draft (added, removed, renamed or moved to the other source) without this profile being
+ * edited: a profile that follows every choice can gain or lose a source. The same rule as `sourceTransition` applies at
+ * that moment: a source that stops has its settings set aside and cleared, one that starts gets back exactly what it set
+ * aside (grants and restrictions alike, used up), and sharing never comes back. Undefined when nothing changes.
+ */
+export function poolTransition(cells: Readonly<Record<string, unknown>>, aside: ProfileAside, before: PoolView, after: PoolView): { readonly cells: Cells; readonly aside: ProfileAside } | undefined {
+  const was = profileActivity(cells, before.sourceOf, false, before.pool), now = profileActivity(cells, after.sourceOf, false, after.pool);
+  if (SLOTS.every((slot) => was[slot] === now[slot]) && was.consent === now.consent) return undefined;
+  const out: Cells = {};
+  const next: ProfileAside = { ...aside };
+  for (const slot of SLOTS) {
+    if (was[slot] && !now[slot]) {
+      next[slot] = Object.fromEntries(SLOT_KEYS[slot].map((key) => [key, (cells[key] ?? null) as SettingsV2Scalar | null]));
+      for (const key of SLOT_KEYS[slot]) if (cells[key] !== undefined) out[key] = null;
+    } else if (!was[slot] && now[slot]) {
+      for (const [key, value] of Object.entries(aside[slot] ?? {})) out[key] = value;
+      delete next[slot];
+    }
+  }
+  if (was.consent && !now.consent && cells.shareWithAntigravity !== undefined) out.shareWithAntigravity = null;
+  return { cells: out, aside: next };
+}
 
 /** Whether any named model choice of each source is saved (draft-aware): what "every model choice" can hold. */
 export interface ChoicePool { readonly native: boolean; readonly agy: boolean }

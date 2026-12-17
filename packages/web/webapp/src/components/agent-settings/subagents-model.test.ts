@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2BackgroundProjection, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { allModelsMode, allModelsOff, allModelsOn, choiceFollowers, choicePool, type RoleChoice, asideKey, asideOf, modelFormOf, profileActivity, selectionChange, settledAside, sourceTransition, type ProfileAside, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
+import { allModelsMode, allModelsOff, allModelsOn, choiceFollowers, choicePool, poolTransition, type RoleChoice, asideKey, asideOf, modelFormOf, profileActivity, selectionChange, settledAside, sourceTransition, type ProfileAside, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
 
 const process = { pid: 41, startedAt: "2030-01-02T12:00:00.000Z" };
 function group(name: SettingsV2Group, saved: Partial<Record<SettingsV2Field, SettingsV2Value>>, extra: Partial<SettingsV2Snapshot> = {}): SettingsV2Snapshot {
@@ -481,5 +481,44 @@ describe("allow all approved models", () => {
     // Its only Antigravity model can't be removed while it includes Antigravity models; with two, either can.
     expect(Object.fromEntries(choiceUsage(profiles, {}, rows.filter(({ name }) => name !== "example")))).toMatchObject({ hydrogen: ["shared-wide"] });
     expect(Object.fromEntries(choiceFollowers(profiles, choices))).toEqual({ fable: ["wide", "shared-wide"], sprint: ["wide", "shared-wide"], hydrogen: ["shared-wide"], example: ["shared-wide"] });
+  });
+});
+
+describe("model-pool transitions", () => {
+  const agyOnly: readonly RoleChoice[] = [{ name: "hydrogen", source: "agy", id: "gemini-4-hydrogen" }];
+  const withNative: readonly RoleChoice[] = [...agyOnly, { name: "mini", source: "native", id: "morgan:mini" }];
+  const view = (list: readonly RoleChoice[]) => ({ sourceOf: (name: string) => list.find((choice) => choice.name === name)?.source, pool: choicePool(list) });
+  const role = { model: "@choices", modelChoices: "@all", defaultModel: "hydrogen", shareWithAntigravity: true };
+  const own = { allowedTools: ["Read"], disallowedTools: ["WebFetch"], mcpServers: ["harbor-docs"], maxTurns: 9 };
+
+  it("gives back exactly what a profile set aside when its first native choice is saved, and sets it aside again when the last one goes", () => {
+    const back = poolTransition(role, { native: own, mode: { antigravityMode: "read-only" } }, view(agyOnly), view(withNative))!;
+    expect(back.cells).toEqual(own);
+    // Only the native slot is used up; sharing is never part of it.
+    expect(back.aside).toEqual({ mode: { antigravityMode: "read-only" } });
+    expect(back.cells.shareWithAntigravity).toBeUndefined();
+    const away = poolTransition({ ...role, ...own }, {}, view(withNative), view(agyOnly))!;
+    expect(away.cells).toEqual({ allowedTools: null, disallowedTools: null, mcpServers: null, maxTurns: null });
+    expect(away.aside.native).toEqual(own);
+  });
+
+  it("keeps an explicit reset as the latest word, touches profiles with nothing to change, and leaves fixed lists alone", () => {
+    // Reset to inherited before the native choice went: nothing comes back but the reset.
+    const reset = poolTransition(role, { native: { allowedTools: null, disallowedTools: null, mcpServers: null, maxTurns: null } }, view(agyOnly), view(withNative))!;
+    expect(reset.cells).toEqual({ allowedTools: null, disallowedTools: null, mcpServers: null, maxTurns: null });
+    // A profile with no set-aside gets nothing of another's.
+    expect(poolTransition(role, {}, view(agyOnly), view(withNative))!.cells).toEqual({});
+    // Not following every choice: the pool doesn't change what it may use.
+    expect(poolTransition({ model: "@choices", modelChoices: ["hydrogen"], shareWithAntigravity: true }, { native: own }, view(agyOnly), view(withNative))).toBeUndefined();
+    expect(poolTransition({}, { native: own }, view(agyOnly), view(withNative))).toBeUndefined();
+  });
+
+  it("keeps the last native choice while an every-model role that includes Antigravity has its own native settings", () => {
+    const rows = [{ name: "hydrogen", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen" }, { name: "mini", model: "morgan:mini" }];
+    const profile = (cells: Record<string, unknown>) => profileView({ handle: "s", cells: {} }, 0, [{ handle: "s", cells: { name: "split", ...cells } }], {}, []);
+    expect(Object.fromEntries(choiceUsage([profile({ ...role, maxTurns: 7 })], {}, rows))).toEqual({ hydrogen: ["split"], mini: ["split’s native settings"] });
+    // Inheriting them, or a second native choice, lets it go.
+    expect(Object.fromEntries(choiceUsage([profile(role)], {}, rows))).toEqual({ hydrogen: ["split"] });
+    expect(Object.fromEntries(choiceUsage([profile({ ...role, maxTurns: 7 })], {}, [...rows, { name: "quill", model: "harbor:deep" }]))).toEqual({ hydrogen: ["split"] });
   });
 });

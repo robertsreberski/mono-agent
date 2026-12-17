@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_MAX_ROWS, type SettingsV2BackgroundProjection, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Row, type SettingsV2RowEdit, type SettingsV2Scalar } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { SUBAGENT_HARD_DENY } from "../../../../../contracts/src/subagent-tools.js";
 import type { AntigravityListedModel } from "../../../../../contracts/src/antigravity.js";
@@ -16,7 +16,7 @@ import { Checkbox, Duration, More, Select, Text, Tokens, expandedIssueContent, e
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { SubagentProfileSheet } from "./SubagentProfileSheet";
 import {
-  ALL_CHOICES, ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, ASIDES_NOTE, CHOICES_ROUTE, choiceFollowers, asideOf, carryAsides, type ProfileAsides, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
+  ALL_CHOICES, ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, ASIDES_NOTE, CHOICES_ROUTE, choiceFollowers, choicePool, mergedCells, poolTransition, asideOf, carryAsides, type ProfileAsides, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
   profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type FeatureState, type ProfileView, type Reader, type SetupPlan,
 } from "./subagents-model";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -102,9 +102,22 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const id = useId();
   // What a profile's source change set aside lives with the draft itself, per profile: it survives closing the sheet and
   // leaving the page, and goes with the draft on discard, save or a rebase.
-  const asides = editor.notes?.[ASIDES_NOTE] as ProfileAsides | undefined;
-  const persistProfiles = (next: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => editor.changeExpanded("subagents.definitions", rowsEdit(next, stored),
-    { ...editor.notes, [ASIDES_NOTE]: carryAsides(asides, rows, next, change) });
+  // When an edit here brings the draft back to exactly what is saved, the draft (and its notes) is gone, but the form a
+  // profile was narrowed to is still what switching it off should bring back. It is kept only on this page, for this agent
+  // process and saved revision, and only while there is no draft at all: any draft carries it in its notes instead, so
+  // discard, save, a rebase or Revert can't bring it back. It holds model forms and source settings, never sharing.
+  const [idle, setIdle] = useState<{ readonly key: string; readonly asides: ProfileAsides }>();
+  const idleKey = delegation === undefined ? undefined : `${agent.sourceId}\n${delegation.revision}\n${delegation.process.pid}\n${delegation.process.startedAt}`;
+  const drafted = editor.count > 0 || editor.notes !== undefined;
+  useEffect(() => { if (drafted && idle !== undefined) setIdle(undefined); });
+  const asides = (editor.notes?.[ASIDES_NOTE] as ProfileAsides | undefined) ?? (!drafted && idle !== undefined && idle.key === idleKey ? idle.asides : undefined);
+  const persistProfiles = (next: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => {
+    const kept = carryAsides(asides, rows, next, change);
+    const edit = rowsEdit(next, stored);
+    editor.changeExpanded("subagents.definitions", edit, { ...editor.notes, [ASIDES_NOTE]: kept });
+    const others = Object.keys(editor.expanded).some((field) => field !== "subagents.definitions") || Object.keys(editor.changes).length > 0;
+    setIdle(edit === undefined && !others && idleKey !== undefined && Object.keys(kept).length > 0 ? { key: idleKey, asides: kept } : undefined);
+  };
   const owned = Object.keys(editor.expanded).every((field) => field !== "peers" && ownedBySubagents(field as SettingsV2Field)) && Object.keys(editor.changes).length === 0;
   const onExpandedIssue = (issue: SettingsV2Issue) => {
     if (!issue.field) return;
@@ -137,11 +150,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const cliChoices = choices.filter(({ cells }) => isAntigravityChoice(cells) && typeof cells.name === "string" && typeof cells.antigravityModel === "string")
     .map(({ cells }) => ({ name: String(cells.name), id: String(cells.antigravityModel), ...(typeof cells.label === "string" ? { label: cells.label } : {}),
       ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }) }));
-  // Every named choice a role may list, in the list's order; a role never lists a bare reference or an unnamed row.
-  const roleChoices: RoleChoice[] = choices.flatMap(({ cells }): RoleChoice[] => typeof cells.name !== "string" ? []
-    : isAntigravityChoice(cells) ? typeof cells.antigravityModel === "string" ? [{ name: cells.name, source: "agy" as const, id: cells.antigravityModel,
-      ...(typeof cells.label === "string" ? { label: cells.label } : {}), ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }) }] : []
-    : typeof cells.model === "string" ? [{ name: cells.name, source: "native" as const, id: cells.model }] : []);
+  const roleChoices = roleChoicesOf(choices);
   // Profiles running their only Antigravity model without naming it: approving a second one offers to keep it as theirs.
   const implicitProfiles = profiles.flatMap((profile, i) => profile.cells.model === ANTIGRAVITY_ROUTE && typeof profile.cells.antigravityModel !== "string"
     && !Array.isArray(profile.cells.antigravityChoices) && typeof profile.cells.antigravityDefault !== "string" && profile.name !== "" ? [i] : []);
@@ -159,6 +168,26 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const nativeChoiceNames = roleChoices.filter(({ source }) => source === "native").map(({ name }) => name);
   const newProfileCells: Record<string, SettingsV2Scalar> = allModels && choicesUnreadable === undefined && nativeChoiceNames.length > 0
     ? { model: CHOICES_ROUTE, modelChoices: ALL_CHOICES, ...(shared.model !== undefined && nativeChoiceNames.includes(shared.model) ? { defaultModel: shared.model } : {}) } : {};
+  /**
+   * Model choices changed in the draft can give a profile that follows every choice a source it didn't have, or take one
+   * away, without the profile being edited. Its set-aside settings for that source come back (or are set aside) in the
+   * same draft at once, so Review never sees it widened to shared tools or left with settings it can't use.
+   */
+  const reconcilePools = (next: readonly ChoiceRow[]) => {
+    if (!allModels || choicesUnreadable !== undefined || !profilesReadable) return;
+    const view = (list: readonly RoleChoice[]) => ({ sourceOf: (name: string) => list.find((choice) => choice.name === name)?.source, pool: choicePool(list) });
+    const before = view(roleChoices), after = view(roleChoicesOf(next));
+    let current = rows, kept = asides, changed = false;
+    for (let i = 0; i < current.length; i++) {
+      const result = poolTransition(mergedCells(current[i]!, stored), asideOf(kept, current, i) ?? {}, before, after);
+      if (result === undefined) continue;
+      const nextRows = current.map((row, j) => j === i ? Object.entries(result.cells).reduce((acc, [key, value]) => changeCell(acc, stored, key, value), row) : row);
+      kept = carryAsides(kept, current, nextRows, { edited: i, aside: result.aside });
+      current = nextRows;
+      changed = true;
+    }
+    if (changed) editor.changeExpanded("subagents.definitions", rowsEdit(current, stored), { ...editor.notes, [ASIDES_NOTE]: kept });
+  };
   const sheetProfile = open === undefined ? undefined : profiles.find((profile) => profile.key === open);
   const ownedDrafts = Object.keys(editor.expanded).length;
   return <div className="cap-editor cap-v2 sa-page">
@@ -204,7 +233,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
         locked={locked || !helpersOffered || helpers === undefined || !profilesReadable} reason={!helpersOffered ? `Update ${label} to change shared profile settings here.` : blind} />
     </More>
     <More title="Model choices" count={choicesUnreadable !== undefined ? "Not shown" : choices.length ? plural(choices.length, "choice") : "None"} summaryId="subagents-models">
-      <ModelChoices editor={editor} catalog={catalog} label={label} rows={choices} usage={usage} followers={followers} allModels={allModels} joiners={joiners} antigravityOffered={delegation.antigravity === true} mobile={mobile}
+      <ModelChoices editor={editor} catalog={catalog} label={label} rows={choices} usage={usage} followers={followers} allModels={allModels} joiners={joiners} onRows={reconcilePools} antigravityOffered={delegation.antigravity === true} mobile={mobile}
         reserved={["general-purpose", ANTIGRAVITY_ROUTE, ...profiles.map(({ name }) => name).filter(Boolean)]} implicit={implicit}
         discover={() => api.antigravityModelsV2(agent.sourceId, delegation.process)} scope={`${agent.sourceId}\n${delegation.process.pid}\n${delegation.process.startedAt}`} process={delegation.process}
         locked={locked || choicesUnreadable !== undefined || blind !== undefined} reason={choicesUnreadable ?? blind} />
@@ -518,11 +547,18 @@ function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, 
 }
 
 type ChoiceRow = { readonly handle?: string | undefined; readonly cells: Readonly<Record<string, unknown>> };
+/** Every named choice a role may list, in the list's order; a role never lists a bare reference or an unnamed row. */
+function roleChoicesOf(choices: readonly ChoiceRow[]): RoleChoice[] {
+  return choices.flatMap(({ cells }): RoleChoice[] => typeof cells.name !== "string" ? []
+    : isAntigravityChoice(cells) ? typeof cells.antigravityModel === "string" ? [{ name: cells.name, source: "agy" as const, id: cells.antigravityModel,
+      ...(typeof cells.label === "string" ? { label: cells.label } : {}), ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }) }] : []
+    : typeof cells.model === "string" ? [{ name: cells.name, source: "native" as const, id: cells.model }] : []);
+}
 /** Profiles that run their only Antigravity model without naming it; a second approved model would leave them without a default. */
 type ImplicitDefaults = { readonly sole: string; readonly profiles: readonly string[]; readonly keep: (choice: string) => void };
 const CHOICE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/u;
 
-function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map(), allModels = false, joiners = { native: [], agy: [] }, locked, reason, antigravityOffered = false, discover, scope = "", process, mobile, reserved, implicit }: { readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
+function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map(), allModels = false, joiners = { native: [], agy: [] }, onRows, locked, reason, antigravityOffered = false, discover, scope = "", process, mobile, reserved, implicit }: { readonly editor: AgentSettingsEditor; readonly catalog: SettingsCatalog; readonly label: string;
   readonly rows: readonly ChoiceRow[]; readonly usage: ReadonlyMap<string, readonly string[]>; readonly locked: boolean; readonly reason: string | undefined;
   /** Profiles offered each choice because they allow all approved models: an impact of changes, never a reason to keep one. */
   readonly followers?: ReadonlyMap<string, readonly string[]>;
@@ -530,6 +566,8 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
   readonly allModels?: boolean;
   /** Profiles that would be offered a newly added choice of each source. */
   readonly joiners?: { readonly native: readonly string[]; readonly agy: readonly string[] };
+  /** The choices as this edit leaves them (saved cells with the draft's), so profiles that follow every choice keep up. */
+  readonly onRows?: (rows: readonly ChoiceRow[]) => void;
   /** The agent offers Antigravity models to this console. */
   readonly antigravityOffered?: boolean;
   /** The agent reads its Antigravity model IDs over ACP with telemetry off, without a prompt. Called when a picker needs them, never on load. */
@@ -552,6 +590,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
   const persist = (next: readonly SettingsV2RowEdit[]) => {
     const same = next.length === stored.length && next.every((row, i) => row.handle === stored[i]?.handle && !Object.keys(row.cells).length);
     editor.changeExpanded(field, same ? undefined : { kind: "rows", field, rows: next } satisfies SettingsV2Edit);
+    onRows?.(next.map((row) => ({ handle: row.handle, cells: { ...stored.find(({ handle }) => handle === row.handle)?.cells, ...row.cells } })));
   };
   const changeCells = (index: number, values: Readonly<Record<string, SettingsV2Scalar | null>>) => persist(edits.map((row, i) => {
     if (i !== index) return row;
@@ -597,7 +636,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
       const name = String(row.cells.name ?? "");
       const users = usage.get(name) ?? [];
       // Profiles following every choice that don't depend on this one: they gain or lose it, nothing blocks.
-      const offered = (followers.get(name) ?? []).filter((profile) => !users.includes(profile));
+      const offered = (followers.get(name) ?? []).filter((profile) => !users.some((user) => user === profile || user.startsWith(`${profile}’s `)));
       const display = name || "new choice";
       const agy = kinds[index]!;
       const fresh = !isSaved(row);
