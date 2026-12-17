@@ -167,6 +167,8 @@ export interface ProcessJobSubagentProgress {
     readonly id: string;
     readonly toolName: string;
     readonly argsSummary?: string;
+    /** Web operator projection only, never persisted in a v1 process job. */
+    readonly resultPreview?: string;
     /** Redacted explicit command directory; older progress records omit it. */
     readonly workdir?: string;
     readonly status: "running" | "complete" | "failed";
@@ -235,10 +237,12 @@ export function isProcessJobSubagentProgress(value: unknown): value is ProcessJo
   return value.recent.every((call: unknown) => {
     if (!isRecord(call)
       || !hasExactlyKeys(call, ["id", "toolName", "status",
-        ...["argsSummary", "workdir", "executionMs"].filter((key) => Object.hasOwn(call, key))])
+        ...["argsSummary", "resultPreview", "workdir", "executionMs"].filter((key) => Object.hasOwn(call, key))])
       || !boundedNonEmptyString(call.id, 256) || ids.has(call.id)
       || !boundedNonEmptyString(call.toolName, 128)
       || (call.argsSummary !== undefined && !boundedString(call.argsSummary, 256))
+      || (Object.hasOwn(call, "resultPreview") && (value.runner !== "antigravity-cli" || call.status !== "complete"
+        || !boundedNonEmptyString(call.resultPreview, 512)))
       || (call.workdir !== undefined && !boundedString(call.workdir, 256))
       || !["running", "complete", "failed"].includes(String(call.status))
       || (call.executionMs !== undefined && !nonNegativeInteger(call.executionMs))) return false;
@@ -460,9 +464,10 @@ export function operatorSubagentJob(job: ProcessJobProjection): ProcessJobProjec
   const answerHead = progress?.answerHead === undefined ? undefined : operatorDelegationText(progress.answerHead);
   const label = progress?.label === undefined ? undefined : operatorDelegationText(progress.label);
   const recent = progress?.recent.map((call) => {
-    if (call.argsSummary === undefined) return call;
-    const argsSummary = operatorDelegationText(call.argsSummary);
-    return argsSummary === call.argsSummary ? call : { ...call, argsSummary };
+    const argsSummary = call.argsSummary === undefined ? undefined : operatorDelegationText(call.argsSummary);
+    const resultPreview = call.resultPreview === undefined ? undefined : operatorDelegationText(call.resultPreview);
+    if (argsSummary === call.argsSummary && resultPreview === call.resultPreview) return call;
+    return { ...call, ...(argsSummary === undefined ? {} : { argsSummary }), ...(resultPreview === undefined ? {} : { resultPreview }) };
   });
   if (summary === job.summary && preview === job.output.preview && answerHead === progress?.answerHead && label === progress?.label
     && !recent?.some((call, index) => call !== progress!.recent[index])) return job;
@@ -507,6 +512,8 @@ export function parseProcessJobProjection(value: unknown): ProcessJobProjection 
     throw invalid("output limits");
   }
   const parsed = operatorSubagentJob(value as unknown as ProcessJobProjection);
+  if (parsed.kind === "internal" && parsed.origin.channel !== "web"
+    && parsed.subagentProgress?.recent.some((call) => call.resultPreview !== undefined)) throw invalid("operator preview");
   return parsed.lastError === null
     || parsed.lastError.message === PROCESS_JOB_PUBLIC_ERROR_MESSAGES[parsed.lastError.code]
     ? parsed

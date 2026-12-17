@@ -939,6 +939,8 @@ ContinuityUpkeepResult
 LazyMcpActivation
 LazyMcpBinding
 aggregateBilling
+antigravityToolPreview
+attachAntigravityToolPreview
 completeContinuityUpkeep
 createLazyMcpBinding
 createMonoRuntime

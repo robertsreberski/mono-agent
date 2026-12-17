@@ -3472,6 +3472,36 @@ describe("WebStore", () => {
     } finally { reopened.close(); }
   });
 
+  it("keeps completed operator previews on a matching web card across wake refresh and reload, outside its strict job", async () => {
+    const base = await temporaryRoot(); cleanup.push(base);
+    const stateDir = join(base, "state");
+    const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const roleTurn = { alias: "remote", source: "antigravity-cli", fresh: true } as const;
+    const call = { id: "parent:agy-1", toolName: "read", status: "complete" } as const;
+    const progress = { revision: 1, profile: "helper", runner: "antigravity-cli" as const, toolCalls: 1, failedCalls: 0, recent: [call] };
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }), tool: "Agent", kind: "internal", instanceId: "helper", childStillBusy: false } as const;
+    const input = { sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey };
+    const preview = { ...call, argsSummary: "orbit.md", resultPreview: "sunrise" };
+    const first = store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: { ...progress, roleTurn, recent: [preview] } } });
+    store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: { ...progress, revision: 2 } } });
+    const raw = new DatabaseSync(store.paths.database);
+    const row = raw.prepare("SELECT parts_json FROM messages WHERE id = ?").get(first.messageId);
+    const [card] = JSON.parse(String(row!.parts_json));
+    expect(card.job.subagentProgress.recent[0]).not.toHaveProperty("resultPreview");
+    raw.close(); store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      expect(reopened.listUnsettledProcessJobCards("agent-one", 1)[0]?.job).toMatchObject({ subagentProgress: { roleTurn, recent: [preview] } });
+      expect(reopened.getMessage(first.messageId)?.parts).toMatchObject([{ type: "process-job", job: { subagentProgress: {
+        roleTurn, revision: 2, recent: [preview],
+      } } }]);
+      reopened.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: { ...progress, revision: 3,
+        recent: [{ ...call, id: "parent:agy-2" }] } } });
+      expect(JSON.stringify(reopened.getMessage(first.messageId)?.parts)).not.toContain("sunrise");
+    } finally { reopened.close(); }
+  });
+
   it("retains immutable role-turn evidence with a single card, without extending older readers' job records", async () => {
     const base = await temporaryRoot(); cleanup.push(base);
     const stateDir = join(base, "state");
@@ -4380,6 +4410,19 @@ describe("WebStore subagent parts", () => {
       expect(part).toMatchObject({ roleTurn, runner: "antigravity-cli", args: { id: "helper", message: "[task withheld]" }, result: "Report text." });
       expect(args.handoff.from).toBe(stamp);
     } finally { reopened.close(); }
+  });
+
+  it("merges late Antigravity input and output on the same foreground tool row", async () => {
+    const metadata = { subagent: { id: "call", name: "helper", callIndex: 1, runner: "antigravity-cli" }, synthetic: true };
+    const tool = { id: "agent:call:agy-1", name: "helper▸read", metadata };
+    const parts = await turnWith([
+      launch("call", "helper"),
+      { kind: "event", event: { type: "tool_call_started", ...tool } },
+      { kind: "event", event: { type: "tool_call_completed", ...tool, arguments: "map.md", content: "sunrise" } },
+    ]);
+    expect(parts.find((part) => part.type === "subagent")).toMatchObject({ calls: [
+      { toolCallId: tool.id, toolName: "read", args: "map.md", result: "sunrise", status: "complete" },
+    ] });
   });
 
   it("keeps an Antigravity CLI delegation's runner label and pricing provenance through the store", async () => {

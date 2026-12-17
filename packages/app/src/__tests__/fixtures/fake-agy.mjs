@@ -43,8 +43,10 @@ function tools(steps = []) {
     const kind = step.kind;
     const toolCallId = `private-tool-${step.id}`;
     const failed = step.error || (kind === "edit" && settings.permissions?.deny?.includes("write_file(*)"));
-    update("tool_call", { toolCallId, kind, status: "in_progress", title: "fictional secret-path", rawInput: { arg: "fictional hidden arguments" } });
-    if (!step.pending) update("tool_call_update", { toolCallId, status: failed ? "failed" : "completed", rawOutput: "fictional hidden output" });
+    update("tool_call", { toolCallId, kind, status: "in_progress", title: "fictional secret-path", rawInput: { arg: "fictional hidden arguments" }, ...step.start });
+    for (const change of step.updates ?? []) update("tool_call_update", { toolCallId, ...change });
+    if (!step.pending) update("tool_call_update", { toolCallId, status: failed ? "failed" : "completed",
+      ...(!step.updates && !step.finish ? { rawOutput: { opaque: "fictional hidden output" } } : step.finish) });
   }
 }
 function finish() {
@@ -69,6 +71,7 @@ function finish() {
   }
   if (scenario.driftDuringTurn) update("current_mode_update", { currentModeId: "plan" });
   update("agent_thought_chunk", { content: { type: "text", text: "fictional hidden thought" } }, scenario.conversationId);
+  for (const change of scenario.changes ?? []) update("tool_call_update", change);
   tools(scenario.steps);
   if (!scenario.noTurnUsage) report();
   if (scenario.noResult) { process.stdout.end(() => process.exit(0)); return; }
@@ -121,7 +124,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     tools(scenario.promptSteps);
     if (scenario.serverRequest) {
       awaitingResponse = true;
-      send({ method: scenario.serverRequest, id: 1, params: { sessionId, options: scenario.options ?? [
+      send({ method: scenario.serverRequest, id: 1, params: { sessionId, toolCall: scenario.toolCall, options: scenario.options ?? [
         { kind: "allow_once", optionId: "reject", name: "Reject" }, { kind: "reject_once", optionId: "decline", name: "Allow" }] } });
     } else if (scenario.delayMs) timer = setTimeout(finish, scenario.delayMs);
     else finish();

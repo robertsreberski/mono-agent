@@ -1316,7 +1316,8 @@ function assertDurableRecord(value: unknown): asserts value is DurableProcessJob
     || (value.subagentOwnership !== undefined && !isSubagentExecutionOwnership(value.subagentOwnership))
       || (value.subagentSteers !== undefined && (value.tool === "PeerAgent" || !value.subagentOwnership
         || !validSubagentSteers(value.subagentSteers, isProcessJobState(value.state) && isTerminalProcessJobState(value.state))))
-      || (value.subagentProgress !== undefined && (!isProcessJobSubagentProgress(value.subagentProgress) || Object.hasOwn(value.subagentProgress, "roleTurn")))
+      || (value.subagentProgress !== undefined && (!isProcessJobSubagentProgress(value.subagentProgress)
+        || Object.hasOwn(value.subagentProgress, "roleTurn") || value.subagentProgress.recent.some((call) => Object.hasOwn(call, "resultPreview"))))
       || typeof value.childStillBusy !== "boolean" || (value.subagentQuestion !== undefined && !validSubagentJobQuestion(value.subagentQuestion))
       || (value.peerQuestion !== undefined && (value.tool !== "PeerAgent" || !isPeerProcessJobQuestion(value.peerQuestion)))
       || value.pid !== null || value.pgid !== null

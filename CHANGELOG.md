@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add short, redacted input and output previews to successful Antigravity
+  tool calls in web activity and background job cards when the CLI supplies
+  them. These excerpts can contain workspace content.
 - Fix stopping an Antigravity CLI subagent during a tool call. A confirmed
   cancellation can now close the session without a final tool update. Check
   for partial changes before repeating work.
