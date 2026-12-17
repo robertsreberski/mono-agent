@@ -10,10 +10,9 @@
 // succeeded, the follow-up recalled the first turn's synthetic code word over
 // the bound conversation, a detached follow-up settled with the Antigravity
 // CLI label (and a positive estimated cost whenever the model's catalog rates
-// are known automatically), and
-// closing retired the binding.
+// are known automatically), and closing retired the binding.
 //
-// It also lists models once with the fixed `agy models` (no prompt) and, when
+// It also lists models once with a protected ACP session (no prompt) and, when
 // --model is a verified effort variant (gemini-4-hydrogen-low, ...) whose
 // sibling agy lists, approves that family as one model at just those two
 // efforts and switches the persistent follow-up's effort (a separate field) in
@@ -23,9 +22,8 @@
 // agy on the pinned --model and at most that one listed sibling (no other model
 // ID is ever sent), spends that account's Antigravity quota on four short
 // synthetic turns, and never runs in CI. The negative checks (a different model
-// at init, a wrong permission mode, another conversation) run only in --fake.
+// or mode at setup, policy drift, another session) run only in --fake.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { registerHooks } from "node:module";
@@ -41,6 +39,7 @@ const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
 const value = (name) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
 const real = flag("--real");
+if (real && flag("--fake")) throw new Error("Choose only one smoke mode.");
 if (real) {
   for (const [name, check] of [["--command", isAbsolute], ["--model", (v) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(v)], ["--workdir", isAbsolute]]) {
     if (!value(name) || !check(value(name))) { console.error(`--real requires ${name} (absolute path or exact model ID).`); process.exit(2); }
@@ -79,22 +78,24 @@ try {
   const work = real ? resolve(value("--workdir")) : resolve(root, "work");
   await mkdir(work, { recursive: true });
   if (real && (await readdir(work)).length > 0) throw new Error("--workdir must be an empty scratch folder.");
+  const env = { PATH: process.env.PATH ?? "", HOME: real ? process.env.HOME ?? "" : root };
   let command = value("--command");
   const bin = resolve(root, "bin");
   const scenario = async (next) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); };
-  // Tasks the scripted CLI actually read to the end of its input.
+  // Exactly one record per session/prompt received by the scripted server.
   const received = async () => (await readFile(resolve(bin, "calls.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean)
-    .filter((line) => JSON.parse(line).stdin.trim() !== "").length;
+    .filter((line) => JSON.parse(line).prompt?.length === 1).length;
   if (!real) {
+    const folder = resolve(root, ".gemini", "antigravity-cli");
+    await mkdir(folder, { recursive: true });
+    await writeFile(resolve(folder, "settings.json"), JSON.stringify({ permissions: {
+      deny: ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)", "download_url(*)", "read_url(*)"],
+    } }), { mode: 0o600 });
     await mkdir(bin);
     command = resolve(bin, "agy");
     await writeFile(command, `#!${process.execPath}\n${await readFile(new URL("../src/__tests__/fixtures/fake-agy.mjs", import.meta.url), "utf8")}`);
     await chmod(command, 0o755);
     await scenario({});
-  } else {
-    // Signed-in check only; no prompt, no model, no quota. Exit 0 means signed in.
-    const status = spawnSync(command, ["login", "--status"], { stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NO_COLOR: "1", TERM: "dumb" } });
-    if (status.status !== 0) throw new Error("agy is not signed in (agy login --status). Sign in interactively first.");
   }
 
   const stateDir = resolve(root, "jobs");
@@ -113,19 +114,19 @@ try {
   const model = real ? value("--model") : "gemini-4-hydrogen-low";
   if (flag("--rates")) throw new Error("--rates was removed: Antigravity CLI usage is priced automatically from the model that ran.");
   const base = { runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") } };
-  // Discovery: one fixed `agy models` call, no prompt and no model use.
+  // Discovery: one ACP new/close exchange, no prompt and no model use.
   const discovery = await discoverAntigravityModels(resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] } } } }),
     // Like this smoke's own runs: no agent sandbox. The host passes its running boundary instead.
-    { blocked: false }, { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" });
+    { blocked: false }, env);
   evidence.discovery = { status: discovery.status, count: discovery.models.length, listsPinned: discovery.models.some((entry) => entry.id === model) };
-  assert.equal(discovery.status, "ok", "agy models listed the installed models");
-  assert.ok(evidence.discovery.listsPinned, "agy models lists the pinned model");
+  assert.equal(discovery.status, "ok", "ACP listed the installed models");
+  assert.ok(evidence.discovery.listsPinned, "ACP lists the pinned model");
   // A verified variant family switches effort by choosing its approved sibling; only IDs agy itself listed are approved here.
   const variant = antigravityModelVariant(model);
   const siblingId = variant === undefined ? undefined : antigravityVariantId(variant.family, variant.effort === "low" ? "medium" : "low");
   const sibling = siblingId !== undefined && discovery.models.some((entry) => entry.id === siblingId) ? siblingId : undefined;
   const switchEffort = sibling === undefined ? undefined : antigravityModelVariant(sibling).effort;
-  if (!real) await scenario([{ steps: [{ id: "1", name: "view_file" }] }, {}, {}, { delayMs: 300 }]);
+  if (!real) await scenario([{ steps: [{ id: "1", kind: "read" }] }, {}, {}, { delayMs: 300 }]);
   const tools = (definition = {}) => {
     // One model approved with just the pinned effort and its listed sibling (each its exact listed ID); the profile defaults to the pinned effort.
     const choices = sibling === undefined ? undefined : [{ name: "smoke-family", model: "@antigravity-cli", antigravityModel: variant.family,
@@ -135,7 +136,6 @@ try {
         prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "read-only",
         ...(choices === undefined ? { antigravityModel: model } : { effort: variant.effort }), ...definition }] },
     } });
-    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
     const subagents = { ...buildSubagentsOptions(config, { runtime: {}, baseModel: config.runtime.model, env }).subagents, instances,
       backgroundSubagentController: service.internalController(origin, 0) };
     const context = { cwd: work, model: config.runtime.model, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
@@ -152,6 +152,8 @@ try {
   assert.equal(first.details.subagent.status, "ok", "first persistent turn succeeded");
   const record = await instances.get("smoke");
   const binding = JSON.parse(await readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot), "utf8"));
+  assert.equal(binding.schema, "mono-agent.antigravity-binding.acp.v2");
+  assert.ok(!("lastUsage" in binding), "per-prompt usage requires no baseline");
   // The follow-up also switches effort when a verified sibling was approved: same conversation, other model ID.
   const second = await manage.execute("persist-2", { id: "smoke", message: "What was the fictional code word? Reply with it only.", ...(switchEffort === undefined ? {} : { effort: switchEffort }) });
   evidence.routeSwitch = switchEffort === undefined ? "not offered (no verified sibling listed)" : { requested: second.details.subagent.requested ?? null };
@@ -178,12 +180,19 @@ try {
   assert.ok(evidence.closedBindingRetired, "closing retired the conversation binding");
 
   if (!real) {
-    // Negative checks, scripted only: each must fail at init before the task leaves the host.
-    evidence.refusedAtInit = {};
+    const expected = (1000 * 1.5 + 300 * 7.5 + 400 * 0.075) / 1_000_000;
+    assert.equal(await received(), 4, "discovery must not prompt");
+    assert.equal(evidence.persistent.instanceUsage.input, 2000);
+    assert.ok(Math.abs(evidence.persistent.instanceUsage.costUsd - 2 * expected) < 1e-12);
+    assert.ok(Math.abs(evidence.background.costUsd - expected) < 1e-12);
+    // Negative checks, scripted only: each must fail in setup before the task leaves the host.
+    evidence.refusedBeforePrompt = {};
     for (const [name, next, expected] of [
-      ["differentModel", { initModel: "example-fallback-model" }, /selected model/u],
-      ["permissionMode", { permissionMode: "auto" }, /request-review permission mode/u],
+      ["differentModel", { wrong: "model" }, /selected model/u],
+      ["mode", { wrong: "mode" }, /mode/u],
+      ["version", { version: "1.5.20" }, /supported/u],
       ["other-conversation", { initConversationId: "conv-9999-fictional-other" }, /different conversation/u],
+      ["drift", { drift: { useG1Credits: true } }, /credit overages/u],
     ]) {
       await scenario(next);
       const before = await received();
@@ -191,11 +200,14 @@ try {
         ? await (async () => { await scenario([{}, next]); await agent.execute(`${name}-1`, { name: "antigravity-smoke", persist: true, id: name, prompt: "Start." });
           return await manage.execute(`${name}-2`, { id: name, message: "Continue." }); })()
         : await agent.execute(name, { name: "antigravity-smoke", prompt: "Fictional task that must not be sent." });
-      evidence.refusedAtInit[name] = run.details.subagent.status;
+      evidence.refusedBeforePrompt[name] = run.details.subagent.status;
       assert.equal(run.details.subagent.status, "failed", `${name} was refused`);
       assert.match(run.content[0].text, expected);
       assert.match(run.content[0].text, /before it received the task/u);
       assert.equal(await received(), before + (name === "other-conversation" ? 1 : 0), `${name}: the task never reached the CLI`);
+    }
+    for (const line of (await readFile(resolve(bin, "starts.jsonl"), "utf8")).trim().split("\n")) {
+      assert.deepEqual(JSON.parse(line).argv, ["acp", "--disable-telemetry", "--sandbox", "--include-default-customizations=false"]);
     }
   }
   console.log(JSON.stringify(evidence, null, 2));

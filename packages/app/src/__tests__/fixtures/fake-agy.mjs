@@ -1,106 +1,132 @@
-// Deterministic stand-in for the Antigravity CLI headless stream. Fictional data only.
-// Event shapes follow the observed agy 1.5.x stream-json output:
-//   {event:"init", conversation_id, init:{model, cwd, tools, permission_mode}}
-//   {event:"step_update", step_update:{conversation_id, step_index, state:"ACTIVE"|"DONE", step_type, usage?, tool_name?, tool_info?, error_message?}}
-//   {event:"result", result:{conversation_id, status, response, error?, duration_seconds, num_turns, usage, finished_reason}}
-// Like agy 1.5.x, it reports `init` as soon as it starts, before reading any
-// input, then reads one user event until end of input; end of input without
-// one exits 0 with no further output.
-// Result usage is cumulative for the conversation; a DONE agent_response step
-// carries that request's own usage. Cached input is reported apart from input,
-// and thinking is included in output.
-// Behavior comes from scenario.json beside this file (the child environment is an
-// allowlist, so no test control travels through it). Every start appends its argv,
-// cwd and environment keys to starts.jsonl; stdin bytes are appended to
-// stdin-<call>.txt as they arrive; a finished read appends to calls.jsonl.
+// Deterministic ACP v1 fixture, installed inside a disposable synthetic HOME.
+// No environment controls, network, account or access to a real CLI.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 
 const dir = dirname(process.argv[1]);
-const counterPath = join(dir, "count");
-const call = existsSync(counterPath) ? Number(readFileSync(counterPath, "utf8")) + 1 : 1;
-writeFileSync(counterPath, String(call));
+if (process.env.HOME !== dirname(dir)) process.exit(91);
+const argv = process.argv.slice(2);
+const count = join(dir, "count");
+const call = existsSync(count) ? Number(readFileSync(count, "utf8")) + 1 : 1;
+writeFileSync(count, String(call));
 const scenarios = JSON.parse(readFileSync(join(dir, "scenario.json"), "utf8"));
 const scenario = Array.isArray(scenarios) ? scenarios[Math.min(call, scenarios.length) - 1] : scenarios;
-const totalsPath = join(dir, "totals.json");
-const totals = existsSync(totalsPath) ? JSON.parse(readFileSync(totalsPath, "utf8")) : {};
-
-const argv = process.argv.slice(2);
-appendFileSync(join(dir, "starts.jsonl"), `${JSON.stringify({ call, argv, cwd: process.cwd(), envKeys: Object.keys(process.env).sort() })}\n`);
-// `agy models`: tab-separated ID and display label rows, nothing read from stdin.
-if (argv.length === 1 && argv[0] === "models") {
-  if (scenario.modelsExit) process.exit(scenario.modelsExit);
-  process.stdout.write(scenario.modelsOutput ?? ["low", "medium", "high", "xhigh"].map((effort) => `gemini-4-hydrogen-${effort}\tGemini 4 Hydrogen (${effort})\n`).join(""));
-  process.exit(0);
-}
+const append = (file, value) => appendFileSync(join(dir, file), `${JSON.stringify(value)}\n`);
+const start = { call, argv, cwd: process.cwd(), envKeys: Object.keys(process.env).sort() };
+append("starts.jsonl", start);
+const flags = ["acp", "--disable-telemetry", "--sandbox", "--include-default-customizations=false"];
+if (argv.at(-1) === "--dangerously-skip-permissions") flags.push(argv.at(-1));
+if (JSON.stringify(argv) !== JSON.stringify(flags)) process.exit(92);
 if (scenario.ignoreTerm) process.on("SIGTERM", () => {});
-const at = argv.indexOf("--conversation");
-const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : "example-default";
-const conversation = at >= 0 ? argv[at + 1] : `conv-${String(call).padStart(4, "0")}-fictional`;
-// A misbehaving CLI may report another conversation at init or afterwards.
-const initConversation = scenario.initConversationId ?? conversation;
-const reported = scenario.conversationId ?? initConversation;
-const write = (value) => process.stdout.write(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
-const step = (fields) => write({ event: "step_update", step_update: { conversation_id: reported, ...fields } });
+const settingsPath = join(dirname(dir), ".gemini", "antigravity-cli", "settings.json");
+const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+const memoryPath = join(dir, "memory.json");
+const memory = existsSync(memoryPath) ? JSON.parse(readFileSync(memoryPath, "utf8")) : {};
+const send = (frame) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+const respond = (id, result) => send({ id, result });
+const reject = (id, code) => send({ id, error: { code, message: "fictional hidden RPC message" } });
+const efforts = ["low", "medium", "high", "xhigh"];
+const modes = ["default", "auto", "accept-edits", "plan"];
+const extras = ["gemini-2.5-flash", "example-model-1", "gemini-4-hydrogen-lowest"];
+const family = (model, label) => efforts.map((effort) => ({ modelId: `${model}-${effort}`, name: `${label} (${effort})` }));
+const availableModels = scenario.models ?? [...family("gemini-4-hydrogen", "Gemini 4 Hydrogen"), ...family("example-nova", "Example Nova"), ...extras.map((modelId) => ({ modelId }))];
+const choices = { model: ["gemini-4-hydrogen", "example-nova", ...extras], thought_level: efforts, mode: modes };
+const selected = { model: "gemini-4-hydrogen", thought_level: "high", mode: "auto" };
+const options = () => Object.entries(choices).map(([id, values]) => ({ type: "select", id, currentValue: selected[id], options: values.map((value) => ({ value, name: value })) }));
+let sessionId, resumed, task, timer, awaitingResponse;
+const update = (sessionUpdate, body = {}, conversation = sessionId) => send({ method: "session/update", params: { sessionId: conversation, update: { sessionUpdate, ...body } } });
+const usage = scenario.usage ?? { inputTokens: 1000, outputTokens: 300, thoughtTokens: 200, cachedReadTokens: 400, cachedWriteTokens: 0, totalTokens: 1700 };
+const report = () => update("usage_update", { used: 30000, size: 60000, _meta: { antigravity: { turnUsage: scenario.turnUsage ?? usage } } });
+function finish(reason) {
+  const { id, params } = task;
+  const text = params.prompt[0].text;
+  const recalled = /what was/iu.test(text) && memory[sessionId]?.map((message) => /code word (\w+)/iu.exec(message)?.[1]).find(Boolean);
+  memory[sessionId] = [...(memory[sessionId] ?? []), text];
+  writeFileSync(memoryPath, JSON.stringify(memory));
+  if (scenario.stderr) process.stderr.write(scenario.stderr);
+  if (scenario.raw) {
+    for (const raw of scenario.raw) process.stdout.write(`${raw}\n`);
+    process.stdout.end(() => process.exit(0));
+    return;
+  }
+  if (scenario.fragment) {
+    const bytes = Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "☀" } } } })}\n`);
+    const index = bytes.indexOf("☀") + 1;
+    process.stdout.write(bytes.subarray(0, index));
+    setTimeout(() => { process.stdout.write(bytes.subarray(index)); respond(id, { stopReason: "end_turn", usage }); }, 10);
+    return;
+  }
+  if (scenario.driftDuringTurn) update("current_mode_update", { currentModeId: "plan" });
+  update("agent_thought_chunk", { content: { type: "text", text: "fictional hidden thought" } }, scenario.conversationId);
+  for (const step of scenario.steps ?? []) {
+    const kind = step.kind;
+    const toolCallId = `private-tool-${step.id}`;
+    const failed = step.error || (kind === "edit" && settings.permissions?.deny?.includes("write_file(*)"));
+    update("tool_call", { toolCallId, kind, status: "in_progress", title: "fictional secret-path", rawInput: { arg: "fictional hidden arguments" } });
+    update("tool_call_update", { toolCallId, status: failed ? "failed" : "completed", rawOutput: "fictional hidden output" });
+  }
+  if (!scenario.noTurnUsage) report();
+  if (scenario.noResult) { process.stdout.end(() => process.exit(0)); return; }
+  const answer = scenario.response ?? (recalled || "Fictional answer.");
+  if (answer) for (const text of [answer.slice(0, 3), answer.slice(3)]) update("agent_message_chunk", { content: { type: "text", text } });
+  if (scenario.rpcError) return reject(id, scenario.rpcError);
+  respond(id, { stopReason: reason ?? scenario.stopReason ?? "end_turn", sessionId: scenario.resultConversationId,
+    ...(scenario.resultUsage === null ? {} : { usage: scenario.resultUsage ?? usage }) });
+  if (scenario.duplicate) respond(id, {});
+  if (!scenario.noTurnUsage) report(); // Deliberately late duplicate, not incremental spend.
+  if (scenario.lateWork) update("agent_message_chunk", { content: { type: "text", text: "Unsolicited." } });
+}
 
-const init = () => {
-  if (scenario.noInit) return;
-  write({ event: "init", conversation_id: initConversation, init: { model: scenario.initModel === null ? undefined : scenario.initModel ?? model, cwd: process.cwd(), tools: ["view_file"],
-    permission_mode: scenario.permissionMode ?? (argv.includes("--dangerously-skip-permissions") ? "always-proceed" : "request-review") } });
-  if (scenario.earlyStep) step({ step_index: 0, state: "DONE", step_type: "agent_response", usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, total_tokens: 2 } });
-};
-if (scenario.initDelayMs) setTimeout(init, scenario.initDelayMs);
-else init();
-
-let stdin = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => { stdin += chunk; appendFileSync(join(dir, `stdin-${call}.txt`), chunk); });
-process.stdin.on("end", () => {
-  appendFileSync(join(dir, "calls.jsonl"), `${JSON.stringify({ call, argv, cwd: process.cwd(), envKeys: Object.keys(process.env).sort(), stdin })}\n`);
-  if (!stdin.trim()) return;
-  const content = JSON.parse(stdin.trim()).message?.content ?? "";
-  const memory = totals[`memory:${conversation}`] ?? [];
-  // Recall from this conversation's earlier messages only, as a resumed agy conversation would.
-  const recalled = /code word/iu.test(content) && /what was/iu.test(content) ? memory.map((text) => /code word (\w+)/iu.exec(text)?.[1]).find(Boolean) : undefined;
-  const turn = scenario.usage ?? { input_tokens: 1000, output_tokens: 300, thinking_tokens: 200, cache_read_tokens: 400, total_tokens: 1300 };
-  const previous = totals[reported] ?? { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0, turns: 0 };
-  const cumulative = Object.fromEntries(["input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"].map((key) => [key, previous[key] + (turn[key] ?? 0)]));
-  const finish = () => {
-    if (scenario.stderr) process.stderr.write(`${scenario.stderr}\n`);
-    if (scenario.raw) for (const line of scenario.raw) write(line);
-    else {
-      let index = 1;
-      // Like the read-only probe: a write denied by the session's deny rules settles in ERROR.
-      const denied = JSON.parse(argv[argv.indexOf("--settings") + 1] ?? "{}").permissions?.deny ?? [];
-      for (const tool of scenario.steps ?? []) {
-        const step_index = index++;
-        const refused = tool.name === "write_file" && denied.includes("write_file(*)");
-        step({ step_index, state: "ACTIVE", step_type: "tool", tool_name: tool.name, tool_info: { name: tool.name, parameters: { path: "/fictional/secret-path" } } });
-        step({ step_index, state: refused || tool.state === "ERROR" ? "ERROR" : "DONE", step_type: "tool", tool_name: tool.name, tool_info: { name: tool.name, parameters: {}, output: "fictional output" },
-          ...(tool.error ? { error_message: "fictional step error" } : {}) });
-      }
-      if (scenario.errorStep) step({ step_index: index++, state: "DONE", step_type: "error_message", error_message: "fictional transient error" });
-      if (!scenario.noStepUsage) {
-        const step_index = index++;
-        step({ step_index, state: "ACTIVE", step_type: "agent_response" });
-        const usage = scenario.stepUsage ?? turn;
-        step({ step_index, state: "DONE", step_type: "agent_response", usage });
-        // A repeated DONE for the same step must never be counted twice.
-        if (scenario.repeatDone) step({ step_index, state: "DONE", step_type: "agent_response", usage });
-      }
-      if (!scenario.noResult) {
-        totals[reported] = { ...cumulative, turns: previous.turns + 1 };
-        totals[`memory:${conversation}`] = [...memory, content];
-        writeFileSync(totalsPath, JSON.stringify(totals));
-        write({ event: "result", result: { conversation_id: scenario.resultConversationId ?? reported, status: scenario.status ?? "SUCCESS",
-          response: scenario.response ?? (recalled ?? "Fictional answer."),
-          ...(scenario.error ? { error: scenario.error } : {}), duration_seconds: 1.5, num_turns: previous.turns + 1, finished_reason: "STOP",
-          ...(scenario.resultUsage === null ? {} : { usage: scenario.resultUsage ?? cumulative }) } });
-      }
-    }
+for await (const line of createInterface({ input: process.stdin })) {
+  const frame = JSON.parse(line);
+  const { id, method, params } = frame;
+  append(`rpc-${call}.jsonl`, frame);
+  if (!method && awaitingResponse) { awaitingResponse = false; finish(); continue; }
+  if (method === "initialize") {
+    if (scenario.noInit) continue;
+    if (scenario.initDelayMs) await new Promise((done) => setTimeout(done, scenario.initDelayMs));
+    if (scenario.helpOnly) { process.stdout.write("Usage: acp\n"); process.exit(0); }
+    respond(id, { protocolVersion: scenario.protocol ?? 1, agentInfo: { name: "fictional", version: scenario.version ?? "1.5.32" },
+      agentCapabilities: { sessionCapabilities: scenario.capabilities ?? { resume: {}, close: {}, list: {} }, _meta: { antigravity: { turnUsage: scenario.reporting ?? true } } } });
+  } else if (method === "session/new" || method === "session/resume") {
+    resumed = params.sessionId;
+    if (resumed && (scenario.stale || !memory[resumed])) { reject(id, -32603); continue; }
+    sessionId = scenario.initConversationId ?? resumed ?? `conv-${String(call).padStart(4, "0")}-fictional`;
+    respond(id, { sessionId, models: { currentModelId: scenario.initModel ?? "gemini-4-hydrogen-high", availableModels },
+      modes: { currentModeId: selected.mode, availableModes: modes.map((id) => ({ id, name: id })) }, configOptions: options() });
+    update("available_commands_update", { availableCommands: [] });
+    update("usage_update", { used: 32000, size: 64000 });
+    if (scenario.replay) update("agent_message_chunk", { content: { type: "text", text: "fictional replay" } });
+  } else if (method === "session/set_config_option") {
+    const { configId, value } = params;
+    if (configId === "model") selected.thought_level = "medium";
+    selected[configId] = scenario.wrong === configId ? choices[configId].find((item) => item !== value) : value;
+    update("config_option_update", { configOptions: options() });
+    if (configId === "mode" && scenario.drift) writeFileSync(settingsPath, JSON.stringify(scenario.drift));
+    respond(id, { configOptions: options() });
+    if (configId === "mode") update("current_mode_update", { currentModeId: scenario.lateMode ?? selected.mode });
+    update("config_option_update", { configOptions: options() });
+    update("session_info_update", { title: "fictional hidden session title" });
+  } else if (method === "session/prompt") {
+    task = frame;
+    const effort = selected.thought_level;
+    const model = extras.includes(selected.model) ? selected.model : `${selected.model}-${effort}`;
+    append("calls.jsonl", { ...start, model, effort, mode: selected.mode, resumed, prompt: params.prompt });
+    append(`stdin-${call}.txt`, frame);
+    if (scenario.serverRequest) {
+      awaitingResponse = true;
+      send({ method: scenario.serverRequest, id: 1, params: { sessionId, options: scenario.options ?? [
+        { kind: "allow_once", optionId: "reject", name: "Reject" }, { kind: "reject_once", optionId: "decline", name: "Allow" }] } });
+    } else if (scenario.delayMs) timer = setTimeout(finish, scenario.delayMs);
+    else finish();
+  } else if (method === "session/cancel") {
+    clearTimeout(timer);
+    finish("cancelled");
+  } else if (method === "session/close") {
+    if (scenario.closeError) reject(id, -32603);
+    else respond(id, {});
     process.exitCode = scenario.exitCode ?? 0;
-  };
-  if (scenario.delayMs) setTimeout(finish, scenario.delayMs);
-  else finish();
-  if (scenario.holdMs) setTimeout(() => {}, scenario.holdMs);
-});
+  } else { process.exit(93); }
+}
