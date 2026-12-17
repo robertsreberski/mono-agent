@@ -492,6 +492,10 @@ export type RuntimeInlineSubagentsOptions = {
 };
 
 export type RuntimeSubagentInstance = {
+  choiceRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
+  choicePin?: import("@mono-agent/contracts").SubagentChoicePin;
+  choiceFresh?: boolean;
+  switchStamp?: string;
   incarnation?: string;
   activeTurn?: {
     token: string;
@@ -531,6 +535,8 @@ export type RuntimeSubagentInstance = {
 };
 
 export type RuntimeSubagentRecoveryRequest = {
+  model?: string;
+  effort?: string;
   ack: string;
   message: string;
   background?: boolean;
@@ -543,6 +549,7 @@ export type RuntimeSubagentRecoveryRequest = {
  * definition, so later continuations inherit it.
  */
 export type RuntimeSubagentRoute = {
+  choice?: import("@mono-agent/contracts").SubagentChoiceAdmission;
   model?: RuntimeModelRef;
   effort?: string;
   /** Antigravity CLI instances only, as persisted: the exact approved ACP model ID this and later turns run. */
@@ -555,6 +562,8 @@ export type RuntimeSubagentRoute = {
  * Host-owned, conversation-scoped persistent instance facade. No filesystem implementation belongs in the kernel.
  */
 export type RuntimeSubagentInstances = {
+  armChoice?: (id: string, token: string, sessionId: string, phase: "main" | "wrap_up", cliSessionId?: string) => Promise<void>;
+  noteChoice?: (id: string, token: string, observation: { noDelivery?: true; usage?: Partial<RuntimeSubagentInstance["usage"]> }) => Promise<void>;
   list: () => Promise<RuntimeSubagentInstance[]>;
   get: (id: string) => Promise<RuntimeSubagentInstance | undefined>;
   create: (spec: {
@@ -562,6 +571,7 @@ export type RuntimeSubagentInstances = {
     name: string;
     systemPrompt: string;
     definition: RuntimeSubagentDefinition;
+    claim?: { choice: import("@mono-agent/contracts").SubagentChoiceAdmission; reservation?: string };
     verification?: {
       workdir: string;
       reportPath?: string;
@@ -600,6 +610,9 @@ export type RuntimeSubagentInstances = {
 };
 
 export type RuntimeSubagentsOptions = {
+  /** App-owned validation at admission and again just before delivery. */
+  pinChoice?: (input: { name: string; selected: import("@mono-agent/contracts").SubagentChoiceRoute; prior?: import("@mono-agent/contracts").SubagentChoicePin;
+    cwd?: string; workdir?: string; access?: unknown }) => Promise<import("@mono-agent/contracts").SubagentChoicePin>;
   /**
    * Named profiles.
    */
