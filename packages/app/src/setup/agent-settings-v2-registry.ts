@@ -1,6 +1,6 @@
 import { DEFAULT_SANDBOX_DENY_WRITE } from "@mono-agent/turn/host/sandbox";
 import { isDeepStrictEqual as equal } from "node:util";
-import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_MAX_ROWS, parseSettingsV2Value, settingsV2Rows, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection, type SettingsV2Value } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_MAX_ROWS, parseSettingsV2Value, settingsV2Rows, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection, type SettingsV2ReadOptions, type SettingsV2Value } from "@mono-agent/channel-operator";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { ANTIGRAVITY_EFFORT_ORDER, mergeSettingsJsonPatch, type SettingsJson, type SettingsJsonValue } from "@mono-agent/contracts";
 import { lookup, record, type MutableJson } from "./agent-settings-registry.js";
@@ -9,7 +9,7 @@ import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
 import { isWebhookPathPattern, normalizeWebhookEndpointConfig } from "@mono-agent/trigger-webhook";
 import { channelSavedValue } from "./settings-channel-policy.js";
 import { settingsProviderRows } from "./settings-provider-rows.js";
-import { usesAntigravitySemantics, usesHelperSemantics } from "./settings-helpers.js";
+import { allModelRoleNames, usesAntigravitySemantics, usesHelperSemantics } from "./settings-helpers.js";
 
 const searxng = "tools.web.search.searxng.endpoint";
 const legacySearxng = "tools.web.search.endpoint";
@@ -168,7 +168,10 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
     } else if (Array.isArray(raw) && raw.length > SETTINGS_V2_MAX_ROWS) return oversized(raw.length);
     try { return parseSettingsV2Value(id, valued(raw)); } catch { return invalid; }
   }
-  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean; readonly antigravity?: boolean } = {}): SettingsV2Projection {
+  function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: SettingsV2ReadOptions = {}): SettingsV2Projection {
+    if ((id === DEFINITIONS || id === "subagents.models") && options.subagentAllModels !== true && allModelRoleNames(json).size) {
+      return { id, saved: invalid, unavailable: { code: "opaque-value" } };
+    }
     // An earlier console would show inherited values as its own defaults.
     // Antigravity CLI cells reach only a console that negotiated them; others see such profiles as opaque.
     if ((id === DEFINITIONS || id === "subagents.models") && options.antigravity !== true && usesAntigravitySemantics(json)) return { id, saved: invalid, unavailable: { code: "opaque-value" } };
@@ -190,7 +193,7 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
       : undefined;
     return { id, saved, ...(id === "subagents.definitions" && platform === "win32" ? { promptPathUnavailable: "path-platform-unsupported" as const } : {}), ...(id === "sandbox.denyWrite" ? { defaultTokens: DEFAULT_SANDBOX_DENY_WRITE } : {}), ...(unavailable === undefined ? {} : { unavailable }) };
   }
-  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: { readonly helpers?: boolean; readonly antigravity?: boolean } = {}) {
+  function evaluate(json: SettingsJson, rev: string, edits: readonly SettingsV2Edit[], loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: SettingsV2ReadOptions = {}) {
     const patch: MutableJson = {};
     const issues: SettingsV2Issue[] = [];
     let providerModelHandles: ReadonlyMap<string, readonly string[]> | undefined;

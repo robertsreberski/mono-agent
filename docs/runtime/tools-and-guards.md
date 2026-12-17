@@ -377,11 +377,15 @@ hosts without a conversation registry retain stateless `Agent` and reject
 
 ### One role with explicit model choices
 
-A saved role can approve a fixed set of model aliases. Each alias selects its
-own source, either the native runtime or the official Antigravity CLI. No call
-can pick a different source for an alias. Adding another model to
-`subagents.models` never expands such a role. Existing native profiles and
-inline helpers do **not** gain an external route.
+A saved role can approve an exact alias list or follow saved choices with
+`"modelChoices": "@all"`. Each alias selects the native runtime or the official
+Antigravity CLI. No call can pick a different source for an alias. A fixed list
+never expands. `"@all"` follows current and future named `subagents.models`
+choices on the next configuration load, not provider discovery or unnamed
+legacy references. Existing native profiles and inline helpers do **not** gain
+an external route. An existing explicit-role instance never acquires an alias
+or route it did not start with. Older loaders refuse `"@all"`; before downgrading,
+use reviewed Undo or replace it with an explicit reviewed alias list.
 
 ```json
 {
@@ -412,8 +416,10 @@ inline helpers do **not** gain an external route.
 }
 ```
 
-Use the app host and 1–32 different **named** saved choices. `defaultModel`
-is required with more than one. Set `effort` on the profile, not the choice.
+Use the app host and 1–32 eligible **named** saved choices. `defaultModel`
+is required with `"@all"` or more than one listed choice. Removing the default
+requires naming another eligible alias; there is no fallback to list order.
+Set `effort` on the profile, not the choice.
 The shared defaults do not select a route here. Do not mix in legacy CLI
 pins, subsets or defaults. Omission on a follow-up keeps the last committed
 alias and effort. A new alias uses its own supported effort, preferring the
@@ -427,7 +433,11 @@ native tools, servers and `maxTurns`. Every role allowing a CLI choice needs
 `shareWithAntigravity: true`: Google's agent can receive the shared role
 instructions, tasks, explicit handoffs and working folder contents, with its
 own permissions. This is operator consent for the role, **not** a fresh
-human confirmation for each transfer. Read the [CLI setup and mode
+human confirmation for each transfer. For `"@all"`, explicit sharing covers
+both current and future saved Antigravity aliases. With no consent, only named
+native choices are eligible and saving a CLI choice never opts the role in.
+A sharing role must have at least one approved CLI choice; clear sharing and
+its CLI mode when removing the last one. Read the [CLI setup and mode
 requirements](#antigravity-cli-profiles), including the exact saved denies
 required for the example. Native providers are not necessarily local.
 Changing models on the **same** source can expose the full conversation and

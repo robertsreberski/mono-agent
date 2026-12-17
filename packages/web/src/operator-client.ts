@@ -3,6 +3,7 @@ import type { AgentEntryIntent } from "./agent-entry.js";
 import { parseBrowserReadiness } from "@mono-agent/channel-operator/client";
 import { randomUUID } from "node:crypto";
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
+  SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_HELPERS_HEADER, SETTINGS_V2_HELPERS_HEADER_VALUE, SETTINGS_V2_ANTIGRAVITY_HEADER, SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE, parseSettingsV2AntigravityModels, type SettingsV2AntigravityModelsInput, SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
 } from "@mono-agent/channel-operator/client";
 import { parseAgentSettingsSaveAndRestartResult, type AgentSettingsSaveAndRestartInput } from "@mono-agent/channel-operator/client";
@@ -293,9 +294,9 @@ export interface OperatorClientOptions extends OperatorConnection {
  * and an incomplete stream must remain distinguishable from provider errors. */
 export class OperatorTurnFrameError extends WebConsoleError {}
 
-/** Optional third and fourth elements: the browser negotiated trigger folders, and the Helpers group. */
-/** Positional flags after the input: trigger folders, Helpers, Antigravity CLI profiles. */
-export type SettingsV2Call = ["read", SettingsV2Group, (boolean | undefined)?, (boolean | undefined)?, (boolean | undefined)?] | ["preview", SettingsV2PreviewInput, (boolean | undefined)?, (boolean | undefined)?, (boolean | undefined)?] | ["save", SettingsV2SaveInput];
+/** Positional flags after the input: trigger folders, Helpers, Antigravity v2, dynamic role choices. */
+export type SettingsV2Call = ["read", SettingsV2Group, ...SettingsV2Scopes] | ["preview", SettingsV2PreviewInput, ...SettingsV2Scopes] | ["save", SettingsV2SaveInput];
+type SettingsV2Scopes = [folders?: boolean | undefined, helpers?: boolean | undefined, antigravity?: boolean | undefined, subagentAllModels?: boolean | undefined];
 export type AgentSettingsCall = [operation: "read"] | [operation: "preview", input: AgentSettingsPreviewInput] | [operation: "save", input: AgentSettingsSaveInput];
 
 export class OperatorClient {
@@ -517,7 +518,7 @@ export class OperatorClient {
     }
   }
 
-  async settingsV2(...[operation, input, folders, helpers, antigravity]: SettingsV2Call) {
+  async settingsV2(...[operation, input, folders, helpers, antigravity, subagentAllModels]: SettingsV2Call) {
     const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
     try {
       const read = operation === "read";
@@ -527,7 +528,8 @@ export class OperatorClient {
             ...(folders === true ? { [SETTINGS_V2_TRIGGER_FOLDERS_HEADER]: "1" } : {}),
             // Only for a browser that negotiated it: the agent hides profile semantics from earlier readers.
             ...(helpers === true ? { [SETTINGS_V2_HELPERS_HEADER]: SETTINGS_V2_HELPERS_HEADER_VALUE } : {}),
-            ...(antigravity === true ? { [SETTINGS_V2_ANTIGRAVITY_HEADER]: SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE } : {}) } : {}),
+            ...(antigravity === true ? { [SETTINGS_V2_ANTIGRAVITY_HEADER]: SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE } : {}),
+            ...(helpers && antigravity && subagentAllModels ? { [SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER]: SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE } : {}) } : {}),
         }, signal: AbortSignal.timeout(35_000),
         ...(read ? {} : { body: JSON.stringify(input) }),
       }, codes);

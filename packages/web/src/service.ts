@@ -2741,7 +2741,7 @@ export class WebService {
   }
 
   async settingsV2(sourceId: string, ...call: SettingsV2Call) {
-    const [operation, input, folders, helpers, antigravity] = call;
+    const [operation, input, ...scope] = call;
     const agent = this.store.getAgent(sourceId), connection = this.connections.get(sourceId);
     if (agent === undefined) throw new WebConsoleError("agent_settings_unavailable", "Agent not found.", 404);
     const error = (code: keyof typeof AGENT_SETTINGS_ERRORS): never => { const [status, message] = AGENT_SETTINGS_ERRORS[code]; throw new WebConsoleError(code, message, status); };
@@ -2771,7 +2771,7 @@ export class WebService {
     const forwarded: SettingsV2Call = operation === "preview" && input.groups !== undefined
       ? [operation, { ...input, ...(scoped
         ? { groups: input.groups.filter((group) => groups.includes(group)) } : {}) },
-      ...(antigravity ? [folders === true, helpers === true, true] as const : helpers ? [folders === true, true] as const : folders ? [true] as const : [] as const)]
+      ...scope]
       : call;
     if (forwarded[0] === "preview" && !scoped) {
       const { groups: _scope, ...legacy } = forwarded[1];

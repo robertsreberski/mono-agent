@@ -96,8 +96,14 @@ restore of a change that touches them is refused, and no console path writes
 or restores `processJobs.unsafeAllowUnprotectedState`.
 
 A role with [explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
-(`model: "@choices"`) approves only the aliases it lists. Review all native
-permissions as well as the external mode. A native model change can give a
+(`model: "@choices"`) approves the exact aliases it lists or follows current
+and future eligible named Model choices with `modelChoices: "@all"`. Review
+discloses the ongoing authorization even when today's aliases would not change.
+Saving a CLI choice alone does not give a native-only role external access;
+sharing in all-model mode is separate consent covering future CLI choices too.
+Older consoles cannot edit or activate hidden all-model roles or undo their
+configuration changes. Offline managed recovery affecting these roles remains
+owner-terminal only. Review all native permissions as well as the external mode. A native model change can give a
 different provider the full retained transcript and tool context. Adding a
 CLI alias requires explicit consent to share the role instructions, task,
 handoff and working folder with Google. A source change starts a fresh
@@ -112,8 +118,9 @@ tools and your Antigravity permission rules in its working folder and
 receives the profile's instructions and tasks under your Google account.
 Choosing skip permissions is a separate, high-risk Review effect. Changing a
 profile's Antigravity models or its default, or the approved
-Antigravity models in Model choices is reviewed as a model change; a model a
-profile uses can't be removed or change source. Opening a saved Antigravity choice or
+Antigravity models in Model choices is reviewed as a model change. A fixed
+selection or role default cannot be stranded. Removing a non-default choice
+from an all-model role is a reviewed change; it never retargets a live child. Opening a saved Antigravity choice or
 switching the model picker to **Antigravity** automatically lists models
 when needed. A listing can also be refreshed manually. The agent opens and
 closes a telemetry-disabled ACP session without a prompt. The picker can

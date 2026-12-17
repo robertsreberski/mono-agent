@@ -34,9 +34,9 @@ async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackg
   const service = createAgentSettingsService({ cwd, configPath, env: { HOME: cwd, PATH: cwd }, loaded: resolved, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
     ...(loaded === undefined ? {} : { readBackground: () => loaded }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspect, ...policy } });
-  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[], antigravity = true) => {
+  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[], antigravity = true, subagentAllModels = false) => {
     const { version, process, revision } = await service.v2.read("delegation");
-    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }, { antigravity }));
+    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }, { antigravity, subagentAllModels }));
   };
   const edit = (edits: readonly SettingsV2Edit[], groups: readonly SettingsV2Group[] | undefined = HELPERS, antigravity = true) => review({ kind: "edit", basic: [], edits }, groups, antigravity);
   const save = async (plan: SettingsV2Preview) => {
@@ -486,4 +486,81 @@ it("retains opaque instructions and defaults across mixed role review, save, gra
   expect(inverse).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-model-changed" }]) });
   await f.save(inverse);
   expect((await f.file()).subagents).toEqual(objectForm);
+});
+
+it("binds dynamic role authorization into Review, Save and Undo without enrolling new external rows", async () => {
+  const fixed = profile("reviewer", { model: "@choices", modelChoices: ["local"], defaultModel: "local", effort: "low" });
+  const f = await fixture({ subagents: { enabled: false, models: [{ name: "local", model }], definitions: [fixed] } });
+  const read = async (enable: boolean, helpers = true, antigravity = true) => parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers, antigravity, subagentAllModels: enable }));
+  const rows = async (field: "subagents.definitions" | "subagents.models") => {
+    const value = (await read(true)).fields.find(({ id }) => id === field)!.saved;
+    if (value.state !== "value") throw new Error(value.state);
+    return value.value as readonly { handle: string }[];
+  };
+  const change = async (cells: Record<string, "@all" | string | null | true>, offered = true, groups = HELPERS) => f.review({ kind: "edit", basic: [],
+    edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ handle: (await rows("subagents.definitions"))[0]!.handle, cells }] }] }, groups, true, offered);
+  await expect(change({ modelChoices: "@all" }, false)).rejects.toMatchObject({ code: "agent_settings_invalid" });
+  expect(await change({ modelChoices: "@all" }, true, ["delegation"])).toMatchObject({ kind: "blocked" });
+  const dynamic = await change({ modelChoices: "@all" });
+  expect(dynamic).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "subagent-all-models" }]) });
+  expect(dynamic.effects).not.toContainEqual({ code: "antigravity-cli" });
+  await f.save(dynamic);
+  expect((await f.file()).subagents.definitions).toEqual([{ ...fixed, modelChoices: "@all" }]);
+  for (const snapshot of [await read(false), await read(true, false), await read(true, true, false)]) {
+    expect(snapshot).not.toHaveProperty("subagentAllModels");
+    expect(snapshot.fields.filter(({ id }) => id === "subagents.definitions" || id === "subagents.models").map(({ saved }) => saved.state)).toEqual(["invalid", "invalid"]);
+  }
+  expect(await read(true)).toMatchObject({ subagentAllModels: true });
+  expect(await f.review({ kind: "undo" }, HELPERS)).toMatchObject({ kind: "blocked", issues: [{ code: "undo-unavailable" }] });
+  expect(await f.review({ kind: "subagents-enable" }, HELPERS)).toMatchObject({ kind: "blocked" });
+  expect(await f.review({ kind: "subagents-enable" }, HELPERS, true, true)).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "subagent-all-models" }]) });
+  const saved = await f.file();
+  expect(helpersInverseRefused(saved, JSON.parse(f.original), true)).toBe(true); // managed console recovery
+  expect(helpersInverseRefused(saved, JSON.parse(f.original), true, true, true)).toBe(false); // negotiated agent Undo
+  await f.save(await f.review({ kind: "undo" }, HELPERS, true, true));
+  expect(await f.text()).toBe(f.original);
+  await f.save(await change({ modelChoices: "@all" }));
+
+  const editModels = async (add: readonly Record<string, string>[], keep = true, negotiated = true) => f.review({ kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.models",
+    rows: [...(keep ? (await rows("subagents.models")).map(({ handle }) => ({ handle, cells: {} })) : []), ...add.map((cells) => ({ cells }))] }] }, HELPERS, true, negotiated);
+  const outside = { name: "outside", model: "@antigravity-cli", antigravityModel: "example-model" };
+  expect(await editModels([outside], true, false)).toMatchObject({ kind: "blocked" });
+  const firstExternal = await editModels([outside]);
+  expect(firstExternal).toMatchObject({ kind: "ready" });
+  expect(firstExternal.effects).not.toContainEqual({ code: "antigravity-cli" });
+  expect(firstExternal.effects).not.toContainEqual({ code: "subagent-all-models" });
+  await f.save(firstExternal);
+  expect((await f.file()).subagents.definitions[0]).not.toHaveProperty("shareWithAntigravity");
+  expect(await editModels([outside], false)).toMatchObject({ kind: "blocked" }); // cannot lose the default
+  await f.save(await f.review({ kind: "subagents-enable" }, HELPERS, true, true));
+  const share = await change({ shareWithAntigravity: true, antigravityMode: "skip-permissions" });
+  expect(share.effects).toEqual(expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]));
+  await f.save(share);
+  const later = await editModels([{ name: "later", model: "@antigravity-cli", antigravityModel: "later-example" }]);
+  expect(later.effects).toEqual(expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }]));
+  await f.save(later);
+  const authored = await f.file();
+  const unrelated = await f.review({ kind: "edit", edits: [], basic: [{ kind: "set", field: "runtime.maxTurns", value: 80 }] }, HELPERS);
+  expect(unrelated.effects).not.toContainEqual({ code: "subagent-all-models" });
+  await f.save(unrelated);
+  expect((await f.file()).subagents).toEqual(authored.subagents);
+});
+
+it("discloses future external sharing and reattests an unchanged instruction file on a fixed-to-all change", async () => {
+  const { prompt: _prompt, ...role } = profile(" reviewer ", { model: "@choices", modelChoices: ["local", "outside"], defaultModel: "local",
+    shareWithAntigravity: true, antigravityMode: "skip-permissions", promptPath: "instructions.md" });
+  const f = await fixture({ subagents: { enabled: true, models: [{ name: "local", model },
+    { name: "outside", model: "@antigravity-cli", antigravityModel: "example-model" }], definitions: [role] } });
+  const snapshot = await f.service.v2.read("delegation", { helpers: true, antigravity: true, subagentAllModels: true });
+  const rows = snapshot.fields.find(({ id }) => id === "subagents.definitions")!.saved;
+  if (rows.state !== "value") throw new Error(rows.state);
+  const handle = (rows.value as readonly { handle: string }[])[0]!.handle;
+  const review = () => f.review({ kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { modelChoices: "@all" } }] }] }, HELPERS, true, true);
+  expect(await review()).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  await writeFile(join(f.cwd, "instructions.md"), "Check the fictional example.", { mode: 0o600 });
+  const reviewed = await review();
+  expect(reviewed).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]) });
+  await writeFile(join(f.cwd, "instructions.md"), "Different fictional instructions.", { mode: 0o600 });
+  await expect(f.save(reviewed)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await f.text()).toBe(f.original);
 });

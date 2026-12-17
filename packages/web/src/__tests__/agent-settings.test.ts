@@ -630,27 +630,31 @@ it("negotiates Antigravity CLI profile cells per browser request at both Web hop
   expect(settingsV2).toHaveBeenLastCalledWith("atlas", "preview", expect.objectContaining({ intent: { kind: "undo" } }), false, false, true);
 });
 
-it("forwards the Helpers header through the real server and service only for a browser that sent it", async () => {
+it("forwards Helpers and all-model negotiation through the real server and service", async () => {
   const root = await temporaryRoot(); roots.push(root);
-  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header } = await import("@mono-agent/channel-operator/client");
+  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header, SETTINGS_V2_ANTIGRAVITY_HEADER: agy, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER: all } = await import("@mono-agent/channel-operator/client");
   const revision = "f".repeat(64);
   const background = { support: "supported", defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
   const bodies: unknown[] = [];
-  const forward = vi.fn(async (url: string, _negotiated: string | null) => {
+  const allOffers: (string | null)[] = [];
+  let olderOperator = false;
+  const forward = vi.fn(async (url: string, _negotiated: string | null, settingsHeaders: Headers) => {
+    allOffers.push(settingsHeaders.get(all));
     const group = ["delegation", "helpers"].find((item) => url.endsWith(`/${item}`));
     return group === undefined ? Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] })
       : Response.json({ version: 2, process: processIdentity, revision, group, undo: "requires-v2-review",
         fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })),
-        ...(group === "helpers" ? { background } : {}), peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
+        ...(group === "helpers" ? { background } : settingsHeaders.get(agy) === "2" ? {
+          antigravity: true, ...(!olderOperator && settingsHeaders.get(all) === "1" ? { subagentAllModels: true } : {}) } : {}), peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
   });
   const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
     discoverImpl: async () => [discovered()], fetchImpl: async (url, init) => String(url).endsWith("/info")
       ? Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: { version: 2, groups: ["delegation", "tools", "helpers"] } } })
-      : (init?.body === undefined ? undefined : bodies.push(JSON.parse(String(init.body))), forward(String(url), new Headers(init?.headers).get(header))) });
+      : (init?.body === undefined ? undefined : bodies.push(JSON.parse(String(init.body))), forward(String(url), new Headers(init?.headers).get(header), new Headers(init?.headers))) });
   try {
     const origin = new URL(web.url).origin, base = `${web.url}api/v1/agents/agent-one/agent-settings/v2`;
-    const get = (group: string, negotiated: boolean) => fetch(`${base}/${group}`, { headers: { Origin: origin, ...(negotiated ? { [header]: "1" } : {}) } });
-    const post = (body: unknown, negotiated: boolean) => fetch(`${base}/preview`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...(negotiated ? { [header]: "1" } : {}) }, body: JSON.stringify(body) });
+    const get = (group: string, negotiated: boolean, extra: Record<string, string> = {}) => fetch(`${base}/${group}`, { headers: { Origin: origin, ...extra, ...(negotiated ? { [header]: "1" } : {}) } });
+    const post = (body: unknown, negotiated: boolean, extra: Record<string, string> = {}) => fetch(`${base}/preview`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...extra, ...(negotiated ? { [header]: "1" } : {}) }, body: JSON.stringify(body) });
     const hidden = await get("helpers", false);
     expect(hidden.status).toBe(501);
     expect(hidden.headers.get("vary")).toContain(header);
@@ -658,16 +662,35 @@ it("forwards the Helpers header through the real server and service only for a b
     const read = await get("helpers", true);
     expect(read.status).toBe(200);
     expect(await read.json()).toMatchObject({ group: "helpers", background: { support: "supported", loaded: { state: "unknown" } } });
-    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/helpers$/u), "1");
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/helpers$/u), "1", expect.any(Headers));
     expect((await get("delegation", false)).status).toBe(200);
-    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/delegation$/u), null);
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/delegation$/u), null, expect.any(Headers));
     const edit = { version: 2, process: processIdentity, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "processJobs.enabled", value: true }] } };
     const calls = forward.mock.calls.length;
     expect((await post(edit, false)).status).toBe(501);
     expect(forward.mock.calls.length).toBe(calls);
     expect((await post({ ...edit, groups: ["delegation", "helpers", "telegram"] }, true)).status).toBe(200);
-    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/preview$/u), "1");
+    expect(forward).toHaveBeenLastCalledWith(expect.stringMatching(/\/preview$/u), "1", expect.any(Headers));
     // An agent claiming Helpers but no channel group still receives the review scope, intersected with its claim.
     expect(bodies.at(-1)).toMatchObject({ groups: ["delegation", "helpers"] });
+    expect(allOffers.every((offer) => offer === null)).toBe(true);
+    expect(await (await get("delegation", true, { [all]: "1" })).json()).not.toHaveProperty("subagentAllModels");
+    expect(allOffers.at(-1)).toBe(null);
+    const negotiated = { [all]: "1", [agy]: "2" };
+    const view = await get("delegation", true, negotiated);
+    expect(view.headers.get("vary")).toContain(all);
+    expect(await view.json()).toMatchObject({ subagentAllModels: true });
+    expect(allOffers.at(-1)).toBe("1");
+    const dynamic = { ...edit, groups: ["delegation", "helpers", "telegram"], intent: { kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions",
+      rows: [{ cells: { model: "@choices", modelChoices: "@all", defaultModel: "local" } }] }] } };
+    const before = forward.mock.calls.length;
+    expect((await post(dynamic, true, { [agy]: "2" })).status).toBe(400);
+    expect(forward.mock.calls.length).toBe(before);
+    expect((await post(dynamic, true, negotiated)).status).toBe(200);
+    expect(allOffers.at(-1)).toBe("1");
+    expect(bodies.at(-1)).toMatchObject({ ...dynamic, groups: ["delegation", "helpers"] });
+    olderOperator = true;
+    expect(await (await get("delegation", true, negotiated)).json()).toMatchObject({ antigravity: true });
+    expect(await (await get("delegation", true, negotiated)).json()).not.toHaveProperty("subagentAllModels");
   } finally { await web.stop(); }
 });

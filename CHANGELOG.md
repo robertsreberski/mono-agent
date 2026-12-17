@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let subagent profiles follow all current and future named Model choices or
+  keep an exact subset, with a separate default model and effort. Antigravity
+  sharing still requires explicit approval; running instances gain no new choices.
+
 - Add short, redacted input and output previews to successful Antigravity
   tool calls in web activity and background job cards when the CLI supplies
   them. These excerpts can contain workspace content.

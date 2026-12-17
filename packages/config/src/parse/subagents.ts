@@ -54,7 +54,7 @@ export function readSubagentsConfig(
     if (typeof cell?.name === "string" && typeof cell.context1M === "boolean") contexts.set(cell.name, cell.context1M);
   }
   const defaults = container?.defaults === undefined ? undefined : readDefinitionDefaults(container.defaults, aliases, cli);
-  const definitions = pending?.map((entry) => resolveDefinition(entry, aliases, defaults, cli, contexts));
+  const definitions = pending?.map((entry) => resolveDefinition(entry, aliases, defaults, cli, contexts, read?.orderedNames ?? []));
   return {
     ...(record.providerRetryBudgetMs === undefined ? {} : { providerRetryBudgetMs: readSubagentInteger(record.providerRetryBudgetMs, "providerRetryBudgetMs", 0, 180_000) }),
     ...(record.enabled === undefined ? {} : { enabled: readSubagentBoolean(record.enabled, "enabled") }),
@@ -185,13 +185,14 @@ const RATES_REMOVED = "antigravityRates is no longer supported: Antigravity CLI 
 function readSubagentModels(
   value: unknown,
   definitions: readonly { readonly name: string }[] | undefined,
-): { readonly models?: readonly MonoAgentSubagentModelChoice[]; readonly cli: readonly PendingCliChoice[] } | undefined {
+): { readonly models?: readonly MonoAgentSubagentModelChoice[]; readonly cli: readonly PendingCliChoice[]; readonly orderedNames: readonly string[] } | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) throw invalidSubagents("models must be an array.");
   const names = new Set<string>();
   const models = new Set<string>();
   const ids = new Set<string>();
   const cli: PendingCliChoice[] = [];
+  const orderedNames: string[] = [];
   const reserved = new Set(["general-purpose", ANTIGRAVITY_CLI_ROUTE, ...(definitions ?? []).map((definition) => definition.name)]);
   const native = value.flatMap((entry, index) => {
     const subject = `models[${index}]`;
@@ -200,7 +201,9 @@ function readSubagentModels(
     }
     const record = typeof entry === "string" ? { model: entry } : entry as Record<string, unknown>;
     if (record.model === ANTIGRAVITY_CLI_ROUTE) {
-      cli.push(readCliChoice(record, subject, names, ids, reserved));
+      const choice = readCliChoice(record, subject, names, ids, reserved);
+      cli.push(choice);
+      orderedNames.push(choice.name);
       return [];
     }
     for (const key of Object.keys(record)) {
@@ -229,11 +232,12 @@ function readSubagentModels(
     if (names.has(effectiveName)) throw invalidSubagents(`${subject} duplicate model name "${effectiveName}".`);
     names.add(effectiveName);
     models.add(key);
+    if (name !== undefined) orderedNames.push(name);
     return [{ ...(name === undefined ? {} : { name }), model }];
   });
   // A profile inherits every Antigravity CLI choice, and an instance keeps at most 32.
   if (cli.length > 32) throw invalidSubagents("models lists more than 32 Antigravity CLI choices.");
-  return { ...(native.length > 0 || cli.length === 0 ? { models: native } : {}), cli };
+  return { ...(native.length > 0 || cli.length === 0 ? { models: native } : {}), cli, orderedNames };
 }
 
 function readCliChoice(record: Record<string, unknown>, subject: string, names: Set<string>, ids: Set<string>, reserved: ReadonlySet<string>): PendingCliChoice {
@@ -470,8 +474,15 @@ function readDefinitionDefaults(value: unknown, aliases: ReadonlyMap<string, Run
 /** Only this reserved discriminator opts in. Older readers reject it as
  * neither a registered alias nor a native model reference. */
 function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<string, RuntimeModelReference>,
-  cli: readonly MonoAgentAntigravityChoice[], contexts: ReadonlyMap<string, boolean>, effort: EffortLevel | undefined): SubagentChoicePolicy {
-  const names = record.modelChoices;
+  cli: readonly MonoAgentAntigravityChoice[], contexts: ReadonlyMap<string, boolean>, effort: EffortLevel | undefined,
+  orderedNames: readonly string[]): SubagentChoicePolicy {
+  const all = record.modelChoices === "@all";
+  // No external source is authorized merely by adding a row. Dynamic roles
+  // still compile to the same bounded grant snapshot as fixed-list roles.
+  const names = all ? orderedNames.filter((name) => aliases.has(name) || record.shareWithAntigravity === true) : record.modelChoices;
+  if (all && Array.isArray(names) && (names.length < 1 || names.length > 32)) {
+    throw invalidSubagents(`definition "${record.name}" needs 1–32 eligible named saved model choices for modelChoices "@all" (found ${names.length}).`);
+  }
   if (!Array.isArray(names) || names.length < 1 || names.length > 32 || new Set(names).size !== names.length) {
     throw invalidSubagents("modelChoices requires 1–32 unique named model aliases.");
   }
@@ -483,8 +494,9 @@ function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<s
     if (!entry) throw invalidSubagents(`Unknown modelChoices alias "${name}".`);
     return { source: "antigravity-cli", name, model: entry.model, ...(entry.efforts ? { efforts: entry.efforts } : {}) };
   });
-  const selected = choices.length === 1 && record.defaultModel === undefined ? choices[0] : choices.find((entry) => entry.name === record.defaultModel);
-  if (!selected) throw invalidSubagents("defaultModel must name one of the role's modelChoices.");
+  const selected = !all && choices.length === 1 && record.defaultModel === undefined ? choices[0] : choices.find((entry) => entry.name === record.defaultModel);
+  if (!selected) throw invalidSubagents(all ? `definition "${record.name}" needs an explicit defaultModel from its eligible named model choices for "@all".`
+    : "defaultModel must name one of the role's modelChoices.");
   if (!choices.some((entry) => entry.source === "native") && ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"].some((key) => key in record)) {
     throw invalidSubagents("Only roles with native choices may configure native tools, servers and maxTurns.");
   }
@@ -513,9 +525,10 @@ function resolveDefinition(
   defaults: MonoAgentSubagentDefinitionDefaults | undefined,
   cli: readonly MonoAgentAntigravityChoice[],
   contexts: ReadonlyMap<string, boolean>,
+  orderedNames: readonly string[],
 ): MonoAgentSubagentConfig {
   const { modelText, modelObject, path: _path, antigravityPending, choiceRecord, ...rest } = entry;
-  const choicePolicy = choiceRecord && explicitChoices(choiceRecord, aliases, cli, contexts, entry.effort);
+  const choicePolicy = choiceRecord && explicitChoices(choiceRecord, aliases, cli, contexts, entry.effort, orderedNames);
   if (choicePolicy && !choicePolicy.choices.some((choice) => choice.source === "native")) return { ...rest, choicePolicy };
   if (modelText !== undefined && cli.some((choice) => choice.name === modelText)) {
     throw invalidSubagents(`definition "${entry.name}" model "${modelText}" is an Antigravity CLI model choice; set model "${ANTIGRAVITY_CLI_ROUTE}" to use it.`);
