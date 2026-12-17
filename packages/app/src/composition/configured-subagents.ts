@@ -237,6 +237,9 @@ export function buildSubagentsOptions(
   const deferredBuiltin = (available: Record<string, unknown>) => parentComputerExposure !== undefined
     && config.tools.computerUse !== undefined && !Object.hasOwn(available, COMPUTER_USE_SERVER_NAME);
   const withoutName = (names: readonly string[] | undefined) => names?.filter((name) => name !== COMPUTER_USE_SERVER_NAME);
+  if (subagents.definitions?.some((definition) => definition.choicePolicy)) {
+    throw new Error("Explicit model choices require a choice-capable subagent host; no implicit native execution.");
+  }
   const definitions = (subagents.definitions ?? []).map((definition) => definition.antigravity !== undefined ? {
     // The operator routed this profile through Antigravity CLI: no built-in tools, servers or turns.
     name: definition.name,

@@ -4,7 +4,7 @@ import { modelReferenceKey, parseMonoRuntimeModelReference } from "@mono-agent/t
 
 import type { RuntimeModelReference } from "@mono-agent/turn/host/types";
 
-import { ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceEfforts, antigravityChoiceModel, antigravityModelVariant, readChoice } from "@mono-agent/contracts";
+import { type SubagentChoicePolicy, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceEfforts, antigravityChoiceModel, antigravityModelVariant, readChoice } from "@mono-agent/contracts";
 
 import { ALLOW_ALL_TOOLS, ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_CLI_ROUTE, ANTIGRAVITY_EFFORT_LEVELS, ANTIGRAVITY_MODES, ANTIGRAVITY_READ_ONLY_HONORED_TOOLS, EFFORT_LEVELS } from "../enums.js";
 
@@ -49,8 +49,12 @@ export function readSubagentsConfig(
   const models = read?.models;
   const aliases = new Map((models ?? []).flatMap((choice) => choice.name === undefined ? [] : [[choice.name, choice.model] as const]));
   const cli = read?.cli ?? [];
+  const contexts = new Map<string, boolean>();
+  if (Array.isArray(record.models)) for (const cell of record.models) {
+    if (typeof cell?.name === "string" && typeof cell.context1M === "boolean") contexts.set(cell.name, cell.context1M);
+  }
   const defaults = container?.defaults === undefined ? undefined : readDefinitionDefaults(container.defaults, aliases, cli);
-  const definitions = pending?.map((entry) => resolveDefinition(entry, aliases, defaults, cli));
+  const definitions = pending?.map((entry) => resolveDefinition(entry, aliases, defaults, cli, contexts));
   return {
     ...(record.providerRetryBudgetMs === undefined ? {} : { providerRetryBudgetMs: readSubagentInteger(record.providerRetryBudgetMs, "providerRetryBudgetMs", 0, 180_000) }),
     ...(record.enabled === undefined ? {} : { enabled: readSubagentBoolean(record.enabled, "enabled") }),
@@ -109,9 +113,9 @@ function readAntigravityDeny(value: unknown): readonly string[] {
  */
 export function assertAntigravityPolicy(subagents: MonoAgentSubagentsConfig | undefined, agentDisallowedTools: readonly string[]): void {
   const honored = new Set<string>(ANTIGRAVITY_READ_ONLY_HONORED_TOOLS);
-  const profiles = (subagents?.definitions ?? []).filter((definition) => definition.antigravity !== undefined);
+  const profiles = (subagents?.definitions ?? []).filter((definition) => definition.antigravity !== undefined || definition.choicePolicy?.shareWithAntigravity);
   if (profiles.length === 0) return;
-  const capable = (profile: MonoAgentSubagentConfig) => new Set<string>(ANTIGRAVITY_CAPABLE_TOOLS.filter((tool) => profile.antigravity!.mode !== "read-only" || !honored.has(tool)));
+  const capable = (profile: MonoAgentSubagentConfig) => new Set<string>(ANTIGRAVITY_CAPABLE_TOOLS.filter((tool) => (profile.antigravity?.mode ?? profile.choicePolicy?.antigravityMode) !== "read-only" || !honored.has(tool)));
   const offending = profiles.filter((profile) => [...agentDisallowedTools, ...(subagents?.definitionDefaults?.disallowedTools ?? [])].some((tool) => capable(profile).has(tool)));
   if (offending.length === 0) return;
   const all = new Set<string>(ANTIGRAVITY_CAPABLE_TOOLS);
@@ -292,7 +296,8 @@ function readInlineSubagentsConfig(value: unknown): MonoAgentInlineSubagentsConf
   };
 }
 
-type PendingDefinition = Omit<MonoAgentSubagentConfig, "model" | "antigravity"> & {
+type PendingDefinition = Omit<MonoAgentSubagentConfig, "model" | "antigravity" | "choicePolicy"> & {
+  readonly choiceRecord?: Record<string, unknown>;
   /** Present when `model` is the Antigravity CLI route; resolved after `models`. */
   readonly antigravityPending?: { readonly model?: string; readonly mode: AntigravityMode; readonly choices?: readonly string[]; readonly defaultChoice?: string };
   /** String spelling, resolved after `models` so it may name a model choice. */
@@ -339,9 +344,20 @@ function readSubagentDefinitions(
     const disallowedTools = readSubagentTools(record.disallowedTools, subject, "disallowedTools");
     const mcpServers = readSubagentTools(record.mcpServers, subject, "mcpServers");
     rejectWideningTools(allowedTools, subject);
-    const antigravityPending = readAntigravityProfile(record, subject, path);
-    const modelText = record.model === undefined || antigravityPending !== undefined ? undefined : readModelSelection(record.model, `${path}.model`);
+    const explicit = record.model === "@choices";
+    if (!explicit && ["modelChoices", "defaultModel", "shareWithAntigravity"].some((key) => key in record)) {
+      throw invalidSubagents(`${subject} modelChoices, defaultModel and shareWithAntigravity require model "@choices".`);
+    }
+    if (explicit) {
+      const permitted = new Set(["name", "description", "prompt", "promptPath", "model", "modelChoices", "defaultModel", "shareWithAntigravity",
+        "antigravityMode", "effort", "allowedTools", "disallowedTools", "mcpServers", "maxTurns", "timeoutMs"]);
+      if (Object.keys(record).some((key) => !permitted.has(key)) || ("prompt" in record && "promptPath" in record)
+        || ("effort" in record && typeof record.effort !== "string")) throw invalidSubagents(`${subject} has incompatible @choices fields.`);
+    }
+    const antigravityPending = explicit ? undefined : readAntigravityProfile(record, subject, path);
+    const modelText = explicit || record.model === undefined || antigravityPending !== undefined ? undefined : readModelSelection(record.model, `${path}.model`);
     return {
+      ...(explicit ? { choiceRecord: record } : {}),
       ...(antigravityPending === undefined ? {} : { antigravityPending }),
       name,
       description,
@@ -451,6 +467,41 @@ function readDefinitionDefaults(value: unknown, aliases: ReadonlyMap<string, Run
   };
 }
 
+/** Only this reserved discriminator opts in. Older readers reject it as
+ * neither a registered alias nor a native model reference. */
+function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<string, RuntimeModelReference>,
+  cli: readonly MonoAgentAntigravityChoice[], contexts: ReadonlyMap<string, boolean>, effort: EffortLevel | undefined): SubagentChoicePolicy {
+  const names = record.modelChoices;
+  if (!Array.isArray(names) || names.length < 1 || names.length > 32 || new Set(names).size !== names.length) {
+    throw invalidSubagents("modelChoices requires 1–32 unique named model aliases.");
+  }
+  const choices = names.map((name: unknown): SubagentChoicePolicy["choices"][number] => {
+    if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/u.test(name)) throw invalidSubagents("modelChoices requires named aliases only.");
+    const native = aliases.get(name);
+    if (native) return { source: "native", name, model: native, ...(contexts.has(name) ? { context1M: contexts.get(name)! } : {}) };
+    const entry = cli.find((choice) => choice.name === name);
+    if (!entry) throw invalidSubagents(`Unknown modelChoices alias "${name}".`);
+    return { source: "antigravity-cli", name, model: entry.model, ...(entry.efforts ? { efforts: entry.efforts } : {}) };
+  });
+  const selected = choices.length === 1 && record.defaultModel === undefined ? choices[0] : choices.find((entry) => entry.name === record.defaultModel);
+  if (!selected) throw invalidSubagents("defaultModel must name one of the role's modelChoices.");
+  if (!choices.some((entry) => entry.source === "native") && ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"].some((key) => key in record)) {
+    throw invalidSubagents("Only roles with native choices may configure native tools, servers and maxTurns.");
+  }
+  const common = { choices, defaultModel: selected.name, ...(effort ? { effort } : {}) };
+  if (!choices.some((entry) => entry.source === "antigravity-cli")) {
+    if ("shareWithAntigravity" in record || "antigravityMode" in record) throw invalidSubagents("Antigravity settings require an Antigravity choice.");
+    return common;
+  }
+  if (record.shareWithAntigravity !== true) throw invalidSubagents("Roles permitting Antigravity CLI require explicit shareWithAntigravity: true.");
+  if (selected.source === "antigravity-cli" && effort && !(antigravityChoiceEfforts(selected) ?? ANTIGRAVITY_EFFORT_ORDER).includes(effort)) {
+    throw invalidSubagents("The profile effort is unsupported by defaultModel.");
+  }
+  const mode = record.antigravityMode === undefined ? "auto" : record.antigravityMode;
+  if (!(ANTIGRAVITY_MODES as readonly unknown[]).includes(mode)) throw invalidSubagents("Invalid antigravityMode for @choices.");
+  return { ...common, antigravityMode: mode as AntigravityMode, shareWithAntigravity: true };
+}
+
 /**
  * Own model, effort, tools and servers replace the shared value; blocked tools
  * add up, so a profile can never drop a shared block. An explicit empty
@@ -461,8 +512,11 @@ function resolveDefinition(
   aliases: ReadonlyMap<string, RuntimeModelReference>,
   defaults: MonoAgentSubagentDefinitionDefaults | undefined,
   cli: readonly MonoAgentAntigravityChoice[],
+  contexts: ReadonlyMap<string, boolean>,
 ): MonoAgentSubagentConfig {
-  const { modelText, modelObject, path: _path, antigravityPending, ...rest } = entry;
+  const { modelText, modelObject, path: _path, antigravityPending, choiceRecord, ...rest } = entry;
+  const choicePolicy = choiceRecord && explicitChoices(choiceRecord, aliases, cli, contexts, entry.effort);
+  if (choicePolicy && !choicePolicy.choices.some((choice) => choice.source === "native")) return { ...rest, choicePolicy };
   if (modelText !== undefined && cli.some((choice) => choice.name === modelText)) {
     throw invalidSubagents(`definition "${entry.name}" model "${modelText}" is an Antigravity CLI model choice; set model "${ANTIGRAVITY_CLI_ROUTE}" to use it.`);
   }
@@ -509,8 +563,8 @@ function resolveDefinition(
       antigravity,
     } satisfies MonoAgentSubagentConfig;
   }
-  const model = modelText === undefined ? defaults?.model : resolveModelText(modelText, aliases, `definition "${entry.name}"`, modelObject === true);
-  const effort = entry.effort ?? defaults?.effort;
+  const model = choicePolicy ? undefined : modelText === undefined ? defaults?.model : resolveModelText(modelText, aliases, `definition "${entry.name}"`, modelObject === true);
+  const effort = entry.effort ?? (choicePolicy ? undefined : defaults?.effort);
   const allowedTools = entry.allowedTools ?? defaults?.allowedTools;
   const mcpServers = entry.mcpServers ?? defaults?.mcpServers;
   const disallowedTools = entry.disallowedTools === undefined && defaults?.disallowedTools === undefined
@@ -518,6 +572,7 @@ function resolveDefinition(
   const { effort: _effort, allowedTools: _allowed, disallowedTools: _denied, mcpServers: _servers, maxTurns, timeoutMs, ...identity } = rest;
   return {
     ...identity,
+    ...(choicePolicy ? { choicePolicy } : {}),
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(allowedTools === undefined ? {} : { allowedTools }),

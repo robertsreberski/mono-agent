@@ -199,6 +199,8 @@ export interface MonoAgentSubagentConfig {
    * blocked tools, MCP servers or `maxTurns`; shared defaults do not apply.
    */
   readonly antigravity?: MonoAgentAntigravityProfile;
+  /** Opt-in named aliases with independent native settings and CLI consent. */
+  readonly choicePolicy?: import("@mono-agent/contracts").SubagentChoicePolicy;
 }
 
 export type AntigravityMode = "read-only" | "accept-edits" | "auto" | "skip-permissions";

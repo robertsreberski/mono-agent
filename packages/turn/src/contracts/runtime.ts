@@ -413,6 +413,9 @@ export type RuntimeSubagentDefinition = {
    * never inherits the parent's route. A call may pick only among `choices`.
    */
   antigravity?: RuntimeAntigravityProfile;
+  /** Original role grant. Never used as an implicit parent route. */
+  choicePolicy?: import("@mono-agent/contracts").SubagentChoicePolicy;
+  selectedRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
 };
 
 export type RuntimeAntigravityChoice = {

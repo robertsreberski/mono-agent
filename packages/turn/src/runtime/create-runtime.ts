@@ -157,6 +157,7 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
    */
   const defaultSubagentRun = async (request: any) => {
     // Only the app host can launch the Antigravity CLI; never run such a profile here instead.
+    if (request.definition?.choicePolicy) throw new Error("Explicit subagent choices require the mono-agent app host.");
     if (request.definition?.antigravity) throw new Error(`Subagent "${String(request.definition.name)}" runs in Antigravity CLI, which needs the mono-agent app host.`);
     return defaultNativeSubagentRun(request);
   };

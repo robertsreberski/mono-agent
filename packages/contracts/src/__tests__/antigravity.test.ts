@@ -58,3 +58,34 @@ describe("Antigravity CLI model choices", () => {
     exact([{ id: "gemini-4-hydrogen" }, ...hydrogen]);
   });
 });
+
+import { resolveSubagentChoice, type SubagentChoicePolicy } from "../subagent-choices.js";
+
+describe("role selection is not a harness or permission override", () => {
+  const local = { name: "local", source: "native", model: { provider: "example", model: "main", reference: "example:main" } } as const;
+  const remote = { name: "external", source: "antigravity-cli", model: "example", efforts: { low: "sample-low", high: "sample-high" } } as const;
+  const policy: SubagentChoicePolicy = { choices: [local, remote], defaultModel: "local", effort: "ultra", antigravityMode: "read-only", shareWithAntigravity: true };
+  it("selects defaults by name, resets effort on alias change and preserves effort on continuation", () => {
+    const active = resolveSubagentChoice(policy);
+    expect(active).toEqual({ alias: "local", source: "native", target: "example:main", effort: "ultra" });
+    const ext = resolveSubagentChoice(policy, { active, model: "external" });
+    expect(ext).toEqual({ alias: "external", source: "antigravity-cli", target: "sample-low", effort: "low" });
+    const high = resolveSubagentChoice(policy, { active: ext, effort: "high" });
+    expect(high.target).toBe("sample-high");
+    expect(resolveSubagentChoice(policy, { active: high, model: "external" })).toEqual(high);
+    expect(resolveSubagentChoice(policy, { active: high, model: "local" })).toEqual(active);
+    expect(() => resolveSubagentChoice(policy, { active: high, effort: "xhigh" })).toThrow();
+    expect(() => resolveSubagentChoice(policy, { model: local.model.reference })).toThrow();
+  });
+  it("requires original and current mappings including effort pairs, context and consent", () => {
+    for (const choices of [[local], [local, { ...remote, efforts: { low: "retargeted" } }], [local, { ...remote, name: "renamed" }]]) {
+      expect(() => resolveSubagentChoice(policy, { current: { ...policy, choices }, model: "external" })).toThrow();
+    }
+    expect(() => resolveSubagentChoice(policy, { current: { ...policy, choices: [{ ...local, context1M: true }] } })).toThrow();
+    expect(() => resolveSubagentChoice(policy, { current: { ...policy, antigravityMode: "auto" } })).toThrow();
+    const siblings: SubagentChoicePolicy = { ...policy, defaultModel: "quick", effort: "low", choices: [
+      { name: "quick", source: "antigravity-cli", model: "gemini-4-hydrogen-low" }, { name: "deep", source: "antigravity-cli", model: "gemini-4-hydrogen-high" }] };
+    expect(resolveSubagentChoice(siblings, { effort: "high" }).alias).toBe("deep");
+    expect(() => resolveSubagentChoice(siblings, { effort: "high", model: "quick" })).toThrow();
+  });
+});

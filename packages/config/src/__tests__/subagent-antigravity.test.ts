@@ -150,3 +150,35 @@ describe("Antigravity CLI profiles", () => {
     expect(() => load({ antigravity: { args: ["-x"] } })).toThrow(/unknown field "args"/u);
   });
 });
+
+describe("explicit role choices", () => {
+  const models = [{ name: "local", model: "openai-codex:gpt-6.1-sol", context1M: true },
+    { name: "outside", model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen", antigravityEfforts: { low: "gemini-4-hydrogen-low", high: "gemini-4-hydrogen-high" } },
+    { name: "other", model: "google:gemini-2.5-flash" }];
+  const role = profile("reviewer", { model: "@choices", modelChoices: ["local", "outside"], defaultModel: "local", shareWithAntigravity: true });
+  it("resolves only the named aliases, independently of inherited routing and later catalog additions", () => {
+    expect(() => parseMonoRuntimeModelReference("@choices")).toThrow();
+    expect("@choices").not.toMatch(/^[a-z0-9][a-z0-9-]{0,39}$/u);
+    const config = load({ models, definitions: { defaults: { model: "other", effort: "low", allowedTools: ["Read"], disallowedTools: ["Write"] },
+      profiles: [{ ...role, antigravityMode: "read-only", disallowedTools: ["Exec"] }, profile("legacy")] } });
+    const [mixed, legacy] = config.subagents!.definitions!;
+    expect(mixed).toMatchObject({ allowedTools: ["Read"], disallowedTools: ["Write", "Exec"], choicePolicy: { defaultModel: "local", shareWithAntigravity: true,
+      antigravityMode: "read-only", choices: [{ name: "local", source: "native", context1M: true, model: { reference: models[0]!.model } },
+        { name: "outside", source: "antigravity-cli", efforts: { low: "gemini-4-hydrogen-low" } }] } });
+    for (const key of ["antigravity", "model", "effort"]) expect(mixed).not.toHaveProperty(key);
+    expect(legacy).toMatchObject({ effort: "low", model: { provider: "google" } });
+    expect(legacy).not.toHaveProperty("choicePolicy");
+    const one = load({ models, definitions: [profile("explicit", { model: "@choices", modelChoices: ["local"] })] });
+    expect(one.subagents?.definitions?.[0]?.choicePolicy?.defaultModel).toBe("local");
+  });
+  it("rejects unconsented, incompatible and unnamed grants even when native is the default", () => {
+    for (const patch of [{ defaultModel: undefined }, { defaultModel: "other" }, { shareWithAntigravity: false }, { shareWithAntigravity: undefined },
+      { antigravityMode: null }, { modelChoices: ["local"] }, { modelChoices: ["local", "local"] }, { modelChoices: [] }, { modelChoices: ["*"] },
+      { modelChoices: ["google:gemini-2.5-flash"] }, { modelChoices: ["outside"], defaultModel: "outside", allowedTools: [] },
+      { defaultModel: "outside", effort: "ultra" }, { antigravityModel: "example" }, { antigravityChoices: ["outside"] }, { unknown: true }, { model: "local" }]) {
+      expect(() => load({ models, definitions: [{ ...role, ...patch }] }), JSON.stringify(patch)).toThrow();
+    }
+    expect(() => load({ models, definitions: [role] }, { tools: { disallowedTools: ["Read"] } })).toThrow(/blocked tools/u);
+    expect(() => load({ models, definitions: { profiles: [role], defaults: { disallowedTools: ["Bash"] } } })).toThrow(/blocked tools/u);
+  });
+});

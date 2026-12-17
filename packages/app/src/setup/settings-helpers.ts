@@ -23,8 +23,8 @@ const profileRows = (raw: unknown): readonly unknown[] | undefined => Array.isAr
 /** A saved profile routed through Antigravity CLI, or carrying its cells. */
 export function usesAntigravitySemantics(json: SettingsJson): boolean {
   const models = lookup(json, "subagents.models");
-  return (profileRows(lookup(json, DEFINITIONS)) ?? []).some((row) => record(row)?.model === "@antigravity-cli"
-    || ["antigravityModel", "antigravityMode", "antigravityChoices", "antigravityDefault"].some((key) => record(row)?.[key] !== undefined))
+  return (profileRows(lookup(json, DEFINITIONS)) ?? []).some((row) => record(row)?.model === "@antigravity-cli" || record(row)?.model === "@choices"
+    || ["modelChoices", "defaultModel", "shareWithAntigravity", "antigravityModel", "antigravityMode", "antigravityChoices", "antigravityDefault"].some((key) => record(row)?.[key] !== undefined))
     || (Array.isArray(models) && models.some((row) => record(row)?.model === "@antigravity-cli"));
 }
 
