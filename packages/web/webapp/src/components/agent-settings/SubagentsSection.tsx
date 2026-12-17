@@ -16,7 +16,7 @@ import { Checkbox, Duration, More, Select, Text, Tokens, expandedIssueContent, e
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { SubagentProfileSheet } from "./SubagentProfileSheet";
 import {
-  ALL_CHOICES, ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, ASIDES_NOTE, CHOICES_ROUTE, choiceFollowers, choicePool, mergedCells, poolTransition, asideOf, carryAsides, type ProfileAsides, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
+  ALL_CHOICES, ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, ASIDES_NOTE, asideKey, type ProfileAside, CHOICES_ROUTE, choiceFollowers, choicePool, mergedCells, poolTransition, asideOf, carryAsides, type ProfileAsides, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
   profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type FeatureState, type ProfileView, type Reader, type SetupPlan,
 } from "./subagents-model";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -105,18 +105,25 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   // When an edit here brings the draft back to exactly what is saved, the draft (and its notes) is gone, but the form a
   // profile was narrowed to is still what switching it off should bring back. It is kept only on this page, for this agent
   // process and saved revision, and only while there is no draft at all: any draft carries it in its notes instead, so
-  // discard, save, a rebase or Revert can't bring it back. It holds model forms and source settings, never sharing.
+  // discard, save, a rebase or Revert can't bring it back. It holds only model forms (which models, never sharing): what a
+  // source's permissions, tools or limits set aside ends with the draft, so an abandoned mode or grant never returns.
   const [idle, setIdle] = useState<{ readonly key: string; readonly asides: ProfileAsides }>();
   const idleKey = delegation === undefined ? undefined : `${agent.sourceId}\n${delegation.revision}\n${delegation.process.pid}\n${delegation.process.startedAt}`;
   const drafted = editor.count > 0 || editor.notes !== undefined;
   useEffect(() => { if (drafted && idle !== undefined) setIdle(undefined); });
   const asides = (editor.notes?.[ASIDES_NOTE] as ProfileAsides | undefined) ?? (!drafted && idle !== undefined && idle.key === idleKey ? idle.asides : undefined);
-  const persistProfiles = (next: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => {
+  /** Returns what the edited profile keeps aside once this edit leaves no draft: its model forms only. */
+  const persistProfiles = (next: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]): ProfileAside | undefined => {
     const kept = carryAsides(asides, rows, next, change);
     const edit = rowsEdit(next, stored);
     editor.changeExpanded("subagents.definitions", edit, { ...editor.notes, [ASIDES_NOTE]: kept });
     const others = Object.keys(editor.expanded).some((field) => field !== "subagents.definitions") || Object.keys(editor.changes).length > 0;
-    setIdle(edit === undefined && !others && idleKey !== undefined && Object.keys(kept).length > 0 ? { key: idleKey, asides: kept } : undefined);
+    const ended = edit === undefined && !others && idleKey !== undefined;
+    const forms = ended ? modelFormsOnly(kept) : {};
+    setIdle(ended && Object.keys(forms).length > 0 ? { key: idleKey!, asides: forms } : undefined);
+    if (!ended || change === undefined || !("edited" in change)) return undefined;
+    const { row: _row, ...aside } = forms[asideKey(next, change.edited)] ?? {};
+    return aside;
   };
   const owned = Object.keys(editor.expanded).every((field) => field !== "peers" && ownedBySubagents(field as SettingsV2Field)) && Object.keys(editor.changes).length === 0;
   const onExpandedIssue = (issue: SettingsV2Issue) => {
@@ -547,6 +554,11 @@ function SharedSettings({ r, editor, catalog, label, choices, locked, profiles, 
 }
 
 type ChoiceRow = { readonly handle?: string | undefined; readonly cells: Readonly<Record<string, unknown>> };
+/** Set-asides reduced to which models each profile had (lists, pins, all models), without any source's permissions, tools or limits. */
+function modelFormsOnly(asides: ProfileAsides): ProfileAsides {
+  return Object.fromEntries(Object.entries(asides).flatMap(([key, { native: _native, mode: _mode, ...forms }]) =>
+    Object.entries(forms).some(([slot, value]) => slot !== "row" && value !== undefined) ? [[key, forms]] : []));
+}
 /** Every named choice a role may list, in the list's order; a role never lists a bare reference or an unnamed row. */
 function roleChoicesOf(choices: readonly ChoiceRow[]): RoleChoice[] {
   return choices.flatMap(({ cells }): RoleChoice[] => typeof cells.name !== "string" ? []
@@ -643,7 +655,11 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
       const model = typeof row.cells.antigravityModel === "string" ? row.cells.antigravityModel : "";
       return <li key={row.handle ?? `new-${index}`} className={agy ? "is-agy" : undefined}>
         {row.handle !== undefined && stored.some((entry) => entry.handle === row.handle && entry.cells.name !== undefined) ? <code className="sa-choice-name">{name}</code>
-          : <Text aria-label={`Alias for ${display}`} placeholder="alias" maxLength={40} disabled={locked} value={name} onChange={(event) => change(index, "name", event.currentTarget.value || null)} />}
+          // A profile that depends on this choice (its default, a list, its last native or Antigravity model) keeps its alias:
+          // renaming or clearing it would drop the choice from under the profile just as removing it would.
+          : <Text aria-label={`Alias for ${display}`} placeholder="alias" maxLength={40} disabled={locked || users.length > 0} value={name}
+            title={users.length > 0 ? `Used by ${users.join(", ")}. Its alias stays until that changes.` : undefined}
+            onChange={(event) => { if (users.length === 0) change(index, "name", event.currentTarget.value || null); }} />}
         <span className="sa-choice-route">
           <ModelChoicePicker catalog={catalog} label={`Model for ${display}`} disabled={locked} used={usedNative(index)}
             value={agy ? { source: "agy", id: model, ...(typeof row.cells.label === "string" ? { label: row.cells.label } : {}) } : { source: "native", ...(typeof row.cells.model === "string" ? { model: row.cells.model } : {}) }}

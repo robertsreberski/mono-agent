@@ -1701,3 +1701,109 @@ it("brings back a narrowed list after switching back to all models with no other
   await userEvent.click(allSwitch(dialog));
   expect(ticked(dialog)).toEqual(["fable", "sprint"]);
 });
+
+// ---- Round 3: what is kept without a draft, and aliases profiles depend on ----
+it("keeps only the narrowed models once nothing is unsaved, never an abandoned Skip permissions, through closing or the open sheet", async () => {
+  mock(allFixture({ "subagents.definitions": v([rowsOf(allProfiles)[4]!]) }));
+  const seen = reviewingAll();
+  await open(1440, 1500);
+  let dialog = await openProfile("broad");
+  await userEvent.click(allSwitch(dialog));
+  await userEvent.click(pick(dialog, "hydrogen"));
+  await userEvent.click(within(dialog).getByRole("radio", { name: "Skip permissions" }));
+  // Back on with no other edit: exactly as saved, nothing unsaved.
+  await userEvent.click(allSwitch(dialog));
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  // Off again in the same open sheet: the models it was narrowed to, never the abandoned mode.
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["fable", "hydrogen", "sprint"]);
+  expect(within(dialog).getByRole("radio", { name: "Auto" })).toBeChecked();
+  await userEvent.click(allSwitch(dialog));
+  await done(dialog);
+  // And after closing and reopening.
+  dialog = await openProfile("broad");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["fable", "hydrogen", "sprint"]);
+  expect(within(dialog).getByRole("radio", { name: "Auto" })).toBeChecked();
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(/Google isn’t allowed to handle this role’s Antigravity turns yet/u);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Allow Google to handle them" }));
+  await done(dialog);
+  expect((await reviewedRows(seen))[0]!.cells).toEqual({ modelChoices: ["fable", "sprint", "hydrogen"], shareWithAntigravity: true });
+});
+
+it("never brings back native grants or limits edited and set aside before the draft ended, and keeps a saved restrictive mode", async () => {
+  const external = rowsOf(roleProfiles)[1]!;
+  const careful = { handle: handle(54), cells: { name: "careful", description: "Reads fictional notes carefully.", prompt: prompt(230), model: "@choices", modelChoices: ["hydrogen", "example"],
+    defaultModel: "hydrogen", shareWithAntigravity: true, antigravityMode: "read-only" } };
+  mock(allFixture({ "subagents.definitions": v([external, careful]) }));
+  const seen = reviewingAll();
+  await open(1440, 1500);
+  let dialog = await openProfile("external-only");
+  await userEvent.click(pick(dialog, "sprint"));
+  await userEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" }));
+  fireEvent.change(within(dialog).getByLabelText("Model turns"), { target: { value: "3" } });
+  // Native model unticked again: its edits are set aside and the draft is back to what is saved.
+  await userEvent.click(pick(dialog, "sprint"));
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  dialog = await openProfile("external-only");
+  await userEvent.click(pick(dialog, "sprint"));
+  expect(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: /^Shared|Read-only set/u })).toBeChecked();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(null);
+  await done(dialog);
+  // A saved Read only stays Read only through the same round trip.
+  dialog = await openProfile("careful");
+  await userEvent.click(pick(dialog, "fable"));
+  await userEvent.click(pick(dialog, "fable"));
+  await done(dialog);
+  dialog = await openProfile("careful");
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  await done(dialog);
+  expect((await reviewedRows(seen)).map((entry) => entry.cells)).toEqual([{ modelChoices: ["hydrogen", "example", "sprint"] }, {}]);
+});
+
+it("locks the alias of a new choice while a profile depends on it, so the last native one can't be renamed away, and keeps unused aliases editable", async () => {
+  const split = { handle: handle(53), cells: { name: "split", description: "Splits fictional work.", prompt: prompt(220), model: "@choices", modelChoices: "@all", defaultModel: "hydrogen",
+    shareWithAntigravity: true, allowedTools: ["Read"], maxTurns: 7 } };
+  const models = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow, { handle: handle(94), cells: { name: "example", model: "@antigravity-cli", antigravityModel: "example-model-1" } }]);
+  mock(allFixture({ "subagents.definitions": v([split]), "subagents.models": models }));
+  const seen = reviewingAll();
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  await addNativeChoice(/Atlas Mini/u);
+  const { section } = modelChoices();
+  // With two native choices, the new one's alias is its own to change, and the saved one can go.
+  expect(section.getByRole("textbox", { name: "Alias for mini" })).toBeEnabled();
+  await userEvent.click(section.getByRole("button", { name: "Remove fable" }));
+  // Now the last native choice: its alias, removal and source are locked, saying who depends on it.
+  const alias = section.getByRole("textbox", { name: "Alias for mini" });
+  expect(alias).toBeDisabled();
+  expect(alias).toHaveAttribute("title", "Used by split’s native settings. Its alias stays until that changes.");
+  expect(section.getByRole("button", { name: "Remove mini" })).toBeDisabled();
+  // Even a change that reaches it leaves the alias, and the profile's own native settings, as they are.
+  fireEvent.change(alias, { target: { value: "" } });
+  expect(alias).toHaveValue("mini");
+  alias.closest("li")!.scrollIntoView({ block: "center" });
+  await shot("all-alias-locked", 1440);
+  // Review: the saved one removed, the new one added under its alias, and the profile's own native settings untouched.
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.models")!.rows).toEqual([{ handle: handle(92), cells: {} }, { handle: handle(94), cells: {} },
+    { cells: { name: "mini", model: "morgan:mini" } }]);
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")).toBeUndefined();
+});
+
+it("locks a new choice's alias while a fixed list ticks it, and frees it once unticked", async () => {
+  mock(allFixture({ "subagents.definitions": v([rowsOf(roleProfiles)[0]!]) }));
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  await addNativeChoice(/Atlas Mini/u);
+  let dialog = await openProfile("mixed-reviewer");
+  await userEvent.click(pick(dialog, "mini"));
+  await done(dialog);
+  expect(modelChoices().section.getByRole("textbox", { name: "Alias for mini" })).toBeDisabled();
+  dialog = await openProfile("mixed-reviewer");
+  await userEvent.click(pick(dialog, "mini"));
+  await done(dialog);
+  expect(modelChoices().section.getByRole("textbox", { name: "Alias for mini" })).toBeEnabled();
+});

@@ -45,7 +45,8 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   readonly choicesUnreadable?: string;
   /** What this profile's earlier source changes in this draft set aside; it belongs to the draft, not to this sheet. */
   readonly aside: ProfileAside;
-  readonly persist: (rows: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => void;
+  /** Returns the profile's set-aside when the edit leaves no draft: then only its model forms are kept. */
+  readonly persist: (rows: readonly SettingsV2RowEdit[], change?: Parameters<typeof carryAsides>[3]) => ProfileAside | undefined;
   /** `then: "models"` closes the sheet to add a model choice in Model choices. */
   readonly onClose: (announcement?: string, then?: "models") => void;
 }) {
@@ -59,7 +60,8 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const cells = profile.cells;
   // Every edit carries what is set aside, so it survives closing this sheet for as long as the draft does.
   const setAside = useRef<ProfileAside>(aside);
-  const save = (next: readonly SettingsV2RowEdit[]) => persist(next, { edited: index, aside: { ...setAside.current } });
+  // Once an edit leaves no draft, permissions, tools and limits set aside end with it here too, not only after closing.
+  const save = (next: readonly SettingsV2RowEdit[]) => { const kept = persist(next, { edited: index, aside: { ...setAside.current } }); if (kept !== undefined) setAside.current = kept; };
   const set = (key: string, value: SettingsV2Scalar | null) => save(rows.map((item, i) => i === index ? changeCell(item, stored, key, value) : item));
   const [promptMode, setPromptMode] = useState<"prompt" | "promptPath">(typeof cells.promptPath === "string" ? "promptPath" : "prompt");
   const ownModel = typeof cells.model === "string" ? cells.model : undefined;
