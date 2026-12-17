@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2BackgroundProjection, type SettingsV2Edit, type SettingsV2Field, type SettingsV2Group, type SettingsV2Snapshot, type SettingsV2Value } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { asideKey, asideOf, profileActivity, settledAside, sourceTransition, type ProfileAside, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
+import { asideKey, asideOf, modelFormOf, profileActivity, selectionChange, settledAside, sourceTransition, type ProfileAside, availability, capacity, carryAsides, changeCell, choiceUsage, humanDuration, planSetup, profileRows, profileView, reader, rowsEdit, settleMs, sharedDefaults } from "./subagents-model";
 
 const process = { pid: 41, startedAt: "2030-01-02T12:00:00.000Z" };
 function group(name: SettingsV2Group, saved: Partial<Record<SettingsV2Field, SettingsV2Value>>, extra: Partial<SettingsV2Snapshot> = {}): SettingsV2Snapshot {
@@ -276,8 +276,8 @@ describe("profiles", () => {
         [tick(["hydrogen"]), cli, role(["hydrogen", "sprint"])], role(["hydrogen", "sprint"], { allowedTools: ["Read"], mcpServers: ["harbor-docs"], disallowedTools: ["Bash"], maxTurns: 12 })],
       ["a role's list and default come back after a native detour", role(["sprint", "hydrogen"], { defaultModel: "sprint", shareWithAntigravity: true }),
         [{ model: "sprint" }, { model: "@choices" }], { model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint" }],
-      ["a native-only effort waits out Antigravity CLI", { effort: "minimal" }, [cli, { model: null }], { effort: "minimal" }],
-      ["an effort chosen in Antigravity CLI is the latest word", { effort: "minimal" }, [cli, { effort: "high" }, { model: null }], { effort: "high" }],
+      ["a native-only effort waits out an Antigravity-only profile", { effort: "minimal" }, [cli, { model: null }], { effort: "minimal" }],
+      ["an effort chosen in an Antigravity-only profile is the latest word", { effort: "minimal" }, [cli, { effort: "high" }, { model: null }], { effort: "high" }],
     ] as const)("%s", (_name, start, changes, end) => {
       const { cells, aside } = run(start, changes);
       expect(cells).toEqual(end);
@@ -286,7 +286,7 @@ describe("profiles", () => {
     });
 
     it("never restores a reset over a later return: explicit shared and Auto are the latest word", () => {
-      // Native own Bash → Antigravity CLI → native (consumed) → reset to shared → a role, then a native model again.
+      // Native own Bash → Antigravity-only → native (consumed) → reset to shared → a role, then a native model again.
       let state = run({ allowedTools: ["Bash"], maxTurns: 7 }, [cli, { model: null }]);
       expect(state.aside.native).toBeUndefined();
       state = run({ ...state.cells, allowedTools: undefined, maxTurns: undefined }, [role([]), tick(["sprint"])], state.aside);
@@ -303,6 +303,57 @@ describe("profiles", () => {
       expect(sourceTransition(shared, {}, { modelChoices: ["sprint"] }, sourceOf, true)).toEqual({ cells: { modelChoices: ["sprint"] }, aside: {} });
       // A stale set-aside of a source in use is dropped, not kept for later.
       expect(sourceTransition({ allowedTools: ["Read"] }, { native: { allowedTools: ["Bash"] } }, { model: "sprint" }, sourceOf).aside).toEqual({});
+    });
+
+    it("grants Google handling only for a deliberate tick that leaves external turns, never while sources are unknown", () => {
+      const native = { model: "sprint" };
+      // Ticking an external model in: granted, and the role's external turns start with it.
+      expect(sourceTransition(native, {}, role(["sprint", "hydrogen"]), sourceOf, false, true).cells.shareWithAntigravity).toBe(true);
+      // The same change without the deliberate tick (a restore, an unrelated edit) grants nothing.
+      expect(sourceTransition(native, {}, role(["sprint", "hydrogen"]), sourceOf).cells.shareWithAntigravity).toBeUndefined();
+      // No external turn left: the grant is cleared, whatever the caller says.
+      expect(sourceTransition(role(["sprint", "hydrogen"], { shareWithAntigravity: true }), {}, tick(["sprint"]), sourceOf, false, true).cells.shareWithAntigravity).toBeNull();
+      // Sources unknown: nothing is granted blindly.
+      expect(sourceTransition(native, {}, role(["sprint", "hydrogen"]), sourceOf, true, true).cells.shareWithAntigravity).toBeUndefined();
+    });
+
+    describe("ticking a profile's model list", () => {
+      const change = (cells: Row, next: string[], options: { tickedAgy?: boolean; previousDefault?: string; limits?: boolean } = {}) =>
+        selectionChange({ cells, next, sourceOf, tickedAgy: options.tickedAgy ?? false, previousDefault: options.previousDefault, limits: options.limits ?? true });
+      it("reads the form a profile is saved in", () => {
+        expect([undefined, "fable", "morgan:fast", "@antigravity-cli", "@choices"].map(modelFormOf)).toEqual(["inherit", "choice", "direct", "legacy", "role"]);
+      });
+      it("saves a deliberately ticked native model as exactly that model where the agent can limit it, never as an overridable default", () => {
+        expect(change({}, ["sprint"])).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
+        // Ticking the model a plain default already names limits it to that model.
+        expect(change({ model: "sprint" }, ["sprint"], { previousDefault: "sprint" })).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
+        // A role reduced to one native model in the draft stays limited to it.
+        expect(change(role(["sprint", "fable"]), ["sprint"])).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
+        // An agent from before roles: one default, in the plain form it reads; several aren't offered there.
+        expect(change({}, ["sprint"], { limits: false })).toEqual({ kind: "shift", cells: { model: "sprint", modelChoices: null, defaultModel: null }, grant: false });
+        expect(change({ model: "sprint" }, ["sprint", "fable"], { limits: false })).toBeUndefined();
+      });
+      it("lists exactly the ticked models, keeps the model it ran as the default and grants only a deliberate external tick", () => {
+        expect(change({ model: "sprint" }, ["sprint", "hydrogen"], { tickedAgy: true, previousDefault: "sprint" }))
+          .toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint" }, grant: true });
+        // A native model ticked next to a listed external one isn't a grant.
+        expect(change(role(["hydrogen"]), ["hydrogen", "sprint"], { previousDefault: "hydrogen" })).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["hydrogen", "sprint"], defaultModel: "hydrogen" }, grant: false });
+        // A named default stays while listed and goes with its model.
+        expect(change(role(["sprint", "fable", "hydrogen"], { defaultModel: "fable" }), ["sprint", "hydrogen"], { previousDefault: "fable" })!.cells.defaultModel).toBeNull();
+        expect(change(role(["sprint", "fable"], { defaultModel: "fable" }), ["fable"], { previousDefault: "fable" })!.cells.defaultModel).toBe("fable");
+        expect(change({}, [])).toBeUndefined();
+      });
+      it("keeps an earlier Antigravity-only profile in its format while it lists only Antigravity models, and never grants a conversion by itself", () => {
+        const legacy = { ...cli, antigravityModel: "example-model-1" };
+        expect(change(legacy, ["hydrogen"], { tickedAgy: true })).toEqual({ kind: "cells", cells: { antigravityModel: null, antigravityChoices: ["hydrogen"], antigravityDefault: null }, grant: false });
+        expect(change({ ...cli, antigravityChoices: ["hydrogen"] }, ["hydrogen", "example"], { tickedAgy: true, previousDefault: "hydrogen" })!.cells).toEqual({ antigravityModel: null, antigravityChoices: ["hydrogen", "example"], antigravityDefault: "hydrogen" });
+        expect(change({ ...cli, antigravityDefault: "example" }, ["hydrogen"])!.cells.antigravityDefault).toBeNull();
+        // A native model makes it a role, but handoffs between native and Antigravity turns are new: confirmed separately.
+        expect(change({ ...cli, antigravityChoices: ["hydrogen"] }, ["hydrogen", "sprint"], { previousDefault: "hydrogen" }))
+          .toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["hydrogen", "sprint"], defaultModel: "hydrogen" }, grant: false });
+        // Only native left: limited to it, nothing granted.
+        expect(change(legacy, ["sprint"])).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
+      });
     });
   });
 });

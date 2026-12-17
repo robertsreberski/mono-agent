@@ -72,47 +72,85 @@ settings that depend on them and turning delegation on are locked rather than
 guessed. Capabilities summarizes **Subagents**, **Persistent subagents** and
 **Background shell jobs** and links here.
 
-A saved [role with explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
-can combine approved native and Antigravity CLI aliases. In a profile, set
-**Model** to **Several model choices**, then tick the saved model choices it
-may use: native and Antigravity CLI ones in one list, the external ones
-marked quietly, and no choice you add later unless you tick it. Its last
-model can't be unticked. Below come its **Default model** (its only model, or
-one you choose; a second model keeps the current one as the default) and its
-**Effort**, offered from what that default supports. A role with an
-Antigravity CLI choice needs **Share this role's work with Google's
-Antigravity CLI**: Google's agent receives its instructions, each task, any
-handoff and the files in its working folder. Dropping its last external model
-clears that consent and its mode; adding one again asks again. Its
-permissions stay in two separate panels, **Antigravity CLI turns** (mode and
-the saved settings it needs) and **Native turns** (tools, MCP servers and
-model turns); settings a role's remaining sources can't use are set aside
-until a model of that source is ticked again. What a source change sets
-aside, such as a pinned Antigravity model, a role's mode or native tools and
-limits, stays with that profile in your unsaved changes, even after you close
-and reopen it, and is forgotten when you discard, save or the agent's settings
-change underneath; sharing consent is never brought back. A set-aside
-setting comes back once, when its source is used again; from then on what you
-choose, including a reset to the shared setting or **Auto**, is what a later
-change sets aside. While saved model
-choices can't be read, a role reads **Sources not known**, keeps its models,
-mode and saved sharing visible but locked, and shows both permission panels.
-Secondary facts about Antigravity CLI turns sit under **What else applies on
-these turns**. Choices a role lists can't be
-removed or change source. Opening a profile changes nothing; turning one into
-a role is a deliberate choice, starting from its current model choice and
-without sharing. If your console cannot edit this form, it leaves those
-settings locked. Changing sources requires a fresh session and a bounded
-handoff. Same-source changes may share earlier tool and transcript context
-with another provider.
+Every profile chooses its model in one **Models** list: the saved model
+choices, native and Antigravity, each shown by its alias with the model's
+name (or exact ID) under it, and a small **Antigravity** badge on external
+ones. There is no mode menu. Tick one model, or several to let the agent pick
+per call as a [role with explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices);
+no choice you add later is used until you tick it, and the last ticked model
+can't be unticked. Below the list come the profile's **Default model** (its
+only model, or one you choose; a second model keeps the current one as the
+default, never the list order) and its **Effort**, offered from what that
+default supports; a single model is its own default and is stated, not
+offered as a menu. Whatever you tick is saved as exactly those models, even a
+single native one, so the agent can't pick another per call. An agent from
+before Antigravity saves one default model instead, and the list says that
+the agent may still pick another native model choice per call. With no model
+choices yet, the list points to **Add a model choice**, which closes the
+profile and opens **Model choices**.
 
-Job cards and transcript entries show the admitted model choice and session
-boundary, such as `external-review · fresh session` or `local-review · same
-source`. **Antigravity CLI** identifies an external selection. A queued or
-cancelled turn may never run: these labels describe the selection, not
-execution or delivery. The console uses the host's record for that turn,
-not its task description or the role's latest model. If the record is
-unavailable, the badge is omitted.
+Whatever else a profile runs stays truthful as a row of its own: the shared
+profile model (or the agent's own), a saved default model marked **default
+only** because the agent may pick another native choice per call, a specific
+model that isn't a model choice, a name that isn't a saved choice, and an
+earlier Antigravity-only profile's pinned model ID, Antigravity's default, or
+**Antigravity models approved later**. Opening a profile never rewrites them.
+Ticking a model choice replaces such a row (a saved default stays ticked with
+it); ticking the alias a saved default names limits the profile to that one
+model. Ticking the row again goes back to exactly what is saved. An earlier
+Antigravity-only profile keeps its format while it ticks only Antigravity
+models. **Antigravity models approved later** can be ticked only while every
+current Antigravity model is ticked, so it never widens a subset; unticking it
+narrows to today's models. From another form, the saved setting comes back as
+**Every approved Antigravity model, now and later**.
+
+Ticking an Antigravity model is the decision to let Google handle that
+profile's work, confirmed when you review and save. A short note beside the
+list, and Review, say what that means: Antigravity's telemetry is off, but
+Google processes the profile's instructions, each task, any handoff and
+eligible files in its working folder under your Google account. The required
+`shareWithAntigravity` setting is written only when you tick an Antigravity
+model, and cleared when its last Antigravity model is unticked; opening a
+profile, listing models, an unrelated edit or a change in Model choices never
+sets it. Ticking a native model in an earlier Antigravity-only profile makes
+it a role whose work can be handed between native and Antigravity turns, so
+it asks for **Allow Google to handle them** rather than assuming it; a role
+saved with Antigravity models but without the setting asks the same way. Its permissions stay
+in two separate panels, **Antigravity turns** (mode and the saved settings it
+needs) and **Native turns** (tools, MCP servers and model turns); settings a
+profile's remaining sources can't use are set aside until a model of that
+source is ticked again. What a source change sets aside, such as a pinned
+Antigravity model, a role's mode or native tools and limits, stays with that
+profile in your unsaved changes, even after you close and reopen it, and is
+forgotten when you discard, save or the agent's settings change underneath.
+A set-aside setting comes back once, when its source is used again; from then
+on what you choose, including a reset to the shared setting or **Auto**, is
+what a later change sets aside. While saved model choices can't be read, a
+profile's models, mode and saved sharing stay visible but locked, a role reads
+**Sources not known**, and both permission panels show. Secondary facts about
+Antigravity turns sit under **What else applies on these turns**. Choices a
+profile lists can't be removed or change source. Opening a profile changes
+nothing. Moving between a native and an Antigravity model starts a fresh
+session with only the agent's handoff; moving between two native models (even
+from different providers) or two Antigravity models continues the
+conversation, earlier tool results included.
+
+Job cards and transcript entries head a subagent turn the same way for native
+and Antigravity runs: the profile, the route badge with the model's readable
+name and the effort bars used elsewhere in the console, and the usual status
+and counts. Antigravity turns add only a trusted **Antigravity** badge. The
+readable name and the effort scale come from the agent's model metadata: for
+Antigravity, only from the model families verified in the framework (for
+example Gemini 4 Hydrogen with low, medium, high and extra high). Another
+Antigravity model keeps its exact ID and shows its effort as a word; the
+parent agent's own efforts never apply to it. The full model ID and effort
+are in the badge's accessible name and tooltip. A role turn's admitted model choice and session
+boundary (same source, or a fresh session) are in the route's tooltip, never
+another visible label. A queued or cancelled turn may never run: the
+selection describes what was admitted, not execution or delivery, and a
+requested-only route is marked as such. The console uses the host's record
+for that turn, not its task description or the role's latest model; without
+that record nothing is shown.
 
 The console withholds source-switch stamps, transfer tasks and handoff
 fields from delegation tool inputs and receipts, including previews and
@@ -120,53 +158,59 @@ full-output repairs. A switch may show `[task withheld]` in the timeline.
 Ordinary reports and unrelated `from` fields remain visible. This does not
 prevent a participant from repeating information in an answer.
 
-A profile's **Model** can also be **Antigravity CLI**: the profile then runs in
-the official, separately installed Antigravity CLI instead of the built-in
-runtime. Its panel sets the mode (**Read only**, **Accept edits**, **Auto**,
-the default, which can approve work outside the working folder, or **Skip
-permissions**, which shows a high-risk notice, is flagged in Review and only
-you can choose; **Read only** needs its deny rules already saved in your
-Antigravity settings, or runs are refused), which approved Antigravity models it may use (all of them
-or only some, or one pinned model ID), its **Default model** and, below it,
-its default **Effort**, offered only from the efforts that model supports. A
-profile that can use one model runs it; one that can use several must choose
-its default, which is never taken from the list order. Usage is priced
-automatically from the exact model each turn runs, or shown as unknown; there
-is no price setting. Antigravity models live in the one **Model choices** list
-beside native ones, in the file's order. Every row, saved or new, shows its
-alias, the same model picker as other settings models (an Antigravity model
-is marked quietly inside it) and which profiles use it; there is no effort,
-default or price in the list. **Add model choice** opens a compact editor:
-**Model**, then a suggested alias you can edit, then **Add** or **Cancel**;
-nothing joins the list until Add. **Native** or **Antigravity CLI** is chosen
-inside the picker, like providers in the composer. Choosing Antigravity CLI
-there, or **List models from agy** in it, asks the agent to list models in a
-telemetry-disabled ACP session without sending a prompt. Nothing is listed
-when the page or a picker opens. The picker
-shows each listed model once (a model listed at several efforts is one entry),
-with models that are already choices unavailable, and an exact ID that isn't
-listed can be typed and used as written. A choice that profiles use keeps its
+An Antigravity profile runs through the official, separately installed agy
+over ACP instead of the built-in runtime. Its panel sets the mode (**Read
+only**, **Accept edits**, **Auto**, the default, which can approve work
+outside the working folder, or **Skip permissions**, which shows a high-risk
+notice, is flagged in Review and only you can choose; **Read only** needs its
+deny rules already saved in your Antigravity settings, or runs are refused).
+Usage is priced automatically from the exact model each turn runs, or shown
+as unknown; there is no price setting. Antigravity models live in the one
+**Model choices** list beside native ones, in the file's order. Every row,
+saved or new, shows its alias, the same model picker as other settings models
+(an Antigravity model is marked quietly inside it) and which profiles use it;
+there is no effort, default or price in the list. **Add model choice** opens
+a compact editor: **Model**, then a suggested alias you can edit, then
+**Add** or **Cancel**; nothing joins the list until Add. **Native** or
+**Antigravity** is chosen inside the picker, like providers in the composer.
+The picker lists Antigravity models when it needs them: opened on a saved
+Antigravity choice, or switched to Antigravity. The agent reads them in a
+telemetry-disabled ACP session without sending a prompt, one request at a
+time for that agent process; nothing is listed when the page loads, and
+nothing is polled. A recent listing is reused; a missing, empty, stale or
+failed one is read again when a picker next needs it, and an empty or
+transient answer gets one quiet follow-up while that picker stays open on
+Antigravity. Switching it back to **Native** or closing it cancels the
+follow-up. After three automatic attempts in a row without a usable answer,
+only **Try again** asks again. An answer for another agent
+or process is never shown. The picker shows each listed model once (a model
+listed at several efforts is one entry), with models that are already
+choices unavailable, and an exact ID that isn't listed can be typed and used
+as written; picking a choice's own model again never replaces its saved
+mapping. Listing never approves a model. A choice that profiles use keeps its
 source. Approving a second Antigravity model offers to keep the first as the
-default of each profile that used every model, as a change Review shows. A
-profile that uses only some lists them as rows to tick; its last model can't
-be cleared, so only **All approved** allows every model; gaining a second
-model keeps the one it ran as its default, and pinning takes the exact ID of
-the profile's own default and effort. When saved model choices can't be
-shown (too many, or unreadable), they and every profile's model, pin and
-Antigravity models stay as saved and can't be edited here. Tools and
-MCP servers give way to a plain account of what Antigravity decides and what
-the agent still fixes, and an agent-wide or shared block Antigravity can't
-honor is named in the panel. The profile list shows **Antigravity CLI**, its
-model or number of models, and its mode. The console offers Antigravity CLI
-only when the agent says it supports it.
+default of each earlier profile that used every model, as a change Review
+shows. When saved model choices can't be shown (too many, or unreadable),
+they and every profile's model, pin and Antigravity models stay as saved and
+can't be edited here. Tools and MCP servers give way to a plain account of
+what Antigravity decides and what the agent still fixes, and an agent-wide or
+shared block Antigravity can't honor is named in the panel. The profile list
+shows **Antigravity** with its model or number of models, and its mode. The
+console offers Antigravity only when the agent says it supports it.
 
 Background and foreground Antigravity subagents appear in the same job cards
-and transcript rows as built-in ones, labeled **Antigravity CLI**, with the
-bounded operation kinds (never their parameters or output), the real
-job status, the model and effort each turn ran on, and their cost marked as
-estimated from reported tokens at the named rates. A steer reports
+and transcript rows as built-in ones, labeled **Antigravity**, with the
+bounded operation kinds, the real job status, the model and effort each turn
+ran on, and their cost marked as estimated from reported tokens at the named
+rates. Expanding a step shows the short **Input** and **Output** previews the
+agent shares for a successful step, each only when present, as plain text: a
+run of the same tool lists each step's input beside its own output. A failed
+step, a step still running, or one without previews says so instead of
+showing an empty value. These are redacted excerpts, not a complete record or
+proof of an effect (see
+[Tool previews](../runtime/tools-and-guards.md#antigravity-cli-profiles)). A steer reports
 `unsupported`; Antigravity children never ask questions. Usage analytics lists
-their spend under **Antigravity CLI** and the selected model per turn (effort shown separately).
+their spend under **Antigravity** and the selected model per turn (effort shown separately).
 
 ## Reviewing delegation, tools, and sandbox settings
 

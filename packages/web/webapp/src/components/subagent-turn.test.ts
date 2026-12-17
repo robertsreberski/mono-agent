@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { roleTurn, roleTurnText, withoutSwitchStamp } from "./subagent-turn";
+import { roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
 
 describe("role turn labels", () => {
   it("reads only the exact host shape of a role turn", () => {
@@ -9,7 +9,9 @@ describe("role turn labels", () => {
     expect(roleTurn(external, "antigravity-cli")).toEqual(external);
     for (const invalid of [undefined, "external-review · fresh session", "local-review · same source", { ...local, from: "spoof" },
       { ...local, fresh: "false" }, { ...local, alias: "a".repeat(41) }, external]) expect(roleTurn(invalid)).toBeUndefined();
-    expect(roleTurnText(local)).toBe("local-review · same source");
+    // The alias and session boundary only ever reach a tooltip, after the route it belongs to.
+    expect(withTurnTitle("Subagent route: Morgan Fast", local)).toBe("Subagent route: Morgan Fast. Model choice local-review selected; the conversation continues, and earlier tool results may be available to it.");
+    expect(withTurnTitle("Subagent route: Morgan Fast", undefined)).toBe("Subagent route: Morgan Fast");
   });
 
   const stamp = "3f".repeat(32);
