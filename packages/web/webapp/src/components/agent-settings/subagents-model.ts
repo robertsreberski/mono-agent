@@ -1,5 +1,6 @@
 import type { SettingsV2BackgroundProjection, SettingsV2Edit, SettingsV2Field, SettingsV2Projection, SettingsV2Row, SettingsV2RowEdit, SettingsV2Scalar, SettingsV2Snapshot } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "../../../../../contracts/src/subagent-tools.js";
+import { SUBAGENT_AGENT_DEFAULT } from "@mono-agent/contracts/subagent-presentation";
 import { durationDisplay } from "./agent-settings-presentation";
 
 /**
@@ -31,6 +32,14 @@ export const CHOICES_ROUTE = "@choices";
  * always exactly that list.
  */
 export const ALL_CHOICES = "@all";
+/**
+ * A role's `defaultModel` value, only with every approved model (`modelChoices: "@all"`) and only where the agent
+ * negotiated it: a start that names no model runs the agent's configured default model (`runtime.model`), never the
+ * conversation's, the shared profile model or a fallback. Not an approved model: never listed, ticked or depended on.
+ */
+export const AGENT_DEFAULT = SUBAGENT_AGENT_DEFAULT;
+/** Every approved model with the agent's configured default model as its default: a native route of its own. */
+export const isAgentDefault = (cells: Readonly<Record<string, unknown>>) => cells.model === CHOICES_ROUTE && cells.modelChoices === ALL_CHOICES && cells.defaultModel === AGENT_DEFAULT;
 /** An approved model a role may list: where it runs and what it runs. */
 export interface RoleChoice {
   readonly name: string;
@@ -269,7 +278,9 @@ export interface ProfileView {
    * Present when the profile is a role choosing among its approved models (`model: "@choices"`): a fixed list, or with
    * `all` every named choice its sources allow, now and later (`modelChoices: "@all"`, `choices` then empty).
    */
-  readonly role?: { readonly choices: readonly string[]; readonly all: boolean; readonly default?: string; readonly shared: boolean; readonly mode: string };
+  readonly role?: { readonly choices: readonly string[]; readonly all: boolean; readonly default?: string; readonly shared: boolean; readonly mode: string;
+    /** Its default is the agent's configured default model, not an approved model (`default` is then absent). */
+    readonly agentDefault?: true };
   readonly effort: { readonly value?: string; readonly source: ValueSource };
   readonly tools: {
     /** What the profile grants before blocks: its own list, the shared one, or the read-only set. */
@@ -357,7 +368,7 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
     model: { source: model !== undefined ? "own" : shared.model !== undefined ? "shared" : "default", ...(modelValue === undefined ? {} : { value: modelValue }),
       ...(modelValue !== undefined && modelValue !== ANTIGRAVITY_ROUTE && modelValue !== CHOICES_ROUTE && isChoice(modelValue) ? { choice: modelValue } : {}) },
     ...(model === CHOICES_ROUTE ? { role: { choices: isList(cells.modelChoices) ? cells.modelChoices.filter(isString) : [], all: cells.modelChoices === ALL_CHOICES,
-      ...(typeof cells.defaultModel === "string" ? { default: cells.defaultModel } : {}), shared: cells.shareWithAntigravity === true,
+      ...(isAgentDefault(cells) ? { agentDefault: true as const } : typeof cells.defaultModel === "string" ? { default: cells.defaultModel } : {}), shared: cells.shareWithAntigravity === true,
       mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto" } } : {}),
     ...(model === ANTIGRAVITY_ROUTE ? { antigravity: { ...(typeof cells.antigravityModel === "string" ? { model: cells.antigravityModel } : {}),
       mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto",
@@ -391,12 +402,13 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
     // A role with a list uses exactly the choices it lists; nothing else, and never choices added later.
     if (own === CHOICES_ROUTE) {
       for (const name of Array.isArray(profile.cells.modelChoices) ? profile.cells.modelChoices : []) if (typeof name === "string") add(name, by);
-      if (typeof profile.cells.defaultModel === "string") add(profile.cells.defaultModel, by);
+      if (typeof profile.cells.defaultModel === "string" && profile.cells.defaultModel !== AGENT_DEFAULT) add(profile.cells.defaultModel, by);
       // One following every approved model depends on its default, and on the last model of a source while it has settings
       // only that source uses: its own native tools, blocks, servers or turn limit, or its own Antigravity mode. Those are
-      // never left invalid or set aside unseen across a save. Other members can come and go.
+      // never left invalid or set aside unseen across a save. Other members can come and go. The agent's default model is
+      // a native route of its own, so with it no approved native model holds its native settings.
       if (profile.cells.modelChoices === ALL_CHOICES) {
-        if (native.length === 1 && SLOT_KEYS.native.some((key) => profile.cells[key] !== undefined)) add(native[0]!, `${by}’s native settings`);
+        if (native.length === 1 && !isAgentDefault(profile.cells) && SLOT_KEYS.native.some((key) => profile.cells[key] !== undefined)) add(native[0]!, `${by}’s native settings`);
         if (cli.length === 1 && profile.cells.antigravityMode !== undefined) add(cli[0]!, `${by}’s Antigravity mode`);
       }
       continue;
@@ -641,8 +653,9 @@ export function profileActivity(cells: Readonly<Record<string, unknown>>, source
   if (cells.model === ANTIGRAVITY_ROUTE) return { native: false, mode: true, cli: true, role: false, consent: false };
   if (cells.model !== CHOICES_ROUTE) return { native: true, mode: false, cli: false, role: false, consent: false };
   // Every approved model: each source whenever one of its models is approved. Its own authorization, not a sharing flag.
+  // The agent's default model runs natively whatever is approved.
   if (cells.modelChoices === ALL_CHOICES) {
-    const native = unknown || pool?.native === true, agy = unknown || pool?.agy === true;
+    const native = unknown || pool?.native === true || cells.defaultModel === AGENT_DEFAULT, agy = unknown || pool?.agy === true;
     return { native, mode: agy, cli: false, role: true, consent: agy };
   }
   const list = Array.isArray(cells.modelChoices) ? cells.modelChoices.filter((name): name is string => typeof name === "string") : [];
@@ -713,6 +726,9 @@ export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside
   else if (grant && after.consent && !unknown) out.shareWithAntigravity = true;
   else if (all(cells) && before.consent && after.consent && !unknown) out.shareWithAntigravity = true;
   else if (!(before.consent && after.consent) && (cells.shareWithAntigravity !== undefined || change.shareWithAntigravity !== undefined)) out.shareWithAntigravity = null;
+  // The agent's default model is a default only with every approved model: no other form ever keeps it.
+  const result = apply(out);
+  if (result.defaultModel === AGENT_DEFAULT && !isAgentDefault(result)) out.defaultModel = null;
   // Where the agent offers "Allow all approved models" (`pool`), crossing between all and a few keeps the form left
   // behind (never its sharing), and the form arrived at is the latest word.
   if (pool !== undefined && !unknown) {
@@ -852,6 +868,18 @@ export function allModelsOff(cells: Readonly<Record<string, unknown>>, aside: Pr
   if (approved.length === 0) return undefined;
   const current = effectiveDefault(cells, scope);
   return { model: CHOICES_ROUTE, modelChoices: approved, defaultModel: current ?? null, antigravityModel: null, antigravityChoices: null, antigravityDefault: null };
+}
+
+/** The cells that make the agent's configured default model a profile's default, with every approved model; never sharing. */
+export const agentDefaultCells = (): Cells => ({ model: CHOICES_ROUTE, modelChoices: ALL_CHOICES, defaultModel: AGENT_DEFAULT, shareWithAntigravity: null,
+  antigravityModel: null, antigravityChoices: null, antigravityDefault: null });
+/**
+ * With nothing approved yet, the fallback a profile ran before the agent's default model was chosen: the specific model it
+ * is saved with, else the shared or the agent's model. Choosing it again goes back to that, never to an approved name.
+ */
+export function fallbackCells(saved: Readonly<Record<string, unknown>> | undefined): Cells {
+  return { model: saved !== undefined && modelFormOf(saved.model) === "direct" ? saved.model as string : null, modelChoices: null, defaultModel: null,
+    shareWithAntigravity: null, antigravityModel: null, antigravityChoices: null, antigravityDefault: null };
 }
 
 /** How a profile names its model: inherited, one saved choice, a specific model, an earlier Antigravity-only profile, or a role's list. */

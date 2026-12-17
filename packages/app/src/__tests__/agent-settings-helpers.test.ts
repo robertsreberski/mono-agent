@@ -2,6 +2,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseSettingsV2Preview, parseSettingsV2Snapshot, type SettingsV2Edit, type SettingsV2Group, type SettingsV2Intent, type SettingsV2Preview } from "@mono-agent/channel-operator";
+import { SUBAGENT_AGENT_DEFAULT } from "@mono-agent/contracts";
 import { resolveConfiguredProviders, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { probes } from "./settings-probe-recorder.js";
 import { trustedTestScratch } from "./trusted-test-scratch.js";
@@ -34,9 +35,9 @@ async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackg
   const service = createAgentSettingsService({ cwd, configPath, env: { HOME: cwd, PATH: cwd }, loaded: resolved, catalog, provenance: async () => "Fixture", routeInputsKnown: true,
     ...(loaded === undefined ? {} : { readBackground: () => loaded }),
     log: vi.fn(), policy: { desktopHome: cwd, desktopSupported: false, getuid: () => process.getuid!(), sandboxBoundary: inspect, ...policy } });
-  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[], antigravity = true, subagentAllModels = false) => {
+  const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[], antigravity = true, subagentAllModels = false, subagentAgentDefault = false) => {
     const { version, process, revision } = await service.v2.read("delegation");
-    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }, { antigravity, subagentAllModels }));
+    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }, { antigravity, subagentAllModels, subagentAgentDefault }));
   };
   const edit = (edits: readonly SettingsV2Edit[], groups: readonly SettingsV2Group[] | undefined = HELPERS, antigravity = true) => review({ kind: "edit", basic: [], edits }, groups, antigravity);
   const save = async (plan: SettingsV2Preview) => {
@@ -569,6 +570,59 @@ it("reviews the first external approval for all-model roles through an inventory
   expect(unrelated.effects).not.toContainEqual({ code: "subagent-all-models" });
   await f.save(unrelated);
   expect((await f.file()).subagents).toEqual(authored.subagents);
+});
+
+it("reviews the configured default and otherwise refuses blind edits or inverse writes", async () => {
+  const savedRole = profile("reviewer", { model: "@choices", modelChoices: "@all", defaultModel: "local" });
+  const f = await fixture({ subagents: { enabled: true, models: [{ name: "local", model }], definitions: [savedRole] } });
+  const opts = { helpers: true, antigravity: true, subagentAllModels: true, subagentAgentDefault: true };
+  const snapshot = () => f.service.v2.read("delegation", opts);
+  const fields = (view: Awaited<ReturnType<typeof snapshot>>) => view.fields.filter(({ id }) => id === "subagents.definitions" || id === "subagents.models");
+  const field = fields(await snapshot())[0]!.saved;
+  if (field.state !== "value") throw new Error(field.state);
+  const handle = (field.value as readonly { handle: string }[])[0]!.handle;
+  const edit = (cells: Record<string, string | readonly string[]>): SettingsV2Intent => ({ kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells }] }] });
+  const choose = edit({ defaultModel: SUBAGENT_AGENT_DEFAULT });
+  await expect(f.review(choose, HELPERS, true, true)).rejects.toMatchObject({ code: "agent_settings_invalid" });
+  expect(await f.review(choose, ["delegation"], true, true, true)).toMatchObject({ kind: "blocked" });
+  const reviewed = await f.review(choose, HELPERS, true, true, true);
+  expect(reviewed).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-model-changed" }, { code: "subagent-all-models" }]) });
+  await f.save(reviewed);
+  const markerConfig = await f.file();
+  expect(markerConfig.subagents.definitions).toEqual([{ ...savedRole, defaultModel: SUBAGENT_AGENT_DEFAULT }]);
+  expect(await snapshot()).toMatchObject({ subagentAgentDefault: true });
+  const older = await f.service.v2.read("delegation", { ...opts, subagentAgentDefault: false });
+  expect(older).not.toHaveProperty("subagentAgentDefault");
+  expect(fields(older).map(({ saved }) => saved.state)).toEqual(["invalid", "invalid"]);
+  expect(helpersInverseRefused(markerConfig, JSON.parse(f.original), true)).toBe(true);
+  expect(helpersInverseRefused(JSON.parse(f.original), markerConfig, true, true, true)).toBe(true);
+  expect(await f.review({ kind: "undo" }, HELPERS, true, true)).toMatchObject({ kind: "blocked", issues: [{ code: "undo-unavailable" }] });
+
+  const basic = { kind: "set", field: "runtime.model.context1M", value: true } as const;
+  const changeContext = { kind: "edit", edits: [], basic: [basic] } as const;
+  const legacy = await f.service.read();
+  expect(await f.service.preview({ version: 1, revision: legacy.revision, process: legacy.process, intent: { kind: "edit", edits: [basic] } })).toMatchObject({ kind: "blocked" });
+  expect(await f.review(changeContext, HELPERS, true, true)).toMatchObject({ kind: "blocked" });
+  const contextPlan = await f.review(changeContext, HELPERS, true, true, true);
+  expect(contextPlan).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-model-changed" }]) });
+  await f.save(contextPlan);
+  const contextConfig = await f.file();
+  expect(contextConfig.runtime.model).toEqual({ model, context1M: true });
+  expect(helpersInverseRefused(contextConfig, markerConfig, true)).toBe(true);
+  expect((await f.service.read()).undo).toBe("invalid");
+  expect(await f.review({ kind: "undo" }, HELPERS, true, true)).toMatchObject({ kind: "blocked" });
+  await f.save(await f.review({ kind: "undo" }, HELPERS, true, true, true));
+  expect(await f.file()).toEqual(markerConfig);
+  const current = fields(await snapshot())[0]!.saved;
+  if (current.state !== "value") throw new Error(current.state);
+  const narrowing: SettingsV2Intent = { kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [
+    { handle: (current.value as readonly { handle: string }[])[0]!.handle, cells: { modelChoices: ["local"] } },
+  ] }] };
+  expect(await f.review(narrowing, HELPERS, true, true, true)).toMatchObject({ kind: "blocked" });
+  const unrelated = await f.review({ kind: "edit", edits: [], basic: [{ kind: "set", field: "runtime.maxTurns", value: 80 }] }, HELPERS, true, true);
+  expect(unrelated).toMatchObject({ kind: "ready" });
+  await f.save(unrelated);
+  expect((await f.file()).subagents).toEqual(markerConfig.subagents);
 });
 
 it("discloses future external sharing and reattests an unchanged instruction file on a fixed-to-all change", async () => {

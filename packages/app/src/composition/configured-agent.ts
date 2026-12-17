@@ -25,7 +25,7 @@ import type {
 import { homedir } from "node:os";
 import { resolve as resolvePath } from "node:path";
 
-import { isNativeNotifyRequest, isSilentTurnAlreadyVisible, setToolActivityPathRoots } from "@mono-agent/contracts";
+import { isNativeNotifyRequest, isSilentTurnAlreadyVisible, setToolActivityPathRoots, subagentChoiceLabel } from "@mono-agent/contracts";
 import { processJobWakeContextForRequest } from "../process-jobs/process-jobs-context.js";
 import type { AgentResponder } from "@mono-agent/contracts";
 import { MonoAgentConfigError, assertNoRetiredMonoAgentConfig } from "@mono-agent/config";
@@ -268,7 +268,7 @@ async function createConfiguredConversationHarnessInternal(
       });
   const roleRuntime = config.subagents?.definitions?.some((role) => role.choicePolicy) ? options.runtimeForModel : runtimeForModel;
   const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(roleRuntime === undefined ? {} : { runtimeForModel: roleRuntime }),
-    privateRoots: antigravityHostPrivateRoots(config, agentRoot) };
+    privateRoots: antigravityHostPrivateRoots(config, processJobsRegistry, processJobsProtectionPosture) };
   const instanceRegistry = createConfiguredSubagentRegistry({
     config, runtime, agentRoot, processJobsRegistry, processJobs: internalHooks.processJobs,
     harnessSandboxPolicy, clearSessionsBoundaryOptions, sandboxEngine,
@@ -482,8 +482,8 @@ async function createConfiguredConversationHarnessInternal(
         ...(record.recoveryBlocked ? { recoveryBlocked: true } : {}),
         ...(record.pendingQuestion ? { pendingQuestion: record.pendingQuestion } : {}),
         ageMs: Math.max(0, Date.now() - record.updatedAt),
-        route: record.pendingChoiceRoute ? ["pending", record.pendingChoiceRoute.source, record.pendingChoiceRoute.alias, record.pendingChoiceRoute.target, record.pendingChoiceRoute.effort].filter(Boolean).join("/")
-          : record.choiceRoute ? [record.choiceRoute.source, record.choiceRoute.alias, record.choiceRoute.target, record.choiceRoute.effort].filter(Boolean).join("/")
+        route: record.pendingChoiceRoute ? ["pending", record.pendingChoiceRoute.source, subagentChoiceLabel(record.pendingChoiceRoute.alias), record.pendingChoiceRoute.target, record.pendingChoiceRoute.effort].filter(Boolean).join("/")
+          : record.choiceRoute ? [record.choiceRoute.source, subagentChoiceLabel(record.choiceRoute.alias), record.choiceRoute.target, record.choiceRoute.effort].filter(Boolean).join("/")
           : [record.definition.model?.reference, record.definition.effort].filter(Boolean).join("/"),
       })) }),
     ...(runtimeOptionsForRequest === undefined

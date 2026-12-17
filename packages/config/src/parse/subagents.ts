@@ -4,7 +4,7 @@ import { modelReferenceKey, parseMonoRuntimeModelReference } from "@mono-agent/t
 
 import type { RuntimeModelReference } from "@mono-agent/turn/host/types";
 
-import { type SubagentChoicePolicy, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceEfforts, antigravityChoiceModel, antigravityModelVariant, readChoice } from "@mono-agent/contracts";
+import { type SubagentChoicePolicy, SUBAGENT_AGENT_DEFAULT, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceEfforts, antigravityChoiceModel, antigravityModelVariant, readChoice } from "@mono-agent/contracts";
 
 import { ALLOW_ALL_TOOLS, ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_CLI_ROUTE, ANTIGRAVITY_EFFORT_LEVELS, ANTIGRAVITY_MODES, ANTIGRAVITY_READ_ONLY_HONORED_TOOLS, EFFORT_LEVELS } from "../enums.js";
 
@@ -34,6 +34,7 @@ const SUBAGENT_NAME_RE = /^[a-z0-9][a-z0-9-]*$/u;
 export function readSubagentsConfig(
   value: unknown,
   cwd: string,
+  agentModel: RuntimeModelReference,
 ): MonoAgentSubagentsConfig | undefined {
   if (value === undefined) {
     return undefined;
@@ -54,7 +55,7 @@ export function readSubagentsConfig(
     if (typeof cell?.name === "string" && typeof cell.context1M === "boolean") contexts.set(cell.name, cell.context1M);
   }
   const defaults = container?.defaults === undefined ? undefined : readDefinitionDefaults(container.defaults, aliases, cli);
-  const definitions = pending?.map((entry) => resolveDefinition(entry, aliases, defaults, cli, contexts, read?.orderedNames ?? []));
+  const definitions = pending?.map((entry) => resolveDefinition(entry, aliases, defaults, cli, contexts, read?.orderedNames ?? [], agentModel));
   return {
     ...(record.providerRetryBudgetMs === undefined ? {} : { providerRetryBudgetMs: readSubagentInteger(record.providerRetryBudgetMs, "providerRetryBudgetMs", 0, 180_000) }),
     ...(record.enabled === undefined ? {} : { enabled: readSubagentBoolean(record.enabled, "enabled") }),
@@ -475,18 +476,20 @@ function readDefinitionDefaults(value: unknown, aliases: ReadonlyMap<string, Run
  * neither a registered alias nor a native model reference. */
 function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<string, RuntimeModelReference>,
   cli: readonly MonoAgentAntigravityChoice[], contexts: ReadonlyMap<string, boolean>, effort: EffortLevel | undefined,
-  orderedNames: readonly string[]): SubagentChoicePolicy {
+  orderedNames: readonly string[], agentModel: RuntimeModelReference): SubagentChoicePolicy {
   const all = record.modelChoices === "@all";
+  const followsAgent = record.defaultModel === SUBAGENT_AGENT_DEFAULT;
+  if (followsAgent && !all) throw invalidSubagents(`defaultModel "${SUBAGENT_AGENT_DEFAULT}" requires modelChoices "@all".`);
   // The explicit all-model selector authorizes every saved named alias, even
   // when the first external alias is added later. The grant remains concrete.
   if (all && "shareWithAntigravity" in record) {
     throw invalidSubagents(`definition "${record.name}" cannot set shareWithAntigravity with modelChoices "@all"; "@all" already authorizes every named approved model.`);
   }
-  if (all && (orderedNames.length < 1 || orderedNames.length > 32)) {
+  if (all && ((!followsAgent && orderedNames.length < 1) || orderedNames.length > 32)) {
     throw invalidSubagents(`definition "${record.name}" needs 1–32 named approved models for modelChoices "@all" (found ${orderedNames.length}).`);
   }
   const names = all ? orderedNames : record.modelChoices;
-  if (!Array.isArray(names) || names.length < 1 || names.length > 32 || new Set(names).size !== names.length) {
+  if (!Array.isArray(names) || (!followsAgent && names.length < 1) || names.length > 32 || new Set(names).size !== names.length) {
     throw invalidSubagents("modelChoices requires 1–32 unique named model aliases.");
   }
   const choices = names.map((name: unknown): SubagentChoicePolicy["choices"][number] => {
@@ -497,8 +500,10 @@ function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<s
     if (!entry) throw invalidSubagents(`Unknown modelChoices alias "${name}".`);
     return { source: "antigravity-cli", name, model: entry.model, ...(entry.efforts ? { efforts: entry.efforts } : {}) };
   });
+  // Bind the config reference to the original grant without making it an inventory row or costing a named alias slot.
+  if (followsAgent) choices.push({ name: SUBAGENT_AGENT_DEFAULT, source: "native", model: agentModel });
   const selected = !all && choices.length === 1 && record.defaultModel === undefined ? choices[0] : choices.find((entry) => entry.name === record.defaultModel);
-  if (!selected) throw invalidSubagents(all ? `definition "${record.name}" needs an explicit defaultModel from its named approved models for "@all".`
+  if (!selected) throw invalidSubagents(all ? `definition "${record.name}" needs an explicit defaultModel for "@all": a named approved model or "${SUBAGENT_AGENT_DEFAULT}".`
     : "defaultModel must name one of the role's modelChoices.");
   if (!choices.some((entry) => entry.source === "native") && ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"].some((key) => key in record)) {
     throw invalidSubagents("Only roles with native choices may configure native tools, servers and maxTurns.");
@@ -529,9 +534,10 @@ function resolveDefinition(
   cli: readonly MonoAgentAntigravityChoice[],
   contexts: ReadonlyMap<string, boolean>,
   orderedNames: readonly string[],
+  agentModel: RuntimeModelReference,
 ): MonoAgentSubagentConfig {
   const { modelText, modelObject, path: _path, antigravityPending, choiceRecord, ...rest } = entry;
-  const choicePolicy = choiceRecord && explicitChoices(choiceRecord, aliases, cli, contexts, entry.effort, orderedNames);
+  const choicePolicy = choiceRecord && explicitChoices(choiceRecord, aliases, cli, contexts, entry.effort, orderedNames, agentModel);
   if (choicePolicy && !choicePolicy.choices.some((choice) => choice.source === "native")) return { ...rest, choicePolicy };
   if (modelText !== undefined && cli.some((choice) => choice.name === modelText)) {
     throw invalidSubagents(`definition "${entry.name}" model "${modelText}" is an Antigravity CLI model choice; set model "${ANTIGRAVITY_CLI_ROUTE}" to use it.`);

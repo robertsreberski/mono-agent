@@ -108,6 +108,27 @@ unless the shared model is approved (one with its own native tools or limits
 waits for a native model or the switch). Off shows the exact checklist; a list is
 always exactly those models, even when it ticks all of today's.
 
+Where the agent also offers it, **Default model** lists **Agent's default
+model** (named after the agent) beside the approved models while the switch is
+on. Choosing it means a
+new start that names no model runs the model configured for the agent
+(`runtime.model`), not the conversation's, the shared profile model or a
+fallback. It isn't an approved model: it adds no alias, takes no slot, never
+appears in the list or **Approved models**, and every approved model, native or
+Antigravity, stays available per call. It is never chosen for you. It gives the
+profile native turns even when only Antigravity models are approved, so their
+tools and limits come back or are set aside like any other change of sources,
+and no approved native model is held for them. With nothing approved, the
+current fallback stays until you choose the agent's default model, which then
+stays on; to limit it, approve a model first (switching off then says there is
+nothing to limit it to). If a default is no longer approved and nothing else is,
+it is asked for, offering the fallback or the agent's default model. Turning the
+switch off clears the agent's default model and asks for a named default where
+the list has several models; on again brings it back. Effort stays the
+profile's own. Profile cards, the sheet and Review show it by name. An alias
+typed in **Approved models** joins your changes only once it is valid and
+unused; until then the field says why, and the alias it had stays in use.
+
 Only following every approved model reads as on. A profile saved in an earlier
 form (the shared or agent's model, a specific model, one model as a default, or
 an earlier Antigravity-only profile) is limited to one source and doesn't gain

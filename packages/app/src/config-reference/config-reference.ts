@@ -1,5 +1,5 @@
 import type { JsonEnvFieldSpec, SettingsJsonValue } from "@mono-agent/contracts";
-import { DEFAULT_AGENT_ATTACHMENT_MAX_BYTES } from "@mono-agent/contracts";
+import { DEFAULT_AGENT_ATTACHMENT_MAX_BYTES, SUBAGENT_AGENT_DEFAULT } from "@mono-agent/contracts";
 import {
   ALLOW_ALL_TOOLS,
   CORE_CONFIG_FIELD_IDS,
@@ -1158,6 +1158,7 @@ function isSchemaObject(value: unknown): value is JsonSchema & { properties: Rec
 }
 
 function subagentDefinitionSchema(): JsonSchema {
+  const namedAlias = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" };
   return {
     type: "object",
     additionalProperties: false,
@@ -1166,7 +1167,7 @@ function subagentDefinitionSchema(): JsonSchema {
     then: { required: ["modelChoices"], not: { anyOf: ["antigravityModel", "antigravityChoices", "antigravityDefault"].map((key) => ({ required: [key] })) },
       if: { properties: { modelChoices: { const: "@all" } } },
       then: { required: ["defaultModel"], not: { required: ["shareWithAntigravity"] } },
-      else: { if: { properties: { modelChoices: { type: "array", minItems: 2 } } }, then: { required: ["defaultModel"] } } },
+      else: { properties: { defaultModel: namedAlias }, if: { properties: { modelChoices: { type: "array", minItems: 2 } } }, then: { required: ["defaultModel"] } } },
     else: { not: { anyOf: ["modelChoices", "defaultModel", "shareWithAntigravity"].map((key) => ({ required: [key] })) } },
     properties: {
       name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$" },
@@ -1177,7 +1178,7 @@ function subagentDefinitionSchema(): JsonSchema {
       effort: { type: "string", enum: EFFORT_LEVELS },
       modelChoices: { anyOf: [{ const: "@all" }, { type: "array", uniqueItems: true, minItems: 1, maxItems: 32, items: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" } }],
         description: "With @choices only: an exact list, or @all for all current and future named approved models, including Antigravity CLI. At most 32 aliases." },
-      defaultModel: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: "One allowed alias; required with @all or multiple listed choices." },
+      defaultModel: { anyOf: [namedAlias, { const: SUBAGENT_AGENT_DEFAULT }], description: "One allowed alias, or @agent-default only with @all to use configured runtime.model on new starts that omit model. Required with @all or multiple listed choices." },
       shareWithAntigravity: { const: true, description: "Required for an exact list that includes Antigravity CLI. Omit for @all, which authorizes all approved models and permits sharing instructions, tasks, working folder and explicit handoffs with Google's agent if an Antigravity model is used." },
       antigravityModel: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", description: "With model \"@antigravity-cli\": pin this one Antigravity model ID listed by ACP instead of approved model choices. An unknown ID fails the run." },
       antigravityMode: { type: "string", enum: ["auto", "accept-edits", "read-only", "skip-permissions"], default: "auto", description: "When Antigravity CLI is authorized: auto (requires confirmed Auto), accept-edits, read-only (requires saved denies for writes, commands, MCP and web actions) or skip-permissions (high risk, operator only, incompatible with required denies). Never chosen per call." },

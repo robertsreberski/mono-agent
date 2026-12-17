@@ -376,8 +376,11 @@ and a matching long-input pricing tier. It is not a subscription guarantee.
 The normalized runtime map is an internal resolved form, not a JSON config field.
 
 For saved subagent roles with `model: "@choices"`, `modelChoices` is an exact
-alias list or `"@all"`. All-mode authorizes all 1–32 named `subagents.models`
+alias list or `"@all"`. All-mode authorizes up to 32 named `subagents.models`
 approvals at load, including Antigravity, with an explicit `defaultModel`.
+Choose an approved alias or `"@agent-default"` (all-mode only) to use configured
+`runtime.model` on new starts that omit `model`. With `"@agent-default"`, zero
+named approvals is valid; the default is not an alias and consumes no slot.
 Future approvals apply to new starts; provider discovery is not approval.
 `shareWithAntigravity` is required for exact lists with Antigravity aliases and
 must be omitted for `"@all"`.

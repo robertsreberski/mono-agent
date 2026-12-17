@@ -168,8 +168,11 @@ changes; see [measurement](https://docs.mono-agent.dev/runtime/prompt-cache-meas
 
 A saved `@choices` role can use all named Approved models with
 `modelChoices: "@all"`, or keep an exact list. All-mode requires an explicit
-`defaultModel` and 1–32 names. It includes present and future Antigravity
-approvals, so disclose what Google can receive during Review. Omit
+`defaultModel` and accepts up to 32 names. With `"@agent-default"` only in
+all-mode, new starts without a named model follow `runtime.model`; the marker
+is not an alias and still works with zero named approvals. It does not follow
+parent overrides or provider fallbacks. All-mode includes present and future
+Antigravity approvals, so disclose what Google can receive during Review. Omit
 `shareWithAntigravity` in all-mode; exact lists with Antigravity still require
 it. Existing instances do not gain new grants after a config edit.
 

@@ -10,6 +10,7 @@ import {
 import { parseSettingsV2Group, parseSettingsV2PreviewInput, parseSettingsV2Preview, parseSettingsV2SaveInput, parseSettingsV2Saved,
   parseSettingsV2RestartInput, parseSettingsV2RestartResult, parseSettingsV2Snapshot, SETTINGS_V2_REQUEST_BYTES, SETTINGS_V2_RESPONSE_BYTES,
   SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER, settingsV2SubagentAllModelsNegotiated,
+  SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER, settingsV2SubagentAgentDefaultNegotiated,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_HELPERS_HEADER, settingsV2HelpersNegotiated, SETTINGS_V2_ANTIGRAVITY_HEADER, settingsV2AntigravityNegotiated, parseSettingsV2AntigravityModelsInput, parseSettingsV2AntigravityModels, SETTINGS_V2_CRON_HEADER, settingsV2CronNegotiated, SETTINGS_V2_ENDPOINTS_HEADER, settingsV2EndpointsNegotiated, settingsV2EndpointsScope, SETTINGS_V2_FIELDS, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, settingsV2CronScope, settingsV2WatchdogView, type SettingsV2Service,
 } from "../agent-settings-v2.js";
 
@@ -111,9 +112,10 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
     // Antigravity CLI profile cells likewise reach only callers that negotiated them.
     const antigravity = settingsV2AntigravityNegotiated(req.get(SETTINGS_V2_ANTIGRAVITY_HEADER));
     const subagentAllModels = service.groups.includes("helpers") && settingsV2SubagentAllModelsNegotiated(req.get(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER), helpers, antigravity);
-    const allModelScope = subagentAllModels ? { subagentAllModels } : {};
+    const subagentAgentDefault = settingsV2SubagentAgentDefaultNegotiated(req.get(SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER), subagentAllModels);
+    const allModelScope = { ...(subagentAllModels ? { subagentAllModels } : {}), ...(subagentAgentDefault ? { subagentAgentDefault } : {}) };
     const hidden = (group: string) => group === "cron" && !cron || group === "webhook-endpoints" && !endpoints || group === "trigger-folders" && !folders || group === "helpers" && !helpers;
-    if (operation === "read" || operation === "preview") { res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); res.vary(SETTINGS_V2_TRIGGER_FOLDERS_HEADER); res.vary(SETTINGS_V2_HELPERS_HEADER); res.vary(SETTINGS_V2_ANTIGRAVITY_HEADER); res.vary(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER); }
+    if (operation === "read" || operation === "preview") { res.vary(SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER); res.vary(SETTINGS_V2_CRON_HEADER); res.vary(SETTINGS_V2_ENDPOINTS_HEADER); res.vary(SETTINGS_V2_TRIGGER_FOLDERS_HEADER); res.vary(SETTINGS_V2_HELPERS_HEADER); res.vary(SETTINGS_V2_ANTIGRAVITY_HEADER); res.vary(SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER); res.vary(SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER); }
     const abort = new AbortController();
     const closed = () => abort.abort();
     let run;
@@ -121,7 +123,11 @@ function registerV2(app: Express, path: string, service: SettingsV2Service | und
       if (operation === "read") {
         const group = parseSettingsV2Group(req.params.group);
         if (!service.groups.includes(group) || hidden(group)) { fail(res, new AgentSettingsError("agent_settings_unsupported")); return; }
-        run = () => service.read(group, { helpers, ...(antigravity ? { antigravity } : {}), ...allModelScope }).then(parseSettingsV2Snapshot).then((view) => settingsV2WatchdogView(view, reportWatchdog));
+        run = async () => {
+          const view = parseSettingsV2Snapshot(await service.read(group, { helpers, ...(antigravity ? { antigravity } : {}), ...allModelScope }));
+          if (view.subagentAgentDefault && !subagentAgentDefault) throw new AgentSettingsError("agent_settings_invalid");
+          return settingsV2WatchdogView(view, reportWatchdog);
+        };
       } else if (operation === "preview") {
         const parsed = parseSettingsV2PreviewInput(req.body, allModelScope);
         const input = parsed.groups === undefined ? parsed : { ...parsed, groups: settingsV2EndpointsScope(settingsV2CronScope(parsed.groups, cron), endpoints).filter((group) => (folders || group !== "trigger-folders") && (helpers || group !== "helpers")) };

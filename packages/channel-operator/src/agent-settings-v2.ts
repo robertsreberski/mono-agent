@@ -1,3 +1,4 @@
+import { SUBAGENT_AGENT_DEFAULT } from "@mono-agent/contracts/subagent-presentation";
 import { AGENT_SETTINGS_EFFORTS, AGENT_SETTINGS_MAX_EDITS, AgentSettingsError, parseAgentSettingsPreview, parseAgentSettingsPreviewInput, parseAgentSettingsSaveAndRestartInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaveInput, parseAgentSettingsSaved, type AgentSettingsChange, type AgentSettingsEdit, type AgentSettingsEffect, type AgentSettingsIssue, type AgentSettingsProcess, type AgentSettingsSaveAndRestartContext, type AgentSettingsSaveAndRestartInput, type AgentSettingsSaveAndRestartResult, type AgentSettingsSaveInput, type AgentSettingsSaved, type AgentSettingsUndoReason } from "./agent-settings.js";
 
 // The efforts `agy --effort` accepts, as ANTIGRAVITY_EFFORT_ORDER in @mono-agent/contracts; kept here because
@@ -17,7 +18,7 @@ const profiles = { name: "id", description: "text", prompt: "prompt", promptPath
   antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"],
   antigravityChoices: "tools", antigravityDefault: "id",
   // With model "@choices": a fixed list or "@all" and one default; external consent is explicit for lists.
-  modelChoices: "role-model-choices", defaultModel: "model-alias", shareWithAntigravity: "consent" } as const;
+  modelChoices: "role-model-choices", defaultModel: "role-default-model", shareWithAntigravity: "consent" } as const;
 // A choice with model "@antigravity-cli" is an approved Antigravity CLI model: an exact ID, or a model agy lists
 // at several efforts with each effort's exact ID (`effort=id` cells), and a label. Each profile picks its own default; pricing is automatic.
 const models = { name: "id", model: "model", context1M: "boolean", antigravityModel: "text", antigravityEfforts: "effort-map", label: "text" } as const;
@@ -281,6 +282,8 @@ export interface SettingsV2Snapshot extends SettingsV2Envelope, SettingsV2Invent
   readonly antigravity?: true;
   /** Delegation only, for a caller that negotiated dynamic role model choices. */
   readonly subagentAllModels?: true;
+  /** Delegation only, after negotiation: all-model profiles can follow the agent’s configured default model. */
+  readonly subagentAgentDefault?: true;
 }
 export type SettingsV2Intent = { readonly kind: "undo" } | { readonly kind: "subagents-enable" }
   | { readonly kind: "credential-reconcile"; readonly card: SettingsV2CredentialChannel; readonly choice: "finish" | "keep-disabled" | "confirm-stored-tokens" }
@@ -429,6 +432,12 @@ export const SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE = "1";
 export function settingsV2SubagentAllModelsNegotiated(value: string | undefined, helpers: boolean, antigravity: boolean): boolean {
   return helpers && antigravity && value === SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE;
 }
+/** Opt in on top of the trusted all-model negotiation, which already requires Helpers and Antigravity v2. */
+export const SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER = "X-Mono-Agent-Settings-Subagent-Agent-Default";
+export const SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE = "1";
+export function settingsV2SubagentAgentDefaultNegotiated(value: string | undefined, subagentAllModels: boolean): boolean {
+  return subagentAllModels && value === SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE;
+}
 /** Opt in to the trigger-folder fields and their start-specific Review data. */
 export const SETTINGS_V2_TRIGGER_FOLDERS_HEADER = "X-Mono-Agent-Settings-Trigger-Folders";
 /** Opt in to the new Telegram fields; v0.30.0 readers reject unknown settings fields/effects. */
@@ -477,6 +486,8 @@ export interface SettingsV2ReadOptions {
   readonly antigravity?: boolean;
   /** The caller negotiated dynamic role model choices with both prerequisites. */
   readonly subagentAllModels?: boolean;
+  /** The caller negotiated the configured default model on top of all-model support. */
+  readonly subagentAgentDefault?: boolean;
 }
 /** An explicit, operator-only request to list the models the agent's own trusted `agy` offers. */
 export type SettingsV2AntigravityModelsInput = SettingsV2Envelope;
@@ -517,7 +528,7 @@ export interface SettingsV2Service {
   /** Explicit operator action only: run the agent's own `agy models`. Absent on agents without Antigravity CLI profiles support. */
   antigravityModels?(input: SettingsV2AntigravityModelsInput): Promise<SettingsV2AntigravityModels>;
   read(group: SettingsV2Group, options?: SettingsV2ReadOptions): Promise<SettingsV2Snapshot>;
-  preview(input: SettingsV2PreviewInput, options?: Pick<SettingsV2ReadOptions, "antigravity" | "subagentAllModels">): Promise<SettingsV2Preview>;
+  preview(input: SettingsV2PreviewInput, options?: Pick<SettingsV2ReadOptions, "antigravity" | "subagentAllModels" | "subagentAgentDefault">): Promise<SettingsV2Preview>;
   save(input: SettingsV2SaveInput): Promise<SettingsV2Saved>;
   saveAndRestart?(input: SettingsV2RestartInput, context: AgentSettingsSaveAndRestartContext): Promise<SettingsV2RestartResult>;
 }
@@ -734,6 +745,7 @@ function scalar(raw: unknown, kind: ScalarKind, promptProjection: boolean): Sett
     }
     case "consent": return raw === true ? raw : invalid();
     case "model-alias": return typeof raw === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/u.test(raw) ? raw : invalid();
+    case "role-default-model": return raw === SUBAGENT_AGENT_DEFAULT ? raw : scalar(raw, "model-alias", promptProjection);
     case "role-model-choices": {
       if (raw === "@all") return raw;
       const aliases = entries(raw, SETTINGS_V2_MAX_ROWS).map((name) => scalar(name, "model-alias", false) as string);
@@ -817,7 +829,10 @@ export function parseSettingsV2Value(id: SettingsV2Field, raw: unknown): Setting
     const row = object(item, id === "providers" ? ["handle", "cells", "models", "modelsUnavailable", "addressUnavailable", "opaque", "credentialBound", "builtin", "afterRestart"]
       : id === "cron.jobs" ? ["handle", "cells", "preflight"] : id === "webhook.endpoints" ? ["handle", "cells", "pattern"] : ["handle", "cells"]);
     if (row.models !== undefined && row.modelsUnavailable !== undefined) return invalid();
-    return { handle: token(row.handle), cells: cells(row.cells, kind.keys, true) as SettingsV2ReadCells,
+    const parsedCells = cells(row.cells, kind.keys, true) as SettingsV2ReadCells;
+    if (id === "subagents.definitions" && parsedCells.defaultModel === SUBAGENT_AGENT_DEFAULT
+      && (parsedCells.model !== "@choices" || parsedCells.modelChoices !== "@all")) return invalid();
+    return { handle: token(row.handle), cells: parsedCells,
       ...(row.models === undefined ? {} : { models: modelRows(row.models) }),
       ...(row.modelsUnavailable === undefined ? {} : { modelsUnavailable: choice(row.modelsUnavailable, ["opaque-value", "collection-too-large"] as const) }),
       ...(row.addressUnavailable === undefined ? {} : { addressUnavailable: choice(row.addressUnavailable, ["opaque-value"] as const) }),
@@ -827,8 +842,8 @@ export function parseSettingsV2Value(id: SettingsV2Field, raw: unknown): Setting
   return { state: "value", value: rows };
 }
 function v1(r: Record<string, unknown>) { if (r.version !== 2) invalid(); return { ...r, version: 1 }; }
-/** An all-model edit requires trusted negotiation, not a flag in the request body. */
-export function parseSettingsV2PreviewInput(raw: unknown, options?: Pick<SettingsV2ReadOptions, "subagentAllModels">): SettingsV2PreviewInput {
+/** All-model and agent-default edits require trusted negotiation, not a flag in the request body. */
+export function parseSettingsV2PreviewInput(raw: unknown, options?: Pick<SettingsV2ReadOptions, "subagentAllModels" | "subagentAgentDefault">): SettingsV2PreviewInput {
   const r = object(raw, ["version", "process", "revision", "intent", "groups"]);
   const i = object(r.intent, ["kind", "edits", "basic", "card", "choice"]);
   const kind = choice(i.kind, ["edit", "undo", "subagents-enable", "credential-reconcile"]);
@@ -845,8 +860,17 @@ export function parseSettingsV2PreviewInput(raw: unknown, options?: Pick<Setting
   if (i.card !== undefined || i.choice !== undefined) return invalid();
   if (kind !== "edit") return Object.keys(i).length !== 1 ? invalid() : { ...base, version: 2, ...scope, intent: { kind } };
   const edits = entries(i.edits, AGENT_SETTINGS_MAX_EDITS).map(parseSettingsV2Edit);
-  if (options?.subagentAllModels !== true && edits.some((edit) => edit.field === "subagents.definitions"
-    && edit.kind === "rows" && edit.rows.some((row) => row.cells.modelChoices === "@all"))) return invalid();
+  for (const edit of edits) {
+    if (edit.field !== "subagents.definitions" || edit.kind !== "rows") continue;
+    for (const { handle, cells } of edit.rows) {
+      if (cells.modelChoices === "@all" && options?.subagentAllModels !== true) return invalid();
+      if (cells.defaultModel !== SUBAGENT_AGENT_DEFAULT) continue;
+      if (options?.subagentAllModels !== true || options.subagentAgentDefault !== true) return invalid();
+      // A handled row can patch only the default; the service must validate the merged candidate.
+      if ((handle === undefined || has(cells, "model")) && cells.model !== "@choices"
+        || (handle === undefined || has(cells, "modelChoices")) && cells.modelChoices !== "@all") return invalid();
+    }
+  }
   const basic = base.intent.kind === "edit" ? base.intent.edits : [];
   if (edits.length + basic.length > AGENT_SETTINGS_MAX_EDITS) size("agent_settings_collection_too_large");
   distinct(edits.map((edit) => edit.field));
@@ -891,7 +915,7 @@ function folderBinding(raw: unknown, field: SettingsV2Field): SettingsV2FolderBi
   return { managed, ...(r.shell === undefined ? {} : { shell: start(r.shell) }), ...(r.kept === true ? { kept: true } : {}), ...(r.outside === true ? { outside: true } : {}) };
 }
 export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
-  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background", "antigravity", "subagentAllModels"]);
+  const r = object(raw, ["version", "process", "group", "revision", "fields", "undo", "sandbox", "knownTools", "callableTools", "toolEvidence", "mcpServers", "peers", "channelSetup", "listener", "loadedTelegramPollWatchdogMs", "cron", "endpoints", "background", "antigravity", "subagentAllModels", "subagentAgentDefault"]);
   const group = parseSettingsV2Group(r.group);
   const expected = SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group);
   const fields = entries(r.fields, expected.length).map((rawField) => {
@@ -906,8 +930,10 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
         : group === "cron" ? f.environment !== "MONO_AGENT_CRON_JOBS_JSON" : group === "webhook-endpoints" ? f.environment !== "MONO_AGENT_WEBHOOK_ENDPOINTS_JSON"
         : !isChannel(group) || !/^MONO_AGENT_(TELEGRAM|SLACK)_[A-Z_]+$/u.test(f.environment)))) return invalid();
     const saved = parseSettingsV2Value(id, f.saved);
-    if (id === "subagents.definitions" && r.subagentAllModels !== true && saved.state === "value" && Array.isArray(saved.value)
-      && saved.value.some((row) => typeof row === "object" && "cells" in row && row.cells.modelChoices === "@all")) return invalid();
+    if (id === "subagents.definitions" && saved.state === "value" && Array.isArray(saved.value)
+      && saved.value.some((row) => typeof row === "object" && "cells" in row && (
+        row.cells.modelChoices === "@all" && r.subagentAllModels !== true
+        || row.cells.defaultModel === SUBAGENT_AGENT_DEFAULT && r.subagentAgentDefault !== true))) return invalid();
     return { id, ...(f.folderBinding === undefined ? {} : { folderBinding: folderBinding(f.folderBinding, id) }), ...(f.environment === undefined ? {} : { environment: f.environment }), saved,
       ...(f.promptPathUnavailable === undefined ? {} : { promptPathUnavailable: choice(f.promptPathUnavailable, ["path-platform-unsupported"] as const) }),
       ...(f.defaultTokens === undefined ? {} : { defaultTokens: entries(f.defaultTokens).map((token) => text(token)) }), ...(reason === undefined ? {} : { unavailable: {
@@ -928,6 +954,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
   if ((r.background !== undefined) !== (group === "helpers")) return invalid();
   if (r.antigravity !== undefined && (r.antigravity !== true || group !== "delegation")) return invalid();
   if (r.subagentAllModels !== undefined && (r.subagentAllModels !== true || group !== "delegation" || r.antigravity !== true)) return invalid();
+  if (r.subagentAgentDefault !== undefined && (r.subagentAgentDefault !== true || r.subagentAllModels !== true)) return invalid();
   const background = r.background === undefined ? undefined : backgroundProjection(r.background);
   const inventory = (value: unknown) => entries(value, 128).map((value) => text(value, 128));
   const mcpServers = entries(r.mcpServers).map((value) => {
@@ -942,6 +969,7 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2Snapshot {
     ...(listener === undefined ? {} : { listener }), ...(cron === undefined ? {} : { cron }), ...(endpoints === undefined ? {} : { endpoints }),
     ...(background === undefined ? {} : { background }), ...(r.antigravity === true ? { antigravity: true as const } : {}),
     ...(r.subagentAllModels === true ? { subagentAllModels: true as const } : {}),
+    ...(r.subagentAgentDefault === true ? { subagentAgentDefault: true as const } : {}),
     knownTools: inventory(r.knownTools), callableTools: inventory(r.callableTools), toolEvidence: choice(r.toolEvidence, ["policy", "last-turn"]), mcpServers, peers: inventory(r.peers) };
 }
 const bool = (raw: unknown): boolean => typeof raw === "boolean" ? raw : invalid();

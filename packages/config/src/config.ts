@@ -167,7 +167,7 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
   const effort = readEffort(jsonString(runtimeJson?.effort, "runtime.effort"));
   const concurrency = readConcurrencyConfig(json.concurrency);
   const peers = readPeerConfig(json.peers);
-  const subagents = readSubagentsConfig(json.subagents, cwd);
+  const subagents = readSubagentsConfig(json.subagents, cwd, model);
   const subagentRoutes = subagentProviderRoutes(subagents);
   const runtime: MonoAgentConfig["runtime"] = {
     model,

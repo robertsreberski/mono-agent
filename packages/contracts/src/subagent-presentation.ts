@@ -1,3 +1,7 @@
+/** A profile-default selector, never an approved model alias or a tool input. */
+export const SUBAGENT_AGENT_DEFAULT = "@agent-default";
+export const subagentChoiceLabel = (alias: string): string => alias === SUBAGENT_AGENT_DEFAULT ? "Agent’s default model" : alias;
+
 /** Presentation only. Produced by host admission for a single delegation,
  * never reconstructed from a label or a model-authored tool parameter. */
 export interface SubagentRoleTurn {

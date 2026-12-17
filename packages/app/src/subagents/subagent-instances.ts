@@ -1,7 +1,7 @@
 import { armChoice, choiceSessionId, deferRetire, noteChoice, replaceChoiceUsage, settleChoice, stageChoice, switchStamp, validChoiceSession, type ChoiceSession } from "./subagent-choice-session.js";
 import { addInstanceUsage, isInstanceUsage } from "./usage.js";
 import { EFFORT_LEVELS } from "@mono-agent/config";
-import { type SubagentRoleTurn, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityEffortOf } from "@mono-agent/contracts";
+import { type SubagentRoleTurn, SUBAGENT_AGENT_DEFAULT, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityEffortOf } from "@mono-agent/contracts";
 import type { SubagentQuestion, SubagentInstance, SubagentRecoverySubject, SubagentRecoveryFacts, SubagentRecoveryInspection, InstanceRoute, InstanceRegistryHandle } from "./types.js";
 import { isSubagentVerificationTarget, type SubagentVerificationTarget, type SubagentVerificationDeclaration } from "./subagent-verification-observer.js";
 import { newSubagentRecoveryBinding, isSubagentRecoveryBinding, issueRecoveryAcknowledgement, checkRecoveryAcknowledgement, consumeRecoveryAcknowledgement, rebindConsumedAcknowledgement, recoveryToken, type SubagentRecoveryBinding, type SubagentRecoveryAcknowledgement } from "./subagent-recovery-binding.js";
@@ -607,7 +607,7 @@ export function createSubagentInstanceRegistry(options: {
           })) throw new SubagentRecoveryError("subagent_stale_turn");
           const state = record.choice;
           const launch = state?.pending && { profile: record.name, route: state.pending.route, fresh: !record.turns || state.pending.id !== state.generation.id };
-          if (state && launch) {
+          if (state && launch && launch.route.alias !== SUBAGENT_AGENT_DEFAULT) {
             const jobs = state.jobs ??= [];
             const key = jobProofKey(identity);
             if (!jobs.some((job) => job.key === key)) {

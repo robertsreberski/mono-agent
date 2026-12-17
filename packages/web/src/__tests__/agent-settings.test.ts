@@ -632,20 +632,23 @@ it("negotiates Antigravity CLI profile cells per browser request at both Web hop
 
 it("forwards Helpers and all-model negotiation through the real server and service", async () => {
   const root = await temporaryRoot(); roots.push(root);
-  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header, SETTINGS_V2_ANTIGRAVITY_HEADER: agy, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER: all } = await import("@mono-agent/channel-operator/client");
+  const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, SETTINGS_V2_HELPERS_HEADER: header, SETTINGS_V2_ANTIGRAVITY_HEADER: agy, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER: all, SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER: agentDefault } = await import("@mono-agent/channel-operator/client");
   const revision = "f".repeat(64);
   const background = { support: "supported", defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" } };
   const bodies: unknown[] = [];
   const allOffers: (string | null)[] = [];
+  const defaultOffers: (string | null)[] = [];
+  let olderDefaultOperator = false;
   let olderOperator = false;
   const forward = vi.fn(async (url: string, _negotiated: string | null, settingsHeaders: Headers) => {
     allOffers.push(settingsHeaders.get(all));
+    defaultOffers.push(settingsHeaders.get(agentDefault));
     const group = ["delegation", "helpers"].find((item) => url.endsWith(`/${item}`));
     return group === undefined ? Response.json({ version: 2, kind: "no-op", process: processIdentity, revision, intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [] })
       : Response.json({ version: 2, process: processIdentity, revision, group, undo: "requires-v2-review",
         fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: { state: "unset" } })),
         ...(group === "helpers" ? { background } : settingsHeaders.get(agy) === "2" ? {
-          antigravity: true, ...(!olderOperator && settingsHeaders.get(all) === "1" ? { subagentAllModels: true } : {}) } : {}), peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
+          antigravity: true, ...(!olderOperator && settingsHeaders.get(all) === "1" ? { subagentAllModels: true, ...(!olderDefaultOperator && settingsHeaders.get(agentDefault) === "1" ? { subagentAgentDefault: true } : {}) } : {}) } : {}), peers: [], knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [] });
   });
   const web = await startWebServer({ port: 0, voice: false, stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0,
     discoverImpl: async () => [discovered()], fetchImpl: async (url, init) => String(url).endsWith("/info")
@@ -689,6 +692,24 @@ it("forwards Helpers and all-model negotiation through the real server and servi
     expect((await post(dynamic, true, negotiated)).status).toBe(200);
     expect(allOffers.at(-1)).toBe("1");
     expect(bodies.at(-1)).toMatchObject({ ...dynamic, groups: ["delegation", "helpers"] });
+    const defaultEdit = { ...dynamic, intent: { ...dynamic.intent, edits: [{ kind: "rows", field: "subagents.definitions", rows: [
+      { handle: revision, cells: { defaultModel: "@agent-default" } },
+    ] }] } };
+    expect((await post(defaultEdit, true, negotiated)).status).toBe(400);
+    expect((await post(defaultEdit, true, { [agy]: "2", [agentDefault]: "1" })).status).toBe(400);
+    const defaultScope = { ...negotiated, [agentDefault]: "1" };
+    const offeredDefault = await get("delegation", true, defaultScope);
+    expect(offeredDefault.headers.get("vary")).toContain(agentDefault);
+    expect(await offeredDefault.json()).toMatchObject({ subagentAllModels: true, subagentAgentDefault: true });
+    expect((await post(defaultEdit, true, defaultScope)).status).toBe(200);
+    expect(defaultOffers.at(-1)).toBe("1");
+    expect(bodies.at(-1)).toMatchObject({ ...defaultEdit, groups: ["delegation", "helpers"] });
+    const oldBrowser = await get("delegation", true, negotiated);
+    expect(await oldBrowser.json()).not.toHaveProperty("subagentAgentDefault");
+    expect(defaultOffers.at(-1)).toBeNull();
+    olderDefaultOperator = true;
+    expect(await (await get("delegation", true, defaultScope)).json()).not.toHaveProperty("subagentAgentDefault");
+    expect(allOffers.at(-1)).toBe("1");
     olderOperator = true;
     expect(await (await get("delegation", true, negotiated)).json()).toMatchObject({ antigravity: true });
     expect(await (await get("delegation", true, negotiated)).json()).not.toHaveProperty("subagentAllModels");

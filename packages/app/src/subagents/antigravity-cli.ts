@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import type { MonoAgentConfig, MonoAgentSubagentConfig } from "@mono-agent/config";
 import { antigravityChoiceAllows, antigravityEffortOf, findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
@@ -11,6 +12,7 @@ import { prepareSandboxedCommand } from "@mono-agent/turn/host/sandbox";
 import type { OwnedForegroundProcesses, ProcessJobProcessHandle, ProcessJobProcessResult, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 import { startPreparedProcess } from "@mono-agent/turn/tools";
 
+import { canonical, resolveAntigravityWorkdir, within, type ChildFolderAccess, type PrivateRoots } from "./antigravity-workdir.js";
 import { processOutputSecrets } from "../process-jobs/process-output-redaction.js";
 import { AntigravityPreviews } from "./antigravity-preview.js";
 import { ACP_SESSION_ID, AntigravityAcp } from "./antigravity-acp.js";
@@ -40,6 +42,7 @@ type AntigravityDefinition = NonNullable<MonoAgentSubagentConfig["antigravity"]>
 
 export interface AntigravityRunRequest {
   readonly choiceFresh?: boolean;
+  readonly choiceAccess?: ChildFolderAccess;
   readonly armChoice?: (sessionId: string) => Promise<void>;
   readonly verifyChoice?: () => Promise<void>;
   readonly definition: { readonly name: string; readonly effort?: string; readonly timeoutMs?: number; readonly antigravity: AntigravityDefinition };
@@ -63,8 +66,9 @@ export interface AntigravityRunDeps {
   readonly config: MonoAgentConfig;
   /** The profile as the configuration running now defines it; undefined when it is gone or no longer enabled. */
   readonly current: { readonly systemPrompt: string; readonly effort?: string; readonly timeoutMs?: number; readonly antigravity?: AntigravityDefinition } | undefined;
-  /** Host state no child may work in or contain (registry, job and session stores, artifacts, credentials). */
-  readonly privateRoots: () => Promise<readonly string[]>;
+  readonly privateRoots: PrivateRoots;
+  readonly instructionFile?: string;
+  readonly verifyInstructions?: () => void;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   /** Tests only: how long ACP setup may take. */
@@ -164,7 +168,17 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   let cwd: string;
   let executable: { readonly path: string; readonly identity: string };
   const env = minimalEnvironment(deps.env ?? process.env);
-  const policy = request.sandboxPolicy as SandboxPolicy | undefined;
+  const policy = structuredClone(request.sandboxPolicy as SandboxPolicy | undefined);
+  const checkFolder = async () => {
+    const access = request.choiceAccess;
+    const target = binding?.cwd ?? request.workdir ?? request.cwd ?? access?.workspace ?? deps.config.runtime.workspace;
+    if (!isDeepStrictEqual(access?.sandboxPolicy, policy) || request.sandboxEngine !== access?.sandboxEngine) {
+      throw new Refusal("The working folder sandbox authority changed.");
+    }
+    const result = await resolveAntigravityWorkdir(target, access, { ...deps, home: env.HOME });
+    deps.verifyInstructions?.();
+    return result;
+  };
   const profile = request.definition.antigravity;
   let stamp: string;
   let folder: string;
@@ -189,11 +203,13 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
         if (!sameProfile(binding.profile, boundProfile(request))) throw new Refusal(`The "${request.definition.name}" profile changed since this instance started; close it and start another.`);
       }
     }
-    cwd = await resolveAntigravityWorkdir(binding?.cwd ?? request.workdir ?? request.cwd ?? deps.config.runtime.workspace, request, deps);
+    cwd = await checkFolder();
+    if (request.verifyChoice && request.cwd !== cwd) throw new Refusal("The working folder no longer matches the pinned role.");
     if (binding !== undefined && cwd !== binding.cwd) throw new Refusal("This instance's working folder is no longer the one it started in; close it and start another.");
     executable = await resolveExecutable(deps.config.subagents?.antigravity?.command, env);
     folder = await folderIdentity(cwd);
     stamp = await readStamp();
+    if (policy?.mode === "native" && !request.sandboxEngine) throw new Refusal("The native sandbox engine is unavailable; nothing ran.");
     if (binding && (folder !== binding.folderIdentity || stamp !== binding.policyStamp)) {
       throw new Refusal("Antigravity CLI folder or settings changed; close the instance and start another.");
     }
@@ -214,7 +230,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     await request.verifyChoice?.();
     assertCurrentProfile(request, deps.current);
     if (request.abortSignal.aborted || (request.deadlineAt !== undefined && Date.now() >= request.deadlineAt)
-      || await resolveAntigravityWorkdir(cwd, request, deps) !== cwd || await folderIdentity(cwd) !== folder
+      || await checkFolder() !== cwd || await folderIdentity(cwd) !== folder
       || (instance && JSON.stringify(await readBinding(instance)) !== JSON.stringify(binding)) || await readStamp() !== stamp) {
       throw new Refusal("Antigravity CLI approval, settings, folder or session changed");
     }
@@ -298,7 +314,11 @@ async function runAcp(input: {
   const prepared = await prepareSandboxedCommand({ ...(policy ? { policy } : {}), ...(engine ? { engine } : {}),
     command: { command: executable.path, args, cwd, env } }).catch(() => { throw new Refusal("This agent's sandbox could not prepare Antigravity CLI; nothing ran."); });
   const childEnv = Object.fromEntries(Object.entries(prepared.env ?? env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-  if (prepared.cwd !== cwd || (policy?.mode === "native" && !prepared.sandboxed) || prepared.separateProcessGroup || childEnv.HOME !== env.HOME
+  if (prepared.separateProcessGroup) {
+    await prepared.cleanup?.();
+    throw new Refusal("This sandbox uses a separate process group (including native network-all). Antigravity CLI requires the same HOME and process group; nothing ran.");
+  }
+  if (prepared.cwd !== cwd || (policy?.mode === "native" && prepared.sandboxed !== true) || childEnv.HOME !== env.HOME
     || Object.entries(childEnv).some(([key, value]) => key !== "TMPDIR" && value !== env[key])) {
     await prepared.cleanup?.();
     throw new Refusal("This agent's sandbox could not confine Antigravity CLI in the approved folder, same HOME and process group; nothing ran.");
@@ -390,42 +410,6 @@ function sameProfile(a: BoundProfile, b: BoundProfile): boolean {
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
-
-function within(root: string, path: string): boolean {
-  const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel) && rel.split(sep)[0] !== "..");
-}
-
-async function canonical(path: string): Promise<string | undefined> {
-  try { return await realpath(path); } catch { return undefined; }
-}
-
-/**
- * The working folder must sit inside an operator root and inside the sandbox's
- * writable area, and never overlap host-private state, whether or not a
- * sandbox is on: Antigravity reads its whole working folder.
- */
-export async function resolveAntigravityWorkdir(candidate: string, request: Pick<AntigravityRunRequest, "sandboxPolicy">, deps: Pick<AntigravityRunDeps, "config" | "privateRoots">): Promise<string> {
-  if (!isAbsolute(candidate)) throw new Refusal("workdir must be an absolute folder.");
-  const path = await canonical(candidate);
-  const info = path === undefined ? undefined : await stat(path).catch(() => undefined);
-  if (path === undefined || !info?.isDirectory()) throw new Refusal("workdir is not an existing folder.");
-  const roots = (await Promise.all((deps.config.subagents?.antigravity?.roots ?? [deps.config.runtime.workspace]).map(canonical))).filter((root): root is string => root !== undefined);
-  if (!roots.some((root) => within(root, path))) throw new Refusal(`workdir is outside the folders this agent allows for ${ANTIGRAVITY_LABEL} (subagents.antigravity.roots).`);
-  const policy = request.sandboxPolicy as SandboxPolicy | undefined;
-  let privateRoots: readonly string[];
-  try { privateRoots = await deps.privateRoots(); } catch { throw new Refusal(`This agent's private state could not be located, so ${ANTIGRAVITY_LABEL} was not started.`); }
-  for (const root of [...privateRoots, ...(policy?.protectedRoots ?? [])]) {
-    const lexical = resolve(root);
-    const resolved = await canonical(lexical) ?? lexical;
-    if ([lexical, resolved].some((entry) => within(entry, path) || within(path, entry))) throw new Refusal("workdir overlaps this agent's private state.");
-  }
-  if (policy !== undefined && policy.mode === "native") {
-    const writable = (await Promise.all([policy.root, ...policy.writableRoots].map((root) => canonical(resolve(policy.root, root))))).filter((root): root is string => root !== undefined);
-    if (!writable.some((root) => within(root, path))) throw new Refusal("workdir is outside this agent sandbox's writable folders.");
-  }
-  return path;
-}
 
 async function executableFile(path: string): Promise<{ readonly path: string; readonly identity: string } | undefined> {
   const real = await canonical(path);

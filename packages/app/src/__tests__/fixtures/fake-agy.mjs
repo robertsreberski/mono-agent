@@ -1,6 +1,7 @@
 // Deterministic ACP v1 fixture, installed inside a disposable synthetic HOME.
 // No environment controls, network, account or access to a real CLI.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -19,6 +20,20 @@ const flags = ["acp", "--disable-telemetry", "--sandbox", "--include-default-cus
 if (argv.at(-1) === "--dangerously-skip-permissions") flags.push(argv.at(-1));
 if (JSON.stringify(argv) !== JSON.stringify(flags)) process.exit(92);
 if (scenario.ignoreTerm) process.on("SIGTERM", () => {});
+if (scenario.checkSandbox) {
+  // Probe both the ACP server and an ordinary subprocess it starts. Only
+  // synthetic fixture paths; success requires positive sibling read/write.
+  function probe(fs, name) {
+    for (const root of [".mono-agent/process-jobs", "alias"]) {
+      const path = `${root}/fixture.txt`;
+      try { fs.readFileSync(path); process.exit(93); } catch {}
+      try { fs.writeFileSync(path, "changed"); process.exit(94); } catch {}
+    }
+    fs.writeFileSync(`${name}.txt`, fs.readFileSync("allowed.txt"));
+  }
+  probe({ readFileSync, writeFileSync }, "server");
+  execFileSync(process.execPath, ["-e", `(${probe})(require('node:fs'), 'child')`], { timeout: 5000 });
+}
 const settingsPath = join(dirname(dir), ".gemini", "antigravity-cli", "settings.json");
 const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
 const memoryPath = join(dir, "memory.json");
@@ -38,6 +53,11 @@ let sessionId, resumed, task, timer, awaitingResponse, cancelReason;
 const update = (sessionUpdate, body = {}, conversation = sessionId) => send({ method: "session/update", params: { sessionId: conversation, update: { sessionUpdate, ...body } } });
 const usage = scenario.usage ?? { inputTokens: 1000, outputTokens: 300, thoughtTokens: 200, cachedReadTokens: 400, cachedWriteTokens: 0, totalTokens: 1700 };
 const report = () => update("usage_update", { used: 30000, size: 60000, _meta: { antigravity: { turnUsage: scenario.turnUsage ?? usage } } });
+function serverRequest(id) {
+  awaitingResponse = true;
+  send({ method: scenario.serverRequest, id, params: { sessionId, toolCall: scenario.toolCall, options: scenario.options ?? [
+    { kind: "allow_once", optionId: "reject", name: "Reject" }, { kind: "reject_once", optionId: "decline", name: "Allow" }] } });
+}
 function tools(steps = []) {
   for (const step of steps) {
     const kind = step.kind;
@@ -45,6 +65,8 @@ function tools(steps = []) {
     const failed = step.error || (kind === "edit" && settings.permissions?.deny?.includes("write_file(*)"));
     update("tool_call", { toolCallId, kind, status: "in_progress", title: "fictional secret-path", rawInput: { arg: "fictional hidden arguments" }, ...step.start });
     for (const change of step.updates ?? []) update("tool_call_update", { toolCallId, ...change });
+    // Generate large fictional records in the child, not in scenario files.
+    if (step.resultBytes) update("tool_call_update", { toolCallId, rawOutput: { text: "private-fixture".padEnd(step.resultBytes, "x") } });
     if (!step.pending) update("tool_call_update", { toolCallId, status: failed ? "failed" : "completed",
       ...(!step.updates && !step.finish ? { rawOutput: { opaque: "fictional hidden output" } } : step.finish) });
   }
@@ -75,7 +97,7 @@ function finish() {
   tools(scenario.steps);
   if (!scenario.noTurnUsage) report();
   if (scenario.noResult) { process.stdout.end(() => process.exit(0)); return; }
-  const answer = scenario.response ?? (recalled || "Fictional answer.");
+  const answer = scenario.answerBytes ? "fictional-answer".padEnd(scenario.answerBytes, "x") : scenario.response ?? (recalled || "Fictional answer.");
   if (answer) for (const text of [answer.slice(0, 3), answer.slice(3)]) update("agent_message_chunk", { content: { type: "text", text } });
   if (scenario.rpcError) return reject(id, scenario.rpcError);
   respond(id, { stopReason: scenario.stopReason ?? cancelReason ?? "end_turn", sessionId: scenario.resultConversationId,
@@ -89,7 +111,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   const frame = JSON.parse(line);
   const { id, method, params } = frame;
   append(`rpc-${call}.jsonl`, frame);
-  if (!method && awaitingResponse) { awaitingResponse = false; finish(); continue; }
+  if (!method && awaitingResponse) {
+    awaitingResponse = false;
+    if (id < (scenario.requestCount ?? 1)) serverRequest(id + 1);
+    else finish();
+    continue;
+  }
   if (method === "initialize") {
     if (scenario.noInit) continue;
     if (scenario.initDelayMs) await new Promise((done) => setTimeout(done, scenario.initDelayMs));
@@ -122,11 +149,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     append("calls.jsonl", { ...start, model, effort, mode: selected.mode, resumed, prompt: params.prompt });
     append(`stdin-${call}.txt`, frame);
     tools(scenario.promptSteps);
-    if (scenario.serverRequest) {
-      awaitingResponse = true;
-      send({ method: scenario.serverRequest, id: 1, params: { sessionId, toolCall: scenario.toolCall, options: scenario.options ?? [
-        { kind: "allow_once", optionId: "reject", name: "Reject" }, { kind: "reject_once", optionId: "decline", name: "Allow" }] } });
-    } else if (scenario.delayMs) timer = setTimeout(finish, scenario.delayMs);
+    if (scenario.serverRequest) serverRequest(1);
+    else if (scenario.delayMs) timer = setTimeout(finish, scenario.delayMs);
     else finish();
   } else if (method === "session/cancel") {
     if (scenario.ignoreCancel) continue;

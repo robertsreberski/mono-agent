@@ -152,20 +152,27 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
     const base = Array.isArray(raw) ? raw as readonly SettingsV2Row[] : [];
     return draft?.kind === "rows" ? draft.rows.map((row) => ({ handle: row.handle, cells: { ...base.find(({ handle }) => handle === row.handle)?.cells, ...row.cells } }))
       : base.map(({ handle, cells }) => ({ handle, cells })); })();
+  // An alias edit here reaches the draft only when it is well formed, not reserved and not another's, so a valid owner is
+  // never replaced by an invalid one. An unsaved alias that isn't well formed (say from another editor) is in no pool.
+  const savedModels = (() => { const raw = r.saved("subagents.models"); return Array.isArray(raw) ? raw as readonly SettingsV2Row[] : []; })();
+  const reservedNames = [...ROUTE_NAMES, ...profiles.map(({ name }) => name).filter(Boolean)];
+  const offered = offeredChoices(choices, savedModels);
   // Native and Antigravity approved models share one list and name space, never each other's routes.
-  const choiceNames = choices.filter(({ cells }) => !isAntigravityChoice(cells)).map(({ cells }) => String(cells.name ?? "")).filter(Boolean);
-  const cliChoices = choices.filter(({ cells }) => isAntigravityChoice(cells) && typeof cells.name === "string" && typeof cells.antigravityModel === "string")
+  const choiceNames = offered.filter(({ cells }) => !isAntigravityChoice(cells)).map(({ cells }) => String(cells.name ?? "")).filter(Boolean);
+  const cliChoices = offered.filter(({ cells }) => isAntigravityChoice(cells) && typeof cells.name === "string" && typeof cells.antigravityModel === "string")
     .map(({ cells }) => ({ name: String(cells.name), id: String(cells.antigravityModel), ...(typeof cells.label === "string" ? { label: cells.label } : {}),
       ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }) }));
-  const roleChoices = roleChoicesOf(choices);
+  const roleChoices = roleChoicesOf(offered);
   // Profiles running their only Antigravity model without naming it: approving a second one offers to keep it as theirs.
   const implicitProfiles = profiles.flatMap((profile, i) => profile.cells.model === ANTIGRAVITY_ROUTE && typeof profile.cells.antigravityModel !== "string"
     && !Array.isArray(profile.cells.antigravityChoices) && typeof profile.cells.antigravityDefault !== "string" && profile.name !== "" ? [i] : []);
   const implicit = cliChoices.length === 1 && implicitProfiles.length > 0 ? { sole: cliChoices[0]!.name, profiles: implicitProfiles.map((i) => profiles[i]!.name),
     keep: (choice: string) => persistProfiles(rows.map((row, i) => implicitProfiles.includes(i) ? changeCell(row, stored, "antigravityDefault", choice) : row)) } : undefined;
-  const usage = choiceUsage(profiles, shared, choices.map(({ cells }) => cells));
+  const usage = choiceUsage(profiles, shared, offered.map(({ cells }) => cells));
   /** The agent offers "Allow all approved models" to this console: new profiles start with it on. */
   const allModels = delegation.subagentAllModels === true && delegation.antigravity === true;
+  /** On top of that, the agent negotiated its configured default model as a profile's default. Never selected for a profile by itself. */
+  const agentDefault = allModels && delegation.subagentAgentDefault === true;
   const followers = allModels ? choiceFollowers(profiles, roleChoices) : new Map<string, readonly string[]>();
   const following = allModels ? profiles.filter((profile) => profile.role?.all === true) : [];
   const joiners = following.map(({ name }) => name || "New profile");
@@ -186,8 +193,9 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const reconcilePools = (next: readonly ChoiceRow[]) => {
     if (!allModels || choicesUnreadable !== undefined || !profilesReadable) return;
     const view = (list: readonly RoleChoice[]) => ({ sourceOf: (name: string) => list.find((choice) => choice.name === name)?.source, pool: choicePool(list) });
-    const before = view(roleChoices), after = view(roleChoicesOf(next));
-    const nextNames = roleChoicesOf(next).map(({ name }) => name);
+    const nextChoices = roleChoicesOf(offeredChoices(next, savedModels));
+    const before = view(roleChoices), after = view(nextChoices);
+    const nextNames = nextChoices.map(({ name }) => name);
     const firstApproved = approvedNames.length === 0 && nextNames.length > 0;
     let current = rows, kept = asides, changed = false;
     for (let i = 0; i < current.length; i++) {
@@ -249,7 +257,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
     </More>
     <More title="Approved models" count={choicesUnreadable !== undefined ? "Not shown" : choices.length ? plural(choices.length, "model") : "None"} summaryId="subagents-models">
       <ModelChoices editor={editor} catalog={catalog} label={label} rows={choices} usage={usage} followers={followers} allModels={allModels} joiners={joiners} onRows={reconcilePools} antigravityOffered={delegation.antigravity === true} mobile={mobile}
-        reserved={["general-purpose", ANTIGRAVITY_ROUTE, ...profiles.map(({ name }) => name).filter(Boolean)]} implicit={implicit}
+        reserved={reservedNames} implicit={implicit}
         discover={() => api.antigravityModelsV2(agent.sourceId, delegation.process)} scope={`${agent.sourceId}\n${delegation.process.pid}\n${delegation.process.startedAt}`} process={delegation.process}
         locked={locked || choicesUnreadable !== undefined || blind !== undefined} reason={choicesUnreadable ?? blind} />
     </More>
@@ -265,7 +273,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       knownTools={delegation.knownTools} servers={delegation.mcpServers.map(({ name }) => name)} names={profiles.filter((p) => p !== sheetProfile).map(({ name }) => name)}
       inherited={{ timeoutMs: typeof r.value("subagents.timeoutMs") === "number" ? r.value("subagents.timeoutMs") as number : SUBAGENT_DEFAULTS.timeoutMs,
         maxTurns: typeof r.value("subagents.maxTurns") === "number" ? r.value("subagents.maxTurns") as number : SUBAGENT_DEFAULTS.maxTurns }}
-      issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} allModels={allModels} cliChoices={cliChoices} roleChoices={roleChoices} {...(choicesUnreadable === undefined ? {} : { choicesUnreadable })}
+      issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} allModels={allModels} agentDefault={agentDefault} cliChoices={cliChoices} roleChoices={roleChoices} {...(choicesUnreadable === undefined ? {} : { choicesUnreadable })}
       aside={asideOf(asides, rows, profiles.indexOf(sheetProfile)) ?? {}} persist={persistProfiles} onClose={(message, then) => {
         const key = sheetProfile.key; setOpen(undefined); if (message) announce(message);
         if (then === "models") { openModelChoices(); return; }
@@ -279,10 +287,11 @@ function ProfileRow({ profile, catalog, label, roleChoices, choicesKnown, allMod
   const role = profile.role;
   // Without readable approved models, where a role's turns run is unknown: never "Native", and its saved sharing and mode stay in view.
   // Following every approved model, its sources are those of every approved model.
-  const roleSources = role === undefined || !choicesKnown ? undefined : role.all ? { native: roleChoices.some((choice) => choice.source === "native"), agy: roleChoices.some((choice) => choice.source === "agy") }
+  // The agent's default model runs natively, whatever is approved.
+  const roleSources = role === undefined || !choicesKnown ? undefined : role.all ? { native: role.agentDefault === true || roleChoices.some((choice) => choice.source === "native"), agy: roleChoices.some((choice) => choice.source === "agy") }
     : { native: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "native")),
       agy: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "agy")) };
-  const roleModels = role === undefined ? "" : role.all ? `All models${role.default ? ` · ${role.default}` : ""}`
+  const roleModels = role === undefined ? "" : role.all ? `All models${role.agentDefault ? ` · ${label}’s default model` : role.default ? ` · ${role.default}` : ""}`
     : `${plural(role.choices.length, "model")}${role.default ? ` · ${role.default}` : role.choices.length === 1 ? ` · ${role.choices[0]}` : ""}`;
   const roleTitle = role === undefined ? undefined : role.all ? "Every approved model, now and later" : `Picks among ${role.choices.join(", ")}`;
   const model = profile.model.value;
@@ -567,6 +576,25 @@ function modelFormsOnly(asides: ProfileAsides): ProfileAsides {
   return Object.fromEntries(Object.entries(asides).flatMap(([key, { native: _native, mode: _mode, ...forms }]) =>
     Object.entries(forms).some(([slot, value]) => slot !== "row" && value !== undefined) ? [[key, forms]] : []));
 }
+/**
+ * Why a row's alias can't be offered yet: a saved alias always can; one typed here needs the same form as when it is added,
+ * outside reserved names and other rows' aliases. Undefined when it can.
+ */
+function aliasProblem(rows: readonly ChoiceRow[], index: number, stored: readonly SettingsV2Row[], reserved: readonly string[]): string | undefined {
+  const row = rows[index]!, name = row.cells.name;
+  if (typeof name === "string" && row.handle !== undefined && stored.some((entry) => entry.handle === row.handle && entry.cells.name === name)) return undefined;
+  if (typeof name !== "string" || name === "") return "Enter an alias.";
+  if (!CHOICE_NAME.test(name)) return "Use lowercase letters, digits and hyphens, up to 40 characters.";
+  if (reserved.includes(name) || rows.some((other, j) => j !== index && other.cells.name === name)) return "Another approved model, profile or route already uses this name.";
+  return undefined;
+}
+/** Names no approved model takes: the built-in profile and the Antigravity route. */
+const ROUTE_NAMES: readonly string[] = ["general-purpose", ANTIGRAVITY_ROUTE];
+/**
+ * The rows whose aliases profiles, shared settings and defaults may use: every pool is read from these. A profile's name is
+ * checked when an alias is typed, never here, so naming a profile can't take an approved model away from another profile.
+ */
+const offeredChoices = (rows: readonly ChoiceRow[], stored: readonly SettingsV2Row[]) => rows.filter((_, i) => aliasProblem(rows, i, stored, ROUTE_NAMES) === undefined);
 /** Every named choice a role may list, in the list's order; a role never lists a bare reference or an unnamed row. */
 function roleChoicesOf(choices: readonly ChoiceRow[]): RoleChoice[] {
   return choices.flatMap(({ cells }): RoleChoice[] => typeof cells.name !== "string" ? []
@@ -605,9 +633,12 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
   const edits: readonly SettingsV2RowEdit[] = draft?.kind === "rows" ? draft.rows : stored.map(({ handle }) => ({ handle, cells: {} }));
   const [announcement, announce] = useState("");
   const [adding, setAdding] = useState(false);
+  /** An alias being typed that can't be taken (malformed, reserved or another row's): shown and explained, never drafted. */
+  const [typing, setTyping] = useState<{ readonly index: number; readonly text: string }>();
   const addButton = useRef<HTMLButtonElement>(null);
   const id = useId();
   const persist = (next: readonly SettingsV2RowEdit[]) => {
+    setTyping(undefined);
     const same = next.length === stored.length && next.every((row, i) => row.handle === stored[i]?.handle && !Object.keys(row.cells).length);
     editor.changeExpanded(field, same ? undefined : { kind: "rows", field, rows: next } satisfies SettingsV2Edit);
     onRows?.(next.map((row) => ({ handle: row.handle, cells: { ...stored.find(({ handle }) => handle === row.handle)?.cells, ...row.cells } })));
@@ -654,7 +685,12 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
       : "Each profile ticks exactly the ones it may use and sets its own default model and effort."}</p>
     <ol className="sa-model-list">{rows.map((row, index) => {
       const name = String(row.cells.name ?? "");
-      const users = usage.get(name) ?? [];
+      const typed = typing?.index === index ? typing.text : undefined;
+      const withName = (text: string) => rows.map((entry, i) => i === index ? { ...entry, cells: { ...entry.cells, name: text } } : entry);
+      // Typed text is checked as it would be added; an alias in the draft only for what keeps it out of every pool, so a
+      // profile named like it later takes nothing away. One in no pool depends on nothing: another row's users never lock it.
+      const problem = typed === undefined ? aliasProblem(rows, index, stored, ROUTE_NAMES) : aliasProblem(withName(typed), index, stored, reserved);
+      const users = problem !== undefined && typed === undefined ? [] : usage.get(name) ?? [];
       // Profiles following every approved model that don't depend on this one: they gain or lose it, nothing blocks.
       const offered = (followers.get(name) ?? []).filter((profile) => !users.some((user) => user === profile || user.startsWith(`${profile}’s `)));
       const display = name || "new approved model";
@@ -665,9 +701,16 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
         {row.handle !== undefined && stored.some((entry) => entry.handle === row.handle && entry.cells.name !== undefined) ? <code className="sa-choice-name">{name}</code>
           // A profile that depends on this choice (its default, a list, its last native or Antigravity model) keeps its alias:
           // renaming or clearing it would drop the choice from under the profile just as removing it would.
-          : <Text aria-label={`Alias for ${display}`} placeholder="alias" maxLength={40} disabled={locked || users.length > 0} value={name}
+          : <Text aria-label={`Alias for ${display}`} placeholder="alias" maxLength={40} disabled={locked || users.length > 0} value={typed ?? name}
+            aria-invalid={problem !== undefined || undefined} aria-describedby={`${id}-${index}-note`}
             title={users.length > 0 ? `Used by ${users.join(", ")}. Its alias stays until that changes.` : undefined}
-            onChange={(event) => { if (users.length === 0) change(index, "name", event.currentTarget.value || null); }} />}
+            onChange={(event) => {
+              if (users.length > 0) return;
+              const text = event.currentTarget.value;
+              if (aliasProblem(withName(text), index, stored, reserved) === undefined) change(index, "name", text);
+              else setTyping({ index, text });
+            }}
+            onBlur={() => { if (typed !== undefined) { setTyping(undefined); announce(name ? `${problem ?? ""} The alias stays ${name}.` : `${problem ?? ""}`); } }} />}
         <span className="sa-choice-route">
           <ModelChoicePicker catalog={catalog} label={`Model for ${display}`} disabled={locked} used={usedNative(index)}
             value={agy ? { source: "agy", id: model, ...(typeof row.cells.label === "string" ? { label: row.cells.label } : {}) } : { source: "native", ...(typeof row.cells.model === "string" ? { model: row.cells.model } : {}) }}
@@ -682,7 +725,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, followers = new Map
             onChange={(event) => change(index, "context1M", event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}>
             <option value="">Default context</option><option value="false">Standard</option><option value="true">1M</option></Select>}
         </span>
-        <span className="settings-row-note">{users.length ? `Used by ${users.join(", ")}` : offered.length ? "" : "Not used by a profile"}{offered.length ? `${users.length ? " · " : ""}${fresh ? "Joins" : "Offered to"} ${offered.join(", ")} (all models)` : ""}{fresh ? " · not saved" : ""}</span>
+        <span id={`${id}-${index}-note`} className={`settings-row-note${problem ? " cap-error" : ""}`}>{problem ? `${problem} ${typed !== undefined && name ? `Your changes keep ${name} until it’s fixed.` : "Profiles can’t use it until then."}` : ""}{problem ? "" : users.length ? `Used by ${users.join(", ")}` : offered.length ? "" : "Not used by a profile"}{offered.length ? `${users.length ? " · " : ""}${fresh ? "Joins" : "Offered to"} ${offered.join(", ")} (all models)` : ""}{fresh ? " · not saved" : ""}</span>
         <span className="sa-choice-actions">
           {([-1, 1] as const).map((delta) => <button key={delta} id={`${id}-${index}-${delta < 0 ? "up" : "down"}`} type="button" className="settings-button is-ghost cap-drawn"
             aria-label={`Move ${display} ${delta < 0 ? "up" : "down"}`} disabled={locked || index + delta < 0 || index + delta >= rows.length} onClick={() => move(index, delta, display)}>

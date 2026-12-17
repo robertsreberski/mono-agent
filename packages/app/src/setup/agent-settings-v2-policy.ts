@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Effect, type SettingsV2EffectCode, type SettingsV2Issue, type SettingsV2Sandbox } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
-import { findDuplicateJsonKeyPaths, type SettingsJson } from "@mono-agent/contracts";
+import { findDuplicateJsonKeyPaths, SUBAGENT_AGENT_DEFAULT, type SettingsJson } from "@mono-agent/contracts";
 import { parseToolPolicyDocument } from "@mono-agent/conversation";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
 import { COMPUTER_USE_SERVER_NAME, cuaDriverCandidates } from "../host/computer-use.js";
@@ -18,7 +18,7 @@ import { ADAPTER_SEND_TOOL_NAMES, APP_TOOL_NAMES, BUILTIN_TOOL_NAMES, CHILD_ONLY
 import { projectSettingsMcpInventory, type SettingsMcpIdentity } from "../tools/settings-mcp-inventory.js";
 import { withConfigCandidate } from "./config-candidate-validation.js";
 import { lookup, record } from "./agent-settings-registry.js";
-import { allModelRoleNames } from "./settings-helpers.js";
+import { allModelRoleNames, subagentAgentDefaultEditRefused } from "./settings-helpers.js";
 import { npmBrowserSecondLink } from "./browser-executable-layout.js";
 import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "./settings-path-trust.js";
 
@@ -79,7 +79,7 @@ function explains(from: unknown, to: unknown, fields: ReadonlySet<string>, path 
 }
 const basic = new Set<string>(AGENT_SETTINGS_FIELD_IDS);
 const expanded = new Set<string>([...basic, ...SETTINGS_V2_FIELD_IDS.filter((id) => id !== "providers"), "sandbox.unsafeAllowHostProcess", "tools.web.search.endpoint"]);
-export const legacyUndoCompatible = (from: SettingsJson, to: SettingsJson) => explains(from, to, basic);
+export const legacyUndoCompatible = (from: SettingsJson, to: SettingsJson) => explains(from, to, basic) && !subagentAgentDefaultEditRefused(from, to, false);
 const stringList = (raw: unknown): readonly string[] => Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
 const add = <T>(old: readonly T[], next: readonly T[]) => next.some((entry) => !old.includes(entry));
 const widerRoots = (old: readonly string[], next: readonly string[]) => next.some((entry) => !old.some((parent) => {
@@ -332,7 +332,9 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined || oldProfiles.get(p.name)?.effort !== undefined)
     && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
   // Compare effective maps, not just aliases: a saved row edit can retarget an unchanged role.
-  const choiceChanged = (subs?.definitions ?? []).filter((p) => !equal(oldProfiles.get(p.name)?.choicePolicy, p.choicePolicy));
+  const defaultContext = (config: MonoAgentConfig) => config.runtime.context1MModels?.[`${config.runtime.model.provider}:${config.runtime.model.model}`] === true;
+  const choiceChanged = (subs?.definitions ?? []).filter((p) => !equal(oldProfiles.get(p.name)?.choicePolicy, p.choicePolicy)
+    || p.choicePolicy?.defaultModel === SUBAGENT_AGENT_DEFAULT && defaultContext(before) !== defaultContext(after));
   const priorAll = allModelRoleNames(old), nextAll = allModelRoleNames(next);
   if (choiceChanged.length || !equal(priorAll, nextAll) || [...oldProfiles.values()].some((p) => p.choicePolicy && !subs?.definitions?.some((q) => q.name === p.name))) emit("delegation-model-changed");
   const allModelChanged = (subs?.definitions ?? []).filter((p) => nextAll.has(p.name)

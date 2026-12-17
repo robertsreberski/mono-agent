@@ -9,7 +9,7 @@ import { validateAuthoredProviderEndpoint } from "@mono-agent/turn/host/config";
 import { isWebhookPathPattern, normalizeWebhookEndpointConfig } from "@mono-agent/trigger-webhook";
 import { channelSavedValue } from "./settings-channel-policy.js";
 import { settingsProviderRows } from "./settings-provider-rows.js";
-import { allModelRoleNames, usesAntigravitySemantics, usesHelperSemantics } from "./settings-helpers.js";
+import { allModelRoleNames, usesAntigravitySemantics, usesHelperSemantics, usesSubagentAgentDefault } from "./settings-helpers.js";
 
 const searxng = "tools.web.search.searxng.endpoint";
 const legacySearxng = "tools.web.search.endpoint";
@@ -169,7 +169,8 @@ export function expandedSettingsRegistry(token: KeyedDigest) {
     try { return parseSettingsV2Value(id, valued(raw)); } catch { return invalid; }
   }
   function project(id: SettingsV2Field, json: SettingsJson, rev: string, loaded: MonoAgentConfig, desktopSupported: boolean, platform = process.platform, options: SettingsV2ReadOptions = {}): SettingsV2Projection {
-    if ((id === DEFINITIONS || id === "subagents.models") && options.subagentAllModels !== true && allModelRoleNames(json).size) {
+    if ((id === DEFINITIONS || id === "subagents.models") && (options.subagentAllModels !== true && allModelRoleNames(json).size
+      || options.subagentAgentDefault !== true && usesSubagentAgentDefault(json))) {
       return { id, saved: invalid, unavailable: { code: "opaque-value" } };
     }
     // An earlier console would show inherited values as its own defaults.

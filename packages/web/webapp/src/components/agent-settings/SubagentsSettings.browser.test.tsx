@@ -1279,16 +1279,16 @@ const allFixture = (extra: Record<string, unknown> = {}) => async (group: Parame
   return group === "delegation" ? { ...snapshot, subagentAllModels: true as const } : snapshot;
 };
 /** Preview as a negotiated agent parses it: the all-model value only with the negotiation. */
-const reviewingAll = (ready?: { effects: readonly { code: string }[] }) => {
+const reviewingAll = (ready?: { effects: readonly { code: string }[] }, scope: { subagentAllModels: true; subagentAgentDefault?: true } = { subagentAllModels: true }, before = allProfiles) => {
   const seen: { intent?: { edits: { field: string; rows: { handle?: string; cells: Record<string, unknown> }[] }[] } } = {};
   vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
-    const reviewed = parseSettingsV2PreviewInput(raw, { subagentAllModels: true });
+    const reviewed = parseSettingsV2PreviewInput(raw, scope);
     seen.intent = reviewed.intent as unknown as NonNullable<typeof seen.intent>;
     const rows = (seen.intent.edits.find((edit) => edit.field === "subagents.definitions")?.rows ?? []);
-    const after = v(rowsOf(allProfiles).map((row) => ({ ...row, cells: Object.fromEntries(Object.entries({ ...row.cells, ...rows.find((entry) => entry.handle === row.handle)?.cells }).filter(([, cell]) => cell !== null)) })));
+    const after = v(rowsOf(before).map((row) => ({ ...row, cells: Object.fromEntries(Object.entries({ ...row.cells, ...rows.find((entry) => entry.handle === row.handle)?.cells }).filter(([, cell]) => cell !== null)) })));
     return ready === undefined ? { version: 2, process: reviewed.process, revision: reviewed.revision, kind: "blocked", intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] }
       : { version: 2, process: reviewed.process, revision: reviewed.revision, kind: "ready", intent: "edit", expiresAt: new Date(Date.now() + 300_000).toISOString(), receipt: "a".repeat(64),
-        issues: [], warnings: [], basicIssues: [], basicChanges: [], effects: ready.effects as never, changes: [{ field: "subagents.definitions", before: allProfiles, after }] };
+        issues: [], warnings: [], basicIssues: [], basicChanges: [], effects: ready.effects as never, changes: [{ field: "subagents.definitions", before, after }] };
   });
   return seen;
 };
@@ -1943,4 +1943,459 @@ it("locks a new model's alias while a fixed list ticks it, and frees it once unt
   await userEvent.click(pick(dialog, "mini"));
   await done(dialog);
   expect(modelChoices().section.getByRole("textbox", { name: "Alias for mini" })).toBeEnabled();
+});
+
+// ---- The agent's default model: offered only where negotiated (`subagentAgentDefault`) on top of every approved model ----
+// Stored as every approved model with `defaultModel: "@agent-default"`: never an approved model, never shown raw.
+const AGENT_DEFAULT_VALUE = "@agent-default";
+const agentScope = { subagentAllModels: true, subagentAgentDefault: true } as const;
+const agentFixture = (extra: Record<string, unknown> = {}) => async (group: Parameters<typeof fixture>[0]) => {
+  const snapshot = await allFixture(extra)(group);
+  return group === "delegation" ? { ...snapshot, subagentAgentDefault: true as const } : snapshot;
+};
+const anchored = { handle: handle(60), cells: { name: "anchored", description: "Follows the fictional agent’s configured model.", prompt: prompt(280), model: "@choices", modelChoices: "@all",
+  defaultModel: AGENT_DEFAULT_VALUE, effort: "low" } };
+const defaultSelect = (dialog: HTMLElement) => within(dialog).getByRole("combobox", { name: "Default model" }) as HTMLSelectElement;
+/** A native dropdown isn't captured in a screenshot: its options are shown in place for the frame, then restored. */
+async function dropdownShot(select: HTMLSelectElement, name: string, width: number) {
+  if (!shots) return;
+  select.size = select.options.length;
+  select.style.height = "auto";
+  select.scrollIntoView({ block: "center" });
+  await shot(name, width);
+  select.size = 0;
+  select.style.height = "";
+}
+
+it.each([[1440, 1700], [390, 2000]] as const)("offers the agent's default model beside approved models only where negotiated, keeps effort independent, and reviews it by name, at %ipx", async (width, height) => {
+  mock(agentFixture());
+  const seen = reviewingAll({ effects: [{ code: "subagent-all-models" }] }, agentScope);
+  await open(width, height);
+  const dialog = await openProfile("broad");
+  const select = defaultSelect(dialog);
+  expect(defaultOptions(dialog)).toEqual([[AGENT_DEFAULT_VALUE, "Atlas’s default model"], ["fable", expect.stringMatching(/^fable · /u)], ["hydrogen", "hydrogen · Gemini 4 Hydrogen · Antigravity"],
+    ["sprint", expect.stringMatching(/^sprint · /u)], ["example", "example · example-model-1 · Antigravity"]]);
+  await dropdownShot(select, "agent-default-dropdown", width);
+  fireEvent.change(select, { target: { value: AGENT_DEFAULT_VALUE } });
+  expect(select).toHaveValue(AGENT_DEFAULT_VALUE);
+  expect(select).not.toHaveAttribute("aria-invalid");
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  expect(dialog).toHaveTextContent(/A start that names no model runs the model configured for Atlas, not the conversation’s or the shared one\./u);
+  // Effort stays the profile's own: kept, from every native effort.
+  const effort = within(dialog).getByRole("combobox", { name: "Effort" });
+  expect(effort).toHaveValue("medium");
+  expect([...effort.querySelectorAll("option")].map((option) => option.value)).toContain("max");
+  expect(dialog).toHaveTextContent(/Effort for Atlas’s default model\. Atlas may pick another supported effort per call\./u);
+  expect(within(dialog).getByRole("heading", { name: "Native turns: tools" })).toBeVisible();
+  expect(within(dialog).getByRole("heading", { name: "Antigravity turns" })).toBeVisible();
+  expect(dialog.textContent).not.toMatch(/@agent-default/u);
+  select.scrollIntoView({ block: "center" });
+  await shot("agent-default-selected", width);
+  await done(dialog);
+  const card = screen.getByRole("button", { name: /^broad/u });
+  expect(card).toHaveTextContent("All models · Atlas’s default model");
+  expect(card).toHaveTextContent("Native + Antigravity");
+  expect(screen.getByRole("list", { name: "Profiles" }).textContent).not.toMatch(/@agent-default/u);
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const review = await screen.findByRole("dialog", { name: /^Review/u });
+  const rows = seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows;
+  expect(rows.find((entry) => entry.handle === handle(47))!.cells).toEqual({ defaultModel: AGENT_DEFAULT_VALUE });
+  expect(rows.filter((entry) => entry.handle !== handle(47)).every((entry) => Object.keys(entry.cells).length === 0)).toBe(true);
+  expect(review).toHaveTextContent(/Default model: Agent’s default model/u);
+  expect(review.textContent).not.toMatch(/@agent-default|@all|@choices|null/u);
+  await shot("agent-default-review", width);
+});
+
+it("keeps Default model to approved models on an agent that negotiated every approved model but not its default model", async () => {
+  mock(allFixture());
+  await open(1440, 1500);
+  const dialog = await openProfile("broad");
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["fable", "hydrogen", "sprint", "example"]);
+  await done(dialog);
+  cleanup();
+  // Nothing approved there: the fallback is said, not offered.
+  mock(allFixture({ "subagents.models": { state: "unset" } }));
+  await open(1440, 1500);
+  const editor = await openProfile("editor");
+  expect(within(editor).queryByRole("combobox", { name: "Default model" })).toBeNull();
+  expect(within(editor).getByText("Atlas’s model", { selector: ".sa-static" })).toBeVisible();
+  // An agent without every approved model has no switch, so nothing to offer it beside.
+  cleanup();
+  mock(async (group) => ({ ...await roleFixture()(group), ...(group === "delegation" ? { subagentAgentDefault: true as const } : {}) }));
+  await open(1440, 1300);
+  const reviewer = await openProfile("mixed-reviewer");
+  expect(within(reviewer).queryByRole("switch")).toBeNull();
+  expect([...defaultSelect(reviewer).options].map((option) => option.value)).not.toContain(AGENT_DEFAULT_VALUE);
+});
+
+it("tells aliases of the same model apart from the agent's default model, never guessing one for it, and goes back exactly as saved", async () => {
+  const twins = v([{ handle: handle(96), cells: { name: "quick", model: "morgan:fast" } }, { handle: handle(97), cells: { name: "brisk", model: "morgan:fast" } }]);
+  mock(agentFixture({ "subagents.models": twins, "subagents.definitions": v([anchored]) }));
+  const seen = reviewingAll(undefined, agentScope, v([anchored]));
+  await open(1440, 1500);
+  expect(screen.getByRole("button", { name: /^anchored/u })).toHaveTextContent("All models · Atlas’s default model");
+  expect(screen.getByRole("button", { name: /^anchored/u })).toHaveTextContent("Native");
+  let dialog = await openProfile("anchored");
+  expect(defaultSelect(dialog)).toHaveValue(AGENT_DEFAULT_VALUE);
+  expect(defaultOptions(dialog)).toEqual([[AGENT_DEFAULT_VALUE, "Atlas’s default model"], ["quick", expect.stringMatching(/^quick · /u)], ["brisk", expect.stringMatching(/^brisk · /u)]]);
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("low");
+  fireEvent.change(defaultSelect(dialog), { target: { value: "brisk" } });
+  expect(defaultSelect(dialog)).toHaveValue("brisk");
+  fireEvent.change(defaultSelect(dialog), { target: { value: "quick" } });
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("low");
+  await done(dialog);
+  expect((await reviewedRows(seen))[0]!.cells).toEqual({ defaultModel: "quick" });
+  await closeReview();
+  // Revert, and choosing it again, are exactly as saved.
+  dialog = await openProfile("anchored");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Revert" }));
+  expect(defaultSelect(dialog)).toHaveValue(AGENT_DEFAULT_VALUE);
+  fireEvent.change(defaultSelect(dialog), { target: { value: "brisk" } });
+  fireEvent.change(defaultSelect(dialog), { target: { value: AGENT_DEFAULT_VALUE } });
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  // Neither alias is held for it, and it is never listed as an approved model.
+  const { section, list } = modelChoices();
+  expect(section.getByRole("button", { name: "Remove quick" })).toBeEnabled();
+  expect(section.getByRole("button", { name: "Remove brisk" })).toBeEnabled();
+  expect(list.textContent).not.toMatch(/agent-default|default model/u);
+});
+
+it("keeps the fallback with nothing approved until the agent's default model is chosen, stays on with it, says how to limit it, and adds the first Antigravity model", async () => {
+  mock(agentFixture({ "subagents.models": { state: "unset" } }));
+  const seen = reviewingAll(undefined, agentScope);
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  // A specific model: offered beside it, and back exactly as saved.
+  let dialog = await openProfile("translator");
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  expect(defaultOptions(dialog)).toEqual([["@fallback", expect.stringMatching(/ · specific model$/u)], [AGENT_DEFAULT_VALUE, "Atlas’s default model"]]);
+  fireEvent.change(defaultSelect(dialog), { target: { value: AGENT_DEFAULT_VALUE } });
+  expect(defaultOptions(dialog)[0]).toEqual(["@fallback", expect.stringMatching(/ · specific model$/u)]);
+  fireEvent.change(defaultSelect(dialog), { target: { value: "@fallback" } });
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  dialog = await openProfile("editor");
+  expect(defaultOptions(dialog)).toEqual([["@fallback", "Atlas’s model"], [AGENT_DEFAULT_VALUE, "Atlas’s default model"]]);
+  expect(defaultSelect(dialog)).toHaveValue("@fallback");
+  expect(scopeNote(dialog)).toHaveTextContent("No approved models yet, so it runs Atlas’s model.");
+  fireEvent.change(defaultSelect(dialog), { target: { value: AGENT_DEFAULT_VALUE } });
+  expect(scopeNote(dialog)).toHaveTextContent("No approved models yet, so it runs Atlas’s default model; models you approve later join it. To limit it, approve a model first.");
+  await shot("agent-default-empty", 1440);
+  // Off has no list to limit it to: it stays on, as it is, and says so rather than looking limited.
+  await userEvent.click(allSwitch(dialog));
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  expect(within(dialog).queryByRole("group", { name: "Models" })).toBeNull();
+  expect(within(dialog).getByText(/^No approved models to limit it to yet/u)).toHaveTextContent("No approved models to limit it to yet, so it still allows all approved models with Atlas’s default model. Add an approved model, then turn this off to tick the ones it may use.");
+  expect(within(dialog).getByRole("button", { name: "Add an approved model" })).toBeVisible();
+  expect(defaultSelect(dialog)).toHaveValue(AGENT_DEFAULT_VALUE);
+  await shot("agent-default-cant-limit", 1440);
+  await done(dialog);
+  expect(screen.getByRole("button", { name: /^editor/u })).toHaveTextContent("All models · Atlas’s default model");
+  // The first Antigravity model joins it: Antigravity turns on Auto, native turns still there, no sharing flag.
+  await addApproved(/Example Nova/u, "Antigravity");
+  dialog = await openProfile("editor");
+  expect(defaultSelect(dialog)).toHaveValue(AGENT_DEFAULT_VALUE);
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual([AGENT_DEFAULT_VALUE, "example-nova"]);
+  expect(within(dialog).getByRole("radio", { name: "Auto" })).toBeChecked();
+  expect(within(dialog).getByRole("heading", { name: "Native turns: tools" })).toBeVisible();
+  await done(dialog);
+  const rows = await reviewedRows(seen);
+  expect(rows.find((entry) => entry.handle === handle(45))!.cells).toEqual({ model: "@choices", modelChoices: "@all", defaultModel: AGENT_DEFAULT_VALUE });
+  expect(rows.filter((entry) => entry.handle !== handle(45)).every((entry) => Object.keys(entry.cells).length === 0)).toBe(true);
+});
+
+it("gives native turns to an Antigravity-only inventory through the agent's default model, sets their settings aside for an Antigravity default, and keeps the draft across reopening", async () => {
+  const outward = { handle: handle(61), cells: { name: "outward", description: "Works on fictional notes, mostly in Antigravity.", prompt: prompt(260), model: "@choices", modelChoices: "@all",
+    defaultModel: "hydrogen", antigravityMode: "read-only", effort: "high" } };
+  mock(agentFixture({ "subagents.models": v([hydrogenRow]), "subagents.definitions": v([outward]) }));
+  const seen = reviewingAll(undefined, agentScope, v([outward]));
+  await open(1440, 1500);
+  expect(screen.getByRole("button", { name: /^outward/u })).not.toHaveTextContent("Native");
+  let dialog = await openProfile("outward");
+  const toolsSource = () => within(dialog).queryByRole("radiogroup", { name: "Tools source" });
+  expect(toolsSource()).toBeNull();
+  expect(defaultOptions(dialog)).toEqual([[AGENT_DEFAULT_VALUE, "Atlas’s default model"], ["hydrogen", "hydrogen · Gemini 4 Hydrogen · Antigravity"]]);
+  // An unrelated edit keeps the draft open, so what is set aside stays with it.
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Effort" }), { target: { value: "medium" } });
+  fireEvent.change(defaultSelect(dialog), { target: { value: AGENT_DEFAULT_VALUE } });
+  expect(within(dialog).getByRole("heading", { name: "Native turns: tools" })).toBeVisible();
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("medium");
+  await userEvent.click(within(toolsSource()!).getByRole("radio", { name: "Own list" }));
+  fireEvent.change(within(dialog).getByLabelText("Model turns"), { target: { value: "5" } });
+  // An Antigravity default again: native settings are set aside, not dropped, and come back with it after reopening.
+  fireEvent.change(defaultSelect(dialog), { target: { value: "hydrogen" } });
+  expect(toolsSource()).toBeNull();
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  await done(dialog);
+  dialog = await openProfile("outward");
+  expect(defaultSelect(dialog)).toHaveValue("hydrogen");
+  fireEvent.change(defaultSelect(dialog), { target: { value: AGENT_DEFAULT_VALUE } });
+  expect(within(toolsSource()!).getByRole("radio", { name: "Own list" })).toBeChecked();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(5);
+  await done(dialog);
+  dialog = await openProfile("outward");
+  expect(defaultSelect(dialog)).toHaveValue(AGENT_DEFAULT_VALUE);
+  expect(within(toolsSource()!).getByRole("radio", { name: "Own list" })).toBeChecked();
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  await done(dialog);
+  expect(screen.getByRole("button", { name: /^outward/u })).toHaveTextContent("Native + Antigravity");
+  const cells = (await reviewedRows(seen))[0]!.cells;
+  expect(cells).toEqual({ defaultModel: AGENT_DEFAULT_VALUE, effort: "medium", allowedTools: expect.arrayContaining(["Read"]), maxTurns: 5 });
+  expect(cells).not.toHaveProperty("shareWithAntigravity");
+});
+
+it("turns off to the exact approved list with a named default asked for, back on to the agent's default model, and holds no native model for its own settings", async () => {
+  const settled = { handle: handle(62), cells: { name: "settled", description: "Keeps fictional notes in order.", prompt: prompt(240), model: "@choices", modelChoices: "@all",
+    defaultModel: AGENT_DEFAULT_VALUE, allowedTools: ["Read"], maxTurns: 4 } };
+  const models = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow, { handle: handle(93), cells: { name: "sprint", model: "morgan:fast-mini" } }]);
+  mock(agentFixture({ "subagents.models": models, "subagents.definitions": v([settled]) }));
+  const seen = reviewingAll(undefined, agentScope, v([settled]));
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  let dialog = await openProfile("settled");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["fable", "hydrogen", "sprint"]);
+  expect(defaultSelect(dialog)).toHaveValue("");
+  expect(defaultSelect(dialog)).toHaveAttribute("aria-invalid", "true");
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["", "fable", "hydrogen", "sprint"]);
+  expect(dialog).toHaveTextContent(/Atlas’s default model isn’t an approved model, so a fixed list can’t keep it as the default\. It can use 3 models, so choose the one it runs when Atlas names none\./u);
+  // Its Antigravity models stay authorized, and its native settings stay in use.
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(4);
+  await userEvent.click(allSwitch(dialog));
+  expect(defaultSelect(dialog)).toHaveValue(AGENT_DEFAULT_VALUE);
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  // Its own native settings run on the agent's default model, so no native model is held for them.
+  const { section } = modelChoices();
+  await userEvent.click(section.getByRole("button", { name: "Remove fable" }));
+  expect(section.getByRole("button", { name: "Remove sprint" })).toBeEnabled();
+  await userEvent.click(section.getByRole("button", { name: "Remove sprint" }));
+  dialog = await openProfile("settled");
+  expect(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" })).toBeChecked();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(4);
+  // Narrowed now to the one Antigravity model left, with the authorization every approved model gave it.
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["hydrogen"]);
+  expect(within(dialog).queryByRole("radiogroup", { name: "Tools source" })).toBeNull();
+  await done(dialog);
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.models")!.rows.map((row) => row.handle)).toEqual([handle(92)]);
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows[0]!.cells)
+    .toEqual({ modelChoices: ["hydrogen"], defaultModel: null, shareWithAntigravity: true, allowedTools: null, maxTurns: null });
+});
+
+it("shows the agent's default model by name while approved models can't be read", async () => {
+  mock(agentFixture({ "subagents.models": { state: "oversized", count: 33 }, "subagents.definitions": v([anchored]) }));
+  await open(1440, 1300);
+  const card = screen.getByRole("button", { name: /^anchored/u });
+  expect(card).toHaveTextContent("All models · Atlas’s default model");
+  expect(card).toHaveTextContent("Sources not known");
+  const dialog = await openProfile("anchored");
+  expect(within(dialog).queryByRole("switch")).toBeNull();
+  expect(within(dialog).getByText(/^All approved models, now and later, default Atlas’s default model\. Kept as saved\./u)).toBeVisible();
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toBeDisabled();
+  expect(dialog.textContent).not.toMatch(/@agent-default/u);
+});
+
+it("asks for a default when Revert brings back an every-model default whose last alias is gone, offering the fallback or the agent's default model", async () => {
+  const solo = { handle: handle(63), cells: { name: "solo", description: "Uses the one fictional approved model.", prompt: prompt(250), model: "@choices", modelChoices: "@all", defaultModel: "fable" } };
+  mock(agentFixture({ "subagents.models": v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }]), "subagents.definitions": v([solo]) }));
+  const seen = reviewingAll(undefined, agentScope, v([solo]));
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  const review = async () => {
+    seen.intent = undefined;
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await waitFor(() => expect(seen.intent).toBeDefined());
+    const edits = seen.intent!.edits;
+    await closeReview();
+    return { profile: edits.find((edit) => edit.field === "subagents.definitions")?.rows[0]?.cells, models: edits.find((edit) => edit.field === "subagents.models")?.rows };
+  };
+  let dialog = await openProfile("solo");
+  fireEvent.change(defaultSelect(dialog), { target: { value: AGENT_DEFAULT_VALUE } });
+  await done(dialog);
+  // The agent's default model holds no alias, so the last one can go.
+  await userEvent.click(modelChoices().section.getByRole("button", { name: "Remove fable" }));
+  dialog = await openProfile("solo");
+  expect(defaultSelect(dialog)).toHaveValue(AGENT_DEFAULT_VALUE);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Revert" }));
+  // Exactly as saved: its default isn't approved any more, so it is asked for, never shown as the fallback.
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  expect(defaultSelect(dialog)).toHaveValue("");
+  expect(defaultSelect(dialog)).toHaveAttribute("aria-invalid", "true");
+  expect(defaultOptions(dialog)).toEqual([["", "fable (not one it may use)"], ["@fallback", "Atlas’s model"], [AGENT_DEFAULT_VALUE, "Atlas’s default model"]]);
+  expect(dialog).toHaveTextContent(/fable isn’t an approved model now\. Choose what it runs when Atlas names no model\./u);
+  expect(scopeNote(dialog)).toHaveTextContent("No approved models yet, so its default can’t run. Choose what it runs below, or approve a model.");
+  expect(dialog.textContent).not.toMatch(/@agent-default|@fallback|@all/u);
+  defaultSelect(dialog).scrollIntoView({ block: "center" });
+  await shot("agent-default-revert-missing", 1440);
+  await done(dialog);
+  let sent = await review();
+  expect(sent.profile).toBeUndefined();
+  expect(sent.models).toEqual([]);
+  // The fallback it can run: the agent's own model.
+  dialog = await openProfile("solo");
+  fireEvent.change(defaultSelect(dialog), { target: { value: "@fallback" } });
+  expect(defaultSelect(dialog)).toHaveValue("@fallback");
+  expect(defaultSelect(dialog)).not.toHaveAttribute("aria-invalid");
+  await done(dialog);
+  sent = await review();
+  expect(sent.profile).toEqual({ model: null, modelChoices: null, defaultModel: null });
+  // Or the agent's default model, chosen deliberately.
+  dialog = await openProfile("solo");
+  fireEvent.change(defaultSelect(dialog), { target: { value: AGENT_DEFAULT_VALUE } });
+  await done(dialog);
+  sent = await review();
+  expect(sent.profile).toEqual({ defaultModel: AGENT_DEFAULT_VALUE });
+  expect(sent.models).toEqual([]);
+});
+
+it("never drafts an alias typed into a form it can't take, keeping the valid one until corrected, so the agent's default model never leaks from it", async () => {
+  mock(agentFixture({ "subagents.models": v([hydrogenRow]), "subagents.definitions": v([anchored]) }));
+  const seen = reviewingAll(undefined, agentScope, v([anchored]));
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  // With only an Antigravity model approved, the agent's default model is its native route: moving between them is said.
+  let dialog = await openProfile("anchored");
+  expect(scopeNote(dialog)).toHaveTextContent("Atlas picks any approved model per call: hydrogen, and any approved later. Moving between a native and an Antigravity model starts a fresh session with only Atlas’s handoff.");
+  await done(dialog);
+  await addNativeChoice(/Atlas Mini/u);
+  const section = () => modelChoices().section;
+  const alias = () => section().getByRole("textbox", { name: "Alias for mini" });
+  alias().focus();
+  fireEvent.change(alias(), { target: { value: AGENT_DEFAULT_VALUE } });
+  expect(alias()).toHaveValue(AGENT_DEFAULT_VALUE);
+  expect(alias()).toHaveAttribute("aria-invalid", "true");
+  expect(alias().closest("li")).toHaveTextContent(/Use lowercase letters, digits and hyphens, up to 40 characters\. Your changes keep mini until it’s fixed\./u);
+  alias().closest("li")!.scrollIntoView({ block: "center" });
+  await shot("alias-invalid", 1440);
+  // In no shared, role or default choice: the draft still holds mini, and a new profile asks for its default.
+  const sharedValues = () => [...document.querySelectorAll<HTMLOptionElement>("#sa-shared-model option")].map((option) => option.value);
+  expect(sharedValues()).not.toContain(`choice:${AGENT_DEFAULT_VALUE}`);
+  expect(sharedValues()).toContain("choice:mini");
+  await userEvent.click(screen.getByRole("button", { name: "New profile" }));
+  dialog = await screen.findByRole("dialog", { name: "New profile" });
+  expect(defaultOptions(dialog)).toEqual([["", "Choose a default model"], [AGENT_DEFAULT_VALUE, "Atlas’s default model"], ["hydrogen", "hydrogen · Gemini 4 Hydrogen · Antigravity"],
+    ["mini", expect.stringMatching(/^mini · /u)]]);
+  expect(scopeNote(dialog)).toHaveTextContent("Atlas picks any approved model per call: hydrogen, mini, and any approved later.");
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "helper" } });
+  dialog = await screen.findByRole("dialog", { name: "helper" });
+  await done(dialog);
+  // Leaving the field brought back the alias the draft kept.
+  expect(alias()).toHaveValue("mini");
+  expect(alias()).not.toHaveAttribute("aria-invalid");
+  // A profile's name is refused the same way; corrected, the new alias is offered everywhere.
+  fireEvent.change(alias(), { target: { value: "anchored" } });
+  expect(alias().closest("li")).toHaveTextContent(/Another approved model, profile or route already uses this name\./u);
+  fireEvent.change(alias(), { target: { value: "nova" } });
+  expect(section().getByRole("textbox", { name: "Alias for nova" })).not.toHaveAttribute("aria-invalid");
+  expect(sharedValues()).toContain("choice:nova");
+  dialog = await openProfile("helper");
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["", AGENT_DEFAULT_VALUE, "hydrogen", "nova"]);
+  fireEvent.change(defaultSelect(dialog), { target: { value: "nova" } });
+  await done(dialog);
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.models")!.rows.at(-1)!.cells).toEqual({ name: "nova", model: "morgan:mini" });
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows.at(-1)!.cells).toEqual({ name: "helper", model: "@choices", modelChoices: "@all", defaultModel: "nova" });
+  expect(JSON.stringify(seen.intent)).not.toContain(AGENT_DEFAULT_VALUE);
+});
+
+// ---- An alias edit never takes a model away from a profile that depends on it ----
+/** Review the draft as it stands: the profiles and approved models edits sent, then back to editing. */
+const reviewNow = async (seen: ReturnType<typeof reviewingAll>) => {
+  seen.intent = undefined;
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  const edits = seen.intent!.edits;
+  await closeReview();
+  return { profiles: edits.find((edit) => edit.field === "subagents.definitions")?.rows, models: edits.find((edit) => edit.field === "subagents.models")?.rows };
+};
+
+it("keeps a profile's own native restrictions when one new alias is typed as another's, and holds the last native model for them", async () => {
+  const guarded = { handle: handle(64), cells: { name: "guarded", description: "Reads fictional notes with a few tools.", prompt: prompt(260), model: "@choices", modelChoices: "@all",
+    defaultModel: "hydrogen", allowedTools: ["Read"], maxTurns: 6 } };
+  mock(agentFixture({ "subagents.models": v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow]), "subagents.definitions": v([guarded]) }));
+  const seen = reviewingAll(undefined, agentScope, v([guarded]));
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  await addNativeChoice(/Atlas Mini/u);
+  await addNativeChoice(/Atlas Standard/u);
+  const section = () => modelChoices().section;
+  await userEvent.click(section().getByRole("button", { name: "Remove fable" }));
+  // Typed as the other new alias: refused before it reaches the draft, so both stay native models it may use.
+  const standard = () => section().getByRole("textbox", { name: "Alias for standard" });
+  standard().focus();
+  fireEvent.change(standard(), { target: { value: "mini" } });
+  expect(standard()).toHaveValue("mini");
+  expect(standard()).toHaveAttribute("aria-invalid", "true");
+  expect(standard()).toBeEnabled();
+  expect(standard().closest("li")).toHaveTextContent(/Another approved model, profile or route already uses this name\. Your changes keep standard until it’s fixed\./u);
+  expect(section().getByRole("textbox", { name: "Alias for mini" })).not.toHaveAttribute("aria-invalid");
+  // Recoverable: leaving keeps standard.
+  standard().blur();
+  await waitFor(() => expect(standard()).toHaveValue("standard"));
+  expect(standard()).not.toHaveAttribute("aria-invalid");
+  let sent = await reviewNow(seen);
+  expect(sent.profiles).toBeUndefined();
+  expect(sent.models).toEqual([{ handle: handle(92), cells: {} }, { cells: { name: "mini", model: "morgan:mini" } }, { cells: { name: "standard", model: "morgan:standard" } }]);
+  // A free alias is taken.
+  fireEvent.change(standard(), { target: { value: "quill" } });
+  const quill = section().getByRole("textbox", { name: "Alias for quill" });
+  expect(quill).not.toHaveAttribute("aria-invalid");
+  // The other native model left is held for its restrictions; a profile named like it takes nothing away.
+  await userEvent.click(section().getByRole("button", { name: "Remove quill" }));
+  expect(section().getByRole("button", { name: "Remove mini" })).toBeDisabled();
+  expect(section().getByRole("button", { name: "Remove mini" })).toHaveAttribute("title", "Used by guarded’s native settings. Change those first.");
+  await userEvent.click(screen.getByRole("button", { name: "New profile" }));
+  let dialog = await screen.findByRole("dialog", { name: "New profile" });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "mini" } });
+  dialog = await screen.findByRole("dialog", { name: "mini" });
+  await done(dialog);
+  expect(section().getByRole("button", { name: "Remove mini" })).toBeDisabled();
+  dialog = await openProfile("guarded");
+  expect(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" })).toBeChecked();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(6);
+  await done(dialog);
+  sent = await reviewNow(seen);
+  expect(sent.profiles!.find((row) => row.handle === handle(64))!.cells).toEqual({});
+  expect(sent.models).toEqual([{ handle: handle(92), cells: {} }, { cells: { name: "mini", model: "morgan:mini" } }]);
+  section().getByRole("button", { name: "Remove mini" }).closest("li")!.scrollIntoView({ block: "center" });
+  await shot("alias-held", 1440);
+});
+
+it("keeps a profile's own Antigravity mode when one new Antigravity alias is typed as another's, and holds the last one for it", async () => {
+  const moded = { handle: handle(65), cells: { name: "moded", description: "Edits fictional notes, read only in Antigravity.", prompt: prompt(270), model: "@choices", modelChoices: "@all",
+    defaultModel: "fable", antigravityMode: "read-only" } };
+  mock(agentFixture({ "subagents.models": v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow]), "subagents.definitions": v([moded]) }));
+  const seen = reviewingAll(undefined, agentScope, v([moded]));
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  await addApproved(/Example Nova/u, "Antigravity");
+  await addApproved(/^example-model-1/u, "Antigravity");
+  const section = () => modelChoices().section;
+  await userEvent.click(section().getByRole("button", { name: "Remove hydrogen" }));
+  const second = () => section().getByRole("textbox", { name: "Alias for example-model-1" });
+  second().focus();
+  fireEvent.change(second(), { target: { value: "example-nova" } });
+  expect(second()).toHaveAttribute("aria-invalid", "true");
+  second().blur();
+  await waitFor(() => expect(second()).toHaveValue("example-model-1"));
+  let sent = await reviewNow(seen);
+  expect(sent.profiles).toBeUndefined();
+  expect(sent.models!.map((row) => row.cells.name ?? row.handle)).toEqual([handle(90), "example-nova", "example-model-1"]);
+  await userEvent.click(section().getByRole("button", { name: "Remove example-model-1" }));
+  expect(section().getByRole("button", { name: "Remove example-nova" })).toHaveAttribute("title", "Used by moded’s Antigravity mode. Change those first.");
+  const dialog = await openProfile("moded");
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  await done(dialog);
+  sent = await reviewNow(seen);
+  expect(sent.profiles).toBeUndefined();
+  expect(sent.models!.map((row) => row.cells.name ?? row.handle)).toEqual([handle(90), "example-nova"]);
 });

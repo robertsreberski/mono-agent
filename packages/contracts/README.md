@@ -549,6 +549,7 @@ ResilientMessageStream
 ResilientMessageStreamLogger
 RunningChannel
 RunningProcessJobChannel
+SUBAGENT_AGENT_DEFAULT
 SUBAGENT_HARD_DENY
 SecretSafeLogSink
 SessionToolHistoryEventMetadata
@@ -688,6 +689,8 @@ serializeAgentStreamFrame
 setToolActivityPathRoots
 splitTextByCodePoints
 splitTextForChat
+subagentChoiceInputForRoute
+subagentChoiceLabel
 suppressesNotification
 syncDirectory
 toolNameLeaf
@@ -744,12 +747,14 @@ usageHistoryBucket
 **`@mono-agent/contracts/subagent-presentation`**
 
 ```text
+SUBAGENT_AGENT_DEFAULT
 SubagentRoleTurn
 isDelegationTool
 isSubagentRoleTurn
 operatorDelegationArguments
 operatorDelegationText
 operatorDelegationValue
+subagentChoiceLabel
 ```
 
 **`@mono-agent/contracts/upkeep-accounting`**

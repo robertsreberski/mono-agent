@@ -1305,3 +1305,29 @@ describe("All-model subagent role negotiation", () => {
     expect(sent).toEqual([["preview", "1", "1", "2"], ["delegation", "1", "1", "2"], ["save", null, null, null], ["restore-preview", null, "1", null], ["antigravity-models", null, null, "2"]]);
   });
 });
+
+describe("Agent-default subagent model negotiation", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const process = { pid: 4242, startedAt: "2030-01-02T12:00:00.000Z" };
+  const revision = "a".repeat(64);
+
+  it("asks for the agent's default model beside every existing header on v2 reads and Preview only, never on Save, restore or listing", async () => {
+    const blocked = { version: 2, process, revision, intent: "undo", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] };
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.endsWith("/preview") ? blocked : url.endsWith("/restore-preview") ? { status: "unavailable", reason: "busy" }
+      : url.endsWith("/save") ? { version: 2, process, revision, kind: "saved" } : {}), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.previewAgentSettingsV2("agent-one", { version: 2, process, revision, groups: ["delegation"], intent: { kind: "undo" } });
+    await api.agentSettingsV2("agent-one", "delegation").catch(() => undefined);
+    await api.saveAgentSettingsV2("agent-one", { version: 2, process, receipt: "c".repeat(64), confirmed: true }).catch(() => undefined);
+    await api.previewRestoreSettingsV2("agent-one", "operation-one");
+    await api.antigravityModelsV2("agent-one", process).catch(() => undefined);
+    const names = ["X-Mono-Agent-Settings-Subagent-Agent-Default", "X-Mono-Agent-Settings-Subagent-All-Models", "X-Mono-Agent-Settings-Helpers", "X-Mono-Agent-Settings-Antigravity"];
+    const sent = fetchMock.mock.calls.map(([url, init]) => [String(url).split("/").slice(-1)[0], ...names.map((name) => new Headers(init?.headers).get(name))]);
+    expect(sent).toEqual([["preview", "1", "1", "1", "2"], ["delegation", "1", "1", "1", "2"], ["save", null, null, null, null], ["restore-preview", null, null, "1", null], ["antigravity-models", null, null, null, "2"]]);
+    // Every header an earlier console sent still goes with the read and Preview.
+    for (const index of [0, 1]) {
+      const headers = new Headers(fetchMock.mock.calls[index]![1]?.headers);
+      for (const name of ["X-Mono-Agent-Web-Origin", "X-Mono-Agent-Settings-Cron", "X-Mono-Agent-Settings-Webhook-Endpoints", "X-Mono-Agent-Settings-Trigger-Folders", "X-Mono-Agent-Settings-Telegram-Watchdog"]) expect(headers.get(name)).not.toBeNull();
+    }
+  });
+});

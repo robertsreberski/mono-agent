@@ -416,17 +416,25 @@ use reviewed Undo or replace it with an explicit reviewed alias list.
 }
 ```
 
-Use the app host and 1–32 eligible **named** saved choices. `defaultModel`
-is required with `"@all"` or more than one listed choice. Removing the default
-requires naming another eligible alias; there is no fallback to list order.
-Set `effort` on the profile, not the choice.
+Use the app host and up to 32 eligible **named** saved choices. `defaultModel`
+is required with `"@all"` or more than one listed choice. For `"@all"` only, set
+`"defaultModel": "@agent-default"` for new starts that omit `model` to use the
+loaded agent’s `runtime.model`, even with no approved alias. Do not pass
+`"@agent-default"` to `Agent` or `AgentManage`: it is not an alias and does not
+use an approval slot. There is no fallback to list order, the parent turn’s
+model, or another provider. Set `effort` on the profile, not the choice.
 The shared defaults do not select a route here. Do not mix in legacy CLI
 pins, subsets or defaults. Omission on a follow-up keeps the last committed
 alias and effort. A new alias uses its own supported effort, preferring the
 profile effort; a requested effort that cannot be honored fails. Native turns
 require that exact prepared primary route. A refusal or failure never picks
 another source. Only aliases and mappings still approved under the original
-and the current policy qualify.
+and the current policy qualify. If the bound agent default changes, omission
+on an instance using that route does not retarget it: close it and start another.
+A stale default route cannot export a cross-source handoff. Older runtimes reject
+this opt-in, including a retained registry containing its instance rows after
+config rollback. Use a compatible runtime to manage those rows; reverting the
+setting alone does not downgrade the registry.
 
 **Review both permissions and data sharing.** Only native turns use the role's
 native tools, servers and `maxTurns`. With `"@all"`, selecting the policy and
@@ -444,11 +452,12 @@ required for the example. Native providers are not necessarily local.
 Changing models on the **same** source can expose the full conversation and
 tool context to another approved model, including another native provider.
 
-For a mixed role, start in a dedicated project folder already allowed by the
-parent's native access **and** the external folder rules. `workdir` on `Agent`
-selects that folder; it grants no access. Keep the same folder and worktree
-on every turn. A shared `promptPath` must also be in an eligible folder;
-instructions are limited to 64 KiB. Changing permissions, instructions or the
+For a mixed role, both the parent's native access and the [Antigravity CLI
+folder rules](#antigravity-cli-profiles) apply even on a native first turn.
+Omit `workdir` on `Agent` to use the parent's working folder, or select an
+eligible folder explicitly. Keep the same folder and worktree on every turn.
+A shared `promptPath` must also be in an eligible folder; instructions are
+limited to 64 KiB. Changing permissions, instructions or the
 folder can require closing and starting another instance.
 
 ### Switching sources
@@ -616,10 +625,11 @@ saved Antigravity choice automatically requests a listing if the picker
 has no recent usable one. The agent reads model IDs in a fresh ACP session
 and closes it without a prompt, history listing or selector change.
 It runs with the same startup flags and settings checks (an empty private
-folder, at most 15 seconds and 64 KiB) inside the running agent's effective
-sandbox, including the protection it keeps for earlier background jobs; when
-that boundary is unavailable nothing runs. One listing runs at a time per
-agent and every console asking meanwhile shares it. The picker can retry
+folder, at most 15 seconds, 64 KiB of stdout and 256 KiB of stderr) inside
+the running agent's effective sandbox, including the protection it keeps for
+earlier background jobs. When that boundary is unavailable nothing runs.
+One listing runs at a time per agent and every console asking meanwhile
+shares it. The picker can retry
 a transient failure while open. Loading the page or reading the file does
 not start a listing. Rows are untrusted; nothing is approved until you add a model
 and save through Review. A model a profile uses can't be removed.
@@ -664,25 +674,52 @@ name for the same ID, and only the efforts that still map to the same exact ID:
 a renamed or swapped choice, a revoked current model, or a revoked current
 effort (also when the call names the same model again) fails before the turn
 is admitted, never falling back to another effort, while changing only the
-effort to one still approved runs. The parent may pass `workdir`, an absolute folder
-inside `subagents.antigravity.roots` (default `runtime.workspace`) and, when
-the sandbox is on, inside its writable folders. Antigravity reads its whole
-working folder, so with or without a sandbox the folder may neither be inside
-nor contain the agent's private state: subagent and job stores, artifacts and
-the tool history beside them, provider sessions, the trace registry, memory,
-provider credentials and an existing `.mono-agent` folder or `.env` in the
-agent or workspace folder. With
-the default layout that refuses the workspace itself, so set
-`subagents.antigravity.roots` to project folders. A persistent child keeps the
-folder it started in.
+effort to one still approved runs.
+
+**Working folder.** Omit `workdir` to inherit the parent's working folder,
+or pass an absolute path to an existing directory. A persistent child keeps
+its original folder. For example, when the parent works in an authorized
+workspace at `/absolute/worktrees/example`, both calls below can use it
+even if it contains `.mono-agent/`:
+
+```js
+Agent({ name: "gemini-builder", prompt: "Check the example." })
+Agent({ name: "gemini-builder", workdir: "/absolute/worktrees/example", prompt: "Check the example." })
+```
+
+Both the requested and resolved paths must be inside
+`subagents.antigravity.roots` (default `runtime.workspace`) and pass native
+child-folder checks, including read and write access and `denyWrite`. Even
+`read-only` needs an eligible folder; that mode limits CLI operations, not
+folder admission. The sandbox base directory is not itself a write grant.
+A private store such as `.mono-agent/` or a job or session directory cannot
+itself be selected, including through a link. File-backed CLI instructions
+must be readable, unlinked, at most 64 KiB and not private state or credentials.
+
+**Review the files you share.** Google may process files Antigravity can
+access, not just the prompt. Folder selection is not confinement: refusing a
+private store as `workdir` does not hide it from a process working in its
+parent. Native sandbox protections still apply to protected descendants,
+not automatically to all of `.mono-agent/`, memory, artifacts or `.env`.
+Without a host sandbox the process runs with the host account's filesystem
+access. Even credentials and private state may be accessible. Use a separate
+project folder and appropriate host protections for sensitive work.
+
+Retained ProcessJobs roots normally require a native sandbox even with
+`sandbox.mode` off or omitted. Only the validated trusted-host exception
+(`processJobs.unsafeAllowUnprotectedState` with explicit sandbox off) removes
+that requirement and exposes even job state. If the registry or required
+protection cannot be verified, the task is refused.
 
 **Launch.** Each turn owns one supervised process group, with the same gate,
 stop and cleanup rules as background commands. Only `PATH`, `HOME`, `USER`,
 `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE` and `TMPDIR` are inherited;
 `TERM=dumb` and `NO_COLOR=1` are set. No provider keys, extra roots or parent
 servers are supplied. A required agent sandbox must actually wrap the process;
-the all-network sandbox runner that creates a separate group is refused. No
-host policy is widened to provide network or access to the CLI's private state.
+the all-network sandbox runner that creates a separate process group is
+refused. A workspace-only read policy that hides the saved CLI settings also
+prevents launch, and a network-disabled process cannot reach Google. The host
+neither widens these policies nor retries an unwrapped task.
 The folder cannot contain or be inside `~/.gemini`. The built-in runtime's
 tools, skills, MCP servers and `maxTurns` do not transfer to the CLI.
 
@@ -690,11 +727,33 @@ The host negotiates ACP v1, opens the exact session, then sets the listed
 model, its supported thought level when applicable, and the profile mode.
 It checks the returned selectors and updates. Only after these checks (within
 30 seconds) does it send one `session/prompt`, as a single non-command text
-block with an escaped task. Slash-command prompts are refused. The host stops
-an exchange exceeding 256 KiB per frame, 16,384 frames, 8 MiB of standard
-output (64 KiB for discovery) or 256 KiB of diagnostics. A large tool result
-can hit these limits even when the answer is small. A stopped exchange is
-not a certified answer; inspect the instance before continuing.
+block with an escaped task. Slash-command prompts are refused.
+
+**Output safety limits.** A single edit can carry old and new file contents,
+arguments and tool results together, even when the answer is short. The host
+processes task output as a stream, with these separate ceilings:
+
+| Resource | Maximum per task exchange |
+| --- | --- |
+| One ACP frame (one JSON line, excluding the final LF) | 16 MiB |
+| Standard output, including line endings | 128 MiB |
+| Standard error (diagnostics counted but not shown) | 4 MiB |
+| Frames, including setup and close | 131,072 |
+| Distinct tool calls, not individual updates | 1,024 |
+| Final answer, before trimming or display limits | 4 MiB of UTF-8 text |
+
+Each frame also allows up to 64 nested JSON containers and 131,072 structural
+characters (braces, brackets, commas and colons **outside** strings). Large
+text fields do not spend this structural budget. The separate model-listing
+limits above and the smaller preview, parent-result and job limits still apply.
+
+If a task crosses a ceiling, the host stops the exchange and reports the
+resource, observed count and limit, not the offending data. An incomplete
+exchange is **not** a certified answer. Work may already have changed files.
+Inspect the workspace and instance before continuing. For a large frame,
+request smaller edits or tool results; for cumulative output or frame count,
+split the task. For an answer limit, request a shorter summary. The host
+does not automatically retry the task.
 
 **Tool previews.** For a successful tool call, the web console can receive a
 short, redacted input (such as a file path or command) and result (such as
