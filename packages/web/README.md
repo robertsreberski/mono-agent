@@ -152,7 +152,13 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   in an active response or first in a follow-up response. If no retained wake
   marker exists, the terminal row falls back beside the launch. These rows
   never poll or duplicate card output; legacy or paginated-out launch receipts
-  remain stack-only.
+  remain stack-only. Delegation inputs, receipts and full repairs withhold the
+  switch stamp and private transfer data. For an explicit role, show the
+  optional host-issued `roleTurn` on the transcript and job card, never infer
+  it from a label or from another turn. Each retained card keeps this
+  presentation detail in an adjacent optional marker in the same message,
+  outside the strict v1 job envelope. Older readers ignore the marker and
+  may drop it on rewrite.
 - Keep an opt-in, console-wide estimate of active console time per local day,
   agent, project and conversation in owner-private state, readable offline by
   `mono-agent web time`; see [console time tracking](#console-time-tracking-opt-in).

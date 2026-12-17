@@ -471,7 +471,10 @@ The recipient sees an explicitly unverified parent summary with source,
 alias and logical turn. Never include secrets, private paths, transcripts
 or raw tools. The structural checks cannot recognize all sensitive text.
 The parent tool call and destination session may retain what you submit.
-If no safe summary is available, don't switch.
+The parent model needs the switch stamp in eligible receipts and inspections.
+Operator copies of delegation inputs and results omit that stamp and withhold
+the handoff and its task; this is not erasure of the parent session or a
+filter on arbitrary prose. If no safe summary is available, don't switch.
 
 A proven no-input refusal can restore the prior session once the owner
 has drained. A crash during preparation, before the delivery fence, does

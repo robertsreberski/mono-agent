@@ -104,13 +104,21 @@ a role is a deliberate choice, starting from its current model choice and
 without sharing. If your console cannot edit this form, it leaves those
 settings locked. Changing sources requires a fresh session and a bounded
 handoff. Same-source changes may share earlier tool and transcript context
-with another provider. Background job cards and the transcript name each
-role turn's model choice and session, such as `external-review · fresh
-session` or `local-review · same source`, beside **Antigravity CLI** for an
-external turn; the parent's source-switch stamp is never shown, whether in
-a report's first line, in host metadata or as a handoff's `from`, even when
-the text was cut short. Other text, including other `from` values, is shown
-as written.
+with another provider.
+
+Job cards and transcript entries show the admitted model choice and session
+boundary, such as `external-review · fresh session` or `local-review · same
+source`. **Antigravity CLI** identifies an external selection. A queued or
+cancelled turn may never run: these labels describe the selection, not
+execution or delivery. The console uses the host's record for that turn,
+not its task description or the role's latest model. If the record is
+unavailable, the badge is omitted.
+
+The console withholds source-switch stamps, transfer tasks and handoff
+fields from delegation tool inputs and receipts, including previews and
+full-output repairs. A switch may show `[task withheld]` in the timeline.
+Ordinary reports and unrelated `from` fields remain visible. This does not
+prevent a participant from repeating information in an answer.
 
 A profile's **Model** can also be **Antigravity CLI**: the profile then runs in
 the official, separately installed Antigravity CLI instead of the built-in

@@ -33,8 +33,11 @@
   A failure never switches sources. In **Settings → Subagents**, choose
   **Several model choices** as a profile's model to tick its models, default
   and effort, give sharing consent, and set native and Antigravity CLI
-  permissions in separate panels; job cards and the transcript name each
-  turn's model choice and whether it started fresh. Back up configuration and
+  permissions in separate panels. Job cards and the transcript show the
+  host's selection for each turn, including whether it calls for a fresh
+  session. The console withholds private transfer details. An unavailable
+  instructions file blocks only its role. Interrupted preparation does not
+  spend a turn or replace the previous session. Back up configuration and
   state before opting in: older versions cannot read these roles or their
   retained records.
 - Run a saved subagent profile in the official Antigravity CLI (`agy`)
