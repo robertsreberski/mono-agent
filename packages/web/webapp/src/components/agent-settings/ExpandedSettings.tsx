@@ -27,7 +27,7 @@ export const expandedNodes: Record<SettingsV2Capability, string> = {
   "profile-defaults": "subagents", "background-jobs": "shell-jobs",
 };
 export const expandedLabels: Record<SettingsV2Field, string> = {
-  "subagents.enabled": "Delegation", "subagents.definitions": "Profiles", "subagents.models": "Model choices",
+  "subagents.enabled": "Delegation", "subagents.definitions": "Profiles", "subagents.models": "Approved models",
   "subagents.maxConcurrent": "Subagents at once per reply", "subagents.maxPerTurn": "Starts per reply", "subagents.timeoutMs": "Time per run",
   "subagents.commandTimeoutMs": "Command time", "subagents.maxTurns": "Model turns per run", "subagents.providerRetryBudgetMs": "Provider retry budget",
   "subagents.inline.enabled": "Inline subagents", "subagents.inline.allowedTools": "Inline tool ceiling", "subagents.instances.enabled": "Persistent subagents",
@@ -271,7 +271,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
     : field.id === "slack.homeTab.buttons" ? { singular: "button", key: "actionId", note: "Shown in this order." } : undefined;
   const flatTopic = channelRow?.key === "topicId";
   const expandable = profile || channelRow !== undefined && !flatTopic;
-  const singular = channelRow?.singular ?? (profile ? "profile" : peers ? "peer" : "model choice");
+  const singular = channelRow?.singular ?? (profile ? "profile" : peers ? "peer" : "approved model");
   const stored = collection(field.saved);
   const originals = new Map(stored.map((row) => [row.handle, row.cells]));
   const draft = editor.expanded[field.id];
@@ -1525,7 +1525,7 @@ const effectCopy = (label: string) => ({
   "peer-alias-retained": ["Earlier peer conversations stay where they are.", "Removing or renaming a peer does not move or delete them."],
   "mcp-context": ["More tool servers receive request details", "or can report follow-up work."],
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
-  "subagent-all-models": ["A subagent profile follows all approved model choices.", "New subagents from it can use every current named model choice it is allowed and any you save later. Antigravity models are included only where you included them: Google then receives its instructions, each task, any handoff and eligible files in its working folder, with telemetry off."],
+  "subagent-all-models": ["A subagent profile can use every approved model.", "New subagents from it can use every approved model, now and any approved later, native or in Antigravity. When one runs in Antigravity, Google receives its instructions, each task, any handoff and eligible files in its working folder, with telemetry off."],
   "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it, and another model of the same kind (native, or Antigravity) can see a subagent’s earlier conversation and tool results."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
   "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
