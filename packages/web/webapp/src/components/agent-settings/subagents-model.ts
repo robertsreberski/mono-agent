@@ -529,14 +529,14 @@ type Cells = Record<string, SettingsV2Scalar | null>;
  * the sheet was closed and opened again. Sharing consent is never kept here: it is given again each time.
  */
 export interface ProfileAside {
-  /** Native-only settings (tools, MCP servers, model turns) while no native model may run. */
-  builtin?: Cells;
+  /** Native turns' tools, blocks, MCP servers and turn limit (and a native-only effort) while no native model may run. */
+  native?: Cells;
+  /** The Antigravity mode (null: Auto) while no Antigravity CLI turn may run. */
+  mode?: Cells;
   /** A legacy Antigravity CLI profile's pin, subset and default while it is something else. */
-  antigravity?: Cells;
+  cli?: Cells;
   /** A role's list and default while it is something else. */
   role?: Cells;
-  /** A role's Antigravity mode while no Antigravity CLI model may run (null: Auto). */
-  roleMode?: SettingsV2Scalar | null;
   /** The explicit subset kept while "All approved" is chosen. */
   lastSubset?: readonly string[];
 }
@@ -587,4 +587,79 @@ export function carryAsides(asides: ProfileAsides | undefined, before: readonly 
   }
   if (change !== undefined && "edited" in change && after[change.edited] !== undefined && !emptyAside(change.aside)) out[asideKey(after, change.edited)] = stamp(change.aside, after[change.edited]!);
   return out;
+}
+
+/** Settings that belong to one source of a profile; each is in use or set aside, never both. */
+export type ProfileSlot = "native" | "mode" | "cli" | "role";
+export const SLOT_KEYS: Readonly<Record<ProfileSlot, readonly string[]>> = {
+  native: ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"], mode: ["antigravityMode"],
+  cli: ["antigravityModel", "antigravityChoices", "antigravityDefault"], role: ["modelChoices", "defaultModel"],
+};
+const SLOTS = Object.keys(SLOT_KEYS) as ProfileSlot[];
+/** Which of a profile's sources are in use: native turns, external turns (mode), a legacy Antigravity CLI profile, a role. */
+export type ProfileActivity = Readonly<Record<ProfileSlot, boolean>> & { readonly consent: boolean };
+/**
+ * What `cells` (merged: saved plus draft) put in use. A role's sources come from the choices it lists; when those
+ * can't be told apart (`unknown`), both count as in use so nothing is set aside or cleared blindly.
+ */
+export function profileActivity(cells: Readonly<Record<string, unknown>>, sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false): ProfileActivity {
+  if (cells.model === ANTIGRAVITY_ROUTE) return { native: false, mode: true, cli: true, role: false, consent: false };
+  if (cells.model !== CHOICES_ROUTE) return { native: true, mode: false, cli: false, role: false, consent: false };
+  const list = Array.isArray(cells.modelChoices) ? cells.modelChoices.filter((name): name is string => typeof name === "string") : [];
+  const native = unknown || list.some((name) => sourceOf(name) === "native"), agy = unknown || list.some((name) => sourceOf(name) === "agy");
+  return { native, mode: agy, cli: false, role: true, consent: agy };
+}
+/** A set-aside never holds a source that is in use: what is in use is the latest word. */
+export function settledAside(aside: ProfileAside, activity: ProfileActivity): ProfileAside {
+  const out: ProfileAside = { ...aside };
+  for (const slot of SLOTS) if (activity[slot]) delete out[slot];
+  return out;
+}
+const isAgyEffort = (effort: unknown) => (ANTIGRAVITY_EFFORTS as readonly unknown[]).includes(effort);
+/**
+ * One change of a profile's sources, as a pure rule for every path (model menu, ticking a role's models, any order):
+ * - a source that stops being used has its latest settings set aside, "shared" and Auto included, and cleared;
+ * - a source that comes into use gets them back unless the change itself sets them, and the set-aside is used up;
+ * - a source in use before and after keeps what it has, and nothing of it stays aside;
+ * - sharing consent is cleared whenever a role's external turns stop or start, and is never set aside.
+ * A native effort Antigravity CLI can't take is set aside with native settings on the way into Antigravity CLI, and
+ * comes back only if no effort was chosen meanwhile. `change` holds cells to set (null clears); the result adds what
+ * the rule clears or restores.
+ */
+export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside: ProfileAside, change: Readonly<Cells>,
+  sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false): { readonly cells: Cells; readonly aside: ProfileAside } {
+  const before = profileActivity(cells, sourceOf, unknown);
+  const apply = (patch: Readonly<Cells>) => {
+    const merged: Record<string, unknown> = { ...cells };
+    for (const [key, value] of Object.entries(patch)) { if (value === null) delete merged[key]; else merged[key] = value; }
+    return merged;
+  };
+  // A role's or Antigravity CLI profile's own models coming back decide which other sources are in use, so they go first.
+  const shaped: Cells = { ...change };
+  const first = profileActivity(apply(change), sourceOf, unknown);
+  for (const slot of ["role", "cli"] as const) if (!before[slot] && first[slot]) for (const [key, keptValue] of Object.entries(aside[slot] ?? {})) if (shaped[key] === undefined) shaped[key] = keptValue;
+  change = shaped;
+  const merged = apply(change), after = profileActivity(merged, sourceOf, unknown);
+  const out: Cells = { ...change };
+  const next: ProfileAside = { ...aside };
+  const value = (key: string) => (cells[key] ?? null) as SettingsV2Scalar | null;
+  for (const slot of SLOTS) {
+    const keys = SLOT_KEYS[slot];
+    if (before[slot] && !after[slot]) {
+      const kept: Cells = Object.fromEntries(keys.map((key) => [key, value(key)]));
+      if (slot === "native" && after.cli && typeof cells.effort === "string" && !isAgyEffort(cells.effort) && change.effort === undefined) { kept.effort = cells.effort; out.effort = null; }
+      next[slot] = kept;
+      for (const key of keys) if (change[key] === undefined) out[key] = null;
+    } else if (!before[slot] && after[slot]) {
+      const kept = aside[slot];
+      delete next[slot];
+      if (kept) for (const [key, keptValue] of Object.entries(kept)) {
+        if (change[key] !== undefined) continue;
+        if (key === "effort" && merged.effort !== undefined) continue;
+        out[key] = keptValue;
+      }
+    } else if (after[slot]) delete next[slot];
+  }
+  if (!(before.consent && after.consent) && (cells.shareWithAntigravity !== undefined || change.shareWithAntigravity !== undefined)) out.shareWithAntigravity = null;
+  return { cells: out, aside: next };
 }

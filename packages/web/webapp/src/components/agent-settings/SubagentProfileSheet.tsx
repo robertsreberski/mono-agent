@@ -5,7 +5,7 @@ import { antigravityModelVariant } from "../../../../../contracts/src/antigravit
 import { Icon } from "../Icon";
 import { RoutePicker, type SettingsCatalog } from "./AgentSettingsField";
 import { Duration, Select, Text, Tokens, expandedIssueContent } from "./ExpandedSettings";
-import { ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_EFFORTS, ANTIGRAVITY_MODES, ANTIGRAVITY_ROUTE, CHOICES_ROUTE, PROFILE_NAME, READ_ONLY_TOOLS, changeCell, humanDuration, neverForProfiles, type ProfileAside, type ProfileView, type RoleChoice, type SharedDefaults, type carryAsides } from "./subagents-model";
+import { ANTIGRAVITY_CAPABLE_TOOLS, ANTIGRAVITY_EFFORTS, ANTIGRAVITY_MODES, ANTIGRAVITY_ROUTE, CHOICES_ROUTE, PROFILE_NAME, READ_ONLY_TOOLS, changeCell, humanDuration, neverForProfiles, profileActivity, settledAside, sourceTransition, type ProfileAside, type ProfileView, type RoleChoice, type SharedDefaults, type carryAsides } from "./subagents-model";
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const efforts = SETTINGS_V2_FIELDS["subagents.definitions.defaults.effort"][2];
@@ -57,30 +57,24 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   /** Several cells of this profile in one draft edit. */
   const setCells = (values: Readonly<Record<string, SettingsV2Scalar | null>>) => save(rows.map((item, i) => i === index
     ? Object.entries(values).reduce((next, [key, value]) => changeCell(next, stored, key, value), item) : item));
-  // Switching between the built-in runtime and Antigravity CLI sets aside what the other can't use and
-  // brings it back on the way back, so a round trip before saving loses nothing.
-  const BUILTIN_ONLY = ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"] as const;
-  const AGY_ONLY = ["antigravityModel", "antigravityMode", "antigravityChoices", "antigravityDefault"] as const;
-  const ROLE_ONLY = ["modelChoices", "defaultModel", "shareWithAntigravity"] as const;
-  const current = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, (cells[key] ?? null) as SettingsV2Scalar | null]));
-  const cleared = (keys: readonly string[]) => Object.fromEntries(keys.map((key) => [key, null]));
-  const enterAntigravity = () => {
-    const kept = setAside.current.antigravity;
-    // From a role, its current mode carries over; nothing kept means its own Antigravity CLI models, never every approved one.
-    const { antigravityMode: _mode, ...keptModels } = kept ?? {};
-    const agyNames = roleList.filter((name) => roleOf(name)?.source === "agy");
-    const restored = !role ? kept ?? {} : kept !== undefined ? keptModels : agyNames.length === 0 ? {} : { antigravityChoices: agyNames,
-      ...(agyNames.length > 1 && roleDefault?.source === "agy" ? { antigravityDefault: roleDefault.name } : {}) };
-    setAgyPin(typeof restored.antigravityModel === "string");
-    // Its mode now carries into any role it becomes; an older role's mode is no longer the one to restore.
-    setAside.current.roleMode = undefined;
-    const effortKept = typeof cells.effort !== "string" || (ANTIGRAVITY_EFFORTS as readonly string[]).includes(cells.effort);
-    if (BUILTIN_ONLY.some((key) => cells[key] !== undefined) || setAside.current.builtin === undefined) setAside.current.builtin = current([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]);
-    return { ...cleared([...BUILTIN_ONLY, ...(effortKept ? [] : ["effort"])]), ...restored, model: ANTIGRAVITY_ROUTE };
+  /**
+   * Every change of sources (the Model menu, ticking a role's models, in any order) goes through one rule,
+   * `sourceTransition`: what a source stops using is set aside and cleared, what comes back into use is restored and
+   * used up, what stays in use is the latest word, and sharing consent is never brought back.
+   */
+  const shift = (change: Record<string, SettingsV2Scalar | null>) => {
+    const result = sourceTransition(cells, setAside.current, change, sourceOf, roleSourcesUnknown);
+    setAside.current = result.aside;
+    setAgyPin(typeof ({ ...cells, ...result.cells }).antigravityModel === "string");
+    setCells(result.cells);
   };
-  const leaveAntigravity = () => {
-    setAside.current.antigravity = current(AGY_ONLY);
-    return { ...cleared(AGY_ONLY), ...setAside.current.builtin };
+  const enterAntigravity = () => {
+    // Nothing kept from an earlier Antigravity CLI setting: a role's own Antigravity CLI models, never every approved one.
+    const agyNames = roleList.filter((name) => roleOf(name)?.source === "agy");
+    const derived = role && setAside.current.cli === undefined && agyNames.length > 0 ? { antigravityChoices: agyNames,
+      ...(agyNames.length > 1 && roleDefault?.source === "agy" ? { antigravityDefault: roleDefault.name } : {}) } : {};
+    setModelMode("antigravity");
+    shift({ model: ANTIGRAVITY_ROUTE, ...derived });
   };
   const agyMode = typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto";
   // One pinned model ID (or Antigravity's default) unless approved model choices exist and the profile uses them.
@@ -113,43 +107,26 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
   const runsAgy = antigravity || (role && (roleAgy || roleSourcesUnknown));
   const runsNative = !antigravity && (!role || roleNative || roleSourcesUnknown);
   const splitPanels = role && (roleAgy || roleSourcesUnknown);
-  /**
-   * The role's cells for a new list of choices: its default stays only while listed (a sole default is kept explicitly
-   * once it gains a second model), and settings the remaining sources can't use are set aside, never kept.
-   * Sharing consent is never restored automatically.
-   */
-  const roleCells = (next: readonly string[], base: Readonly<Record<string, SettingsV2Scalar | null>> = {}): Record<string, SettingsV2Scalar | null> => {
-    const now = sourcesOf(next);
-    const out: Record<string, SettingsV2Scalar | null> = { ...base, modelChoices: next.length ? [...next] : null };
-    const name = base.defaultModel !== undefined ? base.defaultModel : roleDefaultName;
-    if (typeof name === "string" && !next.includes(name)) out.defaultModel = null;
-    else if (name === undefined && roleDefault !== undefined && next.length > 1 && next.includes(roleDefault.name)) out.defaultModel = roleDefault.name;
-    if (!now.agy && (cells.shareWithAntigravity !== undefined || cells.antigravityMode !== undefined)) {
-      setAside.current.roleMode = (cells.antigravityMode ?? null) as SettingsV2Scalar | null; out.shareWithAntigravity = null; out.antigravityMode = null;
-    }
-    if (now.agy && cells.antigravityMode === undefined && base.antigravityMode === undefined && setAside.current.roleMode != null) out.antigravityMode = setAside.current.roleMode;
-    if (!now.native && BUILTIN_ONLY.some((key) => cells[key] !== undefined)) { setAside.current.builtin = current(BUILTIN_ONLY); Object.assign(out, cleared(BUILTIN_ONLY)); }
-    if (now.native && setAside.current.builtin && BUILTIN_ONLY.every((key) => cells[key] === undefined)) { Object.assign(out, setAside.current.builtin); setAside.current.builtin = undefined; }
-    return out;
+  const sourceOf = (name: string) => roleOf(name)?.source;
+  // What is in use now is the latest word: a set-aside never shadows it (for example after an edit made elsewhere).
+  const settled = useRef(false);
+  if (!settled.current) { settled.current = true; setAside.current = settledAside(setAside.current, profileActivity(cells, sourceOf, roleSourcesUnknown)); }
+  /** A role's new list of models: its default stays only while listed, and a sole default is kept explicitly once it gains a second model. */
+  const tick = (next: readonly string[]) => {
+    const change: Record<string, SettingsV2Scalar | null> = { modelChoices: next.length ? [...next] : null };
+    if (roleDefaultName !== undefined && !next.includes(roleDefaultName)) change.defaultModel = null;
+    else if (roleDefaultName === undefined && roleDefault !== undefined && next.length > 1 && next.includes(roleDefault.name)) change.defaultModel = roleDefault.name;
+    shift(change);
   };
-  /** Into a role: from a native choice, that choice; from Antigravity CLI models, the ones it could use. No sharing is assumed. */
+  /** Into a role: its own earlier list if one is set aside, else from a native choice that choice, from Antigravity CLI the models it could use. */
   const enterRole = () => {
     const kept = setAside.current.role;
-    const from = kept?.modelChoices !== undefined && Array.isArray(kept.modelChoices) ? kept.modelChoices as readonly string[]
+    const from = Array.isArray(kept?.modelChoices) ? kept.modelChoices as readonly string[]
       : antigravity ? pinned ? [] : (ownChoices ?? cliChoices.map((choice) => choice.name))
       : modelMode === "choice" && ownModel !== undefined && roleOf(ownModel) !== undefined ? [ownModel] : [];
     const preferred = typeof kept?.defaultModel === "string" ? kept.defaultModel : antigravity ? ownDefault : undefined;
-    if (antigravity) setAside.current.antigravity = current(AGY_ONLY);
     setModelMode("choices");
-    setCells(roleCells(from, { model: CHOICES_ROUTE, antigravityModel: null, antigravityChoices: null, antigravityDefault: null,
-      defaultModel: preferred !== undefined && from.includes(preferred) ? preferred : null }));
-  };
-  /** Out of a role: its list and default are kept aside, and its mode too unless it carries on into Antigravity CLI. Never its consent. */
-  const leaveRole = (to: string): Record<string, SettingsV2Scalar | null> => {
-    setAside.current.role = current(["modelChoices", "defaultModel"]);
-    if (to === "antigravity") setAside.current.roleMode = undefined;
-    else if (roleAgy) setAside.current.roleMode = (cells.antigravityMode ?? null) as SettingsV2Scalar | null;
-    return { ...cleared(ROLE_ONLY), ...(to === "antigravity" ? {} : { antigravityMode: null }), ...(roleNative ? {} : setAside.current.builtin ?? {}) };
+    shift({ model: CHOICES_ROUTE, modelChoices: from.length ? [...from] : null, defaultModel: preferred !== undefined && from.includes(preferred) ? preferred : null });
   };
   /** A change to the models it may use keeps the model it runs now as its explicit default once it can use several. */
   const keepingDefault = (next: readonly string[]): Readonly<Record<string, SettingsV2Scalar>> => ownDefault === undefined && resolvedDefault !== undefined && next.length > 1 && next.includes(resolvedDefault.name)
@@ -284,12 +261,10 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
               <Select id={`${id}-model-mode`} disabled={modelLocked} value={modelMode === "choice" ? `choice:${ownModel ?? ""}` : modelMode} onChange={(event) => {
                 const next = event.currentTarget.value;
                 if (next === "choices") { if (!role) enterRole(); return; }
-                // A role leaves its list, default and sharing consent behind; going native it also leaves its Antigravity mode.
-                const leaving = antigravity && next !== "antigravity" ? leaveAntigravity() : role ? leaveRole(next) : {};
-                if (next === "shared") { setModelMode("shared"); setCells({ ...leaving, model: null }); }
-                else if (next === "model") { setModelMode("model"); if (antigravity || role) setCells({ ...leaving, model: null }); }
-                else if (next === "antigravity") { if (!antigravity) { setModelMode("antigravity"); setCells({ ...leaving, ...enterAntigravity() }); } }
-                else { setModelMode("choice"); setCells({ ...leaving, model: next.slice(7) }); }
+                if (next === "shared") { setModelMode("shared"); shift({ model: null }); }
+                else if (next === "model") { setModelMode("model"); if (antigravity || role) shift({ model: null }); }
+                else if (next === "antigravity") { if (!antigravity) enterAntigravity(); }
+                else { setModelMode("choice"); shift({ model: next.slice(7) }); }
               }}><option value="shared">Shared · {sharedModel}</option>
                 {choices.map((choice) => <option key={choice} value={`choice:${choice}`}>Choice · {choice}</option>)}
                 {modelMode === "choice" && ownModel && !choices.includes(ownModel) && <option value={`choice:${ownModel}`}>Choice · {ownModel} (not listed)</option>}
@@ -321,7 +296,7 @@ export function SubagentProfileSheet({ profile, index, rows, stored, shared, lab
                       <input type="checkbox" className="settings-checkbox" disabled={modelLocked || last || (!checked && !offered)} checked={checked} onChange={(event) => {
                         const next = event.currentTarget.checked ? [...roleList, choice.name] : roleList.filter((name) => name !== choice.name);
                         if (next.length === 0) return;
-                        setCells(roleCells(next));
+                        tick(next);
                       }} />
                       <span className="sa-pick-text"><span>{choice.label ?? choice.name}{choice.label !== undefined && <span className="sa-pick-alias"> · {choice.name}</span>}</span>
                         {choice.source === "agy" ? <code>{choice.id}</code> : <code>{catalog.labels.get(choice.id) ?? choice.id}</code>}</span>

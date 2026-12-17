@@ -1016,6 +1016,88 @@ it("brings back a pinned Antigravity CLI model and native limits after a role de
   expect(seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows.map((row) => row.cells)).toEqual([{}, { modelChoices: ["hydrogen", "sprint"] }]);
 });
 
+it("keeps the latest Antigravity mode of a pinned profile through a native-only role, across closing the sheet: Read only, Auto, never a replaced Skip", async () => {
+  const pinned = (at: number, name: string, mode: string) => ({ handle: handle(at), cells: { name, description: "Builds a fictional change in Antigravity CLI.", prompt: { bytes: 900, digest: "d".repeat(12) },
+    model: "@antigravity-cli", antigravityModel: "example-model-1", antigravityMode: mode } });
+  mock(roleFixture({ "subagents.definitions": v([pinned(40, "careful", "read-only"), pinned(41, "risky", "skip-permissions"), pinned(42, "steady", "read-only")]) }));
+  const seen = reviewing();
+  await open(1440, 1500);
+  const detour = async (name: string, mode?: string) => {
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+    let dialog = await screen.findByRole("dialog", { name });
+    if (mode) await userEvent.click(within(dialog).getByRole("radio", { name: mode }));
+    // Into a role with only a native model: no Antigravity CLI turn, so its mode isn't in use.
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "choices" } });
+    await userEvent.click(within(within(dialog).getByRole("group", { name: "Models" })).getByRole("checkbox", { name: /^sprint/u }));
+    expect(within(dialog).queryByRole("radio", { name: "Read only" })).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+    dialog = await screen.findByRole("dialog", { name });
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "antigravity" } });
+    expect(within(dialog).getByRole("textbox", { name: "Antigravity model" })).toHaveValue("example-model-1");
+    return dialog;
+  };
+  // Saved Read only comes back as Read only: nothing differs from what is saved.
+  let dialog = await detour("careful");
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  // Skip replaced by Read only stays Read only; Auto chosen over Read only stays Auto.
+  dialog = await detour("risky", "Read only");
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  dialog = await detour("steady", "Auto");
+  expect(within(dialog).getByRole("radio", { name: "Auto" })).toBeChecked();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows.map((row) => row.cells))
+    .toEqual([{}, { antigravityMode: "read-only" }, { antigravityMode: null }]);
+});
+
+it.each(["new", "saved"] as const)("never brings back native settings over an explicit reset after a trip through Antigravity CLI, across closing the sheet, in a %s profile", async (kind) => {
+  const saved = { handle: handle(46), cells: { name: "helper", description: "Helps with a fictional task.", prompt: { bytes: 300, digest: "d".repeat(12) }, allowedTools: ["Bash"], maxTurns: 7 } };
+  mock(roleFixture({ "subagents.definitions": v(kind === "saved" ? [saved] : []) }));
+  const seen = reviewing();
+  await open(1440, 1500);
+  let dialog: HTMLElement;
+  if (kind === "new") {
+    await userEvent.click(screen.getByRole("button", { name: "New profile" }));
+    dialog = await screen.findByRole("dialog", { name: "New profile" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "helper" } });
+    dialog = await screen.findByRole("dialog", { name: "helper" });
+    // Its own tools and turn limit over the inherited read-only set.
+    await userEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: "Own list" }));
+    fireEvent.change(within(dialog).getByLabelText("Model turns"), { target: { value: "7" } });
+  } else {
+    await userEvent.click(screen.getByRole("button", { name: /^helper/u }));
+    dialog = await screen.findByRole("dialog", { name: "helper" });
+  }
+  // Native → Antigravity CLI → native: they come back once.
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "antigravity" } });
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "shared" } });
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(7);
+  // Then reset explicitly to what it inherits.
+  await userEvent.click(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: /Read-only set|^Shared/u }));
+  fireEvent.change(within(dialog).getByLabelText("Model turns"), { target: { value: "" } });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await userEvent.click(screen.getByRole("button", { name: /^helper/u }));
+  dialog = await screen.findByRole("dialog", { name: "helper" });
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "choices" } });
+  await userEvent.click(within(within(dialog).getByRole("group", { name: "Models" })).getByRole("checkbox", { name: /^sprint/u }));
+  // The reset is the latest word: no own list, no turn limit.
+  expect(within(within(dialog).getByRole("radiogroup", { name: "Tools source" })).getByRole("radio", { name: /Read-only set|^Shared/u })).toBeChecked();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(null);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  expect(seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows.map((row) => row.cells))
+    .toEqual([kind === "new" ? { name: "helper", model: "@choices", modelChoices: ["sprint"] } : { model: "@choices", modelChoices: ["sprint"], allowedTools: null, maxTurns: null }]);
+});
+
 it("forgets set-aside settings with the draft on Discard, and never hands one new profile's settings to another", async () => {
   mock(roleFixture());
   await open(1440, 1500);

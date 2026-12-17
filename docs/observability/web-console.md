@@ -91,7 +91,10 @@ until a model of that source is ticked again. What a source change sets
 aside, such as a pinned Antigravity model, a role's mode or native tools and
 limits, stays with that profile in your unsaved changes, even after you close
 and reopen it, and is forgotten when you discard, save or the agent's settings
-change underneath; sharing consent is never brought back. While saved model
+change underneath; sharing consent is never brought back. A set-aside
+setting comes back once, when its source is used again; from then on what you
+choose, including a reset to the shared setting or **Auto**, is what a later
+change sets aside. While saved model
 choices can't be read, a role reads **Sources not known**, keeps its models,
 mode and saved sharing visible but locked, and shows both permission panels.
 Secondary facts about Antigravity CLI turns sit under **What else applies on
