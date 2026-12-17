@@ -1510,7 +1510,7 @@ const headings = { execution: "Execution and access", protection: "Protection an
 const effectCopy = (label: string) => ({
   "tools-expanded": [`${label} can call more tools.`],
   "delegation-expanded": ["Subagents can do more.", "They can run more at once, for longer, or with more tools."],
-  "antigravity-cli": ["A subagent runs in Antigravity CLI.", "Google’s agent uses its own tools and your Antigravity permission rules, and receives its instructions and tasks under your Google account. In auto mode Antigravity may approve work outside its working folder; deny rules this agent sends may add to or replace your own Antigravity lists."],
+  "antigravity-cli": ["A subagent can run in Antigravity CLI.", "Google’s agent uses its own tools and your saved Antigravity permissions, and receives its instructions, tasks, any handoff and the files in its working folder under your Google account. In auto mode it may approve work outside its working folder. Read only and any deny rules in the agent file must already be saved in your Antigravity settings, or runs are refused."],
   "antigravity-skip-permissions": ["UNSAFE: a subagent runs in Antigravity CLI with permission checks skipped.", "It can edit files, run commands and use web and MCP tools without asking, limited only by this agent’s sandbox when it is on and the folder it starts in. Antigravity’s deny rules and terminal sandbox are not a guarantee in this mode."],
   "child-lifetime-expanded": [`${label} can keep more persistent subagents,`, "or keep them going for more turns."],
   "desktop-enabled": [`${label} can control this computer’s screen,`, "with the permissions the driver already has."],
@@ -1525,7 +1525,7 @@ const effectCopy = (label: string) => ({
   "peer-alias-retained": ["Earlier peer conversations stay where they are.", "Removing or renaming a peer does not move or delete them."],
   "mcp-context": ["More tool servers receive request details", "or can report follow-up work."],
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
-  "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it."],
+  "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it, and another model on the same source can see a subagent’s earlier conversation and tool results."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
   "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
   "search-audience": ["Search queries reach a different destination or order."],

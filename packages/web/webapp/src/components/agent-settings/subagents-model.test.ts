@@ -189,6 +189,19 @@ describe("profiles", () => {
     expect(unavailable.tools.entries).toContainEqual({ name: "AskParent", usable: false, reason: "persistent-unavailable" });
     expect(unavailable.tools.usable).toBe(5);
   });
+  it("reads a role with several model choices as exactly the choices it lists, never as a native choice named @choices", () => {
+    const cells = { name: "mixed", model: "@choices", modelChoices: ["local", "external"], defaultModel: "local", shareWithAntigravity: true, antigravityMode: "read-only" };
+    const view = profileView({ handle: "h", cells: {} }, 0, [{ handle: "h", cells }], {}, []);
+    expect(view.role).toEqual({ choices: ["local", "external"], default: "local", shared: true, mode: "read-only" });
+    expect(view.model.choice).toBeUndefined();
+    expect(view.antigravity).toBeUndefined();
+    const usage = choiceUsage([view], {}, [{ name: "local", model: "morgan:fast" }, { name: "external", model: "@antigravity-cli", antigravityModel: "example-model-1" },
+      { name: "later", model: "@antigravity-cli", antigravityModel: "example-model-2" }]);
+    expect([...usage.entries()]).toEqual([["local", ["mixed"]], ["external", ["mixed"]]]);
+    const consentless = profileView({ cells: { name: "new", model: "@choices", modelChoices: ["local"] } }, 1, [], {}, []);
+    expect(consentless.role).toEqual({ choices: ["local"], shared: false, mode: "auto" });
+  });
+
   it("never deletes saved instructions when the box is cleared, and switching to a file clears them explicitly", () => {
     const row = { handle: stored[0]!.handle, cells: {} };
     expect(changeCell(changeCell(row, stored, "prompt", "New text."), stored, "prompt", null)).toEqual(row);

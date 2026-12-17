@@ -861,3 +861,211 @@ it("keeps a profile's explicit Antigravity CLI constraints while editing, and Re
   expect(getComputedStyle(row).boxShadow).toMatch(/inset/u);
   expect(getComputedStyle(row).outlineStyle).toBe("solid");
 });
+
+// ---- Roles with several model choices (`model: "@choices"`): native and Antigravity CLI in one subset ----
+const roleModels = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow,
+  { handle: handle(93), cells: { name: "sprint", model: "morgan:fast-mini" } },
+  { handle: handle(94), cells: { name: "example", model: "@antigravity-cli", antigravityModel: "example-model-1" } }]);
+const roleProfiles = v([
+  { handle: handle(40), cells: { name: "mixed-reviewer", description: "Reviews a fictional change natively or in Antigravity CLI.", prompt: { bytes: 700, digest: "d".repeat(12) },
+    model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint", shareWithAntigravity: true, antigravityMode: "read-only", effort: "high",
+    allowedTools: ["Read", "Grep"], maxTurns: 12 } },
+  { handle: handle(43), cells: { name: "external-only", description: "Reads fictional notes in Antigravity CLI.", prompt: { bytes: 400, digest: "d".repeat(12) },
+    model: "@choices", modelChoices: ["hydrogen", "example"], defaultModel: "hydrogen", shareWithAntigravity: true, effort: "low" } },
+  { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: { bytes: 600, digest: "d".repeat(12) }, model: "sprint" } }]);
+const roleFixture = (extra: Record<string, unknown> = {}) => async (group: Parameters<typeof fixture>[0]) => fixture(group, background(), { "subagents.definitions": roleProfiles,
+  "subagents.models": roleModels, "subagents.definitions.defaults.disallowedTools": { state: "unset" }, "subagents.definitions.defaults.model": { state: "unset" }, ...extra });
+const picked = (dialog: HTMLElement) => [...within(dialog).getByRole("group", { name: "Models" }).querySelectorAll<HTMLInputElement>("input")]
+  .map((box) => [box.closest("label")!.querySelector(".sa-pick-text")!.textContent, box.checked, box.closest("label")!.querySelector(".sa-pick-source") !== null]);
+const definitionCells = (seen: ReturnType<typeof reviewing>, at: string) => seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows.find((row) => row.handle === at)!.cells;
+
+it.each([[1440, 1700], [390, 2000]] as const)("edits a role's native and Antigravity CLI model choices, default, effort, consent and both permission sets at %ipx", async (width, height) => {
+  mock(roleFixture());
+  await open(width, height);
+  // The list says what a role is: how many models, where they run, its external mode and native tools.
+  const row = screen.getByRole("button", { name: /^mixed-reviewer/u });
+  expect(row).toHaveTextContent("2 models · sprint");
+  expect(row).toHaveTextContent("Native + Antigravity CLI");
+  expect(row).toHaveTextContent("Read only");
+  await shot("roles-list", width);
+  await userEvent.click(row);
+  const dialog = await screen.findByRole("dialog", { name: "mixed-reviewer" });
+  expect(within(dialog).getByRole("combobox", { name: "Model" })).toHaveValue("choices");
+  // One subset of both sources, the external ones marked quietly; nothing implied for choices it doesn't list.
+  expect(picked(dialog).map(([, checked, external]) => [checked, external])).toEqual([[false, false], [true, true], [true, false], [false, true]]);
+  expect(picked(dialog)[1]![0]).toBe("Gemini 4 Hydrogen · hydrogengemini-4-hydrogen");
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  // Default model above its effort; a native default offers every effort.
+  const order = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(order(within(dialog).getByRole("combobox", { name: "Default model" }), within(dialog).getByRole("combobox", { name: "Effort" }))).toBe(true);
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("high");
+  expect([...within(dialog).getByRole("combobox", { name: "Effort" }).querySelectorAll("option")].map((option) => option.value)).toContain("minimal");
+  // Explicit consent, and two separate permission panels.
+  expect(within(dialog).getByRole("checkbox", { name: /Share this role’s work with Google’s Antigravity CLI/u })).toBeChecked();
+  expect(within(dialog).getByRole("heading", { name: "Antigravity CLI turns" })).toBeVisible();
+  expect(within(dialog).getByRole("heading", { name: "Native turns: tools" })).toBeVisible();
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  expect(within(dialog).getByText(/Needs all six deny rules/u)).toBeVisible();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(12);
+  expect(dialog).not.toHaveTextContent(/agy models/u);
+  within(dialog).getByRole("group", { name: "Models" }).scrollIntoView({ block: "start" });
+  await shot("roles-profile", width);
+  await commands.emulateColorScheme("dark");
+  await shot("roles-profile-dark", width);
+  await commands.emulateColorScheme("light");
+  within(dialog).getByRole("heading", { name: "Antigravity CLI turns" }).scrollIntoView({ block: "start" });
+  await shot("roles-permissions", width);
+  await commands.emulateColorScheme("dark");
+  await shot("roles-permissions-dark", width);
+  await commands.emulateColorScheme("light");
+  // Default to the external model: effort narrows to what it supports and the saved one still fits.
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Default model" }), { target: { value: "hydrogen" } });
+  expect([...within(dialog).getByRole("combobox", { name: "Effort" }).querySelectorAll("option")].map((option) => option.value)).toEqual(["", "low", "medium", "high", "xhigh"]);
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).not.toHaveAttribute("aria-invalid");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change");
+});
+
+it("sets aside what a source can't use when a role drops it, and never restores sharing consent by itself", async () => {
+  mock(roleFixture());
+  const seen = reviewing();
+  await open(1440, 1500);
+  await userEvent.click(screen.getByRole("button", { name: /^mixed-reviewer/u }));
+  const dialog = await screen.findByRole("dialog", { name: "mixed-reviewer" });
+  const box = (name: RegExp) => within(within(dialog).getByRole("group", { name: "Models" })).getByRole("checkbox", { name });
+  // Without a native model: native tools and turns go (set aside), and the sole external model is its implicit default.
+  await userEvent.click(box(/^sprint/u));
+  expect(within(dialog).queryByRole("heading", { name: /Native turns/u })).toBeNull();
+  expect(within(dialog).queryByLabelText("Model turns")).toBeNull();
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveDisplayValue("Its only model · hydrogen");
+  // The last model can't be unticked: a role never runs "no model".
+  expect(box(/Gemini 4 Hydrogen/u)).toBeDisabled();
+  // Back with a native model: its tools and turns come back exactly.
+  await userEvent.click(box(/^sprint/u));
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(12);
+  // Without an external model: consent and mode go; with one again, the mode returns but consent must be given again.
+  await userEvent.click(box(/Gemini 4 Hydrogen/u));
+  expect(within(dialog).queryByRole("checkbox", { name: /Share this role’s work/u })).toBeNull();
+  expect(within(dialog).queryByRole("heading", { name: "Antigravity CLI turns" })).toBeNull();
+  await userEvent.click(box(/^example/u));
+  const consent = within(dialog).getByRole("checkbox", { name: /Share this role’s work/u });
+  expect(consent).not.toBeChecked();
+  expect(consent).toHaveAttribute("aria-invalid", "true");
+  expect(within(dialog).getByText(/Required while it may use an Antigravity CLI model/u)).toBeVisible();
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  // Two models and the default was sprint all along: still sprint.
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  expect(definitionCells(seen, handle(40))).toEqual({ modelChoices: ["sprint", "example"], shareWithAntigravity: null });
+});
+
+it("turns a native profile into a role deliberately: its model first, a second keeps it as default, and sharing waits for consent", async () => {
+  mock(roleFixture());
+  const seen = reviewing();
+  await open(1440, 1500);
+  await userEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+  const dialog = await screen.findByRole("dialog", { name: "reviewer" });
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "choices" } });
+  expect(picked(dialog).filter(([, checked]) => checked)).toHaveLength(1);
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveDisplayValue("Its only model · sprint");
+  expect(within(dialog).queryByRole("checkbox", { name: /Share this role’s work/u })).toBeNull();
+  await userEvent.click(within(within(dialog).getByRole("group", { name: "Models" })).getByRole("checkbox", { name: /Gemini 4 Hydrogen/u }));
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  expect(within(dialog).getByRole("checkbox", { name: /Share this role’s work/u })).not.toBeChecked();
+  // Auto is the external default, with its honest limits.
+  expect(within(dialog).getByRole("radio", { name: "Auto" })).toBeChecked();
+  expect(within(dialog).getByText(/can approve commands and work outside the working folder/u)).toBeVisible();
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Share this role’s work/u }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  await waitFor(() => expect(seen.intent).toBeDefined());
+  expect(definitionCells(seen, handle(41))).toEqual({ model: "@choices", modelChoices: ["sprint", "hydrogen"], defaultModel: "sprint", shareWithAntigravity: true });
+});
+
+it("leaves a role exactly as saved when only opened, flags a listed name that isn't a saved choice, and keeps used choices in their source", async () => {
+  const unknown = v([...(roleProfiles.state === "value" ? roleProfiles.value as readonly { handle: string; cells: Record<string, unknown> }[] : []),
+    { handle: handle(44), cells: { name: "stale-role", description: "Lists a fictional choice that was removed.", prompt: { bytes: 300, digest: "d".repeat(12) }, model: "@choices", modelChoices: ["sprint", "gone"], defaultModel: "sprint" } }]);
+  mock(roleFixture({ "subagents.definitions": unknown }));
+  await open(1440, 1500);
+  for (const name of ["mixed-reviewer", "external-only"]) {
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+    const dialog = await screen.findByRole("dialog", { name });
+    if (name === "external-only") {
+      // External only: no native panels, and effort follows its external default.
+      expect(within(dialog).queryByRole("heading", { name: /Tools$|Native turns/u })).toBeNull();
+      expect(within(dialog).queryByLabelText("Model turns")).toBeNull();
+      expect([...within(dialog).getByRole("combobox", { name: "Effort" }).querySelectorAll("option")].map((option) => option.value)).toEqual(["", "low", "medium", "high", "xhigh"]);
+    }
+    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  }
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /^stale-role/u }));
+  const stale = await screen.findByRole("dialog", { name: "stale-role" });
+  expect(within(stale).getByRole("alert")).toHaveTextContent("gone isn’t a saved model choice");
+  await userEvent.click(within(stale).getByRole("button", { name: "Done" }));
+  // Choices a role lists are in use: they can't be removed and keep their source.
+  const { section } = modelChoices();
+  expect(section.getByRole("button", { name: "Remove hydrogen" })).toBeDisabled();
+  expect(section.getByRole("button", { name: "Remove example" })).toBeDisabled();
+  expect(section.getByRole("button", { name: "Remove fable" })).toBeEnabled();
+  await userEvent.click(section.getByRole("button", { name: "Model for sprint" }));
+  expect(sourceOption("Antigravity CLI")).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+});
+
+it("offers several model choices only when the agent negotiated them, and keeps forced-colour focus on the consent row", async () => {
+  mock(async (group) => { const { antigravity: _marker, ...earlier } = fixture(group, background(), { "subagents.models": roleModels }); return earlier; });
+  await open(1440, 1300);
+  await userEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+  let dialog = await screen.findByRole("dialog", { name: "reviewer" });
+  expect([...within(dialog).getByRole("combobox", { name: "Model" }).querySelectorAll("option")].map((option) => option.value)).not.toContain("choices");
+  cleanup();
+  mock(roleFixture());
+  await open(1440, 1300);
+  await userEvent.click(screen.getByRole("button", { name: /^mixed-reviewer/u }));
+  dialog = await screen.findByRole("dialog", { name: "mixed-reviewer" });
+  const consent = within(dialog).getByRole("checkbox", { name: /Share this role’s work/u });
+  consent.focus();
+  await userEvent.keyboard(" ");
+  expect(consent).not.toBeChecked();
+  await commands.emulateForcedColors("active");
+  expect(getComputedStyle(consent.closest("label")!).outlineStyle).toBe("solid");
+  await userEvent.keyboard(" ");
+  expect(consent).toBeChecked();
+});
+
+it.each([[1440, 1300], [390, 1500]] as const)("reviews a role's external sharing and model change with honest effects at %ipx", async (width, height) => {
+  mock(roleFixture());
+  let reviewed: ReturnType<typeof parseSettingsV2PreviewInput> | undefined;
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const input = parseSettingsV2PreviewInput(raw);
+    reviewed = input;
+    return { version: 2, process: input.process, revision: input.revision, kind: "ready", intent: "edit", expiresAt: new Date(Date.now() + 300_000).toISOString(), receipt: "a".repeat(64),
+      issues: [], warnings: [], basicIssues: [], basicChanges: [],
+      effects: [{ code: "antigravity-cli" }, { code: "delegation-model-changed" }],
+      changes: [{ field: "subagents.definitions", before: roleProfiles, after: roleProfiles }] };
+  });
+  await open(width, height);
+  await userEvent.click(screen.getByRole("button", { name: /^reviewer/u }));
+  const dialog = await screen.findByRole("dialog", { name: "reviewer" });
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Model" }), { target: { value: "choices" } });
+  await userEvent.click(within(within(dialog).getByRole("group", { name: "Models" })).getByRole("checkbox", { name: /Gemini 4 Hydrogen/u }));
+  await userEvent.click(within(dialog).getByRole("checkbox", { name: /Share this role’s work/u }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const review = await screen.findByRole("dialog", { name: /^Review/u });
+  expect(reviewed?.intent).toMatchObject({ kind: "edit", edits: [{ kind: "rows", field: "subagents.definitions" }] });
+  expect(within(review).getAllByText(/A subagent can run in Antigravity CLI/u).length).toBeGreaterThan(0);
+  expect(review).toHaveTextContent(/any handoff and the files in its working folder/u);
+  expect(review).toHaveTextContent(/must already be saved in your Antigravity settings, or runs are refused/u);
+  expect(review).toHaveTextContent(/another model on the same source can see a subagent’s earlier conversation/u);
+  expect(review).not.toHaveTextContent(/deny rules this agent sends/u);
+  await shot("roles-review", width);
+  await commands.emulateColorScheme("dark");
+  await shot("roles-review-dark", width);
+});

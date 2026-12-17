@@ -10,7 +10,7 @@ const AGY_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const agyKey = (model: string) => `agy:${model}`;
 
 export type ChoiceSource = "native" | "agy";
-/** The agent's own `agy models` listing: not asked yet, in flight, failed to reach, or its answer. */
+/** The agent's own Antigravity CLI model listing (over ACP, no prompt): not asked yet, in flight, failed to reach, or its answer. */
 export type AgyListing = SettingsV2AntigravityModels | "loading" | "error" | undefined;
 /** What a model choice runs: a native model reference, or an approved Antigravity CLI model. */
 export type ChoiceValue =
@@ -30,7 +30,7 @@ export const listedAgyModels = (listing: AgyListing): readonly AntigravityListed
 /**
  * One model choice's model, in the same picker as native settings models.
  * Native or Antigravity CLI is chosen inside it, like provider navigation;
- * agy models are listed only when someone chooses Antigravity CLI there or
+ * Antigravity CLI models are listed only when someone chooses Antigravity CLI there or
  * asks again, never when the page or the picker opens.
  */
 export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid, descriptionId, used, agy, sourceLocked, onNative, onAgy }: {
@@ -92,7 +92,7 @@ export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid
     : <p className="model-selector__change-hint" role={failed !== undefined ? "alert" : "status"}>
       {agy?.full !== undefined ? `${agy.full} ` : ""}
       {loading ? "Listing models from agy… " : failed !== undefined ? `Models couldn’t be listed: ${failed}. ` : typeof agy?.listing === "object" ? `agy listed ${listed.length === 1 ? "1 model" : `${listed.length} models`}. `
-        : agy?.list !== undefined ? "Not listed yet: the agent runs its own agy models under its sandbox, only when you ask. " : ""}
+        : agy?.list !== undefined ? "Not listed yet. Only when you ask, the agent opens Antigravity CLI over ACP with telemetry off, reads its model IDs without sending a prompt, and closes it. " : ""}
       Type an exact ID to use it as written.{refresh !== null && <> {refresh}</>}
     </p>;
   const sources = agy === undefined && value.source !== "agy" ? undefined : {
@@ -103,7 +103,7 @@ export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid
     onChange: (next: string) => {
       const source = next === "agy" ? "agy" : "native";
       setTab(source);
-      // Choosing Antigravity CLI here is the deliberate act that lists agy models, once until asked again.
+      // Choosing Antigravity CLI here is the deliberate act that lists its models, once until asked again.
       if (source === "agy" && agy?.listing === undefined) agy?.list?.();
     },
   };

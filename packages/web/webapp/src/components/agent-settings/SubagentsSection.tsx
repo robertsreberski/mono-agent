@@ -15,7 +15,7 @@ import { Checkbox, Duration, More, Select, Text, Tokens, expandedIssueContent, e
 import type { useManagedSettingsOwner } from "./ManagedSettingsStatus";
 import { SubagentProfileSheet } from "./SubagentProfileSheet";
 import {
-  ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
+  ANTIGRAVITY_MAX_CHOICES, ANTIGRAVITY_MODE_LABEL, ANTIGRAVITY_ROUTE, DEFAULT_FIELDS, SETUP_RUN_CHOICES, SUBAGENT_DEFAULTS, antigravityChoiceName, antigravityEffortCells, antigravityRowEfforts, availability, changeCell, isAntigravityChoice, type RoleChoice, capacity, choiceUsage, humanDuration, matchesSearch, neverForInline, neverForProfiles, ownedBySubagents, planSetup,
   profileRows, profileView, reader, rowsEdit, sharedDefaults, shortDuration, strings, type Availability, type Capacity, type FeatureState, type ProfileView, type Reader, type SetupPlan,
 } from "./subagents-model";
 import type { AgentSettingsEditor } from "./use-agent-settings-editor";
@@ -100,6 +100,11 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const cliChoices = choices.filter(({ cells }) => isAntigravityChoice(cells) && typeof cells.name === "string" && typeof cells.antigravityModel === "string")
     .map(({ cells }) => ({ name: String(cells.name), id: String(cells.antigravityModel), ...(typeof cells.label === "string" ? { label: cells.label } : {}),
       ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }) }));
+  // Every named choice a role may list, in the list's order; a role never lists a bare reference or an unnamed row.
+  const roleChoices: RoleChoice[] = choices.flatMap(({ cells }): RoleChoice[] => typeof cells.name !== "string" ? []
+    : isAntigravityChoice(cells) ? typeof cells.antigravityModel === "string" ? [{ name: cells.name, source: "agy" as const, id: cells.antigravityModel,
+      ...(typeof cells.label === "string" ? { label: cells.label } : {}), ...(antigravityRowEfforts(cells) === undefined ? {} : { efforts: antigravityRowEfforts(cells)! }) }] : []
+    : typeof cells.model === "string" ? [{ name: cells.name, source: "native" as const, id: cells.model }] : []);
   // Profiles running their only Antigravity CLI model without naming it: approving a second one offers to keep it as theirs.
   const implicitProfiles = profiles.flatMap((profile, i) => profile.cells.model === ANTIGRAVITY_ROUTE && typeof profile.cells.antigravityModel !== "string"
     && !Array.isArray(profile.cells.antigravityChoices) && typeof profile.cells.antigravityDefault !== "string" && profile.name !== "" ? [i] : []);
@@ -130,7 +135,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       {!profilesReadable ? <p className="settings-notice">{definitions?.saved.state === "oversized" ? `${definitions.saved.count} saved profiles exceed what the console edits.` : "The saved profiles can’t be shown safely here."} They stay intact, and shared settings, model choices and activation are locked with them. Run <code>mono-agent validate</code>, then edit them in the agent folder.</p>
         : profiles.length === 0 && removed.length === 0 ? <div className="sa-empty"><strong>No profiles yet.</strong><p className="settings-row-note">{available.inline === "on" ? `${label} can still start inline subagents it describes itself. ` : ""}A profile gives a subagent a name, instructions, a model and tools you choose.</p></div>
         : <ul className="sa-profile-list" aria-label="Profiles">
-          {visible.map((profile) => <li key={profile.key}><ProfileRow profile={profile} catalog={catalog} label={label} onOpen={() => setOpen(profile.key)} /></li>)}
+          {visible.map((profile) => <li key={profile.key}><ProfileRow profile={profile} catalog={catalog} label={label} roleChoices={roleChoices} onOpen={() => setOpen(profile.key)} /></li>)}
           {query && visible.length === 0 && <li className="settings-row-note sa-no-match">No profile matches “{query}”.</li>}
           {removed.map((row) => { const name = String(row.cells.name ?? "profile"); return <li key={row.handle} className="sa-removed"><s>{name}</s><span>Removed</span>
             <button type="button" className="settings-button" id={`${id}-${row.handle}-restore`} disabled={profilesLocked} onClick={() => {
@@ -168,7 +173,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
       knownTools={delegation.knownTools} servers={delegation.mcpServers.map(({ name }) => name)} names={profiles.filter((p) => p !== sheetProfile).map(({ name }) => name)}
       inherited={{ timeoutMs: typeof r.value("subagents.timeoutMs") === "number" ? r.value("subagents.timeoutMs") as number : SUBAGENT_DEFAULTS.timeoutMs,
         maxTurns: typeof r.value("subagents.maxTurns") === "number" ? r.value("subagents.maxTurns") as number : SUBAGENT_DEFAULTS.maxTurns }}
-      issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} cliChoices={cliChoices} {...(choicesUnreadable === undefined ? {} : { choicesUnreadable })}
+      issues={editor.expandedIssues.filter((issue) => issue.field === "subagents.definitions")} antigravityOffered={delegation.antigravity === true} cliChoices={cliChoices} roleChoices={roleChoices} {...(choicesUnreadable === undefined ? {} : { choicesUnreadable })}
       persist={persistProfiles} onClose={(message) => {
         const key = sheetProfile.key; setOpen(undefined); if (message) announce(message);
         requestAnimationFrame(() => (document.getElementById(`subagent-profile-${key}`) ?? document.querySelector<HTMLElement>(".sa-new"))?.focus());
@@ -176,7 +181,11 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   </div>;
 }
 
-function ProfileRow({ profile, catalog, label, onOpen }: { readonly profile: ProfileView; readonly catalog: SettingsCatalog; readonly label: string; readonly onOpen: () => void }) {
+function ProfileRow({ profile, catalog, label, roleChoices, onOpen }: { readonly profile: ProfileView; readonly catalog: SettingsCatalog; readonly label: string;
+  readonly roleChoices: readonly RoleChoice[]; readonly onOpen: () => void }) {
+  const role = profile.role;
+  const roleSources = role === undefined ? undefined : { native: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "native")),
+    agy: role.choices.some((name) => roleChoices.some((choice) => choice.name === name && choice.source === "agy")) };
   const model = profile.model.value;
   const instructions = profile.instructions;
   // Facts name only what this profile sets itself; shared values are the norm.
@@ -184,7 +193,12 @@ function ProfileRow({ profile, catalog, label, onOpen }: { readonly profile: Pro
     <span className="sa-profile-main"><span className="sa-profile-name">{profile.name || "New profile"}{profile.isNew ? <span className="settings-chip is-accent">New</span> : profile.dirty && <span className="settings-chip is-warning">Edited</span>}</span>
       <span className="sa-profile-desc">{profile.description || "No description yet"}</span></span>
     <span className="sa-profile-facts">
-      {profile.antigravity ? <>
+      {role && roleSources ? <>
+        <span className="sa-fact is-own" title={`Picks among ${role.choices.join(", ")}`}><Icon name="agent" size={12} />{plural(role.choices.length, "model")}{role.default ? ` · ${role.default}` : role.choices.length === 1 ? ` · ${role.choices[0]}` : ""}</span>
+        <span className="sa-fact" title="Where its turns run">{roleSources.native && roleSources.agy ? "Native + Antigravity CLI" : roleSources.agy ? "Antigravity CLI" : "Native"}</span>
+        {roleSources.agy && <span className={`sa-fact${role.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[role.mode] ?? role.mode}{role.shared ? "" : " · not shared"}</span>}
+        {roleSources.native && <span className={`sa-fact${profile.tools.source === "own" ? " is-own" : ""}`} title="Native tools"><Icon name="settings" size={12} />{plural(profile.tools.usable, "tool")}{profile.tools.source === "read-only" ? " · read-only" : ""}</span>}
+      </> : profile.antigravity ? <>
         <span className="sa-fact is-own" title="Runs in Antigravity CLI"><Icon name="agent" size={12} />Antigravity CLI{profile.antigravity.model ? ` · ${profile.antigravity.model}`
           : profile.antigravity.choices ? ` · ${plural(profile.antigravity.choices.length, "model")}` : profile.antigravity.default ? ` · ${profile.antigravity.default}` : " · approved models"}</span>
         <span className={`sa-fact${profile.antigravity.mode === "skip-permissions" ? " is-danger" : ""}`} title="Antigravity mode">{ANTIGRAVITY_MODE_LABEL[profile.antigravity.mode] ?? profile.antigravity.mode} · own tools</span>
@@ -453,7 +467,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
   readonly rows: readonly ChoiceRow[]; readonly usage: ReadonlyMap<string, readonly string[]>; readonly locked: boolean; readonly reason: string | undefined;
   /** The agent offers Antigravity CLI models to this console. */
   readonly antigravityOffered?: boolean;
-  /** Explicit listing: the agent runs its own `agy models`. Never called on load or when a picker opens. */
+  /** Explicit listing: the agent reads its Antigravity CLI model IDs over ACP, without a prompt. Never called on load or when a picker opens. */
   readonly discover?: () => Promise<SettingsV2AntigravityModels>;
   readonly mobile: boolean;
   /** Names a choice can't take: profiles and reserved routes. */
@@ -513,7 +527,7 @@ function ModelChoices({ editor, catalog, label, rows, usage, locked, reason, ant
   const names = rows.flatMap(({ cells }) => typeof cells.name === "string" ? [cells.name] : []);
   return <div className="sa-models" id="subagent-setting-subagents.models">
     {reason && <p className="settings-notice">{reason}</p>}
-    <p className="settings-row-note">Short names for the models subagents may use, native or in Antigravity CLI. {label} is offered choices by name; the order here is only the file’s order. A built-in profile uses only native choices and an Antigravity CLI profile only Antigravity CLI ones; each profile sets its own default model and effort.</p>
+    <p className="settings-row-note">Short names for the models subagents may use, native or in Antigravity CLI. {label} is offered choices by name; the order here is only the file’s order. A built-in profile uses only native choices, an Antigravity CLI profile only Antigravity CLI ones, and a role with several model choices exactly the ones it lists; each profile sets its own default model and effort.</p>
     <ol className="sa-model-list">{rows.map((row, index) => {
       const name = String(row.cells.name ?? "");
       const users = usage.get(name) ?? [];
@@ -618,7 +632,7 @@ function AddModelChoice({ catalog, mobile, label, names, usedNative, agy, implic
                 {...(agy === undefined ? {} : { agy })}
                 onNative={(model) => { setEfforts(undefined); pick({ source: "native", model }, model); }}
                 onAgy={(model) => { setEfforts(model.efforts); pick({ source: "agy", id: model.model, ...(model.label === undefined ? {} : { label: model.label }) }, model.model); }} />
-              <p id={`${id}-model-note`} className="settings-row-note">{!picked ? `Choose Native or Antigravity CLI inside the picker${agy === undefined ? "" : "; agy models are listed only when you choose Antigravity CLI there"}.`
+              <p id={`${id}-model-note`} className="settings-row-note">{!picked ? `Choose Native or Antigravity CLI inside the picker${agy === undefined ? "" : "; Antigravity CLI models are listed only when you choose it there"}.`
                 : value.source === "agy" ? `Runs in Antigravity CLI${value.label !== undefined ? ` as ${value.id}` : ""}. Only Antigravity CLI profiles can use it.`
                 : `A native model. Only built-in profiles can use it.`}</p></div></div>
             <div className="sa-sheet-field"><label htmlFor={`${id}-alias`}>Alias</label><div>

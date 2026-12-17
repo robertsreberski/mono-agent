@@ -491,16 +491,6 @@ function revokeAgentAccess(threadId: string, body:
   ));
 }
 
-// Do not let a console editor that only knows the disjoint forms reinterpret
-// an explicit role as a built-in one. Lift this wire lock with the role editor.
-function parseEditableSettings(raw: unknown) {
-  const view = parseSettingsV2Snapshot(raw);
-  const saved = view.fields.find((field) => field.id === "subagents.definitions")?.saved;
-  if (saved?.state !== "value" || !Array.isArray(saved.value) || !saved.value.some((row) => row?.cells?.model === "@choices")) return view;
-  return { ...view, fields: view.fields.map((field) => ["subagents.models", "subagents.definitions"].includes(field.id)
-    ? { id: field.id, saved: { state: "invalid" as const }, unavailable: { code: "opaque-value" as const } } : field) };
-}
-
 export const api = {
   async exportPdf(threadId: string, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
     const response = await fetch(`/api/v1/threads/${encodeURIComponent(threadId)}/export/pdf`, {
@@ -1028,7 +1018,7 @@ export const api = {
   agentSettings: (sourceId: string, signal?: AbortSignal) => request<unknown>(`/api/v1/agents/${encodeURIComponent(sourceId)}/agent-settings`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }).then(parseAgentSettingsSnapshot),
   previewAgentSettings: (sourceId: string, input: AgentSettingsPreviewInput): Promise<AgentSettingsPreview> => request<unknown>(`/api/v1/agents/${encodeURIComponent(sourceId)}/agent-settings/preview`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, method: "POST", body: JSON.stringify(input), cache: "no-store" }).then(parseAgentSettingsPreview),
   detectLocalProviders: (source: string, signal?: AbortSignal) => request<import("../../src/contracts.js").LocalProviderDetection>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/local-providers`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin }, signal, cache: "no-store" }),
-  agentSettingsV2: (source: string, group: SettingsV2Group, signal?: AbortSignal) => request<unknown>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/v2/${group}`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin, [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1", [SETTINGS_V2_CRON_HEADER]: SETTINGS_V2_CRON_HEADER_VALUE, [SETTINGS_V2_ENDPOINTS_HEADER]: SETTINGS_V2_ENDPOINTS_HEADER_VALUE, [SETTINGS_V2_TRIGGER_FOLDERS_HEADER]: "1", [SETTINGS_V2_HELPERS_HEADER]: "1", [SETTINGS_V2_ANTIGRAVITY_HEADER]: SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE }, signal, cache: "no-store" }).then(parseEditableSettings),
+  agentSettingsV2: (source: string, group: SettingsV2Group, signal?: AbortSignal) => request<unknown>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/v2/${group}`, { headers: { "X-Mono-Agent-Web-Origin": window.location.origin, [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1", [SETTINGS_V2_CRON_HEADER]: SETTINGS_V2_CRON_HEADER_VALUE, [SETTINGS_V2_ENDPOINTS_HEADER]: SETTINGS_V2_ENDPOINTS_HEADER_VALUE, [SETTINGS_V2_TRIGGER_FOLDERS_HEADER]: "1", [SETTINGS_V2_HELPERS_HEADER]: "1", [SETTINGS_V2_ANTIGRAVITY_HEADER]: SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE }, signal, cache: "no-store" }).then(parseSettingsV2Snapshot),
   /** Explicit operator action: the agent lists its own models over protected ACP. Never called on page load. */
   antigravityModelsV2: (source: string, process: { readonly pid: number; readonly startedAt: string }) => request<unknown>(`/api/v1/agents/${encodeURIComponent(source)}/agent-settings/v2/antigravity-models`,
     { headers: { "X-Mono-Agent-Web-Origin": window.location.origin, [SETTINGS_V2_ANTIGRAVITY_HEADER]: SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE }, method: "POST", body: JSON.stringify({ version: 2, process }), cache: "no-store" }).then(parseSettingsV2AntigravityModels),

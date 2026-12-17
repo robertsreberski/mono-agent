@@ -23,6 +23,18 @@ export const ANTIGRAVITY_EFFORTS = ["none", "low", "medium", "high", "xhigh", "m
 /** Antigravity CLI modes, from least to most permissive; auto is the default and skip-permissions is high risk. */
 export const ANTIGRAVITY_MODES = [["read-only", "Read only"], ["accept-edits", "Accept edits"], ["auto", "Auto"], ["skip-permissions", "Skip permissions"]] as const;
 export const ANTIGRAVITY_MODE_LABEL: Readonly<Record<string, string>> = Object.fromEntries(ANTIGRAVITY_MODES);
+/** The profile `model` value for a role choosing among its listed saved model choices, native or Antigravity CLI (mirrors @mono-agent/config). */
+export const CHOICES_ROUTE = "@choices";
+/** A saved, named model choice a role may list: where it runs and what it runs. */
+export interface RoleChoice {
+  readonly name: string;
+  readonly source: "native" | "agy";
+  /** The native model reference, or the exact Antigravity CLI model ID. */
+  readonly id: string;
+  readonly label?: string;
+  /** For an Antigravity CLI model listed at several efforts: each effort's exact ID. */
+  readonly efforts?: Readonly<Record<string, string>>;
+}
 /** A model choice row that is an approved Antigravity CLI model. */
 export const isAntigravityChoice = (cells: Readonly<Record<string, unknown>>) => cells.model === ANTIGRAVITY_ROUTE;
 /** The efforts an Antigravity choice row lists (`effort=exact-id` cells), lowest first; undefined for an exact ID. */
@@ -247,6 +259,8 @@ export interface ProfileView {
   readonly model: { readonly value?: string; readonly source: ValueSource; readonly choice?: string };
   /** Present when the profile runs in the official Antigravity CLI. */
   readonly antigravity?: { readonly model?: string; readonly mode: string; readonly choices?: readonly string[]; readonly default?: string };
+  /** Present when the profile is a role choosing among its own listed model choices (`model: "@choices"`). */
+  readonly role?: { readonly choices: readonly string[]; readonly default?: string; readonly shared: boolean; readonly mode: string };
   readonly effort: { readonly value?: string; readonly source: ValueSource };
   readonly tools: {
     /** What the profile grants before blocks: its own list, the shared one, or the read-only set. */
@@ -332,7 +346,10 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
     name: isString(cells.name) ? cells.name : "", description: isString(cells.description) ? cells.description : "",
     isNew: row.handle === undefined, dirty: row.handle === undefined || Object.keys(row.cells).length > 0, instructions,
     model: { source: model !== undefined ? "own" : shared.model !== undefined ? "shared" : "default", ...(modelValue === undefined ? {} : { value: modelValue }),
-      ...(modelValue !== undefined && modelValue !== ANTIGRAVITY_ROUTE && isChoice(modelValue) ? { choice: modelValue } : {}) },
+      ...(modelValue !== undefined && modelValue !== ANTIGRAVITY_ROUTE && modelValue !== CHOICES_ROUTE && isChoice(modelValue) ? { choice: modelValue } : {}) },
+    ...(model === CHOICES_ROUTE ? { role: { choices: isList(cells.modelChoices) ? cells.modelChoices.filter(isString) : [],
+      ...(typeof cells.defaultModel === "string" ? { default: cells.defaultModel } : {}), shared: cells.shareWithAntigravity === true,
+      mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto" } } : {}),
     ...(model === ANTIGRAVITY_ROUTE ? { antigravity: { ...(typeof cells.antigravityModel === "string" ? { model: cells.antigravityModel } : {}),
       mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto",
       ...(isList(cells.antigravityChoices) ? { choices: cells.antigravityChoices } : {}),
@@ -361,7 +378,13 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
   for (const profile of profiles) {
     const own = profile.cells.model;
     const by = profile.name || "New profile";
-    if (typeof own === "string" && own !== ANTIGRAVITY_ROUTE && isChoice(own)) add(own, by);
+    if (typeof own === "string" && own !== ANTIGRAVITY_ROUTE && own !== CHOICES_ROUTE && isChoice(own)) add(own, by);
+    // A role uses exactly the choices it lists; nothing else, and never choices added later.
+    if (own === CHOICES_ROUTE) {
+      for (const name of Array.isArray(profile.cells.modelChoices) ? profile.cells.modelChoices : []) if (typeof name === "string") add(name, by);
+      if (typeof profile.cells.defaultModel === "string") add(profile.cells.defaultModel, by);
+      continue;
+    }
     if (own !== ANTIGRAVITY_ROUTE) continue;
     if (typeof profile.cells.antigravityModel === "string") continue;
     const listed: readonly unknown[] = Array.isArray(profile.cells.antigravityChoices) ? profile.cells.antigravityChoices : cli;

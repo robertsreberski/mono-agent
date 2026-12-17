@@ -275,3 +275,23 @@
   .sa-pick-row:has(input:checked) .sa-pick-text > * { color: CanvasText; }
   .sa-pick-row:has(input:focus-visible) { outline: 2px solid CanvasText; }
 }
+
+/* A role's model choices: one list of both sources, each row naming where it runs quietly. */
+.sa-pick-alias { color: var(--text-muted); font-weight: 400; }
+.sa-pick-source { flex: none; display: inline-flex; align-items: center; gap: 3px; color: var(--text-muted); font-size: var(--settings-type-meta); font-weight: 600; white-space: nowrap; }
+.sa-pick-row > .sa-pick-source + .settings-chip { margin-inline-start: var(--settings-space-2); }
+.sa-pick-row > .sa-pick-source { margin-inline-start: auto; }
+.sa-pick[aria-invalid="true"] { border-color: var(--danger); }
+/* Sharing consent: a whole-row checkbox with its own focus state. */
+.sa-consent { display: flex; align-items: flex-start; gap: var(--settings-space-2); width: min(100%, var(--settings-field-width)); box-sizing: border-box; padding: 10px var(--settings-space-3);
+  border: 1px solid var(--line); border-radius: var(--settings-control-radius); background: var(--settings-card-fill); color: var(--text); font-size: var(--settings-type-body); line-height: 1.4; cursor: pointer; }
+.sa-consent > input { flex: none; margin-top: 2px; }
+.sa-consent:has(input:checked) { background: color-mix(in srgb, var(--accent-soft) 60%, var(--settings-card-fill)); }
+.sa-consent:has(input[aria-invalid="true"]) { border-color: var(--danger); }
+.sa-consent:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sa-consent:has(input:disabled) { cursor: not-allowed; opacity: 0.7; }
+@media (any-pointer: coarse), (hover: none) { .sa-consent { min-height: var(--settings-hit-height); } }
+@media (forced-colors: active) {
+  .sa-consent, .sa-pick[aria-invalid="true"] { border-color: CanvasText; }
+  .sa-consent:has(input:focus-visible) { outline: 2px solid CanvasText; }
+}
