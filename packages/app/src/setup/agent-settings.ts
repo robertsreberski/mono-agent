@@ -842,7 +842,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         return result;
       } finally { busy = false; }
     }),
-    // The operator's explicit refresh only: runs this agent's own trusted agy with the fixed argument `models`.
+    // The operator's picker requests a prompt-free ACP listing on demand or on manual refresh.
     // One listing at a time per agent: concurrent requests from any console share it.
     antigravityModels: async (raw: unknown) => {
       const request = parseSettingsV2AntigravityModelsInput(raw);

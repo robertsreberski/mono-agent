@@ -101,7 +101,9 @@ permissions as well as the external mode. A native model change can give a
 different provider the full retained transcript and tool context. Adding a
 CLI alias requires explicit consent to share the role instructions, task,
 handoff and working folder with Google. A source change starts a fresh
-session; sharing is not an approval prompt on every turn.
+session. Selecting an Antigravity model and confirming the change in Review
+authorizes sharing for the role, not just one turn. Disabling telemetry does
+not stop Google from processing the work.
 
 Routing a saved profile through Antigravity CLI (including `@antigravity-cli`), or
 widening its Antigravity mode (read only, then accept edits, then auto, then
@@ -111,10 +113,11 @@ receives the profile's instructions and tasks under your Google account.
 Choosing skip permissions is a separate, high-risk Review effect. Changing a
 profile's Antigravity models or its default, or the approved
 Antigravity models in Model choices is reviewed as a model change; a model a
-profile uses can't be removed or change source. Antigravity models are listed
-only when you choose Antigravity CLI or **List models from agy** inside a
-model picker: the agent opens and closes a telemetry-disabled ACP session
-without a prompt and shows the rows as untrusted suggestions. Nothing is
+profile uses can't be removed or change source. Opening a saved Antigravity choice or
+switching the model picker to **Antigravity** automatically lists models
+when needed. A listing can also be refreshed manually. The agent opens and
+closes a telemetry-disabled ACP session without a prompt. The picker can
+retry transient failures while open. Results are untrusted suggestions, not
 approved until you add a model and save. The `agy` executable and
 the folders its children may work in (`subagents.antigravity`) are never
 editable from the console, and no Undo or managed restore from any console

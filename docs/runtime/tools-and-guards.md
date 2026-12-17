@@ -600,16 +600,17 @@ profiles can share one model at different efforts. A profile can instead pin
 one exact `antigravityModel`; without either it runs Antigravity's own default
 model. The earlier `antigravityRates` key is refused: pricing is automatic. In
 Settings → Subagents → Model choices, a choice's model picker offers
-**Antigravity CLI** beside **Native**; choosing it there, or **List models
-from agy** in it, asks the agent to read the available model IDs from a fresh
-ACP session and close it, without a prompt, history listing or selector change.
+**Antigravity** beside **Native**. Switching to Antigravity or opening a
+saved Antigravity choice automatically requests a listing if the picker
+has no recent usable one. The agent reads model IDs in a fresh ACP session
+and closes it without a prompt, history listing or selector change.
 It runs with the same startup flags and settings checks (an empty private
 folder, at most 15 seconds and 64 KiB) inside the running agent's effective
 sandbox, including the protection it keeps for earlier background jobs; when
 that boundary is unavailable nothing runs. One listing runs at a time per
-agent and every console asking meanwhile shares it. It runs only on that
-explicit action, never when the page or file is read; the rows
-are untrusted display data, and nothing is approved until you add a model
+agent and every console asking meanwhile shares it. The picker can retry
+a transient failure while open. Loading the page or reading the file does
+not start a listing. Rows are untrusted; nothing is approved until you add a model
 and save through Review. A model a profile uses can't be removed.
 
 **Modes.** `antigravityMode` is the operator's alone and never chosen per
