@@ -993,6 +993,9 @@ export type TurnToolOptions = {
 };
 
 export type NativeDispatchSnapshot = {
+  /** Post-router effort and the prepared model's advertised choices. */
+  effort?: string;
+  supportedEfforts?: readonly string[];
   /**
    * Effective real-compaction output policy, captured after request extensions.
    */
@@ -1029,6 +1032,8 @@ export type NativeDispatchSnapshot = {
 };
 
 export type NativeDispatchBinding = {
+  /** Instance generations cannot open a prior epoch on creation or create on a resume miss. */
+  instanceSessionMode?: "create" | "resume";
   sessionId?: string;
   providerSessionId?: string;
   providerAttributionSessionId?: string;

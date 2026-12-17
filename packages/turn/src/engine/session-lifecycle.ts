@@ -206,8 +206,8 @@ export async function resolveSession(runState: NativeSessionState, {
   onRetainedSummaryFallback,
   waitSignal,
   keepAlive,
-  requireExisting,
-}: { requestedSessionId: string | null; providerSessionId: string; durableRepo: any; sessionTtlMs?: number; cwd?: string; access?: any; projection?: any; retainedSummaryAccess?: RetainedSummaryAccess; onRetainedSummaryFallback?: () => void; waitSignal?: AbortSignal; keepAlive?: boolean; requireExisting?: boolean; }): Promise<{
+  requireExisting, requireFresh,
+}: { requestedSessionId: string | null; providerSessionId: string; durableRepo: any; sessionTtlMs?: number; cwd?: string; access?: any; projection?: any; retainedSummaryAccess?: RetainedSummaryAccess; onRetainedSummaryFallback?: () => void; waitSignal?: AbortSignal; keepAlive?: boolean; requireExisting?: boolean; requireFresh?: boolean; }): Promise<{
     status: "ready";
 } | {
     status: "unavailable";
@@ -244,9 +244,10 @@ export async function resolveSession(runState: NativeSessionState, {
       }
     }
     const unreadable = () => unavailable(requestedSessionId, `Session ${requestedSessionId} catalogue could not be read; native evidence was preserved`, "native_journal_unreadable", "pi_session_unreadable");
+    if (requireFresh && (uncertain || owned || !durableRepo)) return unreadable();
     if (!entry) {
       if (busy) return unavailable(requestedSessionId, `Session ${requestedSessionId} is busy`, "session_busy", "pi_session_busy");
-      if (durableRepo && requireExisting) {
+      if (requireExisting) {
         if (uncertain) return unreadable();
         return unavailable(requestedSessionId, `Session ${requestedSessionId} is not live`, "session_not_found", "pi_session_not_found");
       }
@@ -276,6 +277,7 @@ export async function resolveSession(runState: NativeSessionState, {
       }
     }
     if (entry && !runState.createdOnMiss) {
+      if (requireFresh) return unavailable(requestedSessionId, "Fresh instance session already exists", "session_busy", "pi_session_busy");
       const claimed = entry.recoveryPending ? { ok: ((false) as const), reason: "busy" } : liveness.claim(requestedSessionId);
       if (!claimed.ok) {
         const missing = ((claimed) as {reason: string}).reason === "missing";

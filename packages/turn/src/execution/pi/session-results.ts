@@ -56,7 +56,8 @@ export async function resolveSession(state: import("./types.js").PiRunState, par
     },
     access: options.nativeSessionAuthority, projection: options.nativeSessionProjection, retainedSummaryAccess: options.retainedSummaryAccess,
     waitSignal: options.abortSignal instanceof AbortSignal ? options.abortSignal : undefined,
-    keepAlive: options.sessionKeepAlive, requireExisting: !!options.sessionTurn?.reconciliation && options.sessionTurn.baseRevision! > 0 } as Parameters<typeof storage.resolveSession>[1]);
+    keepAlive: options.sessionKeepAlive, requireFresh: options.instanceSessionMode === "create",
+    requireExisting: options.instanceSessionMode === "resume" || !!options.sessionTurn?.reconciliation && options.sessionTurn.baseRevision! > 0 } as Parameters<typeof storage.resolveSession>[1]);
   if (outcome.status === "ready") return { done: false };
   const { sessionId, message: errorMessage, failureKind, code: piErrorCode } = outcome.unavailable;
   return { done: true, result: sessionUnavailableResult({ ...params, sessionId, errorMessage, failureKind, piErrorCode }) };

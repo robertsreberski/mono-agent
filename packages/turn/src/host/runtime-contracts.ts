@@ -425,6 +425,8 @@ export interface DurableSessionSalvage {
 
 /** Actual resolved native request, never credentials/auth headers. */
 export interface RuntimeNativeDispatchSnapshot {
+  readonly effort?: string;
+  readonly supportedEfforts?: readonly string[];
   readonly compactionSummaryMaxTokens?: number;
   readonly model: { readonly provider: string; readonly id: string; readonly api: string; readonly contextWindow: number; readonly maxTokens: number };
   readonly provenance: { readonly provider: string; readonly api: string; readonly model: string; readonly account: string | null };
@@ -435,7 +437,7 @@ export interface RuntimeNativeDispatchSnapshot {
 
 /** Only session binding is supplied after preparation. Instructions, input,
  * root, model, policy and resolved tools cannot be replaced at run time. */
-export type RuntimeNativeDispatchBinding = Partial<Pick<RuntimeRunOptions, "sessionId" | "providerSessionId" | "providerAttributionSessionId"
+export type RuntimeNativeDispatchBinding = { readonly instanceSessionMode?: "create" | "resume" } & Partial<Pick<RuntimeRunOptions, "sessionId" | "providerSessionId" | "providerAttributionSessionId"
   | "sessionKeepAlive" | "sessionIdleTimeoutMs" | "sessionTurn" | "sessionRecovery" | "nativeSessionAuthority" | "nativeSessionProjection" | "retainedSummaryAccess">>;
 
 export interface RuntimeNativePreparedDispatch {
