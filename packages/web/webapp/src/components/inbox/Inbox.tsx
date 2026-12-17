@@ -1,29 +1,50 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useConsoleStore } from "../../console-store";
 import { inboxBadgeText, useInbox } from "../../inbox";
-import { NotificationsContext } from "../../notifications-context";
+import { NotificationsContext, type NotificationsValue } from "../../notifications-context";
 import type { InboxItem } from "../../types";
 import { Icon, type IconName } from "../Icon";
 import { relativeTime, shortDateTime } from "../time";
 
 /**
+ * Whether push notifications are on for this device right now: opted in,
+ * permission granted and no reconnect needed -- the state the Inbox footer
+ * reports as "on". A saved opt-in the browser blocks, an unsupported browser,
+ * a subscription that needs reconnecting and a tree without the notifications
+ * owner all read as not on.
+ */
+export const pushOnForThisDevice = (notifications: NotificationsValue | null): boolean =>
+  notifications !== null
+  && notifications.enabled
+  && notifications.permission === "granted"
+  && notifications.preference === "enabled";
+
+const PUSH_ON_DESCRIPTION = "Push notifications are on for this device";
+
+/**
  * The header bell. It always opens the Inbox: turning push on or off is an
  * explicit control inside it and in Settings, never a side effect of opening.
+ * While push is on for this device the bell wears the accent, and says so in
+ * words as a description, not as a pressed state.
  */
 export function InboxButton({ open, onOpen }: { readonly open: boolean; readonly onOpen: () => void }) {
   const { unreadCount, unreadMayBeMore } = useInbox();
+  const pushOn = pushOnForThisDevice(useContext(NotificationsContext));
+  const descriptionId = useId();
   const label = unreadCount === 0 ? "Inbox" : `Inbox, ${inboxBadgeText(unreadCount, unreadMayBeMore)} unread`;
   return (
     <button
       type="button"
-      className={`icon-button inbox-button${unreadCount > 0 ? " has-unread" : ""}`}
+      className={`icon-button inbox-button${unreadCount > 0 ? " has-unread" : ""}${pushOn ? " is-push-on" : ""}`}
       aria-label={label}
-      title={label}
+      aria-describedby={pushOn ? descriptionId : undefined}
+      title={pushOn ? `${label}\n${PUSH_ON_DESCRIPTION}` : label}
       aria-expanded={open}
       onClick={onOpen}
     >
       <Icon name="bell" size={17} />
       {unreadCount > 0 && <span className="inbox-badge" aria-hidden="true">{inboxBadgeText(unreadCount, unreadMayBeMore)}</span>}
+      {pushOn && <span id={descriptionId} hidden>{PUSH_ON_DESCRIPTION}</span>}
     </button>
   );
 }

@@ -33,7 +33,9 @@ vi.mock("./api", async (importOriginal) => ({
 }));
 
 import { api } from "./api";
-import { NotificationsProvider } from "./notifications";
+import { NOTIFICATIONS_STORAGE_KEY, NotificationsProvider } from "./notifications";
+import { NotificationsContext, type NotificationsValue } from "./notifications-context";
+import { InboxButton } from "./components/inbox/Inbox";
 import { App } from "./App";
 
 /** Opt-in evidence: VITE_INBOX_SHOTS=<absolute dir>. Ordinary runs assert the same DOM. */
@@ -472,4 +474,158 @@ describe("Inbox on a phone", () => {
     expect(window.history.state?.monoAgentInbox).not.toBe(true);
     expect(screen.getByRole("button", { name: "Inbox, 5 unread" })).toBeVisible();
   });
+});
+
+/**
+ * Push on for this device, through the real notifications owner: a saved
+ * opt-in with granted permission in a browser without background push, which
+ * the owner keeps as on without a subscription round trip.
+ */
+const PUSH_ON_DESCRIPTION = "Push notifications are on for this device";
+const withoutBackgroundPush = (): (() => void) => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, "PushManager");
+  delete (window as { PushManager?: unknown }).PushManager;
+  return () => { if (descriptor !== undefined) Object.defineProperty(window, "PushManager", descriptor); };
+};
+const pushOnDevice = (): void => {
+  localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
+  vi.spyOn(Notification, "permission", "get").mockReturnValue("granted");
+};
+const styleOf = (element: Element) => getComputedStyle(element);
+const headerControl = (name: string | RegExp) => within(document.querySelector<HTMLElement>(".dashboard-header-actions")!)
+  .getByRole("button", { name });
+const expectLitBell = (bell: HTMLElement): void => {
+  expect(bell).toHaveClass("is-push-on");
+  expect(bell).toHaveAccessibleDescription(PUSH_ON_DESCRIPTION);
+  expect(bell.title).toContain(PUSH_ON_DESCRIPTION);
+  // A state of the device, not a toggle on the bell.
+  expect(bell).not.toHaveAttribute("aria-pressed");
+  const settings = headerControl("Settings");
+  const create = headerControl("New conversation");
+  // The familiar accent glyph on the soft accent surface...
+  expect(styleOf(bell).color).toBe(styleOf(create).color);
+  expect(styleOf(bell).backgroundColor).toBe(styleOf(create).backgroundColor);
+  expect(styleOf(bell).backgroundColor).not.toBe(styleOf(settings).backgroundColor);
+  // ...ringed, unlike New's flat action, and the same hit area as its neighbours.
+  expect(styleOf(bell).boxShadow).toContain("inset");
+  expect(styleOf(create).boxShadow).toBe("none");
+  expect(bell.getBoundingClientRect().width).toBe(settings.getBoundingClientRect().width);
+  expect(bell.getBoundingClientRect().height).toBe(settings.getBoundingClientRect().height);
+  const badge = bell.querySelector(".inbox-badge");
+  if (badge !== null) expect(styleOf(badge).backgroundColor).not.toBe(styleOf(bell).backgroundColor);
+};
+const expectPlainBell = (bell: HTMLElement): void => {
+  expect(bell).not.toHaveClass("is-push-on");
+  expect(bell).not.toHaveAttribute("aria-describedby");
+  expect(bell.title).not.toContain(PUSH_ON_DESCRIPTION);
+  expect(styleOf(bell).backgroundColor).toBe(styleOf(headerControl("Settings")).backgroundColor);
+};
+
+describe("Inbox bell while push is on for this device", () => {
+  let restorePush: () => void = () => undefined;
+  // Colour checks read the resting bell: no pointer left over from a previous click.
+  beforeEach(async () => { await commands.parkPointer(); });
+  afterEach(() => { restorePush(); restorePush = () => undefined; });
+
+  // The phone's Dashboard has no conversation on screen behind it, so one more row is unread there.
+  for (const [surface, width, height, unread] of [["desktop", 1440, 900, 5], ["phone", 390, 844, 6]] as const) {
+    it(`wears the accent on the ${surface} with and without unread, and still only opens the Inbox`, async () => {
+      await page.viewport(width, height);
+      seedDevice();
+      restorePush = withoutBackgroundPush();
+      pushOnDevice();
+      const permission = vi.spyOn(Notification, "requestPermission");
+      renderApp();
+      const bell = await screen.findByRole("button", { name: `Inbox, ${unread} unread` });
+      expect(bell).toHaveAttribute("aria-expanded", "false");
+      expectLitBell(bell);
+      await capture(`inbox-bell-on-${surface}-unread`);
+
+      // Hover still answers, in the accent's own darker step.
+      const rest = { color: styleOf(bell).color, background: styleOf(bell).backgroundColor };
+      await userEvent.hover(bell);
+      await waitFor(() => expect(styleOf(bell).backgroundColor).not.toBe(rest.background));
+      expect(styleOf(bell).color).not.toBe(rest.color);
+      await userEvent.unhover(bell);
+
+      await userEvent.click(bell);
+      expect(await screen.findByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
+      expect(permission).not.toHaveBeenCalled();
+      expect(screen.getByText("Push is on for this device")).toBeVisible();
+      expect(localStorage.getItem(NOTIFICATIONS_STORAGE_KEY)).toBe("1");
+      await userEvent.click(screen.getByRole("button", { name: "Mark all read" }));
+      await userEvent.click(screen.getByRole("button", { name: "Close Inbox" }));
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Inbox", level: 1 })).toBeNull());
+
+      // Caught up, the bell keeps the accent and drops only the count.
+      const caughtUp = await screen.findByRole("button", { name: "Inbox" });
+      expect(caughtUp.querySelector(".inbox-badge")).toBeNull();
+      expectLitBell(caughtUp);
+      await capture(`inbox-bell-on-${surface}-caught-up`);
+    });
+  }
+
+  it("stays plain when a saved opt-in is blocked by the browser", async () => {
+    await page.viewport(1440, 900);
+    seedDevice();
+    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, "1");
+    vi.spyOn(Notification, "permission", "get").mockReturnValue("denied");
+    renderApp();
+    const bell = await screen.findByRole("button", { name: "Inbox, 5 unread" });
+    expectPlainBell(bell);
+    await userEvent.click(bell);
+    expect(await screen.findByText("Push is blocked for this site")).toBeVisible();
+  });
+
+  it("drops the accent once background push needs reconnecting", async () => {
+    await page.viewport(1440, 900);
+    seedDevice();
+    pushOnDevice();
+    renderApp();
+    const bell = await screen.findByRole("button", { name: "Inbox, 5 unread" });
+    // No service worker answers in this runner, so the owner reports degraded.
+    await waitFor(() => expectPlainBell(bell), { timeout: 8_000 });
+    await userEvent.click(bell);
+    expect(await screen.findByText("Push needs reconnecting")).toBeVisible();
+  }, 15_000);
+
+  const value = (overrides: Partial<NotificationsValue>): NotificationsValue => ({
+    preference: "disabled", permission: "default", optedIn: false, enabled: false, canTest: false,
+    cleanupPending: false, busy: false,
+    setEnabled: vi.fn(), reconnect: vi.fn(), retryCleanup: vi.fn(), test: vi.fn(),
+    ...overrides,
+  });
+  const states: ReadonlyArray<readonly [string, NotificationsValue | null, boolean]> = [
+    ["on", value({ preference: "enabled", permission: "granted", optedIn: true, enabled: true, canTest: true }), true],
+    ["off, permission not asked", value({ preference: "prompt" }), false],
+    ["off, permission granted", value({ permission: "granted" }), false],
+    ["blocked with a saved opt-in", value({ preference: "denied", permission: "denied", optedIn: true, enabled: true }), false],
+    ["needs reconnecting", value({ preference: "degraded", permission: "granted", optedIn: true, enabled: true }), false],
+    ["unsupported", value({ preference: "unsupported", permission: "unsupported" }), false],
+    ["without a notifications owner", null, false],
+  ];
+  for (const [state, notifications, lit] of states) {
+    it(`is ${lit ? "lit" : "plain"} when push is ${state}`, async () => {
+      await page.viewport(1440, 900);
+      const onOpen = vi.fn();
+      render(
+        <NotificationsContext.Provider value={notifications}>
+          <div className="dashboard-header-actions">
+            <InboxButton open={false} onOpen={onOpen} />
+            <button type="button" className="agent-settings-button" aria-label="Settings" />
+            <button type="button" className="new-thread-button" aria-label="New conversation" />
+          </div>
+        </NotificationsContext.Provider>,
+      );
+      const bell = screen.getByRole("button", { name: "Inbox" });
+      if (lit) expectLitBell(bell);
+      else expectPlainBell(bell);
+      await userEvent.click(bell);
+      expect(onOpen).toHaveBeenCalledOnce();
+      if (notifications !== null) {
+        expect(notifications.setEnabled).not.toHaveBeenCalled();
+        expect(notifications.reconnect).not.toHaveBeenCalled();
+      }
+    });
+  }
 });

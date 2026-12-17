@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Highlight the Dashboard's Inbox bell in the accent colour while push
+  notifications are on for this device, with or without unread items. Its
+  tooltip and accessible description say so; a blocked, unsupported, off or
+  disconnected push setting leaves the bell plain, and the bell still only
+  opens the Inbox.
 - Add short, redacted input and output previews to successful Antigravity
   tool calls in web activity and background job cards when the CLI supplies
   them. These excerpts can contain workspace content.
