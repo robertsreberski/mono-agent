@@ -807,7 +807,11 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot,
             ...(instance.incarnation === undefined ? {} : { incarnation: instance.incarnation }), turns: instance.turns } } : {}),
           ...(choice ? {
-            ...(choice.handoff ? { previousChoice: continuation!.record.choiceRoute, ...(phase === "main" ? { handoffDigest: choice.handoff.digest } : {}) } : {}),
+            ...(choice.handoff ? { previousChoice: continuation!.record.choiceRoute } : {}),
+            // Compare against the exact admitted string in this closure, not
+            // a second digest supplied alongside possibly changed task data.
+            // A wrap-up has its own payload and never replays the transfer.
+            matchesChoicePrompt: (text: string) => text === childPrompt,
             choicePin: choice.pin, choiceFresh: phase === "main" && (instance?.choiceFresh ?? true), choiceAccess: context.recoveryAccess,
             ...(instance ? { armChoice: async (cliSessionId?: string) => {
               await instances!.armChoice!(instance!.id, instance!.activeTurn!.token, instance!.sessionId, phase, cliSessionId);

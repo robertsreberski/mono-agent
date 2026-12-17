@@ -1057,6 +1057,27 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect((await restarted.agent.execute("allowed", task)).details.subagent.status).toBe("ok");
     expect(await f.received(1)).toContain("Example instructions.");
   });
+  it.each(["external", "local"])("rechecks the admitted handoff at the %s boundary, before either destination receives input", async (destination) => {
+    const f = await mixed(); const id = "bound-transfer";
+    await f.agent.execute("start", { name: role.name, model: destination === "external" ? "local" : "external", id, persist: true, prompt: "Start." });
+    const initial = (await f.instances.get(id))!;
+    const input = { id, model: destination, message: "Check the change.", handoff: handoff(initial.switchStamp!) };
+    const options = f.build();
+    const run = options.run as (request: Record<string, unknown>) => Promise<unknown>;
+    for (const change of [{ prompt: "Unapproved task." }, { matchesChoicePrompt: undefined }, { previousChoice: undefined }, { systemPrompt: "Different role." }]) {
+      const intercept = vi.fn(async (request: Record<string, unknown>) => {
+        expect(request.matchesChoicePrompt).toBeTypeOf("function");
+        return await run({ ...request, ...change });
+      });
+      const refused = await f.tools({ ...options, run: intercept }).manage.execute("changed", input);
+      expect(intercept).toHaveBeenCalledOnce();
+      expect(refused.details.subagent.status).toBe("failed");
+      expect(refused.content[0].text).toContain("nothing ran");
+      expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: initial.sessionId, usage: initial.usage, switchStamp: initial.switchStamp });
+      expect(f.messages).toHaveLength(destination === "external" ? 1 : 0);
+      expect(await f.starts()).toHaveLength(destination === "local" ? 1 : 0);
+    }
+  });
   it("retains within each source, reopens on another host handle, crosses back fresh without transcript or side-channel transfer", async () => {
     const f = await mixed(); const id = "mixed";
     const first = await f.agent.execute("native", { name: "reviewer", persist: true, id, prompt: "native-canary", effort: "none", workdir: f.work });

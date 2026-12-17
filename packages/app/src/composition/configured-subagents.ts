@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveSubagentChoice, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
 import { pinSubagentChoice, readChoiceInstructions, type ChoicePinRequest } from "../subagents/subagent-choice-authority.js";
@@ -103,7 +102,7 @@ export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileT
 
 interface SubagentRunRequest {
   readonly previousChoice?: SubagentChoiceRoute;
-  readonly handoffDigest?: string;
+  readonly matchesChoicePrompt?: (text: string) => boolean;
   readonly choicePin?: SubagentChoicePin;
   readonly choiceFresh?: boolean;
   readonly choiceAccess?: unknown;
@@ -303,6 +302,9 @@ export function buildSubagentsOptions(
     });
   };
   const run = async (request: SubagentRunRequest): Promise<RuntimeResult & { subagentContinuity?: { turnToken: string; state: "retained" | "unknown" | "lost" } }> => {
+    // Fix the task and instruction strings before the first asynchronous
+    // check. The same snapshot feeds the native envelope or ACP prompt.
+    if (request.definition.selectedRoute) request = { ...request };
     const selected = request.definition.selectedRoute;
     const current = definitions.find((definition) => definition.name === request.definition.name);
     const policy = current && "choicePolicy" in current ? current.choicePolicy : undefined;
@@ -312,7 +314,8 @@ export function buildSubagentsOptions(
       if (!selected || !policy || !original || !current || request.systemPrompt !== current.systemPrompt || !request.choicePin
         || request.choicePin.folder !== request.cwd || typeof request.choiceFresh !== "boolean"
         || request.systemPrompt !== snapshots.get(current.name)?.text
-        || request.previousChoice && request.turnBudget?.phase !== "wrap_up" && request.handoffDigest !== createHash("sha256").update(request.prompt).digest("hex")
+        || request.matchesChoicePrompt?.(request.prompt) !== true
+        || request.choiceFresh && (request.instance?.turns ?? 0) > 0 && (!request.previousChoice || request.previousChoice.source === selected.source)
         || request.instance && (!request.armChoice || !request.turnToken) || request.abortSignal.aborted
         || request.deadlineAt !== undefined && Date.now() >= request.deadlineAt
         || !isDeepStrictEqual(selected, resolveSubagentChoice(original, { current: policy, active: request.previousChoice, model: selected.alias, effort: selected.effort }))
