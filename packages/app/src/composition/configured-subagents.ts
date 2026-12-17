@@ -690,7 +690,7 @@ export function bindConfiguredManagedSubagents(
   processJobs: ConfiguredAgentInternalHooks["processJobs"],
 ): void {
   if (instanceRegistry && processJobs?.service?.bindManagedSubagents) {
-    processJobs.service.bindManagedSubagents({ root: subagentInstancesRoot(config),
+    processJobs.service.bindManagedSubagents({ root: subagentInstancesRoot(config), roleTurns: instanceRegistry.roleTurns,
       salvage: async (identity) => await (await instanceRegistry.open(identity.conversationId, { existingOnly: true })).salvageReleased(identity),
       verify: async (identity) => await (await instanceRegistry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
       publish: async (phase, publication) => await (await instanceRegistry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication),

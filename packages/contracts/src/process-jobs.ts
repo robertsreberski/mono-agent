@@ -1,3 +1,4 @@
+import { isSubagentRoleTurn, type SubagentRoleTurn } from "./subagent-presentation.js";
 import { AGENT_LIVE_INPUT_MAX_MESSAGES } from "./request.js";
 
 /** Durable lifecycle states shared by process-job hosts and operator clients. */
@@ -144,6 +145,8 @@ interface ProcessJobSubagentRoute {
 export interface ProcessJobSubagentProgress {
   readonly revision: number;
   readonly profile: string;
+  /** Projection only; strict v1 job records never contain this field. */
+  readonly roleTurn?: SubagentRoleTurn;
   readonly label?: string;
   /** Host-attested execution route when not the built-in runtime. */
   readonly runner?: "antigravity-cli";
@@ -210,10 +213,11 @@ export function normalizeProcessJobSubagentUsage(value: unknown): ProcessJobSuba
 export function isProcessJobSubagentProgress(value: unknown): value is ProcessJobSubagentProgress {
   if (!isRecord(value)
     || !hasExactlyKeys(value, ["revision", "profile", "toolCalls", "failedCalls", "recent",
-      ...["label", "runner", "pricedAs", "route", "costUsd", "knownCostUsd", "usage", "answerHead", "answerTruncated"].filter((key) => Object.hasOwn(value, key))])
+      ...["label", "roleTurn", "runner", "pricedAs", "route", "costUsd", "knownCostUsd", "usage", "answerHead", "answerTruncated"].filter((key) => Object.hasOwn(value, key))])
     || !nonNegativeInteger(value.revision) || !boundedNonEmptyString(value.profile, 128)
     || (value.label !== undefined && !boundedString(value.label, 256))
     || (value.runner !== undefined && value.runner !== "antigravity-cli")
+    || (Object.hasOwn(value, "roleTurn") && (!isSubagentRoleTurn(value.roleTurn) || value.roleTurn.source !== (value.runner ?? "native")))
     || (value.pricedAs !== undefined && (typeof value.pricedAs !== "string" || !PROCESS_JOB_SUBAGENT_MODEL.test(value.pricedAs)))
     || (value.route !== undefined && !isProcessJobSubagentRoute(value.route))
     || !nonNegativeInteger(value.toolCalls) || !nonNegativeInteger(value.failedCalls)

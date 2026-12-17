@@ -27,6 +27,7 @@ export interface WakeDecision {
 }
 
 export interface ProcessJobWakeOperations {
+  project?(record: DurableProcessJobRecord): Promise<ProcessJobProjection>;
   beginAttempt(jobId: string): Promise<WakeAttempt>;
   settleAttempt(jobId: string, attempt: WakeAttempt, result: NotifyDeliveryResult, decision: WakeDecision, silent: boolean): Promise<void>;
   readResultReference(record: DurableProcessJobRecord): Promise<string | undefined>;
@@ -46,7 +47,7 @@ export async function deliverProcessJobWake(jobId: string, operations: ProcessJo
     const attemptSnapshot = await operations.beginAttempt(jobId);
     const { record } = attemptSnapshot;
     if (record === undefined) return;
-    const projection = projectProcessJob(record);
+    const projection = operations.project ? await operations.project(record) : projectProcessJob(record);
     await operations.updateSurface(projection);
     const salvage = await operations.readSalvage(record);
     const resultReference = await operations.readResultReference(record);

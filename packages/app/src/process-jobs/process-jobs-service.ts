@@ -28,6 +28,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   AGENT_LIVE_INPUT_MAX_MESSAGES,
+  isSubagentRoleTurn, type SubagentRoleTurn,
   processJobPublicError,
   type AgentLiveInputOffer,
   type AgentLiveInputSettlement,
@@ -436,20 +437,56 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     } catch {
       records = this.snapshotRecords();
     }
-    return boundedNewestRecords(records.filter((record) => !record.rejectedAdmission))
-      .map((record) => structuredClone(this.projectWithOutput(record)));
+    const visible = boundedNewestRecords(records.filter((record) => !record.rejectedAdmission));
+    await this.loadRoleTurns(visible);
+    return visible.map((record) => structuredClone(this.withRoleTurn(record, this.projectWithOutput(record))));
   }
 
   async get(jobId: string): Promise<ProcessJobProjection | undefined> {
-    try {
-      const record = await this.storeGet(jobId, "get");
-      if (record === undefined || record.rejectedAdmission) return undefined;
-      return structuredClone(this.projectWithOutput(record));
-    } catch {
-      const record = this.recordSnapshot.get(jobId);
-      if (record === undefined || record.rejectedAdmission) return undefined;
-      return structuredClone(this.projectWithOutput(record));
+    let record: DurableProcessJobRecord | undefined;
+    try { record = await this.storeGet(jobId, "get"); }
+    catch { record = this.recordSnapshot.get(jobId); }
+    if (!record || record.rejectedAdmission) return undefined;
+    await this.loadRoleTurns([record]);
+    return structuredClone(this.withRoleTurn(record, this.projectWithOutput(record)));
+  }
+
+  // Projection cache only. Never write these fields into a v1 job or infer
+  // them from its summary, label, model, or a later turn of the same role.
+  private readonly roleTurns = new Map<string, { owner: SubagentOwnerIdentity; turn?: SubagentRoleTurn }>();
+  private cacheRoleTurn(owner: SubagentOwnerIdentity, turn?: SubagentRoleTurn): void {
+    if (this.roleTurns.size >= MAX_IN_MEMORY_RECORDS) this.roleTurns.delete(this.roleTurns.keys().next().value!);
+    this.roleTurns.set(owner.jobId, { owner, ...(isSubagentRoleTurn(turn) ? { turn: { ...turn } } : {}) });
+  }
+
+  private async loadRoleTurns(records: readonly DurableProcessJobRecord[]): Promise<void> {
+    const registry = this.managedRegistry;
+    if (!registry?.roleTurns) return;
+    const groups = new Map<string, SubagentOwnerIdentity[]>();
+    for (const record of records) {
+      if (!record.subagentProgress || record.subagentOwnership?.registryRoot !== registry.root) continue;
+      const owner = this.managedIdentity(record);
+      const cached = this.roleTurns.get(owner.jobId);
+      if (cached && sameSubagentOwner(owner, cached.owner)) continue;
+      const group = groups.get(owner.conversationId) ?? [];
+      group.push(owner);
+      groups.set(owner.conversationId, group);
     }
+    // One passive, bounded read per cold conversation, outside service locks.
+    for (const owners of groups.values()) {
+      try {
+        const turns = await registry.roleTurns(owners);
+        for (const owner of owners) this.cacheRoleTurn(owner, turns.get(owner.jobId));
+      } catch { /* Missing/unavailable evidence: omit this optional badge. */ }
+    }
+  }
+
+  private withRoleTurn(record: DurableProcessJobRecord, projection: ProcessJobProjection): ProcessJobProjection {
+    const evidence = this.roleTurns.get(record.jobId);
+    if (projection.kind !== "internal" || !projection.subagentProgress || !evidence?.turn || !record.subagentOwnership
+      || evidence.turn.source !== (projection.subagentProgress.runner ?? "native")
+      || !sameSubagentOwner(evidence.owner, this.managedIdentity(record))) return projection;
+    return { ...projection, subagentProgress: { ...projection.subagentProgress, roleTurn: { ...evidence.turn } } };
   }
 
   /** Overlay only memory-safe live output; durable lifecycle and refs stay authoritative. */
@@ -680,7 +717,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       this.closeSubagentLiveInput(jobId);
       this.active.get(jobId)?.handle.cancel();
       }
-      return structuredClone(this.projectWithOutput(record));
+      return structuredClone(this.withRoleTurn(record, this.projectWithOutput(record)));
     });
   }
 
@@ -1400,7 +1437,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         const initial = launch && new SubagentJobProgress(pending.redactionSecrets);
         if (initial && launch) {
           const { route } = launch;
-          initial.report({ type: "started", profile: launch.profile, label: `${route.alias} · ${launch.fresh ? "fresh session" : "same source"}`,
+          initial.report({ type: "started", profile: launch.profile,
             ...(route.source === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
           initial.report({ type: "route", requested: { model: route.target, ...(route.effort ? { effort: route.effort } : {}) } });
         }
@@ -1473,6 +1510,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           throw error;
         }
         if (notAdmitted) { rejectedManagedJob = jobId; throw notAdmitted; }
+        if (launch) this.cacheRoleTurn(this.managedIdentity(record), { alias: launch.route.alias, source: launch.route.source, fresh: launch.fresh });
         this.pending.set(jobId, pending);
         this.activityChanged();
         handedOff = true;
@@ -2160,6 +2198,10 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
 
   private async deliverWake(jobId: string): Promise<void> {
     await deliverProcessJobWake(jobId, {
+      project: async (record) => {
+        await this.loadRoleTurns([record]);
+        return this.withRoleTurn(record, projectProcessJob(record));
+      },
       beginAttempt: async (id) => await this.beginWakeAttempt(id),
       settleAttempt: async (id, attempt, result, decision, silent) => await this.settleWakeAttempt(id, attempt, result, decision, silent),
       readResultReference: async (record) => {

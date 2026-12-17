@@ -1,7 +1,7 @@
 import { armChoice, choiceSessionId, deferRetire, noteChoice, replaceChoiceUsage, settleChoice, stageChoice, switchStamp, validChoiceSession, type ChoiceSession } from "./subagent-choice-session.js";
 import { addInstanceUsage, isInstanceUsage } from "./usage.js";
 import { EFFORT_LEVELS } from "@mono-agent/config";
-import { ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityEffortOf } from "@mono-agent/contracts";
+import { type SubagentRoleTurn, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceAllows, antigravityEffortOf } from "@mono-agent/contracts";
 import type { SubagentQuestion, SubagentInstance, SubagentRecoverySubject, SubagentRecoveryFacts, SubagentRecoveryInspection, InstanceRoute, InstanceRegistryHandle } from "./types.js";
 import { isSubagentVerificationTarget, type SubagentVerificationTarget, type SubagentVerificationDeclaration } from "./subagent-verification-observer.js";
 import { newSubagentRecoveryBinding, isSubagentRecoveryBinding, issueRecoveryAcknowledgement, checkRecoveryAcknowledgement, consumeRecoveryAcknowledgement, rebindConsumedAcknowledgement, recoveryToken, type SubagentRecoveryBinding, type SubagentRecoveryAcknowledgement } from "./subagent-recovery-binding.js";
@@ -222,6 +222,30 @@ export function subagentInstancesRoot(config: Pick<MonoAgentConfig, "subagents" 
   return config.subagents?.instances?.root ?? resolve(config.artifacts.dir, "..", "subagents");
 }
 
+const jobProofKey = (id: SubagentOwnerIdentity) => hash(JSON.stringify([id.storeRoot, id.jobId, id.conversationId, id.instanceId, id.instanceIncarnation, id.turnToken]));
+
+/** Passive join against an atomic, bounded snapshot, without opening a drive,
+ * taking an owner lock, observing recovery, or creating missing state. */
+async function readRoleTurns(root: string, ids: readonly SubagentOwnerIdentity[]): Promise<ReadonlyMap<string, SubagentRoleTurn>> {
+  const result = new Map<string, SubagentRoleTurn>();
+  const conversationId = ids[0]?.conversationId;
+  if (!conversationId || ids.some((id) => id.conversationId !== conversationId)) return result;
+  const directory = subagentConversationRoot(root, conversationId);
+  const text = await readBoundedOwnerOnlyFile(resolve(directory, "instances.json"), SUBAGENT_REGISTRY_MAX_BYTES, "Subagent instance registry");
+  const rows: unknown = JSON.parse(text);
+  if (!Array.isArray(rows) || !rows.every((row) => validRecord(row, conversationId, resolve(directory, "sessions")))) return result;
+  const records = new Map(rows.map((row) => [row.id, row]));
+  if (records.size !== rows.length) return result;
+  for (const id of ids) {
+    const record = records.get(id.instanceId);
+    if (!record || record.incarnation !== id.instanceIncarnation || id.jobId !== id.turnToken) continue;
+    const key = jobProofKey(id);
+    const turn = record.choice?.jobs?.find((job) => job.key === key)?.turn;
+    if (turn) result.set(id.jobId, turn);
+  }
+  return result;
+}
+
 // Serialize callers in this process before taking the cross-process file lock.
 const tails = new Map<string, Promise<void>>();
 const turns = new Map<string, { release(): Promise<void>; token?: string }>();
@@ -258,9 +282,10 @@ export function createSubagentInstanceRegistry(options: {
   authorizeClosure?: (subject: SubagentRecoverySubject) => Promise<boolean>;
   retireSession: (sessionId: string, sessionsRoot: string) => Promise<unknown>;
   salvageSession?: (sessionId: string, sessionsRoot: string) => Promise<DurableSessionSalvage>;
-}): { open(conversationId: string, access?: { existingOnly?: boolean }): Promise<InstanceRegistryHandle> } {
+}): { open(conversationId: string, access?: { existingOnly?: boolean }): Promise<InstanceRegistryHandle>; roleTurns(ids: readonly SubagentOwnerIdentity[]): Promise<ReadonlyMap<string, SubagentRoleTurn>> } {
   const now = options.now ?? Date.now;
   return {
+    roleTurns: (ids) => readRoleTurns(options.root, ids),
     async open(conversationId, access) {
       const directory = subagentConversationRoot(options.root, conversationId);
       const sessionsRoot = resolve(directory, "sessions");
@@ -525,6 +550,7 @@ export function createSubagentInstanceRegistry(options: {
       const salvageRecord = async (record: StoredSubagentInstance, identity: SubagentOwnerIdentity): Promise<SubagentSalvage | undefined> => {
         const receipt = record.ownerReceipt;
         if (!options.salvageSession || record.activeTurn || receiptHeld(record)
+          || record.choice && record.choice.last?.token !== identity.turnToken
           || !receipt?.acknowledged || !record.incarnation || !record.recovery
           || record.recovery.continuity !== "unknown" || record.recovery.turnToken !== identity.turnToken
           || !sameSubagentOwner(identity, { jobId: receipt.jobId, storeRoot: receipt.storeRoot,
@@ -580,8 +606,17 @@ export function createSubagentInstanceRegistry(options: {
             ...record.ownerLink, conversationId, instanceId: record.id, instanceIncarnation: record.incarnation, turnToken: record.activeTurn.token,
           })) throw new SubagentRecoveryError("subagent_stale_turn");
           const state = record.choice;
+          const launch = state?.pending && { profile: record.name, route: state.pending.route, fresh: !record.turns || state.pending.id !== state.generation.id };
+          if (state && launch) {
+            const jobs = state.jobs ??= [];
+            const key = jobProofKey(identity);
+            if (!jobs.some((job) => job.key === key)) {
+              jobs.push({ key, turn: { alias: launch.route.alias, source: launch.route.source, fresh: launch.fresh } });
+              if (jobs.length > 512) jobs.shift();
+            }
+          }
           return { retained: record.recoveryBinding?.consumed?.turnToken === record.activeTurn.token,
-            ...(state?.pending ? { launch: { profile: record.name, route: state.pending.route, fresh: !record.turns || state.pending.id !== state.generation.id } } : {}),
+            ...(launch ? { launch } : {}),
             ...(record.verificationTarget ? { verification: structuredClone(record.verificationTarget) } : {}) };
         }),
         publishOwned: async (phase, publication) => {

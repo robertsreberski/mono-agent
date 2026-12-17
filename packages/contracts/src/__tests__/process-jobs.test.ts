@@ -361,3 +361,15 @@ describe("internal subagent progress projection", () => {
     expect(() => parseProcessJobProjection({ ...internal(), subagentProgress: { ...progress, route } })).toThrow(TypeError);
   });
 });
+
+it("validates optional role-turn projection evidence independently of labels and keeps it consistent with the runner", () => {
+  const progress = { revision: 1, profile: "reviewer", label: "other · fresh session", toolCalls: 0, failedCalls: 0, recent: [] };
+  const turn = { alias: "local", source: "native", fresh: true };
+  expect(isProcessJobSubagentProgress({ ...progress, roleTurn: turn })).toBe(true);
+  expect(isProcessJobSubagentProgress({ ...progress, runner: "antigravity-cli", roleTurn: { ...turn, source: "antigravity-cli" } })).toBe(true);
+  for (const roleTurn of [null, "local · fresh session", {}, { ...turn, fresh: 1 }, { ...turn, alias: "x".repeat(41) },
+    { ...turn, source: "antigravity-cli" }, { ...turn, extra: true }, { ...turn, alias: "bad name" }]) {
+    expect(isProcessJobSubagentProgress({ ...progress, roleTurn })).toBe(false);
+    expect(() => parseProcessJobProjection({ ...projection(), kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: false, subagentProgress: { ...progress, roleTurn } })).toThrow();
+  }
+});

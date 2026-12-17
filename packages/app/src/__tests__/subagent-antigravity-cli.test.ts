@@ -69,7 +69,7 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
       hostAccess: () => ({ workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) }) }),
     ownerForReservation: (jobId) => ({ jobId, storeRoot: service.settings.stateDir }),
     resolveOwner: (identity) => service.resolveSubagentOwner!(identity) });
-  service.bindManagedSubagents!({ root: registryRoot,
+  service.bindManagedSubagents!({ root: registryRoot, roleTurns: registry.roleTurns,
     verify: async (identity) => await (await registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
     publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
@@ -340,11 +340,12 @@ describe("Antigravity CLI subagents through the real host", () => {
   it("runs detached in the same job lifecycle with an Antigravity CLI label, progress, usage and owned process", async () => {
     const f = await setup({ scenario: { steps: [{ id: "a", kind: "edit" }] } });
     const { agent } = f.tools();
-    const started = await agent.execute("b1", { name: "builder", prompt: "Background work.", persist: true, background: true, id: "bg-1", description: "Fictional background" });
+    const started = await agent.execute("b1", { name: "builder", prompt: "Background work.", persist: true, background: true, id: "bg-1", description: "external · fresh session" });
     const job = await delivered(f.service, started.details.jobId);
     expect(job.state).toBe("succeeded");
     if (job.kind !== "internal") throw new Error("expected internal job");
-    expect(job.subagentProgress).toMatchObject({ profile: "builder", runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", toolCalls: 1,
+    expect(job.subagentProgress?.roleTurn).toBeUndefined();
+    expect(job.subagentProgress).toMatchObject({ label: "external · fresh session", profile: "builder", runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", toolCalls: 1,
       usage: { input: 1000, output: 300, cacheRead: 400, cacheWrite: 0, reasoning: 200 }, route: { requested: { model: "gemini-2.5-flash", effort: "high" } } });
     expect(job.subagentProgress?.costUsd).toBeGreaterThan(0);
     expect(job.subagentProgress?.recent[0]).toEqual(expect.objectContaining({ toolName: "edit", status: "complete" }));
@@ -1092,6 +1093,13 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect(f.retired).toEqual(expect.arrayContaining([initial.sessionId, outside.sessionId]));
     expect(f.ordinary).not.toHaveBeenCalled();
     expect(f.runtimeForModel).toHaveBeenCalledTimes(3);
+    for (const phase of ["agent_started", "agent_completed"]) {
+      expect(f.events.filter((event) => event.phase === phase).map(({ subagent }) => subagent.roleTurn)).toEqual([
+        { alias: "local", source: "native", fresh: true }, { alias: "alternate", source: "native", fresh: false },
+        { alias: "external", source: "antigravity-cli", fresh: true }, { alias: "external", source: "antigravity-cli", fresh: false },
+        { alias: "local", source: "native", fresh: true },
+      ]);
+    }
   }, 30_000);
   it("preserves the original folder, grant and route when permission, id or selector validation refuses before delivery", async () => {
     const f = await mixed(); const id = "guarded";
@@ -1115,13 +1123,13 @@ describe("one explicit role through native Pi and official ACP", () => {
     const f = await mixed(); const id = "detached-role";
     const started = await f.agent.execute("detached-first", { name: "reviewer", model: "external", id, persist: true, background: true, prompt: "outside-first-canary" });
     const first = await delivered(f.service, started.details.jobId);
-    expect(first).toMatchObject({ state: "succeeded", subagentProgress: { label: "external · fresh session", runner: "antigravity-cli", pricedAs: "google:gemini-4-hydrogen", usage: { input: 1000 } } });
+    expect(first).toMatchObject({ state: "succeeded", subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: true }, runner: "antigravity-cli", pricedAs: "google:gemini-4-hydrogen", usage: { input: 1000 } } });
     const before = (await f.instances.get(id))!;
     expect(before).toMatchObject({ turns: 1, choiceRoute: { alias: "external", effort: "low" }, usage: { input: 1000 } });
     expect(before.switchStamp).toBeDefined();
     const switchBack = await f.manage.execute("detach-native", { id, model: "local", message: "private-native-canary", handoff: handoff(before.switchStamp!), background: true });
     const second = await delivered(f.service, switchBack.details.jobId);
-    expect(second).toMatchObject({ state: "succeeded", subagentProgress: { label: "local · fresh session", route: { requested: { model: "openai-codex:gpt-5.5" } } } });
+    expect(second).toMatchObject({ state: "succeeded", subagentProgress: { roleTurn: { alias: "local", source: "native", fresh: true }, route: { requested: { model: "openai-codex:gpt-5.5" } } } });
     expect(JSON.stringify(second)).not.toContain("private-native-canary");
     expect(f.messages[0]).not.toContain("outside-first-canary");
     const middle = (await f.instances.get(id))!;
@@ -1129,7 +1137,7 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect((await f.instances.inspect(id, { workspace: f.work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.work }) })).switchStamp).toBe(middle.switchStamp);
     const finalStart = await f.manage.execute("detach-outside", { id, model: "external", effort: "medium", message: "Review again.", handoff: handoff(middle.switchStamp!), background: true });
     const third = await delivered(f.service, finalStart.details.jobId);
-    expect(third).toMatchObject({ state: "succeeded", subagentProgress: { runner: "antigravity-cli", route: { requested: { model: "gemini-4-hydrogen", effort: "medium" } }, usage: { input: 1000 } } });
+    expect(third).toMatchObject({ state: "succeeded", subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: true }, runner: "antigravity-cli", route: { requested: { model: "gemini-4-hydrogen", effort: "medium" } }, usage: { input: 1000 } } });
     expect((await f.rpc(2)).filter((call) => call.method === "session/new")).toHaveLength(1);
     for (const text of ["outside-first-canary", "private-native-canary", "Fictional native receipt", middle.switchStamp!]) expect(await f.received(2)).not.toContain(text);
     const after = (await f.instances.get(id))!;
@@ -1140,6 +1148,13 @@ describe("one explicit role through native Pi and official ACP", () => {
     const inspection = await f.instances.inspect(id, { workspace: f.work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.work }) });
     expect(inspection).toMatchObject({ turns: 3, choiceRoute: { alias: "external" }, usage: after.usage, lastTurnUsage: { input: 1000, output: 300 } });
     expect((await f.service.get(started.details.jobId))).toMatchObject({ subagentProgress: { runner: "antigravity-cli", route: { requested: { effort: "low" } } } });
+    const again = await f.manage.execute("again", { id, message: "Continue.", background: true });
+    expect(await delivered(f.service, again.details.jobId)).toMatchObject({ subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: false } } });
+    const identities = [started, switchBack, finalStart, again].map(({ details: { jobId } }) => ({ jobId, turnToken: jobId, instanceId: id,
+      instanceIncarnation: before.incarnation!, storeRoot: f.service.settings.stateDir, conversationId: origin.conversationId }));
+    const proofs = await f.registry.roleTurns(identities);
+    expect([...proofs.values()].map(({ alias, fresh }) => [alias, fresh])).toEqual([["external", true], ["local", true], ["external", true], ["external", false]]);
+    expect((await f.registry.roleTurns(identities.map((identity) => ({ ...identity, instanceIncarnation: "other" })))).size).toBe(0);
     await f.manage.execute("close", { id, close: true });
     expect((await f.instances.get(id))!.status).toBe("closed");
   }, 30_000);
@@ -1177,13 +1192,14 @@ describe("one explicit role through native Pi and official ACP", () => {
     const holding = await f.agent.execute("hold", { name: "reviewer", model: "external", persist: true, background: true, id: "holder", prompt: "Brief pause." });
     const started = await f.manage.execute("queued", { id, model: "external", message: "Do not forward.", handoff: handoff(before.switchStamp!), background: true, description: "Native spoof" });
     expect(started.details).toMatchObject({ state: "queued", selected: { source: "antigravity-cli", alias: "external" } });
-    expect(await f.service.get(started.details.jobId)).toMatchObject({ state: "queued", subagentProgress: { runner: "antigravity-cli", label: "external · fresh session",
+    expect(await f.service.get(started.details.jobId)).toMatchObject({ state: "queued", subagentProgress: { runner: "antigravity-cli", roleTurn: { alias: "external", source: "antigravity-cli", fresh: true },
       route: { requested: { model: "gemini-4-hydrogen-low", effort: "low" } } } });
     expect((await f.manage.execute("steer", { id, steer: "unreachable" })).content[0].text).toContain("unsupported");
     await f.manage.execute("stop", { id, stop: true });
     await delivered(f.service, holding.details.jobId);
     await vi.waitFor(async () => expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: before.sessionId, status: "idle", switchStamp: before.switchStamp }), { timeout: 10_000 });
     expect(await f.starts()).toHaveLength(1);
+    expect(await f.service.get(started.details.jobId)).toMatchObject({ state: "cancelled", subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: true } } });
   }, 30_000);
 
   it.each([false, true])("blocks lost ACP continuity before delivery without spending a turn or authorizing a handoff, detached: %s", async (background) => {

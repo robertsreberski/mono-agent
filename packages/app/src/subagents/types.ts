@@ -166,6 +166,7 @@ export interface SubagentRegistryPublication {
 
 export interface ManagedSubagentRegistry {
   readonly root: string;
+  roleTurns?(identities: readonly SubagentOwnerIdentity[]): Promise<ReadonlyMap<string, import("@mono-agent/contracts").SubagentRoleTurn>>;
   salvage?(identity: SubagentOwnerIdentity): Promise<SubagentSalvage | undefined>;
   verify(identity: SubagentOwnerIdentity): Promise<void | VerifiedSubagentOwner>;
   publish(phase: "intent" | "confirm" | "finalize" | "acknowledge", publication: SubagentRegistryPublication): Promise<void>;

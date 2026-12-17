@@ -1,3 +1,4 @@
+import { isSubagentRoleTurn } from "@mono-agent/contracts";
 export type { MonoRuntimeSandboxEngine, RuntimeModelReference, MonoRuntimeBackendCapabilities, MonoRuntimeBackendDescriptor, MonoRuntimeSupportDescription, RuntimeMessage, RuntimeSubagentIdentity, RuntimeSubagentRouteAttribution, RuntimeSubagentActivityPhase, RuntimeEventLike, RuntimeToolLifecycleEvent, RuntimeToolLifecyclePersistence, RuntimeToolLifecycleSink, RuntimeSubagentActivityEvent, RuntimeDispatchProgress, RuntimeResult, RuntimeToolLimits, RuntimeCompactionPolicy, RuntimePromptOverrides, PiTransport, RuntimeSessionTurnDetachedAttempt, RuntimeRunOptions, DurableSessionSalvage, RuntimeNativeDispatchSnapshot, RuntimeNativeDispatchBinding, RuntimeNativePreparedDispatch, MonoRuntimeLike, RuntimeToolOptions, MonoRuntimeParsedPricingModel, MonoRuntimePricing, MonoRuntimeApprovalRequest, MonoRuntimeApprovalDecision, MonoRuntimeCompactionRecord, MonoRuntimeHostOptions } from "./runtime-contracts.js";
 export { PI_TRANSPORTS } from "./runtime-contracts.js";
 import type { RuntimeSubagentActivityEvent, RuntimeSubagentIdentity, RuntimeSubagentActivityPhase } from "./runtime-contracts.js";
@@ -32,6 +33,7 @@ function isRuntimeSubagentIdentity(value: unknown): value is RuntimeSubagentIden
     && typeof value.callIndex === "number"
     && optionalString(value, "nativeId")
     && optionalString(value, "label")
+    && (value.roleTurn === undefined || isSubagentRoleTurn(value.roleTurn) && value.roleTurn.source === (value.runner ?? "native"))
     && optionalString(value, "agentPath")
     && (value.costUsd === null || optionalNumber(value, "costUsd"))
     && optionalNumber(value, "knownCostUsd")

@@ -87,7 +87,7 @@ async function open(root, options = {}) {
     ownerForReservation: (jobId) => ({ jobId, storeRoot: stateDir }), resolveOwner: (identity) => service.resolveSubagentOwner(identity),
     checkOwnerIndex: (conversationId, known) => service.checkSubagentOwnerIndex(conversationId, known),
   });
-  service.bindManagedSubagents({ root: registryRoot,
+  service.bindManagedSubagents({ root: registryRoot, roleTurns: registry.roleTurns,
     salvage: async (identity) => (await registry.open(identity.conversationId, { existingOnly: true })).salvageReleased(identity),
     verify: async (identity) => (await registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
     publish: async (phase, publication) => {
@@ -261,7 +261,8 @@ async function owner(root, scenario) {
   const sessionHash = midOperation ? digest(await readFile((await sessionFile(f.instances)).path)) : undefined;
   if (explicitRole) {
     const [row] = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8"));
-    assert.equal(record.subagentProgress.label, "local · fresh session");
+    assert.equal(record.subagentProgress.roleTurn, undefined); // old durable job reader stays strict
+    assert.deepEqual((await f.service.get(record.jobId)).subagentProgress.roleTurn, { alias: "local", source: "native", fresh: true });
     assert.equal(row.choice.generation.route.alias, "local");
     if (certificateScenario) assert.equal(row.choice.last.token, record.jobId);
     else assert.equal(row.choice.pending.phase, "armed");
@@ -338,6 +339,7 @@ async function recover(root, expectedWakes, attempt) {
     const instance = await f.instances.get("proof");
     assert.equal(instance.activeTurn, undefined); assert.equal(instance.recovery.continuity, "unknown");
     if (proof.explicitRole) {
+      assert.deepEqual((await f.service.get(proof.jobId)).subagentProgress.roleTurn, { alias: "local", source: "native", fresh: true });
       assert.equal(instance.turns, 1);
       assert.equal(instance.choiceRoute.alias, "local");
       assert.equal(instance.pendingChoiceRoute, undefined);

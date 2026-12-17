@@ -757,7 +757,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           callId: toolCallId,
           profileName: profile.name,
           callIndex,
-          ...(choice ? { label: `${choice.selected.alias} · ${!continuation || choice.handoff ? "fresh session" : "same source"}` }
+          ...(choice ? { roleTurn: { alias: choice.selected.alias, source: choice.selected.source, fresh: !continuation || !!choice.handoff } }
             : params.description === undefined ? {} : { label: params.description }),
           ...(detached
             ? { emit: (event: any) => reportDetachedProgress(event, reportProgress, launch) }
@@ -1282,7 +1282,7 @@ function reportDetachedProgress(event: any, report?: (event: any) => void, launc
  * answer body, so forwarding them would splice a subagent's prose into the
  * main agent's reply. Its text reaches the parent through the tool result.
  */
-function createActivityCollector({ callId, profileName, callIndex, runner, requested = {}, launch = {}, label, emit, recordUsage }: { callId: string; profileName: string; callIndex: number; runner?: "antigravity-cli"; requested?: { model?: string; effort?: string; }; launch?: { model?: string; effort?: string; }; label?: string | undefined; emit?: (event: any) => void; recordUsage?: (usage: RuntimeSubagentInstance["usage"], observedCost: boolean) => void; }) {
+function createActivityCollector({ callId, profileName, callIndex, runner, requested = {}, launch = {}, roleTurn, label, emit, recordUsage }: { callId: string; profileName: string; callIndex: number; runner?: "antigravity-cli"; requested?: { model?: string; effort?: string; }; launch?: { model?: string; effort?: string; }; roleTurn?: import("@mono-agent/contracts").SubagentRoleTurn; label?: string | undefined; emit?: (event: any) => void; recordUsage?: (usage: RuntimeSubagentInstance["usage"], observedCost: boolean) => void; }) {
   const open: Map<string, { name: string; args: unknown; startedAt: number; ms?: number | undefined; }> = new Map();
   const done: { name: string; args: unknown; ms?: number | undefined; isError: boolean; }[] = [];
   /**
@@ -1295,7 +1295,7 @@ function createActivityCollector({ callId, profileName, callIndex, runner, reque
    */
   const phases: ChildPhase[] = [newChildPhase()];
   const currentPhase = () => phases[phases.length - 1]!;
-  const subagent = { id: callId, name: profileName, callIndex, ...(label === undefined ? {} : { label }), ...(runner === undefined ? {} : { runner }) };
+  const subagent = { id: callId, name: profileName, callIndex, ...(roleTurn ? { roleTurn } : {}), ...(label === undefined ? {} : { label }), ...(runner === undefined ? {} : { runner }) };
   /** Pricing provenance a host reported for this child's measured usage. */
   let pricedAs: string | undefined;
   let finalAttribution: { executed?: { model?: string | undefined; effort?: string | undefined; effectiveEffort?: string | undefined } } | undefined;

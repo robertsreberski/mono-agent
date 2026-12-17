@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { EFFORT_LEVELS } from "@mono-agent/config";
-import { ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, resolveSubagentChoice,
+import { isSubagentRoleTurn, type SubagentRoleTurn, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, resolveSubagentChoice,
   type SubagentChoiceAdmission, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import { isSubagentUuid, SubagentRecoveryError } from "./subagent-registry-ownership.js";
@@ -26,6 +26,9 @@ export interface ChoiceSession {
   last?: { token: string; nonce: string; usage: InstanceUsage; prior: InstanceUsage };
   fingerprints: string[];
   retire: Generation[];
+  /** Recent, immutable admission projections keyed by the exact managed owner.
+   * Not authority to resume; older console cards keep their own trusted copy. */
+  jobs?: { key: string; turn: SubagentRoleTurn }[];
 }
 interface RecordWithSession extends SubagentInstance {
   choice?: ChoiceSession;
@@ -70,7 +73,7 @@ export function validChoiceSession(record: RecordWithSession): boolean {
   try {
     const state = record.choice!, policy = record.definition.choicePolicy!;
     if (!isSubagentUuid(record.incarnation) || !record.recoveryBinding || !validPolicy(policy) || record.definition.model || record.definition.antigravity
-      || !exact(state, ["version", "pin", "generation", "pending", "last", "fingerprints", "retire"]) || state.version !== 1) return false;
+      || !exact(state, ["version", "pin", "generation", "pending", "last", "fingerprints", "retire", "jobs"]) || state.version !== 1) return false;
     const pin = state.pin;
     if (!exact(pin, ["folder", "device", "inode", "grant"]) || !token(pin.grant) || !isAbsolute(pin.folder) || pin.folder !== resolve(pin.folder)
       || Buffer.byteLength(pin.folder) > 4096 || /[\p{C}]/u.test(pin.folder) || ![pin.device, pin.inode].every((v) => typeof v === "string" && /^\d{1,32}$/u.test(v))) return false;
@@ -80,6 +83,10 @@ export function validChoiceSession(record: RecordWithSession): boolean {
     if (!generation(state.generation) || choiceSessionId(record, state.generation) !== record.sessionId
       || !Array.isArray(state.fingerprints) || state.fingerprints.length > 500 || !state.fingerprints.every(token) || new Set(state.fingerprints).size !== state.fingerprints.length
       || !Array.isArray(state.retire) || state.retire.length > 3 || !state.retire.every((g) => generation(g) && (g.id !== state.generation.id || ["closed", "expired"].includes(record.status)))) return false;
+    if (state.jobs !== undefined && (!Array.isArray(state.jobs) || state.jobs.length > 512
+      || !state.jobs.every((job) => exact(job, ["key", "turn"]) && token(job.key) && isSubagentRoleTurn(job.turn)
+        && policy.choices.some((choice) => choice.name === job.turn.alias && choice.source === job.turn.source))
+      || new Set(state.jobs.map((job) => job.key)).size !== state.jobs.length)) return false;
     if ((record.turns > 0) !== !!state.last || state.last !== undefined && (!exact(state.last, ["token", "nonce", "usage", "prior"]) || !token(state.last.nonce) || !isInstanceUsage(state.last.prior) || !isSubagentUuid(state.last.token) || !isInstanceUsage(state.last.usage))) return false;
     const aggregate: InstanceUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 };
     if (state.last) {

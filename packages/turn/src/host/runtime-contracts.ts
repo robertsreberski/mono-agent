@@ -103,6 +103,7 @@ export interface RuntimeSubagentIdentity {
   /** Provider call-order ordinal; never an identity key. */
   readonly callIndex: number;
   readonly label?: string;
+  readonly roleTurn?: import("@mono-agent/contracts").SubagentRoleTurn;
   /** Provider-reported ancestry; informational only. */
   readonly agentPath?: string;
   readonly costUsd?: number | null;

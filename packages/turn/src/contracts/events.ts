@@ -28,6 +28,7 @@ export type RuntimeSubagentIdentity = {
    * Short task label or description.
    */
   label?: string;
+  roleTurn?: import("@mono-agent/contracts").SubagentRoleTurn;
   /**
    * Provider-reported ancestry for a
    * nested native agent. Informational only; `id` remains the attachment key.
