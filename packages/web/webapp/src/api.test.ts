@@ -1281,3 +1281,27 @@ describe("Webhook endpoints negotiation", () => {
     for (const index of [1, 2]) expect(JSON.parse(String(fetchMock.mock.calls[index]![1]?.body)).groups).toContain("webhook-endpoints");
   });
 });
+
+describe("All-model subagent role negotiation", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const process = { pid: 4242, startedAt: "2030-01-02T12:00:00.000Z" };
+  const revision = "a".repeat(64);
+  const headersOf = (init: RequestInit | undefined) => new Headers(init?.headers);
+
+  it("offers all-model roles with Helpers and Antigravity v2 on every v2 read and Preview, Undo included, and never on Save, restore or listing", async () => {
+    const blocked = { version: 2, process, revision, intent: "undo", kind: "blocked", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] };
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => new Response(JSON.stringify(url.endsWith("/preview") ? blocked : url.endsWith("/restore-preview") ? { status: "unavailable", reason: "busy" }
+      : url.endsWith("/save") ? { version: 2, process, revision, kind: "saved" } : {}), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.previewAgentSettingsV2("agent-one", { version: 2, process, revision, groups: ["delegation"], intent: { kind: "undo" } });
+    await api.agentSettingsV2("agent-one", "delegation").catch(() => undefined);
+    await api.saveAgentSettingsV2("agent-one", { version: 2, process, receipt: "c".repeat(64), confirmed: true }).catch(() => undefined);
+    await api.previewRestoreSettingsV2("agent-one", "operation-one");
+    await api.antigravityModelsV2("agent-one", process).catch(() => undefined);
+    const sent = fetchMock.mock.calls.map(([url, init]) => {
+      const headers = headersOf(init);
+      return [String(url).split("/").slice(-1)[0], headers.get("X-Mono-Agent-Settings-Subagent-All-Models"), headers.get("X-Mono-Agent-Settings-Helpers"), headers.get("X-Mono-Agent-Settings-Antigravity")];
+    });
+    expect(sent).toEqual([["preview", "1", "1", "2"], ["delegation", "1", "1", "2"], ["save", null, null, null], ["restore-preview", null, "1", null], ["antigravity-models", null, null, "2"]]);
+  });
+});

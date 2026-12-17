@@ -89,6 +89,36 @@ the agent may still pick another native model choice per call. With no model
 choices yet, the list points to **Add a model choice**, which closes the
 profile and opens **Model choices**.
 
+Where the agent offers it, a compact **Allow all approved models** switch sits
+above the list and is on by default; choosing only a few models is a
+customization. While it is on, the list is hidden and the profile may use every
+named model choice it is allowed, now and any saved later: native ones, and
+Antigravity ones only after **Include Antigravity models**. That separate step
+says that Google then receives the profile's instructions, each task, any
+handoff and eligible files in its working folder, even with telemetry off, and
+Review shows it before saving; switching, opening a profile or adding an
+Antigravity model choice never includes them. A profile saved with the shared
+model, the agent's own, a specific model or one native choice as its default
+already lets the agent pick any native choice per call, so it reads as on,
+**Native only · existing profile behavior**, and isn't rewritten when opened or
+saved for another reason. An earlier Antigravity-only profile without a pinned
+model or a subset reads as on with every approved Antigravity model only.
+**Default model** and **Effort** stay available either way. Following every
+choice, the default is always named, even with one choice today: the current
+default stays when it is a native choice (or the shared model is one),
+otherwise it is asked for, never taken from the list order, and the shared or
+agent's model remains one option. New profiles start with the switch on.
+Turning it off shows the list with the few the profile was limited to in this
+draft or as saved, or else exactly the choices it may use now, in list order; a
+list is always exactly those models, even when it ticks all of today's. A
+default a list can't hold, such as a specific model, is named and asked for.
+Switching back and forth, also after closing the profile, brings each form back,
+but never sharing: a fixed list's sharing doesn't carry into all models, and a
+shared list turned back on asks again. In **Model choices**, the default and the
+last included Antigravity model of a profile that follows every choice can't be
+removed; any other choice can, and the list says which profiles gain or lose
+it. Agents that don't offer the switch keep the list as described here.
+
 Whatever else a profile runs stays truthful as a row of its own: the shared
 profile model (or the agent's own), a saved default model marked **default
 only** because the agent may pick another native choice per call, a specific

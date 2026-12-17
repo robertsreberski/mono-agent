@@ -109,7 +109,7 @@ const choices: Readonly<Record<string, string>> = { native: "Native sandbox", of
   sync: "While the caller waits", async: "Later",
   any: "Every message", mention: "Mentions and replies", listen: "Mentions, replies and context", inherit: "Same as the group",
   "producing-conversation": "Only to the conversation that asked", "run-output": "Only files the run produced",
-  ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible" };
+  ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible", "@all": "All approved models, now and later" };
 export const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "platform-unsupported": "Background work isn’t available on Windows.",
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
@@ -137,7 +137,7 @@ const rowLabels: Record<string, string> = {
   allowedTools: "Allowed tools", disallowedTools: "Blocked tools", mcpServers: "MCP servers", maxTurns: "Turn limit",
   chatId: "Chat ID", topicId: "Topic number", groupMode: "In this topic, answer", command: "Command", callbackId: "Callback ID",
   actionId: "Action ID", label: "Label", channelId: "Posts to", ackText: "First reply", threadReply: "Reply in thread", prompt: "Prompt",
-  timeoutMs: "Timeout", context1M: "Context", sourceId: "Agent",
+  timeoutMs: "Timeout", context1M: "Context", sourceId: "Agent", modelChoices: "Models", defaultModel: "Default model", shareWithAntigravity: "Antigravity included", antigravityMode: "Antigravity mode",
   id: "Job", enabled: "Scheduled", expression: "Schedule", timezone: "Time zone", conversationId: "Conversation", maxRunMs: "Longest run",
   notify: "Send the result", notifyConversationId: "Send the result to", notifyFailureCooldownHours: "Failure notices",
 };
@@ -1525,6 +1525,7 @@ const effectCopy = (label: string) => ({
   "peer-alias-retained": ["Earlier peer conversations stay where they are.", "Removing or renaming a peer does not move or delete them."],
   "mcp-context": ["More tool servers receive request details", "or can report follow-up work."],
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
+  "subagent-all-models": ["A subagent profile follows all approved model choices.", "New subagents from it can use every current named model choice it is allowed and any you save later. Antigravity models are included only where you included them: Google then receives its instructions, each task, any handoff and eligible files in its working folder, with telemetry off."],
   "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it, and another model of the same kind (native, or Antigravity) can see a subagent’s earlier conversation and tool results."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
   "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
@@ -1845,7 +1846,7 @@ export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
 function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog }) {
   const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias", "id"].includes(key));
   return <>{facts.map(([key, cell], index) => <span key={key}>{index > 0 && " · "}{key === "prompt" && typeof cell === "object" && "digest" in cell
-    ? `Prompt written here, ${cell.bytes} bytes` : <>{modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {key === "model" && typeof cell === "string" ? <ModelName model={cell} catalog={catalog} />
+    ? `Prompt written here, ${cell.bytes} bytes` : <>{modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {key === "model" && cell === "@choices" ? "Its model choices" : key === "model" && typeof cell === "string" ? <ModelName model={cell} catalog={catalog} />
       : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off" : choices[String(cell)] ?? String(cell)}</>}</span>)}</>;
 }
 function ExpandedValues({ value, order = false, megabytes = false }: { readonly value: SettingsV2Value; readonly order?: boolean; readonly megabytes?: boolean }) {

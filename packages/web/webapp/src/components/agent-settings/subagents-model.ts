@@ -25,6 +25,11 @@ export const ANTIGRAVITY_MODES = [["read-only", "Read only"], ["accept-edits", "
 export const ANTIGRAVITY_MODE_LABEL: Readonly<Record<string, string>> = Object.fromEntries(ANTIGRAVITY_MODES);
 /** The profile `model` value for a role choosing among its listed saved model choices, native or Antigravity (mirrors @mono-agent/config). */
 export const CHOICES_ROUTE = "@choices";
+/**
+ * A role's `modelChoices` value for every named model choice its sources allow, current and saved later: native ones,
+ * and Antigravity ones only with the operator's `shareWithAntigravity`. Never expanded: a list is always exactly that list.
+ */
+export const ALL_CHOICES = "@all";
 /** A saved, named model choice a role may list: where it runs and what it runs. */
 export interface RoleChoice {
   readonly name: string;
@@ -259,8 +264,11 @@ export interface ProfileView {
   readonly model: { readonly value?: string; readonly source: ValueSource; readonly choice?: string };
   /** Present for an earlier Antigravity-only profile (`model: "@antigravity-cli"`). */
   readonly antigravity?: { readonly model?: string; readonly mode: string; readonly choices?: readonly string[]; readonly default?: string };
-  /** Present when the profile is a role choosing among its own listed model choices (`model: "@choices"`). */
-  readonly role?: { readonly choices: readonly string[]; readonly default?: string; readonly shared: boolean; readonly mode: string };
+  /**
+   * Present when the profile is a role choosing among its model choices (`model: "@choices"`): a fixed list, or with
+   * `all` every named choice its sources allow, now and later (`modelChoices: "@all"`, `choices` then empty).
+   */
+  readonly role?: { readonly choices: readonly string[]; readonly all: boolean; readonly default?: string; readonly shared: boolean; readonly mode: string };
   readonly effort: { readonly value?: string; readonly source: ValueSource };
   readonly tools: {
     /** What the profile grants before blocks: its own list, the shared one, or the read-only set. */
@@ -347,7 +355,7 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
     isNew: row.handle === undefined, dirty: row.handle === undefined || Object.keys(row.cells).length > 0, instructions,
     model: { source: model !== undefined ? "own" : shared.model !== undefined ? "shared" : "default", ...(modelValue === undefined ? {} : { value: modelValue }),
       ...(modelValue !== undefined && modelValue !== ANTIGRAVITY_ROUTE && modelValue !== CHOICES_ROUTE && isChoice(modelValue) ? { choice: modelValue } : {}) },
-    ...(model === CHOICES_ROUTE ? { role: { choices: isList(cells.modelChoices) ? cells.modelChoices.filter(isString) : [],
+    ...(model === CHOICES_ROUTE ? { role: { choices: isList(cells.modelChoices) ? cells.modelChoices.filter(isString) : [], all: cells.modelChoices === ALL_CHOICES,
       ...(typeof cells.defaultModel === "string" ? { default: cells.defaultModel } : {}), shared: cells.shareWithAntigravity === true,
       mode: typeof cells.antigravityMode === "string" ? cells.antigravityMode : "auto" } } : {}),
     ...(model === ANTIGRAVITY_ROUTE ? { antigravity: { ...(typeof cells.antigravityModel === "string" ? { model: cells.antigravityModel } : {}),
@@ -378,10 +386,13 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
     const own = profile.cells.model;
     const by = profile.name || "New profile";
     if (typeof own === "string" && own !== ANTIGRAVITY_ROUTE && own !== CHOICES_ROUTE && isChoice(own)) add(own, by);
-    // A role uses exactly the choices it lists; nothing else, and never choices added later.
+    // A role with a list uses exactly the choices it lists; nothing else, and never choices added later.
     if (own === CHOICES_ROUTE) {
       for (const name of Array.isArray(profile.cells.modelChoices) ? profile.cells.modelChoices : []) if (typeof name === "string") add(name, by);
       if (typeof profile.cells.defaultModel === "string") add(profile.cells.defaultModel, by);
+      // One following every choice depends only on its default, and on its last Antigravity model while it includes
+      // them: removing that would leave Google's approval with nothing to cover. Other members can come and go.
+      if (profile.cells.modelChoices === ALL_CHOICES && profile.cells.shareWithAntigravity === true && cli.length === 1) add(cli[0]!, by);
       continue;
     }
     if (own !== ANTIGRAVITY_ROUTE) continue;
@@ -391,6 +402,21 @@ export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefa
     if (typeof profile.cells.antigravityDefault === "string") add(profile.cells.antigravityDefault, by);
   }
   return used;
+}
+
+/**
+ * Profiles that follow every approved model choice (`modelChoices: "@all"`), by the choice names they are offered:
+ * every native choice, and Antigravity ones only for profiles that include them. Membership is an impact of adding or
+ * removing a choice, never a reason to keep one; `choiceUsage` holds what they depend on.
+ */
+export function choiceFollowers(profiles: readonly ProfileView[], choices: readonly RoleChoice[]): ReadonlyMap<string, readonly string[]> {
+  const out = new Map<string, string[]>();
+  for (const profile of profiles) {
+    if (profile.cells.model !== CHOICES_ROUTE || profile.cells.modelChoices !== ALL_CHOICES) continue;
+    const agy = profile.cells.shareWithAntigravity === true;
+    for (const choice of choices) if (choice.source === "native" || agy) out.set(choice.name, [...(out.get(choice.name) ?? []), profile.name || "New profile"]);
+  }
+  return out;
 }
 
 export function matchesSearch(profile: ProfileView, query: string): boolean {
@@ -536,6 +562,13 @@ export interface ProfileAside {
   cli?: Cells;
   /** A role's list and default while it is something else. */
   role?: Cells;
+  /**
+   * Where the agent offers "Allow all approved models": the model form (model, list and default cells, never sharing)
+   * the profile had while it allowed all of them, kept while it is limited to a few, so switching back restores it.
+   */
+  all?: Cells;
+  /** The same for its limited form (a ticked list or an earlier pin), kept while it allows all of them. */
+  subset?: Cells;
 }
 /** Set-asides of one draft by profile; a new profile's entry also names the row it was written for. */
 export type ProfileAsides = Readonly<Record<string, ProfileAside & { readonly row?: string }>>;
@@ -599,17 +632,26 @@ export type ProfileActivity = Readonly<Record<ProfileSlot, boolean>> & { readonl
  * What `cells` (merged: saved plus draft) put in use. A role's sources come from the choices it lists; when those
  * can't be told apart (`unknown`), both count as in use so nothing is set aside or cleared blindly.
  */
-export function profileActivity(cells: Readonly<Record<string, unknown>>, sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false): ProfileActivity {
+export function profileActivity(cells: Readonly<Record<string, unknown>>, sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false, pool?: ChoicePool): ProfileActivity {
   if (cells.model === ANTIGRAVITY_ROUTE) return { native: false, mode: true, cli: true, role: false, consent: false };
   if (cells.model !== CHOICES_ROUTE) return { native: true, mode: false, cli: false, role: false, consent: false };
+  // Every model choice: native ones whenever there are any, Antigravity ones only while the operator includes them.
+  if (cells.modelChoices === ALL_CHOICES) {
+    const native = unknown || pool?.native === true, agy = unknown || (cells.shareWithAntigravity === true && pool?.agy === true);
+    return { native, mode: agy, cli: false, role: true, consent: agy };
+  }
   const list = Array.isArray(cells.modelChoices) ? cells.modelChoices.filter((name): name is string => typeof name === "string") : [];
   const native = unknown || list.some((name) => sourceOf(name) === "native"), agy = unknown || list.some((name) => sourceOf(name) === "agy");
   return { native, mode: agy, cli: false, role: true, consent: agy };
 }
-/** A set-aside never holds a source that is in use: what is in use is the latest word. */
-export function settledAside(aside: ProfileAside, activity: ProfileActivity): ProfileAside {
+/**
+ * A set-aside never holds a source that is in use: what is in use is the latest word. The same holds for the model
+ * form kept for "Allow all approved models": the form in use (`mode`) drops the one kept for it.
+ */
+export function settledAside(aside: ProfileAside, activity: ProfileActivity, mode?: AllModelsMode): ProfileAside {
   const out: ProfileAside = { ...aside };
   for (const slot of SLOTS) if (activity[slot]) delete out[slot];
+  if (mode !== undefined) delete out[mode === "on" ? "all" : "subset"];
   return out;
 }
 const isAgyEffort = (effort: unknown) => (ANTIGRAVITY_EFFORTS as readonly unknown[]).includes(effort);
@@ -626,8 +668,8 @@ const isAgyEffort = (effort: unknown) => (ANTIGRAVITY_EFFORTS as readonly unknow
  * the rule clears or restores.
  */
 export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside: ProfileAside, change: Readonly<Cells>,
-  sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false, grant = false): { readonly cells: Cells; readonly aside: ProfileAside } {
-  const before = profileActivity(cells, sourceOf, unknown);
+  sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false, grant = false, pool?: ChoicePool): { readonly cells: Cells; readonly aside: ProfileAside } {
+  const before = profileActivity(cells, sourceOf, unknown, pool);
   const apply = (patch: Readonly<Cells>) => {
     const merged: Record<string, unknown> = { ...cells };
     for (const [key, value] of Object.entries(patch)) { if (value === null) delete merged[key]; else merged[key] = value; }
@@ -635,10 +677,10 @@ export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside
   };
   // A role's or Antigravity-only profile's own models coming back decide which other sources are in use, so they go first.
   const shaped: Cells = { ...change };
-  const first = profileActivity(apply(change), sourceOf, unknown);
+  const first = profileActivity(apply(change), sourceOf, unknown, pool);
   for (const slot of ["role", "cli"] as const) if (!before[slot] && first[slot]) for (const [key, keptValue] of Object.entries(aside[slot] ?? {})) if (shaped[key] === undefined) shaped[key] = keptValue;
   change = shaped;
-  const merged = apply(change), after = profileActivity(merged, sourceOf, unknown);
+  const merged = apply(change), after = profileActivity(merged, sourceOf, unknown, pool);
   const out: Cells = { ...change };
   const next: ProfileAside = { ...aside };
   const value = (key: string) => (cells[key] ?? null) as SettingsV2Scalar | null;
@@ -661,7 +703,100 @@ export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside
   }
   if (grant && after.consent && !unknown) out.shareWithAntigravity = true;
   else if (!(before.consent && after.consent) && (cells.shareWithAntigravity !== undefined || change.shareWithAntigravity !== undefined)) out.shareWithAntigravity = null;
+  // Where the agent offers "Allow all approved models" (`pool`), crossing between all and a few keeps the form left
+  // behind (never its sharing), and the form arrived at is the latest word.
+  if (pool !== undefined && !unknown) {
+    const was = allModelsMode(cells, sourceOf, pool), now = allModelsMode(apply(out), sourceOf, pool);
+    if (was !== now) { next[was === "on" ? "all" : "subset"] = formCells(cells); delete next[now === "on" ? "all" : "subset"]; }
+  }
   return { cells: out, aside: next };
+}
+
+// ---- Allow all approved models ---------------------------------------------
+
+/** Whether any named model choice of each source is saved (draft-aware): what "every model choice" can hold. */
+export interface ChoicePool { readonly native: boolean; readonly agy: boolean }
+export const choicePool = (choices: readonly RoleChoice[]): ChoicePool => ({ native: choices.some(({ source }) => source === "native"), agy: choices.some(({ source }) => source === "agy") });
+/** The cells that say which models a profile may use; sharing, mode and effort are not among them. */
+const FORM_KEYS = ["model", "modelChoices", "defaultModel", "antigravityModel", "antigravityChoices", "antigravityDefault"] as const;
+const formCells = (cells: Readonly<Record<string, unknown>>): Cells => Object.fromEntries(FORM_KEYS.map((key) => [key, (cells[key] ?? null) as SettingsV2Scalar | null]));
+/**
+ * Whether a profile allows all approved models (`on`) or is limited to a few (`off`). On: following every model choice
+ * (`"@all"`), and the forms that already let the agent pick any native choice per call (shared or the agent's model, a
+ * specific model, one native choice as a default) or an earlier Antigravity-only profile any approved Antigravity
+ * model. Off: a ticked list (even of every model today), a pinned model or subset, and a default that isn't a native choice.
+ */
+export type AllModelsMode = "on" | "off";
+export function allModelsMode(cells: Readonly<Record<string, unknown>>, sourceOf: (name: string) => "native" | "agy" | undefined, pool: ChoicePool): AllModelsMode {
+  const form = modelFormOf(cells.model);
+  if (form === "inherit" || form === "direct") return "on";
+  if (form === "choice") return sourceOf(cells.model as string) === "native" ? "on" : "off";
+  if (form === "role") return cells.modelChoices === ALL_CHOICES ? "on" : "off";
+  return typeof cells.antigravityModel !== "string" && !Array.isArray(cells.antigravityChoices) && pool.agy ? "on" : "off";
+}
+/** What a profile's switch reads: the saved model choices (draft-aware, list order), the shared model and the saved row. */
+export interface AllModelsScope {
+  readonly choices: readonly RoleChoice[];
+  readonly sharedModel?: string | undefined;
+  readonly saved?: Readonly<Record<string, unknown>> | undefined;
+}
+/**
+ * The cells that turn "Allow all approved models" on: the form it had while on, else the one it is saved with (never
+ * its sharing), else every model choice of its sources. A role or a default that isn't a native choice follows every
+ * native choice, keeping its default only while that is a native choice (else the shared one, if a native choice), and
+ * otherwise leaves it to be chosen, never taken from the list order. With no native choice at all it uses the shared or
+ * the agent's model. An earlier Antigravity-only profile stays one, with every approved Antigravity model; with none
+ * approved there is nothing to allow (undefined). Including Antigravity models is a separate, deliberate step.
+ */
+export function allModelsOn(cells: Readonly<Record<string, unknown>>, aside: ProfileAside, scope: AllModelsScope): Cells | undefined {
+  const sourceOf = (name: string) => scope.choices.find((choice) => choice.name === name)?.source;
+  const pool = choicePool(scope.choices);
+  // A kept form counts only while it still allows all of them (its default may have been removed meanwhile).
+  for (const kept of [aside.all, scope.saved === undefined ? undefined : formCells(scope.saved)]) {
+    if (kept !== undefined && allModelsMode(kept, sourceOf, pool) === "on") return { ...kept, shareWithAntigravity: null };
+  }
+  const form = modelFormOf(cells.model);
+  const names = (source: RoleChoice["source"]) => scope.choices.filter((choice) => choice.source === source).map(({ name }) => name);
+  if (form === "legacy") {
+    const agy = names("agy");
+    if (agy.length === 0) return undefined;
+    const pinned = typeof cells.antigravityModel === "string" ? scope.choices.find((choice) => choice.source === "agy" && choice.id === cells.antigravityModel)?.name : undefined;
+    const list = strings(cells.antigravityChoices);
+    const own = typeof cells.antigravityDefault === "string" ? cells.antigravityDefault : undefined;
+    const current = own ?? pinned ?? (list.length === 1 ? list[0] : undefined);
+    return { antigravityModel: null, antigravityChoices: null, antigravityDefault: current !== undefined && agy.includes(current) && (agy.length > 1 || own !== undefined) ? current : null };
+  }
+  const native = names("native");
+  if (native.length === 0) return { model: null, modelChoices: null, defaultModel: null, shareWithAntigravity: null };
+  const list = form === "role" ? strings(cells.modelChoices) : [];
+  const current = form === "role" ? typeof cells.defaultModel === "string" ? cells.defaultModel : list.length === 1 ? list[0] : undefined
+    : form === "choice" ? cells.model as string : undefined;
+  const keep = [current, scope.sharedModel].find((name) => name !== undefined && native.includes(name)) ?? null;
+  return { model: CHOICES_ROUTE, modelChoices: ALL_CHOICES, defaultModel: keep, shareWithAntigravity: null };
+}
+/**
+ * The cells that turn it off: the few it was limited to in this draft, else as saved, else exactly the model choices
+ * it may use now, in the list's order (Antigravity ones only while included; an earlier Antigravity-only profile its
+ * approved models). Its default stays when listed; a default a list can't carry (a specific model, the agent's own)
+ * leaves the choice open, never the first model. Undefined when there is nothing to tick yet.
+ */
+export function allModelsOff(cells: Readonly<Record<string, unknown>>, aside: ProfileAside, scope: AllModelsScope): Cells | undefined {
+  if (aside.subset !== undefined) return { ...aside.subset };
+  const savedForm = scope.saved === undefined ? undefined : modelFormOf(scope.saved.model);
+  const sourceOf = (name: string) => scope.choices.find((choice) => choice.name === name)?.source;
+  if (scope.saved !== undefined && (savedForm === "role" || savedForm === "legacy") && allModelsMode(scope.saved, sourceOf, choicePool(scope.choices)) === "off") return formCells(scope.saved);
+  const form = modelFormOf(cells.model);
+  if (form === "legacy") {
+    const agy = scope.choices.filter(({ source }) => source === "agy").map(({ name }) => name);
+    const own = typeof cells.antigravityDefault === "string" && agy.includes(cells.antigravityDefault) ? cells.antigravityDefault : null;
+    return agy.length ? { antigravityModel: null, antigravityChoices: agy, antigravityDefault: own } : undefined;
+  }
+  const shared = form === "role" && cells.shareWithAntigravity === true;
+  const eligible = scope.choices.filter(({ source }) => source === "native" || shared).map(({ name }) => name);
+  if (eligible.length === 0) return undefined;
+  const current = form === "role" ? typeof cells.defaultModel === "string" ? cells.defaultModel : undefined
+    : form === "choice" ? cells.model as string : form === "inherit" ? scope.sharedModel : undefined;
+  return { model: CHOICES_ROUTE, modelChoices: eligible, defaultModel: current !== undefined && eligible.includes(current) ? current : null };
 }
 
 /** How a profile names its model: inherited, one saved choice, a specific model, an earlier Antigravity-only profile, or a role's list. */

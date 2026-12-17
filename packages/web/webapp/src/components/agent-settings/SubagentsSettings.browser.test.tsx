@@ -1260,3 +1260,341 @@ it("starts no automatic follow-up once the picker is back on Native or closed", 
   await new Promise((resolve) => setTimeout(resolve, 2_600));
   expect(discover).toHaveBeenCalledTimes(2);
 });
+
+// ---- Allow all approved models: offered only where the agent negotiated it (`subagentAllModels`) ----
+const prompt = (bytes: number) => ({ bytes, digest: "d".repeat(12) });
+const allProfiles = v([
+  { handle: handle(41), cells: { name: "reviewer", description: "Checks a finished draft for mistakes before it is sent.", prompt: prompt(600), model: "sprint", effort: "high" } },
+  { handle: handle(45), cells: { name: "editor", description: "Tightens fictional wording.", prompt: prompt(500) } },
+  { handle: handle(46), cells: { name: "translator", description: "Translates fictional replies.", prompt: prompt(450), model: "morgan:mini" } },
+  rowsOf(roleProfiles)[0]!,
+  { handle: handle(47), cells: { name: "broad", description: "Uses any fictional native model.", prompt: prompt(300), model: "@choices", modelChoices: "@all", defaultModel: "fable", effort: "medium" } },
+  { handle: handle(48), cells: { name: "wide-shared", description: "Uses any fictional model, Antigravity included.", prompt: prompt(320), model: "@choices", modelChoices: "@all", defaultModel: "sprint",
+    shareWithAntigravity: true, antigravityMode: "accept-edits" } }]);
+/** The negotiated Delegation read carries the marker; other groups never do. */
+const allFixture = (extra: Record<string, unknown> = {}) => async (group: Parameters<typeof fixture>[0]) => {
+  const snapshot = fixture(group, background(), { "subagents.definitions": allProfiles, "subagents.models": roleModels, ...unsetDefaults, ...extra } as never);
+  return group === "delegation" ? { ...snapshot, subagentAllModels: true as const } : snapshot;
+};
+/** Preview as a negotiated agent parses it: the all-model value only with the negotiation. */
+const reviewingAll = (ready?: { effects: readonly { code: string }[] }) => {
+  const seen: { intent?: { edits: { field: string; rows: { handle?: string; cells: Record<string, unknown> }[] }[] } } = {};
+  vi.spyOn(api, "previewAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    const reviewed = parseSettingsV2PreviewInput(raw, { subagentAllModels: true });
+    seen.intent = reviewed.intent as unknown as NonNullable<typeof seen.intent>;
+    const rows = (seen.intent.edits.find((edit) => edit.field === "subagents.definitions")?.rows ?? []);
+    const after = v(rowsOf(allProfiles).map((row) => ({ ...row, cells: Object.fromEntries(Object.entries({ ...row.cells, ...rows.find((entry) => entry.handle === row.handle)?.cells }).filter(([, cell]) => cell !== null)) })));
+    return ready === undefined ? { version: 2, process: reviewed.process, revision: reviewed.revision, kind: "blocked", intent: "edit", changes: [], basicChanges: [], warnings: [], basicIssues: [], effects: [], issues: [{ code: "candidate-invalid" }] }
+      : { version: 2, process: reviewed.process, revision: reviewed.revision, kind: "ready", intent: "edit", expiresAt: new Date(Date.now() + 300_000).toISOString(), receipt: "a".repeat(64),
+        issues: [], warnings: [], basicIssues: [], basicChanges: [], effects: ready.effects as never, changes: [{ field: "subagents.definitions", before: allProfiles, after }] };
+  });
+  return seen;
+};
+const allSwitch = (dialog: HTMLElement) => within(dialog).getByRole("switch", { name: "Allow all approved models" });
+const scopeNote = (dialog: HTMLElement) => document.getElementById(allSwitch(dialog).getAttribute("aria-describedby")!)!;
+const defaultOptions = (dialog: HTMLElement) => [...within(dialog).getByRole("combobox", { name: "Default model" }).querySelectorAll("option")].map((option) => [option.value, option.textContent]);
+
+it.each([[1440, 1500], [390, 2000]] as const)("allows all approved models by default, shows the list only when off, keeps default and effort, and restores each form across reopening at %ipx", async (width, height) => {
+  mock(allFixture());
+  const seen = reviewingAll();
+  await open(width, height);
+  expect(screen.getByRole("button", { name: /^wide-shared/u })).toHaveTextContent("All models · sprint");
+  expect(screen.getByRole("button", { name: /^wide-shared/u })).toHaveTextContent("Native + Antigravity");
+  expect(screen.getByRole("button", { name: /^broad/u })).toHaveTextContent("All models · fable");
+  let dialog = await openProfile("reviewer");
+  // A saved native default already lets the agent pick any native choice: on, said honestly, nothing rewritten.
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  expect(within(dialog).queryByRole("group", { name: "Models" })).toBeNull();
+  expect(scopeNote(dialog)).toHaveTextContent("Native only · existing profile behavior: Atlas may pick any native model choice per call (fable, sprint now), including ones saved later.");
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  expect(defaultOptions(dialog)).toEqual([["@inherit", "Atlas’s model"], ["fable", expect.stringMatching(/^fable · /u)], ["sprint", expect.stringMatching(/^sprint · /u)]]);
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("high");
+  expect(order(allSwitch(dialog), within(dialog).getByRole("combobox", { name: "Default model" }))).toBe(true);
+  // Antigravity is a separate, deliberate step with its disclosure, never a checkbox.
+  expect(within(dialog).getByRole("button", { name: "Include Antigravity models" })).toBeVisible();
+  expect(dialog).toHaveTextContent(/Its 2 Antigravity models aren’t included\. Including them also covers ones approved later, and Google then receives its instructions, each task, any handoff and eligible files/u);
+  expect(within(dialog).queryByRole("checkbox", { name: /Shar/u })).toBeNull();
+  expect(within(dialog).queryByRole("heading", { name: "Antigravity turns" })).toBeNull();
+  expect(allSwitch(dialog).getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  allSwitch(dialog).scrollIntoView({ block: "start" });
+  await shot("all-on", width);
+  fireEvent.change(within(dialog).getByLabelText("When to use"), { target: { value: "Checks a fictional draft." } });
+  // Off: exactly what it may use now, in the list's order, its default kept; the rows that meant "all" are gone.
+  await userEvent.click(allSwitch(dialog));
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "false");
+  expect(ticked(dialog)).toEqual(["fable", "sprint"]);
+  expect(listed(dialog).map(([key]) => key)).toEqual(["fable", "hydrogen", "sprint", "example"]);
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  expect(scopeNote(dialog)).toHaveTextContent(/Only the ticked models; model choices saved later aren’t added/u);
+  allSwitch(dialog).scrollIntoView({ block: "start" });
+  await shot("all-off", width);
+  // Narrowed, then on again: back to its saved default form exactly.
+  await userEvent.click(pick(dialog, "fable"));
+  expect(ticked(dialog)).toEqual(["sprint"]);
+  await userEvent.click(allSwitch(dialog));
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  expect(scopeNote(dialog)).toHaveTextContent(/^Native only/u);
+  await done(dialog);
+  // Reopened: off again brings back the few it was narrowed to, from the draft, not a fresh guess.
+  dialog = await openProfile("reviewer");
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["sprint"]);
+  await userEvent.click(allSwitch(dialog));
+  await done(dialog);
+  const rows = await reviewedRows(seen);
+  expect(rows.find((entry) => entry.handle === handle(41))!.cells).toEqual({ description: "Checks a fictional draft." });
+  expect(rows.filter((entry) => entry.handle !== handle(41)).every((entry) => Object.keys(entry.cells).length === 0)).toBe(true);
+});
+
+it("follows every native choice from a fixed list without carrying its sharing, and goes back to the same few, mode included", async () => {
+  mock(allFixture());
+  const seen = reviewingAll();
+  await open(1440, 1500);
+  let dialog = await openProfile("mixed-reviewer");
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "false");
+  expect(ticked(dialog)).toEqual(["hydrogen", "sprint"]);
+  // On: native choices now and later; a list's sharing never becomes consent for every Antigravity model.
+  await userEvent.click(allSwitch(dialog));
+  expect(scopeNote(dialog)).toHaveTextContent("Any of its native model choices: fable, sprint now, and native ones saved later. Atlas picks one per call.");
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  expect(within(dialog).queryByRole("heading", { name: "Antigravity turns" })).toBeNull();
+  expect(within(dialog).getByLabelText("Model turns")).toHaveValue(12);
+  await done(dialog);
+  let rows = await reviewedRows(seen);
+  expect(rows.find((entry) => entry.handle === handle(40))!.cells).toEqual({ modelChoices: "@all", shareWithAntigravity: null, antigravityMode: null });
+  fireEvent.click(within(screen.getByRole("dialog", { name: /^Review/u })).getByRole("button", { name: /Back|Close|Cancel/u }));
+  // Off again, after reopening: its list and Read only come back; sharing is asked for again, never replayed.
+  dialog = await openProfile("mixed-reviewer");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["hydrogen", "sprint"]);
+  expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(/Google isn’t allowed to handle this role’s Antigravity turns yet/u);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Allow Google to handle them" }));
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  seen.intent = undefined;
+  // Revert from on brings back exactly what is saved.
+  dialog = await openProfile("mixed-reviewer");
+  await userEvent.click(allSwitch(dialog));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Revert" }));
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "false");
+  expect(ticked(dialog)).toEqual(["hydrogen", "sprint"]);
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  // A narrowed every-model role: off seeds what it may use, unticking a model narrows the payload.
+  dialog = await openProfile("broad");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["fable", "sprint"]);
+  await userEvent.click(pick(dialog, "sprint"));
+  await done(dialog);
+  rows = await reviewedRows(seen);
+  expect(rows.find((entry) => entry.handle === handle(47))!.cells).toEqual({ modelChoices: ["fable"] });
+});
+
+it.each([[1440, 1500], [390, 2000]] as const)("includes Antigravity models only by the deliberate action, with separate permissions and an honest Review, at %ipx", async (width, height) => {
+  mock(allFixture());
+  const seen = reviewingAll({ effects: [{ code: "subagent-all-models" }, { code: "antigravity-cli" }] });
+  await open(width, height);
+  let dialog = await openProfile("broad");
+  // Switching off and on grants nothing.
+  await userEvent.click(allSwitch(dialog));
+  await userEvent.click(allSwitch(dialog));
+  expect(within(dialog).queryByRole("heading", { name: "Antigravity turns" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["@inherit", "fable", "sprint"]);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Include Antigravity models" }));
+  expect(scopeNote(dialog)).toHaveTextContent("Any of its model choices: fable, hydrogen, sprint, example now, and any saved later. Atlas picks one per call.");
+  expect(dialog).toHaveTextContent(/Includes Antigravity models, now and later: Google receives its instructions, each task, any handoff and eligible files in its working folder, under your Google account, even with telemetry off\. Review shows this before saving\./u);
+  // Its Antigravity turns get their own mode; native tools stay apart.
+  expect(within(dialog).getByRole("heading", { name: "Antigravity turns" })).toBeVisible();
+  expect(within(dialog).getByRole("radio", { name: "Auto" })).toBeChecked();
+  expect(within(dialog).getByRole("heading", { name: "Native turns: tools" })).toBeVisible();
+  // A shared or agent model can't be the default of a role that may run in Antigravity: only named choices.
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["fable", "hydrogen", "sprint", "example"]);
+  // Excluded again with an Antigravity default: that default is flagged, never silently retargeted.
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Default model" }), { target: { value: "hydrogen" } });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Don’t include Antigravity models" }));
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("hydrogen");
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveAttribute("aria-invalid", "true");
+  expect(within(dialog).getByText(/^hydrogen isn’t one it may use now\. Choose the model it runs/u)).toBeVisible();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Include Antigravity models" }));
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Default model" }), { target: { value: "fable" } });
+  await done(dialog);
+  // A profile with a native default only becomes an every-model role by the same action, keeping that default.
+  dialog = await openProfile("reviewer");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Include Antigravity models" }));
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  await done(dialog);
+  // Not included any more: sharing and its mode go, and the saved every-model role is otherwise unchanged.
+  dialog = await openProfile("wide-shared");
+  expect(within(dialog).getByRole("radio", { name: "Accept edits" })).toBeChecked();
+  await userEvent.click(within(dialog).getByRole("button", { name: "Don’t include Antigravity models" }));
+  expect(within(dialog).queryByRole("heading", { name: "Antigravity turns" })).toBeNull();
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("sprint");
+  expect(within(dialog).getByRole("button", { name: "Include Antigravity models" })).toBeVisible();
+  await done(dialog);
+  await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+  const review = await screen.findByRole("dialog", { name: /^Review/u });
+  const rows = seen.intent!.edits.find((edit) => edit.field === "subagents.definitions")!.rows;
+  expect(rows.find((entry) => entry.handle === handle(47))!.cells).toEqual({ shareWithAntigravity: true });
+  expect(rows.find((entry) => entry.handle === handle(41))!.cells).toEqual({ model: "@choices", modelChoices: "@all", defaultModel: "sprint", shareWithAntigravity: true });
+  expect(rows.find((entry) => entry.handle === handle(48))!.cells).toEqual({ shareWithAntigravity: null, antigravityMode: null });
+  expect(review).toHaveTextContent(/A subagent profile follows all approved model choices\. New subagents from it can use every current named model choice it is allowed and any you save later/u);
+  expect(review).toHaveTextContent(/Antigravity models are included only where you included them: Google then receives its instructions, each task, any handoff and eligible files in its working folder, with telemetry off/u);
+  expect(review).toHaveTextContent(/A subagent can run in Antigravity\./u);
+  expect(review).toHaveTextContent(/Model: Its model choices · Models: All approved models, now and later · Default model: sprint · Antigravity included: On/u);
+  expect(review).not.toHaveTextContent(/null/u);
+  await shot("all-review", width);
+  const save = vi.spyOn(api, "saveAgentSettingsV2").mockImplementation(async (_source, raw) => {
+    expect(raw).toMatchObject({ version: 2, receipt: "a".repeat(64), confirmed: true });
+    expect(JSON.stringify(raw)).not.toContain("@all");
+    return { version: 2, process: { pid: 1, startedAt: "2026-01-02T03:04:05.000Z" }, kind: "saved", revision: "d".repeat(64), apply: "next-start" } as never;
+  });
+  fireEvent.click(within(review).getByRole("button", { name: "Save only" }));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+});
+
+it("starts a new profile with all models, keeping the shared model as its explicit default when that is a native choice", async () => {
+  mock(allFixture({ "subagents.definitions.defaults.model": v("fable") }));
+  const seen = reviewingAll();
+  await open(1440, 1500);
+  await userEvent.click(screen.getByRole("button", { name: "New profile" }));
+  let dialog = await screen.findByRole("dialog", { name: "New profile" });
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  // The shared model is a native choice: it stays the default, explicitly.
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("fable");
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "helper" } });
+  dialog = await screen.findByRole("dialog", { name: "helper" });
+  await done(dialog);
+  expect((await reviewedRows(seen)).at(-1)!.cells).toEqual({ name: "helper", model: "@choices", modelChoices: "@all", defaultModel: "fable" });
+});
+
+it("asks for the default of a new every-model profile even with one native choice, and offers the agent's model with a route to Model choices when there is none", async () => {
+  mock(allFixture({ "subagents.models": v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow]) }));
+  await open(1440, 1500);
+  await userEvent.click(screen.getByRole("button", { name: "New profile" }));
+  let dialog = await screen.findByRole("dialog", { name: "New profile" });
+  const defaults = within(dialog).getByRole("combobox", { name: "Default model" });
+  expect(defaults).toHaveValue("");
+  expect(defaults).toHaveAttribute("aria-invalid", "true");
+  expect(defaultOptions(dialog)).toEqual([["", "Choose a default model"], ["@inherit", "Atlas’s model"], ["fable", expect.stringMatching(/^fable · /u)]]);
+  expect(within(dialog).getByText(/With every model allowed, it’s never taken from the list order/u)).toBeVisible();
+  // The agent's own model is one deliberate choice away.
+  fireEvent.change(defaults, { target: { value: "@inherit" } });
+  expect(scopeNote(dialog)).toHaveTextContent(/^Native only · existing profile behavior/u);
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("@inherit");
+  await done(dialog);
+  cleanup();
+  // No native choice saved: it runs the agent's model and points to Model choices; off shows the list to tick.
+  mock(allFixture({ "subagents.models": v([hydrogenRow]) }));
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  await userEvent.click(screen.getByRole("button", { name: "New profile" }));
+  dialog = await screen.findByRole("dialog", { name: "New profile" });
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  expect(scopeNote(dialog)).toHaveTextContent("No native model choices yet, so it runs Atlas’s model.");
+  await userEvent.click(allSwitch(dialog));
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "false");
+  expect(listed(dialog)).toEqual([["hydrogen", "hydrogen", "Gemini 4 Hydrogen", false, "Antigravity"]]);
+  expect(scopeNote(dialog)).toHaveTextContent("Tick the models it may use. Until one is ticked, it keeps allowing all approved models.");
+  await userEvent.click(allSwitch(dialog));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Add a model choice" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add model choice" })).toHaveFocus());
+});
+
+it("explains a specific model a fixed list can't keep as default, and goes back to it exactly", async () => {
+  mock(allFixture());
+  await open(1440, 1500);
+  const dialog = await openProfile("translator");
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("@direct");
+  await userEvent.click(allSwitch(dialog));
+  expect(ticked(dialog)).toEqual(["fable", "sprint"]);
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveAttribute("aria-invalid", "true");
+  expect(within(dialog).getByText(/isn’t a model choice, so a fixed list can’t keep it as the default\. It can use 2 models/u)).toBeVisible();
+  await userEvent.click(allSwitch(dialog));
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("@direct");
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+});
+
+it("keeps an earlier Antigravity-only profile external-only: every approved model is on, a pin or subset is off", async () => {
+  const rows = v([...rowsOf(cliProfiles), { handle: handle(44), cells: { name: "pinned-reader", description: "Reads with one fictional model.", prompt: prompt(300), model: "@antigravity-cli", antigravityModel: "gemini-4-hydrogen-low" } }]);
+  mock(allFixture({ "subagents.definitions": rows, "subagents.models": cliModels }));
+  const seen = reviewingAll();
+  await open(1440, 1500);
+  let dialog = await openProfile("gemini-builder");
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "true");
+  expect(scopeNote(dialog)).toHaveTextContent("Every approved Antigravity model: hydrogen-low, hydrogen-medium now, and any approved later · earlier format. Native model choices aren’t included.");
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("hydrogen-low");
+  expect(within(dialog).queryByRole("button", { name: "Include Antigravity models" })).toBeNull();
+  await done(dialog);
+  dialog = await openProfile("pinned-reader");
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "false");
+  expect(ticked(dialog)).toEqual(["@pin"]);
+  // On: every approved Antigravity model, the pinned one kept as the default; never a native one.
+  await userEvent.click(allSwitch(dialog));
+  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("hydrogen-low");
+  await done(dialog);
+  dialog = await openProfile("quick-reader");
+  expect(allSwitch(dialog)).toHaveAttribute("aria-checked", "false");
+  expect(ticked(dialog)).toEqual(["hydrogen-medium"]);
+  await done(dialog);
+  expect((await reviewedRows(seen)).find((entry) => entry.handle === handle(44))!.cells).toEqual({ antigravityModel: null, antigravityDefault: "hydrogen-low" });
+});
+
+it("removes a choice an every-model role only follows, names who loses it, and keeps its default and last included Antigravity model", async () => {
+  const models = v([{ handle: handle(90), cells: { name: "fable", model: "morgan:fast" } }, hydrogenRow, { handle: handle(93), cells: { name: "sprint", model: "morgan:fast-mini" } },
+    { handle: handle(95), cells: { name: "quill", model: "harbor:deep" } }]);
+  mock(allFixture({ "subagents.models": models }));
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(listing as never);
+  onTestFinished(lateFrames(16));
+  await open(1440, 1500);
+  const { section, list } = modelChoices();
+  expect(section.getByText(/Profiles that allow all approved models get the native ones you add here, now and later, and Antigravity ones only where you included them/u)).toBeVisible();
+  expect(section.getByRole("button", { name: "Remove fable" })).toBeDisabled();
+  expect(section.getByRole("button", { name: "Remove sprint" })).toBeDisabled();
+  // wide-shared's only Antigravity model: removing it would leave Google's approval covering nothing.
+  expect(section.getByRole("button", { name: "Remove hydrogen" })).toBeDisabled();
+  const quill = [...list.children].find((item) => item.textContent?.includes("quill"))!;
+  expect(quill).toHaveTextContent("Offered to broad, wide-shared (all models)");
+  await userEvent.click(section.getByRole("button", { name: "Remove quill" }));
+  expect(document.body).toHaveTextContent(/quill removed\. broad, wide-shared are no longer offered it\./u);
+  let dialog = await openProfile("broad");
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["@inherit", "fable", "sprint"]);
+  await done(dialog);
+  // A later Antigravity model joins the profile that includes them, and only it.
+  await userEvent.click(section.getByRole("button", { name: "Add model choice" }));
+  const add = await screen.findByRole("dialog", { name: "Add model choice" });
+  await userEvent.click(within(add).getByRole("button", { name: "Model" }));
+  await userEvent.click(sourceOption("Antigravity"));
+  await userEvent.click(await screen.findByRole("option", { name: /Example Nova/u }));
+  await waitFor(() => expect(add).toHaveTextContent(/wide-shared includes Antigravity models, so it can use it once saved\./u));
+  await userEvent.click(within(add).getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect([...list.children].at(-1)).toHaveTextContent("Joins wide-shared (all models)");
+  dialog = await openProfile("wide-shared");
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["fable", "hydrogen", "sprint", "example-nova"]);
+  await done(dialog);
+  dialog = await openProfile("broad");
+  expect(defaultOptions(dialog).map(([value]) => value)).toEqual(["@inherit", "fable", "sprint"]);
+});
+
+it("keeps the earlier list without the switch on an agent that doesn't offer it, and an every-model role as saved while choices can't be read", async () => {
+  mock(roleFixture());
+  await open(1440, 1300);
+  let dialog = await openProfile("reviewer");
+  expect(within(dialog).queryByRole("switch")).toBeNull();
+  expect(ticked(dialog)).toEqual(["@plain"]);
+  await done(dialog);
+  cleanup();
+  mock(allFixture({ "subagents.models": { state: "oversized", count: 33 } }));
+  await open(1440, 1300);
+  expect(screen.getByRole("button", { name: /^wide-shared/u })).toHaveTextContent("All models · sprint");
+  expect(screen.getByRole("button", { name: /^wide-shared/u })).toHaveTextContent("Sources not known");
+  dialog = await openProfile("wide-shared");
+  expect(within(dialog).queryByRole("switch")).toBeNull();
+  expect(within(dialog).getByText(/^All approved model choices, now and later, default sprint\. Kept as saved\./u)).toBeVisible();
+  expect(within(dialog).getByText("Google handles its Antigravity turns")).toBeVisible();
+  expect(within(dialog).getByRole("combobox", { name: "Effort" })).toBeDisabled();
+});
