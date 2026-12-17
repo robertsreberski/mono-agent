@@ -35,6 +35,7 @@ import {
 } from "./data-mode";
 import { hasUnrecoverableComposerContent } from "./composer-draft";
 import { useDocumentVisible } from "./document-visibility";
+import { useConsoleTimeRecorder } from "./console-time-tracker";
 import {
   hasHorizontalScrollAncestor,
   isMobileDrawerSwipe,
@@ -144,6 +145,7 @@ const settingsCommands = [
   { id: "restart", leaf: "agent", label: "Settings: Restart & status", aliases: "relaunch agent health last operation", icon: "settings", agent: true },
   { id: "agent-about", leaf: "agent-about", label: "Settings: About this agent", aliases: "agent build version commit source logo image", icon: "agent", agent: true },
   { id: "chrome-extension", leaf: "chrome-extension", label: "Settings: Chrome extension", aliases: "mono-agent for chrome side panel install download unpacked shared browser tab group pick", icon: "settings", agent: false },
+  { id: "time-tracking", leaf: "time-tracking", label: "Settings: Time tracking", aliases: "time spent active usage hours today week productivity", icon: "activity", agent: false },
   { id: "console-about", leaf: "console-about", label: "Settings: About this console", aliases: "console build version commit", icon: "settings", agent: false },
   { id: "browser-data", leaf: "browser-data", label: "Settings: Data & cache", aliases: "this browser data mode lean full auto cache clear cached data", icon: "activity", agent: false },
   { id: "browser-notifications", leaf: "browser-notifications", label: "Settings: Notifications", aliases: "this browser push notifications alerts permission notification bell", icon: "bell", agent: false },
@@ -371,6 +373,9 @@ export function App() {
     setNavigationDestination,
     selectThread,
     selectedAgent,
+    selectedThreadId,
+    detail,
+    selectionError,
   } = useConsoleStore();
   const [screen, setScreen] = useState<MobileScreen>(initialMobileScreen);
   const [mobile, setMobile] = useState(isMobileViewport);
@@ -441,9 +446,17 @@ export function App() {
    * screen is on show; a console that cleared the marker in either case would
    * mark conversations read that nobody has opened.
    */
+  const conversationOnScreen = documentVisible && !settingsOpen && (!mobile || conversationOpen);
   useEffect(() => {
-    setConversationVisible(documentVisible && !settingsOpen && (!mobile || conversationOpen));
-  }, [conversationOpen, documentVisible, mobile, settingsOpen, setConversationVisible]);
+    setConversationVisible(conversationOnScreen);
+  }, [conversationOnScreen, setConversationVisible]);
+  // Console time counts toward a conversation only while its own messages are
+  // on screen: the loaded (or cached, still refreshing) detail of the selected
+  // id, never a failed or still-loading selection. Settings, a phone's list and
+  // those placeholders are other console time; a hidden tab records nothing.
+  const conversationDisplayed = conversationOnScreen && selectedThreadId !== null
+    && detail?.thread.id === selectedThreadId && selectionError === null;
+  useConsoleTimeRecorder(conversationDisplayed ? selectedThreadId : null, hasServerSnapshot);
 
   const openConversation = useCallback(() => guardSettingsLoss(undefined, () => {
     const wasSettingsOpen = settings !== null;
@@ -528,11 +541,15 @@ export function App() {
     window.history.replaceState(routeWriteState(window.history.state, stripped, "replace"), "", stripped);
   }, [mobile]);
 
+  // Back from a conversation opened in a report returns to that report.
+  const settingsSectionRef = useRef<SettingsLeaf | null>(null);
+  settingsSectionRef.current = settings?.section ?? null;
   const prepareUsageDestination = useCallback(() => {
     const href = stripSettingsParam(window.location.href);
     if (isMobileViewport()) {
       const entry = ownedSettingsEntry();
-      replaceMobileHistoryEntry({ ...entry, version: 1, surface: "settings", section: "usage", depth: entry?.depth ?? 1 }, href);
+      const section = settingsSectionRef.current === "time-tracking" ? "time-tracking" : "usage";
+      replaceMobileHistoryEntry({ ...entry, version: 1, surface: "settings", section, depth: entry?.depth ?? 1 }, href);
     } else {
       window.history.replaceState(routeWriteState(window.history.state, href, "replace"), "", href);
     }

@@ -121,6 +121,10 @@ export interface ParsedCliArgs {
   readonly follow: boolean;
   /** logs: number of trailing lines to print. */
   readonly lines?: number;
+  /** web time: inclusive local end date (YYYY-MM-DD). */
+  readonly date?: string;
+  /** web time: number of local days ending on --date (1-90). */
+  readonly days?: number;
   /** web: apply to every managed console. */
   readonly all: boolean;
   /** runs: only runs whose startedAt is >= this ISO instant. */
@@ -284,6 +288,8 @@ const CLI_VALUE_FLAGS = new Set([
   "--expected-web-plist-identity",
   "--target",
   "--lines",
+  "--date",
+  "--days",
 ]);
 
 const CLI_BOOLEAN_FLAGS = new Set([
@@ -436,6 +442,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let foreground = false;
   let follow = false;
   let lines: number | undefined;
+  let date: string | undefined;
+  let days: number | undefined;
   let all = false;
   let since: string | undefined;
   let until: string | undefined;
@@ -873,6 +881,24 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
           throw new Error("`-f` means `--follow` on `logs`; use `--foreground` with `start`.");
         }
         break;
+      case "--date": {
+        const value = requireValue(rest, ++i, flag);
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+        if (!match || new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).toISOString().slice(0, 10) !== value) {
+          throw new Error("--date must be a calendar date as YYYY-MM-DD.");
+        }
+        date = value;
+        break;
+      }
+      case "--days": {
+        const raw = requireValue(rest, ++i, flag);
+        const parsed = Number(raw);
+        if (!/^\d+$/u.test(raw) || !Number.isInteger(parsed) || parsed < 1 || parsed > 90) {
+          throw new Error("--days must be an integer between 1 and 90.");
+        }
+        days = parsed;
+        break;
+      }
       case "--lines": {
         const raw = requireValue(rest, ++i, flag);
         const parsed = Number(raw);
@@ -1086,6 +1112,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   assertFlagCommand(foreground, "--foreground", cmd, ["start"]);
   assertFlagCommand(follow, "--follow", cmd, ["logs", "web"]);
   assertFlagCommand(lines !== undefined, "--lines", cmd, ["logs", "web"]);
+  assertFlagCommand(date !== undefined, "--date", cmd, ["web"]);
+  assertFlagCommand(days !== undefined, "--days", cmd, ["web"]);
   assertFlagCommand(
     expectedWebPlistIdentity !== undefined,
     "--expected-web-plist-identity",
@@ -1102,8 +1130,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     if (shareTailnet && action !== "start" && action !== "restart") {
       throw new Error("--share-tailnet is only supported for `mono-agent web start` and `mono-agent web restart`; the foreground `web run` never manages a Tailscale route.");
     }
-    if (json && action !== "status") {
-      throw new Error("--json is only supported for `mono-agent web status`.");
+    if (json && action !== "status" && action !== "time") {
+      throw new Error("--json is only supported for `mono-agent web status` and `mono-agent web time`.");
+    }
+    if ((date !== undefined || days !== undefined) && action !== "time") {
+      throw new Error("--date and --days are only supported for `mono-agent web time`.");
     }
     if ((follow || lines !== undefined) && action !== "logs") {
       throw new Error("--follow and --lines are only supported for `mono-agent web logs`.");
@@ -1151,6 +1182,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     foreground,
     follow,
     ...(lines === undefined ? {} : { lines }),
+    ...(date === undefined ? {} : { date }),
+    ...(days === undefined ? {} : { days }),
     all,
     ...(since === undefined ? {} : { since }),
     ...(until === undefined ? {} : { until }),

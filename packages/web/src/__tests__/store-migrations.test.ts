@@ -669,7 +669,7 @@ describe("conversation branches migration", () => {
     (await WebStore.open({ stateDir })).close();
     const db = new DatabaseSync(join(stateDir, "state.sqlite"));
     try {
-      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 50 });
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: WEB_STORAGE_SCHEMA_VERSION });
       expect(db.prepare("SELECT * FROM threads WHERE id = 'fixture-thread'").get()).toMatchObject({
         parent_thread_id: null, branch_anchor_message_id: null, branch_anchor_turn_id: null, branch_origin: null, archived_with_parent: 0,
       });
@@ -697,8 +697,8 @@ describe("conversation branches migration", () => {
 
 describe("named migration registry", () => {
   const step = (version: number, name: string): WebStorageMigration => ({ version, name, up: vi.fn() });
-  it("is immutable and derives schema 50 from its last step", () => {
-    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(50);
+  it("is immutable and derives schema 51 from its last step", () => {
+    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(51);
     expect(WEB_STORAGE_SCHEMA_VERSION).toBe(WEB_STORAGE_MIGRATIONS.at(-1)?.version);
     expect(Object.isFrozen(WEB_STORAGE_MIGRATIONS)).toBe(true);
     expect(WEB_STORAGE_MIGRATIONS.every(Object.isFrozen)).toBe(true);

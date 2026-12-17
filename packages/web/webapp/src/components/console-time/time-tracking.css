@@ -1,0 +1,76 @@
+/* Settings → Console → Time tracking. Built from the settings-system scale. */
+.time-tracking { display: flex; flex-direction: column; gap: var(--settings-space-4); min-width: 0; max-width: var(--settings-measure); }
+.time-tracking-actions { display: flex; flex-wrap: wrap; gap: var(--settings-space-2); }
+.time-tracking-feedback:empty { display: none; }
+.time-tracking-about { color: var(--text-soft); font-size: var(--settings-type-help); line-height: var(--settings-leading); }
+.time-tracking-about summary { cursor: pointer; color: var(--text); font-size: var(--settings-type-body); font-weight: 600; min-height: var(--settings-control-height); display: flex; align-items: center; }
+.time-tracking-about ul { margin: var(--settings-space-1) 0 0; padding-inline-start: var(--settings-space-4); display: flex; flex-direction: column; gap: var(--settings-space-1); }
+.time-tracking-controls { display: flex; flex-direction: column; gap: var(--settings-space-3); }
+
+.time-report { display: flex; flex-direction: column; gap: var(--settings-space-3); min-width: 0; padding-top: var(--settings-space-4); border-top: 1px solid var(--line); }
+.time-report-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--settings-space-1) var(--settings-space-3); }
+.time-report-title { margin: 0; color: var(--text); font-size: var(--settings-type-title); font-weight: 650; }
+.time-report-refresh { margin-inline-start: auto; }
+.time-report-ranges { align-self: flex-start; width: min(100%, 420px); }
+.time-report-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--settings-space-2) var(--settings-space-3); }
+.time-report-custom label { display: flex; flex-direction: column; gap: var(--settings-space-1); color: var(--text-soft); font-size: var(--settings-type-help); font-weight: 600; }
+.time-report-custom .settings-input { width: 11.5em; }
+.time-report-custom p { flex: 1 0 100%; }
+/* Each separator trails its crumb inside the same item, so a wrapped line never starts with "›";
+   long names wrap within their own item and the separator follows their last line. */
+.time-report-crumbs ol { display: flex; flex-wrap: wrap; align-items: last baseline; gap: 2px var(--settings-space-1); margin: 0; padding: 0; list-style: none; font-size: var(--settings-type-body); }
+.time-report-crumbs li { display: inline-flex; align-items: last baseline; gap: var(--settings-space-1); min-width: 0; max-width: 100%; }
+.time-report-crumbs li:not(:last-child)::after { content: "›"; flex: none; color: var(--text-muted); }
+.time-report-crumbs :is(.time-report-link, [aria-current="page"]) { min-width: 0; overflow-wrap: anywhere; text-align: start; }
+.time-report-crumbs [aria-current="page"] { color: var(--text); font-weight: 650; }
+.time-report-link { min-height: var(--settings-compact-height); padding: 0; color: var(--accent); background: none; border: 0; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.time-report-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: var(--settings-space-2); margin: 0; }
+.time-report-totals > div { padding: var(--settings-space-3); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: var(--settings-control-radius); }
+.time-report-totals dt { color: var(--text-muted); font-size: var(--settings-type-help); }
+.time-report-totals dd { margin: 2px 0 0; color: var(--text); font-size: var(--settings-type-page); font-weight: 650; font-variant-numeric: tabular-nums; }
+.time-report-open { align-self: flex-start; }
+.time-report-chart { margin: 0; display: flex; flex-direction: column; gap: var(--settings-space-2); }
+/* Gaps shrink with the bar count so 90 days keep three parts bar to one part gap at any width. */
+.time-report-bars { --time-report-bars: 7; position: relative; display: flex; align-items: stretch; gap: min(3px, calc(25% / var(--time-report-bars))); height: 150px; margin-bottom: 22px; border-bottom: 1px solid var(--line); }
+.time-report-bar { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.time-report-bar-stack { display: flex; flex-direction: column; min-height: 1px; border-radius: 4px 4px 1px 1px; overflow: hidden; }
+.time-report-bar-stack > span { display: block; flex-basis: 0; }
+.time-report-bar-label { position: absolute; top: calc(100% + 4px); color: var(--text-soft); font-size: var(--settings-type-meta); line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.time-report-bar-label.is-center { left: 50%; transform: translateX(-50%); }
+.time-report-bar-label.is-start { left: 0; }
+.time-report-bar-label.is-end { right: 0; }
+.time-report-conversation { background: var(--accent-strong); }
+.time-report-other { background: color-mix(in srgb, var(--text-muted) 45%, transparent); }
+.time-report-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-space-1) var(--settings-space-2); margin: 0; color: var(--text-muted); font-size: var(--settings-type-help); }
+.time-report-legend > span { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.time-report-table { font-size: var(--settings-type-help); color: var(--text-soft); }
+.time-report-table summary { cursor: pointer; min-height: var(--settings-control-height); display: flex; align-items: center; }
+.time-report-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; table-layout: fixed; }
+.time-report-table thead th { color: var(--text-muted); font-weight: 600; overflow-wrap: anywhere; }
+.time-report-table :is(th, td) { padding: 4px 6px; text-align: right; border-bottom: 1px solid var(--line); }
+.time-report-table :is(th:first-child) { text-align: left; font-weight: 500; }
+.time-report-list { display: flex; flex-direction: column; gap: var(--settings-space-1); min-width: 0; }
+.time-report-list h3 { margin: var(--settings-space-2) 0 0; }
+.time-report-list ul { margin: 0; padding: 0; list-style: none; }
+.time-report-list li + li { border-top: 1px solid var(--line); }
+.time-report-row { box-sizing: border-box; width: 100%; gap: var(--settings-space-3); padding-inline: 0; color: inherit; background: transparent; border: 0; border-radius: 0; font: inherit; text-align: left; cursor: pointer; }
+.time-report-row.is-static { cursor: default; }
+@media (hover: hover) { .time-report-row.is-static:hover { background: transparent; } }
+.time-device { display: flex; flex-direction: column; gap: var(--settings-space-2); }
+.time-device-form { display: flex; flex-direction: column; gap: var(--settings-space-1); }
+.time-device-label { color: var(--text-soft); font-size: var(--settings-type-help); font-weight: 600; }
+.time-device-row { display: flex; flex-wrap: wrap; gap: var(--settings-space-2); }
+.time-device-row .settings-input { flex: 1 1 14em; min-width: 0; max-width: 24em; }
+.time-device-overlap { margin: 0; }
+.time-report-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+@media (hover: hover) { .time-report-row:hover { background: var(--surface-hover); } }
+.time-report-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.time-report-share { flex: 0 0 72px; height: 6px; background: var(--surface-subtle); border-radius: 3px; overflow: hidden; }
+.time-report-share > span { display: block; height: 100%; background: var(--accent-strong); border-radius: 3px; }
+.time-report-value { flex: none; min-width: 4.5em; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+@container (max-width: 480px) {
+  .time-report-share { display: none; }
+}
+@media (any-pointer: coarse), (hover: none) {
+  .time-report-link { min-height: 44px; }
+}

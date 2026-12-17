@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
+import { api } from "./api";
 import type { SettingsLeaf } from "./mobile-history";
 import { CapabilityBrowserPreview } from "./test/CapabilityBrowserPreview";
 import { capabilityConsoleStore as store } from "./test/capability-console-store";
@@ -488,13 +489,15 @@ describe("subagents: overview, setup, profile sheet and review", () => {
 });
 
 describe("the other leaves and their dialogs", () => {
-  const leaves = ["new-conversations", "console", "browser-data", "browser-notifications", "agent", "agent-about", "console-about"] as const;
+  const leaves = ["new-conversations", "console", "time-tracking", "browser-data", "browser-notifications", "agent", "agent-about", "console-about"] as const;
   it.each(widths)("keeps every leaf readable and inside its pane at %ipx", async (width, height) => {
     await commands.mockEvergreenPreview();
     for (const leaf of leaves) {
+      if (leaf === "time-tracking") vi.spyOn(api, "consoleTimeTracking").mockResolvedValue({ state: "off", retentionDays: 90, hasHistory: false, serverTime: new Date().toISOString() });
       const view = await open(leaf, width, height);
       await waitFor(() => expect(view.container.querySelector(".settings-content")).not.toBeNull());
       if (leaf === "console") await screen.findByRole("textbox", { name: /Console name/u });
+      if (leaf === "time-tracking") await screen.findByRole("button", { name: "Turn on time tracking" });
       if (leaf === "new-conversations") await waitFor(() => expect(view.container.querySelector(".model-selector__trigger")).not.toBeNull());
       expectSystem(width);
       if (leaf === "console" || leaf === "new-conversations") expectControlScale();

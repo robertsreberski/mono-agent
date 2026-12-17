@@ -561,6 +561,16 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["web", "status", "--json"])).toMatchObject({ command: "web", json: true });
   });
 
+  it("accepts --date, --days and --json only for the read-only web time report", () => {
+    expect(parseCliArgs(["web", "time", "--date", "2026-03-08", "--days", "7", "--json"]))
+      .toMatchObject({ command: "web", positionals: ["time"], date: "2026-03-08", days: 7, json: true });
+    for (const argv of [["web", "time", "--date", "2026-02-30"], ["web", "time", "--date", "08.03.2026"], ["web", "time", "--days", "0"],
+      ["web", "time", "--days", "91"], ["web", "time", "--days", "7.5"], ["web", "status", "--days", "7"], ["web", "start", "--date", "2026-03-08"],
+      ["runs", "list", "--date", "2026-03-08"]]) {
+      expect(() => parseCliArgs(argv), argv.join(" ")).toThrow();
+    }
+  });
+
   it("gates install-skill/sandbox --json to their read-only subcommands", () => {
     expect(() => parseCliArgs(["install-skill", "--json"])).toThrow(/install-skill --project --check/u);
     expect(() => parseCliArgs(["install-skill", "--project", "--json"])).toThrow(/install-skill --project --check/u);

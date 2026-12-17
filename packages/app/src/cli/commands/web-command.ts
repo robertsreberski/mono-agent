@@ -5,6 +5,7 @@ import { invalidWebConsoleName, isWebTheme, WEB_THEMES } from "../../service/web
 import { errorMessage, renderWebHelp } from "../../service/web/presentation.js";
 import { compactWeb, resetWeb, runWebForeground, startWebBackground, stopWebBackground, tailWebLogs } from "../../service/web/service.js";
 import { statusWeb } from "../../service/web/status.js";
+import { runWebTime } from "../../service/web/time.js";
 import * as ui from "../ui.js";
 
 /** Route the `mono-agent web` service namespace. Bare invocation is read-only. */
@@ -37,7 +38,8 @@ export async function runWebCommand(
     return 2;
   }
 
-  if ((deps.platform ?? process.platform) === "linux" && action !== "run" && action !== "reset" && action !== "compact") {
+  // `time` is a read-only report from the state file: no service manager involved.
+  if ((deps.platform ?? process.platform) === "linux" && action !== "run" && action !== "reset" && action !== "compact" && action !== "time") {
     if (action === undefined) stdout.write(renderWebHelp());
     const { runSystemdWebCommand } = await import("../../service/systemd/systemd-command.js");
     const { isSystemdUserManagerUnavailable } = await import("../../service/systemd/systemd.js");
@@ -92,11 +94,13 @@ export async function runWebCommand(
       return await resetWeb(options, deps);
     case "compact":
       return await compactWeb(options, deps);
+    case "time":
+      return await runWebTime(options, deps);
   }
   return 2;
 }
 
-const WEB_ACTIONS: ReadonlySet<string> = new Set(["start", "stop", "restart", "status", "logs", "run", "reset", "compact"]);
+const WEB_ACTIONS: ReadonlySet<string> = new Set(["start", "stop", "restart", "status", "logs", "run", "reset", "compact", "time"]);
 
 function validateWebFlags(action: string | undefined, options: RunWebCommandOptions): string | undefined {
   if (options.loopback === true && options.host !== undefined) {
@@ -105,8 +109,11 @@ function validateWebFlags(action: string | undefined, options: RunWebCommandOpti
   if (options.shareTailnet === true && action !== "start" && action !== "restart") {
     return "--share-tailnet is only supported for `mono-agent web start` and `mono-agent web restart`.";
   }
-  if (options.json === true && action !== "status") {
-    return "--json is only supported for `mono-agent web status`.";
+  if (options.json === true && action !== "status" && action !== "time") {
+    return "--json is only supported for `mono-agent web status` and `mono-agent web time`.";
+  }
+  if ((options.date !== undefined || options.days !== undefined) && action !== "time") {
+    return "--date and --days are only supported for `mono-agent web time`.";
   }
   if (options.port !== undefined && options.port === 0) {
     return "mono-agent web requires a stable --port between 1 and 65535.";

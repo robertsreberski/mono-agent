@@ -781,6 +781,37 @@ it.each(["conversation", "project"] as const)("returns from an analytics %s dest
   } finally { local.mockRestore(); }
 });
 
+it("opens another agent's conversation from Time tracking and returns there on mobile Back", async () => {
+  await page.viewport(390, 844);
+  window.history.replaceState(null, "", "/?settings=time-tracking");
+  const at = new Date().toISOString();
+  const tracking = { state: "on" as const, epoch: "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8", since: at, retentionDays: 90 as const, hasHistory: true, serverTime: at };
+  const read = vi.spyOn(api, "consoleTimeTracking").mockResolvedValue(tracking);
+  const reports = vi.spyOn(api, "consoleTimeReport").mockImplementation(async (query) => ({
+    schema: "mono-agent.console-time.v1", computedAt: at, timeZone: query.timeZone!, startDate: query.date!, endDate: query.date!, from: at, to: at,
+    estimate: { idleCapSeconds: 120, slotSeconds: 5, attention: "visible-focused-input" }, tracking, retainedFrom: at, partialRange: false,
+    scope: query.threadId ? { kind: "conversation", threadId: query.threadId, sourceId: "juniper", projectId: null, title: "Quarterly review draft", archived: false } : { kind: "console" },
+    totals: query.threadId ? { seconds: 600, conversationSeconds: 600 } : { seconds: 900, conversationSeconds: 600, otherSeconds: 300 },
+    days: [{ date: query.date!, start: at, end: at, seconds: query.threadId ? 600 : 900, conversationSeconds: 600, ...(query.threadId ? {} : { otherSeconds: 300 }) }],
+    agents: query.threadId ? [] : [{ sourceId: "juniper", label: "Juniper", seconds: 600, unassignedSeconds: 600 }], projects: [],
+    conversations: query.threadId ? [] : [{ threadId: "juniper-review", sourceId: "juniper", projectId: null, title: "Quarterly review draft", archived: false, seconds: 600 }],
+    devices: [], unattributedDeviceSeconds: 0,
+    omitted: { agents: { count: 0, seconds: 0 }, projects: { count: 0, seconds: 0 }, conversations: { count: 0, seconds: 0 }, devices: { count: 0, seconds: 0 } },
+  }));
+  try {
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Time tracking", level: 1 })).toBeVisible());
+    fireEvent.click(await screen.findByRole("button", { name: /Quarterly review draft/u }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open conversation" }));
+    expect(storeMock.selectThread).toHaveBeenCalledWith("juniper-review");
+    await waitFor(() => expect(window.history.state.monoAgentMobileNavigation.surface).toBe("conversation"));
+    window.history.back();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Time tracking", level: 1 })).toBeVisible());
+    expect(window.history.state.monoAgentMobileNavigation.section).toBe("time-tracking");
+    expect(read).toHaveBeenCalled();
+  } finally { read.mockRestore(); reports.mockRestore(); }
+});
+
 describe("console Updates navigation", () => {
   const readyView = async () => {
     const { upToDate, view } = await import("./test/host-update-fixtures");

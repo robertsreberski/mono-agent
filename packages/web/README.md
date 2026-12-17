@@ -153,6 +153,9 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   marker exists, the terminal row falls back beside the launch. These rows
   never poll or duplicate card output; legacy or paginated-out launch receipts
   remain stack-only.
+- Keep an opt-in, console-wide estimate of active console time per local day,
+  agent, project and conversation in owner-private state, readable offline by
+  `mono-agent web time`; see [console time tracking](#console-time-tracking-opt-in).
 ## Install / Usage
 
 ### Capabilities in Settings
@@ -278,6 +281,82 @@ Supporting agents additionally expose no-store console history GET/DELETE at
 operator; web never reads agent credentials or history files. Reads do not fetch
 vendor usage. New consoles retain local accounting with older/offline agents,
 while unsupported history is an explicit separate state.
+
+### Console time tracking (opt-in)
+
+**Settings → Console → Time tracking** is off until the owner turns it on. It then
+estimates *active* console use: a console window is visible and focused, and a
+trusted click, key, wheel or touch happened within the last 2 minutes (reading
+counts until then). Streaming output, agent runs, background tabs, notifications,
+state refreshes and synthetic events never extend it. Time with a conversation on
+screen (its loaded or cached detail, not merely the selection: Settings, a phone's
+list and a loading or failed conversation are other time; hidden tabs record
+nothing) is that conversation's; the rest is other console time.
+
+State and history are console-wide on the console host, not per person: every
+browser and device that can open the console shares them and can read the
+report, device names included. Activity is stored in `state.sqlite` as UTC minute rows with a 12-bit mask
+of 5-second slots (`console_time_minutes`) plus disjoint per-conversation slots
+(`console_time_threads`, cascading with the conversation; deleted conversations
+become other time). No titles, content or inputs are stored.
+
+**Named devices.** A browser profile is a device. Once tracking is on,
+`webapp/src/console-time-device.ts` creates a random 128-bit key in
+`localStorage` (`mono-agent.web.console-time-device`) under a Web Lock, so tabs
+starting together converge on one key; it is removed whenever the browser sees
+tracking off and is never derived from hardware or headers. The key travels
+only in the bodies of `POST /api/v1/console/time/activity` and
+`POST /api/v1/console/time/device` (look up, registering as **Browser N**, or
+rename; epoch-fenced, on or paused). The host keeps a SHA-256 of
+`salt:key` (`console_time_devices`; the salt lives in the tracking setting,
+survives pause and resume and rotates on delete) and each device's own slot
+union per minute (`console_time_device_minutes`; device 0 is a browser without a
+key, or beyond 64 devices). Names are NFC, 1–40 characters, without control or
+format characters; flushes never carry names, so a stale tab cannot overwrite a
+rename. Console-scope reports list `devices` (cap 20, with `omitted.devices`) and
+`unattributedDeviceSeconds`; devices overlap, so they can sum to more than the
+total, and no per-device conversation split is inferred. Delete and turn-off
+remove every device. A device whose newest minute (`last_minute`) left
+retention is forgotten as soon as its key is seen again, before the hourly
+prune, so an expired name never returns. A batch whose answer was lost is
+resent as first sent, with its original key, so a key changed meanwhile never
+counts the same time on two devices. Any new epoch or key change in another
+tab (`storage` event) drops the shown name at once; key creation re-checks,
+inside its Web Lock, that tracking is still on.
+Overlapping tabs and devices are a bitwise union, and the first conversation to
+report a slot claims it for good (`console_time_minutes.claimed`), so
+conversations plus other time always equal the total, a retry cannot hand a
+deleted conversation's time to another one, and a conversation is never credited
+with slots from before its `created_at` (an id reused by a recreated thread).
+Every segment is kept down to the 5-second slot rounding.
+
+The browser stamps stretches on the service clock (calibrated by the live event
+stream only, never by slow activity answers) when it captures them, so a retried
+or duplicated batch maps to the same slots. It flushes every minute, including
+the stretch still open, with `keepalive` when hidden, and drains before pausing;
+a suspended or clock-jumped page closes its stretch at the last observed moment.
+Owner actions are serialized; a state read or activity answer that overlapped an
+action, or a 409 about an epoch the tab already left, is ignored, and a failed
+read is retried with backoff and offered as **Retry**. Focus or visibility alone
+never starts counting; the trusted click or key that brings a window back does. Writes must
+name the current epoch, rotated by every turn-on, pause, resume and clear, and are
+trimmed to the current period and a 24-hour window; activity ending more than two
+minutes past the service clock is refused, never shifted. **Pause** and **Resume**
+keep history. **Delete history…** and **Turn off and delete history…** require
+confirmation (`confirmed: true`). Reports and `hasHistory` read only minutes
+within 90 elapsed days (minute granularity), whether or not they were deleted
+yet; the running service deletes older rows in its hourly purge, so a stopped
+console keeps them on disk, unread, until it next runs.
+
+All routes need the exact console origin and are `no-store`:
+`GET`/`POST /api/v1/console/time/tracking`, `POST /api/v1/console/time/activity`
+(at most 256 segments, 15 minutes each, 6 hours per request, 64 KiB), and
+`GET /api/v1/console/time/report?date=YYYY-MM-DD&days=1..90&timeZone=<IANA>` with
+at most one `sourceId`, `projectId` or `threadId` filter. Reports use local
+midnights in the viewer's zone (23/25-hour DST days included), group minutes in
+SQLite from one read snapshot, list at most 50 agents, 50 projects and 100
+conversations with exact omitted totals, and give each agent's exact no-project
+time. `inspectConsoleTime` serves the same report read-only for the CLI.
 
 ### Conversation PDF export
 
@@ -2064,6 +2143,18 @@ before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
 
+### Console time (schema 51)
+
+Migration 51 only creates `console_time_minutes` (with its `claimed` mask), `console_time_threads`,
+`console_time_threads_by_thread`, `console_time_devices` and
+`console_time_device_minutes`; nothing is recorded until the owner opts in.
+Postconditions check the exact DDL, index and cascade. An older binary refuses
+schema 51; roll back by restoring a stopped pre-upgrade backup. `web reset --all
+--yes` removes the history with `state.sqlite`. `src/console-time.ts` holds the
+shared pure rules, `src/console-time-store.ts` the SQL, and
+`src/console-time-inspect.ts` the read-only CLI reader; the browser recorder is
+`webapp/src/console-time-recorder.ts` with `console-time-tracker.ts`.
+
 ### Conversation branches (schema 50)
 
 `threads` stores the parent, anchor and archive relationship. `branch_operations`
@@ -2407,6 +2498,7 @@ DiscoverAcpBridgeAgentsOptions
 DiscoverOperatorAgentsOptions
 DiscoveredOperatorAgent
 ExternalConsoleToolScope
+InspectConsoleTimeOptions
 ManagedSettingsStatus
 OperatorClient
 OperatorClientOptions
@@ -2497,6 +2589,12 @@ WebConsoleAppearance
 WebConsoleError
 WebConsoleIdentity
 WebConsoleStartupMode
+WebConsoleTimeDevice
+WebConsoleTimeQuery
+WebConsoleTimeReport
+WebConsoleTimeScope
+WebConsoleTimeState
+WebConsoleTimeTracking
 WebConsoleToolScope
 WebConversationMarkerPart
 WebCronReplyContextPart
@@ -2599,11 +2697,14 @@ defaultWebStateDir
 deliverWebNotification
 discoverAcpBridgeAgents
 discoverOperatorAgents
+formatConsoleDuration
+inspectConsoleTime
 inspectWebConsoleAppearance
 isTrustedOperatorBaseUrl
 markWebExternalConversationGone
 operatorBaseUrlFromMetadata
 parseManagedWebAppearanceStartup
+plainConsoleLabel
 prepareWebState
 prepareWebStatePaths
 receiveWebUploads
@@ -2750,6 +2851,15 @@ service/worker with fictional durable history (no provider calls or owner state)
 ```bash
 pnpm --filter @mono-agent/web... run build
 pnpm --filter @mono-agent/web run smoke:pdf
+```
+
+Console time tracking has its own isolated smoke: a built service with a
+fictional agent in a disposable, fail-closed fixture account home under the
+system temporary directory, then the real `mono-agent web time` CLI offline
+against that same state (requires the `@mono-agent/app...` build):
+
+```bash
+pnpm --filter @mono-agent/web run smoke:console-time
 ```
 
 The smoke checks a real PDF response, download headers, 110 durable messages and

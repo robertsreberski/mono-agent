@@ -282,6 +282,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(args.all === true ? { all: true } : {}),
         ...(args.yes === true ? { yes: true } : {}),
         ...(args.dryRun === true ? { dryRun: true } : {}),
+        ...(args.date === undefined ? {} : { date: args.date }),
+        ...(args.days === undefined ? {} : { days: args.days }),
       });
     }
     case "bridge": {

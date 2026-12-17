@@ -16,6 +16,7 @@ export function renderWebHelp(): string {
     "  mono-agent web run [--host <addr> | --loopback] [--port <n>] [--theme <name>] [--name <label>]",
     "  mono-agent web reset --all --yes",
     "  mono-agent web compact [--dry-run]",
+    "  mono-agent web time [--date <YYYY-MM-DD>] [--days <1-90>] [--json]",
     "",
     `Default bind: ${DEFAULT_WEB_HOST}:${String(DEFAULT_WEB_PORT)} (loopback listener; no app login).`,
     "--host <addr> binds wider (for example 0.0.0.0 for the LAN).",
@@ -27,6 +28,8 @@ export function renderWebHelp(): string {
     "--name sets the installed PWA label, browser tab title, and rail brand; --name - restores the hostname default.",
     "compact (service stopped) moves remaining large tool payloads out of state.sqlite and shrinks it;",
     "--dry-run reports sizes and the free-space check without changing anything.",
+    "time reads opt-in console time tracking (Settings → Console → Time tracking) read-only;",
+    "--date is the inclusive local end date (default today), --days counts back (default 1).",
     "",
   ].join("\n");
 }
