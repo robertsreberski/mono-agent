@@ -950,6 +950,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       // acknowledgement still pins retention/capacity. It is not absence evidence.
       return { state: record.rejectedAdmission ? "not_admitted" : "released", identity, sequence: owner.publication.sequence, receiptPending: hasPendingSubagentReleaseReceipt(record), receiptRecorded: owner.publication.receiptRecorded === owner.publication.sequence, continuity: owner.disposition?.continuity ?? "unknown",
         ...(this.neverStarted(record) ? { neverStarted: true as const } : {}),
+        ...(owner.usage ? { usage: structuredClone(owner.usage) } : {}),
         ...(owner.disposition?.resumeAfterStop ? { resumeAfterStop: true as const } : {}),
         ...(owner.disposition?.reason ? { reason: owner.disposition.reason } : {}),
         ...(owner.disposition?.certifiedTimeout ? { certifiedTimeout: true as const } : {}) };

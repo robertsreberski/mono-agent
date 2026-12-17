@@ -381,7 +381,7 @@ export function createSubagentInstanceRegistry(options: {
           // owner's absence verdict. Never roll back routes/acknowledgements or
           // grant continuity from missing bytes: this job may have run and aged out.
           if (!abandoned || turns.has(turnPath(record.id)) || !sameSubagentOwner(identity, proof.identity)) return;
-          if (settleChoice(record, false) === "restore") { await restore(record); return; }
+          if (settleChoice(record, "uncertain") === "restore") { await restore(record); return; }
           record.recovery = { turnToken: identity.turnToken,
             sequence: record.recovery?.turnToken === identity.turnToken ? record.recovery.sequence : 1,
             reason: "settlement_unknown", continuity: "unknown" };
@@ -397,8 +397,14 @@ export function createSubagentInstanceRegistry(options: {
         }
         if ((proof.state !== "released" && proof.state !== "not_admitted") || !sameSubagentOwner(identity, proof.identity)
           || !Number.isSafeInteger(proof.sequence) || proof.sequence < 1) return;
-        if (proof.neverStarted || record.choice?.pending?.phase === "unsent" || record.choice?.pending?.phase === "lost_unsent") {
-          settleChoice(record, !!proof.neverStarted);
+        if (record.choice && ((record.ownerReceipt?.turnToken === identity.turnToken && record.ownerReceipt.sequence > proof.sequence)
+          || (record.recovery?.turnToken === identity.turnToken && record.recovery.sequence > proof.sequence))) return;
+        // Joining a released job after a restart must preserve its certificate
+        // hold, even when the admitted task never crossed its delivery fence.
+        if (record.choice && proof.receiptPending) record.ownerReceipt = { ...record.ownerLink, turnToken: identity.turnToken,
+          sequence: proof.sequence, finalized: !!proof.receiptRecorded, acknowledged: false };
+        if (proof.neverStarted || record.choice?.pending && !["armed", "wrap_up"].includes(record.choice.pending.phase)) {
+          settleChoice(record, proof.neverStarted ? "never_started" : "released");
           await restore(record);
           return;
         }
@@ -408,9 +414,8 @@ export function createSubagentInstanceRegistry(options: {
         if (!isSubagentRecoveryFence(fence)) return;
         if (record.recovery && (record.recovery.turnToken !== fence.turnToken || record.recovery.sequence > fence.sequence
           || (record.recovery.sequence === fence.sequence && (record.recovery.reason !== fence.reason || record.recovery.continuity !== fence.continuity)))) return;
-        const uncertain = settleChoice(record, false) === "unknown";
-        if (uncertain) record.recovery = { turnToken: identity.turnToken, sequence: proof.sequence, reason: "settlement_unknown", continuity: "unknown" };
-        else if (proof.resumeAfterStop === true && proof.continuity === "retained" && !proof.receiptPending
+        settleChoice(record, "released", proof.usage);
+        if (proof.resumeAfterStop === true && proof.continuity === "retained" && !proof.receiptPending
           && (!record.recovery || record.recovery.turnToken === identity.turnToken)) delete record.recovery;
         else record.recovery = fence;
         record.status = record.pendingQuestion ? "awaiting_reply" : "idle";
@@ -459,7 +464,7 @@ export function createSubagentInstanceRegistry(options: {
                     // No OS turn lock alone is not proof of cleanup/publication.
                     await reconcileOwner(record, true);
                   } else {
-                    if (settleChoice(record, false) === "restore") { await restore(record); continue; }
+                    if (settleChoice(record, "uncertain") === "restore") { await restore(record); continue; }
                     delete record.preProvider; delete record.createdForAdmission;
                     record.incarnation ??= randomUUID();
                     record.recovery = { turnToken: record.activeTurn?.token ?? randomUUID(), sequence: 1,
@@ -621,6 +626,7 @@ export function createSubagentInstanceRegistry(options: {
             const receipt = record.ownerReceipt;
             if (!record.activeTurn && receipt && receipt.jobId === identity.jobId && receipt.storeRoot === identity.storeRoot
               && receipt.turnToken === identity.turnToken && receipt.sequence < publication.sequence && !receipt.finalized && !receipt.acknowledged
+              && (!record.choice || record.choice.last?.token === identity.turnToken)
               && publication.released && !publication.neverStarted && publication.disposition.resumeAfterStop === true
               && publication.disposition.continuity === "retained" && record.recovery?.turnToken === identity.turnToken
               && record.recovery.continuity === "unknown") {
@@ -652,13 +658,13 @@ export function createSubagentInstanceRegistry(options: {
             // never requires verification-target authorization either.
             if (disposition.resumeAfterStop && disposition.continuity === "retained"
               && record.recovery?.turnToken === identity.turnToken) delete record.recovery;
-            const settlement = settleChoice(record, !!publication.neverStarted, publication.outcome?.usage);
+            const settlement = settleChoice(record, publication.neverStarted ? "never_started" : "released", publication.outcome?.usage);
             if (publication.neverStarted || settlement === "restore") {
               released = turns.get(turnPath(record.id));
               await restore(record);
               return;
             }
-            if (settlement === "unknown" || record.choice && disposition.status === "busy") record.recovery = { turnToken: identity.turnToken, sequence: publication.sequence, reason: "settlement_unknown", continuity: "unknown" };
+            if (record.choice && disposition.status === "busy") record.recovery = { turnToken: identity.turnToken, sequence: publication.sequence, reason: "settlement_unknown", continuity: "unknown" };
             const wasRunning = record.status === "running";
             const question = publication.outcome?.question;
             if (disposition.status === "awaiting_reply" && question) {
@@ -788,7 +794,7 @@ export function createSubagentInstanceRegistry(options: {
               return; // Reconciliation already restored/retired the exact admission.
             }
             released = turns.get(turnPath(id));
-            settleChoice(record, true);
+            settleChoice(record, "never_started");
             restoreNeverStarted(record);
             delete record.activeTurn;
             record.status = record.pendingQuestion ? "awaiting_reply" : "idle";
@@ -865,7 +871,7 @@ export function createSubagentInstanceRegistry(options: {
           if ((record.choice ? record.activeTurn?.token : record.reservation?.token) !== token) throw new Error("Subagent turn ownership changed.");
           if (record.status !== "running" || !lock) throw new Error(`Subagent instance "${id}" has no turn owned by this process.`);
           if (record.ownerLink) throw new SubagentRecoveryError("subagent_ownership_held");
-          const settlement = settleChoice(record, false, outcome.usage);
+          const settlement = settleChoice(record, "uncertain", outcome.usage);
           if (settlement === "restore") { await restore(record); return record; }
           delete record.preProvider; delete record.createdForAdmission;
           if (settlement === "unknown" || record.choice && outcome.status === "busy") record.recovery = { turnToken: record.activeTurn!.token, sequence: 1, reason: "settlement_unknown", continuity: "unknown" };

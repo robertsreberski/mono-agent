@@ -74,8 +74,9 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
   const events: any[] = [];
-  const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work, permitsInstructionFile = (file: string) => file.startsWith(`${work}/`)) => {
-    const opts = { ...subagents, instances: gated, backgroundSubagentController: service.internalController(origin as never, 0) };
+  const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work, permitsInstructionFile = (file: string) => file.startsWith(`${work}/`),
+    backgroundSubagentController = service.internalController(origin as never, 0)) => {
+    const opts = { ...subagents, instances: gated, backgroundSubagentController };
     const context = { cwd: work, model: config.runtime.model, effort: "medium", onEvent: (event: any) => events.push(event),
       recoveryAccess: { permitsChildFolder, permitsInstructionFile, workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
@@ -1142,6 +1143,19 @@ describe("one explicit role through native Pi and official ACP", () => {
     await f.manage.execute("close", { id, close: true });
     expect((await f.instances.get(id))!.status).toBe("closed");
   }, 30_000);
+  it("restores a managed crossing refused before provider admission for insufficient job runtime", async () => {
+    const f = await mixed(); const id = "short-role";
+    await f.agent.execute("native", { name: role.name, persist: true, id, prompt: "Start." });
+    const before = (await f.instances.get(id))!;
+    const controller = f.service.internalController(origin as never, 0);
+    const admit = controller.startInternal.bind(controller);
+    const limited: typeof controller = { ...controller, startInternal: (request) => admit({ ...request,
+      run: (signal, output, progress, execution) => request.run(signal, output, progress, { ...execution, deadlineAt: 0 }) }) };
+    const started = await f.tools(f.build(), f.instances, undefined, undefined, limited).manage.execute("short", { id, model: "external", message: "Check.", handoff: handoff(before.switchStamp!), background: true });
+    expect((await delivered(f.service, started.details.jobId)).state).toBe("failed");
+    expect(await f.starts()).toEqual([]);
+    expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: before.sessionId, usage: before.usage, switchStamp: before.switchStamp });
+  });
   it("does not consume an admitted detached crossing when ACP refuses the mode before input", async () => {
     const f = await mixed(); const id = "declined-role";
     await f.agent.execute("native", { name: "reviewer", persist: true, id, prompt: "Start." });

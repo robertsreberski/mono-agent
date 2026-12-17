@@ -89,7 +89,7 @@ export function validChoiceSession(record: RecordWithSession): boolean {
     }
     if (!isDeepStrictEqual(aggregate, record.usage)) return false;
     const intent = state.pending;
-    return intent === undefined ? !record.activeTurn && (record.turns > 0 || record.status === "closed")
+    return intent === undefined ? !record.activeTurn && (record.turns > 0 || record.status === "closed" || record.recovery?.reason === "settlement_unknown" && record.recovery.continuity === "unknown")
       : exact(intent, ["id", "route", "token", "admission", "phase", "usage"]) && valid(intent) && intent.token === record.activeTurn?.token && isSubagentUuid(intent.token)
         && intent.token !== state.last?.token && token(intent.admission) && (intent.usage === undefined || ["armed", "wrap_up"].includes(intent.phase) && isInstanceUsage(intent.usage))
         && (intent.phase !== "wrap_up" || intent.route.source === "native")
@@ -188,16 +188,23 @@ export function deferRetire(record: RecordWithSession, generation = record.choic
   if (!debt.some((entry) => entry.id === generation.id)) debt.push({ id: generation.id, route: generation.route });
 }
 
-/** One reducer for foreground finish, managed confirm and restart. Unknown
- * delivery consumes one turn and blocks fallback. Only positive proof undoes a claim. */
-export function settleChoice(record: RecordWithSession, neverStarted: boolean, usage?: Partial<InstanceUsage>): "legacy" | "restore" | "promoted" | "unknown" {
+/** One reducer for foreground finish, managed confirm and restart. A durable
+ * arm is necessary for promotion or charging. Its absence rules out task
+ * delivery, but does NOT certify that a process preparing it has drained. */
+export function settleChoice(record: RecordWithSession, proof: "uncertain" | "released" | "never_started", usage?: Partial<InstanceUsage>): "legacy" | "restore" | "promoted" | "unknown" {
   const state = record.choice;
   if (!state) return "legacy";
   const intent = state.pending;
   if (!intent || intent.token !== record.activeTurn?.token || intent.token === state.last?.token) stale();
-  if (neverStarted && !["prepared", "unsent"].includes(intent.phase)) stale();
+  if (proof === "never_started" && !["prepared", "unsent"].includes(intent.phase)) stale();
   delete state.pending;
-  if (neverStarted || intent.phase === "unsent" || intent.phase === "lost_unsent") {
+  if (intent.phase === "prepared" && proof === "uncertain") {
+    // Keep the committed generation, last receipt, and all accounting intact.
+    // No target session/binding can have been written yet. Consume the intent
+    // token and fence recovery; do not make a possibly stale stamp reusable.
+    return "unknown";
+  }
+  if (intent.phase === "prepared" || intent.phase === "unsent" || intent.phase === "lost_unsent") {
     // The local generation is still the committed one, but the prior ACP
     // session can no longer be trusted. No delivery, so no additional charge.
     if (intent.phase === "lost_unsent") {
@@ -213,7 +220,7 @@ export function settleChoice(record: RecordWithSession, neverStarted: boolean, u
   state.last = { token: intent.token, nonce: randomBytes(32).toString("hex"), prior: structuredClone(record.usage), usage: measured(usage ?? intent.usage) };
   addInstanceUsage(record.usage, state.last.usage, record.turns);
   record.turns++;
-  return intent.phase === "prepared" ? "unknown" : "promoted";
+  return "promoted";
 }
 
 /** A newer publication for the same unfinalized token replaces, not adds,

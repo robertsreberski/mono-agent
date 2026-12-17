@@ -473,7 +473,10 @@ or raw tools. The structural checks cannot recognize all sensitive text.
 The parent tool call and destination session may retain what you submit.
 If no safe summary is available, don't switch.
 
-A proven no-input refusal can restore the prior session. After the host
+A proven no-input refusal can restore the prior session once the owner
+has drained. A crash during preparation, before the delivery fence, does
+not replace the committed session or consume a turn. If cleanup is
+unconfirmed, the instance remains blocked. After the host
 records that delivery may begin, an uncertain outcome consumes a turn and
 blocks automatic resumption. Never retry a suspected partial action without
 checking the result. Inspect the committed and pending choices separately;

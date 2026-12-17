@@ -411,6 +411,7 @@ describe("private choice generations", () => {
     expect(retireSession).toHaveBeenCalledWith(turn.sessionId, first.sessionsRoot);
     const retry = await restarted.begin(first.id, undefined, undefined, undefined, route);
     expect(retry.sessionId).not.toBe(turn.sessionId);
+    await restarted.armChoice(first.id, retry.activeTurn!.token, retry.sessionId, "main", "sample");
     const uncertain = await restarted.finish(first.id, { status: "failed" }, retry.activeTurn!.token);
     expect(uncertain).toMatchObject({ sessionId: retry.sessionId, turns: 2, recovery: { continuity: "unknown" } });
     await expect(restarted.begin(first.id)).rejects.toThrow();
@@ -421,12 +422,14 @@ describe("private choice generations", () => {
     await restarted.noteChoice(reused.id, reused.activeTurn!.token, { noDelivery: true });
     expect(await restarted.finish(reused.id, { status: "failed" }, reused.activeTurn!.token)).toMatchObject({ status: "closed", turns: 0 });
   });
-  it.each(["unsent", "prepared", "armed", "metered", "promoted"])("reopens a built foreground switch after process exit: %s", async (phase) => {
+  it.each(["unsent", "prepared", "armed", "metered", "promoted", "reverse-prepared", "reverse-armed"])("reopens a built foreground switch after process exit: %s", async (phase) => {
     const { handle, root, retireSession, registry } = await setup();
-    const first = await handle.create({ ...role, claim });
-    await handle.armChoice(first.id, first.activeTurn!.token, first.sessionId, "main");
+    const reverse = phase.startsWith("reverse-");
+    const first = await handle.create({ ...role, claim: reverse ? { choice: { pin, requestedModel: "external", selected: resolveSubagentChoice(policy, { model: "external" }) } } : claim });
+    await handle.armChoice(first.id, first.activeTurn!.token, first.sessionId, "main", reverse ? "sample-first" : undefined);
     const receipt = await handle.finish(first.id, { status: "ok", usage: { input: 7, costUsd: .5 } }, first.activeTurn!.token);
-    const route = next(receipt, "external");
+    const route = next(receipt, reverse ? "local" : "external");
+    retireSession.mockClear(); // exclude the legacy deterministic-handle cleanup at creation
     const moduleUrl = new URL("../../dist/subagents/subagent-instances.js", import.meta.url).href;
     const candidate = execFileSync(process.execPath, ["--input-type=module", "-e", `
       import { createSubagentInstanceRegistry } from ${JSON.stringify(moduleUrl)};
@@ -436,6 +439,7 @@ describe("private choice generations", () => {
       const turn = await handle.begin("critic", undefined, undefined, undefined, ${JSON.stringify(route)});
       const token = turn.activeTurn.token;
       if (stage === "unsent") await handle.noteChoice("critic", token, { noDelivery: true });
+      if (stage === "reverse-armed") await handle.armChoice("critic", token, turn.sessionId, "main");
       if (["armed", "metered", "promoted"].includes(stage)) await handle.armChoice("critic", token, turn.sessionId, "main", "sample");
       if (["metered", "promoted"].includes(stage)) await handle.noteChoice("critic", token, { usage: { input: 3, costUsd: null, knownCostUsd: .25 } });
       if (stage === "promoted") await handle.finish("critic", { status: "ok" }, token);
@@ -451,6 +455,15 @@ describe("private choice generations", () => {
         expect(retireSession).toHaveBeenCalledWith(candidate, first.sessionsRoot);
         continue;
       }
+      if (phase.endsWith("prepared")) {
+        expect(row).toMatchObject({ turns: 1, sessionId: first.sessionId, choiceRoute: receipt.choiceRoute, usage: receipt.usage,
+          lastStatus: "interrupted", recovery: { continuity: "unknown" } });
+        expect(row.switchStamp).toBeUndefined();
+        expect(retireSession).not.toHaveBeenCalled();
+        await expect(revived.begin(first.id, undefined, undefined, undefined, route)).rejects.toThrow("subagent_recovery_required");
+        await expect(revived.armChoice(first.id, row.recovery!.turnToken, candidate, "main")).rejects.toThrow();
+        continue;
+      }
       const measured = ["metered", "promoted"].includes(phase);
       expect(row).toMatchObject({ turns: 2, sessionId: candidate, usage: { input: measured ? 10 : 7, costUsd: null, knownCostUsd: measured ? .75 : .5 } });
       expect(retireSession).toHaveBeenCalledWith(first.sessionId, first.sessionsRoot);
@@ -460,6 +473,62 @@ describe("private choice generations", () => {
         expect(row.switchStamp).toBeUndefined();
         await expect(revived.begin(first.id)).rejects.toThrow("subagent_recovery_required");
       }
+    }
+  });
+
+  it("fences an interrupted first preparation with no session use, no charge and no stale callback", async () => {
+    const { handle, registry, retireSession } = await setup();
+    const first = await handle.create({ ...role, claim });
+    retireSession.mockClear();
+    const token = first.activeTurn!.token;
+    await handle.finish(first.id, { status: "failed" }, token);
+    for (let reopen = 0; reopen < 2; reopen++) {
+      const revived = await registry.open("conversation");
+      expect(await revived.get(first.id)).toMatchObject({ turns: 0, usage: first.usage, recovery: { continuity: "unknown" } });
+      await expect(revived.armChoice(first.id, token, first.sessionId, "main")).rejects.toThrow();
+      await expect(revived.begin(first.id)).rejects.toThrow("subagent_recovery_required");
+    }
+    expect(retireSession).not.toHaveBeenCalled();
+    await handle.close(first.id);
+    expect((await handle.create({ ...role, claim })).incarnation).not.toBe(first.incarnation);
+  });
+  it.each(["held", "orphaned", "released", "metered"])("reconciles an exited detached crossing using the registered job proof: %s", async (mode) => {
+    const token = randomUUID(), link = { jobId: token, storeRoot: "/fiction/registered" };
+    let receiptPending = true;
+    const { root, handle, registry, retireSession } = await setup({ resolveOwner: (identity: unknown) => Promise.resolve({
+      state: mode === "metered" ? "released" : mode, identity, sequence: 2, continuity: "unknown", receiptPending,
+      ...(mode === "metered" ? { usage: { input: 9, output: 1, cacheRead: 0, cacheWrite: 0, costUsd: .25 } } : {}) }) });
+    const first = await handle.create({ ...role, claim });
+    await handle.armChoice(first.id, first.activeTurn!.token, first.sessionId, "main");
+    const prior = await handle.finish(first.id, { status: "ok", usage: { input: 5, costUsd: .5 } }, first.activeTurn!.token);
+    retireSession.mockClear(); // exclude the legacy deterministic-handle cleanup at creation
+    const moduleUrl = new URL("../../dist/subagents/subagent-instances.js", import.meta.url).href;
+    const candidate = execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import { createSubagentInstanceRegistry } from ${JSON.stringify(moduleUrl)};
+      const h = await createSubagentInstanceRegistry({ root: ${JSON.stringify(root)}, ownerForReservation: () => (${JSON.stringify(link)}), retireSession: async () => {} }).open("conversation");
+      const route = ${JSON.stringify(next(prior, "external"))};
+      await h.reserve("critic", "${token}", undefined, undefined, route);
+      const turn = await h.begin("critic", "${token}", undefined, undefined, route);
+      if (${mode === "metered"}) await h.armChoice("critic", "${token}", turn.sessionId, "main", "sample");
+      console.log(turn.sessionId);
+      process.exit(0);
+    `], { cwd: root, encoding: "utf8", timeout: 10_000 }).trim();
+    expect(candidate).not.toBe(prior.sessionId);
+    for (let reopen = 0; reopen < 3; reopen++) {
+      const revived = await registry.open("conversation");
+      const row = (await revived.get(first.id))!;
+      if (mode === "metered") expect(row).toMatchObject({ turns: 2, sessionId: candidate, usage: { input: 14, output: 1, costUsd: .75 }, recoveryBlocked: true });
+      else expect(row).toMatchObject({ turns: 1, sessionId: prior.sessionId, choiceRoute: prior.choiceRoute, usage: prior.usage });
+      if (mode === "held") expect(row).toMatchObject({ status: "running", activeTurn: { token } });
+      if (mode === "orphaned") expect(row).toMatchObject({ recovery: { continuity: "unknown" } });
+      if (mode === "released" && !receiptPending) expect(row.switchStamp).toBe(prior.switchStamp);
+      else {
+        expect(row.switchStamp).toBeUndefined();
+        await expect(revived.begin(first.id, undefined, undefined, undefined, next(prior, "external"))).rejects.toThrow();
+      }
+      if (receiptPending || mode === "held" || mode === "orphaned") expect(retireSession).not.toHaveBeenCalled();
+      else expect(retireSession).toHaveBeenCalledWith(mode === "metered" ? prior.sessionId : candidate, first.sessionsRoot);
+      receiptPending = false;
     }
   });
 

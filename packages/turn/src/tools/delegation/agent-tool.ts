@@ -705,6 +705,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             // turn or invented failure certificate; linked turns publish through
             // their owner, never through an untracked registry finish.
             if (begun && instance) {
+              if (choice) await instances!.noteChoice!(instance.id, instance.activeTurn!.token, { noDelivery: true });
               if (execution.managed) await execution.managed.report({ status: "busy" });
               else instance = await finishInstance(instance.id, { status: "busy" });
             }
