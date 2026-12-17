@@ -601,6 +601,15 @@ describe("Antigravity CLI handshake", () => {
     expect(await f.starts()).toHaveLength(0);
   });
 
+  it("bounds an unanswered close without losing measured prompt spend or certifying the answer", async () => {
+    const f = await setup({ scenario: { noClose: true } });
+    const result = await runAntigravityCli({ ...request(f, new AbortController().signal), deadlineAt: Date.now() + 10_000 }, deps(f, 1500));
+    expect(result.error).toContain("session close timed out");
+    expect(result.text).toBe("");
+    expect(result.usage?.input).toBe(1000);
+    expect((await f.rpc(1)).at(-1).method).toBe("session/close");
+  });
+
   it("refuses a sandbox runner that puts the CLI in a process group it cannot stop, before anything runs", async () => {
     const f = await setup();
     const cleanup = vi.fn(async () => undefined);

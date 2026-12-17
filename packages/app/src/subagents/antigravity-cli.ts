@@ -296,6 +296,9 @@ async function runAcp(input: {
     const handle = startPreparedProcess({ command: prepared.command, args: [...prepared.args], cwd: prepared.cwd, env: childEnv,
       ...(prepared.bindSandboxSocketLifetime ? { bindSandboxSocketLifetime: prepared.bindSandboxSocketLifetime } : {}) },
     { ...options, deferredInput: true, outputMode: "stream", onStdout: client.push, onStderr: client.stderr, waitForProcessGroup: true, exactEnvironment: true });
+    // Settle framing on actual process completion, not after a potentially
+    // slow managed-job receipt write or sandbox cleanup.
+    void handle.completion.then(() => client.end());
     return { ...handle, release: async () => {
       await verify();
       if (options.signal?.aborted) throw new Error("Revoked before release.");
@@ -323,7 +326,6 @@ async function runAcp(input: {
   } finally {
     request?.abortSignal.removeEventListener("abort", stop);
     clearTimeout(grace);
-    client.end();
     await exchange;
   }
 }

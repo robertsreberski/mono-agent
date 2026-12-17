@@ -125,6 +125,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     clearTimeout(timer);
     finish("cancelled");
   } else if (method === "session/close") {
+    if (scenario.noClose) continue;
     if (scenario.closeError) reject(id, -32603);
     else respond(id, {});
     process.exitCode = scenario.exitCode ?? 0;

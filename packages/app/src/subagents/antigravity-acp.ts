@@ -102,7 +102,7 @@ export class AntigravityAcp {
 
   /** Called after durable ownership AND gate release, never while detached admission is pending. */
   async run(handle: ProcessJobProcessHandle, cwd: string, verify: () => Promise<void>, setupMs: number): Promise<void> {
-    if (this.#finished || this.error || this.#cancelled) return;
+    if (this.#finished || this.error || this.#cancelled) { handle.cancel(); return; }
     this.#handle = handle;
     this.#setupTimer = setTimeout(() => this.#stop("ACP setup did not complete within the time limit"), setupMs);
     this.#setupTimer.unref?.();
@@ -142,12 +142,20 @@ export class AntigravityAcp {
         this.stopReason = result.stopReason;
         if ([...this.#tools.values()].some((tool) => !tool.done)) return fail("it left tool work unresolved");
       }
+      // Do not let an unresponsive close hold the full (potentially hours-long)
+      // task budget after the server has already produced a final result.
+      clearTimeout(this.#setupTimer);
+      this.#setupTimer = setTimeout(() => this.#stop("ACP session close timed out"), Math.min(5_000, setupMs));
+      this.#setupTimer.unref?.();
       await this.#request("session/close", { sessionId: id });
       if (!handle.finishInput?.()) return fail("ACP input closed unexpectedly");
       this.closed = true;
     } catch (error) {
       this.#stop(error instanceof AntigravityRefusal ? error.message : malformed);
-    } finally { clearTimeout(this.#setupTimer); }
+    } finally {
+      // Keep bounding process and descendant drain after the close RPC, too.
+      if (!this.closed) clearTimeout(this.#setupTimer);
+    }
   }
 
   async #select(task: AntigravityTask, currentId: unknown, initial: unknown): Promise<void> {

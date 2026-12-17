@@ -146,7 +146,7 @@ try {
 
   const oneShot = await agent.execute("one-shot", { name: "antigravity-smoke", prompt: "Reply with the single word READY." });
   evidence.oneShot = { status: oneShot.details.subagent.status, runner: oneShot.details.subagent.runner, pricedAs: oneShot.details.subagent.pricedAs ?? null };
-  assert.equal(oneShot.details.subagent.status, "ok", "one-shot run succeeded");
+  assert.equal(oneShot.details.subagent.status, "ok", "one-shot run failed: verify the supported CLI, saved settings and read-only deny coverage; no other mode is substituted");
   assert.equal(oneShot.details.subagent.runner, "antigravity-cli");
   const first = await agent.execute("persist-1", { name: "antigravity-smoke", persist: true, id: "smoke", prompt: "Remember the fictional code word kestrel. Reply OK." });
   assert.equal(first.details.subagent.status, "ok", "first persistent turn succeeded");
