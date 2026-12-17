@@ -1,3 +1,4 @@
+import type { SubagentChoiceAdmission, SubagentChoicePin, SubagentChoicePolicy, SubagentChoiceRoute } from "@mono-agent/contracts";
 import type { RuntimeModelReference, OwnedForegroundProcesses } from "@mono-agent/turn/host/types";
 import type { LiveInputMailbox } from "@mono-agent/conversation";
 import type { ProcessIncarnation } from "@mono-agent/conversation/process-incarnation";
@@ -6,6 +7,7 @@ import type { SubagentVerificationTarget, SubagentVerificationDeclaration, Subag
 import type { SubagentTurnIntent, SubagentRecoveryFence, SubagentOwnerIdentity, SubagentContinuity, SubagentFailureReason } from "./subagent-registry-ownership.js";
 import type { SubagentRecoveryAcknowledgement } from "./subagent-recovery-binding.js";
 interface InstanceDefinition {
+  readonly choicePolicy?: SubagentChoicePolicy;
   readonly name: string;
   readonly description: string;
   readonly systemPrompt: string;
@@ -26,6 +28,11 @@ export interface SubagentQuestion { question: string; options?: string[] }
 export interface InstanceUsage { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd: number | null; knownCostUsd?: number }
 
 export interface SubagentInstance {
+  /** Derived, never stored. Admission returns the candidate session; ordinary reads show the committed route. */
+  choiceRoute?: SubagentChoiceRoute;
+  choicePin?: SubagentChoicePin;
+  choiceFresh?: boolean;
+  switchStamp?: string;
   id: string;
   conversationId: string;
   name: string;
@@ -67,6 +74,8 @@ export interface SubagentRecoveryFacts {
 }
 
 export interface SubagentRecoveryInspection {
+  readonly choiceRoute?: SubagentChoiceRoute;
+  readonly switchStamp?: string;
   readonly schema: "mono-agent.subagent-recovery.v1";
   readonly instanceId: string;
   readonly incarnation?: string;
@@ -81,14 +90,16 @@ export interface SubagentRecoveryInspection {
   readonly ack?: string;
 }
 
-export interface InstanceSpec { verification?: SubagentVerificationDeclaration; id?: string; name: string; systemPrompt: string; definition: InstanceDefinition }
+export interface InstanceSpec { claim?: { choice: SubagentChoiceAdmission; reservation?: string }; verification?: SubagentVerificationDeclaration; id?: string; name: string; systemPrompt: string; definition: InstanceDefinition }
 
 /** A new route for the turn being admitted, persisted on the stored definition so later continuations inherit it. */
-export interface InstanceRoute { model?: RuntimeModelReference; effort?: string; /** Antigravity CLI instances: an approved exact model ID. */ antigravityModel?: string }
+export interface InstanceRoute { choice?: SubagentChoiceAdmission; model?: RuntimeModelReference; effort?: string; /** Antigravity CLI instances: an approved exact model ID. */ antigravityModel?: string }
 
 export interface InstanceOutcome { status: string; certifiedTimeout?: true; continuity?: { turnToken: string; state: "retained" | "lost" | "unknown" }; closeAfterSuccess?: boolean; failureKind?: "session_continuity_lost"; usage?: Partial<InstanceUsage>; answerHead?: string; question?: SubagentQuestion }
 
 export interface InstanceRegistryHandle {
+  armChoice(id: string, token: string, sessionId: string, phase: "main" | "wrap_up", cliSessionId?: string): Promise<void>;
+  noteChoice(id: string, token: string, observation: { noDelivery?: true; usage?: Partial<InstanceUsage> }): Promise<void>;
   verifyOwner(identity: SubagentOwnerIdentity): Promise<{ retained: boolean; verification?: SubagentVerificationTarget }>;
   inspect(id: string, access?: unknown): Promise<SubagentRecoveryInspection>;
   salvageReleased(identity: SubagentOwnerIdentity): Promise<SubagentSalvage | undefined>;

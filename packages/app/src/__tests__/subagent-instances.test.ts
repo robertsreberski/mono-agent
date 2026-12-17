@@ -318,3 +318,104 @@ it("persists an unknown lifetime total and preserves later known spend exactly o
   await restarted.finish(created.id, { status: "ok", usage: { costUsd: 3 } });
   expect((await restarted.get(created.id))?.usage).toMatchObject({ input: 2, costUsd: null, knownCostUsd: 5 });
 });
+
+import { resolveSubagentChoice, type SubagentChoicePolicy } from "@mono-agent/contracts";
+import type { SubagentInstance } from "../subagents/types.js";
+
+describe("private choice generations", () => {
+  const policy: SubagentChoicePolicy = { defaultModel: "local", shareWithAntigravity: true, antigravityMode: "read-only", choices: [
+    { name: "local", source: "native", model: { model: "gpt-5.5", provider: "openai-codex", reference: "openai-codex:gpt-5.5" } },
+    { name: "other", source: "native", model: { model: "gpt-5.4", provider: "openai-codex", reference: "openai-codex:gpt-5.4" } },
+    { name: "external", source: "antigravity-cli", model: "sample-model" },
+  ] };
+  const role = { ...spec, id: "critic", definition: { ...spec.definition, choicePolicy: policy } };
+  const pin = { folder: "/fiction/work", device: "12", inode: "34", grant: "a".repeat(64) };
+  const claim = { choice: { pin, selected: resolveSubagentChoice(policy) } };
+  const next = (record: SubagentInstance, model: string) => {
+    const selected = resolveSubagentChoice(policy, { model, active: record.choiceRoute });
+    return { choice: { pin, selected, requestedModel: model, expected: { sessionId: record.sessionId, turns: record.turns, incarnation: record.incarnation! },
+      ...(selected.source === record.choiceRoute?.source ? {} : { handoff: { from: record.switchStamp!, digest: "b".repeat(64) } }) } };
+  };
+  it("atomically claims, retains within a source and never reuses a retired session, across restarts", async () => {
+    const { handle, registry, retireSession, root } = await setup({ maxTurns: 5, authorizeRecovery: async () => true });
+    const first = await handle.create({ ...role, claim });
+    expect(first).toMatchObject({ status: "running", turns: 0, choiceFresh: true, choiceRoute: { alias: "local" } });
+    expect(first.sessionId).not.toEqual(subagentInstanceSessionId("conversation", first.id));
+    await expect(handle.begin(first.id)).rejects.toThrow(/busy/u);
+    await handle.armChoice(first.id, first.activeTurn!.token, first.sessionId, "main");
+    await expect(handle.armChoice(first.id, first.activeTurn!.token, first.sessionId, "main")).rejects.toThrow();
+    const receipt = await handle.finish(first.id, { status: "ok", usage: { input: 5, costUsd: 1 } });
+    expect(receipt.switchStamp).toMatch(/^[a-f0-9]{64}$/u);
+    const old = next(receipt, "external");
+    const same = await handle.begin(first.id, undefined, undefined, undefined, next(receipt, "other"));
+    expect(same).toMatchObject({ sessionId: first.sessionId, choiceFresh: false });
+    await handle.armChoice(first.id, same.activeTurn!.token, same.sessionId, "main");
+    await handle.armChoice(first.id, same.activeTurn!.token, same.sessionId, "wrap_up");
+    let prior = await handle.finish(first.id, { status: "ok", usage: { input: 2, costUsd: null } });
+    await expect(handle.begin(first.id, undefined, undefined, undefined, old)).rejects.toThrow();
+    const seen = new Set([same.sessionId]);
+    for (const [i, model] of ["external", "local", "external"].entries()) {
+      const revived = await registry.open("conversation");
+      const inspection = await revived.inspect(first.id);
+      expect(inspection.switchStamp).toBe(prior.switchStamp);
+      expect(inspection).not.toHaveProperty("choicePin");
+      const target = next(prior, model);
+      await expect(revived.begin(first.id, undefined, undefined, undefined, { choice: { ...target.choice, handoff: old.choice.handoff! } })).rejects.toThrow();
+      const turn = await revived.begin(first.id, undefined, undefined, undefined, target);
+      expect(seen.has(turn.sessionId)).toBe(false); seen.add(turn.sessionId);
+      expect(turn.choiceFresh).toBe(true);
+      const pending = await revived.get(first.id);
+      expect(pending!.sessionId).toBe(prior.sessionId);
+      expect(pending!.choiceRoute).toEqual(prior.choiceRoute);
+      expect(pending).not.toHaveProperty("choice");
+      expect((await revived.inspect(first.id)).switchStamp).toBeUndefined();
+      expect(retireSession).not.toHaveBeenCalledWith(prior.sessionId, first.sessionsRoot);
+      const token = turn.activeTurn!.token;
+      if (i === 2) await expect(revived.armChoice(first.id, token, turn.sessionId, "main", "sample-0")).rejects.toThrow();
+      await revived.armChoice(first.id, token, turn.sessionId, "main", model === "external" ? `sample-${i}` : undefined);
+      await revived.noteChoice(first.id, token, { usage: { input: 4, costUsd: .5 } });
+      await expect(revived.noteChoice(first.id, token, { noDelivery: true })).rejects.toThrow();
+      const settled = await revived.finish(first.id, { status: "ok" });
+      expect(retireSession).toHaveBeenCalledWith(prior.sessionId, first.sessionsRoot);
+      expect(settled.sessionId).toBe(turn.sessionId);
+      expect(settled.incarnation).toBe(first.incarnation);
+      prior = settled;
+    }
+    expect(prior).toMatchObject({ turns: 5, usage: { input: 19, costUsd: null, knownCostUsd: 2.5 } });
+    expect(prior.switchStamp).toBeUndefined();
+    const disk = await readFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), "utf8");
+    expect(disk).not.toContain("sample-0");
+    expect(disk).not.toContain(receipt.switchStamp!);
+  });
+  it("rolls back a proven unsent candidate only, blocks cleanup debt and preserves the dispatch fence", async () => {
+    const { handle, retireSession, registry } = await setup();
+    const first = await handle.create({ ...role, claim });
+    await handle.armChoice(first.id, first.activeTurn!.token, first.sessionId, "main");
+    const receipt = await handle.finish(first.id, { status: "ok" });
+    const route = next(receipt, "external");
+    const token = randomUUID();
+    await handle.reserve(first.id, token, undefined, undefined, route);
+    await expect(handle.begin(first.id, token, undefined, undefined, next(receipt, "other"))).rejects.toThrow();
+    const turn = await handle.begin(first.id, token, undefined, undefined, route);
+    await handle.noteChoice(first.id, token, { noDelivery: true });
+    retireSession.mockRejectedValue(new Error("unavailable"));
+    const restored = await handle.finish(first.id, { status: "failed" }, token);
+    expect(restored).toMatchObject({ sessionId: first.sessionId, turns: 1, lastStatus: "ok" });
+    expect(restored.switchStamp).toBeUndefined();
+    await expect(handle.begin(first.id, undefined, undefined, undefined, route)).rejects.toThrow();
+    retireSession.mockResolvedValue(undefined);
+    const restarted = await registry.open("conversation");
+    expect(retireSession).toHaveBeenCalledWith(turn.sessionId, first.sessionsRoot);
+    const retry = await restarted.begin(first.id, undefined, undefined, undefined, route);
+    expect(retry.sessionId).not.toBe(turn.sessionId);
+    const uncertain = await restarted.finish(first.id, { status: "failed" });
+    expect(uncertain).toMatchObject({ sessionId: retry.sessionId, turns: 2, recovery: { continuity: "unknown" } });
+    await expect(restarted.begin(first.id)).rejects.toThrow();
+    await restarted.close(first.id);
+    const reused = await restarted.create({ ...role, claim });
+    expect(reused.incarnation).not.toBe(first.incarnation);
+    expect(reused.sessionId).not.toBe(first.sessionId);
+    await restarted.noteChoice(reused.id, reused.activeTurn!.token, { noDelivery: true });
+    expect(await restarted.finish(reused.id, { status: "failed" })).toMatchObject({ status: "closed", turns: 0 });
+  });
+});

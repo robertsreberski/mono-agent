@@ -304,3 +304,18 @@ function presentTool(value: ReturnType<typeof createAgentManageTool>) {
   assert.ok(value);
   return value;
 }
+
+it("binds named model, effort and omission to one consumed recovery acknowledgement", async () => {
+  const f = await fixture();
+  const { ack } = await f.handle.inspect(spec.id);
+  const base = { ack: ack!, message: "Continue verified work.", background: true };
+  const routed = { ...base, model: "primary", effort: "low" };
+  const token = randomUUID();
+  await f.handle.reserve(spec.id, token, routed);
+  await f.handle.begin(spec.id, token, routed);
+  await expect(f.handle.checkAcknowledgement(spec.id, routed)).rejects.toMatchObject({ code: "subagent_recovery_already_consumed" });
+  for (const changed of [base, { ...base, effort: "low" }, { ...base, model: "primary" }, { ...routed, model: "alternate" }, { ...routed, effort: "high" }]) {
+    await expect(f.handle.checkAcknowledgement(spec.id, changed)).rejects.toMatchObject({ code: "subagent_recovery_ack_conflict" });
+  }
+  await f.handle.publishOwned("confirm", { identity: { ...f.identity, jobId: token, turnToken: token }, sequence: 8, disposition: { status: "ok", continuity: "retained" }, released: true });
+});

@@ -74,3 +74,19 @@ export function resolveSubagentChoice(policy: SubagentChoicePolicy, input: {
   }
   return selected;
 }
+
+/** Host-only admission data. Never tool inputs, job metadata or assistant content. */
+export interface SubagentChoicePin {
+  readonly folder: string;
+  readonly device: string;
+  readonly inode: string;
+  readonly grant: string;
+}
+export interface SubagentChoiceAdmission {
+  readonly pin: SubagentChoicePin;
+  readonly selected: SubagentChoiceRoute;
+  readonly requestedModel?: string;
+  readonly requestedEffort?: string;
+  readonly expected?: { readonly incarnation: string; readonly sessionId: string; readonly turns: number };
+  readonly handoff?: { readonly from: string; readonly digest: string };
+}
