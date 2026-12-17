@@ -70,6 +70,8 @@ export interface AntigravityRunDeps {
 export interface AntigravityRunResult {
   readonly text: string;
   readonly error?: string;
+  /** A host-only observation. Does not undo a durable dispatch fence. */
+  readonly subagentNoDelivery?: true;
   readonly failureKind?: "session_continuity_lost";
   readonly cancelled?: true;
   readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly reasoning?: number };
@@ -150,7 +152,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   const continuity = (state: "retained" | "unknown" | "lost") => token === undefined ? {} : { subagentContinuity: { turnToken: token, state } };
   // Nothing ran. A continuation's conversation is exactly as it was; a first
   // turn has no conversation to retain, so it is never called retained.
-  const refuse = (message: string): AntigravityRunResult => ({ text: "", error: message, ...continuity(first ? "unknown" : "retained") });
+  const refuse = (message: string): AntigravityRunResult => ({ text: "", error: message, subagentNoDelivery: true, ...(request.abortSignal.aborted ? { cancelled: true } : {}), ...continuity(first ? "unknown" : "retained") });
 
   let binding: Binding | undefined;
   let cwd: string;
@@ -215,22 +217,25 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     ...(mapped ? { family: mapped.model } : {}),
     ...(profile.model ? { model: profile.model } : {}), ...(request.definition.effort ? { effort: request.definition.effort } : {}),
     ...(binding ? { sessionId: binding.conversationId } : {}) });
+  let quiesced = false;
   let outcome: ProcessJobProcessResult;
   try {
-    outcome = await runAcp({ client, request, cwd, env, executable, config: deps.config, verify, policy,
+    outcome = await runAcp({ client, request, onQuiesced: () => { quiesced = true; }, cwd, env, executable, config: deps.config, verify, policy,
       engine: request.sandboxEngine as SandboxEngine | undefined, setupMs: deps.initTimeoutMs ?? INIT_TIMEOUT_MS });
   } catch (error) {
-    if (error instanceof Refusal) return refuse(error.message);
-    return { text: "", error: "Antigravity CLI process ownership could not be confirmed.", ...turnUsage(client), ...continuity("unknown") };
+    if (error instanceof Refusal && !client.sent) return refuse(error.message);
+    if (quiesced && !client.sent) return refuse("Antigravity CLI stopped before receiving the task.");
+    return { text: "", ...(request.abortSignal.aborted ? { cancelled: true } : {}), error: "Antigravity CLI process ownership could not be confirmed.", ...turnUsage(client), ...continuity("unknown") };
   }
-  const cancelled = request.abortSignal.aborted || outcome.timedOut || client.stopReason === "cancelled" || (outcome.aborted && !client.error);
+  const cancelled = request.abortSignal.aborted || outcome.timedOut || (client.stopReason === "cancelled" && !client.rejected) || (outcome.aborted && !client.error);
   const clean = outcome.code === 0 && !outcome.signal && !outcome.spawnError && outcome.groupExitConfirmed === true && !cancelled;
   const usage = turnUsage(client);
   if (client.lost) return lost(`${client.error}; stopped before it received the task.`);
   if (client.error || !client.closed || client.stopReason !== "end_turn" || !client.answer || !clean) {
-    const reason = client.error ?? (client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally" : !client.answer ? "no answer was returned"
+    const reason = client.error ?? (client.stopReason === "cancelled" && client.rejected ? "the CLI stopped after a denied permission request" : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally" : !client.answer ? "no answer was returned"
       : `reported success but exited with code ${outcome.code ?? "unknown"}`);
     return { text: "", error: `Antigravity CLI: ${reason}${client.sent ? "" : "; stopped before it received the task"}.`,
+      ...(!client.sent && outcome.groupExitConfirmed === true ? { subagentNoDelivery: true } : {}),
       ...(cancelled ? { cancelled: true } : {}), ...usage, ...continuity("unknown") };
   }
   try {
@@ -261,7 +266,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
 
 /** Shared by operator-only discovery and both task lifecycles. No raw spawn. */
 async function runAcp(input: {
-  client: AntigravityAcp; request?: AntigravityRunRequest; cwd: string; env: Record<string, string>; executable: Binding["executable"];
+  client: AntigravityAcp; onQuiesced?: () => void; request?: AntigravityRunRequest; cwd: string; env: Record<string, string>; executable: Binding["executable"];
   config: MonoAgentConfig; verify: () => Promise<void>; policy: SandboxPolicy | undefined; engine: SandboxEngine | undefined; setupMs: number;
 }): Promise<ProcessJobProcessResult> {
   const { client, request, cwd, env, executable, policy, engine } = input;
@@ -277,10 +282,10 @@ async function runAcp(input: {
   const prepared = await prepareSandboxedCommand({ ...(policy ? { policy } : {}), ...(engine ? { engine } : {}),
     command: { command: executable.path, args, cwd, env } }).catch(() => { throw new Refusal("This agent's sandbox could not prepare Antigravity CLI; nothing ran."); });
   const childEnv = Object.fromEntries(Object.entries(prepared.env ?? env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-  if ((policy?.mode === "native" && !prepared.sandboxed) || prepared.separateProcessGroup || childEnv.HOME !== env.HOME
+  if (prepared.cwd !== cwd || (policy?.mode === "native" && !prepared.sandboxed) || prepared.separateProcessGroup || childEnv.HOME !== env.HOME
     || Object.entries(childEnv).some(([key, value]) => key !== "TMPDIR" && value !== env[key])) {
     await prepared.cleanup?.();
-    throw new Refusal("This agent's sandbox could not confine Antigravity CLI in the same HOME and process group; nothing ran.");
+    throw new Refusal("This agent's sandbox could not confine Antigravity CLI in the approved folder, same HOME and process group; nothing ran.");
   }
   const timeoutMs = request ? (Number.isFinite(request.deadlineAt) ? Math.max(1, Math.floor(request.deadlineAt! - Date.now())) : 14_400_000) : DISCOVERY_TIMEOUT_MS;
   const halt = new AbortController();
@@ -310,13 +315,13 @@ async function runAcp(input: {
     if (request?.ownedForegroundProcesses) {
       let owner;
       try { owner = request.ownedForegroundProcesses.forAttempt(); }
-      catch (error) { await prepared.cleanup?.(); throw error; }
+      catch (error) { await prepared.cleanup?.(); input.onQuiesced?.(); throw error; }
       return await owner.run({ tool: "Exec", callId: request.callId ?? "antigravity-cli", prepared,
-        timeoutMs, signal: halt.signal, launch });
+        ...(input.onQuiesced ? { onQuiesced: input.onQuiesced } : {}), timeoutMs, signal: halt.signal, launch });
     }
     let handle;
     try { handle = launch({ timeoutMs, signal: halt.signal }); }
-    catch (error) { await prepared.cleanup?.(); throw error; }
+    catch (error) { await prepared.cleanup?.(); input.onQuiesced?.(); throw error; }
     if (halt.signal.aborted) handle.cancel();
     else await handle.release().catch(() => handle.cancel());
     const outcome = await handle.completion;

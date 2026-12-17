@@ -118,6 +118,8 @@ export type ProcessJobsController = {
 };
 
 export type OwnedForegroundProcessRequest = {
+  /** Optional host protocol hook. On rejection only, after durable release or proven no launch and successful cleanup. */
+  readonly onQuiesced?: () => void;
   readonly tool: "Exec" | "Bash";
   readonly callId: string;
   readonly prepared: PreparedSandboxCommand;

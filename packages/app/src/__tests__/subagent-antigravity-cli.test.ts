@@ -567,12 +567,14 @@ describe("Antigravity CLI handshake", () => {
     }
   });
 
-  it("fences an expired remote session and a legacy binding; never starts a replacement or loads history", async () => {
-    const f = await setup({ scenario: [{}, { stale: true }, {}] });
+  it.each([-32000, -32603])("keeps failed resume %i unproven, without replacement or history replay, and refuses a legacy binding", async (resumeError) => {
+    const f = await setup({ scenario: [{}, { resumeError }, {}] });
     const { agent, manage } = f.tools();
     await agent.execute("start", { name: "builder", prompt: "Start.", id: "stale", persist: true });
     const stale = await manage.execute("next", { id: "stale", message: "Continue." });
-    expect(stale.content[0].text).toContain("session_continuity_lost");
+    expect(stale.content[0].text).not.toContain("session_continuity_lost");
+    expect(stale.content[0].text).toContain(resumeError === -32000 ? "authentication required" : "session/resume request failed");
+    expect((await f.instances.get("stale"))?.recovery?.continuity).toBe("unknown");
     expect((await f.rpc(2)).map((row) => row.method)).toEqual(["initialize", "session/resume"]);
     await agent.execute("older", { name: "builder", prompt: "Start.", id: "older", persist: true });
     const record = (await f.instances.get("older"))!;
@@ -608,6 +610,35 @@ describe("Antigravity CLI handshake", () => {
     expect(result.text).toBe("");
     expect(result.usage?.input).toBe(1000);
     expect((await f.rpc(1)).at(-1).method).toBe("session/close");
+  });
+
+  it("distinguishes permission denial from a user stop and never returns an ambiguous option ID", async () => {
+    const f = await setup({ scenario: { serverRequest: "session/request_permission", options: [{ kind: "reject_once", optionId: "\n" }], stopReason: "cancelled" } });
+    const outcome = await runAntigravityCli(request(f, new AbortController().signal), deps(f));
+    expect(outcome.cancelled).toBeUndefined();
+    expect(outcome.error).toContain("denied permission");
+    expect((await f.rpc(1)).find((item) => item.result).result).toEqual({ outcome: { outcome: "cancelled" } });
+  });
+
+  it("never releases a changed sandbox cwd, and needs positive quiescence to report no delivery", async () => {
+    const f = await setup();
+    const base = request(f, new AbortController().signal);
+    const engine = { id: "srt", isAvailable: async () => true,
+      prepareCommand: async (spec: { command: string; args?: readonly string[]; env?: Record<string, string> }) =>
+        ({ ...spec, args: spec.args ?? [], cwd: f.root, sandboxed: true }) };
+    const policy = createSandboxPolicy({ root: f.work, readableRoots: [f.root] });
+    expect((await runAntigravityCli({ ...base, sandboxPolicy: policy, sandboxEngine: engine }, deps(f))).error).toContain("approved folder");
+    expect((await discoverAntigravityModels(f.config, { blocked: false, policy, engine: engine as never }, f.env)).status).toBe("unavailable");
+    for (const proven of [true, false]) {
+      const stop = new AbortController();
+      const result = await runAntigravityCli({ ...base, abortSignal: stop.signal, ownedForegroundProcesses: { forAttempt: () => ({ run: async (input) => {
+        stop.abort(); if (proven) input.onQuiesced?.(); throw new Error("revoked");
+      } }) } }, deps(f));
+      expect(result.cancelled).toBe(true);
+      expect(result.subagentNoDelivery).toBe(proven ? true : undefined);
+      expect(result.error?.includes("ownership")).toBe(!proven);
+    }
+    expect(await f.starts()).toHaveLength(0);
   });
 
   it("refuses a sandbox runner that puts the CLI in a process group it cannot stop, before anything runs", async () => {

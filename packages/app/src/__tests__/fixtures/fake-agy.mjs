@@ -92,7 +92,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       agentCapabilities: { sessionCapabilities: scenario.capabilities ?? { resume: {}, close: {}, list: {} }, _meta: { antigravity: { turnUsage: scenario.reporting ?? true } } } });
   } else if (method === "session/new" || method === "session/resume") {
     resumed = params.sessionId;
-    if (resumed && (scenario.stale || !memory[resumed])) { reject(id, -32603); continue; }
+    if (resumed && (scenario.resumeError || !memory[resumed])) { reject(id, scenario.resumeError ?? -32603); continue; }
     sessionId = scenario.initConversationId ?? resumed ?? `conv-${String(call).padStart(4, "0")}-fictional`;
     respond(id, { sessionId, models: { currentModelId: scenario.initModel ?? "gemini-4-hydrogen-high", availableModels },
       modes: { currentModeId: selected.mode, availableModes: modes.map((id) => ({ id, name: id })) }, configOptions: options() });

@@ -261,7 +261,8 @@ export class AntigravityAcp {
       if (!pending || pending.id !== id || (("result" in frame) === ("error" in frame))) return fail(malformed);
       if ("error" in frame) {
         const code = object(frame.error).code;
-        if (pending.method === "session/resume") { this.lost = true; return fail("it could not resume the exact conversation; close this instance"); }
+        // An authentication or remote failure is NOT evidence that a session
+        // was deleted. Only a positive identity mismatch proves loss here.
         return fail(code === -32000 ? "authentication required; sign in separately" : `the ACP ${pending.method} request failed`);
       }
       const result = object(frame.result);
@@ -289,7 +290,7 @@ export class AntigravityAcp {
       if (params.sessionId !== this.sessionId || !this.sent || this.#promptEnded || !Array.isArray(params.options)) return fail(malformed);
       const choices = params.options.map(object).filter((option) => option.kind === "reject_once");
       const optionId = choices.length === 1 ? choices[0]?.optionId : undefined;
-      const selected = !this.#cancelled && typeof optionId === "string" && optionId.length > 0 && optionId.length <= 128
+      const selected = !this.#cancelled && typeof optionId === "string" && /^[^\s\p{C}]{1,128}$/u.test(optionId)
         && params.options.filter((option: ObjectValue) => option.optionId === optionId).length === 1;
       this.#send({ id, result: { outcome: selected ? { outcome: "selected", optionId } : { outcome: "cancelled" } } });
       this.rejected++;
