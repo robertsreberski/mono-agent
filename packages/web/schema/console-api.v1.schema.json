@@ -17617,6 +17617,14 @@
           "type": "boolean",
           "const": true,
           "description": "The agent explicitly marked the conversation read at or past this item."
+        },
+        "messageId": {
+          "type": "string",
+          "description": "The message in `threadId` this notification is about: the turn's reply (or the message it failed or stopped in), the automation result, or the message holding the question. Present only when the server recorded that association itself and the message is still in the conversation; absent otherwise, and never inferred from text or time. Several rows can share one message, so it never identifies the row --  {@link  id }  does."
+        },
+        "toolCallId": {
+          "type": "string",
+          "description": "For a question: the `AskUser` tool call inside  {@link  messageId }  that asked it."
         }
       },
       "required": [

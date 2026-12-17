@@ -171,6 +171,9 @@
 .message-action:disabled { opacity: .6; cursor: not-allowed; }
 
 :is(.branch-count, .branch-context-toggle, .branch-actions button, .branch-origin :is(a, pre), [data-fork-message]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Where an Inbox notification landed: marked until focus moves on, whatever
+   moved it there (a pointer tap does not make programmatic focus visible). */
+[data-jump-target] { outline: 2px solid var(--accent); outline-offset: 4px; scroll-margin-block: 16px; }
 /* Rows fill their list, so their ring is drawn inside, on the row's corners.
    Its own rule: inside the list above, `.branch-origin a` outweighed it. */
 :is(.branch-toggle, .branch-card, .branch-more):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

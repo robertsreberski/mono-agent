@@ -8,7 +8,8 @@ import { agent, bootstrap, thread } from "./test/fixtures";
 import { createThreadPersistence } from "./thread-persistence";
 import { INBOX_READ_STORAGE_KEY, resetInboxReadCache } from "./inbox-read";
 import { InboxProvider } from "./inbox";
-import type { InboxItem, ThreadSummary } from "./types";
+import type { InboxItem, ThreadSummary, WebMessage } from "./types";
+import { MESSAGE_TARGET_MISSING, MESSAGE_TARGET_UNNAMED } from "./message-target";
 import "./styles.css";
 
 vi.mock("./api", async (importOriginal) => ({
@@ -27,6 +28,8 @@ vi.mock("./api", async (importOriginal) => ({
     cronRuns: vi.fn(),
     searchThreads: vi.fn(),
     latestAgentRestart: vi.fn(),
+    ask: vi.fn(),
+    pendingAsk: vi.fn(),
     inbox: vi.fn(),
     inboxIndex: vi.fn(),
   },
@@ -222,9 +225,15 @@ describe("Inbox on a desktop", () => {
     await userEvent.click(bell);
 
     expect(await screen.findByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
+    // Unread comes first and is what the Inbox opens on; All is the full history.
+    const chips = within(screen.getByRole("group", { name: "Show" })).getAllByRole("button");
+    expect(chips.map((chip) => chip.textContent)).toEqual(["Unread 5", "All"]);
+    expect(chips[0]).toHaveAttribute("aria-pressed", "true");
     // Opening is not reading, and it never asks for notification permission.
-    expect(screen.getByRole("button", { name: "Unread 5" })).toBeVisible();
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Unread notifications" })).getAllByRole("button")).toHaveLength(5));
     expect(permission).not.toHaveBeenCalled();
+    await capture("inbox-desktop-unread");
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     const list = screen.getByRole("list", { name: "Notifications" });
     const names = within(list).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
     expect(names[0]).toMatch(/^Unread, Needs your answer, Juniper: Island ferry plan/u);
@@ -261,6 +270,8 @@ describe("Inbox on a desktop", () => {
     act(() => SyntheticEventSource.emit("inbox.changed"));
     await waitFor(() => expect(inboxRow(/^Unread, Reply, Atlas: Garden watering schedule/u)).toBeVisible());
     expect(screen.getByRole("button", { name: "Unread 1" })).toBeVisible();
+    // A refresh with an arrival keeps the view the operator chose.
+    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
 
     // Reads are device-local and survive a reload.
     cleanup();
@@ -280,7 +291,12 @@ describe("Inbox on a desktop", () => {
     expect(await screen.findByText("The Inbox couldn’t load")).toBeVisible();
     expect(screen.getByText("Synthetic outage")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // Unread stays chosen when there is nothing unread -- it says so, never switching to All.
+    expect(await screen.findByText("You’re all caught up")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Unread" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     expect(await screen.findByText("Nothing here yet")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Unread" }));
 
     rows = fixtureRows();
     act(() => SyntheticEventSource.emit("inbox.changed"));
@@ -289,7 +305,8 @@ describe("Inbox on a desktop", () => {
     await userEvent.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(inboxRow(/^Unread, Reply, Atlas: Garden/u));
     await userEvent.keyboard("{End}");
-    expect(document.activeElement).toBe(inboxRow(/Weekly planning/u));
+    // The read interruption lives under All; Unread ends at the oldest unread row.
+    expect(document.activeElement).toBe(inboxRow(/^Unread, Question, Atlas: Garden/u));
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Inbox", level: 1 })).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Inbox/u })));
@@ -311,6 +328,7 @@ describe("Inbox history beyond one page", () => {
     renderApp();
     const bell = await screen.findByRole("button", { name: "Inbox, 1 unread" });
     await userEvent.click(bell);
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(drawnIds()).toHaveLength(30));
     expect(screen.getByRole("button", { name: "Mark all read" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Unread 1" }));
@@ -329,6 +347,7 @@ describe("Inbox history beyond one page", () => {
     rows = history("first", 40, garden, 100);
     renderApp();
     await userEvent.click(await screen.findByRole("button", { name: /^Inbox/u }));
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(drawnIds()).toHaveLength(30));
     await userEvent.click(screen.getByRole("button", { name: "Show older" }));
     await waitFor(() => expect(drawnIds()).toEqual(sorted().map((item) => item.id)));
@@ -365,6 +384,7 @@ describe("Inbox history beyond one page", () => {
     renderApp();
     // 950 unread rows: the bounded index saturates instead of claiming an exact total.
     await userEvent.click(await screen.findByRole("button", { name: "Inbox, 99+ unread" }));
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(drawnIds()).toHaveLength(30));
     for (let page = 0; page < 10; page += 1) {
       const before = drawnIds().at(-1);
@@ -402,6 +422,7 @@ describe("Inbox history beyond one page", () => {
     seedDevice();
     renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Inbox, 5 unread" }));
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(drawnIds()).toHaveLength(6));
     const reads = () => vi.mocked(api.inbox).mock.calls.length;
     const before = reads();
@@ -440,6 +461,7 @@ describe("Inbox history beyond one page", () => {
     rows = [...history("seen", 30, current), row("older-unread", sweep, 120, { kind: "failure", preview: "Run stopped with an error: fictional." })];
     renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Inbox, 1 unread" }));
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(drawnIds()).toHaveLength(30));
     expect(drawnIds()).not.toContain("older-unread");
     rows = rows.map((item) => item.threadId === sweep.id ? { ...item, markedRead: true } : item);
@@ -461,18 +483,266 @@ describe("Inbox on a phone", () => {
     await waitFor(() => expect(screen.getAllByRole("button", { name: /Island ferry plan/u }).length).toBeGreaterThan(0));
     await capture("inbox-phone");
 
+    expect(screen.getByRole("button", { name: "Unread 6" })).toHaveAttribute("aria-pressed", "true");
+
     await userEvent.click(inboxRow(/Morning brief/u));
     await waitFor(() => expect(window.history.state?.monoAgentMobileNavigation?.surface).toBe("conversation"));
     await waitFor(() => expect(currentStore?.selectedThreadId).toBe(brief.id));
     window.history.back();
     await waitFor(() => expect(window.history.state?.monoAgentInbox).toBe(true));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible());
+    // Back lands on the same Unread view; the opened row is read now and has left it.
+    expect(screen.getByRole("button", { name: "Unread 5" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(screen.getByRole("list", { name: "Unread notifications" })).queryByRole("button", { name: /Morning brief/u })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() => expect(inboxRow(/Morning brief/u).getAttribute("aria-label")).toMatch(/^Scheduled result/u));
+
+    // An explicit All survives a round trip to a conversation too.
+    await userEvent.click(inboxRow(/^Unread, Failed, Juniper: Photo library sweep/u));
+    await waitFor(() => expect(currentStore?.selectedThreadId).toBe(sweep.id));
+    window.history.back();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible());
+    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
 
     await userEvent.click(screen.getByRole("button", { name: "Close Inbox" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Inbox", level: 1 })).toBeNull());
     expect(window.history.state?.monoAgentInbox).not.toBe(true);
-    expect(screen.getByRole("button", { name: "Inbox, 5 unread" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Inbox, 4 unread" })).toBeVisible();
+  });
+});
+
+/**
+ * One long conversation with several notifications of its own: replies at
+ * different depths (one on an older page), a question asked inside a long
+ * combined message, a failure whose message is gone and a legacy row the
+ * server could not associate.
+ */
+const harbor = thread("harbor-log", "alpha", { title: "Harbor maintenance log", revision: 40, runState: { status: "running" } });
+const harborMessage = (index: number): WebMessage => {
+  const id = `harbor-m${String(index).padStart(2, "0")}`;
+  const at = new Date(Date.UTC(2026, 10, 2, 9, index)).toISOString();
+  const base = { id, threadId: harbor.id, attachments: [], createdAt: at, updatedAt: at, status: "complete" as const };
+  if (index % 2 === 0) return { ...base, role: "user", parts: [{ type: "text", text: `Fictional request ${index}.` }] };
+  const paragraph = `Fictional harbor note ${index}: the pontoon checks, the tide table and the paint order are written up here.`;
+  // The turn still running: a long note, then the question it is waiting on.
+  if (index === 39) {
+    return { ...base, role: "assistant", status: "running", parts: [
+      { type: "text", text: Array.from({ length: 14 }, () => paragraph).join("\n\n") },
+      { type: "tool-call", toolCallId: "harbor-ask", toolName: "AskUser", status: "running",
+        args: { message: "Which berth should the fictional ferry use?" } },
+    ] };
+  }
+  // An answered question settles into the message's Activity, folded away.
+  if (index === 25) {
+    return { ...base, role: "assistant", parts: [
+      { type: "text", text: Array.from({ length: 12 }, () => paragraph).join("\n\n") },
+      { type: "tool-call", toolCallId: "harbor-ask-old", toolName: "AskUser", status: "complete",
+        args: { message: "Paint the bollards today?" },
+        structuredResult: { interactionId: "harbor-interaction-old", answered: true } },
+      { type: "text", text: paragraph },
+    ] };
+  }
+  return { ...base, role: "assistant", parts: [{ type: "text", text: `${paragraph}\n\n${paragraph}` }] };
+};
+const harborHistory = Array.from({ length: 40 }, (_, index) => harborMessage(index));
+const harborRows = (): InboxItem[] => [
+  row("harbor-question", harbor, 1, { kind: "question", preview: "Which berth should the fictional ferry use?", messageId: "harbor-m39", toolCallId: "harbor-ask", awaitingAnswer: true }),
+  row("harbor-late", harbor, 2, { preview: "Latest fictional harbor reply.", messageId: "harbor-m37" }),
+  row("harbor-gone", harbor, 6, { kind: "failure", preview: "Run stopped with an error: fictional.", messageId: "harbor-missing" }),
+  row("harbor-answered", harbor, 12, { kind: "question", preview: "Paint the bollards today?", messageId: "harbor-m25", toolCallId: "harbor-ask-old" }),
+  row("harbor-early", harbor, 30, { preview: "An early fictional harbor note.", messageId: "harbor-m03" }),
+  row("harbor-legacy", harbor, 50, { preview: "A fictional note from before targets." }),
+];
+
+/** Serves the harbor log in two pages: the newest twenty, then the rest. */
+const serveHarbor = (olderPage: () => Promise<{ messages: WebMessage[] }> = async () => ({ messages: harborHistory.slice(0, 20) })) => {
+  const fallback = vi.mocked(api.thread).getMockImplementation()!;
+  vi.mocked(api.thread).mockImplementation(async (id, ...rest) => id === harbor.id
+    ? { thread: harbor, messages: harborHistory.slice(20), messagesNextCursor: "harbor-older" }
+    : fallback(id, ...rest));
+  vi.mocked(api.messages).mockImplementation(async (id, cursor) => id === harbor.id && cursor === "harbor-older"
+    ? olderPage() : { messages: [] });
+};
+const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+const viewport = () => document.querySelector<HTMLElement>(".thread-viewport")!;
+const landed = () => document.activeElement as HTMLElement;
+/** The landed element is on screen inside the transcript, not under its edges. */
+const expectInView = (element: Element) => {
+  const box = element.getBoundingClientRect();
+  const view = viewport().getBoundingClientRect();
+  expect(box.top).toBeGreaterThanOrEqual(view.top - 1);
+  expect(box.top).toBeLessThan(view.bottom - 40);
+};
+const atBottom = () => Math.abs(viewport().scrollHeight - viewport().clientHeight - viewport().scrollTop) <= 1;
+const currentRows = () => [...document.querySelectorAll<HTMLElement>(".inbox-row[aria-current=\"true\"]")]
+  .map((button) => button.getAttribute("aria-describedby")!.replace(/^inbox-preview-/u, ""));
+const toast = () => document.querySelector(".toast")?.textContent ?? "";
+
+describe("Inbox opens the notification's own message", () => {
+  it("lands each of several same-conversation rows on its own message and marks only that row", async () => {
+    await page.viewport(1440, 900);
+    seedDevice();
+    rows = [...harborRows(), ...fixtureRows()];
+    serveHarbor();
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 11 unread" }));
+    // All shows the conversation's several notifications together.
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /Harbor maintenance log/u })).toHaveLength(6));
+    const harborRow = (preview: string) => screen.getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: preview });
+
+    // The question still waiting: inside its long message, on the card that asks it.
+    await userEvent.click(harborRow("Which berth should the fictional ferry use?"));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-ask-tool-call", "harbor-ask"));
+    expect(landed().closest("[data-fork-message]")).toHaveAttribute("data-fork-message", "harbor-m39");
+    expect(landed()).toHaveAttribute("data-jump-target");
+    await frames();
+    expectInView(landed());
+    expect(currentRows()).toEqual(["harbor-question"]);
+    await capture("inbox-target-question-desktop");
+
+    // A reply in the same conversation: its own message, a separate current row.
+    await userEvent.click(harborRow("Latest fictional harbor reply."));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m37"));
+    await frames();
+    expectInView(landed());
+    expect(currentRows()).toEqual(["harbor-late"]);
+    expect(document.querySelectorAll("[data-jump-target]")).toHaveLength(1);
+
+    // An earlier notification after a later one: an answered question lives in
+    // its message's folded Activity, so it lands on that message.
+    await userEvent.click(harborRow("Paint the bollards today?"));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m25"));
+    await frames();
+    expectInView(landed());
+    expect(currentRows()).toEqual(["harbor-answered"]);
+
+    // Older still: on a page that was never loaded. One page is read, on demand.
+    expect(api.messages).not.toHaveBeenCalled();
+    await userEvent.click(harborRow("An early fictional harbor note."));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m03"));
+    expect(api.messages).toHaveBeenCalledTimes(1);
+    await frames();
+    expectInView(landed());
+    expect(currentRows()).toEqual(["harbor-early"]);
+    await capture("inbox-target-paged-desktop");
+    // Late geometry does not snap the reader back to the bottom.
+    document.querySelector<HTMLElement>(".message-column")!.style.paddingBottom = "120px";
+    await frames();
+    expect(atBottom()).toBe(false);
+    expectInView(landed());
+
+    // Repeating a click after reading elsewhere lands again, from the now-loaded history.
+    await userEvent.click(screen.getByRole("button", { name: "Scroll to latest message" }));
+    await waitFor(() => expect(atBottom()).toBe(true));
+    await userEvent.click(harborRow("An early fictional harbor note."));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m03"));
+    await frames();
+    expectInView(landed());
+    expect(api.messages).toHaveBeenCalledTimes(1);
+
+    // A message that is no longer there: the conversation, honestly, and nothing marked.
+    await userEvent.click(harborRow("Run stopped with an error: fictional."));
+    await waitFor(() => expect(toast()).toContain(MESSAGE_TARGET_MISSING), { timeout: 5_000 });
+    expect(document.querySelectorAll("[data-jump-target]")).toHaveLength(0);
+    expect(currentRows()).toEqual(["harbor-gone"]);
+    await waitFor(() => expect(atBottom()).toBe(true));
+
+    // A row the server could not associate says so and opens at the latest.
+    await userEvent.click(harborRow("A fictional note from before targets."));
+    await waitFor(() => expect(toast()).toContain(MESSAGE_TARGET_UNNAMED));
+    expect(currentRows()).toEqual(["harbor-legacy"]);
+    await waitFor(() => expect(atBottom()).toBe(true));
+
+    // Navigating elsewhere retires the current row; coming back another way does not revive it.
+    act(() => currentStore!.selectThread(current.id));
+    await waitFor(() => expect(currentRows()).toEqual([]));
+    act(() => currentStore!.selectThread(harbor.id));
+    await waitFor(() => expect(currentStore?.selectedThreadId).toBe(harbor.id));
+    await frames();
+    expect(currentRows()).toEqual([]);
+  });
+
+  it("lands from the default Unread view as the opened row leaves it", async () => {
+    await page.viewport(1440, 900);
+    seedDevice();
+    rows = [...harborRows(), ...fixtureRows()];
+    serveHarbor();
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 11 unread" }));
+    expect(screen.getByRole("button", { name: "Unread 11" })).toHaveAttribute("aria-pressed", "true");
+    const unreadList = () => screen.getByRole("list", { name: "Unread notifications" });
+    await waitFor(() => expect(within(unreadList()).getAllByRole("button")).toHaveLength(11));
+    await userEvent.click(within(unreadList()).getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: "An early fictional harbor note." }));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m03"));
+    await frames();
+    expectInView(landed());
+    // The conversation is on screen, so its rows are read and leave Unread; the view stays Unread.
+    await waitFor(() => expect(within(unreadList()).queryAllByRole("button", { name: /Harbor maintenance log/u })).toHaveLength(0));
+    expect(screen.getByRole("button", { name: "Unread 5" })).toHaveAttribute("aria-pressed", "true");
+    expect(landed()).toHaveAttribute("data-fork-message", "harbor-m03");
+  });
+
+  it("drops a superseded page walk: the last row opened wins, across agents", async () => {
+    await page.viewport(1440, 900);
+    seedDevice();
+    rows = [...harborRows(), ...fixtureRows().map((item) => item.id === "ask-ferry" ? { ...item, messageId: `${ferry.id}-message` } : item)];
+    let release: (() => void) | undefined;
+    serveHarbor(() => new Promise((resolve) => { release = () => resolve({ messages: harborHistory.slice(0, 20) }); }));
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 11 unread" }));
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /Harbor maintenance log/u })).toHaveLength(6));
+    await userEvent.click(screen.getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: "An early fictional harbor note." }));
+    await waitFor(() => expect(api.messages).toHaveBeenCalled());
+    // Before the older page answers, the operator opens another agent's question.
+    await userEvent.click(inboxRow(/Island ferry plan/u));
+    await waitFor(() => expect(currentStore?.selectedThreadId).toBe(ferry.id));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", `${ferry.id}-message`));
+    release?.();
+    await frames();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(currentStore?.selectedThreadId).toBe(ferry.id);
+    expect(landed()).toHaveAttribute("data-fork-message", `${ferry.id}-message`);
+    expect(document.querySelector('[data-fork-message="harbor-m03"]')).toBeNull();
+    expect(currentRows()).toEqual(["ask-ferry"]);
+    expect(toast()).toBe("");
+  });
+
+  it("opens on Unread on a phone and still lands on the message as the row leaves Unread", async () => {
+    await page.viewport(390, 844);
+    seedDevice();
+    rows = harborRows();
+    serveHarbor();
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Inbox, 6 unread" }));
+    expect(await screen.findByRole("button", { name: "Unread 6" })).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Unread notifications" })).getAllByRole("button")).toHaveLength(6));
+    await capture("inbox-unread-phone");
+    await userEvent.click(screen.getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: "Which berth should the fictional ferry use?" }));
+    await waitFor(() => expect(window.history.state?.monoAgentMobileNavigation?.surface).toBe("conversation"));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-ask-tool-call", "harbor-ask"));
+    await frames();
+    expectInView(landed());
+    // The conversation has finished sliding over the Inbox.
+    await waitFor(() => expect(document.querySelector(".chat-region")!.getBoundingClientRect().left).toBe(0));
+    await capture("inbox-target-question-phone");
+    window.history.back();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible());
+    // Still Unread. The conversation was on screen, so every row of it is read
+    // now and has left: caught up, and never silently switched to All.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Unread" })).toHaveAttribute("aria-pressed", "true"));
+    expect(screen.getByText("You’re all caught up")).toBeVisible();
+    await capture("inbox-caught-up-phone");
+    // The older page, on a phone, from the full history.
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await userEvent.click(screen.getByRole("button", { name: /Atlas: Harbor maintenance log/u, description: "An early fictional harbor note." }));
+    await waitFor(() => expect(landed()).toHaveAttribute("data-fork-message", "harbor-m03"));
+    await frames();
+    expectInView(landed());
+    // The conversation has finished sliding over the Inbox.
+    await waitFor(() => expect(document.querySelector(".chat-region")!.getBoundingClientRect().left).toBe(0));
+    await capture("inbox-target-paged-phone");
   });
 });
 

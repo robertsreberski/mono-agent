@@ -7,6 +7,7 @@ import { useConsoleStore } from "../console-store";
 import { BranchCard } from "./BranchCard";
 import { Icon } from "./Icon";
 import type { ThreadSummary } from "../types";
+import { MESSAGE_TARGET_MISSING, MESSAGE_TARGET_UNNAMED, OPEN_MESSAGE_EVENT, type MessageTargetRequest } from "../message-target";
 
 interface Timeline {
   readonly threadId?: string;
@@ -26,15 +27,33 @@ interface Timeline {
 const Scope = createContext<Timeline | null>(null);
 export const useBranches = () => useContext(Scope);
 
+interface JumpTarget {
+  readonly threadId: string;
+  /** Absent once landed: the conversation is being read there, not followed. */
+  readonly messageId?: string;
+  readonly toolCallId?: string;
+  /** Who asked: the copy of a failure, and whether the landing is marked. */
+  readonly origin?: "fork" | "inbox";
+}
+
+/** Pages that may add nothing (an agent-owned cron page) before the walk gives up. */
+const MAX_EMPTY_PAGES = 3;
+
+const notice = (message: string) => window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: { message } }));
+
 // A deep link can name an anchor outside the first page. Walk only the
-// selected parent's cursor, one page at a time; a new selection cancels it.
+// selected conversation's history, one page at a time; a new selection or a
+// new target cancels it. The same walk serves a branch's fork point and an
+// Inbox row's message (OPEN_MESSAGE_EVENT).
 export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeThreadId: string | null) {
-  const { selectThread, selectedThreadId, detail, loadOlderMessages, selectionError, selectionLoading } = useConsoleStore();
-  const [target, setTarget] = useState<{ threadId: string; messageId?: string } | null>(null);
+  const { selectThread, selectedThreadId, detail, loadOlderMessages, hasOlderMessages, selectionError, selectionLoading } = useConsoleStore();
+  const [target, setTarget] = useState<JumpTarget | null>(null);
+  // Re-run the walk when a page settled without changing what it reads.
+  const [pageTick, setPageTick] = useState(0);
   // The adapter publishes a prepended page after the store commit. A frame
   // alone is not evidence that the old index-bound rows have been replaced.
   const inRuntime = useAuiState(state => !!target?.messageId && state.thread.messages.some(message => message.id === target.messageId));
-  const loading = useRef<string | null>(null);
+  const paging = useRef<{ readonly target: JumpTarget; readonly loaded: number; pending: boolean; readonly empty: number } | null>(null);
   // Ignore initialization and geometry changes while locating the anchor.
   // Once there, follow only a local send or a return to the tail. The runtime
   // also emits thread.runStart for remote turns mirrored through SSE.
@@ -43,48 +62,125 @@ export function useForkJump(content: RefObject<HTMLDivElement | null>, runtimeTh
   }, []);
   useAuiEvent("composer.send", resumeFollow);
   useEffect(() => {
+    const onOpen = (event: Event) => {
+      const request = (event as CustomEvent<MessageTargetRequest | undefined>).detail;
+      if (request === undefined) return;
+      paging.current = null;
+      if (request.messageId === undefined) {
+        // Nothing to land on: the latest, followed as usual, and said so.
+        setTarget(null);
+        notice(MESSAGE_TARGET_UNNAMED);
+        return;
+      }
+      setTarget({
+        threadId: request.threadId,
+        messageId: request.messageId,
+        ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
+        origin: "inbox",
+      });
+    };
+    window.addEventListener(OPEN_MESSAGE_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_MESSAGE_EVENT, onOpen);
+  }, []);
+  useEffect(() => {
     if (!target) return;
+    // Functional: a newer target set in the same commit must survive this one's cancellation.
+    const drop = () => setTarget(current => current === target ? null : current);
     if (target.threadId !== selectedThreadId || selectionError) {
-      loading.current = null;
-      setTarget(null);
+      paging.current = null;
+      drop();
       return;
     }
-    const { messageId, threadId } = target;
+    const { messageId, threadId, toolCallId, origin } = target;
     if (!messageId || selectionLoading || runtimeThreadId !== threadId || detail?.thread.id !== threadId) return;
     const fail = () => {
-      setTarget(null);
-      window.dispatchEvent(new CustomEvent("mono-agent:notice", { detail: { message: "Could not locate the fork point." } }));
+      if (paging.current?.target === target) paging.current = null;
+      drop();
+      notice(origin === "inbox" ? MESSAGE_TARGET_MISSING : "Could not locate the fork point.");
     };
-    if (!detail.messages.some(message => message.id === messageId) && detail.messagesNextCursor) {
-      const cursor = detail.messagesNextCursor;
-      if (loading.current === cursor) return;
-      loading.current = cursor;
-      void loadOlderMessages().catch(() => { if (loading.current === cursor) fail(); });
+    if (!detail.messages.some(message => message.id === messageId)) {
+      if (!hasOlderMessages) {
+        // All history is loaded; a message only just written may still be on its way.
+        paging.current = null;
+        const timer = window.setTimeout(fail, 3000);
+        return () => clearTimeout(timer);
+      }
+      const loaded = detail.messages.length;
+      const previous = paging.current?.target === target ? paging.current : null;
+      if (previous?.pending) return;
+      const empty = previous !== null && previous.loaded === loaded ? previous.empty + 1 : 0;
+      if (empty >= MAX_EMPTY_PAGES) return fail();
+      const page = { target, loaded, pending: true, empty };
+      paging.current = page;
+      void loadOlderMessages().then(() => {
+        if (paging.current !== page) return;
+        page.pending = false;
+        setPageTick(tick => tick + 1);
+      }, () => { if (paging.current === page) fail(); });
       return;
     }
+    paging.current = null;
     if (!inRuntime) {
       const timer = window.setTimeout(fail, 3000);
       return () => clearTimeout(timer);
     }
-    const frame = requestAnimationFrame(() => {
-      const anchor = content.current?.querySelector<HTMLElement>(`[data-fork-message="${CSS.escape(messageId)}"]`);
-      if (!anchor) return fail();
+    // The runtime can hold the message a render before the transcript draws
+    // it (a conversation just switched remounts the viewport): land as soon
+    // as it is in the document, within the same grace as above.
+    const land = (): boolean => {
+      const scope = content.current?.closest(".thread-root") ?? content.current;
+      const message = scope?.querySelector<HTMLElement>(`[data-fork-message="${CSS.escape(messageId)}"]`);
+      if (!message) return false;
+      // A question lands on the card that asked it; a message without that
+      // card (not drawn yet, or a call this console renders differently) on
+      // the message itself, which is still the right one.
+      const anchor = (toolCallId === undefined ? null
+        : message.querySelector<HTMLElement>(`[data-ask-tool-call="${CSS.escape(toolCallId)}"]`)) ?? message;
       // Only the jump destination needs to accept programmatic focus.
       anchor.tabIndex = -1;
-      anchor.addEventListener("blur", () => anchor.removeAttribute("tabindex"), { once: true });
+      if (origin === "inbox") anchor.dataset.jumpTarget = "";
+      anchor.addEventListener("blur", () => {
+        anchor.removeAttribute("tabindex");
+        delete anchor.dataset.jumpTarget;
+      }, { once: true });
       anchor.focus({ preventScroll: true });
-      anchor.scrollIntoView({ block: "center" });
+      // A destination taller than the view starts at its top rather than its middle.
+      const viewport = anchor.closest<HTMLElement>(".thread-viewport");
+      const tall = origin === "inbox" && viewport !== null && anchor.getBoundingClientRect().height > viewport.clientHeight * 0.7;
+      anchor.scrollIntoView({ block: tall ? "start" : "center" });
       // Don't re-enable initialization on focus: it would undo the jump.
-      setTarget({ threadId });
+      setTarget(current => current === target ? { threadId } : current);
+      return true;
+    };
+    let observer: MutationObserver | undefined;
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => {
+      if (land()) return;
+      const scope = content.current?.closest(".thread-root") ?? content.current;
+      if (!scope) return fail();
+      observer = new MutationObserver(() => {
+        if (!land()) return;
+        observer?.disconnect();
+        window.clearTimeout(timer);
+      });
+      observer.observe(scope, { childList: true, subtree: true });
+      timer = window.setTimeout(() => {
+        observer?.disconnect();
+        fail();
+      }, 3000);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [target, inRuntime, runtimeThreadId, selectedThreadId, detail, content, loadOlderMessages, selectionError, selectionLoading]);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [target, inRuntime, runtimeThreadId, selectedThreadId, detail, content, loadOlderMessages, hasOlderMessages, selectionError, selectionLoading, pageTick]);
   return {
     readingFork: target?.threadId === runtimeThreadId,
     resumeFollow,
     jump: (threadId: string, messageId: string) => {
-      loading.current = null;
-      setTarget({ threadId, messageId });
+      paging.current = null;
+      setTarget({ threadId, messageId, origin: "fork" });
       selectThread(threadId);
     },
   };

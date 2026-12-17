@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fix opening a web console Inbox notification: it now lands on the message
+  the notification is about (a reply, a failed or stopped run, an automation
+  result, or a still-waiting question's card), loading earlier history when
+  needed and highlighting it, instead of the conversation's latest message.
+  Only the opened row is highlighted, even when several notifications share a
+  conversation. Rows the console cannot tie to a message open at the latest
+  message and say so. The Inbox now opens on **Unread**, listed first, with
+  **All** second. Web state moves to schema 53.
 - Let subagent profiles use all current and future named Approved models,
   including Antigravity, or keep an exact subset. Each profile still picks its
   default model and effort. Review discloses sharing with Google; existing

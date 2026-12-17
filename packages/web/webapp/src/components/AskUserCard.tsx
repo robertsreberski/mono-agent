@@ -44,7 +44,12 @@ const GLYPHS: Record<AskUserCardState["status"], IconName> = {
   loading: "more",
 };
 
-export function AskUserCard({ state, message }: { readonly state: AskUserCardState; readonly message?: string | undefined }) {
+export function AskUserCard({ state, message, toolCallId }: {
+  readonly state: AskUserCardState;
+  readonly message?: string | undefined;
+  /** The call this card answers; an Inbox question lands on it. */
+  readonly toolCallId?: string | undefined;
+}) {
   // Keep the draft with the card: a temporarily unavailable snapshot can recover.
   const [selected, setSelected] = useState<Record<string, readonly string[]>>({});
   const [custom, setCustom] = useState<Record<string, string>>({});
@@ -72,7 +77,7 @@ export function AskUserCard({ state, message }: { readonly state: AskUserCardSta
   const { submitting, error } = pending ?? {};
 
   return (
-    <section className={`ask-user-card${pending ? " is-pending" : ` is-${state.status}`}`} aria-label="Question from the agent">
+    <section className={`ask-user-card${pending ? " is-pending" : ` is-${state.status}`}`} aria-label="Question from the agent" data-ask-tool-call={toolCallId}>
       <div className="ask-user-status" role="status">
         <h3 className="ask-user-heading">
           <span className="ask-user-glyph" aria-hidden="true"><Icon name={GLYPHS[state.status]} size={pending ? 15 : 12} strokeWidth={pending ? 2 : 2.4} /></span>

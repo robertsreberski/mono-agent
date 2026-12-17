@@ -1364,6 +1364,29 @@ redacted, bounded text — credential labels in Markdown table rows mask the
 neighbouring cell in every preview, title and stored legacy row — and the
 Inbox never substitutes a raw conversation title.
 
+The Inbox opens on **Unread**, the first chip, even when nothing is unread
+("You’re all caught up"); **All**, second, is the full history. A chip chosen
+while the Inbox is open stays through refreshes, arrivals and a phone's
+round trip to a conversation, and an empty Unread never switches to All.
+
+Opening a row lands on the message the notification is about, not on the
+conversation's latest. A row carries `messageId` only when the server recorded
+the association itself — the turn's reply (or the message a run failed or
+stopped in), the message a `web:new` automation wrote, or the turn whose
+`AskUser` call this service observed asking — and the message is still a
+visible message of that conversation; a question also carries the call's
+`toolCallId`. Nothing is inferred from text or time, and the lean unread index
+carries no targets. The conversation view walks older pages on demand (the same
+walk a branch's fork-point jump uses, cancelled by a newer row or another
+selection), scrolls the message (or a pending question's card; an answered
+question folded into the message's Activity lands on its message) into view,
+focuses it and outlines it until focus moves on, and stops following the tail
+until the operator returns to it or sends. A row without a target, or one whose
+message cannot be found, opens the conversation at its latest and says so. Only
+the row last opened is current (`aria-current`), while its conversation stays on
+screen: several rows of one conversation, even a reply and the question it
+asked in one message, are separate rows, and navigating away retires the mark.
+
 **Show older** pages through all 30 days. At most 300 rows are drawn at once:
 paging past that drops the newest pages and offers **Back to newest**. A
 content-free `inbox.changed` event, every stream `ready`, agent or deletion
@@ -2212,6 +2235,22 @@ Registry validation runs before bootstrap writes, and schema postconditions run
 before the upgrade commits and on current-version opens. Step failures report
 only the version/name, not stored content. A version stamp is not an execution
 ledger; postconditions check the required effects.
+
+### Inbox message targets (schema 53)
+
+Migration 53 adds two Inbox-only columns to `push_events`: `message_id`, the
+message a row is about, and `tool_call_id`, a question's `AskUser` call. New
+rows record them in the transaction that records the row. Retained rows are
+backfilled only where stored facts prove the association: a turn's terminal
+row through its turn's reply message, a `web:new` row through the completed
+delivery receipt whose key digest it carries (read per conversation, from the
+oldest such row on), and a question through the `AskUser` call that recorded
+its interaction in the conversation's last assistant message at the question.
+Everything else stays without a target. The columns carry no foreign key; an
+Inbox page instead serves a target only while it is a visible message of the
+row's own conversation, one primary-key probe per row. Older binaries refuse
+schema 53; restore a compatible backup of the stopped state directory to roll
+back.
 
 ### Notification Inbox (schema 52)
 

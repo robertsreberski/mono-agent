@@ -124,7 +124,7 @@ import { isAskUserToolName, runActivityFromParts, sameRunActivity } from "./run-
 import { applyConsoleTimeAction, consoleTimeDevice, consoleTimeTracking, consoleTimeWriteStatements, pruneConsoleTime, readConsoleTimeReport, recordConsoleTimeActivity } from "./console-time-store.js";
 import { parseConsoleTimeQuery } from "./console-time.js";
 import type { WebConsoleTimeAction, WebConsoleTimeActivity, WebConsoleTimeDeviceRequest, WebConsoleTimeDeviceResponse, WebConsoleTimeReport, WebConsoleTimeTracking } from "./contracts.js";
-import { BRANCH_OPERATIONS_DDL, BRANCH_THREAD_COLUMNS, runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
+import { BRANCH_OPERATIONS_DDL, BRANCH_THREAD_COLUMNS, notificationPushLogicalKey, runWebStorageMigrations, validateWebStorageMigrationRegistry, WEB_STORAGE_SCHEMA_VERSION } from "./store-migrations.js";
 import { formatInboxPreview, formatNotification, INPUT_NEEDED_MARKER, notificationThreadTag, previewQueuedNotificationTitle, type NotificationInput } from "./notification-format.js";
 import { webPushPreview } from "./push-preview.js";
 import { nextWakeOccurrence } from "./wake-schedule.js";
@@ -603,6 +603,8 @@ export interface StoredWebInboxItem {
   readonly automation?: WebThreadNotificationTriggerKind;
   readonly invitesReply?: true;
   readonly markedRead?: true;
+  readonly messageId?: string;
+  readonly toolCallId?: string;
   /** AskUser interaction for a question row; service-internal, never on the wire. */
   readonly interactionId?: string;
 }
@@ -2309,6 +2311,7 @@ export class WebStore {
         kind: "response.ready",
         threadId: completedThreadId,
         sourceId: reservation.sourceId,
+        messageId: assistantMessageId,
         ...notification,
         preview: formatInboxPreview(notificationInput) ?? notification.body,
         expiresAt: new Date(new Date(now).getTime() + 24 * 60 * 60 * 1_000).toISOString(),
@@ -7067,17 +7070,37 @@ export class WebStore {
     readonly preview: string;
     readonly questionIndex: number;
     readonly expiresAt: string;
+    /**
+     * The turn and AskUser tool call this interaction was observed blocking.
+     * The question's Inbox row then points at that turn's message, when it is
+     * this conversation's; without it the row has no message to open.
+     */
+    readonly origin?: { readonly turnId: string; readonly toolCallId: string };
   }): { readonly event?: StoredWebPushEvent; readonly recorded: boolean } {
     const logicalKey = `ask:${input.interactionId}`;
     return this.transaction(() => {
-      const existing = this.database.prepare("SELECT id, question_index FROM push_events WHERE logical_key = ?")
-        .get(logicalKey) as { id: string; question_index: number | null } | undefined;
+      const target = input.origin === undefined ? undefined : this.database.prepare(`
+        SELECT t.assistant_message_id AS id FROM turns t
+        JOIN messages m ON m.id = t.assistant_message_id AND m.thread_id = t.thread_id
+        WHERE t.id = ? AND t.thread_id = ?
+      `).get(input.origin.turnId, this.resolveThreadId(input.threadId)) as { id: string } | undefined;
+      const existing = this.database.prepare("SELECT id, question_index, message_id FROM push_events WHERE logical_key = ?")
+        .get(logicalKey) as { id: string; question_index: number | null; message_id: string | null } | undefined;
       if (existing !== undefined) {
+        let changed = false;
         if (input.questionIndex > (existing.question_index ?? -1)) {
           this.database.prepare("UPDATE push_events SET preview = ?, question_index = ? WHERE id = ?")
             .run(webPushPreview(input.preview), input.questionIndex, existing.id);
-          this.notifyInboxChanged();
+          changed = true;
         }
+        // A row first seen without its call (a console poll before the stream
+        // named it) gains it once; a recorded association never moves.
+        if (existing.message_id === null && target !== undefined) {
+          this.database.prepare("UPDATE push_events SET message_id = ?, tool_call_id = ? WHERE id = ? AND thread_id = ?")
+            .run(target.id, input.origin!.toolCallId, existing.id, this.resolveThreadId(input.threadId));
+          changed = true;
+        }
+        if (changed) this.notifyInboxChanged();
         return { ...(this.hasPushDeliveries(existing.id) ? { event: this.webPushEventByLogicalKey(logicalKey)! } : {}), recorded: false };
       }
       if (this.getThread(input.threadId) === undefined) return { recorded: false };
@@ -7094,6 +7117,7 @@ export class WebStore {
         preview: input.preview,
         questionIndex: input.questionIndex,
         expiresAt: input.expiresAt,
+        ...(target === undefined ? {} : { messageId: target.id, toolCallId: input.origin!.toolCallId }),
       });
       return { ...(event === undefined ? {} : { event }), recorded: true };
     });
@@ -7366,8 +7390,8 @@ export class WebStore {
       ? "e.id, e.thread_revision, e.created_at, t.id AS thread_id, t.read_revision"
       : `e.id, e.kind, e.logical_key, e.title AS event_title, e.body, e.preview, e.thread_revision,
         e.created_at, t.id AS thread_id, t.source_id, CAST(t.title AS BLOB) AS title, t.archived_at,
-        t.trigger_kind, t.read_revision`;
-    const rows = sqliteTextQuery(this.database, inboxRowsSql(columns)).all(
+        t.trigger_kind, t.read_revision, m.id AS message_id, CASE WHEN m.id IS NULL THEN NULL ELSE e.tool_call_id END AS tool_call_id`;
+    const rows = sqliteTextQuery(this.database, inboxRowsSql(columns, !lean)).all(
       horizon,
       cursor?.createdAt ?? null,
       cursor?.createdAt ?? null,
@@ -8431,6 +8455,7 @@ export class WebStore {
         kind,
         threadId: turn.thread_id,
         sourceId: thread.sourceId,
+        messageId: existing.id,
         ...notification,
         preview: formatInboxPreview(notificationInput) ?? notification.body,
         expiresAt: new Date(new Date(now).getTime() + (status === "complete" ? 24 : 1) * 60 * 60 * 1_000).toISOString(),
@@ -9015,6 +9040,9 @@ export class WebStore {
     readonly subscriptionId?: string;
     readonly preview?: string;
     readonly questionIndex?: number;
+    /** The message in `threadId` this event is about; the caller has verified it. */
+    readonly messageId?: string;
+    readonly toolCallId?: string;
   }): StoredWebPushEvent | undefined {
     const existing = this.database.prepare("SELECT * FROM push_events WHERE logical_key = ?")
       .get(input.logicalKey) as unknown as PushEventRow | undefined;
@@ -9049,8 +9077,8 @@ export class WebStore {
     this.database.prepare(`
       INSERT INTO push_events (
         id, logical_key, kind, thread_id, source_id, title, body, tag, topic, expires_at, created_at,
-        thread_revision, preview, question_index
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        thread_revision, preview, question_index, message_id, tool_call_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       input.logicalKey,
@@ -9066,6 +9094,8 @@ export class WebStore {
       revision ?? null,
       input.preview === undefined ? null : webPushPreview(input.preview),
       input.questionIndex ?? null,
+      input.threadId === undefined ? null : input.messageId ?? null,
+      input.threadId === undefined || input.messageId === undefined ? null : input.toolCallId ?? null,
     );
     if (input.kind !== "test") this.notifyInboxChanged();
     // Recorded for the Inbox; there is no device to deliver it to.
@@ -9513,6 +9543,8 @@ interface InboxRow {
   archived_at: string | null;
   trigger_kind: string | null;
   read_revision: number;
+  message_id: string | null;
+  tool_call_id: string | null;
 }
 
 const INBOX_KINDS: Readonly<Record<string, StoredWebInboxItem["kind"]>> = {
@@ -9536,12 +9568,18 @@ export const INBOX_HELD_WAKE_KEYS_SQL = `SELECT 'turn:' || turn_id || ':terminal
   WHERE state = 'accepted' AND turn_id IS NOT NULL`;
 
 /** Exported for the query-plan regression; `columns` is a source-owned constant. */
-export function inboxRowsSql(columns: string): string {
+export function inboxRowsSql(columns: string, withTarget = false): string {
+  // A recorded target counts only while it is still a visible message of the
+  // row's own conversation: one primary-key probe per row of the page.
+  const target = withTarget
+    ? "LEFT JOIN messages m ON m.id = e.message_id AND m.thread_id = e.thread_id AND m.cron_suppressed = 0"
+    : "";
   return `
       SELECT ${columns}
       FROM push_events e
       JOIN threads t ON t.id = e.thread_id
       JOIN agents a ON a.source_id = t.source_id AND a.discovered = 1
+      ${target}
       WHERE e.kind IN ('response.ready', 'input.required', 'run.failed', 'run.interrupted')
         AND e.inbox_hidden = 0
         AND e.created_at >= ?
@@ -9591,6 +9629,8 @@ function mapInboxRow(row: InboxRow): StoredWebInboxItem {
     ...(row.trigger_kind === "cron" || row.trigger_kind === "webhook" ? { automation: row.trigger_kind } : {}),
     ...(kind === "reply" && row.event_title.startsWith(INPUT_NEEDED_MARKER) ? { invitesReply: true as const } : {}),
     ...(revision !== undefined && row.read_revision >= revision ? { markedRead: true as const } : {}),
+    ...(row.message_id === null ? {} : { messageId: row.message_id }),
+    ...(row.message_id !== null && kind === "question" && row.tool_call_id !== null ? { toolCallId: row.tool_call_id } : {}),
     ...(kind === "question" && row.logical_key.startsWith("ask:") ? { interactionId: row.logical_key.slice("ask:".length) } : {}),
   };
 }
@@ -9615,9 +9655,7 @@ function decodeInboxCursor(value: string): { readonly createdAt: string; readonl
   return { createdAt, id };
 }
 
-export function notificationPushLogicalKey(sourceId: string, deliveryKey: string): string {
-  return `web-new:${stableDigest(sourceId, deliveryKey)}`;
-}
+export { notificationPushLogicalKey };
 
 function legacyCronDeliveryIdentity(deliveryKey: string): { readonly jobId: string; readonly runId: string } | undefined {
   // Parse from the anchored terminal suffix and fixed-width canonical UTC

@@ -1147,6 +1147,17 @@ export interface WebInboxItem {
   readonly awaitingAnswer?: true;
   /** The agent explicitly marked the conversation read at or past this item. */
   readonly markedRead?: true;
+  /**
+   * The message in `threadId` this notification is about: the turn's reply
+   * (or the message it failed or stopped in), the automation result, or the
+   * message holding the question. Present only when the server recorded that
+   * association itself and the message is still in the conversation; absent
+   * otherwise, and never inferred from text or time. Several rows can share
+   * one message, so it never identifies the row -- {@link id} does.
+   */
+  readonly messageId?: string;
+  /** For a question: the `AskUser` tool call inside {@link messageId} that asked it. */
+  readonly toolCallId?: string;
 }
 
 /** Default and maximum page sizes for `GET /api/v1/inbox/index`. */

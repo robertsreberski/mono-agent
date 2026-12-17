@@ -348,8 +348,10 @@ describe("Inbox questions, index and wake repair", () => {
 
       const plan = (sql: string, ...values: Array<string | number | null>) =>
         (database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as Array<{ detail: string }>).map((row) => row.detail);
-      for (const columns of ["e.id", "e.id, e.logical_key, e.body"]) {
-        const details = plan(inboxRowsSql(columns), now.toISOString(), null, null, null, null, 31);
+      for (const [columns, withTarget] of [["e.id", false], ["e.id, e.logical_key, e.body", false], ["e.id, m.id, e.tool_call_id", true]] as const) {
+        const details = plan(inboxRowsSql(columns, withTarget), now.toISOString(), null, null, null, null, 31);
+        // The target is one primary-key probe per row, never a scan.
+        if (withTarget) expect(details).toContainEqual(expect.stringMatching(/^SEARCH m USING INDEX \S+ \(id=\?\)( LEFT-JOIN)?$/u));
         expect(details.some((detail) => /CORRELATED/u.test(detail))).toBe(false);
         expect(details.filter((detail) => /process_job_wake_deliveries|\bj\b/u.test(detail)))
           .toEqual([expect.stringMatching(/USING COVERING INDEX process_job_wake_deliveries_held/u)]);
@@ -388,6 +390,106 @@ describe("Inbox questions, index and wake repair", () => {
       expect(store.claimDueWebPushDeliveries(10)).toEqual([]);
       store.completeProcessJobWake({ ...input, disposition: "steered", turnId: turn.turnId });
       expect(store.listInbox().items).toEqual([]);
+    } finally { store.close(); }
+  });
+});
+
+describe("Inbox message targets", () => {
+  const write = (store: WebStore, sql: string, ...values: string[]) => {
+    const database = new DatabaseSync(store.paths.database);
+    try { database.prepare(sql).run(...values); } finally { database.close(); }
+  };
+
+  it("names each row's own message, keeps row identity separate and serves only verified targets", async () => {
+    let now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      // Several notifications in ONE conversation: two replies, a failure and an interruption.
+      const thread = store.createThread("agent-one");
+      const first = store.beginTurn({ threadId: thread.id, text: "First", attachmentIds: [] });
+      store.completeTurn(first.turnId, "The first fictional answer.");
+      now = new Date("2026-08-13T08:00:01.000Z");
+      const second = store.beginTurn({ threadId: thread.id, text: "Second", attachmentIds: [] });
+      store.completeTurn(second.turnId, "The second fictional answer.");
+      now = new Date("2026-08-13T08:00:02.000Z");
+      const failed = store.beginTurn({ threadId: thread.id, text: "Third", attachmentIds: [] });
+      store.failTurn(failed.turnId, { message: "Provider failed" });
+      now = new Date("2026-08-13T08:00:03.000Z");
+      const stopped = store.beginTurn({ threadId: thread.id, text: "Fourth", attachmentIds: [] });
+      store.interruptTurn(stopped.turnId);
+
+      const items = store.listInbox().items;
+      expect(items.map((item) => [item.kind, item.messageId])).toEqual([
+        ["interruption", stopped.assistantMessageId],
+        ["failure", failed.assistantMessageId],
+        ["reply", second.assistantMessageId],
+        ["reply", first.assistantMessageId],
+      ]);
+      expect(new Set(items.map((item) => item.id)).size).toBe(4);
+      expect(items.every((item) => item.threadId === thread.id && !("toolCallId" in item))).toBe(true);
+      // The lean unread index never carries targets.
+      expect(Object.keys(store.listInboxIndex().entries[0]!).sort()).toEqual(["createdAt", "id", "revision", "threadId"]);
+
+      // A recorded target that is not a visible message of the row's own
+      // conversation is dropped rather than pointing somewhere else.
+      const other = reply(store, "agent-two", "Another conversation.");
+      const otherMessage = store.getThreadDetail(other.threadId)!.messages.find((message) => message.role === "assistant")!.id;
+      write(store, "UPDATE push_events SET message_id = ? WHERE logical_key = ?", otherMessage, `turn:${first.turnId}:terminal`);
+      write(store, "UPDATE messages SET cron_suppressed = 1 WHERE id = ?", second.assistantMessageId);
+      const scoped = store.listInbox().items.filter((item) => item.threadId === thread.id);
+      expect(scoped.map((item) => item.messageId)).toEqual([stopped.assistantMessageId, failed.assistantMessageId, undefined, undefined]);
+      expect(scoped[2]).not.toHaveProperty("messageId");
+    } finally { store.close(); }
+  });
+
+  it("points a question at its turn's message and AskUser call, shared with the reply but a separate row", async () => {
+    let now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Plan", attachmentIds: [] });
+      const ask = (interactionId: string, origin?: { turnId: string; toolCallId: string }) => store.recordAskNotification({
+        interactionId, threadId: thread.id, sourceId: "agent-one", title: "❓ Trip", body: "Needs your answer: Which day?",
+        preview: "Which day?", questionIndex: 0, expiresAt: "2026-08-14T08:00:00.000Z", ...(origin === undefined ? {} : { origin }),
+      });
+      // First seen by a console poll, before the stream named the call: no target yet.
+      ask("ask-one");
+      expect(store.listInbox().items[0]).not.toHaveProperty("messageId");
+      // The observed call fills it in once; a later, different claim never moves it.
+      ask("ask-one", { turnId: turn.turnId, toolCallId: "call-one" });
+      ask("ask-one", { turnId: turn.turnId, toolCallId: "call-other" });
+      expect(store.listInbox().items[0]).toMatchObject({ messageId: turn.assistantMessageId, toolCallId: "call-one" });
+      // A turn of another conversation is not this question's.
+      const elsewhere = store.createThread("agent-two");
+      const foreign = store.beginTurn({ threadId: elsewhere.id, text: "Other", attachmentIds: [] });
+      now = new Date("2026-08-13T08:00:01.000Z");
+      ask("ask-two", { turnId: foreign.turnId, toolCallId: "call-two" });
+      expect(store.listInbox().items[0]).not.toHaveProperty("messageId");
+      expect(store.listInbox().items[0]).not.toHaveProperty("toolCallId");
+
+      now = new Date("2026-08-13T08:00:02.000Z");
+      store.completeTurn(turn.turnId, "Booked.");
+      const rows = store.listInbox().items.filter((item) => item.threadId === thread.id);
+      // The reply and the question it asked share one message; they stay two rows.
+      expect(rows.map((item) => [item.kind, item.messageId, item.toolCallId])).toEqual([
+        ["reply", turn.assistantMessageId, undefined],
+        ["question", undefined, undefined],
+        ["question", turn.assistantMessageId, "call-one"],
+      ]);
+      expect(rows[0]!.id).not.toBe(rows[2]!.id);
+    } finally { store.close(); }
+  });
+
+  it("names the message a web automation result wrote", async () => {
+    const now = new Date("2026-08-13T08:00:00.000Z");
+    const store = await openStore(() => now);
+    try {
+      const reservation = store.reserveNotification({ sourceId: "agent-one", triggerKind: "webhook", deliveryKey: "fictional-hook-1", text: "Hook result." });
+      const completed = store.completeNotification(reservation);
+      expect(completed.messageId).toBeDefined();
+      expect(store.listInbox().items).toEqual([expect.objectContaining({
+        threadId: completed.thread!.id, automation: "webhook", messageId: completed.messageId,
+      })]);
     } finally { store.close(); }
   });
 });
@@ -448,6 +550,9 @@ describe("Inbox service", () => {
       const items = service.inbox().items;
       expect(items.map((item) => item.kind)).toEqual(["reply", "question"]);
       expect(items.some((item) => item.awaitingAnswer === true)).toBe(false);
+      // Both rows open the turn's message; the question names the call that asked it.
+      const message = service.store.getThreadDetail(thread.id)!.messages.find((row) => row.role === "assistant")!.id;
+      expect(items.map((item) => [item.messageId, item.toolCallId])).toEqual([[message, undefined], [message, "ask-tool"]]);
     } finally {
       await service.stop();
     }
@@ -483,6 +588,8 @@ describe("Inbox service questions", () => {
       expect(service.store.getThread(thread.id)!.revision).toBe(before + 1);
       expect(changed).toContain(thread.id);
       expect(service.inbox().items).toEqual([expect.objectContaining({ kind: "question", preview: "Take the early ferry? (1 of 2)" })]);
+      // No turn of this console was observed asking it: nothing to point at.
+      expect(service.inbox().items[0]).not.toHaveProperty("messageId");
       await service.submitAsk(thread.id, "ask-partial", [{ questionId: "q1", selectedOptionIds: ["yes"] }]);
       expect(service.inbox().items[0]?.preview).toBe("Book a cabin? (2 of 2)");
       // A poll that raced the answer still reports question one.
@@ -530,7 +637,7 @@ describe("Inbox route", () => {
         return body.items.length === 1;
       });
       expect(body.items[0]).toMatchObject({ kind: "reply", threadId, sourceId: "agent-one", preview: "Fictional answer." });
-      expect(Object.keys(body.items[0]!).sort()).toEqual(["createdAt", "id", "kind", "preview", "revision", "sourceId", "threadId", "title"]);
+      expect(Object.keys(body.items[0]!).sort()).toEqual(["createdAt", "id", "kind", "messageId", "preview", "revision", "sourceId", "threadId", "title"]);
       const index = await (await fetch(`${baseUrl}/api/v1/inbox/index`)).json() as { entries: Array<Record<string, unknown>> };
       expect(index.entries).toEqual([expect.objectContaining({ id: body.items[0]!.id, threadId })]);
       expect((await fetch(`${baseUrl}/api/v1/inbox/index?limit=501`)).status).toBe(400);

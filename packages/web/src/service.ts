@@ -6036,7 +6036,7 @@ export class WebService {
               if (this.askWatches.get(turnId)?.answeredInteractionId === snapshot.interactionId) return;
               // Record first: a new question advances the revision, and the
               // summary `setAwaitingInput` emits then carries it.
-              this.enqueueAskPush(threadId, snapshot);
+              this.enqueueAskPush(threadId, snapshot, { turnId, toolCallId });
               this.setAwaitingInput(threadId, turnId, toolCallId, snapshot);
             }
             return;
@@ -6061,7 +6061,11 @@ export class WebService {
    * A poll that answers with an interaction this service already saw answered
    * is stale and records nothing.
    */
-  private enqueueAskPush(threadId: string, snapshot: ChannelAskSnapshot): boolean {
+  private enqueueAskPush(
+    threadId: string,
+    snapshot: ChannelAskSnapshot,
+    origin: { readonly turnId: string; readonly toolCallId: string } | undefined = this.askOrigin(threadId, snapshot.interactionId),
+  ): boolean {
     const question = snapshot.questions[snapshot.activeQuestionIndex];
     if (this.stopped || question === undefined || snapshot.status !== "pending"
       || !isFuturePendingAsk(snapshot, this.currentDate()) || this.answeredAsks.has(snapshot.interactionId)) return false;
@@ -6084,6 +6088,7 @@ export class WebService {
       ...notification,
       preview: formatInboxPreview(notificationInput) ?? notification.body,
       questionIndex: snapshot.activeQuestionIndex,
+      ...(origin === undefined ? {} : { origin }),
       // Push delivery remains bounded even when the underlying AskUser wait is
       // unbounded. Expiring this notification does not expire the interaction.
       expiresAt: snapshot.expiresAt
@@ -6091,6 +6096,20 @@ export class WebService {
     });
     if (event !== undefined) this.announcePushEvent(event.logicalKey);
     return recorded;
+  }
+
+  /**
+   * The AskUser call a pending interaction belongs to, when this service has
+   * observed it: the conversation's awaiting question with exactly this
+   * interaction, or else the call the running turn's watch was started for --
+   * the only AskUser that turn can be blocked on. Nothing otherwise.
+   */
+  private askOrigin(threadId: string, interactionId: string): { readonly turnId: string; readonly toolCallId: string } | undefined {
+    const waiting = this.awaitingInput.get(threadId);
+    if (waiting?.interactionId === interactionId) return { turnId: waiting.turnId, toolCallId: waiting.toolCallId };
+    const turn = this.store.activeTurn(threadId);
+    const watch = turn === undefined ? undefined : this.askWatches.get(turn.id);
+    return turn === undefined || watch === undefined || watch.controller.signal.aborted ? undefined : { turnId: turn.id, toolCallId: watch.toolCallId };
   }
 
   private noteAskAnswered(interactionId: string): void {

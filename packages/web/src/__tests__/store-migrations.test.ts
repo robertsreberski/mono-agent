@@ -695,8 +695,16 @@ describe("conversation branches migration", () => {
   });
 });
 
-/** Drops exactly what migration 52 adds, leaving the main-shaped v51 layout (or v50 with console time gone too). */
+/** Drops exactly what migration 53 adds, leaving the main-shaped v52 layout. */
+function downgradeInboxTargets(db: DatabaseSync): void {
+  db.exec(`ALTER TABLE push_events DROP COLUMN message_id;
+    ALTER TABLE push_events DROP COLUMN tool_call_id;
+    PRAGMA user_version = 52;`);
+}
+
+/** Drops exactly what migrations 52 and 53 add, leaving the main-shaped v51 layout (or v50 with console time gone too). */
 function downgradeInbox(db: DatabaseSync, version: 50 | 51): void {
+  downgradeInboxTargets(db);
   db.exec(`DROP INDEX push_events_by_created;
     DROP INDEX process_job_wake_deliveries_held;
     ALTER TABLE push_events DROP COLUMN thread_revision;
@@ -726,14 +734,16 @@ describe("notification inbox migration", () => {
       expect(store.listInbox().items).toEqual([{
         id: "legacy-event", kind: "reply", threadId: "fixture-thread", sourceId: "fixture-agent",
         title: "Retained thread", preview: "Retained answer", createdAt: "2026-08-01T00:01:00.000Z",
+        // The retained row's key names its turn, and the turn its reply.
+        messageId: "fixture-message",
       }]);
       expect(store.consoleTimeTracking().state).toBe("off");
     } finally { store.close(); }
     const check = new DatabaseSync(join(stateDir, "state.sqlite"));
     try {
-      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 52 });
-      expect(check.prepare("SELECT thread_revision, preview, inbox_hidden, question_index FROM push_events").get())
-        .toEqual({ thread_revision: null, preview: null, inbox_hidden: 0, question_index: null });
+      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 53 });
+      expect(check.prepare("SELECT thread_revision, preview, inbox_hidden, question_index, message_id, tool_call_id FROM push_events").get())
+        .toEqual({ thread_revision: null, preview: null, inbox_hidden: 0, question_index: null, message_id: "fixture-message", tool_call_id: null });
       validateWebStorageShape(check);
       check.exec("DROP INDEX push_events_by_created");
       expect(() => validateWebStorageShape(check)).toThrowError(expect.objectContaining({ code: "storage_corrupt" }));
@@ -775,9 +785,82 @@ describe("notification inbox migration", () => {
     } finally { upgraded.close(); }
     const check = new DatabaseSync(join(stateDir, "state.sqlite"));
     try {
-      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 52 });
+      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 53 });
       expect(rows(check)).toEqual(before);
       validateWebStorageShape(check);
+    } finally { check.close(); }
+  });
+});
+
+describe("inbox message target migration", () => {
+  it("upgrades v52: records only provable targets for retained rows", async () => {
+    const root = await temporaryRoot("web-migration-");
+    roots.push(root);
+    const stateDir = join(root, "state");
+    let now = new Date("2026-11-02T09:00:00.000Z");
+    const tick = () => { now = new Date(now.getTime() + 1_000); };
+    const store = await WebStore.open({ stateDir, clock: () => now });
+    store.replaceAgents([{ sourceId: "agent-one", label: "Agent", status: "online", supportsAttachments: true,
+      runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: now.toISOString() }]);
+    const ask = (threadId: string, interactionId: string) => store.recordAskNotification({
+      interactionId, threadId, sourceId: "agent-one", title: "❓ Trip", body: "Needs your answer: Which day?",
+      preview: "Which day?", questionIndex: 0, expiresAt: "2026-11-03T09:00:00.000Z",
+    });
+    const planning = store.createThread("agent-one");
+    const first = store.beginTurn({ threadId: planning.id, text: "First", attachmentIds: [] });
+    tick();
+    store.completeTurn(first.turnId, "The first fictional answer.");
+    tick();
+    const asked = store.beginTurn({ threadId: planning.id, text: "Plan", attachmentIds: [] });
+    tick();
+    ask(planning.id, "ask-proved");
+    tick();
+    store.completeTurn(asked.turnId, "Booked.");
+    tick();
+    const other = store.createThread("agent-one");
+    const unproved = store.beginTurn({ threadId: other.id, text: "Other", attachmentIds: [] });
+    tick();
+    ask(other.id, "ask-unproved");
+    tick();
+    store.failTurn(unproved.turnId, { message: "Cancelled", cancelled: true });
+    tick();
+    const hook = store.completeNotification(store.reserveNotification({
+      sourceId: "agent-one", triggerKind: "webhook", deliveryKey: "fictional-hook", text: "Hook result.",
+    }));
+    store.close();
+
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      downgradeInboxTargets(db);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 52 });
+      // The answered call records its interaction in its canonical result; the
+      // other conversation's message holds a call for a different one.
+      const call = (toolCallId: string, interactionId: string) => JSON.stringify([
+        { type: "tool-call", toolCallId, toolName: "mcp__interaction__AskUser", status: "complete",
+          structuredResult: { ok: true, structuredContent: { interactionId, answered: true } } },
+        { type: "text", text: "Booked." },
+      ]);
+      db.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(call("call-proved", "ask-proved"), asked.assistantMessageId);
+      db.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(call("call-unproved", "ask-something-else"), unproved.assistantMessageId);
+    } finally { db.close(); }
+
+    const upgraded = await WebStore.open({ stateDir, clock: () => now });
+    try {
+      const targets = upgraded.listInbox().items.map((item) => [item.kind, item.messageId, item.toolCallId]);
+      expect(targets).toEqual([
+        ["reply", hook.messageId, undefined],
+        ["question", undefined, undefined],
+        ["reply", asked.assistantMessageId, undefined],
+        ["question", asked.assistantMessageId, "call-proved"],
+        ["reply", first.assistantMessageId, undefined],
+      ]);
+    } finally { upgraded.close(); }
+    const check = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 53 });
+      validateWebStorageShape(check);
+      check.exec("ALTER TABLE push_events DROP COLUMN tool_call_id");
+      expect(() => validateWebStorageShape(check)).toThrowError(expect.objectContaining({ code: "storage_corrupt" }));
     } finally { check.close(); }
   });
 });
@@ -828,8 +911,8 @@ describe("notification inbox migration of settled wake replies", () => {
 
 describe("named migration registry", () => {
   const step = (version: number, name: string): WebStorageMigration => ({ version, name, up: vi.fn() });
-  it("is immutable and derives schema 52 from its last step", () => {
-    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(52);
+  it("is immutable and derives schema 53 from its last step", () => {
+    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(53);
     expect(WEB_STORAGE_SCHEMA_VERSION).toBe(WEB_STORAGE_MIGRATIONS.at(-1)?.version);
     expect(Object.isFrozen(WEB_STORAGE_MIGRATIONS)).toBe(true);
     expect(WEB_STORAGE_MIGRATIONS.every(Object.isFrozen)).toBe(true);
