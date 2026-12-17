@@ -89,6 +89,8 @@ import { BROWSER_CHANGED_EVENT } from "./shared-chrome";
 import { threadPresentation } from "./thread-presentation";
 import { notifyThreadUsageChanged } from "./thread-usage-events";
 import { createUnreadMarker, unreadCountsBySource } from "./unread";
+import { INBOX_CHANGED_EVENT, INBOX_THREAD_EVENT, type InboxThreadSignal } from "./inbox";
+import { noteInboxConversationViewed } from "./inbox-read";
 import { API_VERSION, DEFAULT_UPLOAD_LIMITS } from "./types";
 import type {
   ActiveThreads,
@@ -4767,6 +4769,14 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         readonly projectId?: string;
       };
       const threadId = webEvent.threadId ?? payload.threadId;
+      if ((webEvent.type === "thread.changed" || webEvent.type === "threads.changed") && payload.thread !== undefined) {
+        // The Inbox compares this against the rows it draws and re-reads only
+        // for a title, archive or explicit-read change -- never per event.
+        const { id, title, archivedAt, readRevision } = payload.thread;
+        window.dispatchEvent(new CustomEvent<InboxThreadSignal>(INBOX_THREAD_EVENT, { detail: {
+          id, title, archived: archivedAt !== null && archivedAt !== undefined, ...(readRevision === undefined ? {} : { readRevision }),
+        } }));
+      }
       switch (webEvent.type) {
         case "console.appearance.changed":
           scheduleRefreshRef.current({ bootstrap: true });
@@ -4778,6 +4788,11 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           );
           return;
 
+        case "inbox.changed":
+          // A content-free hint: the Inbox re-reads its own first page.
+          window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+          return;
+
         case "browser.changed":
           // The browser session card owns this state; the store only relays it.
           window.dispatchEvent(new CustomEvent(BROWSER_CHANGED_EVENT, { detail: webEvent.payload }));
@@ -4787,6 +4802,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           // The stream does not replay, so a connection that has just been
           // established has to re-establish what is running as well.
           invalidateActiveThreadsRef.current();
+          // ...and whatever reached the Inbox during the gap.
+          window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
           // Sent once per connection, and never as a keepalive.
           //
           // A `ready` with a GAP behind it -- the link dropped, the app was
@@ -4838,6 +4855,8 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
         }
 
         case "agents.changed": {
+          // Discovery decides which agents' rows the Inbox can open.
+          window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
           // A PIN names itself. Applying one boolean locally is the whole of
           // what this event means, so it costs nothing -- the tab that pinned
           // already applied the PATCH response and re-applies the same value.
@@ -4900,7 +4919,11 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
           // tombstone and the selection repair, and it arrives with this one.
           // Read as a bare listing event, this bought a page of the bucket to
           // go looking for a conversation the same event said was gone.
-          if (payload.removed === true) return;
+          if (payload.removed === true) {
+            // A deleted conversation's rows leave the Inbox with it.
+            window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+            return;
+          }
           if (threadId !== undefined) {
             // A conversation this tab already lists needs nothing from the
             // listing: whatever changed about it arrives as its own
@@ -5115,6 +5138,7 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
       "turn.changed",
       "attachment.changed",
       "push.pending",
+      "inbox.changed",
       "browser.changed",
     ];
     events.onopen = () => {
@@ -5418,7 +5442,12 @@ export function ConsoleStoreProvider({ children }: { readonly children: ReactNod
     let moved = marker.note(observedThreads);
     if (conversationVisible && selectedThreadId !== null) {
       const selected = observedThreads.find((thread) => thread.id === selectedThreadId);
-      if (selected !== undefined) moved = marker.see(selected) || moved;
+      if (selected !== undefined) {
+        moved = marker.see(selected) || moved;
+        // The Inbox keeps its own device-local record of what was ON SCREEN;
+        // the sidebar's first-sight seeding is not a reading of a row.
+        noteInboxConversationViewed(selected.id, selected.revision);
+      }
     }
     // The device is still the reader. Only this explicit server signal may
     // clear another device's dot, and it never lowers local memory. First

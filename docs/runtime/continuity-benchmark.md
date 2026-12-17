@@ -109,11 +109,11 @@ contiguous, non-overlapping closure/soul periods covering the entire interval:
 ```
 
 Each snapshot may also name `sidecar` and `journal` paths. Supported inputs are
-web schemas 43, 47, 48 and 49 (validated column types; 47 and later also require the
+web schemas 43, 47, 48, 49, 50, 51 and 52 (validated column types; 47 and later also require the
 `tool_payload_refs` and `settings` tables), tool-history schema
 `mono-agent.session-tool-history.v1` (SQLite versions 2/3), and structurally
 validated `mono-harness` v2 journals. Other schemas are refused, not migrated or
-guessed. In a schema-47, 48 or 49 snapshot, large tool payloads are stored references whose
+guessed. In a schema-47, 48, 49, 50, 51 or 52 snapshot, large tool payloads are stored references whose
 bodies live in `tool-payloads.sqlite`, which these readers never open. A value
 counts as a reference only when its seal verifies under the snapshot's own key
 for the message it is read from; it is then read as a truncated preview, and any

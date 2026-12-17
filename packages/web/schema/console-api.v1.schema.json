@@ -4887,7 +4887,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8615-8647-src_api-contract.ts-8589-8648-src_api-contract.ts-8574-8648-src_api-contract.ts-8572-8650-src_api-contract.ts-8540-8651-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8780-8812-src_api-contract.ts-8754-8813-src_api-contract.ts-8739-8813-src_api-contract.ts-8737-8815-src_api-contract.ts-8705-8816-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436%3E"
         }
       },
       "required": [
@@ -5149,7 +5149,7 @@
       "additionalProperties": false
     },
     "ApiCronEnableResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436%3E"
     },
     "ApiCronOverview": {
       "$ref": "#/definitions/WebCronOverview"
@@ -5173,7 +5173,7 @@
       "additionalProperties": false
     },
     "ApiCronRunResult": {
-      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
+      "$ref": "#/definitions/WebCronMutationResult%3Cstructure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436%3E"
     },
     "ApiCronRuns": {
       "$ref": "#/definitions/WebCronRunPage"
@@ -5352,6 +5352,24 @@
     "ApiHostUpdateOperation": {
       "$ref": "#/definitions/WebHostUpdateOperationView"
     },
+    "ApiInbox": {
+      "$ref": "#/definitions/WebInboxPage"
+    },
+    "ApiInboxIndex": {
+      "$ref": "#/definitions/WebInboxIndexPage"
+    },
+    "ApiInboxQuery": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number"
+        },
+        "before": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "ApiJob": {
       "type": "object",
       "properties": {
@@ -5496,7 +5514,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8807-8836-src_api-contract.ts-8781-8837-src_api-contract.ts-8766-8837-src_api-contract.ts-8764-8839-src_api-contract.ts-8736-8840-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8972-9001-src_api-contract.ts-8946-9002-src_api-contract.ts-8931-9002-src_api-contract.ts-8929-9004-src_api-contract.ts-8901-9005-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436%3E"
         }
       },
       "required": [
@@ -6092,7 +6110,7 @@
       "type": "object",
       "properties": {
         "part": {
-          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8103-8147-src_api-contract.ts-8077-8148-src_api-contract.ts-8062-8148-src_api-contract.ts-8060-8150-src_api-contract.ts-8036-8151-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271%3E"
+          "$ref": "#/definitions/Extract%3CWebMessagePart%2Cstructure-src_api-contract.ts-8268-8312-src_api-contract.ts-8242-8313-src_api-contract.ts-8227-8313-src_api-contract.ts-8225-8315-src_api-contract.ts-8201-8316-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436%3E"
         }
       },
       "required": [
@@ -7479,7 +7497,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8103-8147-src_api-contract.ts-8077-8148-src_api-contract.ts-8062-8148-src_api-contract.ts-8060-8150-src_api-contract.ts-8036-8151-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8268-8312-src_api-contract.ts-8242-8313-src_api-contract.ts-8227-8313-src_api-contract.ts-8225-8315-src_api-contract.ts-8201-8316-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436>": {
       "anyOf": [
         {
           "type": "object",
@@ -7650,7 +7668,7 @@
         }
       ]
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8615-8647-src_api-contract.ts-8589-8648-src_api-contract.ts-8574-8648-src_api-contract.ts-8572-8650-src_api-contract.ts-8540-8651-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8780-8812-src_api-contract.ts-8754-8813-src_api-contract.ts-8739-8813-src_api-contract.ts-8737-8815-src_api-contract.ts-8705-8816-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436>": {
       "type": "object",
       "properties": {
         "type": {
@@ -7698,7 +7716,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<WebMessagePart,structure-src_api-contract.ts-8807-8836-src_api-contract.ts-8781-8837-src_api-contract.ts-8766-8837-src_api-contract.ts-8764-8839-src_api-contract.ts-8736-8840-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
+    "Extract<WebMessagePart,structure-src_api-contract.ts-8972-9001-src_api-contract.ts-8946-9002-src_api-contract.ts-8931-9002-src_api-contract.ts-8929-9004-src_api-contract.ts-8901-9005-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436>": {
       "type": "object",
       "properties": {
         "type": {
@@ -15426,7 +15444,7 @@
       ],
       "additionalProperties": false
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6776-6813-src_api-contract.ts-6751-6814-src_api-contract.ts-6722-6815-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436>": {
       "anyOf": [
         {
           "type": "object",
@@ -15477,7 +15495,7 @@
         }
       ]
     },
-    "WebCronMutationResult<structure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13270-src_api-contract.ts-0-13271>": {
+    "WebCronMutationResult<structure-src_api-contract.ts-6872-6902-src_api-contract.ts-6847-6903-src_api-contract.ts-6815-6904-src_api-contract.ts-558-13435-src_api-contract.ts-0-13436>": {
       "anyOf": [
         {
           "type": "object",
@@ -15967,6 +15985,10 @@
             "ackToken"
           ],
           "additionalProperties": false
+        },
+        "inbox.changed": {
+          "not": {},
+          "description": "Invalidation hint: re-read the first Inbox page. Carries no item content."
         },
         "browser.changed": {
           "$ref": "#/definitions/WebBrowserStatus"
@@ -17483,6 +17505,151 @@
         "checking"
       ],
       "additionalProperties": false
+    },
+    "WebInboxIndexEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "markedRead": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "id",
+        "threadId",
+        "createdAt"
+      ],
+      "additionalProperties": false,
+      "description": "What a device needs to decide whether an Inbox row is unread, without its content: the same rows, order and filters as  {@link  WebInboxPage } ."
+    },
+    "WebInboxIndexPage": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebInboxIndexEntry"
+          }
+        },
+        "nextCursor": {
+          "type": "string",
+          "description": "Opaque cursor for the next older page."
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "additionalProperties": false
+    },
+    "WebInboxItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable identity of the logical notification."
+        },
+        "kind": {
+          "$ref": "#/definitions/WebInboxItemKind"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string",
+          "description": "The conversation's current title."
+        },
+        "preview": {
+          "type": "string",
+          "description": "Redacted plain-text preview, bounded like a push body."
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number",
+          "description": "The conversation revision this notification was recorded at. A device that has looked at the conversation at or past it has seen this item. Absent for rows recorded before the Inbox existed."
+        },
+        "archived": {
+          "type": "boolean",
+          "const": true,
+          "description": "The conversation now lives on the archive shelf."
+        },
+        "automation": {
+          "$ref": "#/definitions/WebThreadNotificationTriggerKind",
+          "description": "Web automation that produced the conversation."
+        },
+        "invitesReply": {
+          "type": "boolean",
+          "const": true,
+          "description": "A reply that closes with a question or offers quick replies."
+        },
+        "awaitingAnswer": {
+          "type": "boolean",
+          "const": true,
+          "description": "This question is still waiting for an answer right now."
+        },
+        "markedRead": {
+          "type": "boolean",
+          "const": true,
+          "description": "The agent explicitly marked the conversation read at or past this item."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "threadId",
+        "sourceId",
+        "title",
+        "preview",
+        "createdAt"
+      ],
+      "additionalProperties": false,
+      "description": "One logical notification, recorded whether or not any device was subscribed to Web Push. Carries only what a console row draws: no delivery state, subscription, acknowledgement token or raw message content."
+    },
+    "WebInboxItemKind": {
+      "type": "string",
+      "enum": [
+        "reply",
+        "question",
+        "failure",
+        "interruption"
+      ],
+      "description": "What an Inbox row is about. Derived from the logical notification, never from a delivery attempt: `reply` is a finished response (including a web automation's result), `question` is a blocking AskUser request, and `failure`/`interruption` are runs that stopped without finishing."
+    },
+    "WebInboxPage": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WebInboxItem"
+          }
+        },
+        "nextCursor": {
+          "type": "string",
+          "description": "Opaque cursor for the next older page."
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false,
+      "description": "Newest first, `createdAt DESC, id DESC`, within the 30-day notification horizon."
     },
     "WebJobActivity": {
       "type": "object",
@@ -19683,6 +19850,13 @@
       ],
       "description": "Which durable conversation classes a list or search includes."
     },
+    "WebThreadNotificationTriggerKind": {
+      "type": "string",
+      "enum": [
+        "cron",
+        "webhook"
+      ]
+    },
     "WebThreadPage": {
       "type": "object",
       "properties": {
@@ -20568,6 +20742,35 @@
             "at",
             "id",
             "payload",
+            "type",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "inbox.changed"
+            },
+            "id": {
+              "type": "string"
+            },
+            "version": {
+              "type": "number",
+              "const": 1
+            },
+            "at": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "at",
+            "id",
             "type",
             "version"
           ]

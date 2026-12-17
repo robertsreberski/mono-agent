@@ -9,7 +9,7 @@ type ReplyPart = { readonly type: string; readonly text?: string; readonly optio
 type Reply =
   | { readonly parts: readonly ReplyPart[]; readonly text?: never }
   | { readonly text: string; readonly parts?: never };
-type NotificationInput = {
+export type NotificationInput = {
   readonly threadTitle?: string | undefined;
   readonly agentLabel?: string | undefined;
   readonly multipleAgents?: boolean;
@@ -74,6 +74,25 @@ export function formatNotification(input: NotificationInput): { readonly title: 
   const prefix = `${trigger ? `${trigger} · ` : ""}${agent ? `${agent}: ` : ""}`;
   const preview = webPushPreview(text, "Open the conversation to view the reply.", { reply: true });
   return { title, body: webPushPreview(prefix + preview) };
+}
+
+/**
+ * The Inbox row's preview for the same logical notification.
+ *
+ * The row draws the agent, conversation title and kind beside it, so the
+ * preview never repeats the agent label. A blocking question is previewed as
+ * the question alone: a "Needs your answer" prefix would keep claiming a
+ * pending action after the question was answered elsewhere.
+ */
+export function formatInboxPreview(input: NotificationInput): string | undefined {
+  if (input.kind === "input.required") {
+    const suffix = input.questionCount > 1 ? ` (${input.questionIndex + 1} of ${input.questionCount})` : "";
+    const question = webPushPreview(input.question, "", { maxCodePoints: remaining(suffix) })
+      || webPushPreview(input.header, "Open the conversation to see the question.", { maxCodePoints: remaining(suffix) });
+    return webPushPreview(question + suffix);
+  }
+  // The row names the automation itself, so the preview drops that prefix too.
+  return formatNotification({ ...input, multipleAgents: false, ...(input.kind === "response.ready" ? { triggerKind: undefined } : {}) })?.body;
 }
 
 /**

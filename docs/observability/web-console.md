@@ -1973,8 +1973,18 @@ await fetch(`/api/v1/threads/${threadId}/turns`, {
 
 ## Response notifications
 
-Use **Settings → This browser → Notifications**, or the bell in the Dashboard
-header, to opt into durable Web Push. Opening the page does not request
+The bell in the Dashboard header opens the **Inbox**: one newest-first list,
+across every agent, of the replies, blocking questions and stopped runs that
+push would announce, recorded whether or not push is on, for 30 days. Use it to
+find finished work after missing a notification, with notifications disabled,
+or after the console was closed. Each row names the agent and conversation and
+opens that exact conversation; a question shows **Needs your answer** only
+while it is still waiting. **All**/**Unread** and **Mark all read** work on
+this device only, like the sidebar's unread dots; opening the Inbox marks
+nothing read.
+
+Use **Settings → This browser → Notifications**, or the push control at the
+foot of the Inbox, to opt into durable Web Push. Opening the page does not request
 permission or create a subscription; turning on notifications does. The page
 shows the browser’s permission and can queue a test for a connected subscription.
 If background push is disconnected, use **Reconnect** or turn notifications off
@@ -1990,7 +2000,7 @@ Titles and previews are bounded to 180 code points, with obvious Markdown remove
 
 On platforms that support notification replacement, the most recently delivered alert replaces the previous one for the same conversation. The console clears delivered alerts for the conversation you're viewing when the page is visible and focused. Answering an `AskUser` also clears its input alert. Dismissal is best effort: a declarative notification shown without a service worker, such as on some iOS installations, may not be exposed through the registration's notification list. The operating system controls rendering, alert sounds, and grouping.
 
-The web service and outbox are self-hosted. Web Push itself necessarily sends an encrypted request through the push service selected by the browser vendor; this is not a direct connection to the device. The server accepts only HTTPS port-443 endpoints with public DNS results, repeats that DNS check for every attempt, pins the request to a validated address, and never follows redirects. On iPhone and iPad, serve the console over HTTPS and install it with **Add to Home Screen** before enabling the bell.
+The web service and outbox are self-hosted. Web Push itself necessarily sends an encrypted request through the push service selected by the browser vendor; this is not a direct connection to the device. The server accepts only HTTPS port-443 endpoints with public DNS results, repeats that DNS check for every attempt, pins the request to a validated address, and never follows redirects. On iPhone and iPad, serve the console over HTTPS and install it with **Add to Home Screen** before turning push on.
 
 ## Run controls and context
 

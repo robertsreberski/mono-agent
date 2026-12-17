@@ -3153,6 +3153,74 @@
       }
     },
     {
+      "name": "inbox",
+      "type": "ApiInbox",
+      "value": {
+        "items": [
+          {
+            "id": "inbox-question",
+            "kind": "question",
+            "threadId": "thread-example",
+            "sourceId": "agent-example",
+            "title": "Fictional trip plan",
+            "preview": "Which day should the ferry leave?",
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "revision": 4,
+            "awaitingAnswer": true
+          },
+          {
+            "id": "inbox-reply",
+            "kind": "reply",
+            "threadId": "thread-example",
+            "sourceId": "agent-example",
+            "title": "Morning brief",
+            "preview": "Three fictional items are ready.",
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "revision": 3,
+            "automation": "cron",
+            "markedRead": true
+          },
+          {
+            "id": "inbox-failure",
+            "kind": "failure",
+            "threadId": "thread-example",
+            "sourceId": "agent-example",
+            "title": "Archive sweep",
+            "preview": "Run stopped with an error: Open the conversation for details.",
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "archived": true
+          }
+        ],
+        "nextCursor": "WyIyMDMwLTAxLTAyVDEyOjAwOjAwLjAwMFoiLCJpbmJveC1mYWlsdXJlIl0"
+      }
+    },
+    {
+      "name": "inbox-index",
+      "type": "ApiInboxIndex",
+      "value": {
+        "entries": [
+          {
+            "id": "inbox-question",
+            "threadId": "thread-example",
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "revision": 4
+          },
+          {
+            "id": "inbox-reply",
+            "threadId": "thread-example",
+            "createdAt": "2030-01-02T12:00:00.000Z",
+            "revision": 3,
+            "markedRead": true
+          },
+          {
+            "id": "inbox-failure",
+            "threadId": "thread-example",
+            "createdAt": "2030-01-02T12:00:00.000Z"
+          }
+        ]
+      }
+    },
+    {
       "name": "extensionless-upload",
       "type": "ApiCreateUpload",
       "value": {
@@ -6032,10 +6100,22 @@
       "frame": "id: event-12\nevent: console.appearance.changed\ndata: {\"id\":\"event-12\",\"version\":1,\"type\":\"console.appearance.changed\",\"at\":\"2030-01-02T12:00:00.000Z\"}\n\n"
     },
     {
-      "name": "event-browser.changed",
+      "name": "event-inbox.changed",
       "type": "ApiEvent",
       "value": {
         "id": "event-13",
+        "version": 1,
+        "type": "inbox.changed",
+        "at": "2030-01-02T12:00:00.000Z",
+        "threadId": "thread-example"
+      },
+      "frame": "id: event-13\nevent: inbox.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"inbox.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"threadId\":\"thread-example\"}\n\n"
+    },
+    {
+      "name": "event-browser.changed",
+      "type": "ApiEvent",
+      "value": {
+        "id": "event-14",
         "version": 1,
         "type": "browser.changed",
         "at": "2030-01-02T12:00:00.000Z",
@@ -6073,7 +6153,7 @@
           ]
         }
       },
-      "frame": "id: event-13\nevent: browser.changed\ndata: {\"id\":\"event-13\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\",\"share\"],\"build\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"layout\":\"versioned\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
+      "frame": "id: event-14\nevent: browser.changed\ndata: {\"id\":\"event-14\",\"version\":1,\"type\":\"browser.changed\",\"at\":\"2030-01-02T12:00:00.000Z\",\"payload\":{\"connected\":true,\"extension\":{\"version\":\"0.1.0\",\"protocol\":1,\"connectedAt\":\"2030-01-02T12:00:00.000Z\",\"platform\":\"mac\",\"features\":[\"focus\",\"probe\",\"share\"],\"build\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"layout\":\"versioned\"},\"groups\":[{\"threadId\":\"thread-example\",\"tabCount\":2,\"sharedTabCount\":1,\"agentConnected\":true,\"driver\":\"agent\"}],\"handoffs\":[{\"handoffId\":\"handoff-example\",\"threadId\":\"thread-example\",\"reason\":\"Sign in to the example site, then press Done.\",\"expiresAt\":\"2030-01-02T12:00:00.000Z\"}]}}\n\n"
     },
     {
       "name": "event-agent-pin",

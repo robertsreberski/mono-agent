@@ -115,6 +115,9 @@ export interface WebApiDtos {
   readonly ApiSearchQuery: { readonly sourceId: string; readonly q?: string; readonly limit?: number; readonly scope?: W.WebThreadListScope };
   readonly ApiSearch: W.WebThreadSearchPage;
   readonly ApiActiveThreads: W.WebActiveThreads;
+  readonly ApiInboxQuery: { readonly limit?: number; readonly before?: string };
+  readonly ApiInbox: W.WebInboxPage;
+  readonly ApiInboxIndex: W.WebInboxIndexPage;
   readonly ApiToolCall: { readonly part: Extract<W.WebMessagePart, { readonly type: "tool-call" | "subagent" }> };
   readonly ApiFullQuery: { readonly full?: "1" | "true" };
   readonly ApiMessage: { readonly message: W.WebMessage };

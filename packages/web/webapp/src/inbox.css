@@ -1,0 +1,97 @@
+/* =========================================================================
+   Inbox.
+   The Dashboard's slot, scale and materials: the project page's header and
+   gutters, the conversation rows' 12px titles and hover surface, the chips'
+   filter pills. Tone, not colour alone, separates a reply from a question
+   still waiting on the operator and from a run that stopped; every row also
+   says what it is in words.
+   ========================================================================= */
+.inbox-button { position: relative; }
+.dashboard-header-actions .inbox-button { width: 36px; height: 36px; color: var(--text-soft); background: var(--surface-subtle); }
+.dashboard-header-actions .inbox-button:hover { color: var(--text); background: var(--surface-hover); }
+.dashboard-header-actions .inbox-button.has-unread { color: var(--text); }
+.inbox-badge {
+  position: absolute; top: -3px; right: -4px;
+  min-width: 17px; height: 17px; display: grid; place-items: center; padding: 0 4px;
+  color: var(--on-accent); background: var(--accent); border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--panel);
+  font-size: 9.5px; font-weight: 750; line-height: 1; font-variant-numeric: tabular-nums;
+}
+
+.inbox-page { --gutter-left: 17px; --gutter-right: 17px; width: 100%; height: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); outline: none; }
+.inbox-header { min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: max(10px, var(--status-bar-inset)) var(--gutter-right) 10px var(--gutter-left); }
+.inbox-mark-all { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; color: var(--text-soft); background: var(--surface-subtle); border-radius: 9px; cursor: pointer; font-size: 11px; font-weight: 650; white-space: nowrap; }
+.inbox-mark-all:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
+.inbox-mark-all:disabled { opacity: .45; cursor: default; }
+
+.inbox-title-block { display: flex; flex-direction: column; gap: 3px; flex: none; padding: 4px var(--gutter-right) 12px var(--gutter-left); border-bottom: 1px solid var(--line); }
+.inbox-heading { margin: 0; color: var(--text); font-size: 22px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.15; }
+.inbox-subtitle { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
+.inbox-filters { margin-top: 10px; }
+
+.inbox-scroll { min-height: 0; flex: 1; padding: 8px var(--gutter-right) 20px var(--gutter-left); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.inbox-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.inbox-item { position: relative; margin: 0 -8px; border-radius: 10px; transition: background 130ms ease; }
+.inbox-item + .inbox-item::before { content: ""; position: absolute; top: 0; left: 48px; right: 8px; height: 1px; background: var(--line); }
+.inbox-item.is-active::before, .inbox-item.is-active + .inbox-item::before { display: none; }
+.inbox-item:hover { background: var(--surface-hover); }
+.inbox-item.is-active { background: var(--surface-raised); box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--line); }
+.inbox-row { width: 100%; min-height: 66px; display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px; color: inherit; background: transparent; border-radius: 10px; cursor: pointer; text-align: left; }
+.inbox-row:focus-visible { outline-offset: -2px; }
+
+.inbox-glyph { width: 30px; height: 30px; display: grid; place-items: center; flex: none; margin-top: 1px; color: var(--text-soft); background: var(--surface-subtle); border-radius: 8px; }
+.inbox-item[data-tone="reply"] .inbox-glyph { color: var(--accent); background: var(--accent-soft); }
+.inbox-item[data-tone="attention"] .inbox-glyph { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, var(--surface-raised)); }
+.inbox-item[data-tone="failure"] .inbox-glyph { color: var(--danger); background: var(--danger-soft); }
+.inbox-item:not(.is-unread) .inbox-glyph { opacity: .72; }
+
+.inbox-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.inbox-line { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
+.inbox-agent { flex: none; max-width: 38%; overflow: hidden; color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.02em; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-agent::after { content: "·"; margin-left: 6px; color: var(--line-strong); }
+.inbox-title { min-width: 0; flex: 1; overflow: hidden; color: var(--text-soft); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-item.is-unread .inbox-title { color: var(--text); font-weight: 700; }
+.inbox-time { flex: none; color: var(--text-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.inbox-status { min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 9.5px; line-height: 1.2; }
+.inbox-kind { color: var(--text-muted); font-weight: 650; letter-spacing: 0.02em; }
+.inbox-item[data-tone="attention"] .inbox-kind { color: var(--warning); font-weight: 750; }
+.inbox-item[data-tone="failure"] .inbox-kind { color: var(--danger); }
+.inbox-flag { padding: 1px 5px; color: var(--text-muted); background: var(--surface-subtle); border-radius: 5px; font-weight: 600; }
+.inbox-preview { display: -webkit-box; overflow: hidden; color: var(--text-muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.inbox-item.is-unread .inbox-preview { color: var(--text-soft); }
+.inbox-unread { width: 7px; height: 7px; flex: none; align-self: center; border-radius: 999px; background: transparent; }
+.inbox-item.is-unread .inbox-unread { background: var(--accent); }
+
+.inbox-older { display: block; margin: 12px auto 0; }
+.inbox-window-note { margin: 8px 0; color: var(--text-muted); font-size: 11px; line-height: 1.45; text-align: center; }
+.inbox-window-note button { padding: 0; color: var(--accent); background: transparent; cursor: pointer; font: inherit; font-weight: 650; }
+.inbox-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 44px 12px; text-align: center; }
+.inbox-empty-title { margin: 0; color: var(--text); font-size: 13px; font-weight: 650; }
+.inbox-empty-copy { max-width: 300px; margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
+.inbox-loading { padding: 32px 0; text-align: center; max-width: none; }
+.inbox-error.is-inline { margin: 4px 0 8px; color: var(--text-muted); font-size: 11px; }
+.inbox-error button { padding: 0; color: var(--accent); background: transparent; cursor: pointer; font: inherit; font-weight: 650; }
+
+.inbox-footer { flex: none; padding: 10px var(--gutter-right) max(10px, env(safe-area-inset-bottom)) var(--gutter-left); border-top: 1px solid var(--line); }
+.inbox-push { min-height: 32px; display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 11px; }
+.inbox-push[data-state="on"] > svg { color: var(--accent); }
+.inbox-push[data-state="degraded"] > svg { color: var(--warning); }
+.inbox-push-state { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-push-action { height: 28px; flex: none; padding: 0 10px; color: var(--text-soft); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 11px; font-weight: 650; }
+.inbox-push-action:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
+.inbox-push-action.is-quiet { background: transparent; border-color: transparent; }
+.inbox-push-action:disabled { opacity: .5; cursor: default; }
+
+@media (max-width: 900px) {
+  .dashboard-panel .inbox-page { border-right: 0; }
+  .inbox-page { --gutter-left: max(17px, env(safe-area-inset-left)); --gutter-right: max(17px, env(safe-area-inset-right)); }
+  .inbox-header { min-height: 58px; padding-block: max(7px, var(--status-bar-inset)) 7px; }
+  .inbox-row { min-height: 72px; }
+  .inbox-mark-all, .inbox-push-action { min-height: 44px; }
+  .dashboard-chips.inbox-filters .dashboard-chip { height: 32px; padding: 0 12px; font-size: 11px; }
+}
+/* Tablet touch: the header's other actions grow to 44px here, and so does the bell. */
+@media (min-width: 561px) and (hover: none), (min-width: 561px) and (pointer: coarse) {
+  .dashboard-header-actions .inbox-button { width: 44px; height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .inbox-item { transition: none; } }

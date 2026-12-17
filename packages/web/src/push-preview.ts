@@ -39,7 +39,7 @@ export function webPushPreview(value: unknown, fallback = "Update available.", o
     .replace(/(^|\s)[*_~]{1,3}([^\s][\s\S]*?)[*_~]{1,3}(?=\s|$|[.,!?;:])/gu, "$1$2")
     .replace(/`+/gu, "");
 
-  text = redactSecrets(text, options?.reply);
+  text = redactSecrets(text);
   if (options?.reply) text = declutterReply(text);
   text = text
     .replace(/\s+/gu, " ")
@@ -106,28 +106,34 @@ function decodeEntities(value: string): string {
   });
 }
 
-function redactSecrets(value: string, markdownTable = false): string {
+/**
+ * Every pass is table-aware, not only a reply's: a question, header or title
+ * can carry a Markdown row too, and a padded pipe between a credential label
+ * and its value would otherwise leave the value's cell exposed once the row is
+ * flattened. A label alone in its cell masks the cell after it.
+ */
+function redactSecrets(value: string): string {
   let text = value
+    .replace(/(\|[ \t]*(?:api[_ -]?key|access[_ -]?token|auth[_ -]?token|client[_ -]?secret|password|passwd|secret|token)[ \t]*[:=]?[ \t]*\|[ \t]*)[^|\n]*[^|\s][^|\n]*/giu, "$1[redacted] ")
     // URL userinfo and sensitive query values. Keep the surrounding URL useful.
     .replace(/(https?:\/\/)[^\s/@:]+(?::[^\s/@]*)?@/giu, "$1[redacted]@")
     .replace(/([?&](?:access_token|api[_-]?key|auth|key|password|secret|signature|token)=)[^&#\s]*/giu, "$1[redacted]")
     // Authorization headers and common command-line/config assignments.
     .replace(/\b(authorization\s*:\s*)(?:basic|bearer|token)\s+[^\s,;]+/giu, "$1[redacted]")
     .replace(/\b(basic|bearer|token)\s+[a-z\d._~+\/-]{8,}={0,2}\b/giu, "$1 [redacted]");
-  text = redactCredentialAssignments(text, markdownTable);
+  text = redactCredentialAssignments(text);
   // Well-known token families that are dangerous even without a label.
   return text.replace(/\b(?:gh[opusr]_[a-z\d]{20,}|sk-[a-z\d_-]{20,}|xox[baprs]-[a-z\d-]{20,})\b/giu, "[redacted]");
 }
 
-function redactCredentialAssignments(value: string, markdownTable: boolean): string {
+function redactCredentialAssignments(value: string): string {
   return redactValuesAfterPrefixes(
     value,
-    /(^|[\s,.;:{}()[\]])(?:(['"])(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret|token)\2[ \t]*[:=][ \t]*|--(?:api[_-]?key|token|password|secret)(?:=|[ \t]+)|(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret|token)[ \t]*[:=][ \t]*)/gimu,
-    markdownTable,
+    /(^|[\s,.;:{}()[\]|])(?:(['"])(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret|token)\2[ \t]*[:=][ \t]*|--(?:api[_-]?key|token|password|secret)(?:=|[ \t]+)|(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret|token)[ \t]*[:=][ \t]*)/gimu,
   );
 }
 
-function redactValuesAfterPrefixes(value: string, pattern: RegExp, markdownTable: boolean): string {
+function redactValuesAfterPrefixes(value: string, pattern: RegExp): string {
   let cursor = 0;
   let output = "";
   const anchoredPattern = new RegExp(pattern.source, pattern.flags.replace("g", "y"));
@@ -135,9 +141,9 @@ function redactValuesAfterPrefixes(value: string, pattern: RegExp, markdownTable
   for (let match = pattern.exec(value); match !== null; match = pattern.exec(value)) {
     if (match.index < cursor) continue;
     let valueStart = match.index + match[0].length;
-    // In a reply table a padded pipe can separate a credential label
-    // from its value. Do not mask just the pipe and leave the cell exposed.
-    if (markdownTable) valueStart += /^\|[ \t]+/u.exec(value.slice(valueStart))?.[0].length ?? 0;
+    // In any Markdown row a padded pipe can separate a credential label from
+    // its value. Do not mask just the pipe and leave the cell exposed.
+    valueStart += /^\|[ \t]*/u.exec(value.slice(valueStart))?.[0].length ?? 0;
     const scanned = scanCredentialValue(value, valueStart, anchoredPattern);
     if (scanned.end === valueStart) continue;
     output += value.slice(cursor, valueStart);

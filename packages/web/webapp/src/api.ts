@@ -17,6 +17,8 @@ import type { PatchWebConsoleAppearance, WebConsoleIdentity, WebCompactionPrevie
 import type { TagSummary, TagColor, ProjectColor } from "./types";
 import type {
   ActiveThreads,
+  InboxIndexPage,
+  InboxPage,
   AgentSkillRegistry,
   AgentSummary,
   RestartOperation,
@@ -779,6 +781,27 @@ export const api = {
    */
   activeThreads: (signal?: AbortSignal) =>
     request<ActiveThreads>("/api/v1/threads/active", { signal }),
+
+  /**
+   * The Inbox: logical notifications across every agent, newest first. Read
+   * state is this device's own and is never sent.
+   */
+  inbox: (options: { readonly limit?: number; readonly before?: string } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.before !== undefined) query.set("before", options.before);
+    const suffix = query.size === 0 ? "" : `?${query.toString()}`;
+    return request<InboxPage>(`/api/v1/inbox${suffix}`, { signal, cache: "no-store" });
+  },
+
+  /** Lean unread metadata for the same rows; no titles or previews. */
+  inboxIndex: (options: { readonly limit?: number; readonly before?: string } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (options.limit !== undefined) query.set("limit", String(options.limit));
+    if (options.before !== undefined) query.set("before", options.before);
+    const suffix = query.size === 0 ? "" : `?${query.toString()}`;
+    return request<InboxIndexPage>(`/api/v1/inbox/index${suffix}`, { signal, cache: "no-store" });
+  },
 
   /**
    * Server-side search over titles and message prose. Unlike `threads`, this is

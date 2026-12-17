@@ -6,6 +6,7 @@ import { RenderErrorBoundary, RootErrorFallback } from "./components/RenderError
 import { ConsoleStoreProvider } from "./console-store";
 import { observeTransferredResources } from "./data-usage";
 import { NotificationsProvider } from "./notifications";
+import { InboxProvider } from "./inbox";
 import { initSidePanelEmbed } from "./extension-bridge";
 import { WebRuntimeProvider } from "./runtime";
 import { registerServiceWorkerUpdates } from "./service-worker-update";
@@ -36,9 +37,11 @@ createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <ConsoleStoreProvider>
         <NotificationsProvider>
-          <WebRuntimeProvider>
-            <App />
-          </WebRuntimeProvider>
+          <InboxProvider>
+            <WebRuntimeProvider>
+              <App />
+            </WebRuntimeProvider>
+          </InboxProvider>
         </NotificationsProvider>
       </ConsoleStoreProvider>
     </StrictMode>

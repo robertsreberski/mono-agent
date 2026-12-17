@@ -74,6 +74,17 @@
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.
+- Add an Inbox to the web console. The Dashboard bell now opens one
+  newest-first list, across every agent, of finished replies (including
+  scheduled and webhook results), questions waiting for you, and failed or
+  interrupted runs, so missed work is easy to find even when push
+  notifications were off, dismissed or the console was closed. Rows open the
+  exact conversation, show **Needs your answer** only while a question is
+  still pending, and keep 30 days of history. **All**, **Unread** and **Mark
+  all read** are device-local like the sidebar's unread dots, and opening the
+  Inbox reads nothing. Turning push on or off moves to an explicit control at
+  the foot of the Inbox and stays in Settings. The console's web state
+  upgrades to schema 52.
 - Let web chat send files with any extension or none, up to 200 MiB per file
   and per message (10 files maximum), to updated local agents. Older agents
   keep their existing file types and limits.

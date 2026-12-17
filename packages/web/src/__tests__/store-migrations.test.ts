@@ -695,10 +695,141 @@ describe("conversation branches migration", () => {
   });
 });
 
+/** Drops exactly what migration 52 adds, leaving the main-shaped v51 layout (or v50 with console time gone too). */
+function downgradeInbox(db: DatabaseSync, version: 50 | 51): void {
+  db.exec(`DROP INDEX push_events_by_created;
+    DROP INDEX process_job_wake_deliveries_held;
+    ALTER TABLE push_events DROP COLUMN thread_revision;
+    ALTER TABLE push_events DROP COLUMN preview;
+    ALTER TABLE push_events DROP COLUMN inbox_hidden;
+    ALTER TABLE push_events DROP COLUMN question_index;
+    PRAGMA user_version = 51;`);
+  if (version === 50) db.exec(`DROP TABLE console_time_device_minutes; DROP TABLE console_time_devices;
+    DROP TABLE console_time_threads; DROP TABLE console_time_minutes; PRAGMA user_version = 50;`);
+}
+
+describe("notification inbox migration", () => {
+  it.each([50, 51] as const)("upgrades v%i: adds inbox-only push event columns and lists legacy rows by their push body", async (version) => {
+    const stateDir = await seeded(18);
+    (await WebStore.open({ stateDir })).close();
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      downgradeInbox(db, version);
+      expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
+      db.exec(`UPDATE agents SET discovered = 1;
+        INSERT INTO push_events (id, logical_key, kind, thread_id, source_id, title, body, tag, topic, expires_at, created_at)
+        VALUES ('legacy-event', 'turn:fixture-turn:terminal', 'response.ready', 'fixture-thread', 'fixture-agent',
+          'Retained thread', 'Retained answer', 'mono-agent-thread-fixture-thread', 'topic', '2026-08-02T00:01:00.000Z', '2026-08-01T00:01:00.000Z');`);
+    } finally { db.close(); }
+    const store = await WebStore.open({ stateDir, clock: () => new Date("2026-08-02T00:00:00.000Z") });
+    try {
+      expect(store.listInbox().items).toEqual([{
+        id: "legacy-event", kind: "reply", threadId: "fixture-thread", sourceId: "fixture-agent",
+        title: "Retained thread", preview: "Retained answer", createdAt: "2026-08-01T00:01:00.000Z",
+      }]);
+      expect(store.consoleTimeTracking().state).toBe("off");
+    } finally { store.close(); }
+    const check = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 52 });
+      expect(check.prepare("SELECT thread_revision, preview, inbox_hidden, question_index FROM push_events").get())
+        .toEqual({ thread_revision: null, preview: null, inbox_hidden: 0, question_index: null });
+      validateWebStorageShape(check);
+      check.exec("DROP INDEX push_events_by_created");
+      expect(() => validateWebStorageShape(check)).toThrowError(expect.objectContaining({ code: "storage_corrupt" }));
+    } finally { check.close(); }
+  });
+
+  it("keeps v51 console time history, tracking state and devices when it adds the Inbox", async () => {
+    const root = await temporaryRoot("web-migration-");
+    roots.push(root);
+    const stateDir = join(root, "state");
+    const clock = { now: new Date("2026-11-02T09:00:00.000Z") };
+    const store = await WebStore.open({ stateDir, clock: () => clock.now });
+    store.replaceAgents([{ sourceId: "agent-one", label: "Agent", status: "online", supportsAttachments: true,
+      runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: clock.now.toISOString() }]);
+    const thread = store.createThread("agent-one");
+    const { epoch } = store.changeConsoleTimeTracking("enable", false);
+    clock.now = new Date("2026-11-02T12:00:00.000Z");
+    const device = "b".repeat(32);
+    store.consoleTimeDevice({ epoch: epoch!, device, name: "Fictional laptop" });
+    store.recordConsoleTime({ epoch: epoch!, device, segments: [{
+      start: Date.parse("2026-11-02T10:00:00.000Z"), end: Date.parse("2026-11-02T10:30:00.000Z"), threadId: thread.id }] });
+    const query = { date: "2026-11-02", days: 1, timeZone: "UTC" };
+    const report = store.consoleTimeReport(query);
+    expect(report.totals.seconds).toBe(1_800);
+    store.close();
+    const tables = ["console_time_minutes", "console_time_threads", "console_time_devices", "console_time_device_minutes"];
+    const rows = (db: DatabaseSync) => tables.map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all());
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+    let before: unknown;
+    try {
+      downgradeInbox(db, 51);
+      before = rows(db);
+    } finally { db.close(); }
+    const upgraded = await WebStore.open({ stateDir, clock: () => clock.now });
+    try {
+      expect(upgraded.consoleTimeTracking()).toMatchObject({ state: "on", epoch });
+      expect(upgraded.consoleTimeReport(query)).toEqual(report);
+      expect(upgraded.listInbox().items).toEqual([]);
+    } finally { upgraded.close(); }
+    const check = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      expect(check.prepare("PRAGMA user_version").get()).toEqual({ user_version: 52 });
+      expect(rows(check)).toEqual(before);
+      validateWebStorageShape(check);
+    } finally { check.close(); }
+  });
+});
+
+describe("notification inbox migration of settled wake replies", () => {
+  it("hides only verified silent wake replies, not acknowledged visible ones", async () => {
+    const root = await temporaryRoot("web-migration-");
+    roots.push(root);
+    const stateDir = join(root, "state");
+    let now = new Date("2026-09-05T10:00:00Z");
+    const store = await WebStore.open({ stateDir, clock: () => now });
+    store.replaceAgents([{ sourceId: "agent-one", label: "Agent", status: "online", supportsAttachments: true,
+      runSettings: { config: {}, override: null, effective: { modelSource: "config", effortSource: "config" } }, updatedAt: now.toISOString() }]);
+    store.registerWebPushSubscription({ endpoint: "https://push.example.test/opaque", p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64)]).toString("base64url"),
+      auth: Buffer.alloc(16, 7).toString("base64url"), siteOrigin: "https://console.example.test", keyFingerprint: "test" });
+    const wake = (text: string, jobId: string) => {
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "Continue", attachmentIds: [] });
+      const job = fakeProcessJob({ conversationId: `web:${thread.id}`, state: "succeeded", jobId });
+      const input = { sourceId: "agent-one", threadId: thread.id, jobId: job.jobId, deliveryKey: job.wake.deliveryKey };
+      store.upsertProcessJobCard({ ...input, processJob: job });
+      store.reserveProcessJobWake(input);
+      store.associateProcessJobWakeTurn(input.deliveryKey, turn.turnId);
+      store.applyStreamFrames(turn.turnId, [{ kind: "append", delta: text }]);
+      store.completeTurn(turn.turnId, text);
+      store.completeProcessJobWake({ ...input, disposition: "steered", turnId: turn.turnId });
+      return { thread, turn };
+    };
+    const silent = wake("NOTHING_TO_REPORT", "11111111-1111-4111-8111-111111111111");
+    const visible = wake("The fictional build finished.", "22222222-2222-4222-8222-222222222222");
+    // A focused console acknowledged the visible reply: its delivery is suppressed too.
+    const event = store.webPushEventByLogicalKey(`turn:${visible.turn.turnId}:terminal`)!;
+    store.close();
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"));
+    try {
+      db.prepare("UPDATE push_deliveries SET status = 'suppressed' WHERE event_id = ?").run(event.id);
+      // The v51 layout: no Inbox columns, so nothing was ever hidden.
+      downgradeInbox(db, 51);
+    } finally { db.close(); }
+    now = new Date("2026-09-05T10:00:10Z");
+    const upgraded = await WebStore.open({ stateDir, clock: () => now });
+    try {
+      expect(upgraded.listInbox().items.map((item) => item.threadId)).toEqual([visible.thread.id]);
+      expect(upgraded.listInbox().items.map((item) => item.threadId)).not.toContain(silent.thread.id);
+    } finally { upgraded.close(); }
+  });
+});
+
 describe("named migration registry", () => {
   const step = (version: number, name: string): WebStorageMigration => ({ version, name, up: vi.fn() });
-  it("is immutable and derives schema 51 from its last step", () => {
-    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(51);
+  it("is immutable and derives schema 52 from its last step", () => {
+    expect(WEB_STORAGE_SCHEMA_VERSION).toBe(52);
     expect(WEB_STORAGE_SCHEMA_VERSION).toBe(WEB_STORAGE_MIGRATIONS.at(-1)?.version);
     expect(Object.isFrozen(WEB_STORAGE_MIGRATIONS)).toBe(true);
     expect(WEB_STORAGE_MIGRATIONS.every(Object.isFrozen)).toBe(true);
