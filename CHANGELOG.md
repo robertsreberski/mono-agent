@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- Let subagent profiles follow all current and future named Model choices or
-  keep an exact subset, with a separate default model and effort. Antigravity
-  sharing still requires explicit approval; running instances gain no new choices.
+- Let subagent profiles use all current and future named Approved models,
+  including Antigravity, or keep an exact subset. Each profile still picks its
+  default model and effort. Review discloses sharing with Google; existing
+  instances gain no new choices.
 - Highlight the Dashboard's Inbox bell in the accent colour while push
   notifications are on for this device, with or without unread items. Its
   tooltip and accessible description say so; a blocked, unsupported, off or
@@ -67,7 +68,7 @@
   once or as a persistent subagent that continues its exact Antigravity
   conversation. Its Antigravity mode (auto by default, accept edits, read
   only, or skip permissions as an explicit high-risk choice) is set only by
-  you. Approve Antigravity models once in the same **Model choices** list as
+  you. Approve Antigravity models once in the same **Approved models** list as
   native ones. The picker lists models automatically when you choose
   **Antigravity** or open a saved Antigravity choice. It reuses recent
   results and retries transient failures without changing approved models.

@@ -350,14 +350,14 @@ export type MonoAgentSubagentDefinitionJson = {
   readonly mcpServers?: readonly string[];
   readonly maxTurns?: number;
   readonly timeoutMs?: number;
-  /** With `model: "@choices"`: a closed list of aliases or "@all" eligible named saved choices. */
+  /** With `model: "@choices"`: a closed list of aliases or "@all" named approved models. */
   readonly modelChoices?: readonly string[] | "@all";
   readonly defaultModel?: string;
-  /** Required whenever this role permits sharing tasks or handoffs with Antigravity. */
+  /** Required for an explicit list with Antigravity aliases; forbidden with `modelChoices: "@all"`. */
   readonly shareWithAntigravity?: true;
   /** With `model: "@antigravity-cli"`: pin this one ACP model ID (instead of approved model choices). */
   readonly antigravityModel?: string;
-  /** With `model: "@antigravity-cli"`: `auto` (default), `accept-edits`, `read-only` or `skip-permissions`. */
+  /** For a profile that may run in Antigravity: `auto` (default), `accept-edits`, `read-only` or `skip-permissions`. */
   readonly antigravityMode?: string;
   /** With `model: "@antigravity-cli"`: the Antigravity model choice names this profile may use (default: all). */
   readonly antigravityChoices?: readonly string[];

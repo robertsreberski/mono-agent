@@ -477,12 +477,15 @@ function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<s
   cli: readonly MonoAgentAntigravityChoice[], contexts: ReadonlyMap<string, boolean>, effort: EffortLevel | undefined,
   orderedNames: readonly string[]): SubagentChoicePolicy {
   const all = record.modelChoices === "@all";
-  // No external source is authorized merely by adding a row. Dynamic roles
-  // still compile to the same bounded grant snapshot as fixed-list roles.
-  const names = all ? orderedNames.filter((name) => aliases.has(name) || record.shareWithAntigravity === true) : record.modelChoices;
-  if (all && Array.isArray(names) && (names.length < 1 || names.length > 32)) {
-    throw invalidSubagents(`definition "${record.name}" needs 1–32 eligible named saved model choices for modelChoices "@all" (found ${names.length}).`);
+  // The explicit all-model selector authorizes every saved named alias, even
+  // when the first external alias is added later. The grant remains concrete.
+  if (all && "shareWithAntigravity" in record) {
+    throw invalidSubagents(`definition "${record.name}" cannot set shareWithAntigravity with modelChoices "@all"; "@all" already authorizes every named approved model.`);
   }
+  if (all && (orderedNames.length < 1 || orderedNames.length > 32)) {
+    throw invalidSubagents(`definition "${record.name}" needs 1–32 named approved models for modelChoices "@all" (found ${orderedNames.length}).`);
+  }
+  const names = all ? orderedNames : record.modelChoices;
   if (!Array.isArray(names) || names.length < 1 || names.length > 32 || new Set(names).size !== names.length) {
     throw invalidSubagents("modelChoices requires 1–32 unique named model aliases.");
   }
@@ -495,7 +498,7 @@ function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<s
     return { source: "antigravity-cli", name, model: entry.model, ...(entry.efforts ? { efforts: entry.efforts } : {}) };
   });
   const selected = !all && choices.length === 1 && record.defaultModel === undefined ? choices[0] : choices.find((entry) => entry.name === record.defaultModel);
-  if (!selected) throw invalidSubagents(all ? `definition "${record.name}" needs an explicit defaultModel from its eligible named model choices for "@all".`
+  if (!selected) throw invalidSubagents(all ? `definition "${record.name}" needs an explicit defaultModel from its named approved models for "@all".`
     : "defaultModel must name one of the role's modelChoices.");
   if (!choices.some((entry) => entry.source === "native") && ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"].some((key) => key in record)) {
     throw invalidSubagents("Only roles with native choices may configure native tools, servers and maxTurns.");
@@ -505,7 +508,7 @@ function explicitChoices(record: Record<string, unknown>, aliases: ReadonlyMap<s
     if ("shareWithAntigravity" in record || "antigravityMode" in record) throw invalidSubagents("Antigravity settings require an Antigravity choice.");
     return common;
   }
-  if (record.shareWithAntigravity !== true) throw invalidSubagents("Roles permitting Antigravity CLI require explicit shareWithAntigravity: true.");
+  if (!all && record.shareWithAntigravity !== true) throw invalidSubagents("Roles permitting Antigravity CLI require explicit shareWithAntigravity: true.");
   if (selected.source === "antigravity-cli" && effort && !(antigravityChoiceEfforts(selected) ?? ANTIGRAVITY_EFFORT_ORDER).includes(effort)) {
     throw invalidSubagents("The profile effort is unsupported by defaultModel.");
   }

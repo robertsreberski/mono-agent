@@ -380,10 +380,10 @@ hosts without a conversation registry retain stateless `Agent` and reject
 A saved role can approve an exact alias list or follow saved choices with
 `"modelChoices": "@all"`. Each alias selects the native runtime or the official
 Antigravity CLI. No call can pick a different source for an alias. A fixed list
-never expands. `"@all"` follows current and future named `subagents.models`
-choices on the next configuration load, not provider discovery or unnamed
-legacy references. Existing native profiles and inline helpers do **not** gain
-an external route. An existing explicit-role instance never acquires an alias
+never expands. `"@all"` follows all current and future named Approved models
+(`subagents.models`) on the next configuration load, including Antigravity
+models. Provider discovery and unnamed legacy references don't count. Plain
+native profiles and inline helpers do **not** gain an external route. An existing explicit-role instance never acquires an alias
 or route it did not start with. Older loaders refuse `"@all"`; before downgrading,
 use reviewed Undo or replace it with an explicit reviewed alias list.
 
@@ -429,15 +429,16 @@ another source. Only aliases and mappings still approved under the original
 and the current policy qualify.
 
 **Review both permissions and data sharing.** Only native turns use the role's
-native tools, servers and `maxTurns`. Every role allowing a CLI choice needs
-`shareWithAntigravity: true`: Google's agent can receive the shared role
-instructions, tasks, explicit handoffs and working folder contents, with its
-own permissions. This is operator consent for the role, **not** a fresh
-human confirmation for each transfer. For `"@all"`, explicit sharing covers
-both current and future saved Antigravity aliases. With no consent, only named
-native choices are eligible and saving a CLI choice never opts the role in.
-A sharing role must have at least one approved CLI choice; clear sharing and
-its CLI mode when removing the last one. Read the [CLI setup and mode
+native tools, servers and `maxTurns`. With `"@all"`, selecting the policy and
+confirming Review authorizes all approved aliases, including Antigravity
+models you approve later. The Review for a new approval discloses if the model
+can then run in Antigravity. Omit `shareWithAntigravity` in all-mode; an exact
+list that includes a CLI choice still requires `shareWithAntigravity: true`.
+On an Antigravity turn, Google's agent can receive the shared instructions,
+task, explicit handoff and working folder contents under its own permissions.
+This is operator consent for the role, **not** a new human confirmation per
+transfer. Clear any explicit `antigravityMode` when removing the last eligible
+CLI choice. Read the [CLI setup and mode
 requirements](#antigravity-cli-profiles), including the exact saved denies
 required for the example. Native providers are not necessarily local.
 Changing models on the **same** source can expose the full conversation and
@@ -609,7 +610,7 @@ among those its default model supports (else that model's lowest), so two
 profiles can share one model at different efforts. A profile can instead pin
 one exact `antigravityModel`; without either it runs Antigravity's own default
 model. The earlier `antigravityRates` key is refused: pricing is automatic. In
-Settings → Subagents → Model choices, a choice's model picker offers
+Settings → Subagents → Approved models, the model picker offers
 **Antigravity** beside **Native**. Switching to Antigravity or opening a
 saved Antigravity choice automatically requests a listing if the picker
 has no recent usable one. The agent reads model IDs in a fresh ACP session

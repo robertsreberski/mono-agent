@@ -514,8 +514,11 @@ when Undo also restores a folder binding.
 All-model subagent roles add `X-Mono-Agent-Settings-Subagent-All-Models: 1`
 on top of Helpers and Antigravity v2. A negotiated Delegation snapshot reports
 `subagentAllModels: true`. Preview accepts `modelChoices: "@all"` only under
-that trusted negotiation; Review binds the resulting policy and scope. Earlier
-readers cannot change or activate opaque roles or undo their policy changes.
+that trusted negotiation; Review binds the policy and its authorization for all
+current and future named Approved models. Adding the first Antigravity approval
+for an all-model role also discloses sharing with Google and rechecks instruction
+file trust. Earlier readers cannot change or activate opaque roles or undo their
+policy changes.
 
 ### Start here
 

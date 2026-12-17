@@ -216,7 +216,7 @@ try {
     const native = createMonoRuntime({ workspace: work });
     const nativeInputs = [];
     try {
-      faux.setResponses([0, 1, 2, 3].map((turn) => (input) => {
+      faux.setResponses([0, 1, 2, 3, 4].map((turn) => (input) => {
         nativeInputs.push(JSON.stringify(input));
         return fauxAssistantMessage([fauxText(`Fictional checkpoint ${turn}.`)]);
       }));
@@ -227,12 +227,12 @@ try {
           prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model), piResolvedModels: catalogue }) };
       };
       const initialModels = [{ name: "local", model: base.runtime.model }, { name: "external", model: "@antigravity-cli", antigravityModel: model }];
-      const configFor = (models) => resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] }, models,
+      const configFor = (models, mode = "read-only") => resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] }, models,
         definitions: [{ name: "reviewer", description: "Synthetic role.", prompt: "Check the example.", model: "@choices",
-          modelChoices: "@all", defaultModel: "local", antigravityMode: "read-only", shareWithAntigravity: true }] } } });
+          modelChoices: "@all", defaultModel: "local", ...(mode === null ? {} : { antigravityMode: mode }) }] } } });
       const context = { cwd: work, model: configFor(initialModels).runtime.model, recoveryAccess: { workspace: work, permitsChildFolder: (folder) => folder === work } };
-      const toolsFor = (models) => {
-        const approved = configFor(models);
+      const toolsFor = (models, mode) => {
+        const approved = configFor(models, mode);
         const offered = { ...buildSubagentsOptions(approved, { runtime: native, runtimeForModel, baseModel: approved.runtime.model, env }).subagents, instances };
         return { start: createAgentTool(offered, context), follow: createAgentManageTool(offered, context) };
       };
@@ -269,6 +269,21 @@ try {
       evidence.allModelSnapshots = { oldDeniedLater: true, oldKeptOriginal: true, freshUsedLater: true, removalAndRemapDenied: true };
       await updated.follow.execute("close-fresh", { id: freshId, close: true });
       await follow.execute("done", { id, close: true });
+
+      // Same authored role: only the operator-approved inventory changes.
+      const beforeExternal = toolsFor(initialModels.slice(0, 1), null);
+      const originalId = "before-first-external";
+      const original = await beforeExternal.start.execute("native-only", { name: "reviewer", id: originalId, persist: true, prompt: "Check the example." });
+      assert.equal(original.details.subagent.status, "ok");
+      const afterExternal = toolsFor(initialModels, null);
+      await assert.rejects(afterExternal.follow.execute("old-external", { id: originalId, model: "external", message: "Check the example." }), /does not approve/u);
+      assert.equal(await received(), 5);
+      const next = await afterExternal.start.execute("new-external", { name: "reviewer", model: "external", prompt: "Check the example." });
+      assert.equal(next.details.subagent.status, "ok");
+      assert.equal(next.details.subagent.selected.source, "antigravity-cli");
+      assert.equal(await received(), 6);
+      await beforeExternal.follow.execute("close-original", { id: originalId, close: true });
+      evidence.firstExternalApproval = { oldDeniedBeforePrompt: true, newStartUsedApproval: true };
     } finally { await native.disposeAllSessions?.(); }
     // The scripted server confirms cancellation without a terminal update for the read.
     await scenario({ ...compatible, promptSteps: [{ id: "live", kind: "read", pending: true }], delayMs: 20_000 });

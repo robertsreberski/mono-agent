@@ -1353,7 +1353,7 @@ describe("one explicit role through native Pi and official ACP", () => {
   }
   it("does not fall back or transfer from a revoked ACP effort in an all-model role", async () => {
     const f = await mixed(); const id = "all-revoked";
-    const dynamic = { modelChoices: "@all" };
+    const dynamic = { modelChoices: "@all", shareWithAntigravity: undefined };
     const first = await f.tools(f.build(dynamic)).agent.execute("start", { name: role.name, model: "external", effort: "low", id, persist: true, prompt: "Start the example." });
     expect(first.details.subagent.status).toBe("ok");
     const before = await f.instances.get(id);

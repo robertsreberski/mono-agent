@@ -16,7 +16,7 @@ const profiles = { name: "id", description: "text", prompt: "prompt", promptPath
   // With model "@antigravity-cli": a pinned model ID, or approved model choices and this profile's own default, and the mode.
   antigravityModel: "text", antigravityMode: ["auto", "accept-edits", "read-only", "skip-permissions"],
   antigravityChoices: "tools", antigravityDefault: "id",
-  // With model "@choices": a fixed list or "@all", one default and operator-approved sharing.
+  // With model "@choices": a fixed list or "@all" and one default; external consent is explicit for lists.
   modelChoices: "role-model-choices", defaultModel: "model-alias", shareWithAntigravity: "consent" } as const;
 // A choice with model "@antigravity-cli" is an approved Antigravity CLI model: an exact ID, or a model agy lists
 // at several efforts with each effort's exact ID (`effort=id` cells), and a label. Each profile picks its own default; pricing is automatic.
@@ -1271,8 +1271,8 @@ export const SETTINGS_V2_EFFECT_TEXT: Readonly<Record<SettingsV2EffectCode, stri
   "peer-alias-retained": "Threads stay under their previous peer aliases. Removing or renaming an alias does not move or delete those threads.",
   "mcp-context": "Additional MCP servers can receive request context or report continuation work.",
   "child-expiry-changed": "The time persistent helper conversations stay available changes.",
-  "delegation-model-changed": "Helper model choices, routes or retry budget change; model usage or cost may change too.",
-  "subagent-all-models": "Subagent profiles follow current and future named Model choices they are allowed to use. Antigravity requires separate approval.",
+  "delegation-model-changed": "Helper approved models, routes or retry budget change; model usage or cost may change too.",
+  "subagent-all-models": "Subagent profiles can use all current and future named Approved models. If an Antigravity model is used, Google can receive the role instructions, task, explicit handoff and eligible working-folder contents.",
   "model-route-restored": "The earlier model routes will be used for future turns.",
   "ollama-credential-required": "Hosted Ollama Web Search stays unavailable until a key is bound.",
   "search-audience": "The order or destination of recipients for search queries changes.",

@@ -134,7 +134,7 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
   const binding = (config: MonoAgentConfig) => new Map((config.subagents?.definitions ?? []).flatMap((profile) =>
     profile.promptPath === undefined ? [] : [[profile.name, profile.promptPath] as const]));
   const priorPrompts = binding(before), nextPrompts = binding(after);
-  // Enabling or broadening sharing of the same instruction file is a new disclosure.
+  // A first approved Antigravity model can enable sharing without any change to an all-model profile row.
   const shared = new Set((before.subagents?.definitions ?? []).filter((p) => p.antigravity || p.choicePolicy?.shareWithAntigravity).map((p) => p.name));
   const priorAll = allModelRoleNames(old), nextAll = allModelRoleNames(next);
   const newlyShared = new Set((after.subagents?.definitions ?? []).filter((p) => (p.antigravity || p.choicePolicy?.shareWithAntigravity)

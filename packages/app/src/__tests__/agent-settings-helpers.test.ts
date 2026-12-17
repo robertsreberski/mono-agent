@@ -488,9 +488,11 @@ it("retains opaque instructions and defaults across mixed role review, save, gra
   expect((await f.file()).subagents).toEqual(objectForm);
 });
 
-it("binds dynamic role authorization into Review, Save and Undo without enrolling new external rows", async () => {
-  const fixed = profile("reviewer", { model: "@choices", modelChoices: ["local"], defaultModel: "local", effort: "low" });
+it("reviews the first external approval for all-model roles through an inventory-only edit", async () => {
+  const { prompt: _prompt, ...fixed } = profile("reviewer", { model: "@choices", modelChoices: ["local"], defaultModel: "local", effort: "low", promptPath: "instructions.md" });
   const f = await fixture({ subagents: { enabled: false, models: [{ name: "local", model }], definitions: [fixed] } });
+  const instructions = join(f.cwd, "instructions.md");
+  await writeFile(instructions, "Check the fictional example.", { mode: 0o600 });
   const read = async (enable: boolean, helpers = true, antigravity = true) => parseSettingsV2Snapshot(await f.service.v2.read("delegation", { helpers, antigravity, subagentAllModels: enable }));
   const rows = async (field: "subagents.definitions" | "subagents.models") => {
     const value = (await read(true)).fields.find(({ id }) => id === field)!.saved;
@@ -525,20 +527,43 @@ it("binds dynamic role authorization into Review, Save and Undo without enrollin
     rows: [...(keep ? (await rows("subagents.models")).map(({ handle }) => ({ handle, cells: {} })) : []), ...add.map((cells) => ({ cells }))] }] }, HELPERS, true, negotiated);
   const outside = { name: "outside", model: "@antigravity-cli", antigravityModel: "example-model" };
   expect(await editModels([outside], true, false)).toMatchObject({ kind: "blocked" });
+  const beforeExternal = await f.text();
+  await rm(instructions);
+  expect(await editModels([outside])).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
+  await writeFile(instructions, "Check the fictional example.", { mode: 0o600 });
   const firstExternal = await editModels([outside]);
-  expect(firstExternal).toMatchObject({ kind: "ready" });
-  expect(firstExternal.effects).not.toContainEqual({ code: "antigravity-cli" });
-  expect(firstExternal.effects).not.toContainEqual({ code: "subagent-all-models" });
+  expect(firstExternal).toMatchObject({ kind: "ready", changes: [{ field: "subagents.models" }], effects: expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }]) });
+  expect(firstExternal.effects).not.toContainEqual({ code: "antigravity-skip-permissions" });
   await f.save(firstExternal);
-  expect((await f.file()).subagents.definitions[0]).not.toHaveProperty("shareWithAntigravity");
+  const afterExternal = await f.file();
+  expect(afterExternal.subagents.definitions).toEqual([{ ...fixed, modelChoices: "@all" }]);
+  expect(resolveJsonMonoAgentConfig({ cwd: f.cwd, json: afterExternal }).subagents?.definitions?.[0]?.choicePolicy).toMatchObject({
+    shareWithAntigravity: true, antigravityMode: "auto", choices: [{ name: "local" }, { name: "outside" }],
+  });
+  expect(await f.review({ kind: "undo" }, HELPERS)).toMatchObject({ kind: "blocked", issues: [{ code: "undo-unavailable" }] });
+  await f.save(await f.review({ kind: "undo" }, HELPERS, true, true));
+  expect(await f.text()).toBe(beforeExternal);
+  await f.save(await editModels([outside]));
   expect(await editModels([outside], false)).toMatchObject({ kind: "blocked" }); // cannot lose the default
   await f.save(await f.review({ kind: "subagents-enable" }, HELPERS, true, true));
-  const share = await change({ shareWithAntigravity: true, antigravityMode: "skip-permissions" });
-  expect(share.effects).toEqual(expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]));
-  await f.save(share);
+  expect(await change({ shareWithAntigravity: true })).toMatchObject({ kind: "blocked" });
+  const mode = await change({ antigravityMode: "skip-permissions" });
+  expect(mode.effects).toEqual(expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]));
+  await f.save(mode);
   const later = await editModels([{ name: "later", model: "@antigravity-cli", antigravityModel: "later-example" }]);
-  expect(later.effects).toEqual(expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }]));
+  expect(later.effects).toEqual(expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]));
   await f.save(later);
+  const deleteExternal = { kind: "rows", field: "subagents.models", rows: [{ handle: (await rows("subagents.models"))[0]!.handle, cells: {} }] } as const;
+  const review = (edits: readonly SettingsV2Edit[]) => f.review({ kind: "edit", basic: [], edits }, HELPERS, true, true);
+  expect(await review([deleteExternal])).toMatchObject({ kind: "blocked" }); // no dormant external mode
+  const beforeRemoving = await f.text();
+  await f.save(await review([deleteExternal, { kind: "rows", field: "subagents.definitions", rows: [
+    { handle: (await rows("subagents.definitions"))[0]!.handle, cells: { antigravityMode: null } },
+  ] }]));
+  const undoRemoval = await f.review({ kind: "undo" }, HELPERS, true, true);
+  expect(undoRemoval.effects).toEqual(expect.arrayContaining([{ code: "subagent-all-models" }, { code: "antigravity-cli" }, { code: "antigravity-skip-permissions" }]));
+  await f.save(undoRemoval);
+  expect(await f.text()).toBe(beforeRemoving);
   const authored = await f.file();
   const unrelated = await f.review({ kind: "edit", edits: [], basic: [{ kind: "set", field: "runtime.maxTurns", value: 80 }] }, HELPERS);
   expect(unrelated.effects).not.toContainEqual({ code: "subagent-all-models" });
@@ -555,7 +580,7 @@ it("discloses future external sharing and reattests an unchanged instruction fil
   const rows = snapshot.fields.find(({ id }) => id === "subagents.definitions")!.saved;
   if (rows.state !== "value") throw new Error(rows.state);
   const handle = (rows.value as readonly { handle: string }[])[0]!.handle;
-  const review = () => f.review({ kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { modelChoices: "@all" } }] }] }, HELPERS, true, true);
+  const review = () => f.review({ kind: "edit", basic: [], edits: [{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { modelChoices: "@all", shareWithAntigravity: null } }] }] }, HELPERS, true, true);
   expect(await review()).toMatchObject({ kind: "blocked", issues: [{ code: "unsafe-path" }] });
   await writeFile(join(f.cwd, "instructions.md"), "Check the fictional example.", { mode: 0o600 });
   const reviewed = await review();
