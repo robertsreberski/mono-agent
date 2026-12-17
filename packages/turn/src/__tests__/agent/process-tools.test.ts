@@ -478,6 +478,26 @@ describe("Exec", () => {
     expect(() => startPreparedProcess({ command: process.execPath }, { deferredInput: true, input: "x" })).toThrow(/Deferred input/u);
   });
 
+  it("flushes bounded duplex frames after gated release and refuses further writes on EOF or cancellation", async () => {
+    if (process.platform === "win32") return;
+    for (const stop of [false, true]) {
+      const handle = startPreparedProcess({ command: process.execPath, args: ["--eval", "process.stdin.pipe(process.stdout)"] },
+        { timeoutMs: 10_000, waitForProcessGroup: true, deferredInput: true });
+      await expect(handle.writeInput!("early")).rejects.toThrow();
+      await handle.release();
+      await expect(handle.writeInput!("x".repeat(2 * 1024 * 1024 + 1))).rejects.toThrow();
+      await handle.writeInput!("first\n");
+      await handle.writeInput!("second\n");
+      if (stop) handle.cancel();
+      else expect(handle.finishInput?.()).toBe(true);
+      await expect(handle.writeInput!("late")).rejects.toThrow();
+      const result = await handle.completion;
+      expect(result.groupExitConfirmed).toBe(true);
+      if (!stop) expect(result.stdout).toBe("first\nsecond\n");
+      await expect(handle.writeInput!("settled")).rejects.toThrow();
+    }
+  });
+
   it("keeps the attestable group leader alive when its owning host pipe disappears", async () => {
     if (process.platform === "win32") return;
     const runnerUrl = new URL("../../../dist/tools/commands/process-runner.js", import.meta.url).href;

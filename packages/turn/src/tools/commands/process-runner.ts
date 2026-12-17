@@ -237,6 +237,8 @@ export function startPreparedProcess(
   let child: import("node:child_process").ChildProcess | null = null;
   let cancel = () => {};
   let release = async () => {};
+  let inputReleased = !gated;
+  let writeInput: ((frame: string) => Promise<void>) | undefined;
   let finishInput = (_data?: string): boolean => false;
   const completion: Promise<import("../../contracts/process.js").ProcessJobProcessResult> = new Promise((resolve) => {
     try {
@@ -312,7 +314,20 @@ export function startPreparedProcess(
       const stdin = child.stdin;
       stdin?.on("error", () => undefined);
       let inputFinished = false;
-      // One write, then end of input; never after settlement or a requested stop.
+      // Bounded duplex protocols may write multiple frames before EOF. Never
+      // queue data before release, after a stop, or on an unbounded write chain.
+      let pending = 0;
+      writeInput = async (frame: string) => {
+        if (!inputReleased || inputFinished || settled || terminationRequested || signal?.aborted || !stdin?.writable
+          || pending >= 16 || stdin.writableLength + Buffer.byteLength(frame) > 2 * 1024 * 1024) {
+          throw new Error("Deferred process input unavailable or full.");
+        }
+        pending++;
+        try {
+          await new Promise<void>((done, fail) => stdin.write(frame, (error) => error ? fail(error) : done()));
+        } finally { pending--; }
+      };
+      // Optional final write, then end of input; never after settlement or a requested stop.
       finishInput = (data?: string) => {
         if (inputFinished || settled || terminationRequested || signal?.aborted === true || !stdin || stdin.destroyed || stdin.writableEnded) return false;
         inputFinished = true;
@@ -461,6 +476,7 @@ export function startPreparedProcess(
           });
         });
         await releasePromise;
+        inputReleased = true;
       };
       status?.on("data", (chunk) => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -566,6 +582,7 @@ export function startPreparedProcess(
     completion,
     release: () => release(),
     cancel: () => cancel(),
+    ...(writeInput ? { writeInput } : {}),
     finishInput: (data?: string) => finishInput(data),
   };
 }
