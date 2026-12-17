@@ -11,6 +11,8 @@ import { prepareSandboxedCommand } from "@mono-agent/turn/host/sandbox";
 import type { OwnedForegroundProcesses, ProcessJobProcessHandle, ProcessJobProcessResult, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 import { startPreparedProcess } from "@mono-agent/turn/tools";
 
+import { processOutputSecrets } from "../process-jobs/process-output-redaction.js";
+import { AntigravityPreviews } from "./antigravity-preview.js";
 import { ACP_SESSION_ID, AntigravityAcp } from "./antigravity-acp.js";
 import { AntigravityRefusal as Refusal, antigravityPolicyStamp } from "./antigravity-policy.js";
 
@@ -219,6 +221,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   };
   const mapped = profile.choices?.find((choice) => choice.efforts && antigravityChoiceAllows(choice, profile.model));
   const client = new AntigravityAcp({ mode: profile.mode, text, onEvent: request.onEvent,
+    previews: new AntigravityPreviews(processOutputSecrets(deps.env === process.env ? undefined : deps.env), [request.prompt, request.systemPrompt]),
     ...(request.armChoice ? { arm: async (id: string) => {
       try { await request.armChoice!(id); armed = true; }
       catch { throw new Refusal("the destination session or turn authority could not be confirmed"); }
@@ -241,7 +244,11 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   const usage = turnUsage(client);
   if (client.lost) return lost(`${client.error}; stopped before it received the task.`);
   if (client.error || !client.closed || client.stopReason !== "end_turn" || !client.answer || !clean) {
-    const reason = client.error ?? (client.stopReason === "cancelled" && client.rejected ? "the CLI stopped after a denied permission request" : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally" : !client.answer ? "no answer was returned"
+    const reason = client.error ?? (
+      client.stopReason === "cancelled" ? (cancelled ? "the ACP prompt was cancelled" : "the CLI stopped after a denied permission request")
+      : cancelled ? "the ACP prompt did not confirm cancellation"
+      : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally"
+      : !client.answer ? "no answer was returned"
       : `reported success but exited with code ${outcome.code ?? "unknown"}`);
     return { text: "", error: `Antigravity CLI: ${reason}${client.sent ? "" : "; stopped before it received the task"}.`,
       ...(!armed && !client.sent && outcome.groupExitConfirmed === true ? { subagentNoDelivery: true } : {}),

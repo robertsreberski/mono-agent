@@ -82,6 +82,8 @@ try {
   let command = value("--command");
   const bin = resolve(root, "bin");
   const scenario = async (next) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true }); };
+  // Exercise an unpinned stable version across discovery and every persistent turn.
+  const compatible = { version: "2.0.0" };
   // Exactly one record per session/prompt received by the scripted server.
   const received = async () => (await readFile(resolve(bin, "calls.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean)
     .filter((line) => JSON.parse(line).prompt?.length === 1).length;
@@ -95,7 +97,7 @@ try {
     command = resolve(bin, "agy");
     await writeFile(command, `#!${process.execPath}\n${await readFile(new URL("../src/__tests__/fixtures/fake-agy.mjs", import.meta.url), "utf8")}`);
     await chmod(command, 0o755);
-    await scenario({});
+    await scenario(compatible);
   }
 
   const stateDir = resolve(root, "jobs");
@@ -126,8 +128,12 @@ try {
   const siblingId = variant === undefined ? undefined : antigravityVariantId(variant.family, variant.effort === "low" ? "medium" : "low");
   const sibling = siblingId !== undefined && discovery.models.some((entry) => entry.id === siblingId) ? siblingId : undefined;
   const switchEffort = sibling === undefined ? undefined : antigravityModelVariant(sibling).effort;
-  if (!real) await scenario([{ steps: [{ id: "1", kind: "read" }] }, {}, {}, { delayMs: 300 }]);
-  const tools = (definition = {}) => {
+  if (!real) {
+    const steps = [{ id: "1", kind: "read", start: { rawInput: { AbsolutePath: "orbit.md", systemPrompt: "private-fixture" } },
+      updates: [{ rawOutput: { text: "sunrise", opaque: "private-fixture" } }], finish: { rawOutput: null } }];
+    await scenario([{ ...compatible, steps }, compatible, compatible, { ...compatible, steps, delayMs: 300 }]);
+  }
+  const tools = (definition = {}, onEvent) => {
     // One model approved with just the pinned effort and its listed sibling (each its exact listed ID); the profile defaults to the pinned effort.
     const choices = sibling === undefined ? undefined : [{ name: "smoke-family", model: "@antigravity-cli", antigravityModel: variant.family,
       antigravityEfforts: { [variant.effort]: model, [switchEffort]: sibling } }];
@@ -138,11 +144,12 @@ try {
     } });
     const subagents = { ...buildSubagentsOptions(config, { runtime: {}, baseModel: config.runtime.model, env }).subagents, instances,
       backgroundSubagentController: service.internalController(origin, 0) };
-    const context = { cwd: work, model: config.runtime.model, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
+    const context = { cwd: work, model: config.runtime.model, onEvent, recoveryAccess: { workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
     return { agent: createAgentTool(subagents, context), manage: createAgentManageTool(subagents, context),
       priced: antigravityRatesReference(sibling ?? model) !== undefined };
   };
-  const { agent, manage, priced } = tools();
+  const activity = [];
+  const { agent, manage, priced } = tools({}, real ? undefined : (event) => activity.push(event));
 
   const oneShot = await agent.execute("one-shot", { name: "antigravity-smoke", prompt: "Reply with the single word READY." });
   evidence.oneShot = { status: oneShot.details.subagent.status, runner: oneShot.details.subagent.runner, pricedAs: oneShot.details.subagent.pricedAs ?? null };
@@ -180,6 +187,21 @@ try {
   assert.ok(evidence.closedBindingRetired, "closing retired the conversation binding");
 
   if (!real) {
+    const { createConversationResponder } = await import("@mono-agent/conversation");
+    const stream = [];
+    await createConversationResponder({ harness: { async run(request) {
+      for (const event of activity) request.onEvent(event);
+      return { text: "ok", metadata: { runId: "parent", conversationId: request.conversationId, contextSources: [], contextSectionIds: [] } };
+    } } }).respond({ conversationId: origin.conversationId, text: "Check.", metadata: { source: "web" }, abortSignal: new AbortController().signal },
+      { append: async () => {}, event: async (event) => { stream.push(event); } });
+    const completed = stream.find((event) => event.type === "tool_call_completed" && event.id === "agent:one-shot:agy-1");
+    assert.equal(completed.arguments, "orbit.md");
+    assert.equal(completed.content, "sunrise");
+    assert.equal(job.subagentProgress.recent[0].argsSummary, "orbit.md");
+    assert.equal(job.subagentProgress.recent[0].resultPreview, "sunrise");
+    assert.doesNotMatch(JSON.stringify([activity, oneShot, first, second, bg]), /orbit\.md|sunrise|private-fixture/u);
+    assert.doesNotMatch(JSON.stringify([stream, job]), /private-fixture/u);
+    evidence.operatorPreviews = { foreground: true, detached: true, absentFromParent: true };
     const expected = (1000 * 1.5 + 300 * 7.5 + 400 * 0.075) / 1_000_000;
     assert.equal(await received(), 4, "discovery must not prompt");
     assert.equal(evidence.persistent.instanceUsage.input, 2000);
@@ -228,12 +250,29 @@ try {
       evidence.explicitRole = { sources: [n, a, b].map((result) => result.details.subagent.selected.source), turns: state.turns, freshOnReturn: true };
       await follow.execute("done", { id, close: true });
     } finally { await native.disposeAllSessions?.(); }
+    // The scripted server confirms cancellation without a terminal update for the read.
+    await scenario({ ...compatible, promptSteps: [{ id: "live", kind: "read", pending: true }], delayMs: 20_000 });
+    const stop = new AbortController();
+    const results = [];
+    const stopping = tools({}, (event) => {
+      if (event.phase === "started") stop.abort();
+      if (event.phase === "completed") results.push(event.isError);
+    });
+    await assert.rejects(stopping.agent.execute("cancel", { name: "antigravity-smoke", persist: true, id: "stopped", prompt: "Check the example." }, stop.signal), /tool execution aborted/u);
+    const methods = (await readFile(resolve(bin, "rpc-1.jsonl"), "utf8")).trim().split("\n").slice(-2).map((line) => JSON.parse(line).method);
+    assert.deepEqual(methods, ["session/cancel", "session/close"]);
+    assert.deepEqual(results, [true], "exactly one unsuccessful tool result");
+    const stopped = await instances.get("stopped");
+    assert.equal(stopped.recovery.continuity, "unknown");
+    assert.equal(stopped.usage.input, 1000);
+    evidence.activeToolStop = { methods, continuity: stopped.recovery.continuity, input: stopped.usage.input };
     // Negative checks, scripted only: each must fail in setup before the task leaves the host.
     evidence.refusedBeforePrompt = {};
     for (const [name, next, expected] of [
       ["differentModel", { wrong: "model" }, /selected model/u],
       ["mode", { wrong: "mode" }, /mode/u],
-      ["version", { version: "1.5.20" }, /supported/u],
+      ["version", { version: "1.5.31" }, /1\.5\.32 or newer/u],
+      ["capabilities", { ...compatible, reporting: false }, /turnUsage/u],
       ["other-conversation", { initConversationId: "conv-9999-fictional-other" }, /different conversation/u],
       ["drift", { drift: { useG1Credits: true } }, /credit overages/u],
     ]) {

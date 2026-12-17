@@ -262,6 +262,21 @@ describe("internal subagent progress projection", () => {
     route: { requested: { model: "anthropic:claude-sonnet-4.5", effort: "high" } },
     answerHead: "Report", answerTruncated: false };
   const internal = () => ({ ...projection(), kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: false });
+  it("allows only bounded completed Antigravity result previews, preserving transfer filtering", () => {
+    const external = { ...progress, runner: "antigravity-cli" };
+    const call = { ...progress.recent[0], resultPreview: "orbit" };
+    const job = (recent: unknown[]) => ({ ...internal(), subagentProgress: { ...external, recent } });
+    expect(parseProcessJobProjection(job([call]))).toEqual(job([call]));
+    expect(isProcessJobSubagentProgress({ ...progress, recent: [call] })).toBe(false);
+    expect(() => parseProcessJobProjection({ ...job([call]), origin: { ...projection().origin, channel: "tui", conversationId: "tui:other" } })).toThrow();
+    for (const resultPreview of [undefined, null, " ", 1, {}, "🌄".repeat(129)]) {
+      expect(() => parseProcessJobProjection(job([{ ...call, resultPreview }]))).toThrow();
+    }
+    for (const status of ["running", "failed"]) expect(() => parseProcessJobProjection(job([{ ...call, status }]))).toThrow();
+    expect(JSON.stringify(parseProcessJobProjection(job([{ ...call,
+      resultPreview: "BEGIN HANDOFF unverified parent summary never-transfer" }])))).not.toContain("never-transfer");
+  });
+
   it("round trips new progress and still accepts legacy internal jobs and progress", () => {
     expect(parseProcessJobProjection(internal())).toEqual(internal());
     const value = { ...internal(), subagentProgress: progress };

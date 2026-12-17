@@ -6,6 +6,7 @@ import {
   inheritedEffortForModel,
 } from "./model-catalog";
 import { runAttributionSummary } from "./RunAttribution";
+import { ANTIGRAVITY_EFFORT_ORDER, antigravityModelVariant, antigravityVariantId } from "../../../../contracts/src/antigravity.js";
 import type {
   AgentSummary,
   CatalogModel,
@@ -224,11 +225,28 @@ export interface ResolvedSubagentRoute {
  * accessible name. No attribution (old records) means no badge at all, so
  * callers render nothing rather than inventing a label.
  */
+/**
+ * An Antigravity turn's model as the host reports it (a verified family, an exact variant ID, or another exact ID,
+ * with or without the `antigravity-cli:` provider prefix): its family's readable name and effort scale come only from
+ * the verified families in `contracts/src/antigravity.ts`. Any other ID keeps its identity and gets no scale; the
+ * parent agent's native efforts never apply.
+ */
+function antigravityRoute(model: string, effort: string): { readonly id: string; readonly name: string; readonly effort: string; readonly levels?: readonly string[] } {
+  const id = model.startsWith("antigravity-cli:") ? model.slice("antigravity-cli:".length) : model;
+  const variant = antigravityModelVariant(id);
+  const family = variant?.family ?? id;
+  const levels = ANTIGRAVITY_EFFORT_ORDER.filter((level) => antigravityVariantId(family, level) !== undefined);
+  const name = levels.length > 0 ? shortModelName(family) : id;
+  return { id, name, effort: effort || variant?.effort || "", ...(levels.length > 0 ? { levels } : {}) };
+}
+
 export function resolveSubagentRoute(
   attribution: RunAttributionValue | undefined,
   status: ToolCallStatus,
   agent: AgentSummary | null = null,
   catalogModels?: Readonly<Record<string, readonly CatalogModel[]>>,
+  /** Host-attested runner: an Antigravity turn reads its model and effort scale from verified Antigravity metadata. */
+  runner?: "antigravity-cli",
 ): ResolvedSubagentRoute | undefined {
   if (attribution === undefined) return undefined;
   // Older retained records can contain `executed: {}`. Presence alone is not
@@ -247,10 +265,18 @@ export function resolveSubagentRoute(
         ? "requested"
         : "none";
   const effectiveEffort = (executed ?? attempted)?.effectiveEffort;
-  const effort = effectiveEffort ?? target.effort ?? "";
+  const reportedEffort = effectiveEffort ?? target.effort ?? "";
   const model = target.model ?? "";
+  const external = runner === "antigravity-cli" && model !== "" ? antigravityRoute(model, reportedEffort) : undefined;
+  const effort = external?.effort ?? reportedEffort;
+  // The readable name a trusted source gives this model: verified Antigravity metadata, the agent's own options or
+  // its model catalog. Never a label, task text or alias.
+  const displayName = external !== undefined ? external.name
+    : model ? agent?.modelOptions?.[model]?.label ?? findCatalogModel(catalogModels, model)?.name ?? undefined : undefined;
+  const fullModel = model === "" ? "unreported model" : displayName && displayName !== (external?.id ?? model) ? `${displayName} (${external?.id ?? model})` : external?.id ?? model;
+  const targetEffort = target.effort ?? (external !== undefined && external.effort !== "" ? external.effort : undefined);
   const summary = kind === "requested" || kind === "attempted"
-    ? `${kind === "requested" ? "Requested" : "Attempted"} ${model || "unreported model"}${target.effort ? ` · ${effortFullName(target.effort)}` : ""}${attribution.disposition === "fallback" ? " (fallback)" : ""}`
+    ? `${kind === "requested" ? "Requested" : "Attempted"} ${fullModel}${targetEffort ? ` · ${effortFullName(targetEffort)}` : ""}${attribution.disposition === "fallback" ? " (fallback)" : ""}`
     : runAttributionSummary(attribution, status);
   const requestedEffort = attribution.requested.effort;
   const effortNote = effectiveEffort !== undefined && requestedEffort !== undefined &&
@@ -266,9 +292,9 @@ export function resolveSubagentRoute(
     : `Subagent route: ${summary}${effortNote}`;
   return {
     kind,
-    modelShort: model === "" ? "—" : shortModelName(model),
+    modelShort: model === "" ? "—" : external !== undefined ? external.name : shortModelName(model, displayName),
     effortShort: effort === "" ? "—" : effortToken(effort),
-    effortSignal: effortSignalFor(effort, knownEffortLevels(model, agent, catalogModels)),
+    effortSignal: effortSignalFor(effort, external !== undefined ? external.levels : knownEffortLevels(model, agent, catalogModels)),
     label,
     title: label,
     isFallback,

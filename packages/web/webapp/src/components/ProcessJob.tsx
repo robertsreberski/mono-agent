@@ -156,6 +156,18 @@ export const mergeProcessJobProjection = (
         || prior.roleTurn.fresh !== incoming.fresh || prior.roleTurn.source !== incoming.source)) return current;
       progress = { ...progress, roleTurn: prior.roleTurn };
     }
+    // A refresh can lack the operator-only Antigravity previews the card already showed: a completed step keeps its
+    // own, matched by id and tool, never another step's (as the console's store does).
+    if (progress !== prior && prior.runner === "antigravity-cli" && progress.runner === "antigravity-cli") {
+      const previous = new Map(prior.recent.map((call) => [call.id, call]));
+      const recent = progress.recent.map((call) => {
+        const kept = previous.get(call.id);
+        if (call.status !== "complete" || kept?.status !== "complete" || kept.toolName !== call.toolName) return call;
+        return { ...call, ...(!call.argsSummary && kept.argsSummary ? { argsSummary: kept.argsSummary } : {}),
+          ...(!call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}) };
+      });
+      if (recent.some((call, index) => call !== progress!.recent[index])) progress = { ...progress, recent };
+    }
   }
   const merged: ProcessJobProjection = {
     ...next,

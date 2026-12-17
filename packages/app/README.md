@@ -2101,6 +2101,12 @@ Pi provider (no network credentials). It prints JSON evidence for tool-bearing
 stop/resume/close and bounded uncooperative stop, then removes its private
 throwaway state under the worktree's `node_modules`.
 
+[Antigravity CLI profiles](https://docs.mono-agent.dev/runtime/tools-and-guards/#antigravity-cli-profiles)
+require stable `agy` 1.5.32 or newer with ACP v1, per-turn usage, resume and
+close. After the same build, run
+`node packages/app/scripts/smoke-subagent-antigravity.mjs --fake` to check
+discovery, prompts and bound follow-ups without an installation or account.
+
 ### Unknown costs and durable compatibility
 
 Subagent run/lifetime usage and internal process-job progress retain nullable

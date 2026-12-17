@@ -536,8 +536,12 @@ and earlier versions refuse the file rather than run the profile natively.
 }
 ```
 
-**Setup.** Use the official `agy` **1.5.32** on macOS or Linux, installed and
-signed in separately under the service account. Without an absolute
+**Setup.** Install the official `agy` **1.5.32 or newer** on macOS or Linux
+and sign in separately under the service account. Discovery and every turn
+require a stable `major.minor.patch` version and ACP v1 with `turnUsage`,
+`session/resume` and `session/close`. Newer releases, including new major
+versions, must pass the same checks. Missing versions, prefixes, prereleases
+and build suffixes are refused. Without an absolute
 `subagents.antigravity.command`, the first `agy` on the service `PATH` is
 used. Trust that executable and its installation directory: version negotiation
 is not signature verification. `mono-agent doctor` does not run it.
@@ -596,16 +600,17 @@ profiles can share one model at different efforts. A profile can instead pin
 one exact `antigravityModel`; without either it runs Antigravity's own default
 model. The earlier `antigravityRates` key is refused: pricing is automatic. In
 Settings → Subagents → Model choices, a choice's model picker offers
-**Antigravity CLI** beside **Native**; choosing it there, or **List models
-from agy** in it, asks the agent to read the available model IDs from a fresh
-ACP session and close it, without a prompt, history listing or selector change.
+**Antigravity** beside **Native**. Switching to Antigravity or opening a
+saved Antigravity choice automatically requests a listing if the picker
+has no recent usable one. The agent reads model IDs in a fresh ACP session
+and closes it without a prompt, history listing or selector change.
 It runs with the same startup flags and settings checks (an empty private
 folder, at most 15 seconds and 64 KiB) inside the running agent's effective
 sandbox, including the protection it keeps for earlier background jobs; when
 that boundary is unavailable nothing runs. One listing runs at a time per
-agent and every console asking meanwhile shares it. It runs only on that
-explicit action, never when the page or file is read; the rows
-are untrusted display data, and nothing is approved until you add a model
+agent and every console asking meanwhile shares it. The picker can retry
+a transient failure while open. Loading the page or reading the file does
+not start a listing. Rows are untrusted; nothing is approved until you add a model
 and save through Review. A model a profile uses can't be removed.
 
 **Modes.** `antigravityMode` is the operator's alone and never chosen per
@@ -674,13 +679,26 @@ The host negotiates ACP v1, opens the exact session, then sets the listed
 model, its supported thought level when applicable, and the profile mode.
 It checks the returned selectors and updates. Only after these checks (within
 30 seconds) does it send one `session/prompt`, as a single non-command text
-block with an escaped task. Slash-command prompts are refused. Raw protocol,
-reasoning, diagnostic text and tool content are not shown; tool progress uses
-bounded operation kinds and completion or failure status. The host stops
+block with an escaped task. Slash-command prompts are refused. The host stops
 an exchange exceeding 256 KiB per frame, 16,384 frames, 8 MiB of standard
 output (64 KiB for discovery) or 256 KiB of diagnostics. A large tool result
 can hit these limits even when the answer is small. A stopped exchange is
 not a certified answer; inspect the instance before continuing.
+
+**Tool previews.** For a successful tool call, the web console can receive a
+short, redacted input (such as a file path or command) and result (such as
+text or a diff). They arrive together at completion, not while permission
+is pending. Either can be absent: the CLI need not send these fields, and
+unknown or sensitive data, reasoning, denied calls, errors and cancellations
+get no preview. These are untrusted excerpts, not proof of effects or a
+complete transcript. They can include workspace content. The host limits
+input to 256 bytes, output to 512 bytes and all previews to 64 KiB per turn.
+
+The console can retain previews with the original call or background job
+card. They do not enter the parent model's tool result, job output, wake or
+handoff. The agent keeps a small in-memory cache for web job updates, not a
+second copy on disk. A preview that never reached the console may be lost
+after eviction or an agent restart. Upgrade agent and console together.
 
 **Continuity.** The owner-only ACP binding pins the instance incarnation,
 working folder identity, settings fingerprint, profile, executable and remote
@@ -689,9 +707,16 @@ session. Each follow-up starts another protected process and uses
 a fresh session, even on failure. Close and recreate instances with earlier
 headless bindings, changed settings or a replaced CLI. Success requires an
 answer, `end_turn`, successful `session/close` and confirmed clean process
-exit. Otherwise the session can require recovery or close. Cancellation is
-best effort within the host's deadline; revocation still stops the owned
-group. Closing an instance retires its local binding, not provider history.
+exit. Otherwise the session can require recovery or close. Closing an
+instance retires its local binding, not provider history.
+
+**Cancellation.** When the host sends `session/cancel`, it marks outstanding
+tool progress as unsuccessful and answers permission requests with `cancelled`.
+This does not prove a tool stopped or undo its effects. If the prompt replies
+`cancelled`, the host can close the session without waiting for individual
+tool results. A racing `end_turn` still needs those results. Cancellation
+never certifies a delivered turn's continuity. Cleanup is best effort within
+the host's deadline; revocation still stops the owned process group.
 
 **Unsupported.** AskParent, steering (`unsupported`), a call-time mode,
 authoring with `systemPrompt`, salvage, the max-turns wrap-up, and

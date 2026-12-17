@@ -8790,6 +8790,10 @@
               "argsSummary": {
                 "type": "string"
               },
+              "resultPreview": {
+                "type": "string",
+                "description": "Web operator projection only, never persisted in a v1 process job."
+              },
               "workdir": {
                 "type": "string",
                 "description": "Redacted explicit command directory; older progress records omit it."

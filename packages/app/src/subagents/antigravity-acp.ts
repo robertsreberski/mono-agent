@@ -1,16 +1,22 @@
 import {
   ANTIGRAVITY_MODEL_ID, antigravityModelVariant, findDuplicateJsonKeyPaths, groupAntigravityModels,
 } from "@mono-agent/contracts";
+import { attachAntigravityToolPreview } from "@mono-agent/turn/host";
 import type { ProcessJobProcessHandle } from "@mono-agent/turn/host/types";
 
+import { type AntigravityPreviews, ToolPreview } from "./antigravity-preview.js";
 import { AntigravityRefusal } from "./antigravity-policy.js";
+import { compareSemver, isExactSemver } from "../service/update/semver.js";
 
 // One official ACP v1 process per task or model listing. Exactly one host RPC
 // outstanding; client-bound requests have their own ID direction and no grants.
 type ObjectValue = Record<string, unknown>;
 type Model = { id: string; label?: string };
 type Selector = { current: string; values: Set<string> };
+// Cancelled closes local progress; only the server can report a terminal tool update.
+type Tool = { id: string; preview?: ToolPreview; state: "open" | "cancelled" | "done" };
 type Pending = { id: number; method: string; selector?: [string, string]; resolve: (value: ObjectValue) => void; reject: () => void };
+const MIN_AGY_VERSION = "1.5.32";
 const malformed = "its ACP output stream was malformed";
 const changed = "the selected model, effort or mode was not confirmed by Antigravity CLI";
 const limit = "its ACP output exceeded the limit";
@@ -62,6 +68,7 @@ export interface AntigravityTask {
   readonly effort?: string;
   readonly mode: string;
   readonly text: string;
+  readonly previews?: AntigravityPreviews;
   readonly onEvent: (event: unknown) => void;
 }
 
@@ -77,7 +84,9 @@ export class AntigravityAcp {
   #opening = false;
   #earlySession: string | undefined;
   #expected = new Map<string, string>();
-  #tools = new Map<string, { id: string; done: boolean }>();
+  #tools = new Map<string, Tool>();
+  #previews: AntigravityPreviews | undefined;
+  #denied = new Set<string>();
   #serverIds = new Set<unknown>();
   #promptEnded = false;
   #cancelled = false;
@@ -97,7 +106,10 @@ export class AntigravityAcp {
   lastTurnUsage?: unknown;
   rejected = 0;
 
-  constructor(task?: AntigravityTask) { this.#task = task; }
+  constructor(task?: AntigravityTask) {
+    this.#task = task;
+    this.#previews = task?.previews;
+  }
 
   get answer() { return this.#answer.trim(); }
   get diagnostics() { return this.#diagnostics > 0; }
@@ -113,11 +125,12 @@ export class AntigravityAcp {
         clientInfo: { name: "mono-agent", version: "0.0.0" } });
       const capabilities = object(init.agentCapabilities);
       const sessions = object(capabilities.sessionCapabilities);
-      if (init.protocolVersion !== 1 || field(init.agentInfo, "version") !== "1.5.32"
-        || field(field(capabilities._meta, "antigravity"), "turnUsage") !== true
+      const version = field(init.agentInfo, "version");
+      if (!isExactSemver(version) || version.includes("-") || compareSemver(version, MIN_AGY_VERSION) < 0
+        || init.protocolVersion !== 1 || field(field(capabilities._meta, "antigravity"), "turnUsage") !== true
         || !sessions.close || typeof sessions.close !== "object" || Array.isArray(sessions.close)
         || !sessions.resume || typeof sessions.resume !== "object" || Array.isArray(sessions.resume)) {
-        return fail("use the supported Antigravity CLI 1.5.32 with ACP v1, resume and close");
+        return fail(`use stable Antigravity CLI ${MIN_AGY_VERSION} or newer with ACP v1, turnUsage, session/resume and session/close`);
       }
       await verify();
       const prior = this.#task?.sessionId;
@@ -147,7 +160,10 @@ export class AntigravityAcp {
         const result = await this.#request("session/prompt", { sessionId: id, prompt: [{ type: "text", text: this.#task.text }] });
         if (typeof result.stopReason !== "string") return fail(malformed);
         this.stopReason = result.stopReason;
-        if ([...this.#tools.values()].some((tool) => !tool.done)) return fail("it left tool work unresolved");
+        // Only a matching cancellation response can stand in for terminal tool
+        // updates. Even a racing end_turn still needs every tool accounted for.
+        const confirmedCancel = this.#cancelled && this.stopReason === "cancelled";
+        if (!confirmedCancel && [...this.#tools.values()].some((tool) => tool.state !== "done")) return fail("it left tool work unresolved");
       }
       // Do not let an unresponsive close hold the full (potentially hours-long)
       // task budget after the server has already produced a final result.
@@ -223,10 +239,19 @@ export class AntigravityAcp {
 
   /** Best effort while still owned. Owner revocation and the hard timer always win. */
   cancel(): boolean {
+    if (this.#promptEnded || this.error || this.#finished) return false;
+    if (this.#cancelled) return this.sent;
     this.#cancelled = true;
-    if (!this.sent || this.#promptEnded || this.error || this.#finished) return false;
-    this.#send({ method: "session/cancel", params: { sessionId: this.sessionId } });
-    return true;
+    if (!this.sent) return false;
+    try {
+      this.#send({ method: "session/cancel", params: { sessionId: this.sessionId } });
+      for (const tool of this.#tools.values()) this.#settleTool(tool, "cancelled");
+      return true;
+    } catch {
+      // A synchronous progress callback must not escape the abort listener.
+      this.#stop("ACP cancellation failed");
+      return false;
+    }
   }
 
   end(): void {
@@ -300,6 +325,12 @@ export class AntigravityAcp {
       const selected = !this.#cancelled && typeof optionId === "string" && /^[^\s\p{C}]{1,128}$/u.test(optionId)
         && params.options.filter((option: ObjectValue) => option.optionId === optionId).length === 1;
       this.#send({ id, result: { outcome: selected ? { outcome: "selected", optionId } : { outcome: "cancelled" } } });
+      // Never use a permission request as presentation data. An uncorrelated
+      // refusal also rules out previews for the rest of this exchange.
+      const denied = params.toolCall;
+      const toolId = denied && typeof denied === "object" && (denied as ObjectValue).toolCallId;
+      if (typeof toolId === "string" && toolId && toolId.length <= 256) this.#denied.add(toolId);
+      else this.#previews = undefined;
       this.rejected++;
       return;
     }
@@ -353,14 +384,31 @@ export class AntigravityAcp {
     let tool = this.#tools.get(toolCallId);
     if (!tool) {
       if (this.#tools.size >= 1024) return fail(limit);
-      tool = { id: `agy-${this.#tools.size + 1}`, done: false };
+      tool = { id: `agy-${this.#tools.size + 1}`, state: "open" };
       this.#tools.set(toolCallId, tool);
       const name = typeof update.kind === "string" && ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode"].includes(update.kind) ? update.kind : "tool";
-      this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: tool.id, name, input: {} }] } });
+      tool.preview = new ToolPreview(name);
+      this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: tool.id, name }] } });
     }
-    if (!tool.done && (status === "completed" || status === "failed")) {
-      tool.done = true;
-      this.#task?.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tool.id, is_error: status === "failed" }] } });
-    }
+    // Updates may still arrive until the prompt reply, including new calls.
+    if (this.#cancelled) this.#settleTool(tool, "cancelled");
+    if (this.#denied.has(toolCallId)) delete tool.preview;
+    if (tool.preview) this.#previews?.update(tool.preview, update);
+    if (status === "completed" || status === "failed") this.#settleTool(tool, status);
+  }
+
+  #settleTool(tool: Tool, status: "cancelled" | "completed" | "failed"): void {
+    if (tool.state === "done") return;
+    const notify = tool.state === "open";
+    tool.state = status === "cancelled" ? "cancelled" : "done";
+    if (!notify) return; // A late terminal update is evidence, not a second result.
+    const block = { type: "tool_result", tool_use_id: tool.id, is_error: status !== "completed",
+      ...(status === "cancelled" ? { content: "Tool progress cancelled; effects unknown." } : {}) };
+    // Wait for success before publishing either half: a later denial, failed
+    // operation or cancellation must not have already exposed its input.
+    const preview = status === "completed" && tool.preview && this.#previews?.finish(tool.preview);
+    delete tool.preview;
+    if (preview) attachAntigravityToolPreview(block, preview);
+    this.#task?.onEvent({ type: "user", message: { content: [block] } });
   }
 }

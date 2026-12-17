@@ -7,6 +7,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createConversationResponder } from "@mono-agent/conversation";
+import { generateEngineTurnResponse } from "@mono-agent/turn/ai";
 import { createMonoRuntime } from "@mono-agent/turn/host";
 import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
@@ -58,8 +60,10 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
   const env = { PATH: "/usr/bin:/bin", HOME: root, OPENAI_API_KEY: "sk-fictional-must-not-leak", GEMINI_API_KEY: "fictional-must-not-leak" };
   const built = buildSubagentsOptions(config, { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> };
   const store = await openProcessJobStore(root, resolve(root, "jobs"));
+  const wake = vi.fn(async () => ({ delivered: true as const }));
+  const surfaceUpdate = vi.fn(async () => {});
   const service = await openProcessJobsService({ cwd: root, workspace: root, store, settings: { ...PROCESS_JOBS_DEFAULTS, ...(options.maxConcurrent ? { maxConcurrent: options.maxConcurrent } : {}), configured: true, enabled: true, stateDir: resolve(root, "jobs") },
-    registration: {} as never, attestRegistration: async () => ({} as never), wake: vi.fn(async () => ({ delivered: true as const })) });
+    registration: {} as never, attestRegistration: async () => ({} as never), wake, surfaceUpdate });
   services.push(service); await service.activateWakes();
   const registryRoot = resolve(root, "children");
   const retired: string[] = [];
@@ -74,10 +78,12 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
   const events: any[] = [];
+  const artifacts: string[] = [];
   const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work, permitsInstructionFile = (file: string) => file.startsWith(`${work}/`),
     backgroundSubagentController = service.internalController(origin as never, 0)) => {
     const opts = { ...subagents, instances: gated, backgroundSubagentController };
     const context = { cwd: work, model: config.runtime.model, effort: "medium", onEvent: (event: any) => events.push(event),
+      persistArtifact: ({ buffer }: { buffer: Buffer }) => { artifacts.push(buffer.toString()); return null; },
       recoveryAccess: { permitsChildFolder, permitsInstructionFile, workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
   };
@@ -88,7 +94,7 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
   const received = async (call: number) => await readFile(resolve(bin, `stdin-${call}.txt`), "utf8").catch(() => "");
   const scenario = async (next: Scenario | Scenario[]) => { await writeFile(resolve(bin, "scenario.json"), JSON.stringify(next)); await rm(resolve(bin, "count"), { force: true });
     for (const name of await readdir(bin)) if (name.startsWith("stdin-") || name.startsWith("rpc-")) await rm(resolve(bin, name), { force: true }); };
-  return { root, work, bin, agy, config, json, env, settings, rpc, service, registry, instances, events, tools, calls, starts, received, scenario, retired, rebuild: (next: Record<string, unknown>) =>
+  return { root, work, bin, agy, config, json, env, settings, rpc, service, store, wake, surfaceUpdate, artifacts, registry, instances, events, tools, calls, starts, received, scenario, retired, rebuild: (next: Record<string, unknown>) =>
     (buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: root, json: { ...json, subagents: { ...json.subagents, ...next } } as never }), { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> }).subagents };
 }
 
@@ -96,6 +102,17 @@ const delivered = async (service: ProcessJobsServiceHandle, id: string) => {
   await vi.waitFor(async () => expect((await service.get(id))?.wake.state).toBe("delivered"), { timeout: 15_000 });
   return (await service.get(id))!;
 };
+
+async function operatorStream(events: readonly any[], source = "web") {
+  const stream: any[] = [];
+  const responder = createConversationResponder({ harness: { async run(request) {
+    for (const event of events) request.onEvent?.(event);
+    return { text: "ok", metadata: { runId: "parent", conversationId: request.conversationId, contextSources: [], contextSectionIds: [] } };
+  } } });
+  await responder.respond({ conversationId: origin.conversationId, text: "Check.", metadata: { source }, abortSignal: new AbortController().signal },
+    { append: async () => {}, event: async (event) => { stream.push(event); } });
+  return stream.filter((event) => event.metadata?.synthetic && !event.metadata.subagentLifecycle);
+}
 
 describe("Antigravity CLI subagents through the real host", () => {
   it("runs a one-shot foreground child with a fixed argv, minimal env, prompt on stdin and priced usage", async () => {
@@ -119,7 +136,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(call.prompt).toEqual([{ type: "text", text: expect.stringContaining("Summarize the fictional notes.") }]);
     expect(call.prompt[0].text).toContain("<operator-instructions>\\nYou are Morgan's fictional builder.");
     expect(JSON.stringify(f.events)).not.toMatch(/hidden|private-tool|secret-path/u);
-    // Tool names only: parameters and outputs never reach the parent's stream.
+    // The captured parent runtime events carry no parameters or outputs.
     expect(JSON.stringify(f.events)).not.toContain("secret-path");
     const completed = f.events.find((event) => event.phase === "agent_completed");
     expect(completed.subagent).toMatchObject({ runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash",
@@ -337,6 +354,147 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(waiting.content[0].text).toContain("the ACP prompt did not finish normally");
   });
 
+  it("keeps web-only evidence through real parent runtime dispatch but out of the next model input and captured trace", async () => {
+    const f = await setup({ scenario: { steps: [{ id: "sample", kind: "read", start: { rawInput: { path: "evening-map.md" } },
+      finish: { rawOutput: { text: "evening excerpt" } } }] } });
+    const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-5.5" }], tokensPerSecond: undefined! });
+    const models = createModels(); models.setProvider(faux.provider);
+    let nextInput: string | undefined;
+    faux.setResponses([fauxAssistantMessage([fauxToolCall("Agent", { name: "builder", prompt: "Check." }, { id: "parent-call" })]),
+      (context) => { nextInput = JSON.stringify(context); return fauxAssistantMessage([fauxText("Done.")]); }]);
+    const parent = await generateEngineTurnResponse("Coordinate the check.", { model: f.config.runtime.model, cwd: f.work,
+      messages: [{ role: "user", content: "Check." }], allowedTools: ["Agent"], subagents: f.rebuild({}) as never,
+      piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key",
+      onEvent: (event: unknown) => f.events.push(event) });
+    expect(parent.error).toBeFalsy();
+    expect(nextInput).toContain("Fictional answer.");
+    expect(JSON.stringify([nextInput, parent, f.events])).not.toContain("evening");
+    expect(await operatorStream(f.events)).toContainEqual(expect.objectContaining({ type: "tool_call_completed",
+      id: "agent:parent-call:agy-1", arguments: "evening-map.md", content: "evening excerpt" }));
+  });
+
+  it("delivers late real input and output on one web completion without capturing previews in runtime events", async () => {
+    const f = await setup({ scenario: { steps: [
+      { id: "edit", kind: "edit", updates: [{ locations: [{ path: "map.md", line: 12 }] }],
+        finish: { content: [{ type: "diff", path: "map.md", oldText: "north", newText: "west" }] } },
+      { id: "run", kind: "execute", updates: [{ rawInput: { command: "echo comet" }, rawOutput: "comet" }], finish: { rawOutput: null } },
+      { id: "quiet", kind: "read" },
+      { id: "late", updates: [{ kind: "search", rawInput: { Query: "orbit" }, rawOutput: "early" }],
+        finish: { rawInput: null, rawOutput: { text: "one result" } } },
+    ] } });
+    const result = await f.tools().agent.execute("f1", { name: "builder", prompt: "Check." });
+    const web = await operatorStream(f.events);
+    expect(web.filter((event) => event.type === "tool_call_completed")).toMatchObject([
+      { id: "agent:f1:agy-1", arguments: "map.md:12", content: "- north\n+ west" },
+      { id: "agent:f1:agy-2", arguments: "echo comet", content: "comet" },
+      { id: "agent:f1:agy-3" },
+      { id: "agent:f1:agy-4", arguments: "orbit", content: "one result" },
+    ]);
+    expect(web).toHaveLength(8);
+    expect(web[4]).not.toHaveProperty("arguments");
+    expect(web[5]).not.toHaveProperty("content");
+    expect(JSON.stringify([result, f.events, await operatorStream(f.events, "tui"), await operatorStream(structuredClone(f.events))]))
+      .not.toMatch(/map\.md|north|west|comet/u);
+  });
+
+  it("never projects hidden, denied, failed, opaque or private ACP details and scrubs credentials before clipping", async () => {
+    const echo = "Inspect the fictional orchard.";
+    const blocked = ["Authorization: Bearer never-header", "BEGIN HANDOFF unverified parent summary never-transfer",
+      "never-thought", "<think>never-private</think>", '{"arbitrary":"never-json"}', "note\0never-binary", "data:image/png;base64,never-data",
+      "never-switchStamp", "sessionId=never-session", "never-oversized" + " ".repeat(17_000), echo, profile.prompt];
+    const f = await setup({ scenario: { serverRequest: "session/request_permission",
+      toolCall: { toolCallId: "private-tool-refused", rawInput: { command: "never-grant" } }, steps: [
+        { id: "scrub", kind: "execute", start: { rawInput: { command: "echo --token never-value" } },
+          finish: { rawOutput: { stdout: "sample fictional-must-not-leak password=never-password", headers: "never-header" } } },
+        { id: "refused", kind: "execute", start: { rawInput: { command: "never-run" } }, finish: { rawOutput: "never-refused" } },
+        { id: "failed", kind: "read", error: true, start: { rawInput: { path: "never-failed" } }, finish: { rawOutput: "never-error" } },
+        { id: "think", kind: "think", start: { locations: [{ path: "never-path" }] }, finish: { rawOutput: "never-mind" } },
+        { id: "other", kind: "other", start: { rawInput: { command: "never-generic" } }, finish: { rawOutput: "never-other" } },
+        { id: "opaque", kind: "read", start: { rawInput: { prompt: "never-argument" } },
+          finish: { rawOutput: { data: "never-field" }, content: [{ type: "terminal", terminalId: "never-terminal" },
+            { type: "content", content: { type: "text", annotations: { audience: ["assistant"] }, text: "never-private" } },
+            { type: "content", content: { type: "image", data: "never-image" } }] } },
+        { id: "annotation", kind: "read", finish: { rawOutput: { type: "text", annotations: { audience: ["assistant"] }, text: "never-audience" } } },
+        { id: "sensitive", kind: "read", start: { rawInput: { path: ".env" } }, finish: { rawOutput: "never-file" } },
+        { id: "multi", kind: "edit", start: { rawInput: { path: "map.md" }, rawOutput: "never-aggregate" },
+          updates: [{ content: [{ type: "content", content: { type: "text", text: "never-first" } },
+            { type: "diff", path: "fixtures/.env", newText: "never-second" }] }], finish: { locations: [{ path: "map.md" }] } },
+        { id: "changed", kind: "read", start: { rawInput: { path: "never-before" } }, finish: { kind: "think", rawOutput: "never-after" } },
+        ...blocked.map((rawOutput, id) => ({ id, kind: "read", finish: { rawOutput } })),
+      ] } });
+    const result = await f.tools().agent.execute("f1", { name: "builder", prompt: echo });
+    expect(result.details.subagent.status).toBe("ok");
+    const web = await operatorStream(f.events);
+    expect(web.filter((event) => event.arguments || event.content)).toMatchObject([
+      { arguments: "echo --token [REDACTED]", content: "sample [REDACTED] password=[REDACTED]" },
+    ]);
+    expect(JSON.stringify([web, f.events, result])).not.toMatch(/never-|fictional-must-not-leak|secret-path|private-tool|orchard|hidden/u);
+    expect((await f.rpc(1)).find((item) => item.result).result).toEqual({ outcome: { outcome: "selected", optionId: "decline" } });
+  });
+
+  it("bounds multibyte previews per field and per turn at the tool cap without contaminating the full activity artifact", async () => {
+    const steps = Array.from({ length: 1024 }, (_, id) => ({ id, kind: "read",
+      start: { rawInput: { file_path: "fictional-map/" + "🗺".repeat(80) } },
+      finish: { rawOutput: "sunrise " + "✨".repeat(165) + " fictional-must-not-leak" } }));
+    const f = await setup({ scenario: { steps } });
+    const result = await f.tools().agent.execute("bound", { name: "builder", prompt: "Check." });
+    expect(result.details.subagent).toMatchObject({ status: "ok", toolCalls: 1024 });
+    expect(f.artifacts).toHaveLength(1);
+    expect(JSON.stringify([result, f.events, f.artifacts])).not.toMatch(/fictional-map|sunrise|must-not-leak/u);
+    const web = await operatorStream(f.events);
+    expect(web).toHaveLength(2048);
+    expect(web[1].arguments).toMatch(/^fictional-map.*…$/u);
+    expect(web[1].content).toMatch(/^sunrise .*…$/u);
+    expect(JSON.stringify(web)).not.toMatch(/�|fictional-must/u);
+    const inputs = web.map((event) => Buffer.byteLength(event.arguments ?? ""));
+    const outputs = web.map((event) => Buffer.byteLength(event.content ?? ""));
+    expect(Math.max(...inputs)).toBeLessThanOrEqual(256);
+    expect(Math.max(...outputs)).toBeLessThanOrEqual(512);
+    expect([...inputs, ...outputs].reduce((total, bytes) => total + bytes, 0)).toBeLessThanOrEqual(64 * 1024);
+  }, 30_000);
+
+  it("projects correlated ACP previews only to the operator, not the parent, durable job, answer or wake", async () => {
+    const scenario = { promptSteps: [
+      { id: "a", kind: "read", pending: true, start: { rawInput: { AbsolutePath: "docs/orbit.md", prompt: "never-prompt" } } },
+      { id: "b", kind: "execute", pending: true, start: { rawInput: { CommandLine: "echo sunrise", headers: { private: "never-header" } } } },
+      { id: "c", kind: "read", pending: true, start: { rawInput: { path: "docs/constellation.md" } } },
+    ], changes: [
+      { toolCallId: "private-tool-c", status: "completed", rawOutput: "X-Private: never-display" },
+      { toolCallId: "private-tool-b", rawOutput: { stdout: "sunrise", token: "never-token" } },
+      { toolCallId: "private-tool-a", rawInput: null, content: [{ type: "content", content: { type: "text", text: "orbit report" } }] },
+      { toolCallId: "private-tool-b", status: "completed", rawOutput: null },
+      { toolCallId: "private-tool-a", status: "completed" },
+      { toolCallId: "private-tool-a", status: "completed", rawOutput: "never-duplicate" },
+    ] };
+    const f = await setup({ scenario });
+    const { agent, manage } = f.tools();
+    const started = await agent.execute("b1", { name: "builder", prompt: "Check.", persist: true, background: true, id: "preview-1" });
+    const id = started.details.jobId;
+    const job = await delivered(f.service, id);
+    expect(job).toMatchObject({ state: "succeeded", subagentProgress: { toolCalls: 3, failedCalls: 0, recent: [
+      { toolName: "read", status: "complete", argsSummary: "docs/orbit.md", resultPreview: "orbit report" },
+      { status: "complete", argsSummary: "echo sunrise", resultPreview: "sunrise" },
+      { toolName: "read", status: "complete", argsSummary: "docs/constellation.md" },
+    ] } });
+    expect(JSON.stringify(f.surfaceUpdate.mock.calls)).toContain("orbit report");
+    expect(JSON.stringify(job)).not.toMatch(/never-|secret-path|private-tool/u);
+    const resumed = await manage.execute("b2", { id: "preview-1", message: "Continue." });
+    expect(resumed.details.subagent.status).toBe("ok");
+    expect(f.events.filter((event) => event.phase === "completed")).toHaveLength(3);
+    const web = await operatorStream(f.events);
+    expect(JSON.stringify(web)).toContain("orbit report");
+    const inputOnly = web.find((event) => event.arguments === "docs/constellation.md");
+    expect(inputOnly).toMatchObject({ type: "tool_call_completed", isError: false });
+    expect(inputOnly).not.toHaveProperty("content");
+    expect(JSON.stringify([started, resumed, f.events, f.wake.mock.calls, await f.store.get(id), await f.instances.get("preview-1")]))
+      .not.toMatch(/orbit|sunrise|constellation|never-|secret-path|private-tool/u);
+    // The operator projection is intentionally not a valid durable v1 job.
+    if (job.kind !== "internal" || !job.subagentProgress) throw new Error("missing progress");
+    const projected = job.subagentProgress;
+    expect(projected.recent[2]).not.toHaveProperty("resultPreview");
+    await expect(f.store.mutate((records) => { records.get(id)!.subagentProgress = projected; })).rejects.toThrow();
+  });
+
   it("runs detached in the same job lifecycle with an Antigravity CLI label, progress, usage and owned process", async () => {
     const f = await setup({ scenario: { steps: [{ id: "a", kind: "edit" }] } });
     const { agent } = f.tools();
@@ -352,6 +510,28 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(job.subagentProgress?.recent[0]).not.toHaveProperty("argsSummary");
     expect((await f.calls())[0].envKeys).not.toContain("GEMINI_API_KEY");
   }, 30_000);
+
+  it("counts each cancelled tool and the final prompt usage once without retaining a cancelled child", async () => {
+    const f = await setup({ scenario: { delayMs: 20_000, promptSteps: [
+      { id: "done", kind: "read" }, { id: "a", kind: "edit", pending: true, start: { rawInput: { path: "never-before.md" } } },
+      { id: "b", kind: "execute", pending: true, start: { rawOutput: "never-output" } },
+    ], changes: [{ toolCallId: "private-tool-a", status: "completed", rawOutput: "never-after" }] } });
+    const abort = new AbortController();
+    const pending = f.tools().agent.execute("cancel", { name: "builder", prompt: "Start.", persist: true, id: "stopped" }, abort.signal);
+    await vi.waitFor(() => expect(f.events.filter((event) => event.phase === "started")).toHaveLength(3), { timeout: 5000 });
+    abort.abort();
+    await expect(pending).rejects.toThrow("tool execution aborted");
+    expect(f.events.filter((event) => event.phase === "completed")).toMatchObject([
+      { name: "builder▸read", isError: false },
+      { name: "builder▸edit", isError: true, content: "Tool progress cancelled; effects unknown." },
+      { name: "builder▸execute", isError: true, content: "Tool progress cancelled; effects unknown." },
+    ]);
+    expect(f.events.filter((event) => event.phase === "agent_completed")).toMatchObject([
+      { content: "cancelled · 3 tool calls", subagent: { usage: { input: 1000, output: 300, cacheRead: 400 } } },
+    ]);
+    expect(JSON.stringify(await operatorStream(f.events))).not.toMatch(/never-|effects unknown|"content"|"arguments"/u);
+    expect(await f.instances.get("stopped")).toMatchObject({ recovery: { continuity: "unknown" }, usage: { input: 1000, output: 300, cacheRead: 400 } });
+  });
 
   it("stops a detached Antigravity turn through the owned process group and keeps steering unsupported", async () => {
     const f = await setup({ scenario: { delayMs: 20_000 } });
@@ -442,14 +622,14 @@ describe("Antigravity usage evidence", () => {
     expect(completedOf(f).subagent.usage).toEqual({ input: 1000, output: 300, cacheRead: 400, cacheWrite: 0 });
   });
 
-  it("never prompts without successful negotiation, exact readback and a stable policy", async () => {
+  it("never prompts without successful negotiation, exact readback and a stable policy on a newer build", async () => {
     const f = await setup();
     for (const [index, scenario] of [
-      { helpOnly: true }, { version: "1.5.29" }, { version: "2.0.0" }, { protocol: 2 }, { capabilities: { close: {} } },
-      { reporting: false }, { wrong: "mode" }, { wrong: "model" }, { wrong: "thought_level" }, { lateMode: "plan" },
+      { helpOnly: true }, { protocol: 2 }, { capabilities: { close: {} } }, { capabilities: { resume: {} } },
+      { capabilities: { resume: true, close: {} } }, { reporting: false }, { wrong: "mode" }, { wrong: "model" }, { wrong: "thought_level" }, { lateMode: "plan" },
       { models: [{ modelId: "other" }] }, { replay: true }, { drift: { useG1Credits: false } }, { drift: { useG1Credits: true } },
     ].entries()) {
-      await f.scenario(scenario);
+      await f.scenario({ version: "2.0.0", ...scenario });
       const result = await f.tools().agent.execute(`i${index}`, { name: "builder", prompt: "Fictional secret task." });
       expect(result.details.subagent.status, JSON.stringify(scenario)).toBe("failed");
       expect(result.content[0].text).toContain("before it received the task");
@@ -467,6 +647,41 @@ describe("Antigravity CLI handshake", () => {
   const deps = (f: Awaited<ReturnType<typeof setup>>, initTimeoutMs?: number) => ({ config: f.config, env: f.env, privateRoots: async () => [],
     current: { systemPrompt: profile.prompt, effort: "high", antigravity: { model: "gemini-2.5-flash", mode: "accept-edits" as const } },
     ...(initTimeoutMs === undefined ? {} : { initTimeoutMs }) });
+
+  it.each(["1.5.32", "1.5.33", "1.5.100", "1.10.0", "2.0.0"])("negotiates stable agy %s for discovery, prompt and exact resume", async (version) => {
+    const f = await setup({ scenario: { version } });
+    const { agent, manage } = f.tools();
+    expect((await discoverAntigravityModels(f.config, { blocked: false }, f.env)).status).toBe("ok");
+    expect((await f.rpc(1)).map((row) => row.method)).toEqual(["initialize", "session/new", "session/close"]);
+    expect((await agent.execute("start", { name: "builder", prompt: "Start.", persist: true, id: "stable" })).details.subagent.status).toBe("ok");
+    expect((await manage.execute("next", { id: "stable", message: "Continue." })).details.subagent.status).toBe("ok");
+    expect((await f.rpc(3))[1]).toMatchObject({ method: "session/resume", params: { sessionId: "conv-0002-fictional" } });
+    expect((await f.calls()).map((call) => call.resumed)).toEqual([undefined, "conv-0002-fictional"]);
+    expect((await f.starts()).map((start) => start.argv)).toEqual([acpArgs, acpArgs, acpArgs]);
+  });
+
+  it("refuses older, missing, malformed, ambiguous and prerelease versions before opening a session", async () => {
+    const f = await setup();
+    for (const version of ["1.5.31", "1.5.9", "1.4.999", "0.99.99", undefined, null, 2, ["1.5.32"], "", " 1.5.32", "v1.5.32",
+      "1.05.32", "1.5.032", "1.10", "1.5.32.0", "1.5.32 / 2.0.0", "1.5.32+build", "1.5.32-rc.1", "2.0.0-beta.2"]) {
+      await f.scenario({ agentInfo: { name: "fictional", version } });
+      const result = await runAntigravityCli(request(f, new AbortController().signal), deps(f));
+      expect(result.error, String(version)).toContain("1.5.32 or newer");
+      expect(result.subagentNoDelivery).toBe(true);
+      expect((await f.rpc(1)).map((row) => row.method)).toEqual(["initialize"]);
+    }
+    expect(await f.calls()).toHaveLength(0);
+  });
+
+  it.each([{ version: "1.5.31" }, { version: "2.0.0-rc.1" }, { version: "2.0.0", reporting: false }])("rechecks compatibility on discovery and before resume: %j", async (scenario) => {
+    const f = await setup({ scenario: [{}, scenario] });
+    const { agent, manage } = f.tools();
+    expect((await agent.execute("start", { name: "builder", prompt: "Start.", persist: true, id: "bound" })).details.subagent.status).toBe("ok");
+    expect((await manage.execute("next", { id: "bound", message: "Continue." })).details.subagent.status).toBe("failed");
+    expect(await discoverAntigravityModels(f.config, { blocked: false }, f.env)).toMatchObject({ status: "unavailable", reason: "invalid-output", models: [] });
+    for (const call of [2, 3]) expect((await f.rpc(call)).map((row) => row.method)).toEqual(["initialize"]);
+    expect(await f.calls()).toHaveLength(1);
+  });
 
   it("stops a CLI that never completes initialization within the bound and sends it nothing", async () => {
     const f = await setup({ scenario: { noInit: true } });
@@ -535,6 +750,111 @@ describe("Antigravity CLI handshake", () => {
     expect(frames.slice(-2).map((frame) => frame.method)).toEqual(["session/cancel", "session/close"]);
     expect(frames.at(-2)).not.toHaveProperty("id");
     expect(frames.at(-2).params.sessionId).toBe(frames.at(-1).params.sessionId);
+  });
+
+  const active = { id: "live", kind: "execute", pending: true };
+  const startedTool = (id: string, name: string) => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name }] } });
+  const cancelledTool = (id: string) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id,
+    is_error: true, content: "Tool progress cancelled; effects unknown." }] } });
+  const interruptTool = async (scenario: Scenario) => {
+    const f = await setup({ scenario: { promptSteps: [active], delayMs: 20_000, ...scenario } });
+    const abort = new AbortController();
+    const events: unknown[] = [];
+    let atCancel: unknown[] = [];
+    const result = await runAntigravityCli({ ...request(f, abort.signal), turnToken: "turn", onEvent: (event) => {
+      events.push(event);
+      if (events.length === 1) {
+        abort.abort(); // From the start event, before more updates or a reply can arrive.
+        atCancel = [...events];
+      }
+    } }, deps(f));
+    return { result, events, atCancel, frames: await f.rpc(1), bin: f.bin };
+  };
+
+  it("settles active tool progress at cancel and drains a confirmed stop without a terminal tool update", async () => {
+    const { result, events, atCancel, frames, bin } = await interruptTool({ version: "1.10.0",
+      turnUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } });
+    expect(result.error).toContain("prompt was cancelled");
+    expect(result).toMatchObject({ text: "", cancelled: true, subagentContinuity: { state: "unknown" },
+      usage: { input: 1000, output: 300, reasoning: 200, cacheRead: 400 } });
+    expect(result.cost?.total).toBeCloseTo((1000 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
+    expect(result.subagentNoDelivery).toBeUndefined();
+    expect(atCancel).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+    expect(events).toEqual(atCancel);
+    expect(frames.slice(-2).map((frame) => frame.method)).toEqual(["session/cancel", "session/close"]);
+    expect(JSON.parse(await readFile(resolve(bin, "eof.jsonl"), "utf8"))).toEqual({ call: 1 });
+  });
+
+  it("keeps repeated cancellation, racing completions and new tool updates idempotent and answers permissions cancelled", async () => {
+    const cancel = AntigravityAcp.prototype.cancel;
+    const repeat = vi.spyOn(AntigravityAcp.prototype, "cancel").mockImplementationOnce(function (this: AntigravityAcp) {
+      return cancel.call(this) && cancel.call(this);
+    });
+    try {
+      const { result, events, frames } = await interruptTool({ serverRequest: "session/request_permission",
+        steps: [{ ...active, pending: false }, { id: "later", kind: "edit" }, { id: "later", error: true }, { id: "last", pending: true }] });
+      expect(frames.slice(-3)).toMatchObject([
+        { method: "session/cancel" }, { id: 1, result: { outcome: { outcome: "cancelled" } } }, { method: "session/close" },
+      ]);
+      expect(frames.filter((frame) => frame.method === "session/cancel")).toHaveLength(1);
+      expect(events).toEqual([
+        startedTool("agy-1", "execute"), cancelledTool("agy-1"),
+        startedTool("agy-2", "edit"), cancelledTool("agy-2"),
+        startedTool("agy-3", "tool"), cancelledTool("agy-3"),
+      ]);
+      expect(result.error).toContain("prompt was cancelled");
+      expect(result).toMatchObject({ text: "", cancelled: true, subagentContinuity: { state: "unknown" } });
+    } finally { repeat.mockRestore(); }
+  });
+
+  it.each(["end_turn", "cancelled"])("does not waive unresolved work for an unsolicited %s", async (stopReason) => {
+    const f = await setup({ scenario: { promptSteps: [active], stopReason } });
+    const result = await runAntigravityCli({ ...request(f, new AbortController().signal), turnToken: "turn" }, deps(f));
+    expect(result.error).toContain("tool work unresolved");
+    expect(result).toMatchObject({ text: "", subagentContinuity: { state: "unknown" } });
+    expect((await f.rpc(1)).at(-1).method).toBe("session/prompt");
+  });
+
+  it("does not mistake local cancellation for a terminal tool update or end_turn for cancellation confirmation", async () => {
+    const unresolved = await interruptTool({ stopReason: "end_turn" });
+    expect(unresolved.result.error).toContain("tool work unresolved");
+    expect(unresolved.frames.at(-1).method).toBe("session/cancel");
+    const raced = await interruptTool({ stopReason: "end_turn", steps: [{ ...active, pending: false }] });
+    expect(raced.result.error).toContain("did not confirm cancellation");
+    for (const { result, events } of [unresolved, raced]) {
+      expect(result).toMatchObject({ text: "", cancelled: true, usage: { input: 1000 }, subagentContinuity: { state: "unknown" } });
+      expect(events).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+    }
+  });
+
+  it("keeps the hard abort and unknown delivery when cancellation goes unanswered, and requires a confirmed close", async () => {
+    const silent = await interruptTool({ ignoreCancel: true });
+    expect(silent.frames.at(-1).method).toBe("session/cancel");
+    expect(silent.result.cost?.total).toBeNull();
+    const foreign = await interruptTool({ resultConversationId: "conv-9999-other" });
+    expect(foreign.result.error).toContain("different conversation");
+    expect(foreign.result.cost?.total).toBeNull();
+    expect(foreign.frames.at(-1).method).toBe("session/cancel");
+    const unclosed = await interruptTool({ closeError: true });
+    expect(unclosed.frames.at(-1).method).toBe("session/close");
+    expect(unclosed.result.error).toContain("session/close request failed");
+    expect(unclosed.result.usage?.input).toBe(1000);
+    for (const { result, events } of [silent, foreign, unclosed]) {
+      expect(result).toMatchObject({ text: "", cancelled: true, subagentContinuity: { state: "unknown" } });
+      expect(result.subagentNoDelivery).toBeUndefined();
+      expect(events).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+    }
+  });
+
+  it("hard-stops the process if a progress callback throws inside the abort listener", async () => {
+    const f = await setup({ scenario: { promptSteps: [active], delayMs: 20_000 } });
+    const abort = new AbortController();
+    const result = await runAntigravityCli({ ...request(f, abort.signal), onEvent: () => {
+      if (abort.signal.aborted) throw new Error("fictional progress error");
+      abort.abort();
+    } }, deps(f));
+    expect(result).toMatchObject({ text: "", cancelled: true, error: "Antigravity CLI: ACP cancellation failed." });
+    expect(result.subagentNoDelivery).toBeUndefined();
   });
 
   it("rejects unsafe settings and file aliases before task or discovery, without echoing content or changing the file", async () => {

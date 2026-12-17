@@ -46,7 +46,7 @@ export function fixture(group: SettingsV2Group, jobs = background(), extra: Part
     fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: extra[id] ?? saved[id] ?? { state: "unset" } })),
     knownTools: ["Read", "Grep", "Glob", "Bash", "Exec", "WebFetch", "WebSearch", "Agent", "AgentManage"], callableTools: ["Read"], toolEvidence: "policy", peers: [], mcpServers: [{ name: "harbor-docs", transport: "stdio" }],
     ...(group === "helpers" ? { background: jobs } : {}),
-    // This fixture agent offers Antigravity CLI profiles; strip the marker to model an earlier agent.
+    // This fixture agent offers Antigravity profiles; strip the marker to model an earlier agent.
     ...(group === "delegation" ? { antigravity: true as const } : {}),
     ...(group === "sandbox" ? { sandbox: { configured: "omitted" as const, effective: "off" as const, network: "all" as const, fallback: "fail-closed" as const, retainedJobs: 0 } } : {}) };
 }

@@ -15,27 +15,27 @@ export const SUBAGENT_DEFAULTS = {
 } as const;
 /** What a saved profile without its own or shared tools gets (DEFAULT_SUBAGENT_TOOLS). */
 export const READ_ONLY_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"] as const;
-/** The profile `model` value that runs it in the official Antigravity CLI (mirrors @mono-agent/config). */
+/** The profile `model` value of an earlier Antigravity-only profile, run through the official agy CLI (mirrors @mono-agent/config). */
 export const ANTIGRAVITY_ROUTE = "@antigravity-cli";
-/** At most this many approved Antigravity CLI models, the agent's own limit. */
+/** At most this many approved Antigravity models, the agent's own limit. */
 export const ANTIGRAVITY_MAX_CHOICES = 32;
 export const ANTIGRAVITY_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"] as const;
-/** Antigravity CLI modes, from least to most permissive; auto is the default and skip-permissions is high risk. */
+/** Antigravity modes, from least to most permissive; auto is the default and skip-permissions is high risk. */
 export const ANTIGRAVITY_MODES = [["read-only", "Read only"], ["accept-edits", "Accept edits"], ["auto", "Auto"], ["skip-permissions", "Skip permissions"]] as const;
 export const ANTIGRAVITY_MODE_LABEL: Readonly<Record<string, string>> = Object.fromEntries(ANTIGRAVITY_MODES);
-/** The profile `model` value for a role choosing among its listed saved model choices, native or Antigravity CLI (mirrors @mono-agent/config). */
+/** The profile `model` value for a role choosing among its listed saved model choices, native or Antigravity (mirrors @mono-agent/config). */
 export const CHOICES_ROUTE = "@choices";
 /** A saved, named model choice a role may list: where it runs and what it runs. */
 export interface RoleChoice {
   readonly name: string;
   readonly source: "native" | "agy";
-  /** The native model reference, or the exact Antigravity CLI model ID. */
+  /** The native model reference, or the exact Antigravity model ID. */
   readonly id: string;
   readonly label?: string;
-  /** For an Antigravity CLI model listed at several efforts: each effort's exact ID. */
+  /** For an Antigravity model listed at several efforts: each effort's exact ID. */
   readonly efforts?: Readonly<Record<string, string>>;
 }
-/** A model choice row that is an approved Antigravity CLI model. */
+/** A model choice row that is an approved Antigravity model. */
 export const isAntigravityChoice = (cells: Readonly<Record<string, unknown>>) => cells.model === ANTIGRAVITY_ROUTE;
 /** The efforts an Antigravity choice row lists (`effort=exact-id` cells), lowest first; undefined for an exact ID. */
 export function antigravityRowEfforts(cells: Readonly<Record<string, unknown>>): Readonly<Record<string, string>> | undefined {
@@ -257,7 +257,7 @@ export interface ProfileView {
   readonly dirty: boolean;
   readonly instructions: { readonly kind: "inline-saved"; readonly bytes: number } | { readonly kind: "inline-draft"; readonly bytes: number } | { readonly kind: "file"; readonly path: string } | { readonly kind: "none" };
   readonly model: { readonly value?: string; readonly source: ValueSource; readonly choice?: string };
-  /** Present when the profile runs in the official Antigravity CLI. */
+  /** Present for an earlier Antigravity-only profile (`model: "@antigravity-cli"`). */
   readonly antigravity?: { readonly model?: string; readonly mode: string; readonly choices?: readonly string[]; readonly default?: string };
   /** Present when the profile is a role choosing among its own listed model choices (`model: "@choices"`). */
   readonly role?: { readonly choices: readonly string[]; readonly default?: string; readonly shared: boolean; readonly mode: string };
@@ -366,9 +366,8 @@ export function profileView(row: SettingsV2RowEdit, index: number, stored: reado
 }
 
 /**
- * Model choice names referenced by profiles, the shared model or an
- * An Antigravity CLI profile without its own
- * list or pin uses every Antigravity CLI choice.
+ * Model choice names referenced by profiles or the shared model. An earlier
+ * Antigravity-only profile without its own list or pin uses every Antigravity choice.
  */
 export function choiceUsage(profiles: readonly ProfileView[], shared: SharedDefaults, choices: readonly Readonly<Record<string, unknown>>[] = []): ReadonlyMap<string, readonly string[]> {
   const used = new Map<string, string[]>();
@@ -531,14 +530,12 @@ type Cells = Record<string, SettingsV2Scalar | null>;
 export interface ProfileAside {
   /** Native turns' tools, blocks, MCP servers and turn limit (and a native-only effort) while no native model may run. */
   native?: Cells;
-  /** The Antigravity mode (null: Auto) while no Antigravity CLI turn may run. */
+  /** The Antigravity mode (null: Auto) while no Antigravity turn may run. */
   mode?: Cells;
-  /** A legacy Antigravity CLI profile's pin, subset and default while it is something else. */
+  /** An earlier Antigravity-only profile's pin, subset and default while it is something else. */
   cli?: Cells;
   /** A role's list and default while it is something else. */
   role?: Cells;
-  /** The explicit subset kept while "All approved" is chosen. */
-  lastSubset?: readonly string[];
 }
 /** Set-asides of one draft by profile; a new profile's entry also names the row it was written for. */
 export type ProfileAsides = Readonly<Record<string, ProfileAside & { readonly row?: string }>>;
@@ -596,7 +593,7 @@ export const SLOT_KEYS: Readonly<Record<ProfileSlot, readonly string[]>> = {
   cli: ["antigravityModel", "antigravityChoices", "antigravityDefault"], role: ["modelChoices", "defaultModel"],
 };
 const SLOTS = Object.keys(SLOT_KEYS) as ProfileSlot[];
-/** Which of a profile's sources are in use: native turns, external turns (mode), a legacy Antigravity CLI profile, a role. */
+/** Which of a profile's sources are in use: native turns, external turns (mode), an earlier Antigravity-only profile, a role. */
 export type ProfileActivity = Readonly<Record<ProfileSlot, boolean>> & { readonly consent: boolean };
 /**
  * What `cells` (merged: saved plus draft) put in use. A role's sources come from the choices it lists; when those
@@ -621,20 +618,22 @@ const isAgyEffort = (effort: unknown) => (ANTIGRAVITY_EFFORTS as readonly unknow
  * - a source that stops being used has its latest settings set aside, "shared" and Auto included, and cleared;
  * - a source that comes into use gets them back unless the change itself sets them, and the set-aside is used up;
  * - a source in use before and after keeps what it has, and nothing of it stays aside;
- * - sharing consent is cleared whenever a role's external turns stop or start, and is never set aside.
- * A native effort Antigravity CLI can't take is set aside with native settings on the way into Antigravity CLI, and
+ * - sharing with Google is cleared whenever a role's external turns stop or start, and is never set aside; only `grant`
+ *   (the operator deliberately ticking an Antigravity model into this role) sets it, and only while external turns remain.
+ *   An earlier Antigravity-only profile has no flag to keep: becoming a role leaves it unset until confirmed.
+ * A native effort Antigravity can't take is set aside with native settings on the way into an Antigravity-only profile, and
  * comes back only if no effort was chosen meanwhile. `change` holds cells to set (null clears); the result adds what
  * the rule clears or restores.
  */
 export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside: ProfileAside, change: Readonly<Cells>,
-  sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false): { readonly cells: Cells; readonly aside: ProfileAside } {
+  sourceOf: (name: string) => "native" | "agy" | undefined, unknown = false, grant = false): { readonly cells: Cells; readonly aside: ProfileAside } {
   const before = profileActivity(cells, sourceOf, unknown);
   const apply = (patch: Readonly<Cells>) => {
     const merged: Record<string, unknown> = { ...cells };
     for (const [key, value] of Object.entries(patch)) { if (value === null) delete merged[key]; else merged[key] = value; }
     return merged;
   };
-  // A role's or Antigravity CLI profile's own models coming back decide which other sources are in use, so they go first.
+  // A role's or Antigravity-only profile's own models coming back decide which other sources are in use, so they go first.
   const shaped: Cells = { ...change };
   const first = profileActivity(apply(change), sourceOf, unknown);
   for (const slot of ["role", "cli"] as const) if (!before[slot] && first[slot]) for (const [key, keptValue] of Object.entries(aside[slot] ?? {})) if (shaped[key] === undefined) shaped[key] = keptValue;
@@ -660,6 +659,55 @@ export function sourceTransition(cells: Readonly<Record<string, unknown>>, aside
       }
     } else if (after[slot]) delete next[slot];
   }
-  if (!(before.consent && after.consent) && (cells.shareWithAntigravity !== undefined || change.shareWithAntigravity !== undefined)) out.shareWithAntigravity = null;
+  if (grant && after.consent && !unknown) out.shareWithAntigravity = true;
+  else if (!(before.consent && after.consent) && (cells.shareWithAntigravity !== undefined || change.shareWithAntigravity !== undefined)) out.shareWithAntigravity = null;
   return { cells: out, aside: next };
+}
+
+/** How a profile names its model: inherited, one saved choice, a specific model, an earlier Antigravity-only profile, or a role's list. */
+export type ModelForm = "inherit" | "choice" | "direct" | "legacy" | "role";
+export const modelFormOf = (model: unknown): ModelForm => typeof model !== "string" ? "inherit" : model === ANTIGRAVITY_ROUTE ? "legacy"
+  : model === CHOICES_ROUTE ? "role" : model.includes(":") ? "direct" : "choice";
+
+/**
+ * What ticking or unticking one model choice in a profile's list writes. `next` is the list it leaves ticked (names in
+ * tick order). The form changes only as far as the new list needs:
+ * - an earlier Antigravity-only profile keeps its own format while it lists only Antigravity models;
+ * - on an agent that can limit a profile to its models (`limits`), anything ticked is a role (`@choices`) listing
+ *   exactly `next`, even one native model: the plain `model: name` form is only a default the agent may override per
+ *   call with any native choice, so it is never written for a deliberate selection;
+ * - an agent from before roles saves one native model in the plain form, which stays a default it may override.
+ * The default stays while listed; a model that was the implicit default is kept explicitly once there are several.
+ * `grant` marks a deliberate opt-in to Google handling the role's work: an Antigravity model ticked now. Turning an
+ * earlier Antigravity-only profile into a role by ticking a native model grants nothing by itself: handoffs between
+ * native and Antigravity turns are new, so the operator confirms them separately. Returns undefined for an empty list.
+ */
+export function selectionChange(input: {
+  readonly cells: Readonly<Record<string, unknown>>;
+  readonly next: readonly string[];
+  readonly tickedAgy: boolean;
+  readonly sourceOf: (name: string) => "native" | "agy" | undefined;
+  /** The model it runs when none is named, before this change: its default among the ticked choices. */
+  readonly previousDefault: string | undefined;
+  /** The agent negotiated roles: a profile can be limited to exactly its ticked models. */
+  readonly limits: boolean;
+}): { readonly kind: "cells" | "shift"; readonly cells: Cells; readonly grant: boolean } | undefined {
+  const { cells, next, sourceOf, previousDefault } = input;
+  if (next.length === 0) return undefined;
+  const form = modelFormOf(cells.model);
+  const agy = next.filter((name) => sourceOf(name) === "agy");
+  const native = next.filter((name) => sourceOf(name) === "native");
+  if (form === "legacy" && agy.length === next.length) {
+    const own = typeof cells.antigravityDefault === "string" ? cells.antigravityDefault : undefined;
+    const keep = own !== undefined ? next.includes(own) ? own : null : next.length > 1 && previousDefault !== undefined && next.includes(previousDefault) ? previousDefault : null;
+    return { kind: "cells", cells: { antigravityModel: null, antigravityChoices: [...next], antigravityDefault: keep }, grant: false };
+  }
+  if (!input.limits) {
+    if (next.length !== 1 || native.length !== 1) return undefined;
+    return { kind: "shift", cells: { model: next[0]!, modelChoices: null, defaultModel: null }, grant: false };
+  }
+  const explicit = form === "role" && typeof cells.defaultModel === "string" ? cells.defaultModel : undefined;
+  const defaultModel = explicit !== undefined && next.includes(explicit) ? explicit
+    : next.length > 1 && previousDefault !== undefined && next.includes(previousDefault) ? previousDefault : null;
+  return { kind: "shift", cells: { model: CHOICES_ROUTE, modelChoices: [...next], defaultModel }, grant: agy.length > 0 && input.tickedAgy };
 }

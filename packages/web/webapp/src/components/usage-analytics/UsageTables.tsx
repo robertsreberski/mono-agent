@@ -134,7 +134,7 @@ export function ModelBucketTable({ bucket, zone }: {
             <tr key={i}>
               <th scope="row">
                 {model.provider === "antigravity-cli" && model.model ? model.model.slice("antigravity-cli:".length) : model.model ?? "Unknown model"}
-                <small>{model.provider === "antigravity-cli" ? "Antigravity CLI" : model.provider ?? "Unknown provider"}</small>
+                <small>{model.provider === "antigravity-cli" ? "Antigravity" : model.provider ?? "Unknown provider"}</small>
               </th>
               {(["input", "output", "cacheRead", "cacheWrite"] as const).map(key => (
                 <td key={key}>

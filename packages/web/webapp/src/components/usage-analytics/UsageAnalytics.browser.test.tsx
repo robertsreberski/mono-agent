@@ -186,7 +186,7 @@ describe("usage analytics", () => {
     await userEvent.click(screen.getByRole("button", { name: "Tokens" }));
     expect(screen.getByRole("img", { name: /Reported tokens by model/ })).toBeVisible();
   });
-  it("lists Antigravity CLI usage in the same model breakdown, labeled by runner and pinned model", async () => {
+  it("lists Antigravity usage in the same model breakdown, labeled by runner and pinned model", async () => {
     await commands.prepareUsageAnalyticsScreenshots(); await page.viewport(1440, 1700);
     const fixture = usageAnalyticsFixture();
     const row = { provider: "antigravity-cli", model: "antigravity-cli:example-model-1", tokens: { input: 600, output: 300, cacheRead: 400, cacheWrite: 0 }, costUsd: 0.0021 };
@@ -194,7 +194,7 @@ describe("usage analytics", () => {
     render(<UsageAnalyticsView {...actions} agentLabel="Fictional sample agent · synthetic data" range="24h" data={data} history={null} />);
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Inspect bucket" }), "12");
     const table = screen.getByRole("table", { name: /Model breakdown/ });
-    const antigravity = within(table).getByText("Antigravity CLI").closest("tr")!;
+    const antigravity = within(table).getByText("Antigravity", { exact: true }).closest("tr")!;
     expect(antigravity).toHaveTextContent("example-model-1");
     expect(antigravity).not.toHaveTextContent("antigravity-cli:");
     if (shots) { table.scrollIntoView({ block: "center" }); await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
