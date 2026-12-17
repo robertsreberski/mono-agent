@@ -430,15 +430,27 @@ export function getPiBuiltinTools(allowedTools: any, {
   };
   // Host-only, request-current observation capability; no raw environment or
   // executable parameters are exposed through Agent/AgentManage schemas.
+  const childPolicy = sandboxPolicy ?? subagentContext?.sandboxPolicy;
+  const childSandbox = () => {
+    const runtime = requireToolContext(ctx);
+    const policy = resolveSandboxPolicy(runtime, childPolicy);
+    return {
+      sandboxPolicy: policy,
+      sandboxEngine: sandboxEngine ?? subagentContext?.sandboxEngine ?? runtime.sandboxEngine,
+      // An off policy cannot enforce hard roots. Never normalize that conflict away.
+      unavailable: policy ? (runtime.sandbox ?? passthroughSandbox) === passthroughSandbox
+        : Boolean(runtime.sandboxPolicy?.protectedRoots?.length || childPolicy?.protectedRoots?.length),
+    };
+  };
   const recoveryAccess = {
-    permitsInstructionFile: (path: string) => isPathAllowed(path, undefined, { ctx, sandboxPolicy }),
+    permitsInstructionFile: (path: string) => isPathAllowed(path, undefined, { ctx, sandboxPolicy: childPolicy }),
     // Never pass the candidate as its own file-authority root.
-    permitsChildFolder: (folder: string) => isWorkdirAllowed(folder, { ctx, sandboxPolicy }) && isPathAllowed(folder, undefined, { ctx, sandboxPolicy })
-      && isWritablePathAllowed(folder, undefined, { ctx, sandboxPolicy }),
+    permitsChildFolder: (folder: string) => isWorkdirAllowed(folder, { ctx, sandboxPolicy: childPolicy }) && isPathAllowed(folder, undefined, { ctx, sandboxPolicy: childPolicy })
+      && isWritablePathAllowed(folder, undefined, { ctx, sandboxPolicy: childPolicy }),
     workspace: (requireToolContext(ctx)).workspace ?? (requireToolContext(ctx)).repoRoot,
     readableRoots: (requireToolContext(ctx)).additionalReadRoots ?? [],
-    sandboxPolicy: resolveSandboxPolicy(requireToolContext(ctx), sandboxPolicy),
-    sandboxEngine: sandboxEngine ?? (requireToolContext(ctx)).sandboxEngine,
+    ...childSandbox(),
+    currentSandbox: childSandbox,
     runProbe: async (prepared: any, timeoutMs: any) => {
       if (prepared?.sandboxed !== true) throw new Error("Readonly observation sandbox is unavailable.");
       const handle = startPreparedProcess({ ...prepared, args: [...prepared.args] }, {

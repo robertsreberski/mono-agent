@@ -611,6 +611,8 @@ export type RuntimeSubagentInstances = {
 };
 
 export type RuntimeSubagentsOptions = {
+  /** Check file-backed CLI instructions before copying them into a new persistent row. */
+  checkAntigravityStart?: (input: { name: string; folder?: string; access?: unknown }) => Promise<void>;
   /** App-owned validation at admission and again just before delivery. */
   pinChoice?: (input: { name: string; selected: import("@mono-agent/contracts").SubagentChoiceRoute; prior?: import("@mono-agent/contracts").SubagentChoicePin;
     cwd?: string; workdir?: string; access?: unknown }) => Promise<import("@mono-agent/contracts").SubagentChoicePin>;

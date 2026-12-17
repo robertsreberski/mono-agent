@@ -1,6 +1,8 @@
 import { ANTIGRAVITY_EFFORT_ORDER, antigravityChoiceEfforts, antigravityChoiceModel, antigravityModelVariant, antigravityVariantId } from "./antigravity.js";
 
-/** A role's closed, ordered approval set. No provider or MCP credentials. */
+import { SUBAGENT_AGENT_DEFAULT } from "./subagent-presentation.js";
+
+/** A role's closed, ordered approval set, with a bound native default if selected. No provider or MCP credentials. */
 export interface SubagentChoicePolicy {
   readonly choices: readonly (
     | { readonly name: string; readonly source: "native"; readonly model: { readonly provider: string; readonly model: string; readonly reference: string }; readonly context1M?: boolean }
@@ -20,6 +22,11 @@ export interface SubagentChoiceRoute {
   readonly effort?: string;
 }
 
+/** Re-derive an admitted route; the configured default is selected by omission, not by accepting its marker as input. */
+export function subagentChoiceInputForRoute(route: SubagentChoiceRoute): { model: string | undefined; effort: string | undefined } {
+  return { model: route.alias === SUBAGENT_AGENT_DEFAULT ? undefined : route.alias, effort: route.effort };
+}
+
 /** Resolve against the original grant, then require exactly the same named
  * target under today's policy. A model change resets effort; omission on a
  * continuation is not permission to retarget an unavailable route. */
@@ -29,6 +36,7 @@ export function resolveSubagentChoice(policy: SubagentChoicePolicy, input: {
   readonly model?: string | undefined;
   readonly effort?: string | undefined;
 } = {}): SubagentChoiceRoute {
+  if (input.model === SUBAGENT_AGENT_DEFAULT) throw new Error("Omit model to use the role default on a new start; the agent default is not an alias.");
   const active = input.active;
   const alias = input.model ?? active?.alias ?? policy.defaultModel;
   let choice = policy.choices.find((entry) => entry.name === alias);
@@ -65,7 +73,7 @@ export function resolveSubagentChoice(policy: SubagentChoicePolicy, input: {
     // Crossing authorizes disclosure from the prior route as well as dispatch
     // to the next one. A removed or remapped prior alias cannot export context.
     if (active && active.source !== selected.source) {
-      const prior = resolveSubagentChoice(policy, { current, model: active.alias, effort: active.effort });
+      const prior = resolveSubagentChoice(policy, { current, ...subagentChoiceInputForRoute(active) });
       if (prior.source !== active.source || prior.alias !== active.alias || prior.target !== active.target || prior.effort !== active.effort) {
         throw new Error("The active route changed; close the instance and start another.");
       }

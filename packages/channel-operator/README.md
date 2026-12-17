@@ -518,7 +518,11 @@ that trusted negotiation; Review binds the policy and its authorization for all
 current and future named Approved models. Adding the first Antigravity approval
 for an all-model role also discloses sharing with Google and rechecks instruction
 file trust. Earlier readers cannot change or activate opaque roles or undo their
-policy changes.
+policy changes. The additional `X-Mono-Agent-Settings-Subagent-Agent-Default: 1`
+negotiation depends on all-model access and echoes `subagentAgentDefault: true`
+in Delegation. It admits the `"@agent-default"` profile default only with
+`"@choices"` and `"@all"`. Readers without it cannot change the opaque grant
+or silently retarget its agent default.
 
 ### Start here
 
@@ -659,6 +663,8 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER
+SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE
 SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER
 SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
@@ -795,6 +801,7 @@ settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
 settingsV2HelpersNegotiated
 settingsV2Rows
+settingsV2SubagentAgentDefaultNegotiated
 settingsV2SubagentAllModelsNegotiated
 settingsV2WatchdogView
 settingsV2WebBackendLabel
@@ -902,6 +909,8 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
+SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER
+SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE
 SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER
 SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
@@ -1016,6 +1025,7 @@ settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
 settingsV2HelpersNegotiated
 settingsV2Rows
+settingsV2SubagentAgentDefaultNegotiated
 settingsV2SubagentAllModelsNegotiated
 settingsV2WatchdogView
 settingsV2WebBackendLabel

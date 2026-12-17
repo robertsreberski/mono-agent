@@ -12,9 +12,14 @@ import { generateEngineTurnResponse } from "@mono-agent/turn/ai";
 import { createMonoRuntime } from "@mono-agent/turn/host";
 import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
-import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
+import type { SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
+import { createToolContext } from "@mono-agent/turn/tools";
+import { createSandboxPolicy, protectSandboxRoots, mergeSandboxPolicies, srtSettingsForPolicy } from "@mono-agent/turn/host/sandbox";
 
-import { buildSubagentsOptions } from "../composition/configured-subagents.js";
+import { acquireAgentRootOwnership, releaseAgentRootOwnershipWhenIdle } from "../durable-state/agent-root-coordinator.js";
+import { failedProcessJobsRootRegistryProtection, registerProcessJobsRoot } from "../process-jobs/process-jobs-root-registry.js";
+import { resolveProcessJobsProtectionPosture } from "../process-jobs/process-jobs-protection.js";
+import { antigravityHostPrivateRoots, buildSubagentsOptions } from "../composition/configured-subagents.js";
 import { AntigravityAcp } from "../subagents/antigravity-acp.js";
 import { antigravityBindingPath, discoverAntigravityModels, runAntigravityCli } from "../subagents/antigravity-cli.js";
 import { createSubagentInstanceRegistry } from "../subagents/subagent-instances.js";
@@ -25,6 +30,8 @@ import { inspectProcessJobState } from "../process-jobs/state-inspection.js";
 import { openProcessJobStore } from "../process-jobs/process-jobs-store.js";
 
 const toolsEntry = pathToFileURL(createRequire(import.meta.url).resolve("@mono-agent/turn/tools"));
+const { monoSandboxImpl } = await import(new URL("../host/sandbox/implementation.js", toolsEntry).href);
+const { getPiBuiltinTools } = await import(new URL("./pi-tools.js", toolsEntry).href) as typeof import("../../../turn/dist/tools/pi-tools.js");
 const { createAgentTool } = await import(new URL("./delegation/agent-tool.js", toolsEntry).href) as typeof import("../../../turn/dist/tools/delegation/agent-tool.js");
 const { createAgentManageTool } = await import(new URL("./delegation/agent-manage-tool.js", toolsEntry).href) as typeof import("../../../turn/dist/tools/delegation/agent-manage-tool.js");
 
@@ -79,12 +86,12 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
   const instances = await registry.open(origin.conversationId);
   const events: any[] = [];
   const artifacts: string[] = [];
-  const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work, permitsInstructionFile = (file: string) => file.startsWith(`${work}/`),
+  const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work || folder.startsWith(`${work}/`), permitsInstructionFile = (file: string) => file.startsWith(`${work}/`),
     backgroundSubagentController = service.internalController(origin as never, 0)) => {
     const opts = { ...subagents, instances: gated, backgroundSubagentController };
     const context = { cwd: work, model: config.runtime.model, effort: "medium", onEvent: (event: any) => events.push(event),
       persistArtifact: ({ buffer }: { buffer: Buffer }) => { artifacts.push(buffer.toString()); return null; },
-      recoveryAccess: { permitsChildFolder, permitsInstructionFile, workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
+      recoveryAccess: { permitsChildFolder, permitsInstructionFile, workspace: work, readableRoots: [] } };
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
   };
   const rpc = async (call: number) => (await readFile(resolve(bin, `rpc-${call}.jsonl`), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -96,6 +103,15 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     for (const name of await readdir(bin)) if (name.startsWith("stdin-") || name.startsWith("rpc-")) await rm(resolve(bin, name), { force: true }); };
   return { root, work, bin, agy, config, json, env, settings, rpc, service, store, wake, surfaceUpdate, artifacts, registry, instances, events, tools, calls, starts, received, scenario, retired, rebuild: (next: Record<string, unknown>) =>
     (buildSubagentsOptions(resolveJsonMonoAgentConfig({ cwd: root, json: { ...json, subagents: { ...json.subagents, ...next } } as never }), { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> }).subagents };
+}
+
+// Use the runtime-facing permission callbacks, not a second approximation of path policy.
+function parentTools(f: Awaited<ReturnType<typeof setup>>, subagents: Record<string, unknown>,
+  policy?: SandboxPolicy, engine?: SandboxEngine, request?: SandboxPolicy) {
+  const ctx = createToolContext({ workspace: f.work, sandbox: monoSandboxImpl, sandboxPolicy: policy, sandboxEngine: engine });
+  const offered = getPiBuiltinTools(["Agent", "AgentManage"], { ctx, sandboxPolicy: request, cwd: f.work,
+    subagentContext: { cwd: f.work, model: f.config.runtime.model, sandboxPolicy: request }, subagents: { ...subagents, instances: f.instances } });
+  return { agent: offered.find((tool) => tool.name === "Agent"), manage: offered.find((tool) => tool.name === "AgentManage"), ctx };
 }
 
 const delivered = async (service: ProcessJobsServiceHandle, id: string) => {
@@ -277,9 +293,14 @@ describe("Antigravity CLI subagents through the real host", () => {
     const ok = await agent.execute("w-ok", { name: "builder", prompt: "Go.", workdir: inside });
     expect(ok.details.subagent.status).toBe("ok");
     expect((await f.calls()).map((call) => call.cwd)).toHaveLength(1);
-    // Private state inside or around the folder refuses it, with or without a sandbox.
+    // The workspace remains eligible. Direct state targets do not.
     const state = resolve(f.work, ".mono-agent"); await mkdir(resolve(state, "sessions"), { recursive: true });
-    for (const workdir of [f.work, state, resolve(state, "sessions")]) {
+    for (const params of [{ workdir: f.work }, {}]) {
+      const ok = await agent.execute("workspace", { name: "builder", prompt: "Go.", ...params });
+      expect(ok.details.subagent.status).toBe("ok");
+    }
+    expect((await f.starts()).slice(-2).map((call) => call.cwd)).toEqual([f.work, f.work]);
+    for (const workdir of [state, resolve(state, "sessions")]) {
       const refused = await agent.execute(`p-${workdir}`, { name: "builder", prompt: "Go.", workdir });
       expect(refused.content[0].text).toContain("overlaps this agent's private state");
     }
@@ -288,16 +309,17 @@ describe("Antigravity CLI subagents through the real host", () => {
       context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(f.root, "artifacts") },
       subagents: { enabled: true, antigravity: { command: f.agy, roots: [f.work] }, definitions: [profile] } } as never }),
     { runtime: {} as never, baseModel: f.config.runtime.model, env: f.env, privateRoots: async () => [resolve(inside, "jobs-state")] }) as { subagents: Record<string, unknown> };
-    for (const workdir of [inside, resolve(inside, "jobs-state")]) {
+    expect((await f.tools(withSessions.subagents).agent.execute("parent", { name: "builder", prompt: "Go.", workdir: inside })).details.subagent.status).toBe("ok");
+    for (const workdir of [sessions, resolve(inside, "jobs-state")]) {
       await mkdir(workdir, { recursive: true });
       const refused = await f.tools(withSessions.subagents).agent.execute(`s-${workdir}`, { name: "builder", prompt: "Go.", workdir });
       expect(refused.content[0].text).toContain("overlaps this agent's private state");
     }
-    expect((await f.starts())).toHaveLength(1);
+    expect(await f.starts()).toHaveLength(4);
     await expect(agent.execute("w-native", { name: "native", prompt: "Go.", workdir: inside })).rejects.toThrow(/only applies to an Antigravity CLI profile/u);
   });
 
-  it("refuses the tool-history folder beside custom artifacts and a split workspace's .env, before the CLI starts", async () => {
+  it("refuses direct tool-history access but admits an authorized workspace containing .env", async () => {
     const f = await setup();
     // Custom artifacts: their history sibling is private, and nothing else private overlaps it.
     const state = resolve(f.root, "fictional-state");
@@ -307,7 +329,7 @@ describe("Antigravity CLI subagents through the real host", () => {
       context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(state, "artifacts") },
       subagents: { enabled: true, antigravity: { command: f.agy, roots: [f.work, state] }, definitions: [profile] } } as never }),
     { runtime: {} as never, baseModel: f.config.runtime.model, env: f.env }) as { subagents: Record<string, unknown> }).subagents;
-    const { agent } = f.tools(custom);
+    const { agent } = f.tools(custom, f.instances, (folder) => folder.startsWith(`${state}/`));
     for (const workdir of [resolve(state, "history"), history]) {
       const refused = await agent.execute(`h-${workdir}`, { name: "builder", prompt: "Go.", workdir });
       expect(refused.content[0].text).toContain("overlaps this agent's private state");
@@ -315,18 +337,154 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(await f.starts()).toHaveLength(0);
     expect((await agent.execute("h-clean", { name: "builder", prompt: "Go.", workdir: clean })).details.subagent.status).toBe("ok");
     expect(await f.starts()).toHaveLength(1);
-    // A workspace apart from the agent folder: its existing .env refuses any folder containing it, by any spelling.
+    // Both the alias and its target must be authorized.
     await writeFile(resolve(f.work, ".env"), "FICTIONAL_TOKEN=not-a-secret\n");
     const alias = resolve(f.root, "work-alias"); await symlink(f.work, alias);
     const project = resolve(f.work, "project"); await mkdir(project);
-    const split = f.tools(f.rebuild({ antigravity: { command: f.agy, roots: [f.work, alias] } })).agent;
+    const split = f.tools(f.rebuild({ antigravity: { command: f.agy, roots: [f.work, alias] } }), f.instances, (folder) => folder === alias || folder.startsWith(f.work)).agent;
     for (const workdir of [f.work, alias]) {
-      const refused = await split.execute(`e-${workdir}`, { name: "builder", prompt: "Go.", workdir });
-      expect(refused.content[0].text).toContain("overlaps this agent's private state");
+      const admitted = await split.execute(`e-${workdir}`, { name: "builder", prompt: "Go.", workdir });
+      expect(admitted.details.subagent.status).toBe("ok");
     }
-    expect(await f.starts()).toHaveLength(1);
+    expect((await f.starts()).slice(-2).map((call) => call.cwd)).toEqual([f.work, f.work]);
     expect((await split.execute("e-clean", { name: "builder", prompt: "Go.", workdir: project })).details.subagent.status).toBe("ok");
+    expect(await f.starts()).toHaveLength(4);
+  });
+
+  it("uses the effective native read/write and denyWrite gates, not the policy base or CLI mode", async () => {
+    const f = await setup();
+    const restricted = resolve(f.work, "restricted"); await mkdir(restricted);
+    const link = resolve(f.work, "alias"); await symlink(restricted, link);
+    const defs = f.rebuild({ definitions: [{ ...profile, antigravityMode: "read-only" }] });
+    const engine = { id: "srt", isAvailable: vi.fn(async () => true), prepareCommand: vi.fn() };
+    const policy = createSandboxPolicy({ root: f.work, readableRoots: [f.root] });
+    for (const [current, workdir, expected] of [
+      [{ ...policy, writableRoots: [restricted] }, f.work, "read and write"],
+      [{ ...policy, tempRoot: restricted, writableRoots: [] }, restricted, "read and write"],
+      [{ ...policy, readableRoots: [restricted] }, f.work, "read and write"],
+      [{ ...policy, denyWrite: ["restricted"] }, link, "read and write"],
+      [{ ...policy, denyWrite: ["alias"] }, link, "read and write"],
+      [protectSandboxRoots(policy, [restricted]), link, "private state"],
+      [protectSandboxRoots({ ...policy, mode: "off" }, [restricted]), f.work, "unavailable"],
+    ] as const) {
+      const { agent } = parentTools(f, defs, current, engine);
+      const result = await agent.execute("deny", { name: "builder", prompt: "Check.", workdir });
+      expect(result.content[0].text).toContain(expected);
+      expect(result.content[0].text).not.toContain(f.root);
+    }
+    expect(engine.isAvailable).not.toHaveBeenCalled();
+    expect(await f.starts()).toEqual([]);
+  });
+
+  it("rechecks the original folder alias after preparation and the private targets before delivery", async () => {
+    const f = await setup();
+    const alias = resolve(f.work, "link"), other = resolve(f.work, "other");
+    await mkdir(other); await symlink(other, alias);
+    const engine: SandboxEngine = { id: "srt", isAvailable: async () => true, prepareCommand: async (spec) => {
+      await rm(alias); await symlink(f.work, alias);
+      return { ...spec, args: spec.args!, cwd: spec.cwd!, sandboxed: true };
+    } };
+    const policy = createSandboxPolicy({ root: f.work, readableRoots: [f.root] });
+    const { agent } = parentTools(f, f.rebuild({}), policy, engine);
+    expect((await agent.execute("drift", { name: "builder", prompt: "Check.", workdir: alias })).details.subagent.status).toBe("failed");
+    expect(await f.starts()).toEqual([]);
+    const opts = buildSubagentsOptions(f.config, { runtime: {} as never, baseModel: f.config.runtime.model, env: f.env,
+      privateRoots: async () => (await f.starts()).length ? [f.work] : [] }) as { subagents: Record<string, unknown> };
+    const original = parentTools(f, opts.subagents);
+    expect((await original.agent.execute("late", { name: "builder", prompt: "Check." })).details.subagent.status).toBe("failed");
+    expect(await f.starts()).toHaveLength(1);
+    expect(await f.received(1)).toBe("");
+  });
+
+  it("passes merged protections to the exact engine on start and resume; drift never releases an unwrapped task", async () => {
+    const f = await setup();
+    const nested = resolve(f.work, ".mono-agent", "jobs"); await mkdir(nested, { recursive: true });
+    const base = protectSandboxRoots(createSandboxPolicy({ root: f.work, readableRoots: [f.root] }), [nested]);
+    const request = protectSandboxRoots({ ...createSandboxPolicy({ root: f.work, readableRoots: [f.root] }), denyWrite: ["extra"] }, [resolve(f.work, "other")]);
+    const merged = mergeSandboxPolicies(base, request);
+    const seen: SandboxPolicy[] = [];
+    let wrapped = true;
+    // Recording seam only. OS isolation is checked in the opt-in SRT smoke.
+    const engine: SandboxEngine = { id: "srt", isAvailable: async () => true, prepareCommand: async (spec, policy) => {
+      seen.push(policy);
+      return { ...spec, args: spec.args!, cwd: spec.cwd!, sandboxed: wrapped };
+    } };
+    const defs = f.rebuild({});
+    const { agent, manage, ctx } = parentTools(f, defs, base, engine, request);
+    const id = "policy-bound";
+    expect((await agent.execute("start", { name: "builder", persist: true, id, prompt: "Check." })).details.subagent.status).toBe("ok");
+    expect((await manage.execute("next", { id, message: "Continue." })).details.subagent.status).toBe("ok");
+    expect(seen).toEqual([merged, merged]);
+    const { filesystem } = srtSettingsForPolicy(seen[0]!);
+    expect(filesystem.allowWrite).toContain(f.work);
+    expect(filesystem.denyRead).toContain(nested);
+    expect(filesystem.denyWrite).toContain(nested);
+    expect(filesystem.denyRead).not.toContain(resolve(f.work, ".mono-agent"));
+    wrapped = false;
+    expect((await agent.execute("unwrapped", { name: "builder", prompt: "Check." })).details.subagent.status).toBe("failed");
+    ctx.sandboxPolicy = protectSandboxRoots(base, [resolve(f.work, "new")]);
+    expect((await agent.execute("changed", { name: "builder", prompt: "Check." })).content[0].text).toContain("unavailable or changed");
+    expect(seen).toHaveLength(3);
     expect(await f.starts()).toHaveLength(2);
+    const missing = parentTools(f, defs, base);
+    expect((await missing.agent.execute("no-engine", { name: "builder", prompt: "Check." })).content[0].text).toContain("engine is unavailable");
+  });
+
+  it("requires effective job coverage and current attestation even when an unsafe host was approved", async () => {
+    const f = await setup({ json: { sandbox: { mode: "off" } } });
+    const ownership = await acquireAgentRootOwnership(f.work, { homeDir: f.root });
+    try {
+      const registerJobRoot = (name: string) => registerProcessJobsRoot({ agentRoot: f.work, workspace: f.work,
+        stateDir: resolve(f.work, name), coordinator: ownership.coordinator });
+      const { snapshot } = await registerJobRoot("retained");
+      const rootsFor = (unsafeAllowUnprotectedState: boolean) => antigravityHostPrivateRoots(f.config, snapshot,
+        resolveProcessJobsProtectionPosture({ coreConfig: f.config, registry: snapshot, settings: { enabled: false, unsafeAllowUnprotectedState } }));
+      const protectedOnly = rootsFor(false), trusted = rootsFor(true);
+      const failed = failedProcessJobsRootRegistryProtection(f.work);
+      const unverified = resolveProcessJobsProtectionPosture({ coreConfig: f.config, registry: failed,
+        settings: { enabled: true, unsafeAllowUnprotectedState: true } });
+      await expect(antigravityHostPrivateRoots(f.config, failed, unverified)()).rejects.toThrow();
+      const policy = createSandboxPolicy({ root: f.work });
+      await expect(protectedOnly()).rejects.toThrow(/not protected/);
+      await expect(protectedOnly(protectSandboxRoots(policy, [resolve(f.work, ".mono-agent")]))).rejects.toThrow(/not protected/);
+      await expect(protectedOnly(protectSandboxRoots(policy, snapshot.protectedRoots))).resolves.toContain(resolve(f.work, "retained"));
+      await expect(trusted()).resolves.toContain(resolve(f.work, "retained"));
+      await registerJobRoot("later");
+      await expect(trusted()).rejects.toThrow();
+      await expect(protectedOnly(protectSandboxRoots(policy, snapshot.protectedRoots))).rejects.toThrow();
+    } finally { await releaseAgentRootOwnershipWhenIdle(ownership); }
+  });
+
+  it("never admits an account ancestor, a private alias, or an outside spelling pointing back into an operator root", async () => {
+    const f = await setup();
+    const state = resolve(f.work, ".mono-agent"); await mkdir(state);
+    const inbound = resolve(f.root, "incoming"); await symlink(f.work, inbound);
+    const alias = resolve(f.work, "state-link"); await symlink(state, alias);
+    const { agent } = parentTools(f, f.rebuild({}));
+    for (const workdir of [alias, inbound]) expect((await agent.execute("deny", { name: "builder", prompt: "Check.", workdir })).details.subagent.status).toBe("failed");
+    const wide = parentTools(f, f.rebuild({ antigravity: { command: f.agy, roots: [f.root] } }));
+    for (const workdir of [f.root, resolve(f.root, ".gemini")]) {
+      expect((await wide.agent.execute("deny", { name: "builder", prompt: "Check.", workdir })).content[0].text).toContain("Antigravity CLI private state");
+    }
+    expect(await f.starts()).toEqual([]);
+  });
+
+  it("bounds legacy instruction files and denies direct credential transfer from an eligible workspace", async () => {
+    const f = await setup();
+    const file = resolve(f.work, "role.md");
+    const build = (promptPath: string) => parentTools(f, f.rebuild({ definitions: [{ ...profile, prompt: undefined, promptPath }] })).agent;
+    for (const [path, text] of [[resolve(f.work, ".env"), "not instructions"], [file, "x".repeat(65537)]] as const) {
+      await writeFile(path, text);
+      expect((await build(path).execute("refuse", { name: "builder", prompt: "Check." })).details.subagent.status).toBe("failed");
+      await expect(build(path).execute("refuse", { name: "builder", prompt: "Check.", persist: true, id: "file-check" })).rejects.toThrow(/instruction file/);
+      expect(await f.instances.get("file-check")).toBeFalsy();
+    }
+    await writeFile(file, "Approved instructions.");
+    const changed = build(file);
+    await rename(file, `${file}.old`); await writeFile(file, "Approved instructions.");
+    expect((await changed.execute("refuse", { name: "builder", prompt: "Check." })).details.subagent.status).toBe("failed");
+    expect(await f.starts()).toEqual([]);
+    expect((await build(file).execute("allowed", { name: "builder", prompt: "Check." })).details.subagent.status).toBe("ok");
   });
 
   it("refuses a model a pinned profile doesn't offer and reports a missing CLI without running anything", async () => {
@@ -336,6 +494,31 @@ describe("Antigravity CLI subagents through the real host", () => {
     const missing = await agent.execute("e2", { name: "builder", prompt: "Go." });
     expect(missing.details.subagent.status).toBe("failed");
     expect(missing.content[0].text).toContain("was not found at subagents.antigravity.command");
+  });
+
+  it("accepts a large edit update after reads and continues the bound session without disclosing raw data", async () => {
+    const oldText = "synthetic-private-row,blue,42\n".repeat(12_000);
+    const newText = oldText.replaceAll("blue", "green");
+    const edit = { content: [{ type: "diff", path: "sample.csv", oldText, newText }],
+      rawInput: { TargetFile: "sample.csv", ReplacementContent: newText }, rawOutput: { text: newText } };
+    expect(Buffer.byteLength(JSON.stringify(edit))).toBeGreaterThan(256 * 1024);
+    const f = await setup({ scenario: [{ steps: [
+      { id: "read", kind: "read", finish: { rawOutput: oldText.slice(0, 60_000) } },
+      { id: "edit", kind: "edit", finish: edit },
+      { id: "late", kind: "edit", updates: [{ rawInput: { TargetFile: "hidden-map.md" }, rawOutput: "hidden-preview" }],
+        finish: { content: [...edit.content, { type: "diff", path: "fixtures/.env", annotations: { audience: ["assistant"] }, newText }] } },
+    ] }, {}] });
+    const { agent, manage } = f.tools();
+    const start = await agent.execute("large", { name: "builder", prompt: "Check the sample.", persist: true, id: "large" });
+    expect(start.content[0].text.slice(0, 500)).toContain("Fictional answer.");
+    expect(start.details.subagent).toMatchObject({ status: "ok", toolCalls: 3 });
+    const web = await operatorStream(f.events);
+    expect(web.filter((event) => event.arguments || event.content)).toEqual([expect.objectContaining({ arguments: "sample.csv" })]);
+    expect(JSON.stringify(web)).not.toMatch(/hidden-|synthetic-private|private-tool|\.env/u);
+    const next = await manage.execute("next", { id: "large", message: "Continue." });
+    expect(next.details.subagent.status).toBe("ok");
+    expect((await f.rpc(2))[1]).toMatchObject({ method: "session/resume", params: { sessionId: "conv-0001-fictional" } });
+    expect(JSON.stringify([start, next, f.events, f.artifacts, await f.instances.get("large")])).not.toMatch(/sample\.csv|hidden-|synthetic-private|private-tool/u);
   });
 
   it("treats malformed, oversized or resultless streams as failures with unknown continuity", async () => {
@@ -348,11 +531,55 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(none.content[0].text).toContain("ended without a result");
     await f.scenario({ raw: [JSON.stringify({ jsonrpc: "2.0", result: "x".repeat(300 * 1024) })] });
     const big = await agent.execute("m3", { name: "builder", prompt: "Go." });
-    expect(big.content[0].text.slice(0, 2000)).toContain("exceeded the limit");
+    // Above the old frame ceiling, but not a valid JSON-RPC response.
+    expect(big.content[0].text).toContain("output stream was malformed");
+    await f.scenario({ steps: [{ id: "private-overflow", kind: "edit", resultBytes: 16 * 1024 * 1024 }] });
+    const oversized = await agent.execute("too-big", { name: "builder", prompt: "Check." });
+    expect(oversized.details.subagent.status).toBe("failed");
+    expect(oversized.content[0].text).toMatch(/ACP frame exceeded.*maximum 16777216 bytes.*Work may be partial/u);
+    expect(JSON.stringify([oversized, f.events])).not.toMatch(/private-overflow|private-fixture|private-tool/u);
     await f.scenario({ stopReason: "refusal", response: "" });
     const waiting = await agent.execute("m4", { name: "builder", prompt: "Go." });
     expect(waiting.content[0].text).toContain("the ACP prompt did not finish normally");
   });
+
+  it("keeps display and instance limits independent of a 4 MiB answer, then fails a one-byte overflow with usage once", async () => {
+    const answerBytes = 4 * 1024 * 1024;
+    const f = await setup({ scenario: [{ answerBytes }, { answerBytes: answerBytes + 1 }] });
+    const { agent, manage } = f.tools();
+    const id = "answer-limits";
+    const first = await agent.execute("first", { name: "builder", prompt: "Check.", persist: true, id });
+    expect(first.details.subagent.status).toBe("ok");
+    expect(Buffer.byteLength(first.content[0].text)).toBeLessThanOrEqual(24_000);
+    expect(f.artifacts).toHaveLength(1);
+    expect(f.artifacts[0]!.length).toBeGreaterThan(answerBytes);
+    expect((await f.instances.get(id))!.lastAnswerHead!.length).toBe(300);
+    const overflow = await manage.execute("next", { id, message: "Continue." });
+    expect(overflow.details.subagent.status).toBe("failed");
+    expect(overflow.content[0].text).toMatch(/ACP final answer exceeded.*4194305 UTF-8 bytes observed, maximum 4194304 UTF-8 bytes.*inspect before retrying/u);
+    expect(overflow.content[0].text).not.toContain("fictional-answer");
+    expect((await f.instances.get(id))).toMatchObject({ recovery: { continuity: "unknown" }, usage: { input: 2000, output: 600 } });
+    expect(await f.calls()).toHaveLength(2);
+    expect((await f.rpc(1)).at(-1).method).toBe("session/close");
+    expect((await f.rpc(2)).at(-1).method).toBe("session/prompt");
+    expect((await manage.execute("close", { id, close: true })).content[0].text).toContain("closed");
+  }, 20_000);
+
+  it("reports detached overflow as failed without exposing partial output to the parent, progress or wake", async () => {
+    const f = await setup({ scenario: { answerBytes: 4 * 1024 * 1024 + 1, stderr: "private-diagnostic",
+      steps: [{ id: "private-edit", kind: "edit", resultBytes: 2 * 1024 * 1024 }] } });
+    const id = "detached-overflow";
+    const started = await f.tools().agent.execute("detached", { name: "builder", prompt: "Check.", persist: true, background: true, id });
+    const job = await delivered(f.service, started.details.jobId);
+    expect(job).toMatchObject({ state: "failed", subagentProgress: { toolCalls: 1, usage: { input: 1000, output: 300 } } });
+    expect(f.artifacts).toHaveLength(1);
+    expect(f.artifacts[0]).toMatch(/ACP final answer exceeded.*maximum 4194304 UTF-8 bytes.*Work may be partial/u);
+    expect(job.output.preview).toMatch(/ACP final answer exceeded.*maximum 4194304 UTF-8 bytes.*Work may be partial/u);
+    expect(JSON.stringify([started, f.events, f.artifacts, job, f.wake.mock.calls, await f.instances.get(id)]))
+      .not.toMatch(/private-diagnostic|private-edit|private-fixture|fictional-answer|private-tool/u);
+    expect(await f.calls()).toHaveLength(1);
+    expect((await f.instances.get(id))?.recovery?.continuity).toBe("unknown");
+  }, 20_000);
 
   it("keeps web-only evidence through real parent runtime dispatch but out of the next model input and captured trace", async () => {
     const f = await setup({ scenario: { steps: [{ id: "sample", kind: "read", start: { rawInput: { path: "evening-map.md" } },
@@ -643,7 +870,8 @@ describe("Antigravity usage evidence", () => {
 describe("Antigravity CLI handshake", () => {
   const request = (f: Awaited<ReturnType<typeof setup>>, abortSignal: AbortSignal) => ({
     definition: { name: "builder", effort: "high", antigravity: { model: "gemini-2.5-flash", mode: "accept-edits" as const } },
-    systemPrompt: profile.prompt, prompt: "Fictional secret task.", cwd: f.work, abortSignal, onEvent: () => undefined });
+    systemPrompt: profile.prompt, prompt: "Fictional secret task.", cwd: f.work, abortSignal, onEvent: () => undefined,
+    choiceAccess: { permitsChildFolder: (folder: string) => folder === f.work } });
   const deps = (f: Awaited<ReturnType<typeof setup>>, initTimeoutMs?: number) => ({ config: f.config, env: f.env, privateRoots: async () => [],
     current: { systemPrompt: profile.prompt, effort: "high", antigravity: { model: "gemini-2.5-flash", mode: "accept-edits" as const } },
     ...(initTimeoutMs === undefined ? {} : { initTimeoutMs }) });
@@ -724,6 +952,35 @@ describe("Antigravity CLI handshake", () => {
       expect(denied.error).toContain("unsupported client capability");
       expect(denied.text).toBe("");
     }
+  });
+
+  it("counts declined client requests without retaining or exposing request data", async () => {
+    const scenario = { serverRequest: "session/request_permission", toolCall: { toolCallId: "private-example" } };
+    const f = await setup({ scenario: [{ ...scenario, requestCount: 256 }, { ...scenario, requestCount: 257 }] });
+    const run = () => runAntigravityCli(request(f, new AbortController().signal), deps(f));
+    expect((await run()).text).toContain("permission requests declined: 256");
+    const overflow = await run();
+    expect(overflow.error).toContain("257 requests observed, maximum 256 requests");
+    expect(overflow.error).not.toContain("private-example");
+    expect(overflow.subagentNoDelivery).toBeUndefined();
+    expect(overflow.text).toBe("");
+  });
+
+  it("keeps listing limits strict and model overflow pre-delivery, without disclosing names", async () => {
+    const models = Array.from({ length: 64 }, (_, i) => ({ modelId: `sample-${i}`, name: "  Blue  \u200B  sky " }));
+    models[1]!.name = " ".repeat(1024) + "unscanned suffix";
+    const f = await setup({ scenario: [{ models }, { models: [...models, { modelId: "hidden-model" }] },
+      { agentInfo: { version: "1.5.32", name: "private-example".padEnd(64 * 1024, "x") } }] });
+    const first = await discoverAntigravityModels(f.config, { blocked: false }, f.env);
+    expect(first.models).toHaveLength(64);
+    expect(first.models[0]?.label).toBe("Blue sky");
+    expect(first.models[1]).toEqual({ id: "sample-1" });
+    const result = await runAntigravityCli(request(f, new AbortController().signal), deps(f));
+    expect(result.error).toContain("65 models observed, maximum 64 models");
+    expect(result.error).not.toMatch(/hidden-model|partial/u);
+    expect(result.subagentNoDelivery).toBe(true);
+    expect(await discoverAntigravityModels(f.config, { blocked: false }, f.env)).toMatchObject({ status: "unavailable", reason: "invalid-output", models: [] });
+    expect(await f.calls()).toEqual([]);
   });
 
   it("frames one non-command text block and refuses a slash command even before startup", async () => {
@@ -880,20 +1137,6 @@ describe("Antigravity CLI handshake", () => {
     expect(await f.starts()).toHaveLength(0);
   });
 
-  it("bounds fragmented frames, diagnostics and the smaller discovery budget without exposing content", () => {
-    const task = { mode: "auto", text: "Synthetic task.", onEvent: () => undefined };
-    for (const [client, maximum, stream] of [
-      [new AntigravityAcp(), 64 * 1024, "push"],
-      [new AntigravityAcp(task), 256 * 1024, "push"],
-      [new AntigravityAcp(task), 256 * 1024, "stderr"],
-    ] as const) {
-      client[stream](Buffer.alloc(maximum, "a"));
-      expect(client.error).toBeUndefined();
-      client[stream](Buffer.from("private"));
-      expect(client.error).toBe("its ACP output exceeded the limit");
-    }
-  });
-
   it("does not mistake malformed frames, duplicate replies, mode drift, failed close or late activity for a certified answer", async () => {
     const f = await setup();
     for (const scenario of [{ duplicate: true }, { closeError: true }, { lateWork: true }, { driftDuringTurn: true }, { rpcError: -32603 },
@@ -937,7 +1180,7 @@ describe("Antigravity CLI handshake", () => {
     const base = request(f, new AbortController().signal);
     const hidden = createSandboxPolicy({ root: f.work });
     for (const sandboxPolicy of [hidden, { ...hidden, readableRoots: [f.root], protectedRoots: [f.settings] }]) {
-      expect((await runAntigravityCli({ ...base, sandboxPolicy }, deps(f))).error).toContain("cannot verify access");
+      expect((await runAntigravityCli({ ...base, sandboxPolicy, choiceAccess: { ...base.choiceAccess, sandboxPolicy } }, deps(f))).error).toContain("cannot verify access");
       expect((await discoverAntigravityModels(f.config, { blocked: false, policy: sandboxPolicy }, f.env)).status).toBe("unavailable");
     }
     expect(await f.starts()).toHaveLength(0);
@@ -967,7 +1210,7 @@ describe("Antigravity CLI handshake", () => {
       prepareCommand: async (spec: { command: string; args?: readonly string[]; env?: Record<string, string> }) =>
         ({ ...spec, args: spec.args ?? [], cwd: f.root, sandboxed: true }) };
     const policy = createSandboxPolicy({ root: f.work, readableRoots: [f.root] });
-    expect((await runAntigravityCli({ ...base, sandboxPolicy: policy, sandboxEngine: engine }, deps(f))).error).toContain("approved folder");
+    expect((await runAntigravityCli({ ...base, sandboxPolicy: policy, sandboxEngine: engine, choiceAccess: { ...base.choiceAccess, sandboxPolicy: policy, sandboxEngine: engine as never } }, deps(f))).error).toContain("approved folder");
     expect((await discoverAntigravityModels(f.config, { blocked: false, policy, engine: engine as never }, f.env)).status).toBe("unavailable");
     for (const proven of [true, false]) {
       const stop = new AbortController();
@@ -987,7 +1230,10 @@ describe("Antigravity CLI handshake", () => {
     const engine = { id: "srt", isAvailable: async () => true,
       prepareCommand: async (spec: { command: string; args?: readonly string[]; cwd?: string; env?: Record<string, string> }) =>
         ({ ...spec, args: spec.args ?? [], cwd: spec.cwd ?? f.work, sandboxed: true, separateProcessGroup: true as const, cleanup }) };
-    const result = await runAntigravityCli({ ...request(f, new AbortController().signal), sandboxPolicy: createSandboxPolicy({ root: f.work, readableRoots: [f.root] }), sandboxEngine: engine }, deps(f));
+    const base = request(f, new AbortController().signal);
+    const sandboxPolicy = createSandboxPolicy({ root: f.work, readableRoots: [f.root] });
+    const result = await runAntigravityCli({ ...base, sandboxPolicy, sandboxEngine: engine,
+      choiceAccess: { ...base.choiceAccess, sandboxPolicy, sandboxEngine: engine as never } }, deps(f));
     expect(result.error).toContain("same HOME and process group; nothing ran");
     expect(cleanup).toHaveBeenCalledOnce();
     expect(await f.starts()).toHaveLength(0);
@@ -1379,11 +1625,55 @@ describe("one explicit role through native Pi and official ACP", () => {
     }
     expect(f.messages).toHaveLength(4); expect(await f.starts()).toEqual([]); expect(JSON.stringify(f.messages)).not.toContain("private example");
   });
+  it("binds merged native permissions on native-first entry and rechecks them before switching to ACP", async () => {
+    const f = await mixed();
+    const jobs = resolve(f.work, ".mono-agent", "jobs"); await mkdir(jobs, { recursive: true });
+    const base = protectSandboxRoots(createSandboxPolicy({ root: f.work, readableRoots: [f.root] }), [jobs]);
+    const request = createSandboxPolicy({ root: f.work, readableRoots: [f.root], denyWrite: ["restricted"] });
+    const engine: SandboxEngine = { id: "srt", isAvailable: async () => true,
+      prepareCommand: async (spec) => ({ ...spec, args: spec.args!, cwd: spec.cwd!, sandboxed: true }) };
+    const opts = f.build();
+    const run = vi.spyOn(opts as { run: (input: { sandboxEngine: unknown; sandboxPolicy: unknown }) => unknown }, "run");
+    const allowed = parentTools(f, opts, base, engine, request);
+    const id = "merged";
+    await expect(parentTools(f, opts, base).agent.execute("missing-engine", { name: role.name, prompt: "Check." })).rejects.toThrow(/engine is unavailable/);
+    expect(f.messages).toEqual([]);
+    const start = await allowed.agent.execute("native", { name: role.name, prompt: "Check.", persist: true, id });
+    expect(start.details.subagent.status).toBe("ok");
+    const input = { id, model: "external", message: "Continue.", handoff: handoff(start.details.subagent.switchStamp) };
+    const reduced = parentTools(f, opts, { ...base, writableRoots: [] }, engine, request);
+    await expect(reduced.manage.execute("denied", input)).rejects.toThrow(/read and write/);
+    expect(await f.starts()).toEqual([]);
+    expect((await allowed.manage.execute("switch", input)).details.subagent.status).toBe("ok");
+    expect(run).toHaveBeenCalledTimes(2);
+    for (const [dispatch] of run.mock.calls) {
+      expect(dispatch.sandboxEngine).toBe(engine);
+      expect(dispatch.sandboxPolicy).toEqual(mergeSandboxPolicies(base, request));
+    }
+  });
+  it("checks the shared file itself, including native-first all-mode, without refusing its parent", async () => {
+    const f = await mixed();
+    const file = resolve(f.work, ".env"); await writeFile(file, "Not instructions.");
+    await mkdir(resolve(f.work, ".mono-agent"));
+    const shared = { prompt: undefined, promptPath: file, modelChoices: "@all", shareWithAntigravity: undefined };
+    const { agent } = parentTools(f, f.build(shared));
+    for (const model of ["local", "external"]) {
+      await expect(agent.execute("deny", { name: role.name, model, prompt: "Check." })).rejects.toThrow(/instruction file/);
+    }
+    expect(f.messages).toEqual([]); expect(await f.starts()).toEqual([]);
+    const promptPath = resolve(f.work, "role.md"); await writeFile(promptPath, "Check the example.");
+    const allowed = parentTools(f, f.build({ ...shared, promptPath }));
+    const start = await allowed.agent.execute("approved", { name: role.name, workdir: f.work, prompt: "Check.", persist: true, id: "transfer" });
+    expect(start.details.subagent.status).toBe("ok");
+    const next = await allowed.manage.execute("switch", { id: "transfer", model: "external", message: "Continue.", handoff: handoff(start.details.subagent.switchStamp) });
+    expect(next.details.subagent.status).toBe("ok");
+    expect((await f.starts()).map((entry) => entry.cwd)).toEqual([f.work]);
+  });
   it("binds exact readable instruction files through admission and delivery, even on a same-text replacement", async () => {
     const f = await mixed(); const promptPath = resolve(f.work, "role.txt"); await writeFile(promptPath, "Example instructions.");
     const opts = f.build({ prompt: undefined, promptPath });
     const task = { name: role.name, model: "external", prompt: "Check." };
-    await expect(f.tools(opts, f.instances, undefined, () => false).agent.execute("denied", task)).rejects.toThrow(/instructions, model/);
+    await expect(f.tools(opts, f.instances, undefined, () => false).agent.execute("denied", task)).rejects.toThrow(/instruction file/);
     await rename(promptPath, `${promptPath}.old`); await writeFile(promptPath, "Example instructions.");
     await expect(f.tools(opts).agent.execute("changed", task)).rejects.toThrow(/instructions, model/);
     expect(await f.starts()).toEqual([]);

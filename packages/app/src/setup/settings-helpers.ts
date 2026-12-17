@@ -1,11 +1,11 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import type { SettingsV2BackgroundProjection } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
-import type { SettingsJson } from "@mono-agent/contracts";
+import { SUBAGENT_AGENT_DEFAULT, type SettingsJson } from "@mono-agent/contracts";
 import { configuredProcessJobsRoutesOnlyPiNative } from "../composition/runtime-routes.js";
 import { PROCESS_JOBS_CAPS, PROCESS_JOBS_DEFAULTS } from "../process-jobs/process-jobs-config.js";
 import type { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
-import { lookup, record } from "./agent-settings-registry.js";
+import { lookup, primaryRef, record, reference } from "./agent-settings-registry.js";
 
 /** What the running agent loaded for ProcessJobs; `unknown` unless proven. */
 export type LoadedBackground = SettingsV2BackgroundProjection["loaded"];
@@ -57,6 +57,22 @@ export function allModelEditRefused(active: SettingsJson, next: SettingsJson, ne
       .some((key) => !equal(lookup(active, key), lookup(next, key)));
 }
 
+/** Can this reader show (and review) a role following the loaded runtime model? */
+export function usesSubagentAgentDefault(json: SettingsJson): boolean {
+  return (profileRows(lookup(json, DEFINITIONS)) ?? []).some((row) => record(row)?.defaultModel === SUBAGENT_AGENT_DEFAULT);
+}
+
+export function subagentAgentDefaultEditRefused(active: SettingsJson, next: SettingsJson, negotiated: boolean): boolean {
+  if (negotiated || !(usesSubagentAgentDefault(active) || usesSubagentAgentDefault(next))) return false;
+  // runtime.model is also edited through Basic. Do not treat other runtime settings
+  // (effort, backups and retries) as changes to this primary-only grant.
+  const binding = (json: SettingsJson) => {
+    const model = primaryRef(json);
+    return [typeof model === "string" ? reference(model)?.reference ?? model : model, lookup(json, "runtime.model.context1M") === true];
+  };
+  return allModelEditRefused(active, next, false) || !equal(binding(active), binding(next));
+}
+
 export function usesHelperSemantics(json: SettingsJson): boolean {
   const raw = lookup(json, DEFINITIONS);
   if (raw !== undefined && !Array.isArray(raw)) return true;
@@ -78,11 +94,12 @@ export function usesHelperSemantics(json: SettingsJson): boolean {
  *   tool policy of a file using Helpers semantics.
  * The owner terminal restore is not a console path and is not refused here.
  */
-export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, negotiated: boolean, antigravity = false, subagentAllModels = false): boolean {
+export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, negotiated: boolean, antigravity = false, subagentAllModels = false, subagentAgentDefault = false): boolean {
   if (!equal(lookup(active, "processJobs.unsafeAllowUnprotectedState"), lookup(prior, "processJobs.unsafeAllowUnprotectedState"))) return true;
   if (!equal(lookup(active, "subagents.antigravity"), lookup(prior, "subagents.antigravity"))) return true;
   // Managed console recovery supplies neither flag; it intentionally stays owner-only for these changes.
-  if (antigravityEditRefused(active, prior, antigravity) || allModelEditRefused(active, prior, negotiated && antigravity && subagentAllModels)) return true;
+  if (antigravityEditRefused(active, prior, antigravity) || allModelEditRefused(active, prior, negotiated && antigravity && subagentAllModels)
+    || subagentAgentDefaultEditRefused(active, prior, negotiated && antigravity && subagentAllModels && subagentAgentDefault)) return true;
   if (negotiated) return false;
   if (!equal(lookup(active, "processJobs"), lookup(prior, "processJobs"))) return true;
   if (!usesHelperSemantics(active) && !usesHelperSemantics(prior)) return false;

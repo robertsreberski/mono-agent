@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { EFFORT_LEVELS } from "@mono-agent/config";
-import { isSubagentRoleTurn, type SubagentRoleTurn, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, resolveSubagentChoice,
+import { isSubagentRoleTurn, type SubagentRoleTurn, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, SUBAGENT_AGENT_DEFAULT, resolveSubagentChoice, subagentChoiceInputForRoute,
   type SubagentChoiceAdmission, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import { isSubagentUuid, SubagentRecoveryError } from "./subagent-registry-ownership.js";
@@ -46,12 +46,15 @@ export function choiceSessionId(record: RecordWithSession, generation: Generatio
 }
 
 function validPolicy(policy: SubagentChoicePolicy): boolean {
+  const followsAgent = policy.defaultModel === SUBAGENT_AGENT_DEFAULT;
   if (!exact(policy, ["choices", "defaultModel", "effort", "shareWithAntigravity", "antigravityMode"]) || !effort(policy.effort)
-    || !Array.isArray(policy.choices) || !policy.choices.length || policy.choices.length > 32 || !alias(policy.defaultModel)) return false;
+    || !Array.isArray(policy.choices) || !policy.choices.length || policy.choices.length > (followsAgent ? 33 : 32)
+    || (!followsAgent && !alias(policy.defaultModel))) return false;
   const names = new Set<string>();
   let cli = false;
   for (const choice of policy.choices) {
-    if (!choice || !alias(choice.name) || names.has(choice.name)) return false;
+    if (!choice || names.has(choice.name) || (choice.name === SUBAGENT_AGENT_DEFAULT
+      ? !followsAgent || choice.source !== "native" || choice.context1M !== undefined : !alias(choice.name))) return false;
     names.add(choice.name);
     if (choice.source === "native") {
       if (!exact(choice, ["source", "name", "model", "context1M"]) || (choice.context1M !== undefined && typeof choice.context1M !== "boolean")
@@ -78,7 +81,7 @@ export function validChoiceSession(record: RecordWithSession): boolean {
     if (!exact(pin, ["folder", "device", "inode", "grant"]) || !token(pin.grant) || !isAbsolute(pin.folder) || pin.folder !== resolve(pin.folder)
       || Buffer.byteLength(pin.folder) > 4096 || /[\p{C}]/u.test(pin.folder) || ![pin.device, pin.inode].every((v) => typeof v === "string" && /^\d{1,32}$/u.test(v))) return false;
     const valid = (g: Generation) => isSubagentUuid(g.id) && effort(g.route.effort)
-      && isDeepStrictEqual(g.route, resolveSubagentChoice(policy, { model: g.route.alias, effort: g.route.effort }));
+      && isDeepStrictEqual(g.route, resolveSubagentChoice(policy, subagentChoiceInputForRoute(g.route)));
     const generation = (g: Generation) => exact(g, ["id", "route"]) && valid(g);
     if (!generation(state.generation) || choiceSessionId(record, state.generation) !== record.sessionId
       || !Array.isArray(state.fingerprints) || state.fingerprints.length > 500 || !state.fingerprints.every(token) || new Set(state.fingerprints).size !== state.fingerprints.length

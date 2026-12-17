@@ -1,6 +1,6 @@
 import { attachAntigravityToolPreview, antigravityToolPreview } from "./operator-preview.js";
 import { concreteRole, externalChoices, roleNote } from "./choice-route.js";
-import { resolveSubagentChoice, type SubagentChoiceAdmission } from "@mono-agent/contracts";
+import { SUBAGENT_AGENT_DEFAULT, subagentChoiceLabel, resolveSubagentChoice, type SubagentChoiceAdmission } from "@mono-agent/contracts";
 import { SUBAGENT_HARD_DENY, antigravityChoiceAllows, antigravityChoiceEfforts, antigravityChoiceModel, antigravityDisplayModel, antigravityEffortOf, antigravityModelVariant, antigravityVariantId } from "@mono-agent/contracts";
 import type { RuntimeAntigravityChoice, RuntimeAntigravityProfile, RuntimeSubagentInstance, RuntimeSubagentRoute } from "../../contracts/runtime.js";
 // The `Agent` built-in: delegate a self-contained task to a subagent that runs
@@ -514,6 +514,12 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       }
       const explicit = choice && concreteRole(role, choice.selected);
       const antigravity = explicit?.antigravity ?? role.antigravity;
+      // ACP does not rebuild a Pi ToolContext. Use the same effective boundary
+      // that authorized this folder, including on a native-first shared turn.
+      const folderAccess = (antigravity || policy?.shareWithAntigravity) ? context.recoveryAccess as
+        { sandboxPolicy?: unknown; sandboxEngine?: unknown; currentSandbox?: unknown; workspace?: string } | undefined : undefined;
+      const boundary = folderAccess?.currentSandbox ? folderAccess : context;
+      const selectedFolder = params.workdir ?? context.cwd ?? folderAccess?.workspace;
       const route = choice ? undefined : continuation?.route;
       if (!choice && antigravity && (override !== undefined || route?.model !== undefined)) {
         throw new Error(`Error: "${selectedProfile.name}" runs in ${ANTIGRAVITY_LABEL}; built-in model "${params.model ?? route?.model?.provider}" doesn't apply. Pick one of its ${ANTIGRAVITY_LABEL} models.`);
@@ -583,7 +589,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         ...(inheritedModel === undefined ? {} : { model: inheritedModel }),
         ...(inheritedEffort === undefined ? {} : { effort: inheritedEffort }),
       };
-      const routeLabel = [antigravity ? ANTIGRAVITY_LABEL : choice ? "Native" : undefined, choice?.selected.alias, requested.model, requested.effort, ...(choice && continuation ? [choice.handoff ? "fresh session" : "same source"] : [])].filter(Boolean).join("/");
+      const routeLabel = [antigravity ? ANTIGRAVITY_LABEL : choice ? "Native" : undefined, choice && subagentChoiceLabel(choice.selected.alias), requested.model, requested.effort, ...(choice && continuation ? [choice.handoff ? "fresh session" : "same source"] : [])].filter(Boolean).join("/");
 
       // The concurrency cap bounds resources, not cost: a delegation loop can
       // fire calls serially across turns without ever contending the semaphore.
@@ -599,6 +605,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       const finishInstance = (id: any, outcome: any) => choice ? instances!.finish(id, outcome, instance!.activeTurn!.token) : reservation === undefined
         ? instances!.finish(id, outcome) : instances!.finish(id, outcome, reservation!);
       const createInstance = async () => {
+        if (antigravity && !choice) {
+          await subagents!.checkAntigravityStart?.({ name: profile.name, access: folderAccess,
+            ...(selectedFolder === undefined ? {} : { folder: selectedFolder }) });
+        }
         const { mcpServers, ...retainedProfile } = choice ? role : profile;
         const spec = { ...(params.id === undefined ? {} : { id: params.id }),
           name: profile.name, systemPrompt: profile.systemPrompt,
@@ -758,7 +768,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           callId: toolCallId,
           profileName: profile.name,
           callIndex,
-          ...(choice ? { roleTurn: { alias: choice.selected.alias, source: choice.selected.source, fresh: !continuation || !!choice.handoff } }
+          ...(choice && choice.selected.alias !== SUBAGENT_AGENT_DEFAULT ? { roleTurn: { alias: choice.selected.alias, source: choice.selected.source, fresh: !continuation || !!choice.handoff } }
             : params.description === undefined ? {} : { label: params.description }),
           ...(detached
             ? { emit: (event: any) => reportDetachedProgress(event, reportProgress, launch) }
@@ -818,8 +828,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
               await instances!.armChoice!(instance!.id, instance!.activeTurn!.token, instance!.sessionId, phase, cliSessionId);
               choiceArmed = true;
             } } : {}),
-            ...(policy?.shareWithAntigravity ? { workdir: choice.pin.folder } : {}),
-          } : params.workdir === undefined ? {} : { workdir: params.workdir }),
+            ...(policy?.shareWithAntigravity ? { workdir: choice.pin.folder, ...(!continuation && selectedFolder ? { requestedFolder: selectedFolder } : {}) } : {}),
+          } : antigravity ? { choiceAccess: folderAccess, ...(params.workdir === undefined ? {} : { workdir: params.workdir }) } : {}),
           systemPrompt: instance?.systemPrompt ?? profile.systemPrompt,
           prompt: childPrompt,
           definition: choice ? profile : instance?.definition ?? profile,
@@ -828,8 +838,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           ...(choice ? { cwd: choice.pin.folder } : context.cwd === undefined ? {} : { cwd: context.cwd }),
           ...(context.parentRunId === undefined ? {} : { parentRunId: context.parentRunId }),
           // Inherited, never widened: a profile cannot loosen confinement.
-          ...(context.sandboxPolicy === undefined ? {} : { sandboxPolicy: context.sandboxPolicy }),
-          ...(context.sandboxEngine === undefined ? {} : { sandboxEngine: context.sandboxEngine }),
+          ...(boundary.sandboxPolicy === undefined ? {} : { sandboxPolicy: boundary.sandboxPolicy }),
+          ...(boundary.sandboxEngine === undefined ? {} : { sandboxEngine: boundary.sandboxEngine }),
           // The parent's disclosed skills. Offered, not imposed — the host's
           // `run` decides whether this child may have them, since only it knows
           // the child's resolved route and deny lists.

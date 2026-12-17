@@ -1,3 +1,4 @@
+import { resolveSubagentChoice, SUBAGENT_AGENT_DEFAULT } from "@mono-agent/contracts";
 import { describe, expect, it } from "vitest";
 
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
@@ -203,6 +204,36 @@ describe("all saved role choices", () => {
     const plain = load({ models, definitions: [profile("native", { model: local.name })] }).subagents!;
     expect(plain.models).toHaveLength(3);
     expect(plain.definitions?.[0]).not.toHaveProperty("choicePolicy");
+  });
+
+  it("binds the configured default without consuming or granting a named alias", () => {
+    const role = { ...all, defaultModel: SUBAGENT_AGENT_DEFAULT };
+    const config = load({ definitions: { defaults: { model: local.model, effort: "low", allowedTools: ["Read"] }, profiles: [role] } });
+    const grant = config.subagents!.definitions![0]!.choicePolicy!;
+    const active = resolveSubagentChoice(grant);
+    expect(active).toEqual({ alias: SUBAGENT_AGENT_DEFAULT, source: "native", target: config.runtime.model.reference, effort: "high" });
+    expect(config.subagents?.models).toBeUndefined();
+    expect(config.subagents?.definitions?.[0]).toMatchObject({ allowedTools: ["Read"] });
+    expect(resolveSubagentChoice(grant, { effort: "low" })).toMatchObject({ effort: "low" });
+    for (const model of [SUBAGENT_AGENT_DEFAULT, config.runtime.model.reference]) expect(() => resolveSubagentChoice(grant, { model })).toThrow();
+    const same = { name: "agent-default", model: config.runtime.model.reference };
+    const many = [same, ...Array.from({ length: 30 }, (_, i) => ({ name: `choice-${i}`, model: `google:fixture-${i}` })), outside];
+    expect(policy(many, role).choices).toHaveLength(33);
+    const mixed = policy([same, outside], { ...role, allowedTools: ["Read"] });
+    expect(resolveSubagentChoice(mixed, { model: same.name })).toMatchObject({ alias: same.name, target: active.target });
+    expect(resolveSubagentChoice(mixed, { model: "outside" })).toMatchObject({ target: "example-high", source: "antigravity-cli" });
+    expect(policy([outside], { ...role, allowedTools: ["Read"], maxTurns: 3 }).choices).toHaveLength(2);
+    expect(() => policy([...many, local], role)).toThrow(/found 33/u);
+    expect(() => policy([local], { ...role, modelChoices: [local.name] })).toThrow(/requires modelChoices/u);
+    expect(() => policy([{ ...local, name: SUBAGENT_AGENT_DEFAULT }], role)).toThrow(/kebab-case/u);
+    expect(() => policy([local], { ...role, defaultModel: config.runtime.model.reference })).toThrow(/explicit defaultModel/u);
+    const changed = load({ models: [same, outside], definitions: [role] }, { runtime: { model: local.model } });
+    const current = changed.subagents!.definitions![0]!.choicePolicy!;
+    expect(() => resolveSubagentChoice(mixed, { active, current })).toThrow(/grant or role defaults changed/u);
+    expect(() => resolveSubagentChoice(mixed, { active, current, model: "outside" })).toThrow(/grant or role defaults changed/u);
+    const named = resolveSubagentChoice(mixed, { model: same.name });
+    expect(resolveSubagentChoice(mixed, { active: named, current })).toEqual(named);
+    expect(resolveSubagentChoice(current).target).toBe(local.model);
   });
 
   it("requires a stable default and refuses empty, over-cap or dormant modes and redundant share flags", () => {

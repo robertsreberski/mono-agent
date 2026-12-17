@@ -181,6 +181,13 @@ export const FIXTURES = [
   fixture("agent-settings-review", "ApiAgentSettingsPreview", { version: 1, process: settingsProcess, revision: settingsRevision, intent: "edit", kind: "ready", changes: [{ field: "agent.name", before: { state: "unset" }, after: { state: "value", value: "Atlas" } }], issues: [], warnings: [], receipt: settingsReceipt, expiresAt: "2030-01-02T12:05:00.000Z" }),
   fixture("agent-settings-save-input", "ApiAgentSettingsSaveInput", { version: 1, process: settingsProcess, receipt: settingsReceipt, confirmed: true }),
   fixture("agent-settings-saved", "ApiAgentSettingsSaved", { version: 1, process: settingsProcess, kind: "saved", revision: "c".repeat(64), apply: "next-start" }),
+  fixture("settings-v2-delegation-agent-default", "ApiSettingsV2Snapshot", { version: 2, process: settingsProcess, group: "delegation", revision: settingsRevision,
+    antigravity: true, subagentAllModels: true, subagentAgentDefault: true,
+    fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "delegation").map((id) => ({ id,
+      saved: id === "subagents.definitions" ? { state: "value", value: [{ handle: settingsReceipt, cells: {
+        name: "reviewer", model: "@choices", modelChoices: "@all", defaultModel: "@agent-default",
+      } }] } : { state: "unset" } })),
+    undo: "missing", knownTools: ["Read"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [] }),
   fixture("settings-v2-sandbox", "ApiSettingsV2Snapshot", { version: 2, process: settingsProcess, group: "sandbox", revision: settingsRevision,
     fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === "sandbox").map((id) => ({ id, saved: { state: "unset" } })),
     undo: "requires-v2-review", knownTools: ["Read", "Bash"], callableTools: ["Read"], toolEvidence: "policy", mcpServers: [], peers: [],

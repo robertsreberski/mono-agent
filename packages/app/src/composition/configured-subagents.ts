@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveSubagentChoice, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
+import { resolveSubagentChoice, subagentChoiceInputForRoute, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
 import { pinSubagentChoice, readChoiceInstructions, type ChoicePinRequest } from "../subagents/subagent-choice-authority.js";
 import { INLINE_SUBAGENT_UNGRANTABLE, SUBAGENT_HARD_DENY } from "@mono-agent/contracts";
 import { configProviderOptions } from "./configured-runtime-options.js";
@@ -23,6 +23,9 @@ import { isReadSkillDenied } from "../skills/skill-registry.js";
 import { createSubagentInstanceRegistry, persistentSubagentsEnabled, subagentInstancesRoot } from "../subagents/subagent-instances.js";
 import { createSubagentRecoveryAccess } from "../subagents/subagent-recovery-access.js";
 import { retireAntigravityBinding, runAntigravityCli } from "../subagents/antigravity-cli.js";
+import { resolveAntigravityWorkdir, within, type ChildFolderAccess, type PrivateRoots } from "../subagents/antigravity-workdir.js";
+import { AntigravityRefusal } from "../subagents/antigravity-policy.js";
+import type { ProcessJobsProtectionPosture } from "../process-jobs/process-jobs-protection.js";
 import type { InstanceRegistryHandle } from "../subagents/types.js";
 import { createHostWebRequestCoordinator } from "../host/web-request-coordinator.js";
 import { webFetchBrowserCommandResolver } from "../request-tools/browser-command.js";
@@ -105,7 +108,8 @@ interface SubagentRunRequest {
   readonly matchesChoicePrompt?: (text: string) => boolean;
   readonly choicePin?: SubagentChoicePin;
   readonly choiceFresh?: boolean;
-  readonly choiceAccess?: unknown;
+  readonly choiceAccess?: ChildFolderAccess;
+  readonly requestedFolder?: string;
   readonly armChoice?: (sessionId?: string) => Promise<void>;
   readonly ownedForegroundProcesses?: OwnedForegroundProcesses;
   /** Host mailbox for parent steering of this detached turn; used only if this route supports live input. */
@@ -173,10 +177,7 @@ function childRuntimeSupportsSkills(
   }
 }
 
-/**
- * Host state an Antigravity CLI working folder may neither sit in nor contain:
- * the CLI reads its whole working folder, whether or not a sandbox is on.
- */
+/** These are direct delegation exclusions, not OS-level subtree protection. */
 function antigravityPrivateRoots(config: MonoAgentConfig): string[] {
   // Configured stores count whether or not they exist yet; the conventional state folder only once it does.
   // Tool history lives beside the artifact folder, not inside it (agentArtifactDerivedRoots).
@@ -191,12 +192,17 @@ function antigravityPrivateRoots(config: MonoAgentConfig): string[] {
 const existing = (paths: readonly string[]) => paths.filter((path) => existsSync(path));
 
 /** The agent folder's own state and registered process-job stores, attested at each call. */
-export function antigravityHostPrivateRoots(config: MonoAgentConfig, agentRoot: string): () => Promise<readonly string[]> {
-  return async () => {
-    const loaded = await loadProcessJobsRootRegistryProtection(agentRoot, config.runtime.workspace);
-    if (loaded.kind === "failed") throw new Error("Process-job state roots are unavailable.");
-    const current = await attestProcessJobsRootRegistrySnapshot(loaded, config.runtime.workspace);
-    return [...processJobsProtectionPolicyRoots(current), ...existing([resolve(agentRoot, ".mono-agent"), resolve(agentRoot, ".env")])];
+export function antigravityHostPrivateRoots(config: MonoAgentConfig, registry: ProcessJobsRootRegistrySnapshot,
+  posture: ProcessJobsProtectionPosture): PrivateRoots {
+  return async (policy) => {
+    const current = await attestProcessJobsRootRegistrySnapshot(registry, config.runtime.workspace);
+    const jobs = processJobsProtectionPolicyRoots(current);
+    const unsafe = posture.kind === "unsafe-unprotected" && posture.unsafeAllowUnprotectedState
+      && posture.suppressSyntheticSandbox && config.sandbox?.mode === "off";
+    if (jobs.length && !unsafe && (policy?.mode !== "native" || jobs.some((path) => !policy.protectedRoots?.some((root) => within(root, path))))) {
+      throw new Error("Process-job state is not protected.");
+    }
+    return [...jobs, ...existing([resolve(current.agentRoot, ".mono-agent"), resolve(current.agentRoot, ".env")])];
   };
 }
 
@@ -225,7 +231,7 @@ export function buildSubagentsOptions(
     readonly baseModel: RuntimeModelReference;
     readonly runtimeForModel?: ConversationHarnessOptions["runtimeForModel"];
     /** Further host-private roots resolved at each Antigravity CLI launch (registered process-job state). */
-    readonly privateRoots?: () => Promise<readonly string[]>;
+    readonly privateRoots?: PrivateRoots;
   },
   scope?: { conversationId: string; runId: string; instances: InstanceRegistryHandle },
   /**
@@ -248,13 +254,13 @@ export function buildSubagentsOptions(
   const deferredBuiltin = (available: Record<string, unknown>) => parentComputerExposure !== undefined
     && config.tools.computerUse !== undefined && !Object.hasOwn(available, COMPUTER_USE_SERVER_NAME);
   const withoutName = (names: readonly string[] | undefined) => names?.filter((name) => name !== COMPUTER_USE_SERVER_NAME);
-  const privateRoots = async () => [...antigravityPrivateRoots(config), ...(await deps.privateRoots?.() ?? [])];
+  const privateRoots: PrivateRoots = async (policy) => [...antigravityPrivateRoots(config), ...(await deps.privateRoots?.(policy) ?? [])];
   // Keep the configured name reserved even if its instructions cannot be
   // captured. An unavailable role has no admissible snapshot: pinChoice will
   // refuse it, without breaking composition of the parent or other helpers.
   const snapshots = new Map<string, ReturnType<typeof readChoiceInstructions>>();
   for (const role of subagents.definitions ?? []) {
-    if (!role.choicePolicy) continue;
+    if (!role.choicePolicy && !(role.antigravity && role.promptPath)) continue;
     try { snapshots.set(role.name, readChoiceInstructions(role)); }
     catch { /* No path or prompt bytes in diagnostics. */ }
   }
@@ -262,7 +268,7 @@ export function buildSubagentsOptions(
     // The operator routed this profile through Antigravity CLI: no built-in tools, servers or turns.
     name: definition.name,
     description: definition.description,
-    systemPrompt: resolveSubagentPrompt(definition),
+    systemPrompt: definition.promptPath ? snapshots.get(definition.name)?.text ?? "" : resolveSubagentPrompt(definition),
     antigravity: definition.antigravity,
     ...(definition.effort === undefined ? {} : { effort: definition.effort }),
     ...(definition.timeoutMs === undefined ? {} : { timeoutMs: definition.timeoutMs }),
@@ -301,6 +307,31 @@ export function buildSubagentsOptions(
       },
     });
   };
+  const cliInstructions = (name: string) => {
+    const role = subagents.definitions?.find((profile) => profile.name === name);
+    if (!role?.antigravity || !role.promptPath) return undefined;
+    return {
+      instructionFile: role.promptPath,
+      verifyInstructions: () => {
+        try {
+          if (isDeepStrictEqual(snapshots.get(name), readChoiceInstructions(role))) return;
+        } catch { /* Do not disclose filenames, bytes or host errors. */ }
+        throw new AntigravityRefusal("The Antigravity CLI instruction file is unavailable or changed. Check its size and links.");
+      },
+    };
+  };
+  const checkAntigravityStart = async (input: { name: string; folder?: string; access?: ChildFolderAccess }) => {
+    const instructions = cliInstructions(input.name);
+    if (!instructions) return;
+    try {
+      await resolveAntigravityWorkdir(input.folder ?? input.access?.workspace ?? config.runtime.workspace, input.access, { config, privateRoots,
+        home: (deps.env ?? process.env).HOME, instructionFile: instructions.instructionFile });
+      instructions.verifyInstructions();
+    } catch (error) {
+      if (error instanceof AntigravityRefusal) throw error;
+      throw new AntigravityRefusal("The working folder or instruction file could not be verified.");
+    }
+  };
   const run = async (request: SubagentRunRequest): Promise<RuntimeResult & { subagentContinuity?: { turnToken: string; state: "retained" | "unknown" | "lost" } }> => {
     // Fix the task and instruction strings before the first asynchronous
     // check. The same snapshot feeds the native envelope or ACP prompt.
@@ -318,13 +349,17 @@ export function buildSubagentsOptions(
         || request.choiceFresh && (request.instance?.turns ?? 0) > 0 && (!request.previousChoice || request.previousChoice.source === selected.source)
         || request.instance && (!request.armChoice || !request.turnToken) || request.abortSignal.aborted
         || request.deadlineAt !== undefined && Date.now() >= request.deadlineAt
-        || !isDeepStrictEqual(selected, resolveSubagentChoice(original, { current: policy, active: request.previousChoice, model: selected.alias, effort: selected.effort }))
+        || !isDeepStrictEqual(selected, resolveSubagentChoice(original, { current: policy, active: request.previousChoice, ...subagentChoiceInputForRoute(selected) }))
         || request.definition.effort !== selected.effort || request.definition.timeoutMs !== current.timeoutMs
         || (selected.source === "native" ? request.definition.model?.reference !== selected.target || !!request.definition.antigravity
           : request.definition.antigravity?.model !== selected.target || request.definition.antigravity.mode !== policy.antigravityMode || !!request.definition.model)) {
         throw new Error("Subagent role no longer authorizes this turn.");
       }
-      await pinChoice({ name: current.name, selected, prior: request.choicePin, access: request.choiceAccess });
+      if (policy.shareWithAntigravity && (!isDeepStrictEqual(request.sandboxPolicy, request.choiceAccess?.sandboxPolicy)
+        || request.sandboxEngine !== request.choiceAccess?.sandboxEngine)) throw new AntigravityRefusal("The working folder sandbox authority changed.");
+      await pinChoice({ name: current.name, selected, prior: request.choicePin,
+        ...(request.choiceAccess ? { access: request.choiceAccess } : {}),
+        ...(request.requestedFolder ? { requestedFolder: request.requestedFolder } : {}) });
     };
     const refusal = (message: string) => ({ text: "", error: message, subagentNoDelivery: true,
       ...(request.abortSignal.aborted ? { cancelled: true } : {}) }) as unknown as RuntimeResult;
@@ -349,12 +384,13 @@ export function buildSubagentsOptions(
       if (request.definition.antigravity !== undefined) {
         const cli = policy ? { mode: policy.antigravityMode!, choices: policy.choices.flatMap((entry) => entry.source === "antigravity-cli"
           ? [{ name: entry.name, model: entry.model, ...(entry.efforts ? { efforts: entry.efforts } : {}) }] : []) } : current && "antigravity" in current ? current.antigravity : undefined;
+        const instructions = selected ? undefined : cliInstructions(request.definition.name);
         committed = true; // Only the ACP transport can certify a refused, unsent exchange.
         return await runAntigravityCli({ ...request, ...(selected ? { verifyChoice } : {}), definition: { name: request.definition.name, ...(request.definition.effort === undefined ? {} : { effort: request.definition.effort }),
           ...(request.definition.timeoutMs === undefined ? {} : { timeoutMs: request.definition.timeoutMs }), antigravity: request.definition.antigravity } },
         { config, current: current === undefined ? undefined : { systemPrompt: current.systemPrompt, ...(current.effort === undefined ? {} : { effort: current.effort }),
           ...(current.timeoutMs === undefined ? {} : { timeoutMs: current.timeoutMs }), ...(cli ? { antigravity: cli } : {}) },
-        privateRoots, ...(deps.env === undefined ? {} : { env: deps.env }) }) as unknown as RuntimeResult;
+        privateRoots, ...instructions, ...(deps.env === undefined ? {} : { env: deps.env }) }) as unknown as RuntimeResult;
       }
       // A profile model must go through `runtimeForModel`: the router overrides
       // `options.model` per chain entry, so handing a different model to the
@@ -579,7 +615,7 @@ export function buildSubagentsOptions(
       return await execute();
     } catch (error) {
       if (!selected && !original && !policy) throw error;
-      if (!committed) return refusal("This model, effort, working folder or grant could not be verified; nothing ran.");
+      if (!committed) return refusal(error instanceof AntigravityRefusal ? error.message : "This model, effort, working folder or grant could not be verified; nothing ran.");
       return { text: "", error: "The selected turn could not be certified after dispatch. Inspect before continuing." } as unknown as RuntimeResult;
     }
   };
@@ -590,6 +626,7 @@ export function buildSubagentsOptions(
     subagents: {
       ...(scope === undefined || !persistentSubagentsEnabled(config) ? {} : { instances: scope.instances }),
       definitions,
+      ...(subagents.definitions?.some((role) => role.antigravity && role.promptPath) ? { checkAntigravityStart } : {}),
       ...(definitions.some((role) => "choicePolicy" in role && role.choicePolicy) ? { pinChoice } : {}),
       ...(subagents.models === undefined ? {} : { models: subagents.models.map((choice) => ({
         name: choice.name ?? modelReferenceKey(choice.model),

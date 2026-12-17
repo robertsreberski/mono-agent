@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Let Antigravity CLI helpers handle larger edits and longer output streams.
+  If a safety limit stops a task, the error now names the resource and limit.
+  Check for partial changes before retrying.
+- Let all-model subagent profiles explicitly use the agent’s configured default
+  model on new starts that don’t name an approved model. Named overrides still
+  work, and an unavailable default does not fall back to another model.
+- Let Antigravity CLI helpers use an allowed workspace even when it contains
+  `.mono-agent/`. Native folder checks and sandbox protections still apply.
+  Review accessible files before sharing with Google: selecting a folder
+  does not hide private files when the host sandbox is off. File-based
+  Antigravity instructions now also require a readable, single-link regular
+  file of at most 64 KiB on a canonical path.
 - Fix opening a web console Inbox notification: it now lands on the message
   the notification is about (a reply, a failed or stopped run, an automation
   result, or a still-waiting question's card), loading earlier history when

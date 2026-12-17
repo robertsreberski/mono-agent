@@ -830,6 +830,12 @@
                     }
                   },
                   "else": {
+                    "properties": {
+                      "defaultModel": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+                      }
+                    },
                     "if": {
                       "properties": {
                         "modelChoices": {
@@ -945,9 +951,16 @@
                     "description": "With @choices only: an exact list, or @all for all current and future named approved models, including Antigravity CLI. At most 32 aliases."
                   },
                   "defaultModel": {
-                    "type": "string",
-                    "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
-                    "description": "One allowed alias; required with @all or multiple listed choices."
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+                      },
+                      {
+                        "const": "@agent-default"
+                      }
+                    ],
+                    "description": "One allowed alias, or @agent-default only with @all to use configured runtime.model on new starts that omit model. Required with @all or multiple listed choices."
                   },
                   "shareWithAntigravity": {
                     "const": true,
@@ -1133,6 +1146,12 @@
                         }
                       },
                       "else": {
+                        "properties": {
+                          "defaultModel": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+                          }
+                        },
                         "if": {
                           "properties": {
                             "modelChoices": {
@@ -1248,9 +1267,16 @@
                         "description": "With @choices only: an exact list, or @all for all current and future named approved models, including Antigravity CLI. At most 32 aliases."
                       },
                       "defaultModel": {
-                        "type": "string",
-                        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
-                        "description": "One allowed alias; required with @all or multiple listed choices."
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+                          },
+                          {
+                            "const": "@agent-default"
+                          }
+                        ],
+                        "description": "One allowed alias, or @agent-default only with @all to use configured runtime.model on new starts that omit model. Required with @all or multiple listed choices."
                       },
                       "shareWithAntigravity": {
                         "const": true,

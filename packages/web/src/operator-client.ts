@@ -4,6 +4,7 @@ import { parseBrowserReadiness } from "@mono-agent/channel-operator/client";
 import { randomUUID } from "node:crypto";
 import { parseSettingsV2Groups, parseSettingsV2Preview, parseSettingsV2RestartResult, parseSettingsV2Saved, parseSettingsV2Snapshot,
   SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE,
+  SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER, SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE,
   SETTINGS_V2_TRIGGER_FOLDERS_HEADER, SETTINGS_V2_HELPERS_HEADER, SETTINGS_V2_HELPERS_HEADER_VALUE, SETTINGS_V2_ANTIGRAVITY_HEADER, SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE, parseSettingsV2AntigravityModels, type SettingsV2AntigravityModelsInput, SETTINGS_V2_RESPONSE_BYTES, SETTINGS_V2_CRON_HEADER, SETTINGS_V2_CRON_HEADER_VALUE, SETTINGS_V2_ENDPOINTS_HEADER, SETTINGS_V2_ENDPOINTS_HEADER_VALUE, SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER, type SettingsV2Group, type SettingsV2PreviewInput, type SettingsV2RestartInput, type SettingsV2SaveInput,
 } from "@mono-agent/channel-operator/client";
 import { parseAgentSettingsSaveAndRestartResult, type AgentSettingsSaveAndRestartInput } from "@mono-agent/channel-operator/client";
@@ -294,9 +295,9 @@ export interface OperatorClientOptions extends OperatorConnection {
  * and an incomplete stream must remain distinguishable from provider errors. */
 export class OperatorTurnFrameError extends WebConsoleError {}
 
-/** Positional flags after the input: trigger folders, Helpers, Antigravity v2, dynamic role choices. */
+/** Positional flags after the input: trigger folders, Helpers, Antigravity v2, dynamic role choices, agent default. */
 export type SettingsV2Call = ["read", SettingsV2Group, ...SettingsV2Scopes] | ["preview", SettingsV2PreviewInput, ...SettingsV2Scopes] | ["save", SettingsV2SaveInput];
-type SettingsV2Scopes = [folders?: boolean | undefined, helpers?: boolean | undefined, antigravity?: boolean | undefined, subagentAllModels?: boolean | undefined];
+type SettingsV2Scopes = [folders?: boolean | undefined, helpers?: boolean | undefined, antigravity?: boolean | undefined, subagentAllModels?: boolean | undefined, subagentAgentDefault?: boolean | undefined];
 export type AgentSettingsCall = [operation: "read"] | [operation: "preview", input: AgentSettingsPreviewInput] | [operation: "save", input: AgentSettingsSaveInput];
 
 export class OperatorClient {
@@ -518,10 +519,11 @@ export class OperatorClient {
     }
   }
 
-  async settingsV2(...[operation, input, folders, helpers, antigravity, subagentAllModels]: SettingsV2Call) {
+  async settingsV2(...[operation, input, folders, helpers, antigravity, subagentAllModels, subagentAgentDefault]: SettingsV2Call) {
     const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
     try {
       const read = operation === "read";
+      const agentDefault = helpers && antigravity && subagentAllModels && subagentAgentDefault;
       const response = await this.request(`${this.baseUrl}/v2/agent-settings/${read ? input : operation}`, {
         method: read ? "GET" : "POST", headers: {
           ...this.headers(!read), ...(operation !== "save" ? { [SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER]: "1", [SETTINGS_V2_CRON_HEADER]: SETTINGS_V2_CRON_HEADER_VALUE, [SETTINGS_V2_ENDPOINTS_HEADER]: SETTINGS_V2_ENDPOINTS_HEADER_VALUE,
@@ -529,7 +531,8 @@ export class OperatorClient {
             // Only for a browser that negotiated it: the agent hides profile semantics from earlier readers.
             ...(helpers === true ? { [SETTINGS_V2_HELPERS_HEADER]: SETTINGS_V2_HELPERS_HEADER_VALUE } : {}),
             ...(antigravity === true ? { [SETTINGS_V2_ANTIGRAVITY_HEADER]: SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE } : {}),
-            ...(helpers && antigravity && subagentAllModels ? { [SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER]: SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE } : {}) } : {}),
+            ...(helpers && antigravity && subagentAllModels ? { [SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER]: SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE } : {}),
+            ...(agentDefault ? { [SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER]: SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE } : {}) } : {}),
         }, signal: AbortSignal.timeout(35_000),
         ...(read ? {} : { body: JSON.stringify(input) }),
       }, codes);
@@ -540,7 +543,12 @@ export class OperatorClient {
         throw error;
       }
       const value: unknown = JSON.parse(body);
-      return read ? parseSettingsV2Snapshot(value) : operation === "preview" ? parseSettingsV2Preview(value) : parseSettingsV2Saved(value);
+      if (read) {
+        const snapshot = parseSettingsV2Snapshot(value);
+        if (snapshot.subagentAgentDefault && !agentDefault) throw new Error("Unnegotiated delegation capability");
+        return snapshot;
+      }
+      return operation === "preview" ? parseSettingsV2Preview(value) : parseSettingsV2Saved(value);
     } catch (error) {
       if (error instanceof WebConsoleError && codes.get(error.code) === error.status
         && (operation !== "save" || ["agent_settings_conflict", "agent_settings_expired", "agent_settings_automations_changed", "agent_settings_blocked", "agent_settings_unsupported", "agent_settings_invalid"].includes(error.code))) throw error;

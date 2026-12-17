@@ -1,9 +1,10 @@
 import {
-  ANTIGRAVITY_MODEL_ID, antigravityModelVariant, findDuplicateJsonKeyPaths, groupAntigravityModels,
+  ANTIGRAVITY_MODEL_ID, antigravityModelVariant, groupAntigravityModels,
 } from "@mono-agent/contracts";
 import { attachAntigravityToolPreview } from "@mono-agent/turn/host";
 import type { ProcessJobProcessHandle } from "@mono-agent/turn/host/types";
 
+import { AcpOutput, AcpOverflow, checkAcpLimit } from "./antigravity-acp-output.js";
 import { type AntigravityPreviews, ToolPreview } from "./antigravity-preview.js";
 import { AntigravityRefusal } from "./antigravity-policy.js";
 import { compareSemver, isExactSemver } from "../service/update/semver.js";
@@ -19,7 +20,6 @@ type Pending = { id: number; method: string; selector?: [string, string]; resolv
 const MIN_AGY_VERSION = "1.5.32";
 const malformed = "its ACP output stream was malformed";
 const changed = "the selected model, effort or mode was not confirmed by Antigravity CLI";
-const limit = "its ACP output exceeded the limit";
 const foreign = "it reported work in a different conversation than the one it started";
 const fail = (reason: string): never => { throw new AntigravityRefusal(reason); };
 const object = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : fail(malformed);
@@ -28,25 +28,56 @@ const equal = (value: unknown, expected: unknown) => { if (value !== expected) f
 const validId = (id: unknown): id is string => typeof id === "string" && ANTIGRAVITY_MODEL_ID.test(id);
 export const ACP_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/u;
 
+// Keep only the counters consumed by turnUsage. Malformed supplied fields
+// stay invalid, not missing/defaulted. Never retain arbitrary usage metadata.
+function usageSnapshot(value: unknown): unknown {
+  if (value == null) return value;
+  const fields = typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : {};
+  const counter = (n: unknown) => n === undefined || typeof n === "number" ? n : null;
+  return { inputTokens: counter(fields.inputTokens), outputTokens: counter(fields.outputTokens),
+    cachedReadTokens: counter(fields.cachedReadTokens), cachedWriteTokens: counter(fields.cachedWriteTokens),
+    thoughtTokens: counter(fields.thoughtTokens), totalTokens: counter(fields.totalTokens) };
+}
+
+// Normalize only as much as can survive the display cap. A malicious label
+// must not generate millions of replacement matches or pin a large slice.
+function modelLabel(name: string): string {
+  let label = "";
+  let space = false;
+  let examined = 0;
+  for (const c of name) {
+    if (++examined > 1024) break; // Whitespace and discarded controls count too.
+    if (/[\p{Cc}\p{Cf}]/u.test(c)) continue;
+    if (/\s/u.test(c)) { space = !!label; continue; }
+    label += (space ? " " : "") + c;
+    if (label.length >= 80) break;
+    space = false;
+  }
+  return label.slice(0, 80);
+}
+
 function availableModels(value: unknown): Model[] {
-  if (!Array.isArray(value) || !value.length || value.length > 64) return fail(malformed);
+  if (!Array.isArray(value) || !value.length) return fail(malformed);
+  checkAcpLimit("model list", value.length, 64, "models", "Check the CLI model listing");
   const seen = new Set<string>();
   return value.map((row: unknown) => {
     const { modelId: id, name } = object(row);
     if (!validId(id) || seen.has(id) || (name !== undefined && typeof name !== "string")) return fail(malformed);
     seen.add(id);
-    const label = name?.replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/\s+/gu, " ").trim().slice(0, 80);
+    const label = name && modelLabel(name);
     return { id, ...(label ? { label } : {}) };
   });
 }
 
 /** Complete, machine-readable selectors only. Labels cannot select a route. */
 function selectors(value: unknown): Map<string, Selector> {
-  if (!Array.isArray(value) || value.length > 32) return fail(changed);
+  if (!Array.isArray(value)) return fail(changed);
+  checkAcpLimit("selector count", value.length, 32, "selectors", "Check CLI compatibility");
   const found = new Map<string, Selector>();
   for (const raw of value) {
     const { id, type, currentValue: current, options } = object(raw);
-    if (type !== "select" || !validId(id) || found.has(id) || !validId(current) || !Array.isArray(options) || options.length > 128) return fail(changed);
+    if (type !== "select" || !validId(id) || found.has(id) || !validId(current) || !Array.isArray(options)) return fail(changed);
+    checkAcpLimit("selector size", options.length, 128, "options", "Check CLI compatibility");
     const values = new Set<string>();
     for (const option of options) {
       const { value: key } = object(option);
@@ -77,10 +108,7 @@ export class AntigravityAcp {
   #handle?: ProcessJobProcessHandle;
   #pending: Pending | undefined;
   #next = 0;
-  #buffer = Buffer.alloc(0);
-  #frames = 0;
-  #bytes = 0;
-  #diagnostics = 0;
+  readonly #output: AcpOutput;
   #opening = false;
   #earlySession: string | undefined;
   #expected = new Map<string, string>();
@@ -92,6 +120,8 @@ export class AntigravityAcp {
   #cancelled = false;
   #finished = false;
   #answer = "";
+  #answerBytes = 0;
+  #trailingHighSurrogate = false;
   #setupTimer: ReturnType<typeof setTimeout> | undefined;
   sessionId?: string;
   models: readonly Model[] = [];
@@ -108,11 +138,12 @@ export class AntigravityAcp {
 
   constructor(task?: AntigravityTask) {
     this.#task = task;
+    this.#output = new AcpOutput(task === undefined);
     this.#previews = task?.previews;
   }
 
   get answer() { return this.#answer.trim(); }
-  get diagnostics() { return this.#diagnostics > 0; }
+  get diagnostics() { return this.#output.diagnostics; }
 
   /** Called after durable ownership AND gate release, never while detached admission is pending. */
   async run(handle: ProcessJobProcessHandle, cwd: string, verify: () => Promise<void>, setupMs: number): Promise<void> {
@@ -232,6 +263,7 @@ export class AntigravityAcp {
 
   #stop(reason: string): void {
     this.error ??= reason;
+    this.#output.discard();
     this.#pending?.reject();
     this.#pending = undefined;
     this.#handle?.cancel();
@@ -257,33 +289,29 @@ export class AntigravityAcp {
   end(): void {
     this.#finished = true;
     clearTimeout(this.#setupTimer);
-    if (this.#buffer.length) this.#stop(malformed);
+    if (this.#output.incomplete) this.#stop(malformed);
     if (!this.closed) this.#stop("it ended without a result or confirmed session close");
   }
 
+  #outputFailure(error: unknown): void {
+    const reason = error instanceof AntigravityRefusal ? error.message : malformed;
+    this.#stop(error instanceof AcpOverflow && this.sent ? `${reason}. Work may be partial; inspect before retrying` : reason);
+  }
+
   stderr = (chunk: Buffer): void => {
-    this.#diagnostics += chunk.length;
-    if (this.#diagnostics > 256 * 1024) this.#stop(limit);
+    if (this.error) return;
+    try { this.#output.stderr(chunk.length); } catch (error) { this.#outputFailure(error); }
   };
 
   push = (chunk: Buffer): void => {
     if (this.error) return;
     try {
-      this.#bytes += chunk.length;
-      if (this.#bytes > (this.#task ? 8 * 1024 * 1024 : 64 * 1024)) return this.#stop(limit);
-      const data = this.#buffer.length ? Buffer.concat([this.#buffer, chunk]) : chunk;
-      let start = 0;
-      for (let eol = data.indexOf(10); eol >= 0; eol = data.indexOf(10, start)) {
-        if (eol - start > 256 * 1024 || ++this.#frames > 16_384) return this.#stop(limit);
-        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data.subarray(start, eol));
-        const frame = object(JSON.parse(text));
-        if (findDuplicateJsonKeyPaths(text).length || frame.jsonrpc !== "2.0") return this.#stop(malformed);
+      this.#output.push(chunk, (value) => {
+        const frame = object(value);
+        if (frame.jsonrpc !== "2.0") return fail(malformed);
         this.#receive(frame);
-        start = eol + 1;
-      }
-      if (data.length - start > 256 * 1024) return this.#stop(limit);
-      this.#buffer = Buffer.from(data.subarray(start));
-    } catch (error) { this.#stop(error instanceof AntigravityRefusal ? error.message : malformed); }
+      });
+    } catch (error) { this.#outputFailure(error); }
   };
 
   #receive(frame: ObjectValue): void {
@@ -304,7 +332,7 @@ export class AntigravityAcp {
       if (pending.selector) this.#expected.set(...pending.selector);
       if (pending.method === "session/prompt") {
         this.#promptEnded = true;
-        this.resultUsage = result.usage;
+        this.resultUsage = usageSnapshot(result.usage);
       }
       this.#pending = undefined;
       pending.resolve(result);
@@ -312,7 +340,8 @@ export class AntigravityAcp {
     }
     if (typeof method !== "string" || "result" in frame || "error" in frame) return fail(malformed);
     if (id !== undefined) {
-      if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 128)) || this.#serverIds.has(id) || this.#serverIds.size >= 256) return fail(malformed);
+      if (!(Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 128)) || this.#serverIds.has(id)) return fail(malformed);
+      checkAcpLimit("client requests", this.#serverIds.size + 1, 256, "requests", "Check CLI permissions");
       this.#serverIds.add(id);
       if (method !== "session/request_permission") {
         this.#send({ id, error: { code: -32601, message: "Method not supported" } });
@@ -354,12 +383,16 @@ export class AntigravityAcp {
         try {
           if (update.sessionUpdate === "config_option_update") this.#check(selectors(update.configOptions));
           else if (this.#expected.has("mode")) equal(update.currentModeId, this.#expected.get("mode"));
-        } catch { this.invalidRoute = true; fail(changed); }
+        } catch (error) {
+          this.invalidRoute = true;
+          if (error instanceof AcpOverflow) throw error;
+          fail(changed);
+        }
         return;
       case "available_commands_update": case "session_info_update": return;
       case "usage_update": {
         const usage = field(field(update._meta, "antigravity"), "turnUsage");
-        if (this.sent && usage !== undefined) this.lastTurnUsage = usage;
+        if (this.sent && usage !== undefined) this.lastTurnUsage = usageSnapshot(usage);
         return; // used/size are context occupancy, never billed tokens.
       }
     }
@@ -368,8 +401,16 @@ export class AntigravityAcp {
       case "agent_message_chunk": {
         const content = object(update.content);
         if (content.type !== "text" || typeof content.text !== "string") return fail(malformed);
+        if (!content.text.length) return;
+        // byteLength charges each unpaired surrogate three bytes. Across two
+        // JSON strings a high + low pair instead encodes to four, not six.
+        const first = content.text.charCodeAt(0);
+        const pair = this.#trailingHighSurrogate && first >= 0xdc00 && first <= 0xdfff;
+        this.#answerBytes += Buffer.byteLength(content.text) - (pair ? 2 : 0);
+        checkAcpLimit("final answer", this.#answerBytes, 4 * 1024 * 1024, "UTF-8 bytes", "Request a shorter answer");
+        const last = content.text.charCodeAt(content.text.length - 1);
+        this.#trailingHighSurrogate = last >= 0xd800 && last <= 0xdbff;
         this.#answer += content.text;
-        if (this.#answer.length > 1024 * 1024) return fail(limit);
         return;
       }
       case "agent_thought_chunk": case "plan": case "token_usage": return;
@@ -383,7 +424,7 @@ export class AntigravityAcp {
     if (typeof toolCallId !== "string" || !toolCallId || toolCallId.length > 256) return fail(malformed);
     let tool = this.#tools.get(toolCallId);
     if (!tool) {
-      if (this.#tools.size >= 1024) return fail(limit);
+      checkAcpLimit("distinct tools", this.#tools.size + 1, 1024, "calls", "Split the task");
       tool = { id: `agy-${this.#tools.size + 1}`, state: "open" };
       this.#tools.set(toolCallId, tool);
       const name = typeof update.kind === "string" && ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode"].includes(update.kind) ? update.kind : "tool";

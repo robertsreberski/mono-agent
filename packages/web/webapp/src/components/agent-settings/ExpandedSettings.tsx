@@ -1,5 +1,6 @@
 import { AddProvider, providerPreset } from "./AddProvider";
 import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subagent-tools.js";
+import { SUBAGENT_AGENT_DEFAULT, subagentChoiceLabel } from "@mono-agent/contracts/subagent-presentation";
 import { Fragment, useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_EFFECT_TEXT, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
@@ -109,7 +110,8 @@ const choices: Readonly<Record<string, string>> = { native: "Native sandbox", of
   sync: "While the caller waits", async: "Later",
   any: "Every message", mention: "Mentions and replies", listen: "Mentions, replies and context", inherit: "Same as the group",
   "producing-conversation": "Only to the conversation that asked", "run-output": "Only files the run produced",
-  ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible", "@all": "All approved models, now and later" };
+  ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible", "@all": "All approved models, now and later",
+  [SUBAGENT_AGENT_DEFAULT]: subagentChoiceLabel(SUBAGENT_AGENT_DEFAULT) };
 export const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "platform-unsupported": "Background work isn’t available on Windows.",
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",

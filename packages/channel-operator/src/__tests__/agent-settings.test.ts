@@ -1,7 +1,8 @@
 import { parseSettingsV2Edit, parseSettingsV2Preview, SETTINGS_V2_ANTIGRAVITY_HEADER, SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER, settingsV2AntigravityNegotiated } from "../agent-settings-v2.js";
 import { parseSettingsV2PreviewInput, parseSettingsV2RestartResult } from "../agent-settings-v2.js";
 import { expect, it, vi } from "vitest";
-import { startTuiAdapter } from "../index.js";
+import { SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER, SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE,
+  settingsV2SubagentAgentDefaultNegotiated, startTuiAdapter } from "../index.js";
 import { AGENT_SETTINGS_CLAIM, AGENT_SETTINGS_FIELD_IDS, parseAgentSettingsPreviewInput, parseAgentSettingsSaveAndRestartResult, parseAgentSettingsSaveInput, parseAgentSettingsSnapshot } from "../agent-settings.js";
 const processIdentity = { pid: process.pid, startedAt: new Date(performance.timeOrigin).toISOString() };
 const base = { version: 1 as const, process: processIdentity };
@@ -111,6 +112,61 @@ it("carries the all-model marker on Delegation and the effect in Review", async 
 
   const review = { ...base, version: 2, revision, kind: "ready", intent: "edit", receipt: "a".repeat(64), expiresAt: processIdentity.startedAt,
     changes: [{ field: "subagents.definitions", before: { state: "unset" }, after: allModels }],
+    basicChanges: [], warnings: [], basicIssues: [], issues: [], effects: [{ code: "subagent-all-models" }] };
+  expect(parseSettingsV2Preview(review)).toEqual(review);
+});
+
+it("requires exact agent-default negotiation for both new and partial profile edits", async () => {
+  const { settingsV2SubagentAllModelsNegotiated } = await import("../agent-settings-v2.js");
+  const header = SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE;
+  expect(SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER).toBe("X-Mono-Agent-Settings-Subagent-Agent-Default");
+  expect(header).toBe("1");
+  expect(settingsV2SubagentAgentDefaultNegotiated(header, settingsV2SubagentAllModelsNegotiated("1", true, true))).toBe(true);
+  for (const [helpers, antigravity] of [[false, true], [true, false]] as const) {
+    expect(settingsV2SubagentAgentDefaultNegotiated(header, settingsV2SubagentAllModelsNegotiated("1", helpers, antigravity))).toBe(false);
+  }
+  for (const bad of [undefined, "2", "1, 1", "1 "]) expect(settingsV2SubagentAgentDefaultNegotiated(bad, true)).toBe(false);
+
+  const scope = { subagentAllModels: true, subagentAgentDefault: true };
+  const edit = (cells: object, handle?: string) => ({ kind: "rows", field: "subagents.definitions", rows: [{ cells, ...(handle === undefined ? {} : { handle }) }] });
+  const preview = (rowEdit: unknown) => ({ ...base, version: 2, revision, intent: { kind: "edit", basic: [], edits: [rowEdit] } });
+  const marker = { defaultModel: "@agent-default" };
+  const all = { model: "@choices", modelChoices: "@all" };
+  for (const request of [preview(edit({ ...all, ...marker })), preview(edit(marker, revision))]) {
+    for (const oldScope of [undefined, { subagentAllModels: true }, { subagentAgentDefault: true }]) {
+      expect(() => parseSettingsV2PreviewInput(request, oldScope)).toThrow();
+    }
+    expect(parseSettingsV2PreviewInput(request, scope)).toEqual(request);
+    expect(() => parseSettingsV2PreviewInput({ ...request, ...scope })).toThrow();
+  }
+  for (const bad of [edit(marker), edit({ ...marker, model: "local" }, revision), edit({ ...all, ...marker, modelChoices: ["local"] }),
+    edit({ ...marker, modelChoices: null }, revision), edit({ ...all, defaultModel: "@agent-default " }),
+    edit({ ...all, defaultModel: "@Agent-Default" }), edit({ ...all, modelChoices: ["@agent-default"] })]) {
+    expect(() => parseSettingsV2PreviewInput(preview(bad), scope)).toThrow();
+  }
+  const named = preview(edit({ ...all, defaultModel: "agent-default" }));
+  expect(parseSettingsV2PreviewInput(named, { subagentAllModels: true })).toEqual(named);
+});
+
+it("exposes the agent-default capability only on opted-in Delegation snapshots", async () => {
+  const { parseSettingsV2Snapshot, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("../agent-settings-v2.js");
+  const common = { ...base, version: 2, revision, undo: "missing", knownTools: [], callableTools: [], peers: [], mcpServers: [], toolEvidence: "policy" };
+  const fields = (group: string, modelChoices: unknown = "@all") => SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group)
+    .map((id) => ({ id, saved: id === "subagents.definitions" ? { state: "value", value: [{ handle: revision,
+      cells: { model: "@choices", modelChoices, defaultModel: "@agent-default" } }] } : { state: "unset" } }));
+  const delegation = { ...common, group: "delegation", fields: fields("delegation"), antigravity: true, subagentAllModels: true };
+  const snapshot = { ...delegation, subagentAgentDefault: true };
+  expect(parseSettingsV2Snapshot(snapshot)).toEqual(snapshot);
+  expect(() => parseSettingsV2Snapshot(delegation)).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, subagentAgentDefault: false })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, subagentAllModels: undefined })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, antigravity: undefined })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...snapshot, fields: fields("delegation", ["local"]) })).toThrow();
+  expect(() => parseSettingsV2Snapshot({ ...common, group: "tools", fields: fields("tools"), subagentAgentDefault: true })).toThrow();
+
+  // Review uses the same full value shape without changing the existing effect vocabulary.
+  const review = { ...base, version: 2, revision, kind: "ready", intent: "edit", receipt: revision, expiresAt: processIdentity.startedAt,
+    changes: [{ field: "subagents.definitions", before: { state: "unset" }, after: snapshot.fields.find(({ id }) => id === "subagents.definitions")!.saved }],
     basicChanges: [], warnings: [], basicIssues: [], issues: [], effects: [{ code: "subagent-all-models" }] };
   expect(parseSettingsV2Preview(review)).toEqual(review);
 });
@@ -596,9 +652,10 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   await call("preview", "", true, { ...common, groups: ["delegation", "helpers"], intent: { kind: "undo" } });
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ groups: ["delegation", "helpers"] }));
   // Antigravity CLI profile cells are their own capability, read and reviewed only under their header.
-  const antigravity = async (route: string, group: string, body?: unknown, all = false) => {
+  const antigravity = async (route: string, group: string, body?: unknown, all = false, agentDefault = false) => {
     const req = { params: { group }, body, get: (name: string) => name === SETTINGS_V2_ANTIGRAVITY_HEADER ? "2"
-      : name === header || all && name === SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER ? "1" : undefined };
+      : name === header || all && name === SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER
+        || agentDefault && name === SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER ? "1" : undefined };
     const res = { type: vi.fn().mockReturnThis(), send: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn(), vary: vi.fn(), off: vi.fn() };
     await handlers.get(`/v2/agent-settings/${route}`)!(req, res);
     return res;
@@ -616,12 +673,26 @@ it("serves the Helpers group, its projection and scoped effects only to negotiat
   expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true, antigravity: true, subagentAllModels: true });
   await antigravity("preview", "", oldPreview, true);
   expect(preview).toHaveBeenLastCalledWith(expect.objectContaining(oldPreview), { antigravity: true, subagentAllModels: true });
+  const defaultPreview = { ...oldPreview, intent: { ...oldPreview.intent, edits: [{ kind: "rows", field: "subagents.definitions", rows: [
+    { handle: revision, cells: { defaultModel: "@agent-default" } },
+  ] }] } };
+  preview.mockClear();
+  expect((await antigravity("preview", "", defaultPreview, true)).status).toHaveBeenCalledWith(400);
+  expect((await antigravity("preview", "", defaultPreview, false, true)).status).toHaveBeenCalledWith(400);
+  expect(preview).not.toHaveBeenCalled();
+  expect((await antigravity(":group", "delegation", undefined, true, true)).vary).toHaveBeenCalledWith(SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER);
+  expect(read).toHaveBeenLastCalledWith("delegation", { helpers: true, antigravity: true, subagentAllModels: true, subagentAgentDefault: true });
+  await antigravity("preview", "", defaultPreview, true, true);
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining(defaultPreview), { antigravity: true, subagentAllModels: true, subagentAgentDefault: true });
   expect(settingsV2AntigravityNegotiated("1")).toBe(false);
   expect(settingsV2AntigravityNegotiated("2")).toBe(true);
   // Model discovery is an explicit, negotiated POST only.
   expect(handlers.get("/v2/agent-settings/antigravity-models")).toBeDefined();
 
   const delegation = await read("delegation");
+  const unsolicited = { ...delegation, antigravity: true, subagentAllModels: true, subagentAgentDefault: true };
+  read.mockResolvedValueOnce(unsolicited);
+  expect((await antigravity(":group", "delegation", undefined, true)).send).not.toHaveBeenCalled();
   expect(parseSettingsV2Snapshot({ ...delegation, antigravity: true }).antigravity).toBe(true);
   expect(() => parseSettingsV2Snapshot({ ...delegation, antigravity: false })).toThrow();
   expect(() => parseSettingsV2Snapshot({ ...helpersSnapshot, antigravity: true })).toThrow();

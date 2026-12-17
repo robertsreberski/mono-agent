@@ -1063,6 +1063,141 @@
       }
     },
     {
+      "name": "settings-v2-delegation-agent-default",
+      "type": "ApiSettingsV2Snapshot",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "group": "delegation",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "antigravity": true,
+        "subagentAllModels": true,
+        "subagentAgentDefault": true,
+        "fields": [
+          {
+            "id": "subagents.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.definitions",
+            "saved": {
+              "state": "value",
+              "value": [
+                {
+                  "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "cells": {
+                    "name": "reviewer",
+                    "model": "@choices",
+                    "modelChoices": "@all",
+                    "defaultModel": "@agent-default"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "subagents.models",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.maxConcurrent",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.maxPerTurn",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.timeoutMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.commandTimeoutMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.maxTurns",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.providerRetryBudgetMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.inline.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.inline.allowedTools",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.instances.enabled",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.instances.maxPerConversation",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.instances.idleTtlMs",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "subagents.instances.maxTurns",
+            "saved": {
+              "state": "unset"
+            }
+          },
+          {
+            "id": "peers",
+            "saved": {
+              "state": "unset"
+            }
+          }
+        ],
+        "undo": "missing",
+        "knownTools": [
+          "Read"
+        ],
+        "callableTools": [
+          "Read"
+        ],
+        "toolEvidence": "policy",
+        "mcpServers": [],
+        "peers": []
+      }
+    },
+    {
       "name": "settings-v2-sandbox",
       "type": "ApiSettingsV2Snapshot",
       "value": {

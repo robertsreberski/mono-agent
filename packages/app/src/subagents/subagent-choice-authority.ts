@@ -4,8 +4,9 @@ import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { MonoAgentConfig, MonoAgentSubagentConfig } from "@mono-agent/config";
-import { resolveSubagentChoice, type SubagentChoicePin, type SubagentChoiceRoute } from "@mono-agent/contracts";
-import { resolveAntigravityWorkdir } from "./antigravity-cli.js";
+import { resolveSubagentChoice, subagentChoiceInputForRoute, type SubagentChoicePin, type SubagentChoiceRoute } from "@mono-agent/contracts";
+import { resolveAntigravityWorkdir, type ChildFolderAccess, type PrivateRoots } from "./antigravity-workdir.js";
+import { AntigravityRefusal } from "./antigravity-policy.js";
 
 const MAX_INSTRUCTIONS = 64 * 1024;
 function refused(): never { throw new Error("This role's instructions, model, permissions or working folder are unavailable or changed. Check both policies; close an old instance before replacing it."); }
@@ -43,14 +44,15 @@ export interface ChoicePinRequest {
   readonly cwd?: string;
   readonly workdir?: string;
   readonly prior?: SubagentChoicePin;
-  readonly access?: unknown;
+  readonly access?: ChildFolderAccess;
+  readonly requestedFolder?: string;
 }
 
 /** Both permission surfaces are fixed for the lifetime of the role. Choice
  * membership, separately intersected on each turn, may only narrow. */
 export async function pinSubagentChoice(input: ChoicePinRequest, deps: {
   config: MonoAgentConfig;
-  privateRoots: () => Promise<readonly string[]>;
+  privateRoots: PrivateRoots;
   serverGrant: (role: MonoAgentSubagentConfig) => unknown;
   instructions: ReturnType<typeof readChoiceInstructions> | undefined;
   home: string | undefined;
@@ -60,21 +62,25 @@ export async function pinSubagentChoice(input: ChoicePinRequest, deps: {
     const role = config.subagents?.definitions?.find((profile) => profile.name === input.name);
     const policy = role?.choicePolicy;
     if (!role || !policy || !config.subagents?.enabled || !deps.instructions || !isDeepStrictEqual(input.selected,
-      resolveSubagentChoice(policy, { model: input.selected.alias, effort: input.selected.effort }))) refused();
+      resolveSubagentChoice(policy, subagentChoiceInputForRoute(input.selected)))) refused();
     const { choices: _choices, ...authority } = policy;
-    const access = input.access as { sandboxPolicy?: unknown; permitsChildFolder?: (folder: string) => boolean; permitsInstructionFile?: (path: string) => boolean; workspace?: string } | undefined;
+    const access = input.access;
     const candidate = input.prior?.folder ?? input.workdir ?? input.cwd ?? access?.workspace ?? config.runtime.workspace;
-    if (!isAbsolute(candidate) || !access?.permitsChildFolder || input.workdir && (!policy.shareWithAntigravity || input.prior && input.prior.folder !== input.workdir)) refused();
-    const externalFolder = async (target: string) => await resolveAntigravityWorkdir(target, { sandboxPolicy: access.sandboxPolicy }, { config,
-      privateRoots: async () => [...await deps.privateRoots(), ...(deps.home ? [resolve(deps.home, ".gemini")] : [])] });
-    const folder = policy.shareWithAntigravity ? await externalFolder(candidate) : await realpath(candidate);
-    if (!access.permitsChildFolder(candidate) || !access.permitsChildFolder(folder)) refused();
+    if (!policy.shareWithAntigravity && !isAbsolute(candidate)) refused();
+    if (!access?.permitsChildFolder || input.workdir && (!policy.shareWithAntigravity || input.prior && input.prior.folder !== input.workdir)) refused();
+    if (policy.shareWithAntigravity && access.sandboxPolicy?.mode === "native" && !access.sandboxEngine) {
+      throw new AntigravityRefusal("The native sandbox engine is unavailable; nothing ran.");
+    }
+    const folder = policy.shareWithAntigravity
+      ? await resolveAntigravityWorkdir(input.requestedFolder ?? candidate, access, deps)
+      : await realpath(candidate);
+    if (!policy.shareWithAntigravity && (!access.permitsChildFolder(candidate) || !access.permitsChildFolder(folder))) refused();
     const info = await stat(folder, { bigint: true });
     if (!info.isDirectory()) refused();
     if (role.promptPath && policy.shareWithAntigravity) {
       // A file outside the sharing roots cannot become an external prompt via a native alias.
       const parent = dirname(role.promptPath);
-      if (await externalFolder(parent) !== parent || !access.permitsChildFolder(parent) || !access.permitsInstructionFile?.(role.promptPath)) refused();
+      if (await resolveAntigravityWorkdir(parent, access, { ...deps, instructionFile: role.promptPath }) !== parent) refused();
     }
     const prompt = readChoiceInstructions(role);
     if (!isDeepStrictEqual(prompt, deps.instructions)) refused();
@@ -86,5 +92,8 @@ export async function pinSubagentChoice(input: ChoicePinRequest, deps: {
     const pin = { folder, device: String(info.dev), inode: String(info.ino), grant };
     if (input.prior && !isDeepStrictEqual(input.prior, pin)) refused();
     return pin;
-  } catch { return refused(); }
+  } catch (error) {
+    if (error instanceof AntigravityRefusal) throw error;
+    return refused();
+  }
 }
