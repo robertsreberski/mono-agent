@@ -16,6 +16,7 @@ import {
   truncationProps,
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
+import { ExternalToolGroup, ExternalToolPayload, externalStepSummary, previewText } from "./ExternalToolPreview";
 import { safeJson } from "./json";
 import { ANTIGRAVITY_RUNNER_TITLE, roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
 import { resolveSubagentRoute } from "./route-label";
@@ -230,6 +231,39 @@ function CommandSummary({ preview, summary }: {
   </span>;
 }
 
+/** An Antigravity step: its shared input and output as plain text, each only when present. */
+function ExternalSubagentStep({ call }: { readonly call: SubagentCallView }) {
+  const input = previewText(call.args), output = call.status === "complete" ? previewText(call.result) : undefined;
+  const historyFailure = toolHistoryFailure(call.history);
+  return (
+    <ActivityStep
+      toolName={call.toolName}
+      summary={externalStepSummary(call.toolName, input, output)}
+      failed={failedLabel(call.status === "failed" ? 1 : 0, false)}
+      duration={call.executionMs === undefined ? call.status === "running" ? "running" : undefined : formatToolDuration(call.executionMs)}
+    >
+      <ExternalToolPayload input={input} output={output} status={call.status} />
+      {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}
+    </ActivityStep>
+  );
+}
+
+function ExternalSubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluster }) {
+  const steps = cluster.calls.map((call) => ({ id: call.toolCallId, toolName: call.toolName, status: call.status,
+    input: previewText(call.args), output: call.status === "complete" ? previewText(call.result) : undefined }));
+  const current = steps.at(-1)!;
+  return (
+    <ActivityStep
+      toolName={`${cluster.toolName} ×${String(cluster.calls.length)}`}
+      summary={externalStepSummary(current.toolName, current.input, current.output)}
+      failed={failedLabel(cluster.failedCount, true)}
+      duration={cluster.executionMs === undefined ? undefined : formatToolDuration(cluster.executionMs)}
+    >
+      <ExternalToolGroup steps={steps} />
+    </ActivityStep>
+  );
+}
+
 function SubagentStep({ call }: { readonly call: SubagentCallView }) {
   const repairToolCall = useToolCallRepair();
   const historyFailure = toolHistoryFailure(call.history);
@@ -420,7 +454,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   // appears only when the run deviated from its request -- the same rule as an
   // assistant message: fallback, transition or retry, an effort the provider
   // did not honour, or an unsettled attempt on another model.
-  const route = resolveSubagentRoute(view.attribution, view.status, capabilities.agent, capabilities.catalogModels);
+  const route = resolveSubagentRoute(view.attribution, view.status, capabilities.agent, capabilities.catalogModels, view.runner);
   const badge = (
     <>
       {task !== undefined && <span className="subagent-profile" title={route === undefined && view.runner === undefined ? withTurnTitle(view.name, turn) : view.name}>{view.name}</span>}
@@ -470,8 +504,10 @@ export function SubagentPart({ data }: DataMessagePartProps) {
         {view.calls.length === 0
           ? <p className="subagent-empty">No tool calls recorded.</p>
           : clusteredCalls.map((call) => "kind" in call
-            ? <SubagentClusterStep key={call.calls[0]!.toolCallId} cluster={call} />
-            : <SubagentStep key={call.toolCallId} call={call} />)}
+            ? view.runner === "antigravity-cli" ? <ExternalSubagentClusterStep key={call.calls[0]!.toolCallId} cluster={call} />
+              : <SubagentClusterStep key={call.calls[0]!.toolCallId} cluster={call} />
+            : view.runner === "antigravity-cli" ? <ExternalSubagentStep key={call.toolCallId} call={call} />
+              : <SubagentStep key={call.toolCallId} call={call} />)}
         {view.result !== undefined && (
           <SubagentNote
             title="Report"

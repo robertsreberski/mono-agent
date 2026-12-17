@@ -12,6 +12,8 @@ const failed = (reason: SettingsV2AntigravityModels["reason"], process = first) 
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 /** Lets settled promises run their callbacks inside act. */
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+/** One picker's identity, as a model picker passes it. */
+const picker = {};
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -24,17 +26,17 @@ describe("Antigravity model listing for a picker", () => {
     // Never on load.
     expect(discover).not.toHaveBeenCalled();
     expect(result.current.listing).toBeUndefined();
-    act(() => { result.current.ensure!(); result.current.ensure!(); });
+    act(() => { result.current.ensure!(picker); result.current.ensure!(picker); });
     expect(result.current.loading).toBe(true);
     await flush();
     expect(discover).toHaveBeenCalledOnce();
     expect(typeof result.current.listing === "object" && result.current.listing.status).toBe("ok");
     // Reopened while fresh: nothing is asked again.
-    act(() => result.current.ensure!());
+    act(() => result.current.ensure!(picker));
     expect(discover).toHaveBeenCalledOnce();
     // Stale on a later reopen: read again, the earlier answer stays on screen meanwhile.
     now += AGY_LISTING_STALE_MS + 1;
-    act(() => result.current.ensure!());
+    act(() => result.current.ensure!(picker));
     expect(discover).toHaveBeenCalledTimes(2);
     expect(result.current.loading).toBe(true);
     expect(typeof result.current.listing === "object").toBe(true);
@@ -45,7 +47,7 @@ describe("Antigravity model listing for a picker", () => {
   it("follows an empty or transient answer once while the picker waits, stops when it closes, and bounds automatic attempts", async () => {
     const discover = vi.fn(async () => failed("failed"));
     const { result } = renderHook(() => useAgyListing(discover, "atlas", first));
-    act(() => result.current.ensure!());
+    act(() => result.current.ensure!(picker));
     await flush();
     expect(result.current.listing).toMatchObject({ status: "unavailable", reason: "failed" });
     // One quiet follow-up after the retry delay, never a polling loop.
@@ -56,7 +58,7 @@ describe("Antigravity model listing for a picker", () => {
     await flush();
     expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS);
     // Exhausted: reopening asks nothing by itself; the operator's own button still does.
-    act(() => result.current.ensure!());
+    act(() => result.current.ensure!(picker));
     expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS);
     act(() => result.current.list!());
     await flush();
@@ -69,20 +71,20 @@ describe("Antigravity model listing for a picker", () => {
   it("drops the follow-up when the picker closes, and doesn't follow up an answer that won't change by itself", async () => {
     const empty = vi.fn(async () => answer(first, { models: [] }));
     const one = renderHook(() => useAgyListing(empty, "atlas", first));
-    act(() => one.result.current.ensure!());
+    act(() => one.result.current.ensure!(picker));
     await flush();
-    act(() => one.result.current.release());
+    act(() => one.result.current.release(picker));
     await act(async () => { vi.advanceTimersByTime(AGY_RETRY_MS * 5); });
     expect(empty).toHaveBeenCalledOnce();
     one.unmount();
     const missing = vi.fn(async () => failed("not-found"));
     const two = renderHook(() => useAgyListing(missing, "atlas", first));
-    act(() => two.result.current.ensure!());
+    act(() => two.result.current.ensure!(picker));
     await flush();
     await act(async () => { vi.advanceTimersByTime(AGY_RETRY_MS * 5); });
     expect(missing).toHaveBeenCalledOnce();
     // Reopened, it is asked again: it may have been installed meanwhile.
-    act(() => two.result.current.ensure!());
+    act(() => two.result.current.ensure!(picker));
     await flush();
     expect(missing).toHaveBeenCalledTimes(2);
   });
@@ -91,7 +93,7 @@ describe("Antigravity model listing for a picker", () => {
     const pending = deferred<SettingsV2AntigravityModels>();
     const discover = vi.fn(() => pending.promise);
     const { result, rerender } = renderHook(({ scope, process }) => useAgyListing(discover, scope, process), { initialProps: { scope: "atlas#41", process: first } });
-    act(() => result.current.ensure!());
+    act(() => result.current.ensure!(picker));
     rerender({ scope: "atlas#42", process: second });
     expect(result.current.listing).toBeUndefined();
     expect(result.current.loading).toBe(false);
@@ -100,7 +102,7 @@ describe("Antigravity model listing for a picker", () => {
     expect(result.current.listing).toBeUndefined();
     // The new process is asked for itself; an answer claiming another process is an error, not models.
     discover.mockImplementation(async () => answer(first));
-    act(() => result.current.ensure!());
+    act(() => result.current.ensure!(picker));
     await flush();
     expect(result.current.listing).toBe("error");
     discover.mockImplementation(async () => answer(second));
@@ -109,10 +111,38 @@ describe("Antigravity model listing for a picker", () => {
     expect(result.current.listing).toMatchObject({ status: "ok", process: second });
   });
 
+  it("keeps one picker's follow-up when another picker closes late, and drops it when its own picker leaves Antigravity", async () => {
+    const discover = vi.fn(async () => failed("timeout"));
+    const { result } = renderHook(() => useAgyListing(discover, "atlas", first));
+    const other = {};
+    act(() => result.current.ensure!(picker));
+    await flush();
+    // A different picker's late close (or unmount) doesn't cancel this one's follow-up.
+    act(() => result.current.release(other));
+    await act(async () => { vi.advanceTimersByTime(AGY_RETRY_MS); });
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(2);
+    // Its own switch back to Native: no further automatic listing while it isn't needed.
+    act(() => result.current.release(picker));
+    await act(async () => { vi.advanceTimersByTime(AGY_RETRY_MS * 10); });
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a pending follow-up when the agent process changes", async () => {
+    const discover = vi.fn(async () => failed("failed"));
+    const { result, rerender } = renderHook(({ scope, process }) => useAgyListing(discover, scope, process), { initialProps: { scope: "atlas#41", process: first } });
+    act(() => result.current.ensure!(picker));
+    await flush();
+    rerender({ scope: "atlas#42", process: second });
+    await act(async () => { vi.advanceTimersByTime(AGY_RETRY_MS * 5); });
+    expect(discover).toHaveBeenCalledOnce();
+    expect(result.current.listing).toBeUndefined();
+  });
+
   it("reports a request that fails to reach the agent, and offers nothing without a listing endpoint", async () => {
     const discover = vi.fn(async () => { throw new Error("offline"); });
     const { result } = renderHook(() => useAgyListing(discover, "atlas", first));
-    act(() => result.current.ensure!());
+    act(() => result.current.ensure!(picker));
     await flush();
     expect(result.current.listing).toBe("error");
     const none = renderHook(() => useAgyListing(undefined, "atlas", first));

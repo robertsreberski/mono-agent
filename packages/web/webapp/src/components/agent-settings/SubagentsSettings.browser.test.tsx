@@ -80,9 +80,12 @@ it.each([[1440, 1100], [390, 844]] as const)("edits a profile in an accessible s
   expect(instructions).toHaveValue("");
   expect(instructions).toHaveAttribute("placeholder", "Saved instructions are hidden. Enter text to replace them.");
   expect(within(dialog).getByText(/600 bytes saved/u)).toBeVisible();
-  // One model list, no mode menu: its own choice ticked, the shared one a row of its own.
+  // One model list, no mode menu. Its saved default is a row of its own that says the agent may still pick another
+  // native choice; the same alias below is what limits it to that model.
   expect(within(dialog).queryByRole("combobox", { name: "Model" })).toBeNull();
-  expect(dialog.querySelector<HTMLInputElement>("[data-pick='fable'] input")).toBeChecked();
+  expect(dialog.querySelector<HTMLInputElement>("[data-pick='@plain'] input")).toBeChecked();
+  expect(dialog.querySelector("[data-pick='@plain']")).toHaveTextContent(/default only; Atlas may pick another native choice per call/u);
+  expect(dialog.querySelector<HTMLInputElement>("[data-pick='fable'] input")).not.toBeChecked();
   expect(dialog.querySelector<HTMLInputElement>("[data-pick='@shared'] input")).not.toBeChecked();
   // Effective tools mark the shared source and the agent-wide block.
   const tools = within(dialog).getByLabelText("Tools this subagent can use");
@@ -485,7 +488,10 @@ it.each([[1440, 1700], [390, 2000]] as const)("shows one model list for new, sin
   expect(order(defaults, within(dialog).getByRole("combobox", { name: "Effort" }))).toBe(true);
   expect(within(dialog).getByRole("combobox", { name: "Effort" })).toHaveValue("high");
   // A short disclosure at the point of choice: telemetry off is not "nothing leaves".
-  expect(within(dialog).getByText(/Antigravity’s telemetry is off, but Google still processes that work/u)).toBeVisible();
+  expect(within(dialog).getByText(/Google receives each task, any handoff and eligible files in the working folder, even with telemetry off/u)).toBeVisible();
+  // Switching wording that says what happens, without jargon.
+  expect(within(dialog).getByText(/Moving between a native and an Antigravity model starts a fresh session/u)).toBeVisible();
+  expect(dialog).not.toHaveTextContent(/same source/u);
   // Two separate permission panels, external first.
   expect(within(dialog).getByRole("heading", { name: "Antigravity turns" })).toBeVisible();
   expect(within(dialog).getByRole("heading", { name: "Native turns: tools" })).toBeVisible();
@@ -512,12 +518,14 @@ it.each([[1440, 1700], [390, 2000]] as const)("shows one model list for new, sin
   expect(within(dialog).getByRole("combobox", { name: "Effort" })).not.toHaveAttribute("aria-invalid");
   await done(dialog);
   expect(screen.getByRole("region", { name: "Unsaved changes" })).toHaveTextContent("1 unsaved change");
-  // One saved model: the same list with one row ticked and its implicit default.
+  // A saved default (the plain form): its own truthful row, never claimed as "only this model".
   dialog = await openProfile("reviewer");
-  expect(ticked(dialog)).toEqual(["sprint"]);
-  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveDisplayValue("Its only model · sprint");
-  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toBeDisabled();
+  expect(ticked(dialog)).toEqual(["@plain"]);
+  expect(within(dialog).getByText(/This is a default only: Atlas may pick another native model choice per call/u)).toBeVisible();
+  expect(within(dialog).queryByRole("combobox", { name: "Default model" })).toBeNull();
   expect(within(dialog).queryByRole("heading", { name: "Antigravity turns" })).toBeNull();
+  document.getElementById(within(dialog).getByRole("group", { name: "Models" }).getAttribute("aria-labelledby")!)!.scrollIntoView({ block: "start" });
+  await shot("plain-default", width);
   await done(dialog);
   // A new profile: the same list, reading the shared model until a choice is ticked.
   await userEvent.click(screen.getByRole("button", { name: "New profile" }));
@@ -546,10 +554,12 @@ it("makes ticking an Antigravity model the opt-in, clears it with the model, and
   expect(within(dialog).getByRole("radio", { name: "Auto" })).toBeChecked();
   expect(within(dialog).getByText(/can approve commands and work outside the working folder/u)).toBeVisible();
   expect(within(dialog).queryByRole("alert")).toBeNull();
-  // Unticked again: back to one model in its plain form.
+  // Unticked again: limited to its one model now, which is its own default, stated rather than offered as a menu.
   await userEvent.click(pick(dialog, "hydrogen"));
   expect(within(dialog).queryByRole("heading", { name: "Antigravity turns" })).toBeNull();
-  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveDisplayValue("Its only model · sprint");
+  expect(ticked(dialog)).toEqual(["sprint"]);
+  expect(within(dialog).getByText(/^Its only model · sprint/u)).toBeVisible();
+  expect(within(dialog).queryByRole("combobox", { name: "Default model" })).toBeNull();
   await done(dialog);
   // Reopened: another Antigravity model, then the native one dropped. Native tools and turns step aside, the opt-in stays.
   dialog = await openProfile("reviewer");
@@ -572,7 +582,8 @@ it("keeps a saved role's sharing through native changes, clears it with its last
   // Without its native model: native tools and turns step aside; the sole external model is the implicit default.
   await userEvent.click(pick(dialog, "sprint"));
   expect(within(dialog).queryByRole("heading", { name: /Native turns/u })).toBeNull();
-  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveDisplayValue("Its only model · hydrogen");
+  expect(within(dialog).getByText(/^Its only model · hydrogen · Gemini 4 Hydrogen · Antigravity$/u)).toBeVisible();
+  expect(within(dialog).queryByRole("combobox", { name: "Default model" })).toBeNull();
   // The last model can't be unticked: a profile never runs "no model".
   expect(pick(dialog, "hydrogen")).toBeDisabled();
   // Back with it: its tools and turns come back exactly.
@@ -632,7 +643,7 @@ it("keeps an earlier Antigravity-only profile in its format until a native model
   // Ticking an approved model keeps the earlier format; the pin stays offered as saved.
   await userEvent.click(pick(dialog, "hydrogen-low"));
   expect(ticked(dialog)).toEqual(["hydrogen-low"]);
-  expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveDisplayValue("Its only model · hydrogen-low");
+  expect(within(dialog).getByText(/^Its only model · hydrogen-low/u)).toBeVisible();
   // Back to the pin: exactly as saved, nothing drafted.
   await userEvent.click(pick(dialog, "@pin"));
   expect(ticked(dialog)).toEqual(["@pin"]);
@@ -647,20 +658,69 @@ it("keeps an earlier Antigravity-only profile in its format until a native model
   // Unticking later approvals narrows to today's two; it never widens.
   await userEvent.click(pick(dialog, "@later"));
   expect(ticked(dialog)).toEqual(["hydrogen-low", "hydrogen-medium"]);
+  // With one of today's models unticked, later approvals can't be added: that would also allow the unticked one.
+  await userEvent.click(pick(dialog, "hydrogen-medium"));
+  expect(pick(dialog, "@later")).toBeDisabled();
+  expect(dialog.querySelector("[data-pick='@later']")).toHaveAttribute("title", "Tick every Antigravity model first: this adds only models approved later.");
+  await userEvent.click(pick(dialog, "hydrogen-medium"));
+  expect(pick(dialog, "@later")).toBeEnabled();
   await done(dialog);
-  // A subset: a native model makes it a role. It already ran in Antigravity, so its external model stays allowed.
+  // A subset: a native model makes it a role, but handoffs between native and Antigravity turns are new, so that waits for a deliberate confirmation.
   dialog = await openProfile("quick-reader");
   expect(ticked(dialog)).toEqual(["hydrogen-medium"]);
+  expect(pick(dialog, "@later")).toBeDisabled();
   await userEvent.click(pick(dialog, "fable"));
   expect(within(dialog).getByRole("heading", { name: "Antigravity turns" })).toBeVisible();
   expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
   expect(within(dialog).getByRole("combobox", { name: "Default model" })).toHaveValue("hydrogen-medium");
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(/With a native model, Atlas can hand work between native and Antigravity turns, sending handoffs to Google/u);
+  within(dialog).getByRole("alert").scrollIntoView({ block: "center" });
+  await shot("legacy-conversion", 1440);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Allow Google to handle them" }));
   expect(within(dialog).queryByRole("alert")).toBeNull();
   await done(dialog);
   expect((await reviewedRows(seen)).map((entry) => entry.cells)).toEqual([
     { antigravityChoices: ["hydrogen-low", "hydrogen-medium"] },
     { model: "@choices", antigravityChoices: null, modelChoices: ["hydrogen-medium", "fable"], defaultModel: "hydrogen-medium", shareWithAntigravity: true },
     {}, {}]);
+});
+
+it("brings back a saved 'every approved model' only as what it is, never by a later-approvals tick that widens a subset", async () => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": cliProfiles, "subagents.models": cliModels, ...unsetDefaults }));
+  const seen = reviewing();
+  await open(1440, 1500);
+  const dialog = await openProfile("gemini-builder");
+  // Turned into a role, the saved setting is offered back under its accurate name: today's models and later ones.
+  await userEvent.click(pick(dialog, "fable"));
+  expect(dialog.querySelector("[data-pick='@later']")).toHaveTextContent("Every approved Antigravity model, now and laterAs saved: all 2 approved today and any approved later · earlier format");
+  await userEvent.click(pick(dialog, "@later"));
+  expect(ticked(dialog)).toEqual(["@later", "hydrogen-low", "hydrogen-medium"]);
+  await done(dialog);
+  expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  // Nothing drafted, nothing to review.
+  expect(seen.intent).toBeUndefined();
+});
+
+it("limits a saved default to its one model on request, and keeps a role reduced to one model limited to it, in the Review payload", async () => {
+  mock(roleFixture());
+  const seen = reviewing();
+  await open(1440, 1500);
+  let dialog = await openProfile("reviewer");
+  // Ticking the alias the saved default names: only that model now, no second model needed.
+  await userEvent.click(pick(dialog, "sprint"));
+  expect(ticked(dialog)).toEqual(["sprint"]);
+  expect(dialog.querySelector("[data-pick='@plain']")).toHaveTextContent(/default only/u);
+  expect(pick(dialog, "@plain")).not.toBeChecked();
+  expect(within(dialog).getByText(/^Its only model · sprint/u)).toBeVisible();
+  await done(dialog);
+  // A two-model role reduced to one in the draft stays limited to it; it never falls back to an overridable default.
+  dialog = await openProfile("mixed-reviewer");
+  await userEvent.click(pick(dialog, "hydrogen"));
+  expect(ticked(dialog)).toEqual(["sprint"]);
+  await done(dialog);
+  const rows = await reviewedRows(seen);
+  expect(rows.find((entry) => entry.handle === handle(41))!.cells).toEqual({ model: "@choices", modelChoices: ["sprint"] });
+  expect(rows.find((entry) => entry.handle === handle(40))!.cells).toEqual({ modelChoices: ["sprint"], shareWithAntigravity: null, antigravityMode: null });
 });
 
 it("shows a specific model and the shared model as truthful rows, replaces them only when a choice is ticked, and goes back exactly", async () => {
@@ -695,7 +755,7 @@ it("runs one model per profile on an agent from before Antigravity, and keeps ke
   expect(pick(dialog, "hydrogen")).toBeDisabled();
   expect(dialog.querySelector("[data-pick='hydrogen']")).toHaveAttribute("title", "This agent doesn’t offer Antigravity here.");
   expect(dialog).not.toHaveTextContent(/Ticking an Antigravity model/u);
-  expect(within(dialog).getByText(/runs one model per profile/u)).toBeVisible();
+  expect(within(dialog).getByText(/saves one default model; Atlas may still pick another native model choice per call/u)).toBeVisible();
   await userEvent.click(pick(dialog, "sprint"));
   expect(ticked(dialog)).toEqual(["sprint"]);
   // The sole ticked model can't be cleared; another row takes the keyboard and forced-colour focus.
@@ -813,7 +873,7 @@ it.each(["new", "saved"] as const)("never brings back native settings over an ex
   expect(within(dialog).getByLabelText("Model turns")).toHaveValue(null);
   await done(dialog);
   expect((await reviewedRows(seen)).map((entry) => entry.cells))
-    .toEqual([kind === "new" ? { name: "helper", model: "sprint" } : { model: "sprint", allowedTools: null, maxTurns: null }]);
+    .toEqual([kind === "new" ? { name: "helper", model: "@choices", modelChoices: ["sprint"] } : { model: "@choices", modelChoices: ["sprint"], allowedTools: null, maxTurns: null }]);
 });
 
 it("forgets set-aside settings with the draft on Discard, and never hands one new profile's settings to another", async () => {
@@ -1175,4 +1235,28 @@ it("leaves a saved model's narrower effort mapping alone when its own model is p
   expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
   expect(hydrogen).toHaveTextContent("Gemini 4 Hydrogen");
   expect(discover).toHaveBeenCalledOnce();
+});
+
+it("starts no automatic follow-up once the picker is back on Native or closed", async () => {
+  mock(async (group) => fixture(group, background(), { "subagents.definitions": sharingProfiles, "subagents.models": mixedModels, ...unsetDefaults }));
+  const discover = vi.spyOn(api, "antigravityModelsV2").mockResolvedValue({ ...listing, status: "unavailable", reason: "failed", models: [] } as never);
+  await open(1440, 1300);
+  const { section } = modelChoices();
+  await userEvent.click(section.getByRole("button", { name: "Add model choice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add model choice" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Model" }));
+  await userEvent.click(sourceOption("Antigravity"));
+  await waitFor(() => expect(document.querySelector(".model-selector__status")).toHaveTextContent(/Models couldn’t be listed/u));
+  // Back on Native: Antigravity models aren't needed, so the follow-up that an empty answer would get never starts.
+  await userEvent.click(sourceOption("Native"));
+  await new Promise((resolve) => setTimeout(resolve, 2_600));
+  expect(discover).toHaveBeenCalledOnce();
+  // Needed again: listed again, then the picker closes before its follow-up.
+  await userEvent.click(sourceOption("Antigravity"));
+  await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(document.querySelector(".model-selector__status")).toHaveTextContent(/Models couldn’t be listed/u));
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(document.querySelector("[data-slot='model-selector-content']")).toBeNull());
+  await new Promise((resolve) => setTimeout(resolve, 2_600));
+  expect(discover).toHaveBeenCalledTimes(2);
 });

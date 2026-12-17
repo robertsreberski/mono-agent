@@ -2065,6 +2065,14 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .tool-image-preview img { display: block; max-width: 100%; width: auto; height: auto; max-height: 240px; object-fit: contain; }
 .tool-image-output p, .tool-image-preview > span { margin: 0; color: var(--text-muted); font-size: 12px; }
 .activity-payload > span { color: var(--text-muted); font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+/* Antigravity step previews: shared excerpts only, each member's input beside its own output. */
+.activity-payload-note { margin: 0; color: var(--text-muted); font-size: 10px; line-height: 1.4; }
+.external-tool-steps { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.external-tool-steps > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
+.external-tool-steps > li > span { color: var(--text-muted); font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.external-tool-step-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; margin: 0; color: var(--text-soft); font-family: var(--font-mono); font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
+.external-tool-step-status { flex: none; color: var(--text-muted); }
+.external-tool-steps > li[data-status="failed"] .external-tool-step-status { color: var(--danger); }
 .activity-payload pre { min-width: 0; max-width: 100%; max-height: 280px; margin: 0; padding: 8px 9px; overflow: auto; overscroll-behavior: contain; color: var(--text-soft); background: color-mix(in srgb, var(--app-bg) 60%, var(--surface)); border: 1px solid var(--line); border-radius: 8px; font-family: var(--font-mono); font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* The quiet stand-in for a tail that has nothing in it yet: same slot as the
    output block, without the framed box a reader would take for content. */

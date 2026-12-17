@@ -1217,6 +1217,20 @@ describe("background native subagent cards", () => {
     expect(mergeProcessJobProjection(admitted, job)).toBe(admitted);
   });
 
+  it("keeps a completed Antigravity step's own previews when a refresh lacks them, never another step's", () => {
+    const job = backgroundSubagentJob(true);
+    const step = (id: string, extra: Record<string, string> = {}) => ({ id, toolName: "view_file", status: "complete" as const, ...extra });
+    const shown = { ...job, subagentProgress: { ...job.subagentProgress!, runner: "antigravity-cli" as const, revision: 5,
+      recent: [step("a", { argsSummary: "notes/orbit.md", resultPreview: "sunrise" }), step("b", { resultPreview: "tide" })] } };
+    const refreshed = { ...job, subagentProgress: { ...shown.subagentProgress, revision: 6,
+      recent: [step("a"), { ...step("b"), toolName: "list_dir" }, step("c")] } };
+    expect((mergeProcessJobProjection(shown, refreshed) as typeof shown).subagentProgress.recent).toEqual([
+      step("a", { argsSummary: "notes/orbit.md", resultPreview: "sunrise" }), { ...step("b"), toolName: "list_dir" }, step("c")]);
+    // A native child's steps are never given previews.
+    const native = { ...shown, subagentProgress: { ...shown.subagentProgress, runner: undefined } };
+    expect((mergeProcessJobProjection(native as never, { ...refreshed, subagentProgress: { ...refreshed.subagentProgress, runner: undefined } } as never) as typeof shown).subagentProgress.recent[0]).toEqual(step("a"));
+  });
+
   it("auto-opens on progress and preserves manual collapse and newer revisions", async () => {
     const job = backgroundSubagentJob();
     vi.spyOn(api, "threadJob").mockImplementation(() => new Promise(() => undefined));

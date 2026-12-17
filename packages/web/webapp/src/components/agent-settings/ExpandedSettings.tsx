@@ -1525,7 +1525,7 @@ const effectCopy = (label: string) => ({
   "peer-alias-retained": ["Earlier peer conversations stay where they are.", "Removing or renaming a peer does not move or delete them."],
   "mcp-context": ["More tool servers receive request details", "or can report follow-up work."],
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
-  "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it, and another model on the same source can see a subagent’s earlier conversation and tool results."],
+  "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it, and another model of the same kind (native, or Antigravity) can see a subagent’s earlier conversation and tool results."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
   "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
   "search-audience": ["Search queries reach a different destination or order."],

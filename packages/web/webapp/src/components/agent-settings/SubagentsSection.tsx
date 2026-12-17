@@ -635,7 +635,7 @@ function suggestAlias(model: string, taken: readonly string[]): string {
  */
 function AddModelChoice({ catalog, mobile, label, names, usedNative, agy, implicit, firstAgy, onCancel, onAdd }: {
   readonly catalog: SettingsCatalog; readonly mobile: boolean; readonly label: string; readonly names: readonly string[]; readonly usedNative: ReadonlyMap<string, string>;
-  readonly agy: { readonly listing: AgyListing; readonly loading?: boolean; readonly list?: () => void; readonly ensure?: () => void; readonly release?: () => void;
+  readonly agy: { readonly listing: AgyListing; readonly loading?: boolean; readonly list?: () => void; readonly ensure?: (owner: object) => void; readonly release?: (owner: object) => void;
     readonly taken: (model: AntigravityListedModel) => string | undefined; readonly full?: string } | undefined;
   readonly implicit: ImplicitDefaults | undefined; readonly firstAgy: boolean;
   readonly onCancel: () => void; readonly onAdd: (cells: Record<string, SettingsV2Scalar>, keepDefaults: boolean) => void;

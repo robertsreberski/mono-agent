@@ -319,3 +319,5 @@
 .sa-note-more > summary::before { content: ""; flex: none; width: 0; height: 0; border-block: 4px solid transparent; border-inline-start: 5px solid currentColor; transition: transform 120ms ease; }
 .sa-note-more[open] > summary::before { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .sa-note-more > summary::before { transition: none; } }
+/* A single model is its own default: stated, not a menu of one. */
+.sa-static { display: flex; align-items: center; min-height: 36px; margin: 0; color: var(--text); font-size: var(--settings-type-body); overflow-wrap: anywhere; }

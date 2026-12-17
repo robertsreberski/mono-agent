@@ -354,6 +354,40 @@ describe("resolveSubagentRoute", () => {
     expect(completed(undefined)).toBeUndefined();
   });
 
+  describe("an Antigravity turn", () => {
+    const external = (model: string, effort?: string, status: "complete" | "running" = "complete") => resolveSubagentRoute({
+      requested: { model, ...(effort === undefined ? {} : { effort }) }, disposition: "unknown", transitions: [], retries: [],
+    }, status, agent("atlas", { efforts: ["minimal", "low", "medium", "high"] }), undefined, "antigravity-cli");
+
+    it("reads a verified family's readable name and its own effort scale, with or without the provider prefix or a variant ID", () => {
+      for (const [model, effort] of [["gemini-4-hydrogen", "low"], ["antigravity-cli:gemini-4-hydrogen", "low"], ["gemini-4-hydrogen-low", undefined], ["antigravity-cli:gemini-4-hydrogen-low", "low"]] as const) {
+        const route = external(model, effort)!;
+        expect(route).toMatchObject({ modelShort: "Gemini 4 Hydrogen", effortShort: "low", isRequestedOnly: true });
+        // Hydrogen's verified efforts, lowest first: one of four bars, not the parent's native ladder.
+        expect(route.effortSignal).toEqual({ levels: ["low", "medium", "high", "xhigh"], filled: 1 });
+        expect(route.label).toBe("Subagent route: Requested Gemini 4 Hydrogen (gemini-4-hydrogen" + (model.endsWith("-low") ? "-low" : "") + ") · Low — requested, not a confirmed run");
+      }
+      expect(external("gemini-4-hydrogen", "xhigh")!.effortSignal).toEqual({ levels: ["low", "medium", "high", "xhigh"], filled: 4 });
+    });
+
+    it("keeps any other model's exact ID and never invents a scale, a name or an unreported effort", () => {
+      const route = external("example-model-1", "high")!;
+      expect(route).toMatchObject({ modelShort: "example-model-1", effortShort: "high" });
+      expect(route.effortSignal).toBeUndefined();
+      const bare = external("antigravity-cli:example-model-1")!;
+      expect(bare).toMatchObject({ modelShort: "example-model-1", effortShort: "—" });
+      expect(bare.effortSignal).toBeUndefined();
+      // An effort the family doesn't support stays text, not a guessed bar.
+      expect(external("gemini-4-hydrogen", "max")!.effortSignal).toBeUndefined();
+    });
+
+    it("leaves native routes on the agent's own scale", () => {
+      const native = resolveSubagentRoute({ requested: { model: "gemini-4-hydrogen", effort: "low" }, disposition: "unknown", transitions: [], retries: [] },
+        "complete", agent("atlas", { efforts: ["minimal", "low", "medium", "high"] }));
+      expect(native!.effortSignal).toEqual({ levels: ["minimal", "low", "medium", "high"], filled: 2 });
+    });
+  });
+
   it("stays honest when the runtime reported almost nothing", () => {
     const route = completed({
       requested: {},

@@ -6,7 +6,7 @@ export function roleTurn(value: unknown, runner?: unknown): RoleTurn | undefined
 }
 export const roleTurnTitle = (turn: RoleTurn) => turn.fresh
   ? `Model choice ${turn.alias} selected for a fresh session. Earlier conversation is not automatically transferred.`
-  : `Model choice ${turn.alias} selected on the same source. Earlier conversation and tool results may be available.`;
+  : `Model choice ${turn.alias} selected; the conversation continues, and earlier tool results may be available to it.`;
 
 /** A route or source tooltip with the role turn's session note: the alias and session stay off the visible card. */
 export const withTurnTitle = (title: string, turn: RoleTurn | undefined) => turn === undefined ? title : `${title}. ${roleTurnTitle(turn)}`;

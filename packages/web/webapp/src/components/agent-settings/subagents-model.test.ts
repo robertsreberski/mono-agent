@@ -318,16 +318,20 @@ describe("profiles", () => {
     });
 
     describe("ticking a profile's model list", () => {
-      const change = (cells: Row, next: string[], options: { tickedAgy?: boolean; savedModel?: unknown; previousDefault?: string } = {}) =>
-        selectionChange({ cells, next, sourceOf, tickedAgy: options.tickedAgy ?? false, savedModel: options.savedModel, previousDefault: options.previousDefault });
+      const change = (cells: Row, next: string[], options: { tickedAgy?: boolean; previousDefault?: string; limits?: boolean } = {}) =>
+        selectionChange({ cells, next, sourceOf, tickedAgy: options.tickedAgy ?? false, previousDefault: options.previousDefault, limits: options.limits ?? true });
       it("reads the form a profile is saved in", () => {
         expect([undefined, "fable", "morgan:fast", "@antigravity-cli", "@choices"].map(modelFormOf)).toEqual(["inherit", "choice", "direct", "legacy", "role"]);
       });
-      it("keeps one native model in the plain form older agents read, unless it is saved as a role", () => {
-        expect(change({}, ["sprint"])).toEqual({ kind: "shift", cells: { model: "sprint", modelChoices: null, defaultModel: null }, grant: false });
-        expect(change(role(["sprint", "fable"]), ["sprint"], { savedModel: "@choices" })).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
-        // Back to one model in a draft-only role: the plain form again.
-        expect(change(role(["sprint", "fable"]), ["sprint"], { savedModel: "sprint" })!.cells).toEqual({ model: "sprint", modelChoices: null, defaultModel: null });
+      it("saves a deliberately ticked native model as exactly that model where the agent can limit it, never as an overridable default", () => {
+        expect(change({}, ["sprint"])).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
+        // Ticking the model a plain default already names limits it to that model.
+        expect(change({ model: "sprint" }, ["sprint"], { previousDefault: "sprint" })).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
+        // A role reduced to one native model in the draft stays limited to it.
+        expect(change(role(["sprint", "fable"]), ["sprint"])).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
+        // An agent from before roles: one default, in the plain form it reads; several aren't offered there.
+        expect(change({}, ["sprint"], { limits: false })).toEqual({ kind: "shift", cells: { model: "sprint", modelChoices: null, defaultModel: null }, grant: false });
+        expect(change({ model: "sprint" }, ["sprint", "fable"], { limits: false })).toBeUndefined();
       });
       it("lists exactly the ticked models, keeps the model it ran as the default and grants only a deliberate external tick", () => {
         expect(change({ model: "sprint" }, ["sprint", "hydrogen"], { tickedAgy: true, previousDefault: "sprint" }))
@@ -336,19 +340,19 @@ describe("profiles", () => {
         expect(change(role(["hydrogen"]), ["hydrogen", "sprint"], { previousDefault: "hydrogen" })).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["hydrogen", "sprint"], defaultModel: "hydrogen" }, grant: false });
         // A named default stays while listed and goes with its model.
         expect(change(role(["sprint", "fable", "hydrogen"], { defaultModel: "fable" }), ["sprint", "hydrogen"], { previousDefault: "fable" })!.cells.defaultModel).toBeNull();
-        expect(change(role(["sprint", "fable"], { defaultModel: "fable" }), ["fable"], { savedModel: "@choices", previousDefault: "fable" })!.cells.defaultModel).toBe("fable");
+        expect(change(role(["sprint", "fable"], { defaultModel: "fable" }), ["fable"], { previousDefault: "fable" })!.cells.defaultModel).toBe("fable");
         expect(change({}, [])).toBeUndefined();
       });
-      it("keeps an earlier Antigravity-only profile in its format while it lists only Antigravity models, and a role conversion is the opt-in", () => {
+      it("keeps an earlier Antigravity-only profile in its format while it lists only Antigravity models, and never grants a conversion by itself", () => {
         const legacy = { ...cli, antigravityModel: "example-model-1" };
         expect(change(legacy, ["hydrogen"], { tickedAgy: true })).toEqual({ kind: "cells", cells: { antigravityModel: null, antigravityChoices: ["hydrogen"], antigravityDefault: null }, grant: false });
         expect(change({ ...cli, antigravityChoices: ["hydrogen"] }, ["hydrogen", "example"], { tickedAgy: true, previousDefault: "hydrogen" })!.cells).toEqual({ antigravityModel: null, antigravityChoices: ["hydrogen", "example"], antigravityDefault: "hydrogen" });
         expect(change({ ...cli, antigravityDefault: "example" }, ["hydrogen"])!.cells.antigravityDefault).toBeNull();
-        // A native model makes it a role: it already ran in Antigravity, so its external models stay allowed.
+        // A native model makes it a role, but handoffs between native and Antigravity turns are new: confirmed separately.
         expect(change({ ...cli, antigravityChoices: ["hydrogen"] }, ["hydrogen", "sprint"], { previousDefault: "hydrogen" }))
-          .toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["hydrogen", "sprint"], defaultModel: "hydrogen" }, grant: true });
-        // Only native left: the plain form, nothing granted.
-        expect(change(legacy, ["sprint"])).toEqual({ kind: "shift", cells: { model: "sprint", modelChoices: null, defaultModel: null }, grant: false });
+          .toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["hydrogen", "sprint"], defaultModel: "hydrogen" }, grant: false });
+        // Only native left: limited to it, nothing granted.
+        expect(change(legacy, ["sprint"])).toEqual({ kind: "shift", cells: { model: "@choices", modelChoices: ["sprint"], defaultModel: null }, grant: false });
       });
     });
   });

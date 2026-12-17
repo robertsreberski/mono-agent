@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
 import { groupAntigravityModels, type AntigravityListedModel } from "../../../../../contracts/src/antigravity.js";
 import { Icon } from "../Icon";
@@ -45,10 +45,10 @@ export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid
     readonly loading?: boolean;
     /** The operator's own listing; absent when this agent can't list. */
     readonly list?: () => void;
-    /** Lists when this picker needs the models and none usable are known (missing, empty, stale or failed). */
-    readonly ensure?: () => void;
-    /** This picker no longer needs them. */
-    readonly release?: () => void;
+    /** Lists when this picker (`owner`) needs the models and none usable are known (missing, empty, stale or failed). */
+    readonly ensure?: (owner: object) => void;
+    /** This picker no longer needs them: closed, back on Native, or gone. */
+    readonly release?: (owner: object) => void;
     /** Why a listed model can't be chosen again, if it can't. */
     readonly taken: (model: AntigravityListedModel) => string | undefined;
     /** Why no further Antigravity model can be added. */
@@ -60,6 +60,11 @@ export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid
   readonly onAgy: (model: AntigravityListedModel) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // This picker's own identity for the listing: its close or unmount never cancels another picker's follow-up.
+  const [owner] = useState(() => ({}));
+  const releaseRef = useRef(agy?.release);
+  releaseRef.current = agy?.release;
+  useEffect(() => () => releaseRef.current?.(owner), [owner]);
   const [tab, setTab] = useState<ChoiceSource>(value.source);
   const showAgy = tab === "agy" && (agy !== undefined || value.source === "agy");
   // Native rows, as the settings route picker shows them: the saved reference first, kept as written when not in the catalog.
@@ -111,12 +116,12 @@ export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid
       const source = next === "agy" ? "agy" : "native";
       setTab(source);
       // Switching to Antigravity needs its models: listed now unless a usable, recent listing is known.
-      if (source === "agy") agy?.ensure?.();
+      if (source === "agy") agy?.ensure?.(owner); else agy?.release?.(owner);
     },
   };
   return <ModelSelector models={models} value={selectedValue} effort="" open={open} disabled={disabled}
     onOpenChange={(next) => {
-      if (next) { setTab(value.source); if (value.source === "agy") agy?.ensure?.(); } else agy?.release?.();
+      if (next) { setTab(value.source); if (value.source === "agy") agy?.ensure?.(owner); } else agy?.release?.(owner);
       setOpen(next);
     }}
     onValueChange={choose} onEffortChange={() => undefined} agentProviders={showAgy ? [] : catalog.providers}

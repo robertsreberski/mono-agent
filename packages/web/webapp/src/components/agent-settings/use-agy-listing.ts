@@ -4,9 +4,14 @@ import { listedAgyModels, type AgyListing } from "./ModelChoicePicker";
 
 /** A listing older than this is read again the next time a picker needs Antigravity models. */
 export const AGY_LISTING_STALE_MS = 10 * 60_000;
-/** Automatic listings in a row without a usable answer; after these only the picker's own button asks again. */
+/**
+ * The most automatic listings in a row without a usable answer, for one agent process. Each is either a picker
+ * needing the models (opened on, or switched to, Antigravity) or the single follow-up an empty or transient answer
+ * gets while that same picker still waits. After these, only the picker's own button asks, until an answer is usable
+ * or the agent process changes.
+ */
 export const AGY_AUTO_ATTEMPTS = 3;
-/** One follow-up after an empty or transient answer, while a picker still waits for the models. */
+/** Delay of the one follow-up after an empty or transient answer. */
 export const AGY_RETRY_MS = 2_000;
 
 /** Failures worth one quiet follow-up: Antigravity may simply not have been ready yet. */
@@ -20,10 +25,10 @@ export interface AgyListingState {
   readonly loading: boolean;
   /** The operator's own request: always asks (once at a time), whatever was listed before. */
   readonly list: (() => void) | undefined;
-  /** A picker needs Antigravity models now (opened on, or switched to, Antigravity): lists when missing, empty, stale or failed. */
-  readonly ensure: (() => void) | undefined;
-  /** The picker that needed them closed: no follow-up is started for it. */
-  readonly release: () => void;
+  /** A picker (`owner`) needs Antigravity models now (opened on, or switched to, Antigravity): lists when missing, empty, stale or failed. */
+  readonly ensure: ((owner: object) => void) | undefined;
+  /** That picker no longer needs them (closed, back on Native, or gone): no follow-up is started for it. Another picker's need is kept. */
+  readonly release: (owner: object) => void;
 }
 
 /**
@@ -39,7 +44,8 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
   current.current = { scope, process, discover, now };
   const flight = useRef<{ readonly scope: string; readonly id: number } | undefined>(undefined);
   const autos = useRef({ scope, count: 0 });
-  const wanted = useRef(false);
+  /** The one picker waiting for models now, and for which agent process; follow-ups run only for it. */
+  const wanted = useRef<{ readonly owner: object; readonly scope: string } | undefined>(undefined);
   const timer = useRef<number | undefined>(undefined);
   const seq = useRef(0);
   const mounted = useRef(true);
@@ -47,7 +53,7 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
   settled.current = state;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; window.clearTimeout(timer.current); }; }, []);
   // Another agent or process: nothing listed for the earlier one counts, and its follow-up is dropped.
-  useEffect(() => { window.clearTimeout(timer.current); timer.current = undefined; }, [scope]);
+  useEffect(() => { window.clearTimeout(timer.current); timer.current = undefined; wanted.current = undefined; }, [scope]);
 
   const run = useCallback((auto: boolean) => {
     const { discover: ask, scope: at, process: owner } = current.current;
@@ -63,10 +69,11 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
       if (current.current.scope !== at) return;
       setState({ scope: at, listing, at: current.current.now(), loading: false });
       if (usable(listing)) { autos.current = { scope: at, count: 0 }; return; }
-      if (!auto || !transient(listing) || !wanted.current || autos.current.count >= AGY_AUTO_ATTEMPTS) return;
+      const waiting = () => wanted.current?.scope === at && current.current.scope === at && autos.current.scope === at;
+      if (!auto || !transient(listing) || !waiting() || autos.current.count >= AGY_AUTO_ATTEMPTS) return;
       timer.current = window.setTimeout(() => {
         timer.current = undefined;
-        if (!mounted.current || !wanted.current || current.current.scope !== at || autos.current.count >= AGY_AUTO_ATTEMPTS) return;
+        if (!mounted.current || !waiting() || autos.current.count >= AGY_AUTO_ATTEMPTS) return;
         autos.current = { scope: at, count: autos.current.count + 1 };
         run(true);
       }, AGY_RETRY_MS);
@@ -75,9 +82,9 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
       () => settle("error"));
   }, []);
 
-  const ensure = useCallback(() => {
+  const ensure = useCallback((owner: object) => {
     const { scope: at, now: clock } = current.current;
-    wanted.current = true;
+    wanted.current = { owner, scope: at };
     if (flight.current?.scope === at) return;
     const known = settled.current.scope === at ? settled.current : undefined;
     if (known !== undefined && usable(known.listing) && known.at !== undefined && clock() - known.at < AGY_LISTING_STALE_MS) return;
@@ -87,7 +94,12 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
     run(true);
   }, [run]);
   const list = useCallback(() => run(false), [run]);
-  const release = useCallback(() => { wanted.current = false; window.clearTimeout(timer.current); timer.current = undefined; }, []);
+  const release = useCallback((owner: object) => {
+    // A late close of one picker never cancels another picker's need.
+    if (wanted.current?.owner !== owner) return;
+    wanted.current = undefined;
+    window.clearTimeout(timer.current); timer.current = undefined;
+  }, []);
   const mine = state.scope === scope;
   return { listing: mine ? state.listing : undefined, loading: mine ? state.loading : false,
     list: discover === undefined ? undefined : list, ensure: discover === undefined ? undefined : ensure, release };

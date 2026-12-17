@@ -620,6 +620,7 @@ const isAgyEffort = (effort: unknown) => (ANTIGRAVITY_EFFORTS as readonly unknow
  * - a source in use before and after keeps what it has, and nothing of it stays aside;
  * - sharing with Google is cleared whenever a role's external turns stop or start, and is never set aside; only `grant`
  *   (the operator deliberately ticking an Antigravity model into this role) sets it, and only while external turns remain.
+ *   An earlier Antigravity-only profile has no flag to keep: becoming a role leaves it unset until confirmed.
  * A native effort Antigravity can't take is set aside with native settings on the way into an Antigravity-only profile, and
  * comes back only if no effort was chosen meanwhile. `change` holds cells to set (null clears); the result adds what
  * the rule clears or restores.
@@ -672,20 +673,24 @@ export const modelFormOf = (model: unknown): ModelForm => typeof model !== "stri
  * What ticking or unticking one model choice in a profile's list writes. `next` is the list it leaves ticked (names in
  * tick order). The form changes only as far as the new list needs:
  * - an earlier Antigravity-only profile keeps its own format while it lists only Antigravity models;
- * - exactly one native choice is the plain `model: name` form, unless the profile is saved as a role;
- * - anything else is a role (`@choices`) listing exactly `next`, never every choice or ones added later.
+ * - on an agent that can limit a profile to its models (`limits`), anything ticked is a role (`@choices`) listing
+ *   exactly `next`, even one native model: the plain `model: name` form is only a default the agent may override per
+ *   call with any native choice, so it is never written for a deliberate selection;
+ * - an agent from before roles saves one native model in the plain form, which stays a default it may override.
  * The default stays while listed; a model that was the implicit default is kept explicitly once there are several.
- * `grant` marks a deliberate opt-in to Google handling the role's work: an Antigravity model ticked now, or an
- * earlier Antigravity-only profile (already sent to Google) becoming a role. Returns undefined for an empty list.
+ * `grant` marks a deliberate opt-in to Google handling the role's work: an Antigravity model ticked now. Turning an
+ * earlier Antigravity-only profile into a role by ticking a native model grants nothing by itself: handoffs between
+ * native and Antigravity turns are new, so the operator confirms them separately. Returns undefined for an empty list.
  */
 export function selectionChange(input: {
   readonly cells: Readonly<Record<string, unknown>>;
-  readonly savedModel: unknown;
   readonly next: readonly string[];
   readonly tickedAgy: boolean;
   readonly sourceOf: (name: string) => "native" | "agy" | undefined;
   /** The model it runs when none is named, before this change: its default among the ticked choices. */
   readonly previousDefault: string | undefined;
+  /** The agent negotiated roles: a profile can be limited to exactly its ticked models. */
+  readonly limits: boolean;
 }): { readonly kind: "cells" | "shift"; readonly cells: Cells; readonly grant: boolean } | undefined {
   const { cells, next, sourceOf, previousDefault } = input;
   if (next.length === 0) return undefined;
@@ -697,11 +702,12 @@ export function selectionChange(input: {
     const keep = own !== undefined ? next.includes(own) ? own : null : next.length > 1 && previousDefault !== undefined && next.includes(previousDefault) ? previousDefault : null;
     return { kind: "cells", cells: { antigravityModel: null, antigravityChoices: [...next], antigravityDefault: keep }, grant: false };
   }
-  if (next.length === 1 && native.length === 1 && input.savedModel !== CHOICES_ROUTE) {
+  if (!input.limits) {
+    if (next.length !== 1 || native.length !== 1) return undefined;
     return { kind: "shift", cells: { model: next[0]!, modelChoices: null, defaultModel: null }, grant: false };
   }
   const explicit = form === "role" && typeof cells.defaultModel === "string" ? cells.defaultModel : undefined;
   const defaultModel = explicit !== undefined && next.includes(explicit) ? explicit
     : next.length > 1 && previousDefault !== undefined && next.includes(previousDefault) ? previousDefault : null;
-  return { kind: "shift", cells: { model: CHOICES_ROUTE, modelChoices: [...next], defaultModel }, grant: agy.length > 0 && (input.tickedAgy || form === "legacy") };
+  return { kind: "shift", cells: { model: CHOICES_ROUTE, modelChoices: [...next], defaultModel }, grant: agy.length > 0 && input.tickedAgy };
 }
