@@ -1,3 +1,4 @@
+import { isDelegationTool, operatorDelegationArguments, operatorDelegationValue } from "@mono-agent/contracts/subagent-presentation";
 import { costAmount, knownCostAmount } from "../../../src/cost-wire.js";
 import type { DataMessagePartProps } from "@assistant-ui/react";
 import { Fragment, type ReactNode } from "react";
@@ -54,6 +55,7 @@ interface SubagentView {
   readonly toolCallId?: string;
   readonly name: string;
   readonly label?: string;
+  readonly roleTurn?: ReturnType<typeof roleTurn>;
   /** Host-attested external execution route. */
   readonly runner?: "antigravity-cli";
   /** Model reference whose rates priced this child's usage (an estimate). */
@@ -124,7 +126,7 @@ const subagentView = (data: unknown): SubagentView | undefined => {
   const record = data as Record<string, unknown>;
   if (typeof record.name !== "string") return undefined;
   const calls = Array.isArray(record.calls) ? record.calls : [];
-  const prompt = delegationPrompt(record.args);
+  const prompt = delegationPrompt(operatorDelegationArguments(record.args));
   const price = costAmount(record);
   const knownCostUsd = knownCostAmount(record);
   return {
@@ -133,11 +135,12 @@ const subagentView = (data: unknown): SubagentView | undefined => {
       : {}),
     ...truncation(record),
     name: record.name,
-    ...(typeof record.label === "string" && record.label.length > 0 ? { label: record.label } : {}),
+    roleTurn: roleTurn(record.roleTurn, record.runner),
+    ...(typeof record.label === "string" && record.label.length > 0 ? { label: withoutSwitchStamp(record.label) } : {}),
     ...(record.runner === "antigravity-cli" ? { runner: "antigravity-cli" as const } : {}),
     ...(typeof record.pricedAs === "string" && record.pricedAs.length > 0 ? { pricedAs: record.pricedAs } : {}),
     ...(prompt === undefined ? {} : { prompt }),
-    ...(record.result === undefined || record.result === null ? {} : { result: record.result }),
+    ...(record.result === undefined || record.result === null ? {} : { result: operatorDelegationValue(record.result) }),
     ...(finiteDuration(record.executionMs) === undefined
       ? {}
       : { executionMs: record.executionMs as number }),
@@ -157,8 +160,8 @@ const subagentView = (data: unknown): SubagentView | undefined => {
       return [{
         toolCallId: call.toolCallId,
         toolName: call.toolName,
-        ...(call.args === undefined || call.args === null ? {} : { args: call.args }),
-        ...(call.result === undefined || call.result === null ? {} : { result: call.result }),
+        ...(call.args === undefined || call.args === null ? {} : { args: isDelegationTool(call.toolName) ? operatorDelegationArguments(call.args) : call.args }),
+        ...(call.result === undefined || call.result === null ? {} : { result: isDelegationTool(call.toolName) ? operatorDelegationValue(call.result) : call.result }),
         ...(finiteDuration(call.executionMs) === undefined
           ? {}
           : { executionMs: call.executionMs as number }),
@@ -395,11 +398,10 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   // The summary names *which* delegation this is; the meta slot carries what it
   // cost. A delegation is the one part of a turn that can quietly cost more than
   // the turn itself, and the run total it folds into cannot say which one did.
-  // A role turn's label names its model choice and session, not the task: that becomes its own quiet badge.
-  const turn = roleTurn(view.label);
+  const turn = view.roleTurn;
   const task = (turn === undefined ? view.label : undefined) ?? view.prompt?.replace(/\s+/gu, " ").trim();
   const metaParts: ReadonlyArray<string | CostText> = [
-    `${String(view.calls.length)} tool${view.calls.length === 1 ? "" : "s"}`,
+    ...(view.runner && !view.calls.length ? [] : [`${String(view.calls.length)} tool${view.calls.length === 1 ? "" : "s"}`]),
     ...(view.executionMs === undefined ? [] : [formatToolDuration(view.executionMs)]),
     // An unknown total with a priced part reads as that part's floor ("$2.48+").
     ...(view.costUsd === undefined ? [] : [costText(view.costUsd, { knownCostUsd: view.knownCostUsd })]),
@@ -422,7 +424,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   const badge = (
     <>
       {task !== undefined && <span className="subagent-profile" title={view.name}>{view.name}</span>}
-      {view.runner === "antigravity-cli" && <span className="process-job-runner" title="Ran in the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>}
+      {view.runner === "antigravity-cli" && <span className="process-job-runner" title="Selected the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>}
       {turn !== undefined && <span className={`subagent-turn${turn.fresh ? " is-fresh" : ""}`} title={roleTurnTitle(turn)}>{roleTurnText(turn)}</span>}
       {route !== undefined && <RouteBadge
         modelShort={route.modelShort}
@@ -444,7 +446,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
       summary={task ?? view.name}
       ariaLabel={`Subagent ${view.name}${task === undefined ? "" : `: ${task}`}`}
       failed={failedLabel(view.status === "failed" ? 1 : 0, false)}
-      duration={meta}
+      duration={meta.length ? meta : undefined}
       badge={badge}
     >
       <div className="activity-steps">
@@ -482,7 +484,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
               ? { onLoadFull: repairDelegation }
               : {})}
           >
-            {withoutSwitchStamp(safeJson(typeof view.result === "string" ? withoutSwitchStamp(view.result) : view.result))}
+            {safeJson(view.result)}
           </SubagentNote>
         )}
         {historyFailure !== undefined && <SubagentNote title="History">{historyFailure}</SubagentNote>}

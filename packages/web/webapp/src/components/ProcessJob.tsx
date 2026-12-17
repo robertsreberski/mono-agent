@@ -144,11 +144,22 @@ export const mergeProcessJobProjection = (
           : {}),
       };
 
+  // A poll can omit optional metadata (for example after an agent
+  // restart), but it cannot retarget an admitted turn or its runner.
+  let progress = next.kind === "internal" ? next.subagentProgress : undefined;
+  if (current.kind === "internal" && next.kind === "internal" && current.subagentProgress) {
+    const prior = current.subagentProgress;
+    if (!progress || prior.revision > progress.revision) progress = prior;
+    else if (prior.roleTurn) {
+      const incoming = progress.roleTurn;
+      if (prior.runner !== progress.runner || incoming && (prior.roleTurn.alias !== incoming.alias
+        || prior.roleTurn.fresh !== incoming.fresh || prior.roleTurn.source !== incoming.source)) return current;
+      progress = { ...progress, roleTurn: prior.roleTurn };
+    }
+  }
   const merged: ProcessJobProjection = {
     ...next,
-    ...(current.kind === "internal" && next.kind === "internal" && current.subagentProgress
-      && (next.subagentProgress === undefined || current.subagentProgress.revision > next.subagentProgress.revision)
-      ? { subagentProgress: current.subagentProgress } : {}),
+    ...(progress === undefined ? {} : { subagentProgress: progress }),
     // A job's immutable steer facts only accumulate. A stale poll or retained
     // card snapshot must not turn a settled row back to pending.
     ...(current.kind === "internal" && next.kind === "internal" && current.steerSettlements

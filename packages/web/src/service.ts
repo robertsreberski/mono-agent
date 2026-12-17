@@ -397,9 +397,11 @@ function shapeSubagentPart(part: WebSubagentPart, trust: ToolPayloadTrust): WebS
  * child is answered by synthesizing that child as the tool-call part it would
  * have been, which comes back through here as a part in its own right.
  */
-function nameWholePayloads(part: WebToolCallPart | WebSubagentPart, trust: ToolPayloadTrust): WebToolCallPart | WebSubagentPart {
-  const args = wholePayloadDigest(part.args, trust);
-  const result = wholePayloadDigest(part.result, trust);
+function nameWholePayloads(part: WebToolCallPart | WebSubagentPart, trust: ToolPayloadTrust, stored: Pick<WebToolCall, "args" | "result">): WebToolCallPart | WebSubagentPart {
+  // An older sealed body may need filtering after verification. Bind the
+  // repair to the stored preview identity, not to the filtered text.
+  const args = wholePayloadDigest(stored.args, trust);
+  const result = wholePayloadDigest(stored.result, trust);
   if (args === undefined && result === undefined) return part;
   return {
     ...part,
@@ -1737,16 +1739,14 @@ export class WebService {
       (part): part is WebToolCallPart | WebSubagentPart =>
         (part.type === "tool-call" || part.type === "subagent") && part.toolCallId === toolCallId,
     );
-    // Hydrated parts hold no reference any more, so the digest is computed over
-    // the whole body -- the same name the preview carried.
     const trust = this.store.toolPayloadTrust(message.id);
-    if (owned !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, owned), trust);
+    if (owned !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, owned), trust, owned);
     for (const part of message.parts) {
       if (part.type !== "subagent") continue;
       const call = part.calls.find((candidate) => candidate.toolCallId === toolCallId);
       // A subagent's child owns no part of its own, so it answers as the
       // tool-call part it would have been outside the delegation.
-      if (call !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, { type: "tool-call" as const, ...call }), trust);
+      if (call !== undefined) return nameWholePayloads(this.store.hydrateToolPayloads(message.id, { type: "tool-call" as const, ...call }), trust, call);
     }
     throw new WebConsoleError("tool_call_not_found", "The tool call is unavailable.", 404);
   }

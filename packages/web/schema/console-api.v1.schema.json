@@ -7597,6 +7597,9 @@
               "const": "antigravity-cli",
               "description": "Host-attested execution route when not the built-in runtime."
             },
+            "roleTurn": {
+              "$ref": "#/definitions/SubagentRoleTurn"
+            },
             "pricedAs": {
               "type": "string",
               "description": "Model reference whose published rates priced this child's usage (an estimate, not a bill)."
@@ -8708,6 +8711,10 @@
         },
         "profile": {
           "type": "string"
+        },
+        "roleTurn": {
+          "$ref": "#/definitions/SubagentRoleTurn",
+          "description": "Projection only; strict v1 job records never contain this field."
         },
         "label": {
           "type": "string"
@@ -12835,6 +12842,33 @@
         }
       },
       "additionalProperties": false
+    },
+    "SubagentRoleTurn": {
+      "type": "object",
+      "properties": {
+        "alias": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "native",
+            "antigravity-cli"
+          ]
+        },
+        "fresh": {
+          "type": "boolean",
+          "description": "Planned session boundary. Not evidence of delivery or execution."
+        }
+      },
+      "required": [
+        "alias",
+        "source",
+        "fresh"
+      ],
+      "additionalProperties": false,
+      "description": "Presentation only. Produced by host admission for a single delegation, never reconstructed from a label or a model-authored tool parameter."
     },
     "WebActiveThreads": {
       "type": "object",
@@ -18002,6 +18036,9 @@
               "type": "string",
               "const": "antigravity-cli",
               "description": "Host-attested execution route when not the built-in runtime."
+            },
+            "roleTurn": {
+              "$ref": "#/definitions/SubagentRoleTurn"
             },
             "pricedAs": {
               "type": "string",

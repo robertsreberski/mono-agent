@@ -16,6 +16,7 @@
       "@mono-agent/channel-operator/agent-settings": ["../../channel-operator/src/agent-settings.ts"],
       "@mono-agent/contracts/compaction-progress": ["../../contracts/src/compaction-progress.ts"],
       "@mono-agent/contracts/provider-usage": ["../../contracts/src/provider-usage.ts"],
+      "@mono-agent/contracts/subagent-presentation": ["../../contracts/src/subagent-presentation.ts"],
       "@mono-agent/contracts/upkeep-accounting": ["../../contracts/src/upkeep-accounting.ts"]
     },
     "allowImportingTsExtensions": true,
@@ -57,6 +58,7 @@
         "../../contracts/src/provider-usage.ts",
         "../../contracts/src/antigravity.ts",
         "../../contracts/src/subagent-tools.ts",
+        "../../contracts/src/subagent-presentation.ts",
         "../../contracts/src/upkeep-accounting.ts"
       ],
       "exclude": ["src/stories/**", "src/**/*.stories.tsx"]

@@ -38,7 +38,7 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
 }) {
   const capabilities = useRouteCapabilities();
   const directory = jobDirectory(progress);
-  const turn = roleTurn(progress?.label);
+  const turn = roleTurn(progress?.roleTurn, progress?.runner);
   const route = progress?.route === undefined ? undefined : resolveSubagentRoute({
     requested: progress.route.requested,
     ...(progress.route.executed === undefined ? {} : { executed: progress.route.executed }),
@@ -48,9 +48,9 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
   }, status, capabilities.agent, capabilities.catalogModels);
   const items: ReactNode[] = [
     ...(progress === undefined ? [] : [<span key="profile" className="process-job-child-profile">{progress.profile}</span>]),
-    // Host-attested: this child ran in the official Antigravity CLI, not the built-in runtime.
-    ...(progress?.runner === "antigravity-cli" ? [<span key="runner" className="process-job-runner" title="Ran in the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>] : []),
-    // A role turn: its model choice and whether it started fresh (first turn or a source change) or kept the same source's context.
+    // Host-attested selection, even if a queued job was cancelled before it ran.
+    ...(progress?.runner === "antigravity-cli" ? [<span key="runner" className="process-job-runner" title="Selected the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>] : []),
+    // A role turn’s approved model choice and planned session boundary.
     ...(turn === undefined ? [] : [<span key="turn" className={`subagent-turn${turn.fresh ? " is-fresh" : ""}`} title={roleTurnTitle(turn)}>{roleTurnText(turn)}</span>]),
     ...(route === undefined ? [] : [<RouteBadge
       key="route"

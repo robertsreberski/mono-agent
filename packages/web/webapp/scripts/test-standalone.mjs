@@ -60,7 +60,7 @@ try {
   cpSync(resolve(source, "../../channel-operator/src/agent-settings.ts"), join(operator, "agent-settings.ts"));
   const contracts = join(fixture, "packages/contracts/src");
   mkdirSync(contracts, { recursive: true });
-  for (const file of ["compaction-progress.ts", "provider-usage.ts", "upkeep-accounting.ts"]) {
+  for (const file of ["compaction-progress.ts", "provider-usage.ts", "subagent-presentation.ts", "upkeep-accounting.ts"]) {
     cpSync(resolve(source, "../../contracts/src", file), join(contracts, file));
   }
   console.log(`[standalone] Fixture: ${fixture}`);

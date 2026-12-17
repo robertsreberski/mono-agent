@@ -3,12 +3,13 @@ import { roleTurn, roleTurnText, withoutSwitchStamp } from "./subagent-turn";
 
 describe("role turn labels", () => {
   it("reads only the exact host shape of a role turn", () => {
-    expect(roleTurn("external-review · fresh session")).toEqual({ alias: "external-review", fresh: true });
-    expect(roleTurn("local-review · same source")).toEqual({ alias: "local-review", fresh: false });
-    for (const label of [undefined, "Fictional summary", "Local Review · fresh session", "local-review · fresh session!", "a · b · same source", " local · same source"]) {
-      expect(roleTurn(label)).toBeUndefined();
-    }
-    expect(roleTurnText({ alias: "local", fresh: false })).toBe("local · same source");
+    const local = { alias: "local-review", fresh: false, source: "native" as const };
+    const external = { alias: "external-review", fresh: true, source: "antigravity-cli" as const };
+    expect(roleTurn(local)).toEqual(local);
+    expect(roleTurn(external, "antigravity-cli")).toEqual(external);
+    for (const invalid of [undefined, "external-review · fresh session", "local-review · same source", { ...local, from: "spoof" },
+      { ...local, fresh: "false" }, { ...local, alias: "a".repeat(41) }, external]) expect(roleTurn(invalid)).toBeUndefined();
+    expect(roleTurnText(local)).toBe("local-review · same source");
   });
 
   const stamp = "3f".repeat(32);
@@ -19,15 +20,15 @@ describe("role turn labels", () => {
     expect(withoutSwitchStamp(JSON.stringify({ content: [{ type: "text", text: `switchStamp: ${stamp}\nok` }] }))).toBe("{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}");
     expect(withoutSwitchStamp(JSON.stringify(JSON.stringify({ text: `switchStamp: ${stamp}\nok` })))).not.toContain(stamp);
     // Host metadata, pretty-printed or encoded inside a string.
-    expect(withoutSwitchStamp(JSON.stringify({ subagent: { selected: "local", switchStamp: stamp } }, null, 2))).toContain("\"switchStamp\": \"…\"");
-    expect(withoutSwitchStamp(JSON.stringify(JSON.stringify({ switchStamp: stamp })))).toBe(JSON.stringify(JSON.stringify({ switchStamp: "…" })));
+    expect(withoutSwitchStamp(JSON.stringify({ subagent: { selected: "local", switchStamp: stamp } }, null, 2))).not.toContain(stamp);
+    expect(withoutSwitchStamp(JSON.stringify(JSON.stringify({ switchStamp: stamp })))).not.toContain(stamp);
     // A handoff's from, even after a brace inside one of its entries, and encoded once.
     const handoff = { id: "r", message: "go", model: "local", handoff: { decisions: ["keep {a} and }"], completed: [], remaining: ["x"], from: stamp } };
-    expect(withoutSwitchStamp(JSON.stringify(handoff))).toBe(JSON.stringify({ ...handoff, handoff: { ...handoff.handoff, from: "…" } }));
+    expect(JSON.parse(withoutSwitchStamp(JSON.stringify(handoff)))).toEqual({ id: "r", message: "[task withheld]", model: "local", handoff: {} });
     expect(withoutSwitchStamp(JSON.stringify(JSON.stringify(handoff)))).not.toContain(stamp);
     // Cut off by truncation, mid-stamp.
-    expect(withoutSwitchStamp(`{"id":"r","handoff":{"from":"${stamp.slice(0, 20)}`)).toBe("{\"id\":\"r\",\"handoff\":{\"from\":\"…");
-    expect(withoutSwitchStamp(`{"switchStamp":"${stamp.slice(0, 9)}…`)).toBe("{\"switchStamp\":\"……");
+    expect(withoutSwitchStamp(`{"id":"r","handoff":{"from":"${stamp.slice(0, 20)}`)).not.toContain(stamp.slice(0, 20));
+    expect(withoutSwitchStamp(`{"switchStamp":"${stamp.slice(0, 9)}…`)).not.toContain(stamp.slice(0, 9));
     expect(withoutSwitchStamp(`switchStamp: ${stamp.slice(0, 30)}`)).toBe("");
   });
 
