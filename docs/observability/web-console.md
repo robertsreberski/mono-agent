@@ -2061,7 +2061,9 @@ or after the console was closed. Each row names the agent and conversation and
 opens that exact conversation; a question shows **Needs your answer** only
 while it is still waiting. **All**/**Unread** and **Mark all read** work on
 this device only, like the sidebar's unread dots; opening the Inbox marks
-nothing read.
+nothing read. While push notifications are on for this device the bell is
+drawn in the accent colour, whatever the unread count, and its tooltip says
+so; a blocked, unsupported, off or disconnected push setting leaves it plain.
 
 Use **Settings → This browser → Notifications**, or the push control at the
 foot of the Inbox, to opt into durable Web Push. Opening the page does not request

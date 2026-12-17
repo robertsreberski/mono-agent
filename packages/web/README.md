@@ -1398,7 +1398,10 @@ only look past the oldest unread row. Arrow keys, Home and End move between
 rows, and Escape closes the Inbox and returns focus to the bell. The Inbox
 footer shows this device's push state with an explicit **Turn on**/**Turn
 off**/**Reconnect** control and a link to Settings; opening the Inbox never
-asks for permission.
+asks for permission. The bell wears the accent, at any unread count, only while
+push is on for this device (opted in, permission granted and no reconnect
+needed, the state the footer reports as on), and says so in its tooltip and
+accessible description rather than as a pressed state.
 
 **Settings → This browser → Notifications** and the Inbox's push control
 explicitly enable standards-based Web Push on this device. Permission and

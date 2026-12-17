@@ -10,6 +10,14 @@
 .dashboard-header-actions .inbox-button { width: 36px; height: 36px; color: var(--text-soft); background: var(--surface-subtle); }
 .dashboard-header-actions .inbox-button:hover { color: var(--text); background: var(--surface-hover); }
 .dashboard-header-actions .inbox-button.has-unread { color: var(--text); }
+/* Push is on for this device: the bell's familiar accent on its soft surface,
+   at any unread count. A hairline accent ring keeps it apart from New's flat
+   accent action; the solid count badge stays the only unread mark. */
+.dashboard-header-actions .inbox-button.is-push-on {
+  color: var(--accent); background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.dashboard-header-actions .inbox-button.is-push-on:hover { color: var(--accent-strong); background: color-mix(in srgb, var(--accent) 14%, var(--accent-soft)); }
 .inbox-badge {
   position: absolute; top: -3px; right: -4px;
   min-width: 17px; height: 17px; display: grid; place-items: center; padding: 0 4px;
