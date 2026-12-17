@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveSubagentChoice, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
 import { pinSubagentChoice, readChoiceInstructions, type ChoicePinRequest } from "../subagents/subagent-choice-authority.js";
@@ -102,6 +103,7 @@ export function effectiveProfileTools(config: MonoAgentConfig, profile: ProfileT
 
 interface SubagentRunRequest {
   readonly previousChoice?: SubagentChoiceRoute;
+  readonly handoffDigest?: string;
   readonly choicePin?: SubagentChoicePin;
   readonly choiceFresh?: boolean;
   readonly choiceAccess?: unknown;
@@ -248,6 +250,15 @@ export function buildSubagentsOptions(
     && config.tools.computerUse !== undefined && !Object.hasOwn(available, COMPUTER_USE_SERVER_NAME);
   const withoutName = (names: readonly string[] | undefined) => names?.filter((name) => name !== COMPUTER_USE_SERVER_NAME);
   const privateRoots = async () => [...antigravityPrivateRoots(config), ...(await deps.privateRoots?.() ?? [])];
+  // Keep the configured name reserved even if its instructions cannot be
+  // captured. An unavailable role has no admissible snapshot: pinChoice will
+  // refuse it, without breaking composition of the parent or other helpers.
+  const snapshots = new Map<string, ReturnType<typeof readChoiceInstructions>>();
+  for (const role of subagents.definitions ?? []) {
+    if (!role.choicePolicy) continue;
+    try { snapshots.set(role.name, readChoiceInstructions(role)); }
+    catch { /* No path or prompt bytes in diagnostics. */ }
+  }
   const definitions = (subagents.definitions ?? []).map((definition) => definition.antigravity !== undefined ? {
     // The operator routed this profile through Antigravity CLI: no built-in tools, servers or turns.
     name: definition.name,
@@ -259,7 +270,7 @@ export function buildSubagentsOptions(
   } : ({
     name: definition.name,
     description: definition.description,
-    systemPrompt: definition.choicePolicy ? readChoiceInstructions(definition).text : resolveSubagentPrompt(definition),
+    systemPrompt: definition.choicePolicy ? snapshots.get(definition.name)?.text ?? "" : resolveSubagentPrompt(definition),
     ...(definition.choicePolicy ? { choicePolicy: definition.choicePolicy } : {}),
     ...(definition.model === undefined ? {} : { model: definition.model }),
     ...(definition.effort === undefined ? {} : { effort: definition.effort }),
@@ -279,15 +290,18 @@ export function buildSubagentsOptions(
   // and a policy that only blocks one of them is not a policy.
   const skillsDeniedGlobally = isReadSkillDenied(config.tools.disallowedTools);
 
-  const pinChoice = async (input: ChoicePinRequest) => await pinSubagentChoice(input, {
-    config, privateRoots, home: (deps.env ?? process.env).HOME,
-    instructions: definitions.find((definition) => definition.name === input.name)?.systemPrompt,
-    serverGrant: (role) => {
-      if (!role.mcpServers?.length) return undefined;
-      const available = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
-      return selectMcpServers(available, deferredBuiltin(available) ? withoutName(role.mcpServers) : role.mcpServers, role.name);
-    },
-  });
+  const pinChoice = async (input: ChoicePinRequest) => {
+    const instructions = snapshots.get(input.name);
+    if (!instructions) throw new Error(`Subagent "${input.name}" instructions are unavailable. Check the prompt, file access, size and links before trying again.`);
+    return await pinSubagentChoice(input, {
+      config, privateRoots, home: (deps.env ?? process.env).HOME, instructions,
+      serverGrant: (role) => {
+        if (!role.mcpServers?.length) return undefined;
+        const available = (toolPolicyInput(config, undefined, deps.env).mcpServers ?? {}) as Record<string, unknown>;
+        return selectMcpServers(available, deferredBuiltin(available) ? withoutName(role.mcpServers) : role.mcpServers, role.name);
+      },
+    });
+  };
   const run = async (request: SubagentRunRequest): Promise<RuntimeResult & { subagentContinuity?: { turnToken: string; state: "retained" | "unknown" | "lost" } }> => {
     const selected = request.definition.selectedRoute;
     const current = definitions.find((definition) => definition.name === request.definition.name);
@@ -297,6 +311,8 @@ export function buildSubagentsOptions(
     const verifyChoice = async () => {
       if (!selected || !policy || !original || !current || request.systemPrompt !== current.systemPrompt || !request.choicePin
         || request.choicePin.folder !== request.cwd || typeof request.choiceFresh !== "boolean"
+        || request.systemPrompt !== snapshots.get(current.name)?.text
+        || request.previousChoice && request.turnBudget?.phase !== "wrap_up" && request.handoffDigest !== createHash("sha256").update(request.prompt).digest("hex")
         || request.instance && (!request.armChoice || !request.turnToken) || request.abortSignal.aborted
         || request.deadlineAt !== undefined && Date.now() >= request.deadlineAt
         || !isDeepStrictEqual(selected, resolveSubagentChoice(original, { current: policy, active: request.previousChoice, model: selected.alias, effort: selected.effort }))

@@ -285,7 +285,7 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
     for (const definition of subagents.definitions ?? []) {
       if (definition.promptPath !== undefined && !input.attestedSettingsFiles?.has(definition.promptPath) && !input.retainedSettingsBindings?.prompts.has(definition.promptPath) && !(await pathExists(definition.promptPath))) {
         status = "error";
-        details.push(`Subagent "${definition.name}" promptPath does not exist: ${definition.promptPath}`);
+        details.push(definition.choicePolicy ? `Subagent "${definition.name}" instructions are unavailable; check promptPath.` : `Subagent "${definition.name}" promptPath does not exist: ${definition.promptPath}`);
       }
       for (const tool of definition.allowedTools ?? []) {
         if (!isKnownToolName(tool) && !isMcpToolName(tool)) {

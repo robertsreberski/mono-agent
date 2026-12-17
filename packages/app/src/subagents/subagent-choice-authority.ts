@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -15,7 +15,7 @@ function refused(): never { throw new Error("This role's instructions, model, pe
 export function readChoiceInstructions(profile: MonoAgentSubagentConfig) {
   try {
     if (profile.prompt !== undefined) {
-      if (!profile.prompt.trim() || Buffer.byteLength(profile.prompt) > MAX_INSTRUCTIONS) refused();
+      if (!profile.prompt.trim() || profile.prompt.includes("\0") || Buffer.byteLength(profile.prompt) > MAX_INSTRUCTIONS) refused();
       return { text: profile.prompt };
     }
     const path = profile.promptPath!;
@@ -27,7 +27,9 @@ export function readChoiceInstructions(profile: MonoAgentSubagentConfig) {
       const bytes = Buffer.alloc(Number(before.size) + 1);
       if (readSync(fd, bytes) !== Number(before.size)) refused();
       const after = fstatSync(fd, { bigint: true });
-      if (before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || before.size !== after.size) refused();
+      const current = statSync(path, { bigint: true });
+      if (realpathSync(path) !== resolve(path) || current.dev !== before.dev || current.ino !== before.ino || current.ctimeNs !== before.ctimeNs
+        || before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || before.size !== after.size) refused();
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, -1));
       if (!text.trim() || text.includes("\0")) refused();
       return { text, identity: `${before.dev}:${before.ino}:${before.ctimeNs}` };
@@ -50,7 +52,7 @@ export async function pinSubagentChoice(input: ChoicePinRequest, deps: {
   config: MonoAgentConfig;
   privateRoots: () => Promise<readonly string[]>;
   serverGrant: (role: MonoAgentSubagentConfig) => unknown;
-  instructions: string | undefined;
+  instructions: ReturnType<typeof readChoiceInstructions> | undefined;
   home: string | undefined;
 }): Promise<SubagentChoicePin> {
   try {
@@ -60,7 +62,7 @@ export async function pinSubagentChoice(input: ChoicePinRequest, deps: {
     if (!role || !policy || !config.subagents?.enabled || !deps.instructions || !isDeepStrictEqual(input.selected,
       resolveSubagentChoice(policy, { model: input.selected.alias, effort: input.selected.effort }))) refused();
     const { choices: _choices, ...authority } = policy;
-    const access = input.access as { sandboxPolicy?: unknown; permitsChildFolder?: (folder: string) => boolean; workspace?: string } | undefined;
+    const access = input.access as { sandboxPolicy?: unknown; permitsChildFolder?: (folder: string) => boolean; permitsInstructionFile?: (path: string) => boolean; workspace?: string } | undefined;
     const candidate = input.prior?.folder ?? input.workdir ?? input.cwd ?? access?.workspace ?? config.runtime.workspace;
     if (!isAbsolute(candidate) || !access?.permitsChildFolder || input.workdir && (!policy.shareWithAntigravity || input.prior && input.prior.folder !== input.workdir)) refused();
     const externalFolder = async (target: string) => await resolveAntigravityWorkdir(target, { sandboxPolicy: access.sandboxPolicy }, { config,
@@ -72,10 +74,10 @@ export async function pinSubagentChoice(input: ChoicePinRequest, deps: {
     if (role.promptPath && policy.shareWithAntigravity) {
       // A file outside the sharing roots cannot become an external prompt via a native alias.
       const parent = dirname(role.promptPath);
-      if (await externalFolder(parent) !== parent || !access.permitsChildFolder(parent)) refused();
+      if (await externalFolder(parent) !== parent || !access.permitsChildFolder(parent) || !access.permitsInstructionFile?.(role.promptPath)) refused();
     }
     const prompt = readChoiceInstructions(role);
-    if (prompt.text !== deps.instructions) refused();
+    if (!isDeepStrictEqual(prompt, deps.instructions)) refused();
     const grant = createHash("sha256").update(JSON.stringify({ role: { ...role, choicePolicy: authority }, prompt,
       servers: deps.serverGrant(role), tools: [config.tools.allowedTools, config.tools.disallowedTools, config.tools.filesystem, config.tools.computerUse],
       sandbox: access.sandboxPolicy, cli: policy.shareWithAntigravity ? config.subagents.antigravity : undefined,

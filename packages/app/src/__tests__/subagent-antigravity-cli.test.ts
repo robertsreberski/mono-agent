@@ -74,10 +74,10 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
     publish: async (phase, publication) => await (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication) });
   const instances = await registry.open(origin.conversationId);
   const events: any[] = [];
-  const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work) => {
+  const tools = (subagents = built.subagents, gated: typeof instances = instances, permitsChildFolder = (folder: string) => folder === work, permitsInstructionFile = (file: string) => file.startsWith(`${work}/`)) => {
     const opts = { ...subagents, instances: gated, backgroundSubagentController: service.internalController(origin as never, 0) };
     const context = { cwd: work, model: config.runtime.model, effort: "medium", onEvent: (event: any) => events.push(event),
-      recoveryAccess: { permitsChildFolder, workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
+      recoveryAccess: { permitsChildFolder, permitsInstructionFile, workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) } };
     return { agent: createAgentTool(opts as never, context)!, manage: createAgentManageTool(opts as never, context)! };
   };
   const rpc = async (call: number) => (await readFile(resolve(bin, `rpc-${call}.jsonl`), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -1022,13 +1022,39 @@ describe("one explicit role through native Pi and official ACP", () => {
     native.run = ordinary;
     const runtimeForModel = vi.fn((target: typeof f.config.runtime.model) => ({ ...native, prepareNativeDispatch: (prompt: string, input: Parameters<typeof prepare>[1]) =>
       prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model as "gpt-5.5" | "gpt-5.4"), piResolvedModels: catalogue }) }));
-    const build = (patch: Record<string, unknown> = {}, named = models) => {
-      const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: { ...f.json, subagents: { ...f.json.subagents, models: named, definitions: [Object.fromEntries(Object.entries({ ...role, ...patch }).filter(([, value]) => value !== undefined))] } } as never });
+    const build = (patch: Record<string, unknown> = {}, named = models, peers: typeof role[] = []) => {
+      const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: { ...f.json, subagents: { ...f.json.subagents, models: named, definitions: [Object.fromEntries(Object.entries({ ...role, ...patch }).filter(([, value]) => value !== undefined)), ...peers] } } as never });
       return (buildSubagentsOptions(config, { baseModel: config.runtime.model, runtime: native, runtimeForModel, env: f.env },
         { conversationId: origin.conversationId, runId: "parent", instances: f.instances }) as { subagents: Record<string, unknown> }).subagents;
     };
     return { ...f, build, native, ordinary, runtimeForModel, messages, faux, ...f.tools(build()) };
   }
+  it("isolates unavailable instructions from the parent and other roles, without disclosing or falling back", async () => {
+    const f = await mixed(); const promptPath = resolve(f.work, "private-fictional.txt");
+    const link = resolve(f.work, "link"); await symlink(f.work, link);
+    for (const kind of ["missing", "oversized", "invalid", "ancestor"]) {
+      if (kind !== "missing") await writeFile(promptPath, kind === "oversized" ? "x".repeat(65537) : kind === "invalid" ? Buffer.from([255]) : "private example");
+      const opts = f.build({ prompt: undefined, promptPath: kind === "ancestor" ? resolve(link, "private-fictional.txt") : promptPath }, models, [{ ...role, name: "other" }]);
+      const { agent } = f.tools(opts);
+      for (const model of ["local", "external"]) {
+        await expect(agent.execute(kind, { name: role.name, model, prompt: "Check." })).rejects.toThrow(/^Subagent "reviewer" instructions are unavailable\. Check the prompt, file access, size and links before trying again\.$/u);
+      }
+      expect((await agent.execute("peer", { name: "other", effort: "none", prompt: "Check." })).details.subagent.status).toBe("ok");
+    }
+    expect(f.messages).toHaveLength(4); expect(await f.starts()).toEqual([]); expect(JSON.stringify(f.messages)).not.toContain("private example");
+  });
+  it("binds exact readable instruction files through admission and delivery, even on a same-text replacement", async () => {
+    const f = await mixed(); const promptPath = resolve(f.work, "role.txt"); await writeFile(promptPath, "Example instructions.");
+    const opts = f.build({ prompt: undefined, promptPath });
+    const task = { name: role.name, model: "external", prompt: "Check." };
+    await expect(f.tools(opts, f.instances, undefined, () => false).agent.execute("denied", task)).rejects.toThrow(/instructions, model/);
+    await rename(promptPath, `${promptPath}.old`); await writeFile(promptPath, "Example instructions.");
+    await expect(f.tools(opts).agent.execute("changed", task)).rejects.toThrow(/instructions, model/);
+    expect(await f.starts()).toEqual([]);
+    const restarted = f.tools(f.build({ prompt: undefined, promptPath }));
+    expect((await restarted.agent.execute("allowed", task)).details.subagent.status).toBe("ok");
+    expect(await f.received(1)).toContain("Example instructions.");
+  });
   it("retains within each source, reopens on another host handle, crosses back fresh without transcript or side-channel transfer", async () => {
     const f = await mixed(); const id = "mixed";
     const first = await f.agent.execute("native", { name: "reviewer", persist: true, id, prompt: "native-canary", effort: "none", workdir: f.work });

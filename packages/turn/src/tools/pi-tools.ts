@@ -431,6 +431,7 @@ export function getPiBuiltinTools(allowedTools: any, {
   // Host-only, request-current observation capability; no raw environment or
   // executable parameters are exposed through Agent/AgentManage schemas.
   const recoveryAccess = {
+    permitsInstructionFile: (path: string) => isPathAllowed(path, undefined, { ctx, sandboxPolicy }),
     // Never pass the candidate as its own file-authority root.
     permitsChildFolder: (folder: string) => isWorkdirAllowed(folder, { ctx, sandboxPolicy }) && isPathAllowed(folder, undefined, { ctx, sandboxPolicy })
       && isWritablePathAllowed(folder, undefined, { ctx, sandboxPolicy }),

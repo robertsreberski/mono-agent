@@ -16,7 +16,7 @@ import type { RuntimeAntigravityChoice, RuntimeAntigravityProfile, RuntimeSubage
 
 // @ts-check
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -490,6 +490,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
       const role = selectedProfile as RuntimeSubagentDefinition;
       const policy = role.choicePolicy;
       const currentPolicy = definitions.find((definition) => definition.name === role.name)?.choicePolicy;
+      const promptSnapshot = params.prompt;
       const choiceRequest = continuation ? continuation.choiceRequest : {
         ...(params.model === undefined ? {} : { requestedModel: params.model }),
         ...(params.effort === undefined ? {} : { requestedEffort: params.effort }),
@@ -502,6 +503,9 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         const selected = resolveSubagentChoice(policy, { current: currentPolicy, active: previous?.choiceRoute, model: choiceRequest.requestedModel, effort: choiceRequest.requestedEffort });
         const crossing = previous && previous.choiceRoute!.source !== selected.source;
         if (!!crossing !== !!choiceRequest.handoff || crossing && (continuation?.acknowledgement || choiceRequest.requestedModel !== selected.alias)) throw new Error("Error: invalid source change.");
+        if (choiceRequest.handoff && createHash("sha256").update(promptSnapshot).digest("hex") !== choiceRequest.handoff.digest) {
+          throw new Error("Error: the handoff does not match the admitted task.");
+        }
         const pin = await subagents!.pinChoice({ name: role.name, selected, access: context.recoveryAccess,
           ...(previous?.choicePin ? { prior: previous.choicePin } : {}), ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
           ...(params.workdir === undefined ? {} : { workdir: params.workdir }) });
@@ -802,7 +806,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           ...(instance ? { instance: { id: instance.id, sessionId: instance.sessionId, sessionsRoot: instance.sessionsRoot,
             ...(instance.incarnation === undefined ? {} : { incarnation: instance.incarnation }), turns: instance.turns } } : {}),
           ...(choice ? {
-            ...(choice.handoff ? { previousChoice: continuation!.record.choiceRoute } : {}),
+            ...(choice.handoff ? { previousChoice: continuation!.record.choiceRoute, ...(phase === "main" ? { handoffDigest: choice.handoff.digest } : {}) } : {}),
             choicePin: choice.pin, choiceFresh: phase === "main" && (instance?.choiceFresh ?? true), choiceAccess: context.recoveryAccess,
             ...(instance ? { armChoice: async (cliSessionId?: string) => {
               await instances!.armChoice!(instance!.id, instance!.activeTurn!.token, instance!.sessionId, phase, cliSessionId);
@@ -860,7 +864,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             const prompt = buildWrapUpPrompt({
               // A source transfer is a single delivery, not a second handoff
               // when the native budget is exhausted. Never inject parent cwd.
-              prompt: choice?.handoff ? "Report only the current session’s progress. Do not retry the handoff or any prior task." : params.prompt,
+              prompt: choice?.handoff ? "Report only the current session’s progress. Do not retry the handoff or any prior task." : promptSnapshot,
               turnsUsed,
               turnsAllowed: maxTurns,
               activity: collector.entries(),
@@ -887,7 +891,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         try {
           await execution?.managed?.started();
           const underlying = Promise.resolve().then(async () => {
-            const first = await invokeChildRun(params.prompt, maxTurns);
+            const first = await invokeChildRun(promptSnapshot, maxTurns);
             collector.endPhase(first);
             if (choice && instance) {
               if (first && "subagentNoDelivery" in first && first.subagentNoDelivery === true) {
