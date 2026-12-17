@@ -73,17 +73,38 @@ guessed. Capabilities summarizes **Subagents**, **Persistent subagents** and
 **Background shell jobs** and links here.
 
 A saved [role with explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
-can combine approved native and Antigravity CLI aliases. Its profile, not the
-model list, owns the default alias, effort and sharing consent. If your
-console cannot edit this form, it leaves those settings locked. Changing
-sources requires a fresh session and a bounded handoff. Same-source changes
-may share earlier tool and transcript context with another provider.
+can combine approved native and Antigravity CLI aliases. In a profile, set
+**Model** to **Several model choices**, then tick the saved model choices it
+may use: native and Antigravity CLI ones in one list, the external ones
+marked quietly, and no choice you add later unless you tick it. Its last
+model can't be unticked. Below come its **Default model** (its only model, or
+one you choose; a second model keeps the current one as the default) and its
+**Effort**, offered from what that default supports. A role with an
+Antigravity CLI choice needs **Share this role's work with Google's
+Antigravity CLI**: Google's agent receives its instructions, each task, any
+handoff and the files in its working folder. Dropping its last external model
+clears that consent and its mode; adding one again asks again. Its
+permissions stay in two separate panels, **Antigravity CLI turns** (mode and
+the saved settings it needs) and **Native turns** (tools, MCP servers and
+model turns); settings a role's remaining sources can't use are set aside
+until a model of that source is ticked again. Choices a role lists can't be
+removed or change source. Opening a profile changes nothing; turning one into
+a role is a deliberate choice, starting from its current model choice and
+without sharing. If your console cannot edit this form, it leaves those
+settings locked. Changing sources requires a fresh session and a bounded
+handoff. Same-source changes may share earlier tool and transcript context
+with another provider. Background job cards and the transcript name each
+role turn's model choice and session, such as `external-review · fresh
+session` or `local-review · same source`, beside **Antigravity CLI** for an
+external turn; the parent's source-switch stamp is never shown.
 
 A profile's **Model** can also be **Antigravity CLI**: the profile then runs in
 the official, separately installed Antigravity CLI instead of the built-in
 runtime. Its panel sets the mode (**Read only**, **Accept edits**, **Auto**,
-the default, or **Skip permissions**, which shows a high-risk notice and is
-flagged in Review), which approved Antigravity models it may use (all of them
+the default, which can approve work outside the working folder, or **Skip
+permissions**, which shows a high-risk notice, is flagged in Review and only
+you can choose; **Read only** needs its deny rules already saved in your
+Antigravity settings, or runs are refused), which approved Antigravity models it may use (all of them
 or only some, or one pinned model ID), its **Default model** and, below it,
 its default **Effort**, offered only from the efforts that model supports. A
 profile that can use one model runs it; one that can use several must choose

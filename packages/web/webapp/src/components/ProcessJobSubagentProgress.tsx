@@ -6,6 +6,7 @@ import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
 import { formatToolPreview } from "./tool-preview";
+import { roleTurn, roleTurnText, roleTurnTitle } from "./subagent-turn";
 
 type Call = Progress["recent"][number];
 
@@ -37,6 +38,7 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
 }) {
   const capabilities = useRouteCapabilities();
   const directory = jobDirectory(progress);
+  const turn = roleTurn(progress?.label);
   const route = progress?.route === undefined ? undefined : resolveSubagentRoute({
     requested: progress.route.requested,
     ...(progress.route.executed === undefined ? {} : { executed: progress.route.executed }),
@@ -48,6 +50,8 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
     ...(progress === undefined ? [] : [<span key="profile" className="process-job-child-profile">{progress.profile}</span>]),
     // Host-attested: this child ran in the official Antigravity CLI, not the built-in runtime.
     ...(progress?.runner === "antigravity-cli" ? [<span key="runner" className="process-job-runner" title="Ran in the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>] : []),
+    // A role turn: its model choice and whether it started fresh (first turn or a source change) or kept the same source's context.
+    ...(turn === undefined ? [] : [<span key="turn" className={`subagent-turn${turn.fresh ? " is-fresh" : ""}`} title={roleTurnTitle(turn)}>{roleTurnText(turn)}</span>]),
     ...(route === undefined ? [] : [<RouteBadge
       key="route"
       modelShort={route.modelShort}

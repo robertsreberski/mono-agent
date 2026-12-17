@@ -16,6 +16,7 @@ import {
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
 import { safeJson } from "./json";
+import { roleTurn, roleTurnText, roleTurnTitle, withoutSwitchStamp } from "./subagent-turn";
 import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
@@ -104,7 +105,7 @@ const nonEmptyString = (value: unknown): string | undefined => {
  * task, so it is shown as such rather than leaving the note empty.
  */
 const delegationPrompt = (args: unknown): string | undefined => {
-  if (typeof args === "string") return nonEmptyString(args);
+  if (typeof args === "string") { const head = nonEmptyString(args); return head === undefined ? undefined : withoutSwitchStamp(head); }
   if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
   const prompt = (args as Record<string, unknown>).prompt;
   return typeof prompt === "string" && prompt.trim().length > 0 ? prompt.trim() : undefined;
@@ -394,7 +395,9 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   // The summary names *which* delegation this is; the meta slot carries what it
   // cost. A delegation is the one part of a turn that can quietly cost more than
   // the turn itself, and the run total it folds into cannot say which one did.
-  const task = view.label ?? view.prompt?.replace(/\s+/gu, " ").trim();
+  // A role turn's label names its model choice and session, not the task: that becomes its own quiet badge.
+  const turn = roleTurn(view.label);
+  const task = (turn === undefined ? view.label : undefined) ?? view.prompt?.replace(/\s+/gu, " ").trim();
   const metaParts: ReadonlyArray<string | CostText> = [
     `${String(view.calls.length)} tool${view.calls.length === 1 ? "" : "s"}`,
     ...(view.executionMs === undefined ? [] : [formatToolDuration(view.executionMs)]),
@@ -420,6 +423,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
     <>
       {task !== undefined && <span className="subagent-profile" title={view.name}>{view.name}</span>}
       {view.runner === "antigravity-cli" && <span className="process-job-runner" title="Ran in the official Antigravity CLI, not the built-in runtime">Antigravity CLI</span>}
+      {turn !== undefined && <span className={`subagent-turn${turn.fresh ? " is-fresh" : ""}`} title={roleTurnTitle(turn)}>{roleTurnText(turn)}</span>}
       {route !== undefined && <RouteBadge
         modelShort={route.modelShort}
         effortShort={route.effortShort}
@@ -478,7 +482,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
               ? { onLoadFull: repairDelegation }
               : {})}
           >
-            {safeJson(view.result)}
+            {withoutSwitchStamp(safeJson(typeof view.result === "string" ? withoutSwitchStamp(view.result) : view.result))}
           </SubagentNote>
         )}
         {historyFailure !== undefined && <SubagentNote title="History">{historyFailure}</SubagentNote>}

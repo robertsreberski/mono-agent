@@ -87,6 +87,51 @@ describe("an Antigravity CLI background subagent in the existing job card", () =
     }
   });
 
+  it.each([
+    { name: "desktop", width: 1_440, height: 1_000 },
+    { name: "mobile", width: 390, height: 844 },
+  ])("alternates one role's turns between Antigravity CLI and native, each with its model choice and session, on $name", async ({ name, width, height }) => {
+    await page.viewport(width, height);
+    const base = antigravityJob(true) as Extract<ProcessJobProjection, { kind: "internal" }>;
+    const turn = (jobId: string, label: string, external: boolean, model: string, effort: string) => ({ ...base, jobId, summary: "Fictional role turn",
+      subagentProgress: { ...base.subagentProgress!, profile: "mixed-reviewer", label, route: { requested: { model, effort }, disposition: "unknown" as const },
+        ...(external ? { runner: "antigravity-cli" as const } : { runner: undefined, pricedAs: undefined, costUsd: null }) } }) as ProcessJobProjection;
+    const jobs = [turn("job-1", "local-review · fresh session", false, "morgan:fast", "high"), turn("job-2", "external-review · fresh session", true, "gemini-4-hydrogen-low", "low"),
+      turn("job-3", "external-review · same source", true, "gemini-4-hydrogen-high", "high"), turn("job-4", "local-review · fresh session", false, "morgan:fast", "high")];
+    const view = render(<section className="process-job-stack"><div className="process-job-stack-body"><div className="process-job-stack-list">
+      {jobs.map((job) => <div key={job.jobId} className="process-job-stack-item"><ProcessJobPart {...({ data: { job } } as unknown as ProcessJobProps)} /></div>)}
+    </div></div></section>);
+    for (const card of screen.getAllByRole("group", { name: /background job/u })) card.setAttribute("open", "");
+    const lines = [...view.container.querySelectorAll(".process-job-live-meta")];
+    expect(lines).toHaveLength(4);
+    // Each job keeps its own trusted source: only Antigravity CLI turns carry the runner badge, native ones their own route.
+    expect(lines.map((line) => line.querySelector(".process-job-runner") !== null)).toEqual([false, true, true, false]);
+    expect(lines.map((line) => line.querySelector(".subagent-turn")?.textContent)).toEqual(["local-review · fresh session", "external-review · fresh session",
+      "external-review · same source", "local-review · fresh session"]);
+    expect(lines[0]!.querySelector(".subagent-turn")!.getAttribute("title")).toMatch(/fresh session: it saw only this turn's task and any handoff/u);
+    expect(lines[2]!.querySelector(".subagent-turn")!.getAttribute("title")).toMatch(/earlier conversation and tool results stayed available/u);
+    await capture(`roles-jobs-${name}`, view.container.querySelector(".process-job-stack")!);
+    await commands.emulateColorScheme("dark");
+    await capture(`roles-jobs-${name}-dark`, view.container.querySelector(".process-job-stack")!);
+  });
+
+  it("shows a role's transcript turn with its model choice and session, and never the parent's switch stamp", async () => {
+    await page.viewport(1_440, 900);
+    const view = render(<SubagentPart {...({ data: { type: "subagent", toolCallId: "call-2", name: "mixed-reviewer", label: "external-review · fresh session", status: "complete", runner: "antigravity-cli",
+      args: { id: "review", model: "external-review", message: "Check the empty case.", handoff: { from: "stamp-fictional-7f3a", decisions: [], completed: [], remaining: ["Check the empty case."] } },
+      result: "switchStamp: stamp-fictional-9c1e\n<subagent: mixed-reviewer · instance review · turn 2 · external-review · fresh session · ok> Checked.",
+      attribution: { requested: { model: "gemini-4-hydrogen-low", effort: "low" }, disposition: "unknown", transitions: [], retries: [] }, calls: [] } } as unknown as ComponentProps<typeof SubagentPart>)} />);
+    expect(view.container.querySelector(".process-job-runner")).toHaveTextContent("Antigravity CLI");
+    expect(view.container.querySelector(".subagent-turn")).toHaveTextContent("external-review · fresh session");
+    // The label names the turn, not the task.
+    expect(view.container.querySelector(".subagent-profile")).toBeNull();
+    view.container.querySelector("details")?.setAttribute("open", "");
+    expect(view.container.textContent).not.toMatch(/stamp-fictional/u);
+    await capture("roles-transcript-desktop", view.container);
+    await commands.emulateColorScheme("dark");
+    await capture("roles-transcript-desktop-dark", view.container);
+  });
+
   it("labels a foreground Antigravity delegation in the transcript", async () => {
     await page.viewport(1_440, 900);
     const view = render(<SubagentPart {...({ data: { type: "subagent", toolCallId: "call-1", name: "gemini-builder", label: "Fictional summary", status: "complete", runner: "antigravity-cli",

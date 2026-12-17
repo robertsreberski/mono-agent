@@ -16,8 +16,13 @@
   sharing consent. `AgentManage` can switch sources between settled turns
   with a short, explicit handoff. Each switch starts fresh, even on return,
   keeping the same id, working folder, turn limit and cumulative usage.
-  A failure never switches sources. Back up configuration and state before
-  opting in: older versions cannot read these roles or their retained records.
+  A failure never switches sources. In **Settings → Subagents**, choose
+  **Several model choices** as a profile's model to tick its models, default
+  and effort, give sharing consent, and set native and Antigravity CLI
+  permissions in separate panels; job cards and the transcript name each
+  turn's model choice and whether it started fresh. Back up configuration and
+  state before opting in: older versions cannot read these roles or their
+  retained records.
 - Run a saved subagent profile in the official Antigravity CLI (`agy`)
   instead of the built-in runtime: choose **Antigravity CLI** as its model in
   **Settings → Subagents** or set `"model": "@antigravity-cli"`. The same

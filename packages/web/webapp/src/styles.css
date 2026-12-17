@@ -2548,6 +2548,9 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .process-job-child-profile { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Host-attested execution route of an external CLI child. */
 .process-job-runner { border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 6px; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--text-muted, inherit); }
+/* A role turn's model choice and session: quiet text, never a source badge of its own. */
+.subagent-turn { min-width: 0; overflow: hidden; color: var(--text-muted, inherit); font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-turn.is-fresh::before { content: ""; display: inline-block; width: 5px; height: 5px; margin-inline-end: 4px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
 .process-job-subagent-progress .activity-payload { padding: 0 8px 8px; }
 .process-job-subagent-progress .activity-payload pre { max-height: none; overflow: visible; }
 .process-job-subagent-calls { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
