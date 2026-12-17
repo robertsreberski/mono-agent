@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the agent running when a supervised process resets a pipe during
+  launch or cancellation. A lost command result no longer counts as success.
 - Fix **Test connection** in Chrome extension settings losing its result if
   you click the button as soon as it appears.
 - Add opt-in console time tracking in **Settings → Console → Time tracking**:

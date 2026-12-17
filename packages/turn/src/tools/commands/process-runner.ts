@@ -27,12 +27,16 @@ let finished = false;
 let target;
 let groupTerminationSignal = null;
 
+// Keep the leader and the other pipes alive through target close. A pipe
+// failure is sticky even if the target and the final status write succeed.
+function pipeFailed() { process.exitCode = 1; }
+
 function finish(value) {
   if (finished) return;
   finished = true;
   const output = createWriteStream(null, { fd: 4, autoClose: true });
-  output.once("error", () => { process.exitCode = 1; });
-  output.end(JSON.stringify(value), () => { process.exitCode = 0; });
+  output.on("error", pipeFailed);
+  output.end(JSON.stringify(value), (error) => { if (error) pipeFailed(); });
 }
 
 function spawnFailure(code) {
@@ -60,9 +64,11 @@ function forwardOutput(source, destination) {
   let destinationOpen = true;
   const resume = () => source.resume();
   const discard = () => {
+    pipeFailed();
     destinationOpen = false;
     source.resume();
   };
+  source.on("error", pipeFailed);
   destination.on("drain", resume);
   // If the owning host crashes, its pipe readers disappear. Keep the gate
   // alive as the attestable group leader and drain target output instead of
@@ -87,7 +93,7 @@ input.on("data", (chunk) => {
   }
   chunks.push(chunk);
 });
-input.once("error", (error) => spawnFailure(error && error.code));
+input.on("error", (error) => spawnFailure(error && error.code));
 input.once("end", () => {
   if (finished) return;
   if (bytes === 0) {
@@ -122,15 +128,12 @@ input.once("end", () => {
     return;
   }
   // Released input reaches only the target, through a pipe; never argv or disk.
-  if (spec.stdin !== undefined) {
-    target.stdin.on("error", () => undefined);
-    target.stdin.end(spec.stdin);
-  }
+  target.stdin?.on("error", pipeFailed);
+  if (spec.stdin !== undefined) target.stdin.end(spec.stdin);
   // Deferred input: the host writes to this gate's stdin only after the target
   // proved what it is. If the host goes away, the target sees end of input.
   if (spec.stdinStream === true) {
-    target.stdin.on("error", () => undefined);
-    process.stdin.on("error", () => target.stdin.destroy());
+    process.stdin.on("error", () => { pipeFailed(); target.stdin.destroy(); });
     process.stdin.pipe(target.stdin);
   }
   forwardOutput(target.stdout, process.stdout);
@@ -236,7 +239,9 @@ export function startPreparedProcess(
   }
   let child: import("node:child_process").ChildProcess | null = null;
   let cancel = () => {};
-  let release = async () => {};
+  let release = async () => {
+    if (gated) throw new Error("Process-job launch gate is unavailable.");
+  };
   let inputReleased = !gated;
   let writeInput: ((frame: string) => Promise<void>) | undefined;
   let finishInput = (_data?: string): boolean => false;
@@ -295,7 +300,7 @@ export function startPreparedProcess(
       truncated: false,
     };
     let targetStatus: any = null;
-    let statusInvalid = false;
+    let statusEnded = false;
     const statusChunks: Buffer[] = [];
     let statusBytes = 0;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
@@ -310,35 +315,55 @@ export function startPreparedProcess(
     let terminationRequested = false;
     let terminationFailure: string | null = null;
     const ownedGroup = gated && child.pid ? createOwnedProcessGroupAttestation(child.pid) : null;
+    let rejectPendingRelease: (() => void) | undefined;
+    let pipeFailure: Error | null = null;
+    // Stream errors are not ChildProcess errors. Keep listeners through close,
+    // including teardown, and use only the existing attested stop/exit path.
+    function failPipe() {
+      if (settled) return;
+      pipeFailure ??= new Error("A supervised process pipe failed.");
+      terminate();
+    }
+    child.stdout?.on("error", failPipe);
+    child.stderr?.on("error", failPipe);
     if (deferredInput) {
       const stdin = child.stdin;
-      stdin?.on("error", () => undefined);
+      stdin?.on("error", failPipe);
       let inputFinished = false;
+      const inputOpen = () => inputReleased && !inputFinished && !settled && !terminationRequested
+        && !signal?.aborted && !state.spawnError && !statusEnded && !processLeaderExited(child);
       // Bounded duplex protocols may write multiple frames before EOF. Never
       // queue data before release, after a stop, or on an unbounded write chain.
       let pending = 0;
       writeInput = async (frame: string) => {
-        if (!inputReleased || inputFinished || settled || terminationRequested || signal?.aborted || !stdin?.writable
+        if (!inputOpen() || !stdin?.writable
           || pending >= 16 || stdin.writableLength + Buffer.byteLength(frame) > 2 * 1024 * 1024) {
           throw new Error("Deferred process input unavailable or full.");
         }
         pending++;
         try {
           await new Promise<void>((done, fail) => stdin.write(frame, (error) => error ? fail(error) : done()));
+        } catch (error) {
+          failPipe();
+          throw error;
         } finally { pending--; }
+        if (settled || terminationRequested) throw new Error("Deferred process input unavailable.");
       };
-      // Optional final write, then end of input; never after settlement or a requested stop.
+      // Optional final write follows the same release and stop fence as frames.
       finishInput = (data?: string) => {
-        if (inputFinished || settled || terminationRequested || signal?.aborted === true || !stdin || stdin.destroyed || stdin.writableEnded) return false;
+        if (!inputOpen() || !stdin?.writable) return false;
         inputFinished = true;
-        stdin.end(data);
-        return true;
+        try {
+          stdin.end(data, (error?: Error) => { if (error) failPipe(); });
+          return true;
+        } catch { failPipe(); return false; }
       };
     }
 
     const finish = (groupExitConfirmed = true) => {
       if (settled) return;
       settled = true;
+      rejectPendingRelease?.();
       if (timeoutTimer !== null) clearTimeout(timeoutTimer);
       if (killTimer !== null) clearTimeout(killTimer);
       if (killExitTimer !== null) clearTimeout(killExitTimer);
@@ -353,25 +378,21 @@ export function startPreparedProcess(
       const statusSpawnError = targetStatus?.spawnError
         ? processSpawnError(targetStatus.spawnError)
         : null;
-      const missingTargetStatus = gated
-        && targetStatus === null
-        && closeSignal === null
-        && closeCode !== 0
-        && !state.timedOut
-        && !state.bufferExceeded;
+      // The leader's exit is a transport result, never the target's exit code.
+      const failedGate = gated && closeSignal === null && (targetStatus === null || closeCode !== 0)
+        && !state.timedOut && !state.bufferExceeded;
+      const targetCode = failedGate || pipeFailure ? null : targetStatus?.code ?? null;
       resolve({
-        code: targetStatus?.code ?? closeCode,
+        code: gated ? targetCode : closeCode,
         signal: targetStatus?.signal ?? closeSignal,
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: Buffer.concat(stderr).toString("utf8"),
         ...state,
         spawnError: state.spawnError
           ?? statusSpawnError
-          ?? (terminationFailure !== null
-            ? new Error(terminationFailure)
-            : statusInvalid || missingTargetStatus
-              ? new Error("The process-job launch gate exited without a valid target result.")
-              : null),
+          ?? (terminationFailure !== null ? new Error(terminationFailure) : null)
+          ?? pipeFailure
+          ?? (failedGate ? new Error("The process-job launch gate exited without a valid target result.") : null),
         groupExitConfirmed,
         durationMs: Date.now() - startedAt,
       });
@@ -416,6 +437,7 @@ export function startPreparedProcess(
     function terminate() {
       if (settled || terminationRequested) return;
       terminationRequested = true;
+      rejectPendingRelease?.();
       const term = signalAttestedProcessGroup(child, ownedGroup, "SIGTERM");
       if (term === "absent") {
         finish(true);
@@ -452,51 +474,54 @@ export function startPreparedProcess(
     cancel = terminate;
 
     if (gated) {
-      const gate = ((child.stdio?.[3]) as import("node:stream").Writable|undefined);
-      const status = ((child.stdio?.[4]) as import("node:stream").Readable|undefined);
-      let releasePromise;
+      const gate = child.stdio?.[3] as import("node:stream").Writable | undefined;
+      const status = child.stdio?.[4] as import("node:stream").Readable | undefined;
+      // end's callback proves only a local flush. The peer may still reset fd 3
+      // with the payload unread, notably on an immediate group cancellation.
+      gate?.on("error", failPipe);
+      gate?.once("close", () => { if (!inputReleased && !terminationRequested && !statusEnded) failPipe(); });
+      let releasePromise: Promise<void> | undefined;
       release = async () => {
+        if (settled || terminationRequested || state.spawnError || statusEnded || processLeaderExited(child)) {
+          throw new Error("Process-job launch gate is unavailable.");
+        }
         releasePromise ??= new Promise<void>((resolveRelease, rejectRelease) => {
-          if (!gate || typeof gate.end !== "function" || launchPayload === null) {
-            rejectRelease(new Error("Process-job launch gate is unavailable."));
-            return;
-          }
-          let released = false;
-          const rejectOnce = () => {
-            if (released) return;
-            released = true;
+          rejectPendingRelease = () => {
+            rejectPendingRelease = undefined;
             rejectRelease(new Error("Process-job launch gate closed before release."));
           };
-          gate.once("error", rejectOnce);
-          gate.end(launchPayload, () => {
-            if (released) return;
-            released = true;
-            gate.off("error", rejectOnce);
-            resolveRelease();
-          });
+          if (!gate?.writable || !status?.readable || !launchPayload) return failPipe();
+          try {
+            gate.end(launchPayload, (error?: Error) => {
+              if (error) return failPipe();
+              if (!rejectPendingRelease) return;
+              rejectPendingRelease = undefined;
+              inputReleased = true;
+              resolveRelease();
+            });
+          } catch { failPipe(); }
         });
         await releasePromise;
-        inputReleased = true;
+        if (terminationRequested || settled) throw new Error("Process-job launch gate closed during release.");
       };
       status?.on("data", (chunk) => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         statusBytes += buffer.length;
-        if (statusBytes > PROCESS_JOB_STATUS_BYTES) {
-          statusInvalid = true;
-          return;
-        }
+        if (statusBytes > PROCESS_JOB_STATUS_BYTES) return failPipe();
         statusChunks.push(buffer);
       });
-      status?.once("error", () => { statusInvalid = true; });
+      status?.on("error", failPipe);
       status?.once("end", () => {
-        if (statusInvalid || statusBytes === 0) return;
+        // Empty EOF can be leader death, not authority to signal survivors.
+        // Fence input now; assess the missing result at group settlement.
+        statusEnded = true;
+        rejectPendingRelease?.();
+        if (statusBytes === 0) return;
         try {
           const parsed = JSON.parse(Buffer.concat(statusChunks).toString("utf8"));
           if (validTargetStatus(parsed)) targetStatus = parsed;
-          else statusInvalid = true;
-        } catch {
-          statusInvalid = true;
-        }
+          else failPipe();
+        } catch { failPipe(); }
       });
     }
 
@@ -591,7 +616,7 @@ function validTargetStatus(value: any) {
   if (!value || typeof value !== "object") return false;
   if (value.code !== null && !Number.isInteger(value.code)) return false;
   if (value.signal !== null && typeof value.signal !== "string") return false;
-  if (value.spawnError === null) return true;
+  if (value.spawnError === null) return value.code !== null || value.signal !== null;
   return typeof value.spawnError === "object"
     && typeof value.spawnError.message === "string"
     && (value.spawnError.code === undefined || typeof value.spawnError.code === "string");

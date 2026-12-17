@@ -1,7 +1,8 @@
 import { createFakeSandbox, testSandboxPolicy } from "../helpers/fake-sandbox.js";
 import { createToolContext } from "../../tools/shared/tool-context.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -496,6 +497,109 @@ describe("Exec", () => {
       if (!stop) expect(result.stdout).toBe("first\nsecond\n");
       await expect(handle.writeInput!("settled")).rejects.toThrow();
     }
+  });
+
+  // Observe only the synchronous spawn so resets hit real ChildProcess pipes,
+  // without relying on the kernel racing the gate's first read against SIGTERM.
+  function observedGate(signal?: AbortSignal, resetTarget = false) {
+    const starts = channel("tracing:child_process.spawn:start");
+    let child!: ChildProcess;
+    const capture = (event: unknown) => {
+      const { process, options } = event as { process: ChildProcess; options: { args: string[] } };
+      child = process;
+      if (resetTarget) {
+        // Prepend a one-process injector to the gate, not to the target.
+        options.args[options.args.length - 1] = `
+          "use strict";
+          require("node:diagnostics_channel").channel("child_process").subscribe(({ process: target }) => {
+            target.once("spawn", () => target.stderr.emit("error", new Error("read ECONNRESET")));
+          });
+        ` + options.args.at(-1);
+      }
+    };
+    starts.subscribe(capture);
+    try {
+      const handle = startPreparedProcess({ command: process.execPath, args: ["--eval", "process.stdin.pipe(process.stdout)"] },
+        { waitForProcessGroup: true, deferredInput: true, timeoutMs: 10_000, ...(signal ? { signal } : {}) });
+      return { handle, child };
+    } finally { starts.unsubscribe(capture); }
+  }
+
+  it.each([
+    [3, "before release"], [3, "pending"], [3, "flushed"], [3, "stopped"],
+    [0, "flushed"], [1, "flushed"], [2, "flushed"], [4, "flushed"],
+  ] as const)("contains gated pipe resets on fd %i (%s) and still proves group exit", async (fd, phase) => {
+    if (process.platform === "win32") return;
+    const stop = new AbortController();
+    const { handle, child } = observedGate(stop.signal);
+    try {
+      expect(child.pid).toBe(handle.pid);
+      if (phase === "flushed" || phase === "stopped") await handle.release();
+      if (phase === "stopped") stop.abort();
+      const pending = phase === "pending" ? handle.release() : undefined;
+      const reset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET", syscall: "read" });
+      expect(() => child.stdio[fd]!.emit("error", reset)).not.toThrow();
+      if (pending) await expect(pending).rejects.toThrow();
+      await expect(handle.release()).rejects.toThrow();
+      await expect(handle.writeInput!("late")).rejects.toThrow();
+      expect(handle.finishInput?.("late")).toBe(false);
+      const outcome = await within(handle.completion, 4_000);
+      expect(outcome).toMatchObject({ groupExitConfirmed: true, aborted: phase === "stopped", timedOut: false });
+      if (phase !== "stopped") expect(outcome.spawnError).toBeInstanceOf(Error);
+    } finally { handle.cancel(); await handle.completion; }
+  });
+
+  it("fences gated EOF before release and rejects a stop during the pending flush", async () => {
+    if (process.platform === "win32") return;
+    const { handle } = observedGate();
+    try {
+      expect(handle.finishInput?.("early")).toBe(false);
+      const releasing = handle.release();
+      handle.cancel();
+      await expect(releasing).rejects.toThrow();
+      await expect(handle.writeInput!("late")).rejects.toThrow();
+      expect(handle.finishInput?.("late")).toBe(false);
+      expect(await within(handle.completion, 4_000)).toMatchObject({ groupExitConfirmed: true, stdout: "" });
+    } finally { handle.cancel(); await handle.completion; }
+  });
+
+  it("rejects a failed gated end callback even without an accompanying error event", async () => {
+    if (process.platform === "win32") return;
+    const { handle, child } = observedGate();
+    try {
+      const gate = child.stdio[3] as import("node:stream").Writable;
+      vi.spyOn(gate, "end").mockImplementationOnce((...args) => {
+        (args.at(-1) as (error: Error) => void)(new Error("write EPIPE"));
+        return gate;
+      });
+      await expect(handle.release()).rejects.toThrow();
+      await expect(handle.writeInput!("late")).rejects.toThrow();
+      expect(handle.finishInput?.("late")).toBe(false);
+      expect((await within(handle.completion, 4_000)).spawnError).toBeInstanceOf(Error);
+    } finally { handle.cancel(); await handle.completion; }
+  });
+
+  it("never substitutes the gate's clean exit for missing gated target status", async () => {
+    if (process.platform === "win32") return;
+    const { handle, child } = observedGate();
+    try {
+      await handle.release();
+      expect(handle.finishInput?.("finished")).toBe(true);
+      child.stdio[4]!.emit("end");
+      const outcome = await within(handle.completion, 4_000);
+      expect(outcome).toMatchObject({ stdout: "finished", groupExitConfirmed: true, code: null, spawnError: expect.any(Error) });
+    } finally { handle.cancel(); await handle.completion; }
+  });
+
+  it("drains a gated target after a source pipe reset but does not certify success", async () => {
+    if (process.platform === "win32") return;
+    const { handle } = observedGate(undefined, true);
+    try {
+      await handle.release();
+      expect(handle.finishInput?.("target finished")).toBe(true);
+      const outcome = await within(handle.completion, 4_000);
+      expect(outcome).toMatchObject({ stdout: "target finished", stderr: "", code: null, groupExitConfirmed: true, spawnError: expect.any(Error) });
+    } finally { handle.cancel(); await handle.completion; }
   });
 
   it("keeps the attestable group leader alive when its owning host pipe disappears", async () => {
