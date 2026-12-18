@@ -1,3 +1,8 @@
+import { accessFor, nativeSpec, primaryFixture, settled } from "./fixtures/native-child.js";
+import { resolveSubagentRoute } from "@mono-agent/contracts";
+import type { ModelRow, ProfileRow } from "@mono-agent/config";
+import type { RuntimeSubagentRunRequest, RuntimeSubagentsOptions } from "@mono-agent/turn/host/types";
+import { modelReferenceKey } from "@mono-agent/turn/host/config";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -97,9 +102,15 @@ const PRIMARY = { provider: "openai-codex", model: "gpt-5.5", reference: "openai
 const HAIKU = { provider: "anthropic", model: "claude-haiku-4-5", reference: "anthropic:claude-haiku-4-5" } as const;
 
 function monoConfig(
-  subagents?: MonoAgentConfig["subagents"],
+  input?: Omit<NonNullable<MonoAgentConfig["subagents"]>, "profiles" | "models" | "denyTools"> & {
+    profiles?: readonly ProfileRow[]; models?: readonly ModelRow[];
+  },
   tools: MonoAgentConfig["tools"] = { allowedTools: ["Read", "Agent"], disallowedTools: [] },
 ): MonoAgentConfig {
+  const rows = input && resolveJsonMonoAgentConfig({ cwd: process.cwd(), json: {
+    runtime: { model: PRIMARY.reference }, context: { identityPath: "IDENTITY.md" },
+    subagents: { enabled: true, models: input.models ?? [], definitions: { version: 2, profiles: input.profiles ?? [] } },
+  } }).subagents;
   return {
     runtime: {
       model: PRIMARY,
@@ -107,7 +118,7 @@ function monoConfig(
       workspace: "/repo",
       session: { mode: "continuous", idleTimeoutMs: 1_800_000 },
     },
-    ...(subagents === undefined ? {} : { subagents }),
+    ...(input && rows ? { subagents: { ...input, models: rows.models, profiles: rows.profiles, denyTools: rows.denyTools } } : {}),
     context: { identityPath: "/repo/IDENTITY.md", selectedSkills: [] },
     tools,
     artifacts: {
@@ -123,25 +134,45 @@ const RESEARCHER = {
   name: "researcher",
   description: "Reads code.",
   prompt: "You research.",
-  allowedTools: ["Read", "Grep"],
+  native: { allowedTools: ["Read", "Grep"] },
 };
 
 async function buildSubagents(config: MonoAgentConfig, extra: Record<string, unknown> = {}) {
   harnessMock.mockClear();
   const runtime = { run: vi.fn(async (_prompt: string, _options: Record<string, unknown>) => ({ text: "child answer", events: [] })) };
-  await createConfiguredConversationHarness({ config, runtime: runtime as never, ...extra } as never);
+  await createConfiguredConversationHarness({ config, runtime: runtime as never, runtimeForModel: primaryFixture(runtime, async () => true), ...extra } as never);
   const options = harnessMock.mock.calls[0]?.[0] as { runtimeOptions?: Record<string, unknown> };
-  return { runtime, subagents: options.runtimeOptions?.subagents as Record<string, unknown> | undefined };
+  return { runtime, subagents: options.runtimeOptions?.subagents as RuntimeSubagentsOptions | undefined };
 }
+
+const workspace = process.cwd();
+const childContext = { model: PRIMARY, cwd: workspace, recoveryAccess: accessFor(workspace) };
+const persistent = { id: "instance-1", sessionId: "sub-example", sessionsRoot: "/sessions", incarnation: randomUUID(),
+  turnToken: randomUUID(), fresh: true, turns: 0 };
+function sessionReceipt(options: Record<string, unknown>) {
+  return { providerSessionId: options.sessionId, providerSessionRecovery: { ...(options.sessionRecovery as object),
+    modelKey: modelReferenceKey(PRIMARY), providerSessionId: options.sessionId, tipId: "fictional-tip" } };
+}
+async function dispatch(options: RuntimeSubagentsOptions, overrides: Partial<RuntimeSubagentRunRequest> = {}) {
+  const definition = options.definitions![0]!;
+  const route = resolveSubagentRoute(definition.grant, { parent: { model: PRIMARY, context1M: false } });
+  const choiceAccess = childContext.recoveryAccess;
+  const choicePin = await options.pinChoice!({ definition, selected: route, access: choiceAccess, cwd: workspace });
+  const deadlineAt = Date.now() + 60_000;
+  return options.run!({ definition, route, choiceAccess, choicePin, prompt: "find X", matchesChoicePrompt: (text) => text === "find X",
+    cwd: workspace, callId: "test", callIndex: 1, depth: 1, maxTurns: 12, abortSignal: new AbortController().signal,
+    deadlineAt, turnBudget: { deadlineAt, phase: "main", limitedBy: "turn_timeout" }, onEvent: () => {}, armChoice: async () => {}, ...overrides });
+}
+const inventory: ModelRow[] = [
+  { name: "haiku", harness: "native", model: HAIKU.reference }, { name: "main", harness: "native", model: PRIMARY.reference },
+];
 
 describe("configured subagents", () => {
   it.each([0, 4])("forwards only provider retry/transport policy to child runs (retries %s)", async (piMaxRetries) => {
     const config: MonoAgentConfig = { ...monoConfig({ enabled: true }),
       providers: { piNative: { piMaxRetries, maxRetryDelayMs: 0, transport: "sse" } } };
     const { runtime, subagents } = await buildSubagents(config);
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-    await run({ systemPrompt: "synthetic instructions", prompt: "synthetic question", definition: { name: "helper" },
-      model: HAIKU, maxTurns: 5, depth: 1, abortSignal: new AbortController().signal });
+    await createAgentTool(subagents, { ...childContext, model: HAIKU })!.execute("call", { prompt: "test" });
     expect(runtime.run.mock.calls[0]?.[1]).toMatchObject({ piMaxRetries, maxRetryDelayMs: 0, piTransport: "sse", piRequestRetryBudgetMs: 120_000, model: HAIKU });
     expect(runtime.run.mock.calls[0]?.[1]).not.toHaveProperty("sessionId");
     expect(runtime.run.mock.calls[0]?.[1]).not.toHaveProperty("backgroundSubagentController");
@@ -149,9 +180,7 @@ describe("configured subagents", () => {
 
   it.each([0, 180_000])("forwards the explicit child outage budget %s only to children", async (providerRetryBudgetMs) => {
     const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, providerRetryBudgetMs }));
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-    await run({ systemPrompt: "Fictional instructions", prompt: "Fictional request", definition: { name: "helper" },
-      model: HAIKU, maxTurns: 5, depth: 1, abortSignal: new AbortController().signal });
+    await createAgentTool(subagents, { ...childContext, model: HAIKU })!.execute("call", { prompt: "test" });
     expect(runtime.run.mock.calls[0]?.[1]).toHaveProperty("piRequestRetryBudgetMs", providerRetryBudgetMs);
     const options = harnessMock.mock.calls[0]?.[0] as { runtimeOptions?: Record<string, unknown> };
     expect(options.runtimeOptions).toHaveProperty("piRequestRetryBudgetMs", 120_000);
@@ -161,18 +190,14 @@ describe("configured subagents", () => {
     const config = monoConfig({ enabled: true });
     const configured = { ...config, runtime: { ...config.runtime, context1MModels: { [PRIMARY.reference]: false } } };
     const { runtime, subagents } = await buildSubagents(configured);
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-    await run({ systemPrompt: "synthetic instructions", prompt: "synthetic question", definition: { name: "helper" },
-      model: PRIMARY, effort: "low", maxTurns: 5, depth: 1, abortSignal: new AbortController().signal, onEvent: () => {},
-      context1MModels: { [PRIMARY.reference]: true },
-    });
+    await createAgentTool(subagents, { ...childContext, context1M: true })!.execute("call", { prompt: "test" });
     expect(runtime.run.mock.calls[0]?.[1].context1MModels).toEqual({ [PRIMARY.reference]: false });
   });
 
   it("is absent unless subagents.enabled is true", async () => {
     expect((await buildSubagents(monoConfig())).subagents).toBeUndefined();
-    expect((await buildSubagents(monoConfig({ definitions: [RESEARCHER] }))).subagents).toBeUndefined();
-    expect((await buildSubagents(monoConfig({ enabled: false, definitions: [RESEARCHER] }))).subagents).toBeUndefined();
+    expect((await buildSubagents(monoConfig({ profiles: [RESEARCHER] }))).subagents).toBeUndefined();
+    expect((await buildSubagents(monoConfig({ enabled: false, profiles: [RESEARCHER] }))).subagents).toBeUndefined();
   });
 
   it("projects profiles with their prompt, tools, and caps", async () => {
@@ -180,27 +205,27 @@ describe("configured subagents", () => {
       enabled: true,
       maxConcurrent: 3,
       maxPerTurn: 9,
-      definitions: [RESEARCHER],
+      profiles: [RESEARCHER],
     }));
 
     expect(subagents).toMatchObject({ maxConcurrent: 3, maxPerTurn: 9 });
-    const definitions = (subagents?.definitions ?? []) as Array<Record<string, unknown>>;
+    const definitions = subagents!.definitions!;
     expect(definitions[0]).toMatchObject({
       name: "researcher",
       description: "Reads code.",
       systemPrompt: "You research.",
-      allowedTools: ["Read", "Grep"],
+      grant: { native: { allowedTools: ["Read", "Grep"] } },
     });
   });
 
   it("hard-denies the recursion and channel tools on every profile", async () => {
     const { subagents } = await buildSubagents(monoConfig({
       enabled: true,
-      definitions: [{ ...RESEARCHER, disallowedTools: ["Bash"] }],
+      profiles: [{ ...RESEARCHER, native: { disallowedTools: ["Bash"] } }],
     }));
 
-    const definitions = (subagents?.definitions ?? []) as Array<Record<string, unknown>>;
-    expect(definitions[0]?.disallowedTools).toEqual([
+    const definitions = subagents!.definitions!;
+    expect(definitions[0]?.grant.native!.disallowedTools).toEqual(expect.arrayContaining([
       "Bash",
       "Agent",
       "AgentManage",
@@ -208,35 +233,24 @@ describe("configured subagents", () => {
       "SlackSendMessage",
       "TelegramSendMessage",
       "TelegramSendFile",
-    ]);
+    ]));
   });
 
   it("defaults an unspecified profile to the read-only tool set", async () => {
     const { subagents } = await buildSubagents(monoConfig({
       enabled: true,
-      definitions: [{ name: "helper", description: "d", prompt: "p" }],
+      profiles: [{ name: "helper", description: "d", prompt: "p" }],
     }));
-    const definitions = (subagents?.definitions ?? []) as Array<Record<string, unknown>>;
-    expect(definitions[0]?.allowedTools).toEqual(["Read", "Glob", "Grep", "WebFetch", "WebSearch"]);
+    const definitions = subagents!.definitions!;
+    expect(definitions[0]?.grant.native!.allowedTools).toEqual(["Read", "Glob", "Grep", "WebFetch", "WebSearch"]);
   });
 
   it("runs a child on the shared router so it inherits the fallback chain and retries", async () => {
-    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, definitions: [RESEARCHER] }));
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-
-    const result = await run({
-      systemPrompt: "You research.",
-      prompt: "find X",
-      definition: { name: "researcher", allowedTools: ["Read", "Grep"] },
-      maxTurns: 12,
-      depth: 1,
-      abortSignal: new AbortController().signal,
-      onEvent: () => {},
-    });
-
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, profiles: [RESEARCHER] }));
+    const result = await dispatch(subagents!);
     expect(result).toMatchObject({ text: "child answer" });
     expect(runtime.run).toHaveBeenCalledOnce();
-    const [prompt, options] = runtime.run.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    const [prompt, options] = runtime.run.mock.calls[0]!;
     expect(prompt).toBe(`You research.\n\n${HOST_TURN_CONTEXT_GUIDANCE}`);
     expect(options).toMatchObject({
       model: PRIMARY,
@@ -249,118 +263,76 @@ describe("configured subagents", () => {
     expect(options.disallowedTools).toContain("Agent");
   });
 
-  it("requires persistent answers to retain the selected durable session id", async () => {
-    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true }));
-    const run = subagents!.run as (request: unknown) => Promise<unknown>;
-    const request = { systemPrompt: "Review", prompt: "first", definition: { name: "critic", allowedTools: ["Read"] },
-      instance: { sessionId: "sub-example", sessionsRoot: "/sessions" }, maxTurns: 5, depth: 1,
-      abortSignal: new AbortController().signal, onEvent: () => {} };
-    expect(await run(request)).toMatchObject({ failureKind: "session_continuity_lost", error: expect.stringContaining("not retained") });
-    runtime.run.mockResolvedValueOnce({ text: "retained", events: [], providerSessionId: "sub-example" } as never);
-    expect(await run(request)).toMatchObject({ text: "retained", providerSessionId: "sub-example" });
-    expect(runtime.run.mock.calls[1]![1]).toMatchObject({ sessionKeepAlive: true, sessionId: "sub-example", sessionsRoot: "/sessions", sessionIdleTimeoutMs: 86_400_000 });
+  it("requires a durable recovery receipt; an echoed id alone cannot certify continuity", async () => {
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, profiles: [RESEARCHER] }));
+    for (const result of [{ text: "answer" }, { text: "answer", providerSessionId: persistent.sessionId }]) {
+      runtime.run.mockResolvedValueOnce({ ...result, events: [] });
+      expect(await dispatch(subagents!, { instance: persistent })).toMatchObject({ text: "", failure: { kind: "session_continuity_lost" } });
+    }
+    expect(runtime.run.mock.calls[1]![1]).toMatchObject({ sessionKeepAlive: true, sessionId: persistent.sessionId,
+      sessionsRoot: "/sessions", sessionIdleTimeoutMs: 86_400_000 });
   });
 
-  it("projects named and shorthand model choices", async () => {
-    const { subagents } = await buildSubagents(monoConfig({ enabled: true,
-      models: [{ name: "haiku", model: HAIKU }, { model: PRIMARY }],
-    }));
+  it("projects named shared native models but not explicit pins", async () => {
+    const { subagents } = await buildSubagents(monoConfig({ enabled: true, models: [
+      ...inventory, { name: "private", harness: "native", model: "anthropic:claude-sonnet-4-6", visibility: "explicit" },
+    ] }));
     expect(subagents?.models).toEqual([
-      { name: "haiku", model: HAIKU, key: HAIKU.reference },
-      { name: PRIMARY.reference, model: PRIMARY, key: PRIMARY.reference },
+      { name: "haiku", model: HAIKU, context1M: false, key: HAIKU.reference },
+      { name: "main", model: PRIMARY, context1M: false, key: PRIMARY.reference },
     ]);
   });
 
   it.each([
-    [undefined, undefined, HAIKU, "xhigh"],
-    [PRIMARY, "low", PRIMARY, "low"],
-    [PRIMARY, undefined, PRIMARY, "xhigh"],
-  ])("resolves the profile over the effective parent: %j/%s", async (pin, effort, expectedModel, expectedEffort) => {
-    const childRuntime = { run: vi.fn(async (_prompt: string, _options: Record<string, unknown>) => ({ text: "child", events: [] })) };
-    const runtimeForModel = vi.fn(() => childRuntime);
-    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true }), { runtimeForModel });
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-    await run({ systemPrompt: "s", prompt: "x", definition: { name: "helper", model: pin, effort },
-      model: HAIKU, effort: "xhigh", maxTurns: 5, depth: 1, abortSignal: new AbortController().signal, onEvent: () => {},
-    });
-    const selected = expectedModel === PRIMARY ? runtime : childRuntime;
-    expect(selected.run.mock.calls[0]?.[1]).toMatchObject({ model: expectedModel, effort: expectedEffort });
-    if (expectedModel === HAIKU) expect(runtimeForModel).toHaveBeenCalledWith(HAIKU);
-    else expect(runtimeForModel).not.toHaveBeenCalled();
+    ["parent", undefined, HAIKU, "xhigh"],
+    ["main", "low", PRIMARY, "low"],
+    ["main", undefined, PRIMARY, undefined],
+  ] as const)("resolves the profile over the effective parent: %j/%s", async (intent, effort, expectedModel, expectedEffort) => {
+    const childRuntime = { run: vi.fn(async (_prompt: string, _options: Record<string, unknown>) => ({ text: "child" })) };
+    const runtimeForModel = vi.fn(primaryFixture(childRuntime, async () => true));
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, models: inventory,
+      profiles: [{ ...RESEARCHER, models: "all", default: intent, ...(effort ? { effort } : {}) }] }), { runtimeForModel });
+    await createAgentTool(subagents, { ...childContext, model: HAIKU, effort: "xhigh" })!.execute("call", { name: "researcher", prompt: "test" });
+    expect(runtimeForModel).toHaveBeenCalledWith(expectedModel);
+    expect(childRuntime.run.mock.calls[0]![1].model).toEqual(expectedModel);
+    expect(childRuntime.run.mock.calls[0]![1].effort).toEqual(expectedEffort);
+    expect(runtime.run).not.toHaveBeenCalled();
   });
 
   it.each([{ name: "researcher" }, {}, { name: "authored", systemPrompt: "s" }])("routes an actual Agent override through runtimeForModel: %j", async (shape) => {
-    const childRuntime = { run: vi.fn(async (_prompt: string, _options: Record<string, unknown>) => ({ text: "child", events: [] })) };
-    const runtimeForModel = vi.fn(() => childRuntime);
-    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true,
-      definitions: [{ ...RESEARCHER, model: PRIMARY, effort: "low" }],
-      models: [{ name: "haiku", model: HAIKU }],
+    const childRuntime = { run: vi.fn(async (_prompt: string, _options: Record<string, unknown>) => ({ text: "child" })) };
+    const runtimeForModel = vi.fn(primaryFixture(childRuntime, async () => true));
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, models: inventory,
+      profiles: [{ ...RESEARCHER, models: "all", default: "main", effort: "low" }],
     }), { runtimeForModel });
-    const tool = createAgentTool(subagents as never, { model: PRIMARY, effort: "xhigh" });
+    const tool = createAgentTool(subagents, { ...childContext, effort: "xhigh" })!;
     await tool.execute("call", { ...shape, prompt: "x", model: "haiku", effort: "high" });
     expect(runtimeForModel).toHaveBeenCalledWith(HAIKU);
     expect(childRuntime.run.mock.calls[0]?.[1]).toMatchObject({ model: HAIKU, effort: "high" });
     expect(runtime.run).not.toHaveBeenCalled();
   });
 
-  it("routes a profile with its own model through runtimeForModel, not the shared router", async () => {
-    // The router overrides options.model per chain entry, so passing a different
-    // model to the shared runtime would be silently ignored and the child would
-    // run on the chain primary instead.
-    const overrideRuntime = { run: vi.fn(async (_prompt: string, _options: Record<string, unknown>) => ({ text: "haiku answer", events: [] })) };
-    const runtimeForModel = vi.fn(() => overrideRuntime);
-    const { runtime, subagents } = await buildSubagents(
-      monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, model: HAIKU }] }),
-      { runtimeForModel },
-    );
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-
-    await run({
-      systemPrompt: "You research.",
-      prompt: "x",
-      definition: { name: "researcher", model: HAIKU },
-      maxTurns: 5,
-      depth: 1,
-      abortSignal: new AbortController().signal,
-      onEvent: () => {},
-    });
-
-    expect(runtimeForModel).toHaveBeenCalledWith(HAIKU);
+  it.each([HAIKU, PRIMARY])("uses primary-only dispatch even for a pin matching the parent: $reference", async (model) => {
+    const overrideRuntime = { run: vi.fn(async () => ({ text: "answer" })) };
+    const runtimeForModel = vi.fn(primaryFixture(overrideRuntime, async () => true));
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true,
+      profiles: [{ ...RESEARCHER, models: ["pin"], default: "pin" }], models: [{ name: "pin", model: model.reference, harness: "native" }],
+    }), { runtimeForModel });
+    expect(await dispatch(subagents!)).toMatchObject({ text: "answer", delivery: "delivered" });
+    expect(runtimeForModel).toHaveBeenCalledWith(model);
     expect(overrideRuntime.run).toHaveBeenCalledOnce();
     expect(runtime.run).not.toHaveBeenCalled();
-  });
-
-  it("keeps a profile whose model matches the primary on the shared router", async () => {
-    const runtimeForModel = vi.fn();
-    const { runtime, subagents } = await buildSubagents(
-      monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, model: PRIMARY }] }),
-      { runtimeForModel },
-    );
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-
-    await run({
-      systemPrompt: "p",
-      prompt: "x",
-      definition: { name: "researcher", model: PRIMARY },
-      maxTurns: 5,
-      depth: 1,
-      abortSignal: new AbortController().signal,
-      onEvent: () => {},
-    });
-
-    expect(runtimeForModel).not.toHaveBeenCalled();
-    expect(runtime.run).toHaveBeenCalledOnce();
   });
 
   it("gives a profile only the MCP servers it names, and none by default", async () => {
     const { subagents } = await buildSubagents(monoConfig({
       enabled: true,
-      definitions: [RESEARCHER],
+      profiles: [RESEARCHER],
     }));
-    const definitions = (subagents?.definitions ?? []) as Array<Record<string, unknown>>;
+    const definitions = subagents!.definitions!;
     // No named servers means AskUser and the channel-send tools stay
     // structurally unreachable rather than merely denied by name.
-    expect(definitions[0]?.mcpServers).toEqual({});
+    expect(definitions[0]?.grant.native!.mcpServers).toEqual([]);
   });
 });
 
@@ -370,16 +342,13 @@ describe("built-in computer-use across parent and child runs", () => {
   const builtin: MonoAgentConfig["tools"] = { allowedTools: ["Read", "Agent"], disallowedTools: [],
     computerUse: { backend: "cua-driver", command: process.execPath } };
   const server = { "computer-use": { command: process.execPath, args: ["mcp"] } };
-  const request = () => ({ systemPrompt: "You research.", prompt: "find X", maxTurns: 3, depth: 1, abortSignal: new AbortController().signal, onEvent: () => {} });
 
   async function runBoth(tools: MonoAgentConfig["tools"]) {
-    const config = monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, mcpServers: ["computer-use"] }] }, tools);
+    const config = monoConfig({ enabled: true, profiles: [{ ...RESEARCHER, native: { mcpServers: ["computer-use"] } }] }, tools);
     const { runtime, subagents } = await buildSubagents(config);
     const parent = harnessMock.mock.calls[0]![0] as { runtimeOptions: Record<string, any>; toolPolicy: { mcpServers?: unknown } };
-    const run = subagents!.run as (request: unknown) => Promise<unknown>;
-    await run({ ...request(), definition: (subagents!.definitions as Array<Record<string, unknown>>)[0]! });
-    await run({ ...request(), definition: { name: "researcher", allowedTools: ["Read"], mcpServerNames: ["computer-use"] },
-      instance: { id: "instance-1", sessionId: "sub-example", sessionsRoot: "/sessions" } });
+    await dispatch(subagents!);
+    await dispatch(subagents!, { instance: persistent });
     expect(runtime.run).toHaveBeenCalledTimes(2);
     return { parent, children: (runtime.run.mock.calls as unknown as Array<[string, Record<string, any>]>).map(([, options]) => options) };
   }
@@ -395,12 +364,10 @@ describe("built-in computer-use across parent and child runs", () => {
   });
 
   it("keeps the built-in marker and the child's turn budget together", async () => {
-    const config = monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, mcpServers: ["computer-use"] }] }, builtin);
+    const config = monoConfig({ enabled: true, profiles: [{ ...RESEARCHER, native: { mcpServers: ["computer-use"] } }] }, builtin);
     const { runtime, subagents } = await buildSubagents(config);
     const deadlineAt = Date.now() + 600_000;
-    await (subagents!.run as (request: unknown) => Promise<unknown>)({ ...request(), deadlineAt,
-      turnBudget: { deadlineAt, limitedBy: "turn_timeout", phase: "main" },
-      definition: (subagents!.definitions as Array<Record<string, unknown>>)[0]! });
+    await dispatch(subagents!, { deadlineAt, maxTurns: 3, turnBudget: { deadlineAt, limitedBy: "turn_timeout", phase: "main" } });
     const options = runtime.run.mock.calls[0]![1] as Record<string, any>;
     expect(options.mcpServers).toEqual(server);
     expect(options.toolExposure).toMatchObject({ builtinComputerUse: true, persistentSubagents: false });
@@ -425,9 +392,8 @@ describe("built-in computer-use across parent and child runs", () => {
   });
 
   it("adds no server for a child that does not select computer-use", async () => {
-    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, definitions: [RESEARCHER] }, builtin));
-    const run = subagents!.run as (request: unknown) => Promise<unknown>;
-    await run({ ...request(), definition: (subagents!.definitions as unknown[])[0] });
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, profiles: [RESEARCHER] }, builtin));
+    await dispatch(subagents!);
     expect(runtime.run.mock.calls[0]![1].mcpServers).toEqual({});
   });
 });
@@ -441,21 +407,11 @@ describe("subagent confinement and context inheritance", () => {
   /** Runs one child and returns the (prompt, options) the runtime was called with. */
   async function runChild(
     request: Record<string, unknown> = {},
-    config: MonoAgentConfig = monoConfig({ enabled: true, definitions: [RESEARCHER] }),
+    config: MonoAgentConfig = monoConfig({ enabled: true, profiles: [RESEARCHER] }),
   ): Promise<{ prompt: string; options: Record<string, unknown> }> {
     const { runtime, subagents } = await buildSubagents(config);
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-    await run({
-      systemPrompt: "You research.",
-      prompt: "find X",
-      definition: { name: "researcher", allowedTools: ["Read", "Grep"] },
-      maxTurns: 12,
-      depth: 1,
-      abortSignal: new AbortController().signal,
-      onEvent: () => {},
-      ...request,
-    });
-    const [prompt, options] = runtime.run.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    await dispatch(subagents!, request);
+    const [prompt, options] = runtime.run.mock.calls[0]!;
     return { prompt, options };
   }
 
@@ -466,9 +422,9 @@ describe("subagent confinement and context inheritance", () => {
     // is a network egress path, not merely a permissive one.
     const sandboxPolicy = { mode: "native", readableRoots: ["/repo"] };
     const sandboxEngine = { id: "srt" };
-    const { options } = await runChild({ cwd: "/repo", sandboxPolicy, sandboxEngine });
+    const { options } = await runChild({ cwd: workspace, sandboxPolicy, sandboxEngine });
 
-    expect(options.cwd).toBe("/repo");
+    expect(options.cwd).toBe(workspace);
     expect(options.sandboxPolicy).toBe(sandboxPolicy);
     expect(options.sandboxEngine).toBe(sandboxEngine);
   });
@@ -511,8 +467,7 @@ describe("subagent confinement and context inheritance", () => {
       const { prompt, options } = await runChild({
         skills: SKILLS,
         skillsRoot: "/repo/skills",
-        definition: { name: "researcher", disallowedTools: [denied] },
-      });
+      }, monoConfig({ enabled: true, profiles: [{ ...RESEARCHER, native: { disallowedTools: [denied] } }] }));
       expect(options, denied).not.toHaveProperty("skills");
       expect(prompt, denied).toBe(`You research.\n\n${HOST_TURN_CONTEXT_GUIDANCE}`);
     }
@@ -522,7 +477,7 @@ describe("subagent confinement and context inheritance", () => {
     const { prompt, options } = await runChild(
       { skills: SKILLS, skillsRoot: "/repo/skills" },
       monoConfig(
-        { enabled: true, definitions: [RESEARCHER] },
+        { enabled: true, profiles: [RESEARCHER] },
         { allowedTools: ["*"], disallowedTools: ["ReadSkill"] },
       ),
     );
@@ -537,26 +492,14 @@ describe("subagent confinement and context inheritance", () => {
     // child turns a working subagent into skipped_capability_mismatch. Do not
     // "simplify" this guard away.
     const OPENCODE = { provider: "opencode", model: "glm-5.2", reference: NO_SKILLS_MODEL_REFERENCE } as const;
-    const overrideRuntime = { run: vi.fn(async () => ({ text: "answer", events: [] })) };
+    const overrideRuntime = { run: vi.fn(async (_prompt: string, _options: Record<string, unknown>) => ({ text: "answer" })) };
     const { subagents } = await buildSubagents(
-      monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, model: OPENCODE }] }),
-      { runtimeForModel: vi.fn(() => overrideRuntime) },
+      monoConfig({ enabled: true, profiles: [{ ...RESEARCHER, models: ["pin"], default: "pin" }],
+        models: [{ name: "pin", harness: "native", model: OPENCODE.reference }] }),
+      { runtimeForModel: primaryFixture(overrideRuntime, async () => true) },
     );
-    const run = subagents?.run as (request: unknown) => Promise<unknown>;
-
-    await run({
-      systemPrompt: "You research.",
-      prompt: "x",
-      definition: { name: "researcher", model: OPENCODE },
-      maxTurns: 5,
-      depth: 1,
-      skills: SKILLS,
-      skillsRoot: "/repo/skills",
-      abortSignal: new AbortController().signal,
-      onEvent: () => {},
-    });
-
-    const [prompt, options] = overrideRuntime.run.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    await dispatch(subagents!, { skills: SKILLS, skillsRoot: "/repo/skills" });
+    const [prompt, options] = overrideRuntime.run.mock.calls[0]!;
     expect(options).not.toHaveProperty("skills");
     expect(prompt).toBe(`You research.\n\n${HOST_TURN_CONTEXT_GUIDANCE}`);
   });
@@ -568,7 +511,7 @@ describe("in-flight subagent ceiling", () => {
     tools?: MonoAgentConfig["tools"],
   ): Promise<readonly string[] | undefined> {
     const { subagents } = await buildSubagents(monoConfig(
-      { enabled: true, definitions: [RESEARCHER], ...(inline === undefined ? {} : { inline }) },
+      { enabled: true, profiles: [RESEARCHER], ...(inline === undefined ? {} : { inline }) },
       tools,
     ));
     return (subagents?.inline as { allowedTools?: readonly string[] } | undefined)?.allowedTools;
@@ -599,7 +542,7 @@ describe("in-flight subagent ceiling", () => {
   it("withholds the authoring policy entirely when disabled", async () => {
     const { subagents } = await buildSubagents(monoConfig({
       enabled: true,
-      definitions: [RESEARCHER],
+      profiles: [RESEARCHER],
       inline: { enabled: false },
     }));
     expect(subagents?.inline).toBeUndefined();
@@ -619,12 +562,12 @@ it("G11: configured registry callback through actual harness Session context exc
     await writeFile(local.context.identityPath, "Handle the current request safely."); await writeFile(resolve(root, "report.txt"), reportBody);
     const { runtime } = await buildSubagents(local);
     const registry = createSubagentInstanceRegistry({ root: registryRoot, retireSession: async () => {} }); const handle = await registry.open("one");
-    const created = await handle.create({ id: "critic", name: "critic", systemPrompt: "review", definition: { name: "critic", description: "review", systemPrompt: "review" } });
+    const created = await settled(handle, nativeSpec("critic", "critic"));
     const file = resolve(subagentConversationRoot(registryRoot, "one"), "instances.json");
     const disk = JSON.parse(await readFile(file, "utf8"));
     // Valid synthetic persisted private fields; no owner release is inferred.
-    disk[0].recoveryBinding.key = key; disk[0].recovery = { turnToken: randomUUID(), sequence: 1, reason: "timeout", continuity: "unknown" };
-    disk[0].verificationTarget = { workdir: observationPath, reportPath: "report.txt", device: "1", inode: "2", gitEntry: null };
+    disk.records[0].recoveryBinding.key = key; disk.records[0].recovery = { turnToken: randomUUID(), sequence: 1, reason: "timeout", continuity: "unknown" };
+    disk.records[0].verificationTarget = { workdir: observationPath, reportPath: "report.txt", device: "1", inode: "2", gitEntry: null };
     await writeFile(file, JSON.stringify(disk));
     const options = harnessMock.mock.calls[0]![0];
     const actual = await vi.importActual<typeof import("@mono-agent/conversation")>("@mono-agent/conversation");
@@ -647,14 +590,30 @@ it.each(["disabled", "failed-start", "undefined-standalone", "retained-history"]
   let responder: Awaited<ReturnType<typeof createConfiguredAgentResponderForApp>> | undefined;
   try {
     const instancesRoot = resolve(root, "children"); const jobsRoot = resolve(root, "jobs"); const jobId = randomUUID();
+    const base = monoConfig({ enabled: true, profiles: [{ name: "child", description: "Review", prompt: "Review" }],
+      instances: { root: instancesRoot } }, { allowedTools: ["Agent", "AgentManage"], disallowedTools: [] });
+    const config = { ...base, runtime: { ...base.runtime, workspace: root }, context: { ...base.context, identityPath: resolve(root, "IDENTITY.md") },
+      artifacts: { ...base.artifacts, dir: resolve(root, "artifacts") }, traceability: { ...base.traceability, registryDir: resolve(root, "trace") },
+      processJobs: { enabled: mode !== "disabled" && mode !== "undefined-standalone" } } as MonoAgentConfig;
+    await writeFile(config.context.identityPath, "Keep abandoned ownership fenced.");
+    harnessMock.mockClear();
+    const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => ({ text: "must not run", providerSessionId: options.sessionId })) };
+    const optionsForSeed = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: PRIMARY })!.subagents!;
+    const definition = optionsForSeed.definitions![0]!;
+    const selected = resolveSubagentRoute(definition.grant, { parent: { model: PRIMARY, context1M: false } });
+    const context = { model: PRIMARY, cwd: root, recoveryAccess: accessFor(root) };
+    const pin = await optionsForSeed.pinChoice!({ definition, selected, access: context.recoveryAccess });
+    const seed = { ...nativeSpec("child", "child"), definition, claim: { choice: { selected, pin } } };
     const moduleUrl = new URL("../../dist/subagents/subagent-instances.js", import.meta.url).href;
     execFileSync(process.execPath, ["--input-type=module", "-e", `
       import { createSubagentInstanceRegistry } from ${JSON.stringify(moduleUrl)};
       const handle = await createSubagentInstanceRegistry({ root: ${JSON.stringify(instancesRoot)}, retireSession: async () => {},
         ownerForReservation: (token) => ({ jobId: token, storeRoot: ${JSON.stringify(jobsRoot)} }) }).open("conversation");
-      const created = await handle.create({ id: "child", name: "child", systemPrompt: "Review", definition: { name: "child", description: "Review", systemPrompt: "Review" } });
-      await handle.reserve("child", ${JSON.stringify(jobId)});
-      await handle.begin("child", ${JSON.stringify(jobId)});
+      const spec = ${JSON.stringify(seed)};
+      const token = ${JSON.stringify(jobId)};
+      const created = await handle.create({ ...spec, claim: { ...spec.claim, reservation: token } });
+      await handle.begin("child", token, undefined, undefined, spec.claim);
+      await handle.armChoice("child", token, created.sessionId, "main");
       if (${JSON.stringify(mode === "retained-history")}) {
         const publication = { identity: { storeRoot: ${JSON.stringify(jobsRoot)}, jobId: ${JSON.stringify(jobId)}, conversationId: "conversation",
           instanceId: "child", instanceIncarnation: created.incarnation, turnToken: ${JSON.stringify(jobId)} }, sequence: 1,
@@ -664,13 +623,6 @@ it.each(["disabled", "failed-start", "undefined-standalone", "retained-history"]
       }
       process.exit(0);
     `], { cwd: root, timeout: 10_000 });
-    const base = monoConfig({ enabled: true, instances: { root: instancesRoot } }, { allowedTools: ["Agent", "AgentManage"], disallowedTools: [] });
-    const config = { ...base, runtime: { ...base.runtime, workspace: root }, context: { ...base.context, identityPath: resolve(root, "IDENTITY.md") },
-      artifacts: { ...base.artifacts, dir: resolve(root, "artifacts") }, traceability: { ...base.traceability, registryDir: resolve(root, "trace") },
-      processJobs: { enabled: mode !== "disabled" && mode !== "undefined-standalone" } } as MonoAgentConfig;
-    await writeFile(config.context.identityPath, "Keep abandoned ownership fenced.");
-    harnessMock.mockClear();
-    const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => ({ text: "must not run", providerSessionId: options.sessionId })) };
     const registry = { kind: "ready", agentRoot: root, registryDir: resolve(root, "roots"), manifestPath: resolve(root, "roots/registry.json"),
       mutationLockPath: resolve(root, "roots.lock"), generation: { id: "generation", rootKeys: ["root"] },
       roots: [{ canonicalPath: jobsRoot }], protectedRoots: [jobsRoot] } as never;
@@ -687,34 +639,38 @@ it.each(["disabled", "failed-start", "undefined-standalone", "retained-history"]
     const options = harnessMock.mock.calls[0]![0] as { runtimeOptionsForRequest(input: unknown): Promise<{ runtimeOptions?: { subagents?: unknown } }> };
     const extension = await options.runtimeOptionsForRequest({ request: { conversationId: "conversation", metadata: { channel: "slack" } }, runId: "run", context: { sections: [] } });
     const scoped = extension.runtimeOptions!.subagents as never;
-    await expect(presentTool(createAgentManageTool(scoped)).execute("send", { id: "child", message: "must not run" }))
+    await expect(presentTool(createAgentManageTool(scoped, context)).execute("send", { id: "child", message: "must not run" }))
       .rejects.toThrow(/busy|subagent_owner_unavailable/u);
-    await expect(createAgentTool(scoped).execute("replacement", { persist: true, id: "replacement", prompt: "must not run" }))
+    await expect(createAgentTool(scoped, { model: PRIMARY, cwd: root, recoveryAccess: accessFor(root) })!.execute("replacement", { persist: true, id: "replacement", prompt: "must not run" }))
       .rejects.toMatchObject({ code: "subagent_owner_unavailable" });
     expect(runtime.run).not.toHaveBeenCalled();
   } finally { await (responder as { dispose?: () => Promise<void> } | undefined)?.dispose?.(); await rm(root, { recursive: true, force: true }); }
 });
 
 it("G02: configured no-service composition preserves a clean foreground continuation", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "configured-clean-continuation-"));
+  const root = await mkdtemp(resolve(process.cwd(), "node_modules/.configured-clean-continuation-"));
   let responder: Awaited<ReturnType<typeof createConfiguredAgentResponderForApp>> | undefined;
   try {
     const instancesRoot = resolve(root, "children");
     const registry = createSubagentInstanceRegistry({ root: instancesRoot, retireSession: async () => {} });
-    await (await registry.open("conversation")).create({ id: "child", name: "child", systemPrompt: "Review", definition: { name: "child", description: "Review", systemPrompt: "Review" } });
     const base = monoConfig({ enabled: true, instances: { root: instancesRoot } }, { allowedTools: ["Agent", "AgentManage"], disallowedTools: [] });
     const config = { ...base, runtime: { ...base.runtime, workspace: root }, context: { ...base.context, identityPath: resolve(root, "IDENTITY.md") },
       artifacts: { ...base.artifacts, dir: resolve(root, "artifacts") }, traceability: { ...base.traceability, registryDir: resolve(root, "trace") },
       processJobs: { enabled: false } } as MonoAgentConfig;
     await writeFile(config.context.identityPath, "Continue clean children without ProcessJobs.");
     harnessMock.mockClear();
-    const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => ({ text: "continued once", providerSessionId: options.sessionId })) };
-    responder = await createConfiguredAgentResponderForApp({ config, runtime: runtime as never } as never, {});
+    const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => ({ text: "continued once", ...sessionReceipt(options) })) };
+    responder = await createConfiguredAgentResponderForApp({ config, runtime: runtime as never, runtimeForModel: primaryFixture(runtime, async () => true) } as never, {});
     expect(harnessMock.mock.calls[0]?.[0]).toMatchObject({ cwd: root });
     const options = harnessMock.mock.calls[0]![0] as { runtimeOptionsForRequest(input: unknown): Promise<{ runtimeOptions?: { subagents?: unknown } }> };
     const extension = await options.runtimeOptionsForRequest({ request: { conversationId: "conversation" }, runId: "run", context: { sections: [] } });
-    const result = await presentTool(createAgentManageTool(extension.runtimeOptions!.subagents as never)).execute("send", { id: "child", message: "continue" });
-    expect(result.details).toMatchObject({ subagent: { status: "ok" } }); expect(runtime.run).toHaveBeenCalledOnce();
+    const scoped = extension.runtimeOptions!.subagents as RuntimeSubagentsOptions;
+    const context = { model: PRIMARY, cwd: root, recoveryAccess: accessFor(root) };
+    const first = await createAgentTool(scoped, context)!.execute("start", { id: "child", persist: true, prompt: "first" });
+    expect(first.details.subagent.status).toBe("ok");
+    const result = await presentTool(createAgentManageTool(scoped, context)).execute("send", { id: "child", message: "continue" });
+    expect(result.details).toMatchObject({ subagent: { status: "ok" } }); expect(runtime.run).toHaveBeenCalledTimes(2);
+
   } finally { await (responder as { dispose?: () => Promise<void> } | undefined)?.dispose?.(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -726,8 +682,8 @@ it("wires the Session envelope to the current conversation's live registry", asy
     expect(await options.subagentInstancesFor({ request: { conversationId: "one" }, runId: "a" })).toEqual([]);
     const registry = createSubagentInstanceRegistry({ root, retireSession: async () => {} });
     const handle = await registry.open("one");
-    const record = await handle.create({ name: "critic", systemPrompt: "review", definition: { name: "critic", description: "review", systemPrompt: "review" } });
-    expect(await options.subagentInstancesFor({ request: { conversationId: "one" }, runId: "b" })).toMatchObject([{ id: record.id, name: "critic", status: "idle", turns: 0 }]);
+    const record = await settled(handle, nativeSpec("critic"));
+    expect(await options.subagentInstancesFor({ request: { conversationId: "one" }, runId: "b" })).toMatchObject([{ id: record.id, name: "critic", status: "idle", turns: 1 }]);
     expect(await options.subagentInstancesFor({ request: { conversationId: "two" }, runId: "c" })).toEqual([]);
     await handle.close(record.id);
     expect(await options.subagentInstancesFor({ request: { conversationId: "one" }, runId: "d" })).toEqual([]);
@@ -749,52 +705,48 @@ it.each([
     const extension = createSubagentsRuntimeExtension(config, { runtime: runtime as never, baseModel: PRIMARY }, registry);
     const result = await extension({ request: { conversationId: "c" }, runId: "r" } as never);
     const scoped = result.runtimeOptions!.subagents;
-    expect(createAgentTool(scoped as Parameters<typeof createAgentTool>[0]).parameters.properties.persist !== undefined).toBe(enabled);
+    expect(createAgentTool(scoped as Parameters<typeof createAgentTool>[0])!.parameters.properties.persist !== undefined).toBe(enabled);
     expect(createAgentManageTool(scoped as Parameters<typeof createAgentManageTool>[0]) !== null).toBe(enabled);
-    expect(createAgentTool(subagents).parameters.properties.persist).toBeUndefined();
+    expect(createAgentTool(subagents)!.parameters.properties.persist).toBeUndefined();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it("reapplies current denies and MCP catalog after registry/config restart while retaining identity and route", async () => {
+it("refuses changed permissions or an MCP catalog after registry/config restart", async () => {
   const root = await mkdtemp(resolve(process.cwd(), ".subagent-revocation-"));
   try {
     const mcpConfigPath = resolve(root, "mcp.json");
     await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { selected: { command: "old-server" } } }));
-    const config = monoConfig({ enabled: true, definitions: [{ ...RESEARCHER, mcpServers: ["selected"] }], instances: { root: resolve(root, "instances") } },
+    const config = monoConfig({ enabled: true, profiles: [{ ...RESEARCHER, native: { mcpServers: ["selected"] } }], instances: { root: resolve(root, "instances") } },
       { allowedTools: ["Agent", "AgentManage"], disallowedTools: [], mcpConfigPath });
     const registry = () => createSubagentInstanceRegistry({ root: config.subagents!.instances!.root!, retireSession: async () => {} });
-    const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => ({ text: "answer", providerSessionId: options.sessionId })) };
-    const initial = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: PRIMARY }, { conversationId: "c", runId: "r", instances: await registry().open("c") })!;
-    await createAgentTool(initial.subagents as Parameters<typeof createAgentTool>[0], { model: PRIMARY, effort: "high" }).execute("a", { name: "researcher", prompt: "first", persist: true, id: "research" });
+    const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => ({ text: "answer", ...sessionReceipt(options) })) };
+    const initial = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: PRIMARY,
+      runtimeForModel: primaryFixture(runtime, async () => true) }, { conversationId: "c", runId: "r", instances: await registry().open("c") })!;
+    await createAgentTool(initial.subagents as Parameters<typeof createAgentTool>[0], { ...childContext, effort: "high" })!
+      .execute("a", { name: "researcher", prompt: "first", persist: true, id: "research" });
     expect(runtime.run.mock.calls[0]![1].mcpServers).toEqual({ selected: { command: "old-server" } });
     const retained = (await (await registry().open("c")).get("research"))!;
-    expect(retained.definition.mcpServerNames).toEqual(["selected"]);
+    expect(retained.definition.grant.native!.mcpServers).toEqual(["selected"]);
     expect(JSON.stringify(retained)).not.toContain("old-server");
     await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: { selected: { command: "new-server" } } }));
-    const changed = { ...config, tools: { ...config.tools, disallowedTools: ["Read", "mcp__selected__danger"] }, subagents: { ...config.subagents, definitions: [] } } as MonoAgentConfig;
-    const extension = createSubagentsRuntimeExtension(changed, { runtime: runtime as never, baseModel: PRIMARY }, registry());
-    const resumed = await extension({ request: { conversationId: "c" }, runId: "r2" } as never);
-    await presentTool(createAgentManageTool(resumed.runtimeOptions!.subagents as Parameters<typeof createAgentManageTool>[0])).execute("b", { id: "research", message: "next" });
-    const [prompt, options] = runtime.run.mock.calls[1]!;
-    expect(prompt).toBe(`You research.\n\n${HOST_TURN_CONTEXT_GUIDANCE}`);
-    expect(options).toMatchObject({ model: PRIMARY, effort: "high", mcpServers: { selected: { command: "new-server" } } });
-    expect(options.disallowedTools).toEqual(expect.arrayContaining(["Read", "mcp__selected__danger", "Agent", "AgentManage"]));
-    await writeFile(mcpConfigPath, JSON.stringify({ mcpServers: {} }));
-    const failed = await presentTool(createAgentManageTool(resumed.runtimeOptions!.subagents as Parameters<typeof createAgentManageTool>[0])).execute("c", { id: "research", message: "next", close: true });
-    expect(failed.details.subagent.status).toBe("failed");
-    expect(runtime.run).toHaveBeenCalledTimes(2);
-    expect((await (await registry().open("c")).get("research"))!.status).toBe("idle");
+    const changed = { ...config, tools: { ...config.tools, disallowedTools: ["Read", "mcp__selected__danger"] } };
+    for (const current of [config, changed]) {
+      const extension = createSubagentsRuntimeExtension(current, { runtime: runtime as never, baseModel: PRIMARY,
+        runtimeForModel: primaryFixture(runtime, async () => true) }, registry());
+      const resumed = await extension({ request: { conversationId: "c" }, runId: "r2" } as never);
+      const tool = presentTool(createAgentManageTool(resumed.runtimeOptions!.subagents as RuntimeSubagentsOptions, childContext));
+      await expect(tool.execute("b", { id: "research", message: "next" })).rejects.toThrow(/changed/u);
+      expect(runtime.run).toHaveBeenCalledOnce();
+      expect(await (await registry().open("c")).get("research")).toMatchObject({ status: "idle", turns: 1 });
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 
 it("reports an unavailable retained model rather than executing the current primary", async () => {
-  const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true }));
-  await expect((subagents!.run as (request: unknown) => Promise<unknown>)({
-    systemPrompt: "retained", prompt: "next", definition: { name: "critic", model: HAIKU },
-    instance: { sessionId: "sub-retained", sessionsRoot: "/sessions" }, maxTurns: 1, depth: 1,
-    abortSignal: new AbortController().signal, onEvent: () => {},
-  })).rejects.toThrow(/retained model was not changed/u);
+  const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, models: inventory,
+    profiles: [{ ...RESEARCHER, models: ["haiku"], default: "haiku" }] }), { runtimeForModel: undefined });
+  expect(await dispatch(subagents!, { instance: persistent })).toMatchObject({ delivery: "not_delivered", failure: { kind: "refused" } });
   expect(runtime.run).not.toHaveBeenCalled();
 });
 
@@ -802,8 +754,8 @@ describe("AskParent child policy and durable controller", () => {
   it.each(["allowed", "retry", "global-deny", "profile-deny", "stateless"])("applies %s policy", async (policy) => {
     const root = await mkdtemp(resolve(process.cwd(), ".ask-parent-policy-"));
     try {
-      const config = monoConfig({ enabled: true, definitions: [{ name: "helper", description: "help", prompt: "Help", allowedTools: ["Read"],
-        ...(policy === "profile-deny" ? { disallowedTools: ["AskParent"] } : {}) }] },
+      const config = monoConfig({ enabled: true, profiles: [{ name: "helper", description: "help", prompt: "Help", native: { allowedTools: ["Read"],
+        ...(policy === "profile-deny" ? { disallowedTools: ["AskParent"] } : {}) } }] },
       { allowedTools: ["Agent", "AgentManage"], disallowedTools: policy === "global-deny" ? ["AskParent"] : [] });
       const handle = await createSubagentInstanceRegistry({ root, retireSession: async () => {} }).open("conversation");
       if (policy === "retry") vi.spyOn(handle, "markAwaiting").mockRejectedValueOnce(new Error("transient publication failure"));
@@ -819,10 +771,12 @@ describe("AskParent child policy and durable controller", () => {
           expect((await handle.get("helper"))?.pendingQuestion).toEqual({ question: "Scope?" });
           await expect(options.askParentController.submit({ question: "Again?" })).rejects.toThrow(/already submitted/);
         }
-        return { text: "done", providerSessionId: options.sessionId };
+        return { text: "done", ...sessionReceipt(options) };
       } };
-      const options = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: PRIMARY }, { conversationId: "conversation", runId: "p", instances: handle })!;
-      const result = await createAgentTool(options.subagents as Parameters<typeof createAgentTool>[0], { model: PRIMARY }).execute("call", { name: "helper", prompt: "work", ...(policy === "stateless" ? {} : { persist: true, id: "helper" }) });
+      const options = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: PRIMARY,
+      runtimeForModel: primaryFixture(runtime, async () => true) }, { conversationId: "conversation", runId: "p", instances: handle })!;
+      const result = await createAgentTool(options.subagents as Parameters<typeof createAgentTool>[0], childContext)!
+        .execute("call", { name: "helper", prompt: "work", ...(policy === "stateless" ? {} : { persist: true, id: "helper" }) });
       expect(Boolean(calls[0].askParentController)).toBe(["allowed", "retry"].includes(policy));
       expect(calls[0].allowedTools.includes("AskParent")).toBe(["allowed", "retry"].includes(policy));
       expect(calls[0].disallowedTools).toEqual(expect.arrayContaining(["AskUser", "SlackSendMessage", "TelegramSendMessage", "TelegramSendFile"]));
@@ -834,11 +788,11 @@ describe("AskParent child policy and durable controller", () => {
 
 it.each([undefined, "short", "long"] as const)("forwards resolved %s retention to parent and child routes", async (cacheRetention) => {
   const providers = resolveJsonMonoAgentConfig({ cwd: "/repo", json: { runtime: { model: "anthropic:claude-sonnet-4-6" }, context: { identityPath: "IDENTITY.md" }, providers: { piNative: { ...(cacheRetention === undefined ? {} : { cacheRetention }), promptCacheDiagnostics: true } } } }).providers;
-  const config = { ...monoConfig({ enabled: true, definitions: [RESEARCHER] }), providers } as MonoAgentConfig;
+  const config = { ...monoConfig({ enabled: true, profiles: [RESEARCHER] }), providers } as MonoAgentConfig;
   const expectedRetention = cacheRetention ?? "long";
   const { runtime, subagents } = await buildSubagents(config);
   expect(harnessMock.mock.calls[0]?.[0].runtimeOptions).toMatchObject({ cacheRetention: expectedRetention });
-  await (subagents?.run as (request: unknown) => Promise<unknown>)({ systemPrompt: "You research.", prompt: "find X", definition: { name: "researcher", allowedTools: ["Read"] }, maxTurns: 1, depth: 1, abortSignal: new AbortController().signal, onEvent: () => {} });
+  await dispatch(subagents!);
   expect(runtime.run.mock.calls[0]?.[1]).toMatchObject({ cacheRetention: expectedRetention, promptCacheDiagnostics: true });
 });
 

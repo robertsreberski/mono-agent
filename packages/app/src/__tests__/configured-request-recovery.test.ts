@@ -183,7 +183,7 @@ it("composes default/empty/explicit parent budgets independently of child budget
   for (const piNative of [undefined, {}, { requestRetryBudgetMs: 0 }, { requestRetryBudgetMs: 180_000 }]) {
     const config = resolveJsonMonoAgentConfig({ cwd: "/fictional", json: {
       runtime: { model: "anthropic:claude-haiku-5-5" }, context: { identityPath: "IDENTITY.md" }, ...(piNative === undefined ? {} : { providers: { piNative } }),
-      subagents: { providerRetryBudgetMs: 0 },
+      subagents: { providerRetryBudgetMs: 0, definitions: { version: 2, profiles: [] } },
     } });
     expect(configRuntimeFlags(config)?.piRequestRetryBudgetMs).toBe(piNative?.requestRetryBudgetMs ?? 120_000);
     expect(configProviderOptions(config, { subagent: true }).piRequestRetryBudgetMs).toBe(0);

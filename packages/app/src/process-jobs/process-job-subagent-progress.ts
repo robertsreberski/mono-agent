@@ -6,14 +6,7 @@ import type { InstanceUsage } from "../subagents/types.js";
 import { redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
 
-/** Private transient descriptors, never provider events or tool result bodies. */
-export type SubagentProgressEvent =
-  | { readonly type: "started"; readonly profile: string; readonly label?: string; readonly runner?: "antigravity-cli" }
-  /** Pricing provenance and reported reasoning tokens of the settled child turn (Antigravity CLI). */
-  | { readonly type: "pricing"; readonly pricedAs?: string; readonly reasoning?: number }
-  | { readonly type: "route"; readonly requested?: unknown; readonly executed?: unknown; readonly disposition?: unknown }
-  | { readonly type: "tool_started"; readonly id: string; readonly toolName: string; readonly argsSummary?: string; readonly workdir?: string }
-  | { readonly type: "tool_completed"; readonly id: string; readonly failed: boolean; readonly executionMs?: number };
+export type SubagentProgressEvent = import("@mono-agent/turn/host/types").RuntimeSubagentProgressEvent;
 
 type Call = ProcessJobSubagentProgress["recent"][number];
 

@@ -12,7 +12,7 @@ import {
 } from "@mono-agent/conversation";
 import { describeMonoRuntimeSupport } from "@mono-agent/turn/host";
 import { antigravityRatesReference, resolveExecutable } from "../subagents/antigravity-cli.js";
-import { isValidMcpServerName, modelReferenceKey } from "@mono-agent/turn/host/config";
+import { isValidMcpServerName } from "@mono-agent/turn/host/config";
 import { networkPolicyAllowsUrl } from "@mono-agent/turn/host/sandbox";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { isRememberToolAllowed, isRememberToolPolicyName } from "../memory/memory-remember.js";
@@ -212,25 +212,27 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
       const cap = subagents.instances?.maxPerConversation ?? 8;
       if (!Number.isInteger(cap) || cap < 1 || cap > 32) { status = "error"; details.push("subagents.instances.maxPerConversation must be an integer from 1 to 32."); }
     }
-    const count = subagents.definitions?.length ?? 0;
+    const count = subagents.profiles?.length ?? 0;
     const inline = subagents.inline?.enabled === false
       ? "; call-time authoring off"
       : `; call-time authoring on${subagents.inline?.allowedTools === undefined ? "" : ` (capped at ${subagents.inline.allowedTools.join(", ")})`}`;
     details.push(`Subagents: enabled, ${count} profile${count === 1 ? "" : "s"}${count === 0 ? " (general-purpose only)" : ""}${inline}.`);
     // Antigravity CLI profiles: passive facts only. Doctor never runs agy, checks sign-in or calls a model.
-    const antigravity = (subagents.definitions ?? []).filter((profile) => profile.antigravity !== undefined);
+    const antigravity = subagents.profiles.flatMap(({ name, grant }) => {
+      const ids = grant.models.flatMap((model) => model.harness === "native" ? [] : model.efforts ? Object.values(model.efforts) : [model.model]);
+      return ids.length ? [{ name, ids, access: grant.access }] : [];
+    });
     if (antigravity.length > 0) {
       const configured = subagents.antigravity?.command;
       const found = await resolveExecutable(configured, process.env).then(() => true, () => false);
-      details.push(`Antigravity CLI profiles: ${antigravity.map((profile) => `${profile.name} (${profile.antigravity!.mode}${profile.antigravity!.model === undefined ? "" : `, ${profile.antigravity!.model}`})`).join(", ")}; `
+      details.push(`Antigravity CLI profiles: ${antigravity.map(({ name, access }) => `${name} (${access})`).join(", ")}; `
         + `${configured === undefined ? "agy on the service PATH" : "subagents.antigravity.command"} ${found ? "found" : "not found"}. Sign in once with \`agy\`; mono-agent never reads Antigravity credentials.`);
       if (!found) status = status === "error" ? status : "waiting";
-      const skipping = antigravity.filter((profile) => profile.antigravity!.mode === "skip-permissions");
-      if (skipping.length > 0) details.push(`UNSAFE: ${skipping.map((profile) => profile.name).join(", ")} run${skipping.length === 1 ? "s" : ""} Antigravity CLI with permission checks skipped (antigravityMode "skip-permissions").`);
+      const skipping = antigravity.filter((profile) => profile.access === "unrestricted");
+      if (skipping.length > 0) details.push(`UNSAFE: ${skipping.map((profile) => profile.name).join(", ")} run${skipping.length === 1 ? "s" : ""} Antigravity CLI with unrestricted access.`);
       if (process.platform === "win32") { status = "error"; details.push("Antigravity CLI profiles are supported on macOS and Linux only."); }
       // Every exact ID a profile may run, each priced automatically or shown as unknown.
-      const unpriced = antigravity.filter((profile) => (profile.antigravity!.choices?.flatMap((choice) => choice.efforts === undefined ? [choice.model] : Object.values(choice.efforts))
-        ?? [profile.antigravity!.model]).some((model) => antigravityRatesReference(model) === undefined));
+      const unpriced = antigravity.filter(({ ids }) => ids.some((id) => antigravityRatesReference(id) === undefined));
       if (unpriced.length > 0) details.push(`Antigravity CLI usage of ${unpriced.map((profile) => profile.name).join(", ")} includes a model with no known catalog rates; its cost shows as unknown.`);
       if (config.sandbox !== undefined && config.sandbox.mode === "native") {
         details.push("Antigravity CLI runs inside this agent's sandbox, which mono-agent does not widen: allow its network and state directory there, or its runs fail.");
@@ -261,9 +263,10 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
         "Subagents are enabled but Agent is not in tools.allowedTools, so the tool is never registered. Add \"Agent\" to tools.allowedTools.",
       );
     }
-    const subagentNames = new Set(["general-purpose", ...(subagents.definitions ?? []).map((definition) => definition.name)]);
+    const subagentNames = new Set(["general-purpose", ...(subagents.profiles ?? []).map((definition) => definition.name)]);
     for (const [index, choice] of (subagents.models ?? []).entries()) {
-      const name = choice.name ?? modelReferenceKey(choice.model);
+      if (choice.harness !== "native") continue;
+      const name = choice.name;
       if (subagentNames.has(name)) {
         status = "error";
         details.push(`subagents.models[${index}] name "${name}" collides with a subagent name.`);
@@ -282,18 +285,18 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
         details.push(`subagents.models[${index}] (${name}): ${displayReason(error)}.`);
       }
     }
-    for (const definition of subagents.definitions ?? []) {
+    for (const definition of subagents.profiles ?? []) {
       if (definition.promptPath !== undefined && !input.attestedSettingsFiles?.has(definition.promptPath) && !input.retainedSettingsBindings?.prompts.has(definition.promptPath) && !(await pathExists(definition.promptPath))) {
         status = "error";
-        details.push(definition.choicePolicy ? `Subagent "${definition.name}" instructions are unavailable; check promptPath.` : `Subagent "${definition.name}" promptPath does not exist: ${definition.promptPath}`);
+        details.push(`Subagent "${definition.name}" instructions are unavailable; check promptPath.`);
       }
-      for (const tool of definition.allowedTools ?? []) {
+      for (const tool of definition.grant.native?.allowedTools ?? []) {
         if (!isKnownToolName(tool) && !isMcpToolName(tool)) {
           status = "error";
           details.push(`Subagent "${definition.name}" allows unknown tool "${tool}".`);
         }
       }
-      for (const server of definition.mcpServers ?? []) {
+      for (const server of definition.grant.native?.mcpServers ?? []) {
         if (configuredMcpServerNames.length > 0 && !configuredMcpServerNames.includes(server)) {
           status = "error";
           details.push(`Subagent "${definition.name}" references MCP server "${server}", which is not in tools.mcpConfigPath.`);

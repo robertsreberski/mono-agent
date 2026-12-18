@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import type { MonoAgentConfig, MonoAgentSubagentConfig } from "@mono-agent/config";
-import { antigravityChoiceAllows, antigravityEffortOf, findDuplicateJsonKeyPaths } from "@mono-agent/contracts";
+import type { MonoAgentConfig } from "@mono-agent/config";
+import { findDuplicateJsonKeyPaths, type SubagentRoute } from "@mono-agent/contracts";
 import { aggregateBilling, exactCatalogRatesReference } from "@mono-agent/turn/host";
 import { prepareSandboxedCommand } from "@mono-agent/turn/host/sandbox";
-import type { OwnedForegroundProcesses, ProcessJobProcessHandle, ProcessJobProcessResult, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
+import type { RuntimeSubagentRunRequest, RuntimeSubagentRunResult, ProcessJobProcessHandle, ProcessJobProcessResult, SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 import { startPreparedProcess } from "@mono-agent/turn/tools";
 
-import { canonical, resolveAntigravityWorkdir, within, type ChildFolderAccess, type PrivateRoots } from "./antigravity-workdir.js";
+import { canonical, resolveAntigravityWorkdir, within, type PrivateRoots } from "./antigravity-workdir.js";
 import { processOutputSecrets } from "../process-jobs/process-output-redaction.js";
 import { AntigravityPreviews } from "./antigravity-preview.js";
 import { ACP_SESSION_ID, AntigravityAcp } from "./antigravity-acp.js";
@@ -28,7 +28,6 @@ const ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", 
 const PROMPT_MAX_BYTES = 1024 * 1024;
 const BINDING_MAX_BYTES = 16 * 1024;
 const INIT_TIMEOUT_MS = 30_000;
-const ANTIGRAVITY_EFFORTS: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
 /**
  * agy model IDs that carry their effort in the name, each verified against
  * agy 1.5.32 ACP, priced at the one catalog model they run. Exact
@@ -38,67 +37,26 @@ const VERIFIED_RATES: ReadonlyMap<string, string> = new Map(
   ["low", "medium", "high", "xhigh"].map((effort) => [`gemini-4-hydrogen-${effort}`, "google:gemini-4-hydrogen"]),
 );
 
-type AntigravityDefinition = NonNullable<MonoAgentSubagentConfig["antigravity"]>;
-
-export interface AntigravityRunRequest {
-  readonly choiceFresh?: boolean;
-  readonly choiceAccess?: ChildFolderAccess;
-  readonly armChoice?: (sessionId: string) => Promise<void>;
-  readonly verifyChoice?: () => Promise<void>;
-  readonly definition: { readonly name: string; readonly effort?: string; readonly timeoutMs?: number; readonly antigravity: AntigravityDefinition };
-  readonly systemPrompt: string;
-  readonly prompt: string;
-  readonly instance?: { readonly id: string; readonly sessionId: string; readonly sessionsRoot: string; readonly incarnation?: string; readonly turns?: number };
-  readonly turnToken?: string;
-  readonly workdir?: string;
-  readonly cwd?: string;
-  readonly deadlineAt?: number;
-  readonly sandboxPolicy?: unknown;
-  readonly sandboxEngine?: unknown;
-  readonly ownedForegroundProcesses?: OwnedForegroundProcesses;
-  readonly liveInput?: { markUnsupported(): void };
-  readonly callId?: string;
-  readonly abortSignal: AbortSignal;
-  readonly onEvent: (event: unknown) => void;
-}
+const modes = { "read-only": "read-only", edit: "accept-edits", auto: "auto", unrestricted: "skip-permissions" } as const;
+type AntigravityRunRequest = RuntimeSubagentRunRequest & {
+  readonly route: Extract<SubagentRoute, { harness: "antigravity-cli" }>;
+  readonly verifyChoice: () => Promise<void>;
+};
 
 export interface AntigravityRunDeps {
   readonly config: MonoAgentConfig;
-  /** The profile as the configuration running now defines it; undefined when it is gone or no longer enabled. */
-  readonly current: { readonly systemPrompt: string; readonly effort?: string; readonly timeoutMs?: number; readonly antigravity?: AntigravityDefinition } | undefined;
   readonly privateRoots: PrivateRoots;
   readonly instructionFile?: string;
-  readonly verifyInstructions?: () => void;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   /** Tests only: how long ACP setup may take. */
   readonly initTimeoutMs?: number;
 }
 
-/** The shape the Agent tool's collector and classifier already read. */
-export interface AntigravityRunResult {
-  readonly text: string;
-  readonly error?: string;
-  /** A host-only observation. Does not undo a durable dispatch fence. */
-  readonly subagentNoDelivery?: true;
-  readonly failureKind?: "session_continuity_lost";
-  readonly cancelled?: true;
-  readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number; readonly reasoning?: number };
-  readonly cost?: { readonly total: number | null; readonly knownCostUsd?: number };
-  readonly pricedAs?: string;
-  readonly subagentContinuity?: { readonly turnToken: string; readonly state: "retained" | "unknown" | "lost" };
-}
-
-/**
- * What a conversation was authorized with: the mode, the pinned model when
- * the profile has no choices, the time per run and the instructions. The
- * selected model and effort are the route, checked against the current
- * approved choices on every turn instead.
- */
-type BoundProfile = { readonly mode: AntigravityDefinition["mode"]; readonly pin?: string | null; readonly timeoutMs?: number; readonly instructions: string };
+type BoundProfile = { readonly mode: typeof modes[keyof typeof modes]; readonly timeoutMs?: number; readonly instructions: string };
 
 interface Binding {
-  readonly schema: "mono-agent.antigravity-binding.acp.v2";
+  readonly schema: "mono-agent.antigravity-binding.acp.v3";
   readonly instanceId: string;
   readonly incarnation: string;
   readonly conversationId: string;
@@ -152,44 +110,46 @@ async function checkHome(home: string | undefined, cwd: string, policy?: Sandbox
   }
 }
 
-export async function runAntigravityCli(request: AntigravityRunRequest, deps: AntigravityRunDeps): Promise<AntigravityRunResult> {
+export async function runAntigravityCli(request: AntigravityRunRequest, deps: AntigravityRunDeps): Promise<RuntimeSubagentRunResult> {
   // Parent steering cannot reach an ACP turn: say so through the mailbox.
   request.liveInput?.markUnsupported();
-  const token = request.turnToken;
+  const token = request.instance?.turnToken;
   const instance = request.instance;
-  const first = instance === undefined || (request.choiceFresh ?? (instance.turns ?? 0) === 0);
+  const first = instance === undefined || instance.fresh;
   let armed = false;
-  const continuity = (state: "retained" | "unknown" | "lost") => token === undefined ? {} : { subagentContinuity: { turnToken: token, state } };
+  const continuity = (state: "retained" | "unknown" | "lost") => token === undefined ? {} : { continuity: { turnToken: token, state } };
   // Nothing ran. A continuation's conversation is exactly as it was; a first
   // turn has no conversation to retain, so it is never called retained.
-  const refuse = (message: string): AntigravityRunResult => ({ text: "", error: message, ...(armed ? {} : { subagentNoDelivery: true }), ...(request.abortSignal.aborted ? { cancelled: true } : {}), ...continuity(first || armed ? "unknown" : "retained") });
+  const refuse = (message: string): RuntimeSubagentRunResult => ({
+    text: "", delivery: armed ? "unknown" : "not_delivered", failure: { kind: "refused", message },
+    ...(request.abortSignal.aborted ? { cancelled: true } : {}), ...continuity(first || armed ? "unknown" : "retained"),
+  });
 
   let binding: Binding | undefined;
   let cwd: string;
   let executable: { readonly path: string; readonly identity: string };
   const env = minimalEnvironment(deps.env ?? process.env);
-  const policy = structuredClone(request.sandboxPolicy as SandboxPolicy | undefined);
+  const policy = structuredClone(request.sandboxPolicy);
   const checkFolder = async () => {
     const access = request.choiceAccess;
-    const target = binding?.cwd ?? request.workdir ?? request.cwd ?? access?.workspace ?? deps.config.runtime.workspace;
+    const target = binding?.cwd ?? request.cwd ?? access?.workspace ?? deps.config.runtime.workspace;
     if (!isDeepStrictEqual(access?.sandboxPolicy, policy) || request.sandboxEngine !== access?.sandboxEngine) {
       throw new Refusal("The working folder sandbox authority changed.");
     }
     const result = await resolveAntigravityWorkdir(target, access, { ...deps, home: env.HOME });
-    deps.verifyInstructions?.();
     return result;
   };
-  const profile = request.definition.antigravity;
+  const mode = modes[request.definition.grant.access];
   let stamp: string;
   let folder: string;
   const readStamp = async () => {
     await checkHome(env.HOME, cwd, policy);
     const deny = deps.config.subagents?.antigravity?.deny ?? [];
-    return sha256(JSON.stringify([env.HOME, deny, await antigravityPolicyStamp(env.HOME, profile.mode, deny)]));
+    return sha256(JSON.stringify([env.HOME, deny, await antigravityPolicyStamp(env.HOME, mode, deny)]));
   };
   try {
     if (!["darwin", "linux"].includes(deps.platform ?? process.platform)) throw new Refusal(`${ANTIGRAVITY_LABEL} subagents are supported on macOS and Linux only.`);
-    assertCurrentProfile(request, deps.current);
+    await request.verifyChoice();
     if (instance !== undefined) {
       if (instance.incarnation === undefined) throw new Refusal(`${ANTIGRAVITY_LABEL} instance identity is unavailable; close it and start another.`);
       try { binding = await readBinding(instance); } catch {
@@ -204,7 +164,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
       }
     }
     cwd = await checkFolder();
-    if (request.verifyChoice && request.cwd !== cwd) throw new Refusal("The working folder no longer matches the pinned role.");
+    if (request.cwd !== cwd) throw new Refusal("The working folder no longer matches the pinned role.");
     if (binding !== undefined && cwd !== binding.cwd) throw new Refusal("This instance's working folder is no longer the one it started in; close it and start another.");
     executable = await resolveExecutable(deps.config.subagents?.antigravity?.command, env);
     folder = await folderIdentity(cwd);
@@ -227,33 +187,33 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   const text = `Follow this delegated task (JSON): ${envelope}`;
   if (Buffer.byteLength(JSON.stringify(text)) > PROMPT_MAX_BYTES) return refuse("The task is too large to send to Antigravity CLI (over 1 MiB).");
   const verify = async () => {
-    await request.verifyChoice?.();
-    assertCurrentProfile(request, deps.current);
+    await request.verifyChoice();
     if (request.abortSignal.aborted || (request.deadlineAt !== undefined && Date.now() >= request.deadlineAt)
       || await checkFolder() !== cwd || await folderIdentity(cwd) !== folder
       || (instance && JSON.stringify(await readBinding(instance)) !== JSON.stringify(binding)) || await readStamp() !== stamp) {
       throw new Refusal("Antigravity CLI approval, settings, folder or session changed");
     }
   };
-  const mapped = profile.choices?.find((choice) => choice.efforts && antigravityChoiceAllows(choice, profile.model));
-  const client = new AntigravityAcp({ mode: profile.mode, text, onEvent: request.onEvent,
-    previews: new AntigravityPreviews(processOutputSecrets(deps.env === process.env ? undefined : deps.env), [request.prompt, request.systemPrompt]),
+  const mapped = request.definition.grant.models.find((m) => m.name === request.route.alias && m.harness === "antigravity-cli" && m.efforts);
+  const client = new AntigravityAcp({ mode, text, onEvent: request.onEvent,
+    previews: new AntigravityPreviews(processOutputSecrets(deps.env === process.env ? undefined : deps.env), [request.prompt, request.definition.systemPrompt]),
     ...(request.armChoice ? { arm: async (id: string) => {
       try { await request.armChoice!(id); armed = true; }
       catch { throw new Refusal("the destination session or turn authority could not be confirmed"); }
     } } : {}),
-    ...(mapped ? { family: mapped.model } : {}),
-    ...(profile.model ? { model: profile.model } : {}), ...(request.definition.effort ? { effort: request.definition.effort } : {}),
+    ...(mapped ? { family: request.route.model } : {}),
+    model: request.route.exactId, ...(request.route.effort ? { effort: request.route.effort } : {}),
     ...(binding ? { sessionId: binding.conversationId } : {}) });
   let quiesced = false;
   let outcome: ProcessJobProcessResult;
   try {
     outcome = await runAcp({ client, request, onQuiesced: () => { quiesced = true; }, cwd, env, executable, config: deps.config, verify, policy,
-      engine: request.sandboxEngine as SandboxEngine | undefined, setupMs: deps.initTimeoutMs ?? INIT_TIMEOUT_MS });
+      engine: request.sandboxEngine, setupMs: deps.initTimeoutMs ?? INIT_TIMEOUT_MS });
   } catch (error) {
     if (error instanceof Refusal && !client.sent) return refuse(error.message);
     if (quiesced && !client.sent) return refuse("Antigravity CLI stopped before receiving the task.");
-    return { text: "", ...(request.abortSignal.aborted ? { cancelled: true } : {}), error: "Antigravity CLI process ownership could not be confirmed.", ...turnUsage(client), ...continuity("unknown") };
+    return { text: "", delivery: "unknown", ...(request.abortSignal.aborted ? { cancelled: true } : {}),
+      failure: { kind: "ownership", message: "Antigravity CLI process ownership could not be confirmed." }, ...turnUsage(client), ...continuity("unknown") };
   }
   const cancelled = request.abortSignal.aborted || outcome.timedOut || (client.stopReason === "cancelled" && !client.rejected) || (outcome.aborted && !client.error);
   const clean = outcome.code === 0 && !outcome.signal && !outcome.spawnError && outcome.groupExitConfirmed === true && !cancelled;
@@ -266,8 +226,8 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
       : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally"
       : !client.answer ? "no answer was returned"
       : `reported success but exited with code ${outcome.code ?? "unknown"}`);
-    return { text: "", error: `Antigravity CLI: ${reason}${client.sent ? "" : "; stopped before it received the task"}.`,
-      ...(!armed && !client.sent && outcome.groupExitConfirmed === true ? { subagentNoDelivery: true } : {}),
+    return { text: "", delivery: !armed && !client.sent && outcome.groupExitConfirmed === true ? "not_delivered" : "unknown",
+      failure: { kind: "failed", message: `Antigravity CLI: ${reason}${client.sent ? "" : "; stopped before it received the task"}.` },
       ...(cancelled ? { cancelled: true } : {}), ...usage, ...continuity("unknown") };
   }
   try {
@@ -276,23 +236,24 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
       await ensureOwnerOnlyDirectory(instance.sessionsRoot);
       const path = antigravityBindingPath(instance.sessionId, instance.sessionsRoot);
       if (await pathExists(path)) throw new Error("Binding already exists.");
-      const next: Binding = { schema: "mono-agent.antigravity-binding.acp.v2", instanceId: instance.id, incarnation: instance.incarnation!,
+      const next: Binding = { schema: "mono-agent.antigravity-binding.acp.v3", instanceId: instance.id, incarnation: instance.incarnation!,
         conversationId: client.sessionId!, cwd, profile: boundProfile(request), executable, folderIdentity: folder, policyStamp: stamp };
       await writeJsonAtomic(path, next, true, BINDING_MAX_BYTES);
     }
   } catch {
     if (instance) return { ...lost("the conversation could not be certified; close this instance."), ...usage };
-    return { text: "", error: "Antigravity CLI authority changed before settlement.", ...usage };
+    return { text: "", delivery: "unknown", failure: { kind: "failed", message: "Antigravity CLI authority changed before settlement." }, ...usage };
   }
   const notes = [
     ...(client.diagnostics ? ["Antigravity CLI wrote diagnostics (not shown)."] : []),
     ...(client.rejected ? [`Antigravity CLI permission requests declined: ${client.rejected}.`] : []),
-    ...(usage.cost?.total === null ? ["Antigravity CLI turn cost is unknown; only confirmed usage is counted."] : []),
+    ...(usage.metering?.cost.kind !== "exact" ? ["Antigravity CLI turn cost is unknown; only confirmed usage is counted."] : []),
   ];
-  return { text: [client.answer, ...notes.map((note) => `\n[note] ${note}`)].join("\n"), ...usage, ...continuity(instance ? "retained" : "unknown") };
+  return { delivery: "delivered", text: [client.answer, ...notes.map((note) => `\n[note] ${note}`)].join("\n"), ...usage, ...continuity(instance ? "retained" : "unknown") };
 
-  function lost(reason: string): AntigravityRunResult {
-    return { text: "", ...(!armed && request.armChoice ? { subagentNoDelivery: true } : {}), failureKind: "session_continuity_lost", error: `${ANTIGRAVITY_LABEL}: ${reason}`, ...continuity("lost") };
+  function lost(reason: string): RuntimeSubagentRunResult {
+    return { text: "", delivery: !armed && request.armChoice ? "not_delivered" : "unknown",
+      failure: { kind: "session_continuity_lost", message: `${ANTIGRAVITY_LABEL}: ${reason}` }, ...continuity("lost") };
   }
 }
 
@@ -302,7 +263,7 @@ async function runAcp(input: {
   config: MonoAgentConfig; verify: () => Promise<void>; policy: SandboxPolicy | undefined; engine: SandboxEngine | undefined; setupMs: number;
 }): Promise<ProcessJobProcessResult> {
   const { client, request, cwd, env, executable, policy, engine } = input;
-  const args = [...ACP_ARGS, ...(request?.definition.antigravity.mode === "skip-permissions" ? ["--dangerously-skip-permissions"] : [])];
+  const args = [...ACP_ARGS, ...(request?.definition.grant.access === "unrestricted" ? ["--dangerously-skip-permissions"] : [])];
   const verify = async () => {
     const now = await resolveExecutable(input.config.subagents?.antigravity?.command, env);
     if (now.path !== executable.path || now.identity !== executable.identity) throw new Refusal("Antigravity CLI executable changed");
@@ -371,42 +332,13 @@ async function runAcp(input: {
   }
 }
 
-function authority(antigravity: AntigravityDefinition, timeoutMs: number | undefined, systemPrompt: string): BoundProfile {
-  return { mode: antigravity.mode, pin: antigravity.choices === undefined ? antigravity.model ?? null : null,
-    ...(timeoutMs === undefined ? {} : { timeoutMs }), instructions: sha256(systemPrompt) };
-}
-
-function boundProfile(request: AntigravityRunRequest): BoundProfile {
-  return authority(request.definition.antigravity, request.definition.timeoutMs, request.systemPrompt);
-}
-
-/**
- * The profile this subagent runs must still be the one the operator's current
- * configuration defines, and this turn's model and effort must still be one
- * of its currently approved routes: a revoked choice fails before anything runs.
- */
-function assertCurrentProfile(request: AntigravityRunRequest, current: AntigravityRunDeps["current"]): void {
-  if (current?.antigravity === undefined) {
-    throw new Refusal(`The "${request.definition.name}" profile no longer runs in ${ANTIGRAVITY_LABEL}; close this instance (closing needs no run).`);
-  }
-  if (!sameProfile(authority(current.antigravity, current.timeoutMs, current.systemPrompt), boundProfile(request))) {
-    throw new Refusal(`The "${request.definition.name}" profile changed since this subagent started; close it and start another.`);
-  }
-  const selected = request.definition.antigravity.model;
-  // Approved under the same name it had when this subagent started: a swapped mapping never runs another model than advertised.
-  const startedAs = request.definition.antigravity.choices?.find((choice) => antigravityChoiceAllows(choice, selected))?.name;
-  const allowed = current.antigravity.choices === undefined ? selected === current.antigravity.model && request.definition.antigravity.choices === undefined
-    : startedAs !== undefined && current.antigravity.choices.some((choice) => choice.name === startedAs && antigravityChoiceAllows(choice, selected));
-  if (!allowed) throw new Refusal(`${selected ?? "Antigravity's default model"} is no longer an approved ${ANTIGRAVITY_LABEL} model for "${request.definition.name}"; nothing ran. Pick an approved model or close this instance.`);
-  const effort = request.definition.effort;
-  const runsAt = selected === undefined ? undefined : antigravityEffortOf(current.antigravity.choices ?? request.definition.antigravity.choices, selected);
-  if (effort !== undefined && (!ANTIGRAVITY_EFFORTS.includes(effort) || (runsAt !== undefined && effort !== runsAt))) {
-    throw new Refusal(`Effort "${effort}" does not fit ${selected}; nothing ran.`);
-  }
+function boundProfile({ definition }: AntigravityRunRequest): BoundProfile {
+  return { mode: modes[definition.grant.access], ...(definition.timeoutMs === undefined ? {} : { timeoutMs: definition.timeoutMs }),
+    instructions: sha256(definition.systemPrompt) };
 }
 
 function sameProfile(a: BoundProfile, b: BoundProfile): boolean {
-  return a.mode === b.mode && (a.pin ?? null) === (b.pin ?? null) && a.timeoutMs === b.timeoutMs && a.instructions === b.instructions;
+  return a.mode === b.mode && a.timeoutMs === b.timeoutMs && a.instructions === b.instructions;
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -444,7 +376,7 @@ function minimalEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
 function firstMessage(request: AntigravityRunRequest): string {
   const deadline = Number.isFinite(request.deadlineAt) ? `\nYour time limit ends at ${new Date(request.deadlineAt!).toISOString()}.` : "";
   return [
-    "<operator-instructions>", request.systemPrompt, "</operator-instructions>", "",
+    "<operator-instructions>", request.definition.systemPrompt, "</operator-instructions>", "",
     `You are a subagent started by another agent. You cannot see its conversation and cannot ask it questions; reply with your final answer in the shape the task asks for.${deadline}`,
     "", "Task:", request.prompt,
   ].join("\n");
@@ -462,42 +394,54 @@ async function readBinding(instance: NonNullable<AntigravityRunRequest["instance
   const record = object(value);
   const profile = object(record?.profile);
   const executable = object(record?.executable);
-  if (record?.schema !== "mono-agent.antigravity-binding.acp.v2" || typeof record.instanceId !== "string" || typeof record.incarnation !== "string"
+  if (record?.schema !== "mono-agent.antigravity-binding.acp.v3" || typeof record.instanceId !== "string" || typeof record.incarnation !== "string"
     || typeof record.conversationId !== "string" || !ACP_SESSION_ID.test(record.conversationId)
     || typeof record.cwd !== "string" || !isAbsolute(record.cwd) || profile === undefined || typeof profile.instructions !== "string"
     || executable === undefined || typeof executable.path !== "string" || typeof executable.identity !== "string"
     || typeof record.folderIdentity !== "string" || typeof record.policyStamp !== "string") {
     throw new Refusal(`${ANTIGRAVITY_LABEL} binding is invalid; close this instance.`);
   }
-  return record as unknown as Binding;
+  const mode = Object.values(modes).find((value) => value === profile.mode);
+  if (!mode || profile.timeoutMs !== undefined && typeof profile.timeoutMs !== "number") throw new Refusal("Invalid Antigravity CLI binding policy.");
+  return {
+    schema: record.schema, instanceId: record.instanceId, incarnation: record.incarnation, conversationId: record.conversationId,
+    cwd: record.cwd, executable: { path: executable.path, identity: executable.identity }, folderIdentity: record.folderIdentity, policyStamp: record.policyStamp,
+    profile: { mode, instructions: profile.instructions, ...(profile.timeoutMs === undefined ? {} : { timeoutMs: profile.timeoutMs }) },
+  };
 }
 
 /** ACP result usage is per prompt, including on non-success stops. Thought
  * tokens are part of output. Context occupancy and late usage notifications
  * never add to a final result. A last turnUsage alone is only a lower bound. */
-function turnUsage(client: AntigravityAcp): Partial<AntigravityRunResult> {
-  if (!client.sent) return {};
-  const raw = object(client.resultUsage ?? client.lastTurnUsage);
-  const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-  const unknown = { cost: { total: null } };
-  if (!raw || !count(raw.inputTokens) || !count(raw.outputTokens)) return unknown;
+type Metering = NonNullable<RuntimeSubagentRunResult["metering"]>;
+const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function sample(client: AntigravityAcp, value: unknown, final: boolean): Metering | undefined {
+  const raw = object(value);
+  if (!raw || !count(raw.inputTokens) || !count(raw.outputTokens)) return;
   const { inputTokens: input, outputTokens: output, thoughtTokens: thought, totalTokens: total } = raw;
   const cacheRead = raw.cachedReadTokens === undefined ? 0 : raw.cachedReadTokens;
   const cacheWrite = raw.cachedWriteTokens === undefined ? 0 : raw.cachedWriteTokens;
-  if (!count(cacheRead) || !count(cacheWrite) || (thought !== undefined && (!count(thought) || thought > output))) return unknown;
+  if (!count(cacheRead) || !count(cacheWrite) || thought !== undefined && (!count(thought) || thought > output)) return;
   const cached = cacheRead + cacheWrite;
-  if (!Number.isSafeInteger(input + output + cached) || !(input + output + cached)) return unknown;
-  // Cache semantics have not been established for nonzero cache counts.
-  // Only count uncached input we can prove, never charge cached tokens twice.
+  if (!count(input + output + cached) || !count(total) || total !== input + output && total !== input + output + cached) return;
   const separate = total === input + output + cached || (total === input + output && cacheRead > input && cacheWrite === 0);
-  const usage = { input: separate ? input : Math.max(0, input - cached), output, cacheRead, cacheWrite,
+  const tokens = { input: separate ? input : Math.max(0, input - cached), output, cacheRead, cacheWrite,
     ...(thought === undefined ? {} : { reasoning: thought }) };
-  if (client.invalidRoute || !count(total) || (total !== input + output && total !== input + output + cached)) return { ...unknown, usage };
-  const price = aggregateBilling({ ...usage, cacheWriteReported: count(raw.cachedWriteTokens), granularity: "run" }, { reference: antigravityRatesReference(client.selectedModel) });
-  const cost = separate && client.resultUsage !== undefined ? price.cost ?? null : null;
+  if (client.invalidRoute) return { tokens, cost: { kind: "unknown" } };
+  const reference = antigravityRatesReference(client.selectedModel);
+  const price = aggregateBilling({ ...tokens, cacheWriteReported: count(raw.cachedWriteTokens), granularity: "run" }, { reference });
   const known = price.cost ?? price.knownCostUsd;
-  return { usage, cost: { total: cost, ...(cost === null && known !== undefined && known !== null ? { knownCostUsd: known } : {}) },
-    ...(price.pricedAs ? { pricedAs: price.pricedAs } : {}) };
+  const zero = total === 0 && input + output + cached === 0 && !!reference;
+  const cost: Metering["cost"] = separate && final && (zero || price.cost != null) ? { kind: "exact", usd: zero ? 0 : price.cost! }
+    : known != null ? { kind: "lower_bound", knownUsd: known } : { kind: "unknown" };
+  return { tokens, cost, ...(price.pricedAs ? { pricedAs: price.pricedAs } : {}) };
+}
+
+function turnUsage(client: AntigravityAcp): Pick<RuntimeSubagentRunResult, "metering"> {
+  if (!client.sent) return {};
+  // Only a valid final can replace the provisional. Null, malformed or absent is not confirmation.
+  return { metering: sample(client, client.resultUsage, true) ?? sample(client, client.lastTurnUsage, false) ?? { cost: { kind: "unknown" } } };
 }
 
 const DISCOVERY_TIMEOUT_MS = 15_000;

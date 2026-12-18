@@ -38,12 +38,7 @@ export function configuredProcessJobsRoutesOnlyPiNative(config: MonoAgentConfig)
 
     if (config.subagents?.enabled === true) {
       for (const choice of config.subagents.models ?? []) {
-        assertParsedRuntimeModelReference(choice.model);
-      }
-      for (const definition of config.subagents.definitions ?? []) {
-        if (definition.model !== undefined) {
-          assertParsedRuntimeModelReference(definition.model);
-        }
+        if (choice.harness === "native") assertParsedRuntimeModelReference(choice.model);
       }
     }
     const memoryLlm = config.memory?.llm;

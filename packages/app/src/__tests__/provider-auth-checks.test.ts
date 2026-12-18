@@ -16,7 +16,9 @@ describe("provider auth checks", () => {
     const manager = createProviderAuthCheckManager({
       ...base, config: { ...base.config,
         providers: { ...base.config.providers, local: [...base.config.providers!.local!, subagentProvider] },
-        subagents: { enabled: true, models: [{ model: parseMonoRuntimeModelReference("fixture-child:zulu") }] },
+        subagents: { enabled: true, profiles: [], denyTools: [], models: [
+          { harness: "native", context1M: false, name: "child", model: parseMonoRuntimeModelReference("fixture-child:zulu") },
+        ] },
       }, isLoginActive: () => false, execute,
     });
     try {

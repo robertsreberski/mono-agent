@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { AGENT_SETTINGS_FIELD_IDS, SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS, type SettingsV2Effect, type SettingsV2EffectCode, type SettingsV2Issue, type SettingsV2Sandbox } from "@mono-agent/channel-operator";
 import { resolveJsonMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
-import { findDuplicateJsonKeyPaths, SUBAGENT_AGENT_DEFAULT, type SettingsJson } from "@mono-agent/contracts";
+import { findDuplicateJsonKeyPaths, externalAccess, type SettingsJson } from "@mono-agent/contracts";
 import { parseToolPolicyDocument } from "@mono-agent/conversation";
 import type { SandboxEffectiveState } from "@mono-agent/turn/host/types";
 import { COMPUTER_USE_SERVER_NAME, cuaDriverCandidates } from "../host/computer-use.js";
@@ -18,7 +18,6 @@ import { ADAPTER_SEND_TOOL_NAMES, APP_TOOL_NAMES, BUILTIN_TOOL_NAMES, CHILD_ONLY
 import { projectSettingsMcpInventory, type SettingsMcpIdentity } from "../tools/settings-mcp-inventory.js";
 import { withConfigCandidate } from "./config-candidate-validation.js";
 import { lookup, record } from "./agent-settings-registry.js";
-import { allModelRoleNames, subagentAgentDefaultEditRefused } from "./settings-helpers.js";
 import { npmBrowserSecondLink } from "./browser-executable-layout.js";
 import { settingsPathTrust, UnsafeSettingsPath, type SettingsPathIdentity } from "./settings-path-trust.js";
 
@@ -78,8 +77,9 @@ function explains(from: unknown, to: unknown, fields: ReadonlySet<string>, path 
   return keys.size > 0 && [...keys].every((key) => key.includes(".") ? equal(a?.[key], b?.[key]) : explains(a?.[key], b?.[key], fields, path ? `${path}.${key}` : key));
 }
 const basic = new Set<string>(AGENT_SETTINGS_FIELD_IDS);
-const expanded = new Set<string>([...basic, ...SETTINGS_V2_FIELD_IDS.filter((id) => id !== "providers"), "sandbox.unsafeAllowHostProcess", "tools.web.search.endpoint"]);
-export const legacyUndoCompatible = (from: SettingsJson, to: SettingsJson) => explains(from, to, basic) && !subagentAgentDefaultEditRefused(from, to, false);
+const expanded = new Set<string>([...basic, ...SETTINGS_V2_FIELD_IDS.filter((id) => id !== "providers"), "sandbox.unsafeAllowHostProcess",
+  "tools.web.search.endpoint", "subagents.definitions.version", "subagents.definitions.profiles"]);
+export const legacyUndoCompatible = (from: SettingsJson, to: SettingsJson) => explains(from, to, basic);
 const stringList = (raw: unknown): readonly string[] => Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
 const add = <T>(old: readonly T[], next: readonly T[]) => next.some((entry) => !old.includes(entry));
 const widerRoots = (old: readonly string[], next: readonly string[]) => next.some((entry) => !old.some((parent) => {
@@ -131,14 +131,14 @@ export async function attestChangedSettingsPaths(before: MonoAgentConfig, after:
     servers = settingsMcpIdentities(bytes!);
   } else servers = input.loadedMcp?.(mcpPath);
 
-  const binding = (config: MonoAgentConfig) => new Map((config.subagents?.definitions ?? []).flatMap((profile) =>
+  const binding = (config: MonoAgentConfig) => new Map((config.subagents?.profiles ?? []).flatMap((profile) =>
     profile.promptPath === undefined ? [] : [[profile.name, profile.promptPath] as const]));
   const priorPrompts = binding(before), nextPrompts = binding(after);
   // A first approved Antigravity model can enable sharing without any change to an all-model profile row.
-  const shared = new Set((before.subagents?.definitions ?? []).filter((p) => p.antigravity || p.choicePolicy?.shareWithAntigravity).map((p) => p.name));
-  const priorAll = allModelRoleNames(old), nextAll = allModelRoleNames(next);
-  const newlyShared = new Set((after.subagents?.definitions ?? []).filter((p) => (p.antigravity || p.choicePolicy?.shareWithAntigravity)
-    && (!shared.has(p.name) || nextAll.has(p.name) && !priorAll.has(p.name))).map((p) => p.name));
+  const shared = new Set((before.subagents?.profiles ?? []).filter((p) => externalAccess(p.grant)).map((p) => p.name));
+  const priorAll = new Set(before.subagents?.profiles.filter((p) => p.selection === "all").map((p) => p.name));
+  const newlyShared = new Set((after.subagents?.profiles ?? []).filter((p) => (externalAccess(p.grant))
+    && (!shared.has(p.name) || p.selection === "all" && !priorAll.has(p.name))).map((p) => p.name));
   const retainedPrompts = new Set<string>(), changedPrompts = new Set<string>();
   for (const [name, path] of nextPrompts) {
     if (priorPrompts.get(name) === path && !newlyShared.has(name)) retainedPrompts.add(path);
@@ -247,13 +247,13 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   // recovery has none); a changed MCP file is still validated in either direction.
   const mcpAdded = (old: readonly string[] | undefined, next: readonly string[] | undefined) =>
     (next ?? []).filter((name) => trust.mcpBindingChanged || (!options.undo && !old?.includes(name)));
-  const priorDefinitions = new Map((before.subagents?.definitions ?? []).map((p) => [p.name, p.mcpServers]));
+  const priorDefinitions = new Map((before.subagents?.profiles ?? []).map((p) => [p.name, p.grant.native?.mcpServers]));
   const active = (c: MonoAgentConfig) => c.subagents?.enabled === true && isAgentToolAllowed(c.tools.allowedTools, c.tools.disallowedTools);
   const activatesProfiles = active(after) && !active(before);
   const selectors = [
     ["tools.mcpRequestContextServers", mcpAdded(before.tools.mcpRequestContextServers, after.tools.mcpRequestContextServers), (row: SettingsMcpIdentity) => row.transport === "stdio"],
     ["tools.continuationServers", mcpAdded(before.tools.continuationServers, after.tools.continuationServers), (row: SettingsMcpIdentity) => row.continuation],
-    ["subagents.definitions", (after.subagents?.definitions ?? []).flatMap((p) => mcpAdded(activatesProfiles ? undefined : priorDefinitions.get(p.name), p.mcpServers)), () => true],
+    ["subagents.profiles", (after.subagents?.profiles ?? []).flatMap((p) => mcpAdded(activatesProfiles ? undefined : priorDefinitions.get(p.name), p.grant.native?.mcpServers)), () => true],
   ] as const;
   for (const [field, names, matches] of selectors) {
     if (names.some((name) => !trust.servers?.some((row) => row.name === name && matches(row)))) issues.push({ code: "mcp-unavailable", field });
@@ -270,7 +270,7 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const agent = after.subagents?.enabled === true && isAgentToolAllowed(after.tools.allowedTools, after.tools.disallowedTools);
   const children = persistentSubagentsEnabled(after), oldChildren = persistentSubagentsEnabled(before);
   const oldSubs = before.subagents, subs = after.subagents;
-  const oldProfiles = new Map((oldSubs?.definitions ?? []).map((row) => [row.name, row]));
+  const oldProfiles = new Map((oldSubs?.profiles ?? []).map((row) => [row.name, row]));
   // The skill index and ReadSkill reach a profile outside its allow-list, so a
   // removed deny (either spelling, global or profile, or shared) is an expansion.
   const skillAccess = (config: MonoAgentConfig, profile: { readonly disallowedTools?: readonly string[] | undefined }) => config.context.skillsRoot !== undefined
@@ -280,17 +280,17 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if (agent && (!oldAgent || add(inlineTools(before), inlineTools(after))
       || (oldSubs?.inline?.enabled === false && subs?.inline?.enabled !== false)
       || (subs?.maxConcurrent ?? 5) > (oldSubs?.maxConcurrent ?? 5) || (subs?.maxPerTurn ?? 20) > (oldSubs?.maxPerTurn ?? 20)
-      || (subs?.definitions ?? []).some((p) => {
+      || (subs?.profiles ?? []).some((p) => {
         const prior = oldProfiles.get(p.name);
         return prior === undefined || add(effectiveProfileTools(before, prior), effectiveProfileTools(after, p))
-          || (skillAccess(after, p) && !skillAccess(before, prior));
+          || (p.grant.native && skillAccess(after, p.grant.native) && (!prior.grant.native || !skillAccess(before, prior.grant.native)));
       }))) emit("delegation-expanded");
   if (agent && ((subs?.timeoutMs ?? 14_400_000) > (oldSubs?.timeoutMs ?? 14_400_000) || (subs?.maxTurns ?? 100) > (oldSubs?.maxTurns ?? 100)
     || (subs?.commandTimeoutMs ?? 1_800_000) > (oldSubs?.commandTimeoutMs ?? 1_800_000)
-    || (subs?.definitions ?? []).some((p) => {
+    || (subs?.profiles ?? []).some((p) => {
       const prior = oldProfiles.get(p.name);
       return prior && ((p.timeoutMs ?? subs?.timeoutMs ?? 14_400_000) > (prior.timeoutMs ?? oldSubs?.timeoutMs ?? 14_400_000)
-        || (p.maxTurns ?? subs?.maxTurns ?? 100) > (prior.maxTurns ?? oldSubs?.maxTurns ?? 100));
+        || (p.grant.native?.maxTurns ?? subs?.maxTurns ?? 100) > (prior.grant.native?.maxTurns ?? oldSubs?.maxTurns ?? 100));
     }))) emit("delegation-expanded");
   if (children && (!oldChildren || (subs?.instances?.maxPerConversation ?? 8) > (oldSubs?.instances?.maxPerConversation ?? 8)
     || (subs?.instances?.maxTurns ?? 60) > (oldSubs?.instances?.maxTurns ?? 60))) emit("child-lifetime-expanded");
@@ -298,7 +298,7 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   if ((allow.has("*") && !oldAllow.has("*")) || [...new Set([...allow, ...oldDeny])].some((tool) => can(allow, deny, tool) && !can(oldAllow, oldDeny, tool))) emit("tools-expanded");
   if (trust.desktopChanged && after.tools.computerUse !== undefined) emit("desktop-enabled");
   if ((trust.mcpBindingChanged && after.tools.mcpConfigPath !== undefined)
-    || (agent && (subs?.definitions ?? []).some((p) => add(oldAgent ? oldProfiles.get(p.name)?.mcpServers ?? [] : [], p.mcpServers ?? [])))) emit("mcp-exposure");
+    || (agent && (subs?.profiles ?? []).some((p) => add(oldAgent ? oldProfiles.get(p.name)?.grant.native?.mcpServers ?? [] : [], p.grant.native?.mcpServers ?? [])))) emit("mcp-exposure");
   if (add(before.tools.mcpRequestContextServers ?? [], after.tools.mcpRequestContextServers ?? []) || add(before.tools.continuationServers ?? [], after.tools.continuationServers ?? [])) emit("mcp-context");
   if ((after.tools.conversationRead?.enabled && !before.tools.conversationRead?.enabled) || (after.tools.conversationSearch?.datedSnippets && !before.tools.conversationSearch?.datedSnippets)) emit("history-access");
   if (widerRoots(before.tools.filesystem?.readableRoots ?? [], after.tools.filesystem?.readableRoots ?? []) || widerRoots(before.tools.filesystem?.writableRoots ?? [], after.tools.filesystem?.writableRoots ?? [])) emit("file-access-expanded");
@@ -329,39 +329,22 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   const oldPeers = Object.entries(before.peers ?? {}), peers = Object.entries(after.peers ?? {});
   if (peers.some(([alias, row]) => before.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-audience");
   if (oldPeers.some(([alias, row]) => after.peers?.[alias]?.sourceId !== row.sourceId)) emit("peer-alias-retained");
-  if (agent && (!equal(oldSubs?.models, subs?.models) || (subs?.definitions ?? []).some((p) => (p.model !== undefined || oldProfiles.get(p.name)?.model !== undefined || p.effort !== undefined || oldProfiles.get(p.name)?.effort !== undefined)
-    && (!equal(oldProfiles.get(p.name)?.model, p.model) || oldProfiles.get(p.name)?.effort !== p.effort)) || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) emit("delegation-model-changed");
-  // Compare effective maps, not just aliases: a saved row edit can retarget an unchanged role.
-  const defaultContext = (config: MonoAgentConfig) => config.runtime.context1MModels?.[`${config.runtime.model.provider}:${config.runtime.model.model}`] === true;
-  const choiceChanged = (subs?.definitions ?? []).filter((p) => !equal(oldProfiles.get(p.name)?.choicePolicy, p.choicePolicy)
-    || p.choicePolicy?.defaultModel === SUBAGENT_AGENT_DEFAULT && defaultContext(before) !== defaultContext(after));
-  const priorAll = allModelRoleNames(old), nextAll = allModelRoleNames(next);
-  if (choiceChanged.length || !equal(priorAll, nextAll) || [...oldProfiles.values()].some((p) => p.choicePolicy && !subs?.definitions?.some((q) => q.name === p.name))) emit("delegation-model-changed");
-  const allModelChanged = (subs?.definitions ?? []).filter((p) => nextAll.has(p.name)
-    && (!priorAll.has(p.name) || agent && !oldAgent || choiceChanged.includes(p)));
-  if (allModelChanged.length) emit("subagent-all-models");
-  for (const p of subs?.definitions ?? []) {
-    if (!p.choicePolicy?.shareWithAntigravity) continue;
-    const prior = oldProfiles.get(p.name);
-    if ((agent && !oldAgent) || choiceChanged.includes(p) || allModelChanged.includes(p) || p.prompt !== prior?.prompt || p.promptPath !== prior?.promptPath) {
+  if (agent && (!equal(oldSubs?.models, subs?.models)
+    || (subs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS) > (oldSubs?.providerRetryBudgetMs ?? DEFAULT_HELPER_RETRY_BUDGET_MS))) {
+    emit("delegation-model-changed");
+  }
+  for (const profile of subs?.profiles ?? []) {
+    const prior = oldProfiles.get(profile.name);
+    const { grant } = profile;
+    if (!equal(prior?.grant.models, grant.models) || !equal(prior?.grant.default, grant.default)
+      || prior?.grant.effort !== grant.effort || prior?.selection !== profile.selection) emit("delegation-model-changed");
+    if (equal(profile, prior) && !(agent && !oldAgent)) continue;
+    if (profile.selection === "all") emit("subagent-all-models");
+    if (externalAccess(grant)) {
       emit("antigravity-cli");
-      if (p.choicePolicy.antigravityMode === "skip-permissions") emit("antigravity-skip-permissions");
+      if (grant.access === "unrestricted") emit("antigravity-skip-permissions");
     }
   }
-  // Routing a profile through Antigravity CLI, or widening its mode, hands work to Google's agent and its own permission rules.
-  const modeRank = { "read-only": 0, "accept-edits": 1, auto: 2, "skip-permissions": 3 } as const;
-  if (agent && (subs?.definitions ?? []).some((p) => {
-    if (p.antigravity === undefined) return false;
-    const prior = oldAgent ? oldProfiles.get(p.name)?.antigravity : undefined;
-    return prior === undefined || modeRank[p.antigravity.mode] > modeRank[prior.mode];
-  })) emit("antigravity-cli");
-  // Skipped permissions is its own, high-risk disclosure whenever a profile newly gets it.
-  if (agent && (subs?.definitions ?? []).some((p) => p.antigravity?.mode === "skip-permissions"
-    && !(oldAgent && oldProfiles.get(p.name)?.antigravity?.mode === "skip-permissions"))) emit("antigravity-skip-permissions");
-  // A changed default, pin, approved list or approved efforts changes which models a profile runs.
-  if (agent && ((subs?.definitions ?? []).some((p) => p.antigravity !== undefined && oldProfiles.get(p.name)?.antigravity !== undefined
-    && (oldProfiles.get(p.name)!.antigravity!.model !== p.antigravity.model
-      || !equal(oldProfiles.get(p.name)!.antigravity!.choices, p.antigravity.choices))) || !equal(oldSubs?.antigravityChoices, subs?.antigravityChoices))) emit("delegation-model-changed");
   if (options.undo && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))) emit("model-route-restored");
   if (options.undo) {
     const { providers: oldProviders, ...oldRest } = old, { providers: nextProviders, ...nextRest } = next;

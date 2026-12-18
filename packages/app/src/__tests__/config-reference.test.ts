@@ -207,7 +207,7 @@ describe("config reference", () => {
   it("accepts every config path that Settings can write", () => {
     const nested = (path: string): object => path.split(".").reduceRight<unknown>((value, key) => ({ [key]: value }), 1) as object;
     const unknown = [...new Set([...AGENT_SETTINGS_FIELD_IDS, ...SETTINGS_V2_FIELD_IDS])]
-      .flatMap((id) => findUnknownAppConfigPaths(nested(id)));
+      .flatMap((id) => findUnknownAppConfigPaths(nested(id === "subagents.profiles" ? "subagents.definitions.profiles" : id)));
     expect(unknown).toEqual([]);
   });
 
@@ -267,16 +267,15 @@ describe("config reference", () => {
     expect(findUnknownAppConfigPaths({ subagents: { providerRetryBudgetMs: 0 } })).toEqual([]);
   });
 
-  it("describes string and strict named subagent model choices", () => {
+  it("requires a versioned profile envelope and discriminated inventory rows", () => {
     const schema = buildMonoAgentConfigSchema();
     expect((schema.properties as Record<string, unknown>).subagents).toMatchObject({
-      properties: { models: { type: "array", items: { anyOf: [
-        { type: "string", minLength: 1 },
-        { type: "object", additionalProperties: false, required: ["model"], properties: {
-          name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" },
-          model: { type: "string", minLength: 1 },
-        } },
-      ] } } },
+      required: ["definitions"], properties: {
+        definitions: { required: ["version", "profiles"], properties: { version: { const: 2 } } },
+        models: { type: "array", items: { oneOf: ["native", "antigravity-cli"].map((harness) => ({
+          type: "object", additionalProperties: false, required: ["harness", "name", "model"], properties: { harness: { const: harness } },
+        })) } },
+      },
     });
   });
 
@@ -333,12 +332,13 @@ describe("config reference", () => {
     );
   });
 
-  it("checks both subagent definition forms for unknown keys", () => {
+  it("checks the subagent envelope, profile and native overrides for unknown keys", () => {
     const profile = { name: "reviewer", description: "Reviews.", prompt: "Review." };
-    expect(findUnknownAppConfigPaths({ subagents: { definitions: [{ ...profile, typo: 1 }] } })).toEqual(["subagents.definitions[0].typo"]);
-    expect(findUnknownAppConfigPaths({ subagents: { definitions: { defaults: { model: "fable", typo: 1 }, profiles: [{ ...profile, typo: 2 }], extra: true } } }))
-      .toEqual(["subagents.definitions.defaults.typo", "subagents.definitions.extra", "subagents.definitions.profiles[0].typo"]);
-    expect(findUnknownAppConfigPaths({ subagents: { definitions: { defaults: { model: "fable", allowedTools: ["Read"] }, profiles: [profile] } } })).toEqual([]);
+    const definitions = { version: 2, profiles: [{ ...profile, typo: 2, native: { typo: true } }], extra: true };
+    expect(findUnknownAppConfigPaths({ subagents: { definitions } })).toEqual([
+      "subagents.definitions.extra", "subagents.definitions.profiles[0].native.typo", "subagents.definitions.profiles[0].typo",
+    ]);
+    expect(findUnknownAppConfigPaths({ subagents: { definitions: { version: 2, profiles: [profile] } } })).toEqual([]);
   });
 
   it("keeps only explicitly plugin-owned and extensible maps open", () => {
@@ -817,7 +817,7 @@ it.each(["", " ", "\t\n", "\u00a0", "children", "  children  "])("matches instan
   const load = () => resolveJsonMonoAgentConfig({ cwd: process.cwd(), json: {
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: "IDENTITY.md" },
-    subagents: { enabled: true, instances: { root } },
+    subagents: { enabled: true, instances: { root }, definitions: { version: 2, profiles: [] } },
   } });
   if (accepts) expect(load).not.toThrow();
   else expect(load).toThrow(/root/);
@@ -829,10 +829,10 @@ it("continues to accept AskParent in global and profile deny policy", () => {
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: "IDENTITY.md" },
     tools: { disallowedTools: ["AskParent"] },
-    subagents: { enabled: true, definitions: [{ name: "helper", description: "Help", prompt: "Help", disallowedTools: ["AskParent"] }] },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [{ name: "helper", description: "Help", prompt: "Help", native: { disallowedTools: ["AskParent"] } }] } },
   } });
   expect(config.tools.disallowedTools).toContain("AskParent");
-  expect(config.subagents?.definitions?.[0]?.disallowedTools).toContain("AskParent");
+  expect(config.subagents?.profiles[0]?.grant.native?.disallowedTools).toContain("AskParent");
 });
 
 it("keeps the Anthropic retention schema default aligned with config normalization", () => {
@@ -847,33 +847,24 @@ it("keeps the Anthropic retention schema default aligned with config normalizati
 });
 
 it("accepts four-hour subagent timeouts and rejects one millisecond more", () => {
-  const root = repoRoot();
-  const schema = JSON.parse(readFileSync(join(root, "packages/app/schema/mono-agent.config.schema.json"), "utf8")) as SchemaNode;
+  const schema = buildMonoAgentConfigSchema() as SchemaNode;
   const subagents = schemaNode(schema, "subagents");
   expect(subagents.properties?.timeoutMs?.maximum).toBe(14_400_000);
-  const [arrayForm, objectForm] = (subagents.properties?.definitions as SchemaNode & { readonly oneOf: readonly SchemaNode[] }).oneOf;
-  expect(arrayForm?.items?.properties?.timeoutMs?.maximum).toBe(14_400_000);
-  expect(objectForm?.properties?.profiles?.items?.properties?.timeoutMs?.maximum).toBe(14_400_000);
-  const load = (payload: unknown) => resolveJsonMonoAgentConfig({ cwd: process.cwd(), json: {
-    runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" }, subagents: payload as never,
+  expect(subagents.properties?.definitions?.properties?.profiles?.items?.properties?.timeoutMs?.maximum).toBe(14_400_000);
+  const load = (payload: object) => resolveJsonMonoAgentConfig({ cwd: process.cwd(), json: {
+    runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" }, subagents: { definitions: { version: 2, profiles: [] }, ...payload },
   } });
   const definition = (timeoutMs: number) => ({ name: "helper", description: "Help", prompt: "Help", timeoutMs });
   expect(load({ timeoutMs: 14_400_000 }).subagents?.timeoutMs).toBe(14_400_000);
   expect(() => load({ timeoutMs: 14_400_001 })).toThrow(/timeoutMs must be an integer between 1000 and 14400000/u);
-  expect(load({ definitions: [definition(14_400_000)] }).subagents?.definitions?.[0]?.timeoutMs).toBe(14_400_000);
-  expect(() => load({ definitions: [definition(14_400_001)] })).toThrow(/timeoutMs must be an integer between 1000 and 14400000/u);
+  expect(load({ definitions: { version: 2, profiles: [definition(14_400_000)] } }).subagents?.profiles[0]?.timeoutMs).toBe(14_400_000);
+  expect(() => load({ definitions: { version: 2, profiles: [definition(14_400_001)] } })).toThrow(/timeoutMs must be an integer between 1000 and 14400000/u);
 });
 
 it("keeps the subagent maxTurns loader ceilings aligned with the generated schema", () => {
-  const root = repoRoot();
-  const schema = JSON.parse(
-    readFileSync(join(root, "packages/app/schema/mono-agent.config.schema.json"), "utf8"),
-  ) as SchemaNode;
-  const subagents = schemaNode(schema, "subagents");
+  const subagents = schemaNode(buildMonoAgentConfigSchema() as SchemaNode, "subagents");
   const topMaximum = subagents.properties?.maxTurns?.maximum;
-  const definitionForms = (subagents.properties?.definitions as SchemaNode & { readonly oneOf: readonly SchemaNode[] }).oneOf;
-  const definitionMaximum = definitionForms[0]?.items?.properties?.maxTurns?.maximum;
-  expect(definitionForms[1]?.properties?.profiles?.items?.properties?.maxTurns?.maximum).toBe(definitionMaximum);
+  const definitionMaximum = subagents.properties?.definitions?.properties?.profiles?.items?.properties?.native?.properties?.maxTurns?.maximum;
   const instancesMaximum = subagents.properties?.instances?.properties?.maxTurns?.maximum;
   if (typeof topMaximum !== "number") {
     throw new Error("missing schema maximum for subagents.maxTurns");
@@ -885,16 +876,16 @@ it("keeps the subagent maxTurns loader ceilings aligned with the generated schem
     throw new Error("missing schema maximum for subagents.instances.maxTurns");
   }
 
-  const loadSubagents = (payload: unknown) => () => resolveJsonMonoAgentConfig({
+  const loadSubagents = (payload: object) => () => resolveJsonMonoAgentConfig({
     cwd: process.cwd(),
     json: {
       runtime: { model: "openai-codex:gpt-5.5" },
       context: { identityPath: "IDENTITY.md" },
-      subagents: payload as never,
+      subagents: { definitions: { version: 2, profiles: [] }, ...payload },
     },
   });
   const definition = (maxTurns: unknown) => ({
-    name: "helper", description: "Help", prompt: "Help", maxTurns,
+    name: "helper", description: "Help", prompt: "Help", native: { maxTurns },
   });
 
   expect(loadSubagents({ maxTurns: topMaximum })()).toMatchObject({ subagents: { maxTurns: topMaximum } });
@@ -902,9 +893,9 @@ it("keeps the subagent maxTurns loader ceilings aligned with the generated schem
     `maxTurns must be an integer between 1 and ${topMaximum}`,
   );
 
-  expect(loadSubagents({ definitions: [definition(definitionMaximum)] })())
-    .toMatchObject({ subagents: { definitions: [{ maxTurns: definitionMaximum }] } });
-  expect(loadSubagents({ definitions: [definition(definitionMaximum + 1)] })).toThrow(
+  expect(loadSubagents({ definitions: { version: 2, profiles: [definition(definitionMaximum)] } })())
+    .toMatchObject({ subagents: { profiles: [{ grant: { native: { maxTurns: definitionMaximum } } }] } });
+  expect(loadSubagents({ definitions: { version: 2, profiles: [definition(definitionMaximum + 1)] } })).toThrow(
     `maxTurns must be an integer between 1 and ${definitionMaximum}`,
   );
 

@@ -1,3 +1,4 @@
+import { accessFor, primaryFixture } from "./fixtures/native-child.js";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -29,7 +30,7 @@ describe("app persistent subagent durable sessions", () => {
         runtime: { model: "openai-codex:gpt-6.1-terra" },
         context: { identityPath: resolve(root, "IDENTITY.md") },
         tools: { allowedTools: ["Agent", "AgentManage"] },
-        subagents: { enabled: true, timeoutMs: mode === "late-timeout" ? 1500 : 10_000,
+        subagents: { enabled: true, definitions: { version: 2, profiles: [] }, timeoutMs: mode === "late-timeout" ? 1500 : 10_000,
           inline: { enabled: false }, instances: { root: resolve(root, "children") } },
       } });
       const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
@@ -53,20 +54,22 @@ describe("app persistent subagent durable sessions", () => {
         if (first && mode === "late-timeout") await delivery; // Native answer exists; host delivery ignores abort.
         return result;
       } };
-      const access = { workspace: root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root }) };
+      const access = { ...accessFor(root), sandboxPolicy: createSandboxPolicy({ root }) };
       const registry = createSubagentInstanceRegistry({ root: resolve(root, "children"),
         ...createSubagentRecoveryAccess({ privateRoots: async () => [resolve(root, "children")], hostAccess: () => access }),
         retireSession: async (id, sessionsRoot) => owner.retireDurableSession!(id, sessionsRoot),
       });
       const handle = await registry.open("foreground-recovery");
-      const options = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+      const options = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+        runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) },
         { conversationId: "foreground-recovery", runId: "parent", instances: handle })!.subagents;
       const context = { model: config.runtime.model, recoveryAccess: access };
-      const agent = createAgentTool(options as Parameters<typeof createAgentTool>[0], context); const send = presentTool(createAgentManageTool(options as Parameters<typeof createAgentManageTool>[0], context));
+      const agent = createAgentTool(options as Parameters<typeof createAgentTool>[0], context)!;
+      const send = presentTool(createAgentManageTool(options as Parameters<typeof createAgentManageTool>[0], context));
       expect(options).not.toHaveProperty("backgroundSubagentController");
       faux.setResponses([fauxAssistantMessage([fauxText("first native answer is not continuation authority")])]);
       const failed = await agent.execute("foreground", { id: "critic", persist: true, prompt: "first foreground task" });
-      expect(nativeReturned).toBe(true); expect(failed.details.jobId).toBeUndefined();
+      expect(nativeReturned).toBe(true); expect(failed.details).not.toHaveProperty("jobId");
       expect(failed.details.subagent.status).toBe(mode === "loss" ? "failed" : "timeout");
       const original = (await handle.get("critic"))!;
       if (mode === "late-timeout") {
@@ -79,7 +82,7 @@ describe("app persistent subagent durable sessions", () => {
         deliver(); await vi.waitFor(async () => expect((await handle.get("critic"))?.status).toBe("idle"), { timeout: 3000 });
       }
       const inspected = await send.execute("inspect-settled", { id: "critic", inspect: true });
-      const persisted = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), "foreground-recovery"), "instances.json"), "utf8"))[0];
+      const persisted = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), "foreground-recovery"), "instances.json"), "utf8")).records[0];
       expect(persisted.ownerLink).toBeUndefined(); expect(persisted.ownerReceipt).toBeUndefined();
       expect(calls[0]?.ownedForegroundProcesses).toBeUndefined();
       // Remaining-budget clamp: allow a few ms of scheduler drift before the child starts.
@@ -126,7 +129,7 @@ describe("app persistent subagent durable sessions", () => {
       const config = resolveJsonMonoAgentConfig({ cwd: root, json: {
         runtime: { model: "openai-codex:gpt-6.1-terra" }, context: { identityPath: resolve(root, "IDENTITY.md") },
         tools: { allowedTools: ["Agent", "AgentManage"] },
-        subagents: { enabled: true, instances: { root: resolve(root, "children") } },
+        subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(root, "children") } },
       } });
       const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
       const models = createModels(); models.setProvider(faux.provider);
@@ -145,13 +148,16 @@ describe("app persistent subagent durable sessions", () => {
       } };
       const registry = createSubagentInstanceRegistry({ root: resolve(root, "children"), retireSession: async (id, sessionsRoot) => owner.retireDurableSession!(id, sessionsRoot) });
       const handle = await registry.open("capture-failure");
-      const subagents = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+      const subagents = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+        runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) },
         { conversationId: "capture-failure", runId: "parent", instances: handle })!.subagents;
-      const first = await createAgentTool(subagents as Parameters<typeof createAgentTool>[0], { model: config.runtime.model }).execute("capture", { persist: true, id: "critic", prompt: "work" });
+      const first = await createAgentTool(subagents as Parameters<typeof createAgentTool>[0], { model: config.runtime.model, recoveryAccess: accessFor(root) })!
+        .execute("capture", { persist: true, id: "critic", prompt: "work" });
       expect(answered).toBe(true);
       expect(first.details.subagent.status).toBe("failed");
       expect((await handle.get("critic"))?.recovery).toMatchObject({ continuity: "unknown" });
-      await expect(presentTool(createAgentManageTool(subagents as Parameters<typeof createAgentManageTool>[0], { model: config.runtime.model })).execute("unsafe", { id: "critic", message: "continue" })).rejects.toThrow("subagent_recovery_required");
+      await expect(presentTool(createAgentManageTool(subagents as Parameters<typeof createAgentManageTool>[0], { model: config.runtime.model, recoveryAccess: accessFor(root) }))
+        .execute("unsafe", { id: "critic", message: "continue" })).rejects.toThrow("subagent_recovery_required");
     } finally { await owner.disposeAllSessions?.(); await rm(root, { recursive: true, force: true }); }
   });
   it("creates and resumes a real Pi transcript through AgentManage after warm-session disposal, then retires it", async () => {
@@ -162,7 +168,7 @@ describe("app persistent subagent durable sessions", () => {
         runtime: { model: "openai-codex:gpt-6.1-terra" },
         context: { identityPath: resolve(root, "IDENTITY.md") },
         tools: { allowedTools: ["Agent", "AgentManage"] },
-        subagents: { enabled: true, inline: { enabled: false }, instances: { root: resolve(root, "children") } },
+        subagents: { enabled: true, definitions: { version: 2, profiles: [] }, inline: { enabled: false }, instances: { root: resolve(root, "children") } },
       } });
       const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
       const models = createModels(); models.setProvider(faux.provider);
@@ -177,10 +183,13 @@ describe("app persistent subagent durable sessions", () => {
       const retireSession = async (id: string, sessionsRoot: string) => owner.retireDurableSession!(id, sessionsRoot);
       const registry = createSubagentInstanceRegistry({ root: config.subagents!.instances!.root!, retireSession });
       const handle = await registry.open("conversation-1");
-      const deps = { runtime: runtime as never, baseModel: config.runtime.model };
+      const deps = { runtime: runtime as never, baseModel: config.runtime.model,
+        runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) };
       const firstOptions = buildSubagentsOptions(config, deps, { conversationId: "conversation-1", runId: "parent-1", instances: handle })!;
       faux.setResponses([fauxAssistantMessage([fauxText("first-answer")])]);
-      const first = await createAgentTool(firstOptions.subagents as Parameters<typeof createAgentTool>[0], { parentRunId: "parent-1", model: config.runtime.model }).execute("call-1", { persist: true, id: "critic", prompt: "first-task" });
+      const first = await createAgentTool(firstOptions.subagents as Parameters<typeof createAgentTool>[0],
+        { recoveryAccess: accessFor(root), parentRunId: "parent-1", model: config.runtime.model })!
+        .execute("call-1", { persist: true, id: "critic", prompt: "first-task" });
       expect(first.details.subagent.status).toBe("ok");
       const record = (await handle.get("critic"))!;
       const transcript = async () => {
@@ -195,7 +204,9 @@ describe("app persistent subagent durable sessions", () => {
       const resumed = await extension({ request: { conversationId: "conversation-1" }, runId: "parent-2" } as never);
       let context: { messages: { role: string; content: unknown }[] } | undefined;
       faux.setResponses([(input: typeof context) => { context = input; return fauxAssistantMessage([fauxText("second-answer")]); }]);
-      const second = await presentTool(createAgentManageTool(resumed.runtimeOptions!.subagents as Parameters<typeof createAgentManageTool>[0], { parentRunId: "parent-2" })).execute("call-2", { id: "critic", message: "second-task" });
+      const second = await presentTool(createAgentManageTool(resumed.runtimeOptions!.subagents as Parameters<typeof createAgentManageTool>[0],
+        { recoveryAccess: accessFor(root), parentRunId: "parent-2" }))
+        .execute("call-2", { id: "critic", message: "second-task" });
       expect(second.details.subagent.status).toBe("ok");
       expect(second.details.subagent.instance.turns).toBe(2);
       expect(calls[1]?.sessionId).toBe(calls[0]?.sessionId);
@@ -223,7 +234,7 @@ describe("app persistent subagent durable sessions", () => {
         runtime: { model: "openai-codex:gpt-6.1-terra" },
         context: { identityPath: resolve(root, "IDENTITY.md") },
         tools: { allowedTools: ["Agent", "AgentManage"] },
-        subagents: { enabled: true, inline: { enabled: false }, instances: { root: resolve(root, "children") } },
+        subagents: { enabled: true, definitions: { version: 2, profiles: [] }, inline: { enabled: false }, instances: { root: resolve(root, "children") } },
       } });
       const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
       const models = createModels(); models.setProvider(faux.provider);
@@ -238,7 +249,8 @@ describe("app persistent subagent durable sessions", () => {
       const retireSession = async (id: string, sessionsRoot: string) => owner.retireDurableSession!(id, sessionsRoot);
       const registry = createSubagentInstanceRegistry({ root: config.subagents!.instances!.root!, retireSession });
       const handle = await registry.open("conversation-1");
-      const deps = { runtime: runtime as never, baseModel: config.runtime.model };
+      const deps = { runtime: runtime as never, baseModel: config.runtime.model,
+        runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) };
       const firstOptions = buildSubagentsOptions(config, deps, { conversationId: "conversation-1", runId: "parent-1", instances: handle })!;
       const events: any[] = [];
       let afterQuestionCalls = 0;
@@ -247,7 +259,9 @@ describe("app persistent subagent durable sessions", () => {
         fauxToolCall("AskParent", { question: "Which scope?", options: ["Small", "Large"] }),
         ...(batch === "single" ? [] : [fauxToolCall("Read", { file_path: "must-not-be-read" })]),
       ]), () => { afterQuestionCalls++; return fauxAssistantMessage([fauxText("unexpected continuation")]); }]);
-      const first = await createAgentTool(firstOptions.subagents as Parameters<typeof createAgentTool>[0], { parentRunId: "parent-1", model: config.runtime.model, onEvent: (event: any) => events.push(event) }).execute("call-1", { persist: true, id: "critic", prompt: "first-task" });
+      const first = await createAgentTool(firstOptions.subagents as Parameters<typeof createAgentTool>[0],
+        { recoveryAccess: accessFor(root), parentRunId: "parent-1", model: config.runtime.model, onEvent: (event: any) => events.push(event) })!
+        .execute("call-1", { persist: true, id: "critic", prompt: "first-task" });
       expect(first.details.subagent.status).toBe("awaiting_reply");
       expect(first.details.subagent.question).toEqual({ question: "Which scope?", options: ["Small", "Large"] });
       expect(first.content[0].text).toContain("Which scope?");
@@ -269,7 +283,9 @@ describe("app persistent subagent durable sessions", () => {
       const resumed = await extension({ request: { conversationId: "conversation-1" }, runId: "parent-2" } as never);
       let context: { messages: { role: string; content: unknown }[] } | undefined;
       faux.setResponses([(input: typeof context) => { context = input; return fauxAssistantMessage([fauxText("second-answer")]); }]);
-      const second = await presentTool(createAgentManageTool(resumed.runtimeOptions!.subagents as Parameters<typeof createAgentManageTool>[0], { parentRunId: "parent-2" })).execute("call-2", { id: "critic", message: "second-task" });
+      const second = await presentTool(createAgentManageTool(resumed.runtimeOptions!.subagents as Parameters<typeof createAgentManageTool>[0],
+        { recoveryAccess: accessFor(root), parentRunId: "parent-2" }))
+        .execute("call-2", { id: "critic", message: "second-task" });
       expect(second.details.subagent.status).toBe("ok");
       expect((await handle.get("critic"))?.pendingQuestion).toBeUndefined();
       expect((await handle.get("critic"))?.status).toBe("idle");
@@ -303,7 +319,7 @@ describe("app persistent subagent durable sessions", () => {
         runtime: { model: "openai-codex:gpt-6.1-terra" },
         context: { identityPath: resolve(root, "IDENTITY.md") },
         tools: { allowedTools: ["Agent", "AgentManage"] },
-        subagents: { enabled: true, instances: { root: resolve(root, "children") } },
+        subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(root, "children") } },
       } });
       const child = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
       const parent = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
@@ -312,7 +328,8 @@ describe("app persistent subagent durable sessions", () => {
       const handle = await createSubagentInstanceRegistry({ root: config.subagents!.instances!.root!, retireSession: async (id, sessionsRoot) => owner.retireDurableSession!(id, sessionsRoot) }).open("parent");
       const runtime = { run: async (prompt: string, options: any) => generateEngineTurnResponse(prompt, { ...options,
         piResolvedModel: child.getModel(), piResolvedModels: childModels, resolvePiApiKey: async () => "faux-key" }) };
-      const subagents = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model }, { conversationId: "parent", runId: "p", instances: handle })!.subagents;
+      const subagents = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+        runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) }, { conversationId: "parent", runId: "p", instances: handle })!.subagents;
       child.setResponses([fauxAssistantMessage([fauxToolCall("AskParent", { question: "Which scope?" })])]);
       let observed = false;
       parent.setResponses([
@@ -331,7 +348,7 @@ describe("app persistent subagent durable sessions", () => {
           return fauxAssistantMessage([fauxText("I can answer that.")]);
         },
       ]);
-      const result = await generateEngineTurnResponse("Coordinate the review", { model: config.runtime.model,
+      const result = await generateEngineTurnResponse("Coordinate the review", { cwd: root, model: config.runtime.model,
         messages: [{ role: "user", content: "Review" }], allowedTools: ["Agent", "AgentManage", "AskParent"], subagents,
         piResolvedModel: parent.getModel(), piResolvedModels: parentModels, resolvePiApiKey: async () => "faux-key" });
       expect(result.error).toBeFalsy();

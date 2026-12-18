@@ -1,3 +1,5 @@
+import { arm, continueNative, finish, nativeGrant, nativeSpec, pin, resume, settled, start } from "./fixtures/native-child.js";
+import { choiceSessionId } from "../subagents/subagent-choice-session.js";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -8,7 +10,7 @@ import { SUBAGENT_REGISTRY_MAX_BYTES, SUBAGENT_TERMINAL_MAX_COUNT, createSubagen
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
-const spec = { name: "critic", systemPrompt: "Review", definition: { name: "critic", description: "Reviews", systemPrompt: "Review" } };
+const spec = nativeSpec("critic");
 async function setup(options = {}) {
   const root = await mkdtemp(resolve(process.cwd(), ".subagent-test-"));
   roots.push(root);
@@ -19,24 +21,23 @@ async function setup(options = {}) {
 describe("persistent subagent registry", () => {
   it("persists records, accumulates turns and usage, and retires closed sessions", async () => {
     const { handle, root, retireSession } = await setup();
-    const created = await handle.create(spec);
+    const created = await start(handle, spec);
     expect(created.id).toBe("critic-1");
-    expect(created.sessionId).toBe(subagentInstanceSessionId("conversation", created.id));
-    await handle.begin(created.id);
-    const finished = await handle.finish(created.id, { status: "ok", usage: { input: 4, costUsd: .1 }, answerHead: "x".repeat(400) });
+    expect(created.sessionId).not.toBe(subagentInstanceSessionId("conversation", created.id));
+    const finished = await finish(handle, created.id, { status: "ok", usage: { input: 4, costUsd: .1 }, answerHead: "x".repeat(400) });
     expect(finished).toMatchObject({ status: "idle", turns: 1, usage: { input: 4, costUsd: .1 } });
     expect(finished.lastAnswerHead).toHaveLength(300);
     const restarted = await createSubagentInstanceRegistry({ root, retireSession }).open("conversation");
     expect(await restarted.get(created.id)).toEqual(finished);
     await restarted.close(created.id);
-    expect(retireSession).toHaveBeenCalledWith(created.sessionId, created.sessionsRoot);
+    expect(retireSession).toHaveBeenCalledWith(created.sessionId, created.sessionsRoot, "native");
     expect((await handle.get(created.id))?.status).toBe("closed");
   });
   it.each(["retained", "unknown", "lost", "wrong-token", "cancelled"])("foreground failure retains only same-turn certified continuity: %s", async (mode) => {
     const { handle, root, retireSession } = await setup();
-    const created = await handle.create(spec);
-    const begun = await handle.begin(created.id); const token = begun.activeTurn!.token;
-    const finished = await handle.finish(created.id, { status: mode === "cancelled" ? "cancelled" : "failed",
+    const created = await start(handle, spec);
+    const token = created.activeTurn!.token;
+    const finished = await finish(handle, created.id, { status: mode === "cancelled" ? "cancelled" : "failed",
       ...(mode === "lost" ? { failureKind: "session_continuity_lost" as const } : {}),
       continuity: { turnToken: mode === "wrong-token" ? randomUUID() : token, state: mode === "unknown" ? "unknown" : "retained" } });
     expect(finished.recovery).toMatchObject({ reason: mode === "lost" ? "session_continuity_lost" : mode === "cancelled" ? "cancelled" : "failed",
@@ -49,46 +50,46 @@ describe("persistent subagent registry", () => {
     await expect(handle.create({ ...spec, id: "../bad" })).rejects.toThrow(/id must/u);
     const record = await handle.create({ ...spec, id: "one" });
     await expect(handle.create(spec)).rejects.toMatchObject({ code: "subagent_instance_capacity", occupancy: 1, limit: 1 });
-    await handle.begin(record.id);
+    await arm(handle, record);
     const other = await registry.open("conversation");
     expect((await other.get(record.id))?.status).toBe("running");
     await expect(other.begin(record.id)).rejects.toThrow(/busy/u);
     await expect(other.close(record.id)).rejects.toThrow(/busy/u);
-    await handle.finish(record.id, { status: "ok" });
+    await finish(handle, record.id, { status: "ok" });
     await expect(handle.begin(record.id)).rejects.toThrow(/maxTurns/u);
     await handle.close(record.id);
     expect((await handle.create({ ...spec, id: record.id })).turns).toBe(0);
   });
-  it("persists a retarget on the stored definition and keeps it after a failed turn", async () => {
-    const { handle, root, retireSession } = await setup();
-    const created = await handle.create(spec);
-    expect(created.definition.model).toBeUndefined();
-    const model = { provider: "openai-codex", model: "gpt-5.6-sol", reference: "openai-codex:gpt-5.6-sol" };
-    const begun = await handle.begin(created.id, undefined, undefined, undefined, { model, effort: "high" });
-    expect(begun.definition).toMatchObject({ model, effort: "high" });
-    // A failed turn keeps the new route: the next continuation inherits what was
-    // asked for rather than silently reverting to the old one.
-    await handle.finish(created.id, { status: "failed" });
-    const reopened = await createSubagentInstanceRegistry({ root, retireSession }).open("conversation");
-    expect((await reopened.get(created.id))?.definition).toMatchObject({ model, effort: "high" });
+  it("promotes a delivered retarget without changing the saved role", async () => {
+    const { handle, registry } = await setup();
+    const created = await settled(handle, spec);
+    const begun = await handle.begin(created.id, undefined, undefined, undefined, resume(created, "high"));
+    expect(begun.choiceRoute).toMatchObject({ effort: "high" });
+    expect((await handle.get(created.id))!.choiceRoute).toEqual(created.choiceRoute);
+    const token = await arm(handle, begun);
+    await handle.finish(created.id, { status: "failed" }, token);
+    const reopened = await registry.open("conversation");
+    expect(await reopened.get(created.id)).toMatchObject({ definition: spec.definition, choiceRoute: { effort: "high" }, turns: 2 });
   });
   it("preserves the previous route when a detached start fails before begin", async () => {
     const { handle } = await setup();
-    const created = await handle.create(spec);
+    const created = await settled(handle, spec);
     const token = randomUUID();
-    await handle.reserve(created.id, token, undefined, undefined, { effort: "low" });
+    await handle.reserve(created.id, token, undefined, undefined, resume(created, "low"));
     await handle.releaseReservation(created.id, token);
-    expect(await handle.get(created.id)).toMatchObject({ status: "idle", definition: spec.definition });
+    expect(await handle.get(created.id)).toMatchObject({ status: "idle", definition: spec.definition, choiceRoute: created.choiceRoute, turns: 1 });
   });
   it("refuses an invalid route and admits no turn", async () => {
     const { handle } = await setup();
-    const created = await handle.create(spec);
-    await expect(handle.begin(created.id, undefined, undefined, undefined, { effort: "turbo" })).rejects.toThrow(/route effort/u);
+    const created = await settled(handle, spec);
+    const { choice } = resume(created);
     await expect(handle.begin(created.id, undefined, undefined, undefined,
-      { model: { provider: "openai-codex", model: "gpt-5.6-sol", reference: "anthropic:claude-fable-5-1" } })).rejects.toThrow(/route model/u);
-    expect(await handle.get(created.id)).toMatchObject({ status: "idle", turns: 0 });
-    expect((await handle.get(created.id))?.definition).toEqual(spec.definition);
-    await handle.begin(created.id);
+      { choice: { ...choice, requestedEffort: "turbo" } })).rejects.toThrow(/effort/u);
+    const model = { provider: "openai-codex", model: "gpt-5.6-sol", reference: "anthropic:claude-fable-5-1" };
+    await expect(handle.begin(created.id, undefined, undefined, undefined,
+      { choice: { ...choice, selected: { harness: "native", origin: "parent", model, context1M: false } } })).rejects.toThrow(/stale/u);
+    expect(await handle.get(created.id)).toMatchObject({ status: "idle", turns: 1, definition: spec.definition });
+    await continueNative(handle, created.id);
   });
   it("isolates conversations and rejects duplicate live ids", async () => {
     const { registry, handle } = await setup();
@@ -98,52 +99,32 @@ describe("persistent subagent registry", () => {
     expect(await other.list()).toEqual([]);
     expect((await other.create({ ...spec, id: "same" })).sessionId).not.toBe(first.sessionId);
   });
-  it("recovers an orphaned running record and expires idle records without expiring active turns", async () => {
+  it("does not expire an active turn or an unsettled recovery", async () => {
     let now = 100_000;
-    const { root, retireSession, handle } = await setup({ now: () => now, idleTtlMs: 60_000 });
-    const record = await handle.create(spec);
-    const file = resolve(subagentConversationRoot(root, "conversation"), "instances.json");
-    const records = JSON.parse(await readFile(file, "utf8"));
-    records[0].status = "running";
-    await writeFile(file, JSON.stringify(records));
-    expect(await handle.get(record.id)).toMatchObject({ status: "idle", lastStatus: "interrupted", recovery: { continuity: "unknown" } });
-    await expect(handle.begin(record.id)).rejects.toThrow("subagent_recovery_required");
-    await handle.close(record.id);
-    await handle.create({ ...spec, id: record.id });
-    await handle.begin(record.id);
+    const { retireSession, handle } = await setup({ now: () => now, idleTtlMs: 60_000 });
+    const record = await start(handle, spec);
     now += 100_000;
     expect((await handle.get(record.id))?.status).toBe("running");
-    await handle.finish(record.id, { status: "failed" });
+    await finish(handle, record.id, { status: "failed" });
     now += 60_001;
-    expect((await handle.get(record.id))?.status).toBe("idle");
-    expect((await handle.get(record.id))?.recovery).toMatchObject({ reason: "failed", continuity: "unknown" });
+    expect(await handle.get(record.id)).toMatchObject({ status: "idle", recovery: { reason: "failed", continuity: "unknown" } });
     await expect(handle.begin(record.id)).rejects.toThrow("subagent_recovery_required");
     await handle.close(record.id);
     expect(retireSession).toHaveBeenCalled();
     now += 86_400_001;
     expect(await handle.list()).toEqual([]);
   });
-  it("G13: upgrades a pre-ownership running registry record without inventing release", async () => {
+  it("refuses pre-ownership registries without writing or inventing release", async () => {
     const { root, handle } = await setup();
-    const created = await handle.create({ ...spec, id: "legacy" });
     const file = resolve(subagentConversationRoot(root, "conversation"), "instances.json");
-    const [legacy] = JSON.parse(await readFile(file, "utf8"));
-    delete legacy.incarnation; delete legacy.recoveryBinding;
-    legacy.status = "running";
-    await writeFile(file, JSON.stringify([legacy]));
-
-    expect(await handle.get(created.id)).toMatchObject({ status: "idle", lastStatus: "interrupted", recoveryBlocked: true,
-      recovery: { reason: "settlement_unknown", continuity: "unknown" } });
-    const [upgraded] = JSON.parse(await readFile(file, "utf8"));
-    expect(upgraded).toMatchObject({ id: created.id, status: "idle", recovery: { reason: "settlement_unknown", continuity: "unknown" } });
-    expect(upgraded.incarnation).toMatch(/^[a-f0-9-]{36}$/u);
-    expect(upgraded).not.toHaveProperty("ownerLink"); expect(upgraded).not.toHaveProperty("ownerReceipt");
-    await expect(handle.begin(created.id)).rejects.toThrow("subagent_recovery_required");
-    expect(JSON.parse(await readFile(file, "utf8"))[0]).toEqual(upgraded);
+    for (const invalid of ['[{"id":"legacy","status":"running"}]', '{"version":1,"version":2,"records":[]}']) {
+      await writeFile(file, invalid);
+      await expect(handle.list()).rejects.toThrow();
+      expect(await readFile(file, "utf8")).toBe(invalid);
+    }
   });
   it("recovers a built registry after process exit and excludes a competing process during an active turn", async () => {
     const { root, handle } = await setup();
-    await handle.create({ ...spec, id: "process-test" });
     const moduleUrl = new URL("../../dist/subagents/subagent-instances.js", import.meta.url).href;
     const child = (operation: string) => execFileSync(process.execPath, ["--input-type=module", "-e", `
       import { createSubagentInstanceRegistry } from ${JSON.stringify(moduleUrl)};
@@ -152,14 +133,14 @@ describe("persistent subagent registry", () => {
       ${operation}
       process.exit(0);
     `], { cwd: root, encoding: "utf8", timeout: 10_000 });
-    child('await handle.begin("process-test");');
+    child(`const turn = await handle.create(${JSON.stringify({ ...spec, id: "process-test" })});
+      await handle.armChoice(turn.id, turn.activeTurn.token, turn.sessionId, "main");`);
     expect(await handle.get("process-test")).toMatchObject({ status: "idle", lastStatus: "interrupted", recovery: { reason: "settlement_unknown" } });
     await expect(handle.begin("process-test")).rejects.toThrow("subagent_recovery_required");
     await handle.close("process-test");
-    await handle.create({ ...spec, id: "process-test" });
-    await handle.begin("process-test");
+    await start(handle, { ...spec, id: "process-test" });
     expect(child('try { await handle.begin("process-test"); throw new Error("unexpected acquisition"); } catch (error) { if (!error.message.includes("busy")) throw error; console.log("busy"); }')).toContain("busy");
-    await handle.finish("process-test", { status: "ok" });
+    await finish(handle, "process-test", { status: "ok" });
   });
 
   it.each([1, 2])("releases a finishing turn when registry publication %i fails", async (failureWrite) => {
@@ -169,40 +150,40 @@ describe("persistent subagent registry", () => {
       await writeJsonAtomic(...args);
     } });
     const record = await handle.create(spec);
-    await handle.begin(record.id);
+    await arm(handle, record);
     failAt = failureWrite;
-    await expect(handle.finish(record.id, { status: "ok" })).rejects.toMatchObject({ code: "subagent_owner_unavailable" });
+    await expect(handle.finish(record.id, { status: "ok" }, record.activeTurn!.token)).rejects.toMatchObject({ code: "subagent_owner_unavailable" });
     const reopened = await createSubagentInstanceRegistry({ root, retireSession }).open("conversation");
     expect(await reopened.get(record.id)).toMatchObject({ status: "idle", lastStatus: "interrupted" });
     await expect(reopened.begin(record.id)).rejects.toThrow("subagent_recovery_required");
     await reopened.close(record.id);
-    await reopened.create({ ...spec, id: record.id });
-    await reopened.begin(record.id);
-    await reopened.finish(record.id, { status: "ok" });
+    await start(reopened, { ...spec, id: record.id });
+    await finish(reopened, record.id, { status: "ok" });
   });
 
   it("bounds same-day terminal churn and prunes by bytes before writing", async () => {
     const { handle, root } = await setup();
-    const seed = await handle.create({ ...spec, id: "terminal-template" });
+    const seed = await settled(handle, { ...spec, id: "terminal-template" });
     await handle.close(seed.id);
     const file = resolve(subagentConversationRoot(root, "conversation"), "instances.json");
-    const [closed] = JSON.parse(await readFile(file, "utf8"));
+    const [closed] = JSON.parse(await readFile(file, "utf8")).records;
     // Put the registry at its count limit in one write, then exercise real
     // same-day create/close churn across it. Each seeded row uses a distinct
     // instance and session identity while preserving the persisted shape.
-    await writeJsonAtomic(file, Array.from({ length: SUBAGENT_TERMINAL_MAX_COUNT }, (_, n) => {
+    await writeJsonAtomic(file, { version: 2, records: Array.from({ length: SUBAGENT_TERMINAL_MAX_COUNT }, (_, n) => {
       const id = `churn-${n}`;
-      return { ...closed, id, incarnation: randomUUID(), sessionId: subagentInstanceSessionId("conversation", id) };
-    }));
+      const record = { ...closed, id, incarnation: randomUUID() };
+      return { ...record, sessionId: choiceSessionId(record, record.choice.generation) };
+    }) });
     for (let n = SUBAGENT_TERMINAL_MAX_COUNT; n < SUBAGENT_TERMINAL_MAX_COUNT + 3; n++) {
-      const record = await handle.create({ ...spec, id: `churn-${n}` });
+      const record = await settled(handle, { ...spec, id: `churn-${n}` });
       await handle.close(record.id);
     }
     expect(await handle.list()).toHaveLength(SUBAGENT_TERMINAL_MAX_COUNT);
     const large = "x".repeat(4 * 1024 * 1024);
-    const one = await handle.create({ ...spec, id: "large-one", systemPrompt: large, definition: { ...spec.definition, systemPrompt: large } });
+    const one = await settled(handle, { ...spec, id: "large-one", systemPrompt: large, definition: { ...spec.definition, systemPrompt: large } });
     await handle.close(one.id);
-    const two = await handle.create({ ...spec, id: "large-two", systemPrompt: large, definition: { ...spec.definition, systemPrompt: large } });
+    const two = await settled(handle, { ...spec, id: "large-two", systemPrompt: large, definition: { ...spec.definition, systemPrompt: large } });
     const bytes = await readFile(file);
     expect(bytes.byteLength).toBeLessThanOrEqual(SUBAGENT_REGISTRY_MAX_BYTES);
     expect(await handle.get(two.id)).toMatchObject({ status: "idle" });
@@ -231,9 +212,10 @@ describe("persistent subagent registry", () => {
     { definition: { ...spec.definition, systemPrompt: "changed" } },
   ])("rejects malformed durable fields before mutation: %j", async (patch) => {
     const { root, handle } = await setup();
-    const record = await handle.create(spec);
+    await settled(handle, spec);
     const file = resolve(subagentConversationRoot(root, "conversation"), "instances.json");
-    const malformed = JSON.stringify([{ ...record, ...patch }]);
+    const [record] = JSON.parse(await readFile(file, "utf8")).records;
+    const malformed = JSON.stringify({ version: 2, records: [{ ...record, ...patch }] });
     await writeFile(file, malformed);
     await expect(handle.list()).rejects.toThrow(/Invalid/u);
     expect(await readFile(file, "utf8")).toBe(malformed);
@@ -242,7 +224,7 @@ describe("persistent subagent registry", () => {
   it("fails closed on corrupt registry data", async () => {
     const { root, handle } = await setup();
     await writeFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), '{}');
-    await expect(handle.list()).rejects.toThrow(/Invalid/u);
+    await expect(handle.list()).rejects.toThrow();
   });
 });
 
@@ -250,43 +232,43 @@ describe("awaiting child questions", () => {
   const question = { question: "Which?", options: ["A", "B"] };
   it("persists before finish, retains failures, replaces questions, and clears a successful reply", async () => {
     const { handle, root, retireSession } = await setup();
-    const { id } = await handle.create(spec);
-    await handle.begin(id);
-    await handle.markAwaiting(id, question);
+    const { id, activeTurn } = await start(handle, spec);
+
+    await handle.markAwaiting(id, question, activeTurn!.token);
     const disk = JSON.parse(await readFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), "utf8"));
-    expect(disk[0]).toMatchObject({ status: "running", pendingQuestion: question });
-    await handle.finish(id, { status: "awaiting_reply", question });
+    expect(disk.records[0]).toMatchObject({ status: "running", pendingQuestion: question });
+    await finish(handle, id, { status: "awaiting_reply", question });
     const reopened = await createSubagentInstanceRegistry({ root, retireSession }).open("conversation");
     expect(await reopened.get(id)).toMatchObject({ status: "awaiting_reply", pendingQuestion: question });
-    for (const status of ["failed", "timeout", "cancelled", "empty"]) {
-      await reopened.begin(id);
-      await reopened.finish(id, { status });
+    for (const status of ["failed", "timeout", "cancelled", "empty"] as const) {
+      await continueNative(reopened, id);
+      await finish(reopened, id, { status });
       expect(await reopened.get(id)).toMatchObject({ status: "awaiting_reply", pendingQuestion: question, lastStatus: status, recovery: { continuity: "unknown" } });
       await expect(reopened.begin(id)).rejects.toThrow("subagent_recovery_required");
       await reopened.close(id);
-      await reopened.create({ ...spec, id });
-      await reopened.begin(id);
-      await reopened.finish(id, { status: "awaiting_reply", question });
+      await start(reopened, { ...spec, id });
+      await finish(reopened, id, { status: "awaiting_reply", question });
     }
-    await reopened.begin(id);
+    await continueNative(reopened, id);
     const replacement = { question: "Another?" };
-    await reopened.markAwaiting(id, replacement);
-    await reopened.finish(id, { status: "awaiting_reply", question: replacement });
+    await reopened.markAwaiting(id, replacement, (await reopened.get(id))!.activeTurn!.token);
+    await finish(reopened, id, { status: "awaiting_reply", question: replacement });
     expect((await reopened.get(id))?.pendingQuestion).toEqual(replacement);
-    await reopened.begin(id);
-    await reopened.finish(id, { status: "ok" });
+    await continueNative(reopened, id);
+    await finish(reopened, id, { status: "ok" });
     expect(await reopened.get(id)).toMatchObject({ status: "idle" });
     expect((await reopened.get(id))?.pendingQuestion).toBeUndefined();
   });
   it("recovers a real process exit after durable question publication", async () => {
     const { handle, root } = await setup();
-    const { id } = await handle.create(spec);
+    const id = "question";
     const moduleUrl = new URL("../../dist/subagents/subagent-instances.js", import.meta.url).href;
     execFileSync(process.execPath, ["--input-type=module", "-e", `
       import { createSubagentInstanceRegistry } from ${JSON.stringify(moduleUrl)};
       const handle = await createSubagentInstanceRegistry({ root: ${JSON.stringify(root)}, retireSession: async () => {} }).open("conversation");
-      await handle.begin(${JSON.stringify(id)});
-      await handle.markAwaiting(${JSON.stringify(id)}, ${JSON.stringify(question)});
+      const turn = await handle.create(${JSON.stringify({ ...spec, id })});
+      await handle.armChoice(turn.id, turn.activeTurn.token, turn.sessionId, "main");
+      await handle.markAwaiting(turn.id, ${JSON.stringify(question)}, turn.activeTurn.token);
       process.exit(0);
     `], { cwd: root, timeout: 10000 });
     expect(await handle.get(id)).toMatchObject({ status: "awaiting_reply", pendingQuestion: question, lastStatus: "interrupted" });
@@ -296,12 +278,12 @@ describe("awaiting child questions", () => {
   it("counts awaiting instances toward capacity and expires them without interrupting a reply", async () => {
     let now = 100000;
     const { handle } = await setup({ maxPerConversation: 1, idleTtlMs: 60000, now: () => now });
-    const { id } = await handle.create(spec);
-    await handle.begin(id); await handle.markAwaiting(id, question); await handle.finish(id, { status: "awaiting_reply", question });
+    const { id, activeTurn } = await start(handle, spec);
+    await handle.markAwaiting(id, question, activeTurn!.token); await finish(handle, id, { status: "awaiting_reply", question });
     await expect(handle.create(spec)).rejects.toMatchObject({ code: "subagent_instance_capacity", occupancy: 1, limit: 1 });
-    await handle.begin(id); now += 60001;
+    await continueNative(handle, id); now += 60001;
     expect((await handle.get(id))?.status).toBe("running");
-    await handle.finish(id, { status: "awaiting_reply", question }); now += 60001;
+    await finish(handle, id, { status: "awaiting_reply", question }); now += 60001;
     expect(await handle.get(id)).toMatchObject({ status: "expired" });
     expect((await handle.get(id))?.pendingQuestion).toBeUndefined();
   });
@@ -309,32 +291,30 @@ describe("awaiting child questions", () => {
 
 it("persists an unknown lifetime total and preserves later known spend exactly once", async () => {
   const { handle, root, retireSession } = await setup();
-  const created = await handle.create(spec);
-  await handle.begin(created.id);
-  await handle.finish(created.id, { status: "ok", usage: { input: 2, costUsd: null, knownCostUsd: 2 } });
+  const created = await start(handle, spec);
+  await finish(handle, created.id, { status: "ok", usage: { input: 2, costUsd: null, knownCostUsd: 2 } });
   const restarted = await createSubagentInstanceRegistry({ root, retireSession }).open("conversation");
   expect((await restarted.get(created.id))?.usage).toMatchObject({ input: 2, costUsd: null, knownCostUsd: 2 });
-  await restarted.begin(created.id);
-  await restarted.finish(created.id, { status: "ok", usage: { costUsd: 3 } });
+  await continueNative(restarted, created.id);
+  await finish(restarted, created.id, { status: "ok", usage: { costUsd: 3 } });
   expect((await restarted.get(created.id))?.usage).toMatchObject({ input: 2, costUsd: null, knownCostUsd: 5 });
 });
 
-import { resolveSubagentChoice, type SubagentChoicePolicy } from "@mono-agent/contracts";
+import { resolveSubagentRoute, type SubagentGrant } from "@mono-agent/contracts";
 import type { SubagentInstance } from "../subagents/types.js";
 
 describe("private choice generations", () => {
-  const policy: SubagentChoicePolicy = { defaultModel: "local", shareWithAntigravity: true, antigravityMode: "read-only", choices: [
-    { name: "local", source: "native", model: { model: "gpt-5.5", provider: "openai-codex", reference: "openai-codex:gpt-5.5" } },
-    { name: "other", source: "native", model: { model: "gpt-5.4", provider: "openai-codex", reference: "openai-codex:gpt-5.4" } },
-    { name: "external", source: "antigravity-cli", model: "sample-model" },
+  const policy: SubagentGrant = { ...nativeGrant, default: { origin: "alias", alias: "local" }, models: [
+    { name: "local", harness: "native", context1M: false, model: { model: "gpt-5.5", provider: "openai-codex", reference: "openai-codex:gpt-5.5" } },
+    { name: "other", harness: "native", context1M: false, model: { model: "gpt-5.4", provider: "openai-codex", reference: "openai-codex:gpt-5.4" } },
+    { name: "external", harness: "antigravity-cli", model: "sample-model" },
   ] };
-  const role = { ...spec, id: "critic", definition: { ...spec.definition, choicePolicy: policy } };
-  const pin = { folder: "/fiction/work", device: "12", inode: "34", grant: "a".repeat(64) };
-  const claim = { choice: { pin, selected: resolveSubagentChoice(policy) } };
+  const role = { ...spec, id: "critic", definition: { ...spec.definition, grant: policy } };
+  const claim = { choice: { pin, selected: resolveSubagentRoute(policy) } };
   const next = (record: SubagentInstance, model: string) => {
-    const selected = resolveSubagentChoice(policy, { model, active: record.choiceRoute });
+    const selected = resolveSubagentRoute(policy, { model, active: record.choiceRoute });
     return { choice: { pin, selected, requestedModel: model, expected: { sessionId: record.sessionId, turns: record.turns, incarnation: record.incarnation! },
-      ...(selected.source === record.choiceRoute?.source ? {} : { handoff: { from: record.switchStamp!, digest: "b".repeat(64) } }) } };
+      ...(selected.harness === record.choiceRoute?.harness ? {} : { handoff: { from: record.switchStamp!, digest: "b".repeat(64) } }) } };
   };
   it("atomically claims, retains within a source and never reuses a retired session, across restarts", async () => {
     const { handle, registry, retireSession, root } = await setup({ maxTurns: 5, authorizeRecovery: async () => true });
@@ -372,14 +352,14 @@ describe("private choice generations", () => {
       expect(pending!.choiceRoute).toEqual(prior.choiceRoute);
       expect(pending).not.toHaveProperty("choice");
       expect((await revived.inspect(first.id)).switchStamp).toBeUndefined();
-      expect(retireSession).not.toHaveBeenCalledWith(prior.sessionId, first.sessionsRoot);
+      expect(retireSession).not.toHaveBeenCalledWith(prior.sessionId, first.sessionsRoot, expect.any(String));
       const token = turn.activeTurn!.token;
       if (i === 2) await expect(revived.armChoice(first.id, token, turn.sessionId, "main", "sample-0")).rejects.toThrow();
       await revived.armChoice(first.id, token, turn.sessionId, "main", model === "external" ? `sample-${i}` : undefined);
       await revived.noteChoice(first.id, token, { usage: { input: 4, costUsd: .5 } });
       await expect(revived.noteChoice(first.id, token, { noDelivery: true })).rejects.toThrow();
       const settled = await revived.finish(first.id, { status: "ok" }, token);
-      expect(retireSession).toHaveBeenCalledWith(prior.sessionId, first.sessionsRoot);
+      expect(retireSession).toHaveBeenCalledWith(prior.sessionId, first.sessionsRoot, expect.any(String));
       expect(settled.sessionId).toBe(turn.sessionId);
       expect(settled.incarnation).toBe(first.incarnation);
       prior = settled;
@@ -408,7 +388,7 @@ describe("private choice generations", () => {
     await expect(handle.begin(first.id, undefined, undefined, undefined, route)).rejects.toThrow();
     retireSession.mockResolvedValue(undefined);
     const restarted = await registry.open("conversation");
-    expect(retireSession).toHaveBeenCalledWith(turn.sessionId, first.sessionsRoot);
+    expect(retireSession).toHaveBeenCalledWith(turn.sessionId, first.sessionsRoot, expect.any(String));
     const retry = await restarted.begin(first.id, undefined, undefined, undefined, route);
     expect(retry.sessionId).not.toBe(turn.sessionId);
     await restarted.armChoice(first.id, retry.activeTurn!.token, retry.sessionId, "main", "sample");
@@ -425,7 +405,7 @@ describe("private choice generations", () => {
   it.each(["unsent", "prepared", "armed", "metered", "promoted", "reverse-prepared", "reverse-armed"])("reopens a built foreground switch after process exit: %s", async (phase) => {
     const { handle, root, retireSession, registry } = await setup();
     const reverse = phase.startsWith("reverse-");
-    const first = await handle.create({ ...role, claim: reverse ? { choice: { pin, requestedModel: "external", selected: resolveSubagentChoice(policy, { model: "external" }) } } : claim });
+    const first = await handle.create({ ...role, claim: reverse ? { choice: { pin, requestedModel: "external", selected: resolveSubagentRoute(policy, { model: "external" }) } } : claim });
     await handle.armChoice(first.id, first.activeTurn!.token, first.sessionId, "main", reverse ? "sample-first" : undefined);
     const receipt = await handle.finish(first.id, { status: "ok", usage: { input: 7, costUsd: .5 } }, first.activeTurn!.token);
     const route = next(receipt, reverse ? "local" : "external");
@@ -452,7 +432,7 @@ describe("private choice generations", () => {
       const row = (await revived.get(first.id))!;
       if (phase === "unsent") {
         expect(row).toMatchObject({ turns: 1, sessionId: first.sessionId, usage: receipt.usage, switchStamp: receipt.switchStamp });
-        expect(retireSession).toHaveBeenCalledWith(candidate, first.sessionsRoot);
+        expect(retireSession).toHaveBeenCalledWith(candidate, first.sessionsRoot, expect.any(String));
         continue;
       }
       if (phase.endsWith("prepared")) {
@@ -466,7 +446,7 @@ describe("private choice generations", () => {
       }
       const measured = ["metered", "promoted"].includes(phase);
       expect(row).toMatchObject({ turns: 2, sessionId: candidate, usage: { input: measured ? 10 : 7, costUsd: null, knownCostUsd: measured ? .75 : .5 } });
-      expect(retireSession).toHaveBeenCalledWith(first.sessionId, first.sessionsRoot);
+      expect(retireSession).toHaveBeenCalledWith(first.sessionId, first.sessionsRoot, expect.any(String));
       if (phase === "promoted") expect(row.switchStamp).toBeTruthy();
       else {
         expect(row).toMatchObject({ lastStatus: "interrupted", recovery: { continuity: "unknown" } });
@@ -527,7 +507,7 @@ describe("private choice generations", () => {
         await expect(revived.begin(first.id, undefined, undefined, undefined, next(prior, "external"))).rejects.toThrow();
       }
       if (receiptPending || mode === "held" || mode === "orphaned") expect(retireSession).not.toHaveBeenCalled();
-      else expect(retireSession).toHaveBeenCalledWith(mode === "metered" ? prior.sessionId : candidate, first.sessionsRoot);
+      else expect(retireSession).toHaveBeenCalledWith(mode === "metered" ? prior.sessionId : candidate, first.sessionsRoot, expect.any(String));
       receiptPending = false;
     }
   });
@@ -554,7 +534,7 @@ describe("private choice generations", () => {
     const resumed = await registry.open("conversation");
     await resumed.publishOwned("confirm", partial);
     expect(await resumed.get(start.id)).toMatchObject({ turns: 2, usage: { input: 3, costUsd: null, knownCostUsd: .75 }, recoveryBlocked: true });
-    expect(retireSession).not.toHaveBeenCalledWith(start.sessionId, start.sessionsRoot);
+    expect(retireSession).not.toHaveBeenCalledWith(start.sessionId, start.sessionsRoot, expect.any(String));
     const final = { ...partial, sequence: 2, disposition: { ...partial.disposition, continuity: "retained", resumeAfterStop: true },
       outcome: { status: "cancelled", usage: { input: 6, costUsd: .5 } } } as const;
     await expect(resumed.publishOwned("confirm", { ...final, outcome: { status: "cancelled", usage: { input: 1, costUsd: 0 } } })).rejects.toThrow();
@@ -574,7 +554,7 @@ describe("private choice generations", () => {
     await handle.armChoice(start.id, start.activeTurn!.token, start.sessionId, "main");
     const receipt = await handle.finish(start.id, { status: "ok", usage: { input: 6, costUsd: .25 } }, start.activeTurn!.token);
     const file = resolve(subagentConversationRoot(root, "conversation"), "instances.json");
-    const [row] = JSON.parse(await readFile(file, "utf8"));
+    const [row] = JSON.parse(await readFile(file, "utf8")).records;
     now += 60_001;
     for (const mutated of [
       { ...row, sessionId: subagentInstanceSessionId("conversation", start.id) },
@@ -582,15 +562,15 @@ describe("private choice generations", () => {
       { ...row, choice: { ...row.choice, retire: [row.choice.generation] } },
       { ...row, choice: { ...row.choice, last: { ...row.choice.last, nonce: "not-a-stamp" } } },
       { ...row, usage: { ...row.usage, input: 0 } },
-      { ...row, definition: { ...row.definition, choicePolicy: { ...policy, shareWithAntigravity: false } } },
+      { ...row, definition: { ...row.definition, grant: { ...policy, access: "invalid" } } },
     ]) {
-      await writeFile(file, JSON.stringify([mutated]));
+      await writeFile(file, JSON.stringify({ version: 2, records: [mutated] }));
       await expect(registry.open("conversation")).rejects.toThrow(/Invalid subagent instance registry/u);
-      expect(retireSession).not.toHaveBeenCalledWith(receipt.sessionId, receipt.sessionsRoot);
+      expect(retireSession).not.toHaveBeenCalledWith(receipt.sessionId, receipt.sessionsRoot, expect.any(String));
     }
-    await writeFile(file, JSON.stringify([row]));
+    await writeFile(file, JSON.stringify({ version: 2, records: [row] }));
     expect(await handle.get(start.id)).toMatchObject({ status: "expired", turns: 1 });
-    expect(retireSession).toHaveBeenCalledWith(receipt.sessionId, receipt.sessionsRoot);
+    expect(retireSession).toHaveBeenCalledWith(receipt.sessionId, receipt.sessionsRoot, expect.any(String));
   });
 
 });

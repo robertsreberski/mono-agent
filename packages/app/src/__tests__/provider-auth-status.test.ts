@@ -78,8 +78,11 @@ describe("provider auth status", () => {
       },
       subagents: {
         enabled: true,
-        models: ["anthropic:claude-sonnet-4-5"],
-        definitions: [{ name: "reviewer", description: "Checks work", prompt: "Review", model: "github-copilot:gpt-5" }],
+        models: [
+          { name: "sonnet", harness: "native", model: "anthropic:claude-sonnet-4-5" },
+          { name: "private", harness: "native", visibility: "explicit", model: "github-copilot:gpt-5" },
+        ],
+        definitions: { version: 2, profiles: [{ name: "reviewer", description: "Checks work", prompt: "Review", models: ["private"], default: "private" }] },
       },
     } });
     const input = { cwd: dir, configPath: join(dir, "config.json"), env: { FIXTURE_LOCAL_KEY: "fixture-local-key" } };

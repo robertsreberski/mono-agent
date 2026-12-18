@@ -79,13 +79,13 @@ it("warns for stale inline prompts and unreadable subagent prompt files", async 
   const promptPath = join(root, "prompt-directory");
   await mkdir(promptPath);
   const config = resolveJsonMonoAgentConfig({ cwd: root, json: { runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" },
-    subagents: { definitions: [
+    subagents: { definitions: { version: 2, profiles: [
       { name: "inline-helper", description: "Fictional helper.", prompt: "First line.\nUse RunHistory for a past run." },
       { name: "file-helper", description: "Another fictional helper.", promptPath },
-    ] },
+    ] } },
   } });
   expect(await contextSection(config, root)).toMatchObject({ status: "waiting", details: expect.arrayContaining([
-    expect.stringContaining("Warning: subagents.definitions[0].prompt:2: removed history tool RunHistory"),
+    expect.stringContaining("Warning: subagents.definitions.profiles[0].prompt:2: removed history tool RunHistory"),
     expect.stringContaining(`Warning: Could not check ${promptPath} for retired history tools`),
   ]) });
 });

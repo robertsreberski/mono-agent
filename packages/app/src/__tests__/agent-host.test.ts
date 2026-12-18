@@ -1,4 +1,6 @@
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { accessFor, nativeGrant } from "./fixtures/native-child.js";
+import { createAgentTool } from "../../../turn/dist/tools/delegation/agent-tool.js";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +18,7 @@ import type { MemoryStore } from "@mono-agent/contracts";
 import { createBujoMemoryStore, POSSIBLY_RELEVANT_HEADING } from "@mono-agent/memory/bujo";
 import type { EmbeddingProvider } from "@mono-agent/memory/search";
 import type { JournalBrowseSnapshot } from "@mono-agent/memory/store";
-import type { RuntimeRunOptions, RuntimeResult } from "@mono-agent/turn/host/types";
+import type { RuntimeRunOptions, RuntimeResult, RuntimeSubagentsOptions } from "@mono-agent/turn/host/types";
 import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
 import type { SandboxEngine } from "@mono-agent/turn/host/types";
 import {
@@ -1613,7 +1615,7 @@ describe("agent host composition helpers", () => {
     // two keys were not inherited, every child search silently fell back to the
     // keyless backend and rate-limited itself into a cooldown while the parent
     // kept working — so this asserts the child, not just the parent turn.
-    const dir = await tempDir();
+    const dir = await realpath(await tempDir());
     const identityPath = join(dir, "IDENTITY.md");
     const artifactDir = join(dir, "artifacts");
     await writeFile(identityPath, "You are Mono.", "utf8");
@@ -1632,7 +1634,7 @@ describe("agent host composition helpers", () => {
             fetch: { render: "auto", browserCommand: "/opt/homebrew/bin/agent-browser" },
           },
         },
-        subagents: { enabled: true },
+        subagents: { enabled: true, denyTools: [], models: [], profiles: [] },
       },
       runtime: fake.runtime,
     });
@@ -1643,20 +1645,10 @@ describe("agent host composition helpers", () => {
       abortSignal: new AbortController().signal,
     });
 
-    const subagentRun = (fake.calls[0]?.options as unknown as {
-      subagents?: { run?: (request: unknown) => Promise<unknown> };
-    }).subagents?.run;
-    expect(subagentRun).toBeTypeOf("function");
-
-    await subagentRun?.({
-      systemPrompt: "You are a researcher.",
-      prompt: "Find the current timetable.",
-      definition: { name: "researcher", allowedTools: ["WebSearch", "WebFetch"] },
-      maxTurns: 4,
-      depth: 0,
-      abortSignal: new AbortController().signal,
-      onEvent: () => {},
+    const agent = createAgentTool(fake.calls[0]?.options.subagents as RuntimeSubagentsOptions, {
+      cwd: dir, recoveryAccess: accessFor(dir), model: baseConfig.runtime.model,
     });
+    await agent!.execute("delegate", { prompt: "Find the current timetable." });
 
     const childCall = fake.calls[1];
     expect(childCall).toBeDefined();
@@ -2118,7 +2110,7 @@ it("retires configured override history through the cached owning runtime", asyn
   await next.dispose?.();
 });
 
-it.each(["mcp", "prompt", "memory"] as const)("releases acquired composition ownership after a %s construction failure", async (kind) => {
+it.each(["mcp", "prompt", "memory"] as const)("releases acquired composition ownership after a %s failure", async (kind) => {
   const dir = await tempDir();
   const identityPath = join(dir, "IDENTITY.md");
   await writeFile(identityPath, "Fictional composition identity.");
@@ -2126,14 +2118,24 @@ it.each(["mcp", "prompt", "memory"] as const)("releases acquired composition own
   const config: MonoAgentConfig = kind === "memory"
     ? { ...original, memory: { mode: "lite", path: join(dir, "memory"), maxBytes: 64000,
         writeMode: "disabled", llm: { provider: "ollama", model: "fixture" } } }
-    : { ...original, subagents: { enabled: true, definitions: [{ name: "fixture", description: "Fictional helper",
-        ...(kind === "prompt" ? { promptPath: join(dir, "missing-prompt.md") } : { prompt: "Fictional prompt", mcpServers: ["missing-server"] }) }] } };
+    : { ...original, subagents: { enabled: true, denyTools: [], models: [], profiles: [{ name: "fixture", description: "Fictional helper", selection: "list",
+        ...(kind === "prompt" ? { promptPath: join(dir, "missing-prompt.md"), grant: nativeGrant }
+          : { prompt: "Fictional prompt", grant: { ...nativeGrant, native: { ...nativeGrant.native!, mcpServers: ["missing-server"] } } }) }] } };
   const release = vi.fn();
   const acquire = agentRootOwnershipSpies.acquire.getMockImplementation()!;
   agentRootOwnershipSpies.acquire.mockImplementationOnce(async (root) => ({ ...await acquire(root), release }));
   const fake = createFakeRuntime(async () => ({ text: "must not run" }));
-  await expect(createConfiguredConversationHarness({ config, cwd: dir, runtime: fake.runtime }))
-    .rejects.toThrow(kind === "mcp" ? 'references MCP server "missing-server"' : kind === "prompt" ? "ENOENT" : "lexical-only");
+  if (kind === "prompt") {
+    // Missing instructions refuse the child at admission, not the parent at startup.
+    const harness = await createConfiguredConversationHarness({ config, cwd: dir, runtime: fake.runtime });
+    await harness.run({ conversationId: "missing-prompt", userMessage: "Test", abortSignal: new AbortController().signal });
+    const agent = createAgentTool(fake.calls.shift()?.options.subagents as RuntimeSubagentsOptions, { cwd: dir, recoveryAccess: accessFor(dir), model: config.runtime.model });
+    await expect(agent!.execute("missing", { name: "fixture", prompt: "Test" })).rejects.toThrow("instructions are unavailable");
+    await harness.dispose?.();
+  } else {
+    await expect(createConfiguredConversationHarness({ config, cwd: dir, runtime: fake.runtime }))
+      .rejects.toThrow(kind === "mcp" ? 'references MCP server "missing-server"' : "lexical-only");
+  }
   expect(release).toHaveBeenCalledOnce();
   expect(fake.calls).toEqual([]);
   const recovered = await createConfiguredConversationHarness({ config: original, cwd: dir, runtime: fake.runtime });

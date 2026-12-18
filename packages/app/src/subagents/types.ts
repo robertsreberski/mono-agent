@@ -1,36 +1,18 @@
-import type { SubagentChoiceAdmission, SubagentChoicePin, SubagentChoicePolicy, SubagentChoiceRoute } from "@mono-agent/contracts";
-import type { RuntimeModelReference, OwnedForegroundProcesses } from "@mono-agent/turn/host/types";
-import type { LiveInputMailbox } from "@mono-agent/conversation";
+import type { SubagentChoiceAdmission, SubagentChoicePin, SubagentRoute } from "@mono-agent/contracts";
+import type { RuntimeSubagentDefinition, RuntimeSubagentExecution } from "@mono-agent/turn/host/types";
 import type { ProcessIncarnation } from "@mono-agent/conversation/process-incarnation";
 import type { SubagentSalvage } from "./subagent-salvage.js";
 import type { SubagentVerificationTarget, SubagentVerificationDeclaration, SubagentVerificationObservation } from "./subagent-verification-observer.js";
 import type { SubagentTurnIntent, SubagentRecoveryFence, SubagentOwnerIdentity, SubagentContinuity, SubagentFailureReason } from "./subagent-registry-ownership.js";
 import type { SubagentRecoveryAcknowledgement } from "./subagent-recovery-binding.js";
-interface InstanceDefinition {
-  readonly choicePolicy?: SubagentChoicePolicy;
-  readonly name: string;
-  readonly description: string;
-  readonly systemPrompt: string;
-  readonly model?: RuntimeModelReference;
-  readonly effort?: string;
-  readonly allowedTools?: readonly string[];
-  readonly disallowedTools?: readonly string[];
-  readonly mcpServerNames?: readonly string[];
-  readonly maxTurns?: number;
-  readonly timeoutMs?: number;
-  /** Operator route through the Antigravity CLI; see `antigravity-cli.ts`. */
-  readonly antigravity?: { readonly model?: string; readonly mode: "read-only" | "accept-edits" | "auto" | "skip-permissions"; readonly rates?: RuntimeModelReference;
-    readonly choices?: readonly { readonly name: string; readonly model: string; readonly label?: string; readonly rates?: RuntimeModelReference }[] };
-}
-
 export interface SubagentQuestion { question: string; options?: string[] }
 
 export interface InstanceUsage { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd: number | null; knownCostUsd?: number }
 
 export interface SubagentInstance {
   /** Derived, never stored. Admission returns the candidate session; ordinary reads show the committed route. */
-  choiceRoute?: SubagentChoiceRoute;
-  pendingChoiceRoute?: SubagentChoiceRoute;
+  choiceRoute?: SubagentRoute;
+  pendingChoiceRoute?: SubagentRoute;
   choicePin?: SubagentChoicePin;
   choiceFresh?: boolean;
   switchStamp?: string;
@@ -38,7 +20,7 @@ export interface SubagentInstance {
   conversationId: string;
   name: string;
   systemPrompt: string;
-  definition: InstanceDefinition;
+  definition: RuntimeSubagentDefinition;
   sessionId: string;
   sessionsRoot: string;
   incarnation?: string;
@@ -75,8 +57,8 @@ export interface SubagentRecoveryFacts {
 }
 
 export interface SubagentRecoveryInspection {
-  readonly choiceRoute?: SubagentChoiceRoute;
-  readonly pendingChoiceRoute?: SubagentChoiceRoute;
+  readonly choiceRoute?: SubagentRoute;
+  readonly pendingChoiceRoute?: SubagentRoute;
   readonly turns?: number;
   readonly usage?: InstanceUsage;
   readonly lastTurnUsage?: InstanceUsage;
@@ -95,18 +77,25 @@ export interface SubagentRecoveryInspection {
   readonly ack?: string;
 }
 
-export interface InstanceSpec { claim?: { choice: SubagentChoiceAdmission; reservation?: string }; verification?: SubagentVerificationDeclaration; id?: string; name: string; systemPrompt: string; definition: InstanceDefinition }
+export interface InstanceSpec {
+  claim: { choice: SubagentChoiceAdmission; reservation?: string };
+  verification?: SubagentVerificationDeclaration;
+  id?: string;
+  name: string;
+  systemPrompt: string;
+  definition: RuntimeSubagentDefinition;
+}
 
-/** A new route for the turn being admitted, persisted on the stored definition so later continuations inherit it. */
-export interface InstanceRoute { choice?: SubagentChoiceAdmission; model?: RuntimeModelReference; effort?: string; /** Antigravity CLI instances: an approved exact model ID. */ antigravityModel?: string }
+/** Prepared, not committed until the delivery fence has been armed. */
+export interface InstanceRoute { choice: SubagentChoiceAdmission }
 
-export interface InstanceOutcome { status: string; certifiedTimeout?: true; continuity?: { turnToken: string; state: "retained" | "lost" | "unknown" }; closeAfterSuccess?: boolean; failureKind?: "session_continuity_lost"; usage?: Partial<InstanceUsage>; answerHead?: string; question?: SubagentQuestion }
+export type InstanceOutcome = import("@mono-agent/turn/host/types").RuntimeSubagentOutcome;
 
 export interface VerifiedSubagentOwner {
   readonly retained: boolean;
   readonly verification?: SubagentVerificationTarget;
   /** Derived under the registry lock for this job only. No job schema change. */
-  readonly launch?: { readonly profile: string; readonly route: SubagentChoiceRoute; readonly fresh: boolean };
+  readonly launch?: { readonly profile: string; readonly route: SubagentRoute; readonly fresh: boolean };
 }
 
 export interface InstanceRegistryHandle {
@@ -144,15 +133,7 @@ export interface ManagedSubagentAdmission {
   readonly turnToken: string;
 }
 
-export interface ManagedSubagentExecution {
-  readonly ownedForegroundProcesses: OwnedForegroundProcesses;
-  /** In-process steering mailbox for this detached turn; absent means steering is unavailable. */
-  readonly liveInput?: LiveInputMailbox;
-  started(): Promise<void>;
-  /** Attached to the actual provider promise BEFORE the reporting race. */
-  settled(outcome?: InstanceOutcome): Promise<void>;
-  report(outcome: InstanceOutcome): Promise<void>;
-}
+export type ManagedSubagentExecution = NonNullable<RuntimeSubagentExecution["managed"]>;
 
 export interface SubagentRegistryPublication {
   readonly identity: SubagentOwnerIdentity;

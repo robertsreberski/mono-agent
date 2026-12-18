@@ -46,7 +46,7 @@ export function configCandidateValidator(input: ValidateMonoAgentFolderOptions, 
     const config = await loadAppCoreConfig(candidateInput, { warnOnDuplicateConfig: false, warnOnDeprecatedConfig: false });
     const hash = createHash("sha256").update(JSON.stringify([config, triggers.evidence]));
     for (const path of [config.context.identityPath, config.context.soulPath, config.tools.mcpConfigPath,
-      ...(config.subagents?.definitions?.map((row) => row.promptPath) ?? [])]) {
+      ...(config.subagents?.profiles?.map((row) => row.promptPath) ?? [])]) {
       if (path === undefined) continue;
       hash.update(JSON.stringify(path));
       const pinned = attested?.get(path);

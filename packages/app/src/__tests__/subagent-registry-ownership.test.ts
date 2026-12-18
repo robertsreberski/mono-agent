@@ -1,3 +1,4 @@
+import { arm, nativeSpec, start } from "./fixtures/native-child.js";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -19,7 +20,7 @@ it("loads old recovery fences and restricts new timeout certificates to retained
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
-const spec = { id: "child", name: "review", systemPrompt: "Review", definition: { name: "review", description: "Review", systemPrompt: "Review" } };
+const spec = nativeSpec("review", "child");
 async function crashedLinkedTurn() {
   const root = await mkdtemp(resolve(process.cwd(), ".registry-ownership-")); roots.push(root);
   const storeRoot = resolve(root, "registered-jobs");
@@ -29,12 +30,14 @@ async function crashedLinkedTurn() {
     import { createSubagentInstanceRegistry } from ${JSON.stringify(moduleUrl)};
     const handle = await createSubagentInstanceRegistry({ root: ${JSON.stringify(root)}, retireSession: async () => {},
       ownerForReservation: (jobId) => ({ jobId, storeRoot: ${JSON.stringify(storeRoot)} }) }).open("conversation");
-    await handle.create(${JSON.stringify(spec)});
-    await handle.reserve("child", ${JSON.stringify(jobId)});
-    await handle.begin("child", ${JSON.stringify(jobId)});
+    const spec = ${JSON.stringify(spec)};
+    const token = ${JSON.stringify(jobId)};
+    await handle.create({ ...spec, claim: { ...spec.claim, reservation: token } });
+    const row = await handle.begin("child", token, undefined, undefined, spec.claim);
+    await handle.armChoice("child", token, row.sessionId, "main");
     process.exit(0);
   `], { cwd: root, timeout: 10_000 });
-  const disk = JSON.parse(await readFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), "utf8"))[0];
+  const disk = JSON.parse(await readFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), "utf8")).records[0];
   const identity: SubagentOwnerIdentity = { conversationId: "conversation", instanceId: "child", instanceIncarnation: disk.incarnation,
     turnToken: disk.activeTurn.token, jobId, storeRoot };
   return { root, identity, disk };
@@ -72,19 +75,17 @@ describe("registry ownership fences independent of process-job service availabil
     await handle.close("child");
     const recreated = await handle.create(spec);
     expect(recreated.incarnation).not.toBe(identity.instanceIncarnation);
-    await handle.begin("child");
-    await handle.finish("child", { status: "ok" });
+    await handle.finish("child", { status: "ok" }, await arm(handle, recreated));
     expect((await handle.get("child"))?.recovery).toBeUndefined();
   });
   it("requires exact orphan identity and retains unknown continuity without pre-provider rollback", async () => {
     const { root, identity, disk } = await crashedLinkedTurn();
     const model = { provider: "ollama", model: "review", reference: "ollama:review" };
-    disk.definition.model = model;
-    disk.definition.effort = "high";
+    disk.choice.pending.route = { ...disk.choice.pending.route, model, effort: "high" };
     disk.recovery = { turnToken: randomUUID(), sequence: 7, reason: "timeout", continuity: "retained", certifiedTimeout: true };
     disk.preProvider.recovery = disk.recovery;
     const question = { question: "Which scope?" }; disk.pendingQuestion = question;
-    await writeJsonAtomic(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), [disk], true);
+    await writeJsonAtomic(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), { version: 2, records: [disk] }, true);
     let returnedIdentity: SubagentOwnerIdentity = { ...identity, instanceIncarnation: randomUUID() };
     const handle = await createSubagentInstanceRegistry({ root, retireSession: async () => {}, authorizeRecovery: async () => true,
       resolveOwner: async () => ({ state: "orphaned", identity: returnedIdentity }) }).open("conversation");
@@ -92,10 +93,10 @@ describe("registry ownership fences independent of process-job service availabil
     returnedIdentity = identity;
     const recovered = await handle.get("child");
     expect(recovered).toMatchObject({ status: "awaiting_reply", pendingQuestion: question,
-      definition: { model, effort: "high" }, recovery: { turnToken: identity.turnToken, sequence: 1, reason: "settlement_unknown", continuity: "unknown" } });
+      choiceRoute: { model, effort: "high" }, recovery: { turnToken: identity.turnToken, sequence: 1, reason: "settlement_unknown", continuity: "unknown" } });
     expect(recovered?.recovery).not.toHaveProperty("certifiedTimeout");
     expect(recovered).not.toHaveProperty("activeTurn");
-    const stored = JSON.parse(await readFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), "utf8"))[0];
+    const stored = JSON.parse(await readFile(resolve(subagentConversationRoot(root, "conversation"), "instances.json"), "utf8")).records[0];
     expect(stored).not.toHaveProperty("preProvider"); expect(stored).not.toHaveProperty("ownerLink");
     expect(stored.recoveryBinding).not.toEqual(disk.recoveryBinding);
     expect(await handle.inspect("child")).toMatchObject({ status: "structured_job_recovery_unavailable", recovery: { continuity: "unknown" } });
@@ -110,7 +111,8 @@ describe("registry ownership fences independent of process-job service availabil
     const registry = createSubagentInstanceRegistry({ root, retireSession: async () => {},
       ownerForReservation: (jobId) => ({ jobId, storeRoot }), resolveOwner: async () => proof });
     const handle = await registry.open("conversation");
-    const created = await handle.create(spec); await handle.reserve("child", oldJob); await handle.begin("child", oldJob);
+    const created = await handle.create({ ...spec, claim: { ...spec.claim, reservation: oldJob } });
+    await arm(handle, await handle.begin("child", oldJob, undefined, undefined, spec.claim));
     const identity: SubagentOwnerIdentity = { conversationId: "conversation", instanceId: "child", instanceIncarnation: created.incarnation!,
       turnToken: oldJob, jobId: oldJob, storeRoot };
     const publication = { identity, sequence: 1, disposition: { status: "ok" as const, continuity: "retained" as const }, released: true,
@@ -120,11 +122,11 @@ describe("registry ownership fences independent of process-job service availabil
     expect(await handle.get("child")).toMatchObject({ turns: 1, usage: { costUsd: null, knownCostUsd: 2 } });
     proof = { state: "released", identity, sequence: 1, continuity: "retained", receiptRecorded: true };
     await handle.publishOwned("finalize", publication); await handle.publishOwned("acknowledge", publication);
-    await handle.close("child"); const replacement = await handle.create(spec); const active = await handle.begin("child");
+    await handle.close("child"); const replacement = await start(handle, spec);
     expect(replacement.incarnation).not.toBe(identity.instanceIncarnation);
     await expect(handle.publishOwned("acknowledge", publication)).resolves.toBeUndefined();
-    expect(await handle.get("child")).toMatchObject({ incarnation: replacement.incarnation, status: "running", activeTurn: active.activeTurn });
-    await handle.finish("child", { status: "ok" });
+    expect(await handle.get("child")).toMatchObject({ incarnation: replacement.incarnation, status: "running", activeTurn: replacement.activeTurn });
+    await handle.finish("child", { status: "ok" }, replacement.activeTurn!.token);
   });
   it("fails creation closed when retained history cannot be indexed, even without a registry record", async () => {
     const root = await mkdtemp(resolve(process.cwd(), ".registry-index-")); roots.push(root);
@@ -139,10 +141,9 @@ describe("registry ownership fences independent of process-job service availabil
   it("persists a minimal foreground loss reason without inventing command ownership", async () => {
     const root = await mkdtemp(resolve(process.cwd(), ".registry-foreground-")); roots.push(root);
     const handle = await createSubagentInstanceRegistry({ root, retireSession: async () => {} }).open("conversation");
-    await handle.create(spec);
-    const active = await handle.begin("child");
+    const active = await start(handle, spec);
     expect(active.activeTurn).toMatchObject({ kind: "foreground", settlementPending: true });
-    await handle.finish("child", { status: "failed", failureKind: "session_continuity_lost" });
+    await handle.finish("child", { status: "failed", failureKind: "session_continuity_lost" }, active.activeTurn!.token);
     expect((await handle.get("child"))?.recovery).toMatchObject({ reason: "session_continuity_lost", continuity: "lost" });
     await expect(handle.begin("child")).rejects.toMatchObject({ code: "subagent_recovery_required" });
     await handle.close("child");

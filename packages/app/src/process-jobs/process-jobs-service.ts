@@ -1,4 +1,5 @@
-import { antigravityToolPreview } from "@mono-agent/turn/host";
+import { SUBAGENT_CAPABILITIES } from "@mono-agent/contracts";
+import { operatorToolPreview } from "@mono-agent/turn/host";
 import { publishManagedJob } from "./managed-publication.js";
 import { deliverProcessJobWake, MAX_WAKE_ATTEMPTS, type WakeAttempt, type WakeDecision } from "./wake-delivery.js";
 import { ProcessJobServiceError } from "./errors.js";
@@ -455,11 +456,11 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   // Never write these into a job, its artifacts, or a wake projection. This
   // small cache is for the owning web card and same-process reconciliation.
   private readonly webTools = new Map<string, { conversationId: string; runId: string;
-    calls: Map<string, NonNullable<ReturnType<typeof antigravityToolPreview>>> }>();
+    calls: Map<string, NonNullable<ReturnType<typeof operatorToolPreview>>> }>();
 
   private rememberToolPreview(jobId: string, event: SubagentProgressEvent): void {
     if (event.type !== "tool_completed" || event.failed) return;
-    const preview = antigravityToolPreview(event);
+    const preview = operatorToolPreview(event);
     const origin = this.recordSnapshot.get(jobId)?.origin;
     if (!preview || origin?.channel !== "web") return;
     let entry = this.webTools.get(jobId);
@@ -473,7 +474,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   }
 
   private withToolPreviews(job: ProcessJobProjection): ProcessJobProjection {
-    if (job.kind !== "internal" || job.origin.channel !== "web" || job.subagentProgress?.runner !== "antigravity-cli") return job;
+    if (job.kind !== "internal" || job.origin.channel !== "web" || !job.subagentProgress || !SUBAGENT_CAPABILITIES[job.subagentProgress.runner ?? "native"].operatorPreviews) return job;
     const entry = this.webTools.get(job.jobId);
     if (!entry || entry.conversationId !== job.origin.conversationId || entry.runId !== job.origin.runId) return job;
     const recent = job.subagentProgress.recent.map((call) => call.status === "complete" ? { ...call, ...entry.calls.get(call.id) } : call);
@@ -597,6 +598,9 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       if (expired()) return rejected("expired");
       if (!this.storageOperational || this.stopping || isTerminalProcessJobState(record.state)
         || record.cancelRequested || record.subagentOwnership.revoked) return rejected("inactive");
+      if (!SUBAGENT_CAPABILITIES[record.subagentProgress?.runner ?? "native"].steering) {
+        return { jobId, offerId, delivery: "unsupported", reason: "unsupported" };
+      }
       const mailbox = this.subagentLiveInput.get(jobId);
       // A queued turn can be retried; a started turn with no mailbox cannot.
       if (mailbox === undefined) return rejected(record.startedAt ? "inactive" : "not_started");
@@ -1079,6 +1083,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     const liveInput = createLiveInputMailbox(jobId);
     this.subagentLiveInput.set(jobId, liveInput);
     return { ownedForegroundProcesses: commands.processes, liveInput,
+      withRegistry: (operation) => this.withManagedRegistry(() => operation()),
       started: async () => {
         this.managedExecutionFlights.add(jobId); this.activityChanged();
         try {
@@ -1468,8 +1473,8 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         if (initial && launch) {
           const { route } = launch;
           initial.report({ type: "started", profile: launch.profile,
-            ...(route.source === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
-          initial.report({ type: "route", requested: { model: route.target, ...(route.effort ? { effort: route.effort } : {}) } });
+            ...(route.harness === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
+          initial.report({ type: "route", requested: { model: route.harness === "native" ? route.model.reference : route.model, ...(route.effort ? { effort: route.effort } : {}) } });
         }
         const record: DurableProcessJobRecord = {
           schemaVersion: 1,
@@ -1540,7 +1545,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           throw error;
         }
         if (notAdmitted) { rejectedManagedJob = jobId; throw notAdmitted; }
-        if (launch) this.cacheRoleTurn(this.managedIdentity(record), { alias: launch.route.alias, source: launch.route.source, fresh: launch.fresh });
+        if (launch?.route.alias) this.cacheRoleTurn(this.managedIdentity(record), { alias: launch.route.alias, source: launch.route.harness, fresh: launch.fresh });
         this.pending.set(jobId, pending);
         this.activityChanged();
         handedOff = true;

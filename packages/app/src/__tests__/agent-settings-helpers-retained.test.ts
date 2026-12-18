@@ -38,7 +38,8 @@ const HELPERS: readonly SettingsV2Group[] = ["delegation", "tools", "sandbox", "
 it("restates the trusted-host posture when jobs are disabled with storage retained, without claiming protection", async () => {
   const cwd = trustedTestScratch(".helpers-retained-"); roots.push(cwd);
   const configPath = join(cwd, "mono-agent.config.json");
-  const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["*"] }, subagents: { enabled: true },
+  const config = { runtime: { model }, context: { identityPath: "IDENTITY.md" }, tools: { allowedTools: ["*"] },
+    subagents: { enabled: true, definitions: { version: 2 as const, profiles: [] } },
     sandbox: { mode: "off" }, processJobs: { enabled: true, unsafeAllowUnprotectedState: true } };
   await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   await writeFile(join(cwd, "IDENTITY.md"), "# Atlas\n", { mode: 0o600 });

@@ -1,7 +1,7 @@
 import {
   ANTIGRAVITY_MODEL_ID, antigravityModelVariant, groupAntigravityModels,
 } from "@mono-agent/contracts";
-import { attachAntigravityToolPreview } from "@mono-agent/turn/host";
+import { attachOperatorToolPreview } from "@mono-agent/turn/host";
 import type { ProcessJobProcessHandle } from "@mono-agent/turn/host/types";
 
 import { AcpOutput, AcpOverflow, checkAcpLimit } from "./antigravity-acp-output.js";
@@ -449,7 +449,7 @@ export class AntigravityAcp {
     // operation or cancellation must not have already exposed its input.
     const preview = status === "completed" && tool.preview && this.#previews?.finish(tool.preview);
     delete tool.preview;
-    if (preview) attachAntigravityToolPreview(block, preview);
+    if (preview) attachOperatorToolPreview(block, preview);
     this.#task?.onEvent({ type: "user", message: { content: [block] } });
   }
 }
