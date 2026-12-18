@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { ApiError } from "../../api";
 import { listedAgyModels, type AgyListing } from "./ModelChoicePicker";
 
 /** A listing older than this is read again the next time a picker needs Antigravity models. */
@@ -78,8 +79,9 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
         run(true);
       }, AGY_RETRY_MS);
     };
-    ask().then((result) => settle(owner !== undefined && (result.process.pid !== owner.pid || result.process.startedAt !== owner.startedAt) ? "error" : result),
-      () => settle("error"));
+    // An answer for another process, or the console's stale-process conflict, is "stale": asking again can't help until the settings are read again.
+    ask().then((result) => settle(owner !== undefined && (result.process.pid !== owner.pid || result.process.startedAt !== owner.startedAt) ? "stale" : result),
+      (failure: unknown) => settle(failure instanceof ApiError && failure.code === "agent_settings_conflict" ? "stale" : "error"));
   }, []);
 
   const ensure = useCallback((owner: object) => {

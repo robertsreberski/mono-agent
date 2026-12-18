@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { ApiError } from "../../api";
 import { AGY_AUTO_ATTEMPTS, AGY_LISTING_STALE_MS, AGY_RETRY_MS, useAgyListing } from "./use-agy-listing";
 
 // Synthetic agent processes and model IDs only.
@@ -100,11 +101,11 @@ describe("Antigravity model listing for a picker", () => {
     pending.resolve(answer());
     await flush();
     expect(result.current.listing).toBeUndefined();
-    // The new process is asked for itself; an answer claiming another process is an error, not models.
+    // The new process is asked for itself; an answer claiming another process is stale, not models.
     discover.mockImplementation(async () => answer(first));
     act(() => result.current.ensure!(picker));
     await flush();
-    expect(result.current.listing).toBe("error");
+    expect(result.current.listing).toBe("stale");
     discover.mockImplementation(async () => answer(second));
     act(() => result.current.list!());
     await flush();
@@ -145,6 +146,11 @@ describe("Antigravity model listing for a picker", () => {
     act(() => result.current.ensure!(picker));
     await flush();
     expect(result.current.listing).toBe("error");
+    // The console's stale-process conflict is told apart: asking again can't help until settings are read again.
+    discover.mockImplementation(async () => { throw new ApiError("Settings changed.", 409, "agent_settings_conflict"); });
+    act(() => result.current.list!());
+    await flush();
+    expect(result.current.listing).toBe("stale");
     const none = renderHook(() => useAgyListing(undefined, "atlas", first));
     expect(none.result.current.ensure).toBeUndefined();
     expect(none.result.current.list).toBeUndefined();

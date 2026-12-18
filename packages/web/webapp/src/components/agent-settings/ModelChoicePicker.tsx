@@ -10,8 +10,11 @@ import { ANTIGRAVITY_PROVIDER, SourceBadge, type ModelIdentity } from "./model-s
 import type { ModelTarget } from "./subagent-draft";
 import type { AgyListingState } from "./use-agy-listing";
 
-/** The agent's own Antigravity model listing (over ACP, no prompt): not asked yet, in flight, failed to reach, or its answer. */
-export type AgyListing = SettingsV2AntigravityModels | "loading" | "error" | undefined;
+/**
+ * The agent's own Antigravity model listing (over ACP, no prompt): not asked yet, in flight, failed to reach, answered for
+ * an agent process that is no longer the one these settings were read from, or its answer. A listing is never an approval.
+ */
+export type AgyListing = SettingsV2AntigravityModels | "loading" | "error" | "stale" | undefined;
 const AGY = ANTIGRAVITY_PROVIDER.id;
 /** An Antigravity row's picker key: under the slash-bearing Antigravity identity, so never a native `provider:model` reference. */
 const agyKey = (model: string) => `${AGY}#${model}`;
@@ -32,11 +35,11 @@ function DiscoveryStatus({ discovery }: { readonly discovery: AgyListingState })
   const { listing } = discovery;
   const loading = discovery.loading || listing === "loading";
   const count = listedAgyModels(listing).length;
-  const failed = listing === "error" ? "The agent couldn’t be asked." : typeof listing === "object" && listing.status === "unavailable" ? reasons[listing.reason ?? "failed"] ?? reasons.failed : undefined;
+  const failed = listing === "error" ? "The agent couldn’t be asked." : listing === "stale" ? "The agent restarted or reconnected since these settings were read. Reload them, then list again." : typeof listing === "object" && listing.status === "unavailable" ? reasons[listing.reason ?? "failed"] ?? reasons.failed : undefined;
   const text = loading ? count > 0 ? "Listing models again…" : "Listing models from Antigravity…"
     : failed ?? (typeof listing === "object" ? `Antigravity listed ${count === 1 ? "1 model" : `${count} models`}.` : "Not listed yet.");
   return <p className="model-selector__change-hint" role={!loading && failed !== undefined ? "alert" : "status"}>{text}{" "}
-    {discovery.list !== undefined && <button type="button" className="model-selector__inline-action" aria-disabled={loading || undefined} onClick={() => { if (!loading) discovery.list!(); }}>
+    {discovery.list !== undefined && listing !== "stale" && <button type="button" className="model-selector__inline-action" aria-disabled={loading || undefined} onClick={() => { if (!loading) discovery.list!(); }}>
       <Icon name="refresh" size={13} />{loading ? "Listing…" : listing === undefined ? "List models" : failed !== undefined ? "Check again" : "List again"}</button>}
     {" "}Or type an exact model ID.</p>;
 }
