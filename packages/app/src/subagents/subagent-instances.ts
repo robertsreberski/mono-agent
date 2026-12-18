@@ -1,3 +1,6 @@
+import {
+  archiveLegacy, legacySessionId, publishRetired, retirementFromLegacy, sweepLegacy, validateRetirement, UPGRADE_NOTICE, type Retirement,
+} from "./subagent-retirement.js";
 import { armChoice, choiceSessionId, deferRetire, noteChoice, replaceChoiceUsage, settleChoice, stageChoice, switchStamp, validChoiceSession, type ChoiceSession } from "./subagent-choice-session.js";
 import { isInstanceUsage } from "./usage.js";
 import { SUBAGENT_CAPABILITIES, findDuplicateJsonKeyPaths, type SubagentHarness, type SubagentRoleTurn } from "@mono-agent/contracts";
@@ -52,7 +55,7 @@ function restoreNeverStarted(record: StoredSubagentInstance): void {
   }
 }
 
-function validRecord(value: unknown, conversationId: string, sessionsRoot: string): value is StoredSubagentInstance {
+function validRecord(value: unknown, conversationId: string, sessionsRoot: string, legacy = false): value is StoredSubagentInstance {
   if (!object(value) || !keys(value, ["id", "conversationId", "name", "systemPrompt", "definition", "sessionId", "sessionsRoot", "status", "turns", "usage", "createdAt", "updatedAt", "lastStatus", "lastAnswerHead", "pendingQuestion", "reservation", "incarnation", "activeTurn", "recovery", "ownerLink", "ownerReceipt", "recoveryBinding", "verificationTarget", "createdForAdmission", "preProvider", "choice"])) return false;
   if (value.preProvider !== undefined && (!object(value.preProvider)
     || !keys(value.preProvider, ["turnToken", "recovery", "recoveryBinding"]) || !isSubagentUuid(value.preProvider.turnToken)
@@ -82,7 +85,7 @@ function validRecord(value: unknown, conversationId: string, sessionsRoot: strin
   const d = value.definition;
   const usage = value.usage;
   if (!text(value.id) || !ID.test(value.id) || value.conversationId !== conversationId
-    || value.choice === undefined || value.sessionsRoot !== sessionsRoot
+    || !legacy && value.choice === undefined || value.sessionsRoot !== sessionsRoot
     || typeof value.status !== "string" || !text(value.name) || !text(value.systemPrompt) || !["queued", "idle", "running", "awaiting_reply", "closed", "expired"].includes(String(value.status))
     || (value.pendingQuestion !== undefined && !validQuestion(value.pendingQuestion))
     || (value.status === "awaiting_reply" && value.pendingQuestion === undefined)
@@ -90,18 +93,23 @@ function validRecord(value: unknown, conversationId: string, sessionsRoot: strin
     || (value.lastStatus !== undefined && (typeof value.lastStatus !== "string" || !OUTCOMES.includes(value.lastStatus)))
     || (value.lastAnswerHead !== undefined && (typeof value.lastAnswerHead !== "string" || value.lastAnswerHead.length > 300))
     || !isInstanceUsage(usage)
-    || !object(d) || !keys(d, ["name", "description", "systemPrompt", "grant", "timeoutMs", "helper"])
+    || !object(d) || !keys(d, legacy
+      ? ["name", "description", "systemPrompt", "model", "effort", "allowedTools", "disallowedTools", "mcpServerNames", "maxTurns", "timeoutMs", "antigravity", "choicePolicy"]
+      : ["name", "description", "systemPrompt", "grant", "timeoutMs", "helper"])
     || d.name !== value.name || d.systemPrompt !== value.systemPrompt || !text(d.description)
     || d.timeoutMs !== undefined && (!integer(d.timeoutMs) || d.timeoutMs === 0)
     || d.helper !== undefined && d.helper !== "inline" && d.helper !== "general-purpose") return false;
-  return validChoiceSession(value as StoredSubagentInstance & Record<string, unknown>);
+  return legacy || validChoiceSession(value as StoredSubagentInstance & Record<string, unknown>);
 }
 
-function decodeRegistry(text: string): unknown[] {
+function decodeRegistry(text: string, conversationId: string): { records: unknown[]; retiring?: Retirement; legacy?: true } {
+  if (findDuplicateJsonKeyPaths(text).length) throw new SubagentRecoveryError("subagent_owner_unavailable");
   const envelope: unknown = JSON.parse(text);
-  if (!object(envelope) || !keys(envelope, ["version", "records"]) || envelope.version !== 2 || !Array.isArray(envelope.records)
-    || findDuplicateJsonKeyPaths(text).length) throw new Error("Unrecognized or legacy subagent registry; a new instance cannot be admitted.");
-  return envelope.records;
+  if (Array.isArray(envelope)) return { records: envelope, legacy: true };
+  if (!object(envelope) || !keys(envelope, ["version", "records", "retiring"]) || envelope.version !== 2 || !Array.isArray(envelope.records)) {
+    throw new SubagentRecoveryError("subagent_owner_unavailable");
+  }
+  return { records: envelope.records, ...(envelope.retiring === undefined ? {} : { retiring: validateRetirement(envelope.retiring, conversationId) }) };
 }
 
 /** The persistent capability requires both halves of its effective built-in policy. */
@@ -128,7 +136,8 @@ async function readRoleTurns(root: string, ids: readonly SubagentOwnerIdentity[]
   if (!conversationId || ids.some((id) => id.conversationId !== conversationId)) return result;
   const directory = subagentConversationRoot(root, conversationId);
   const text = await readBoundedOwnerOnlyFile(resolve(directory, "instances.json"), SUBAGENT_REGISTRY_MAX_BYTES, "Subagent instance registry");
-  const rows = decodeRegistry(text);
+  const { records: rows, legacy } = decodeRegistry(text, conversationId);
+  if (legacy) return result;
   if (!Array.isArray(rows) || !rows.every((row) => validRecord(row, conversationId, resolve(directory, "sessions")))) return result;
   const records = new Map(rows.map((row) => [row.id, row]));
   if (records.size !== rows.length) return result;
@@ -178,9 +187,16 @@ export function createSubagentInstanceRegistry(options: {
   authorizeClosure?: (subject: SubagentRecoverySubject) => Promise<boolean>;
   retireSession: (sessionId: string, sessionsRoot: string, harness: SubagentHarness) => Promise<unknown>;
   salvageSession?: (sessionId: string, sessionsRoot: string) => Promise<DurableSessionSalvage>;
-}): { open(conversationId: string, access?: { existingOnly?: boolean }): Promise<InstanceRegistryHandle>; roleTurns(ids: readonly SubagentOwnerIdentity[]): Promise<ReadonlyMap<string, SubagentRoleTurn>> } {
+}): {
+  retireLegacy(): Promise<void>;
+  open(conversationId: string, access?: { existingOnly?: boolean }): Promise<InstanceRegistryHandle>;
+  roleTurns(ids: readonly SubagentOwnerIdentity[]): Promise<ReadonlyMap<string, SubagentRoleTurn>>;
+} {
   const now = options.now ?? Date.now;
   return {
+    async retireLegacy() {
+      await sweepLegacy(options.root, SUBAGENT_REGISTRY_MAX_BYTES, (id) => this.open(id, { existingOnly: true }));
+    },
     roleTurns: (ids) => readRoleTurns(options.root, ids),
     async open(conversationId, access) {
       const directory = subagentConversationRoot(options.root, conversationId);
@@ -220,17 +236,52 @@ export function createSubagentInstanceRegistry(options: {
       const retire = async (record: StoredSubagentInstance): Promise<void> => {
         deferRetire(record);
       };
+      let retiring: Retirement | undefined;
+      const envelope = (records: StoredSubagentInstance[]) => ({ version: 2, records, ...(retiring ? { retiring } : {}) });
+      const retired = (id: string) => retiring?.instances.find((row) => row.id === id);
+      const assertNotRetired = (id: string) => {
+        const row = retired(id);
+        if (row) throw new Error(row.debt
+          ? "Subagent fenced on upgrade; owner release, wake or cleanup is unconfirmed. Do not retry this turn."
+          : UPGRADE_NOTICE);
+      };
+      const recoverRetired = async () => {
+        if (!retiring?.instances.some((row) => row.debt)) return;
+        // Missing/unknown owners are not positive release evidence. No old command is inferred dead from a free turn lease.
+        const index = await options.checkOwnerIndex?.(conversationId, []).catch(() => "unavailable");
+        if (index && index !== "clear") return;
+        for (const row of retiring.instances) {
+          const debt = row.debt;
+          if (!debt || debt.foreground || turns.has(turnPath(row.id))) continue;
+          if (debt.owner) {
+            const { identity, sequence, phase } = debt.owner;
+            const proof = await options.resolveOwner?.(identity).catch(() => undefined);
+            if ((proof?.state !== "released" && proof?.state !== "not_admitted") || !sameSubagentOwner(identity, proof.identity)
+              || proof.receiptPending || proof.wakePending || sequence !== proof.sequence || phase !== "acknowledge") continue;
+          }
+          const lease = await acquirePrivateLock(turnPath(row.id)).catch(() => undefined);
+          if (!lease) continue;
+          try {
+            await ensureOwnerOnlyDirectory(sessionsRoot);
+            for (const old of debt.sessions) await options.retireSession(legacySessionId(conversationId, row, old), sessionsRoot, old.harness);
+            delete row.debt;
+          } catch { /* Retry only the same derived, idempotent locations on reopen. */ }
+          finally { await lease.release(); }
+        }
+        const closed = retiring.instances.filter((row) => !row.debt);
+        retiring.instances = [...retiring.instances.filter((row) => row.debt), ...closed.slice(-SUBAGENT_TERMINAL_MAX_COUNT)];
+      };
       const publish = async (records: StoredSubagentInstance[]): Promise<void> => {
         for (const record of records) if (!validRecord(record, conversationId, sessionsRoot)) throw new Error("Invalid subagent instance registry record.");
         const terminal = records.filter((record) => !record.choice?.retire.length && !isLiveSubagentInstance(record) && !record.activeTurn && !record.recovery && (!receiptHeld(record))).sort((a, b) => a.updatedAt - b.updatedAt);
-        const bytes = (): number => Buffer.byteLength(`${JSON.stringify({ version: 2, records }, null, 2)}\n`, "utf8");
+        const bytes = (): number => Buffer.byteLength(`${JSON.stringify(envelope(records), null, 2)}\n`, "utf8");
         // Leave headroom for recovery fences, questions, cleanup debt and usage even at the storage limit.
         const ceiling = SUBAGENT_REGISTRY_MAX_BYTES - records.filter((row) => row.choice && row.activeTurn).length * 65536;
         while (terminal.length > SUBAGENT_TERMINAL_MAX_COUNT || (terminal.length > 0 && bytes() > ceiling)) {
           records.splice(records.indexOf(terminal.shift()!), 1);
         }
         if (bytes() > ceiling) throw new Error("Subagent instance registry exceeds its 16 MiB safety limit.");
-        await privateRegistryIo(async () => await (options.writeRegistry ?? writeJsonAtomic)(file, { version: 2, records }, true, SUBAGENT_REGISTRY_MAX_BYTES));
+        await privateRegistryIo(async () => await (options.writeRegistry ?? writeJsonAtomic)(file, envelope(records), true, SUBAGENT_REGISTRY_MAX_BYTES));
       };
       const discharge = async (records: StoredSubagentInstance[]) => {
         let changed = false;
@@ -347,20 +398,33 @@ export function createSubagentInstanceRegistry(options: {
         const lock = await acquirePrivateLock(resolve(directory, "registry-lock"));
         try {
           let records: StoredSubagentInstance[];
+          retiring = undefined;
           const contents = await readPrivateRegistry();
           if (contents === undefined) {
             if (access?.existingOnly) throw new SubagentRecoveryError("subagent_owner_unavailable");
             records = [];
           } else {
-            records = await privateRegistryIo(async () => decodeRegistry(contents)) as StoredSubagentInstance[];
+            const state = await privateRegistryIo(async () => decodeRegistry(contents, conversationId));
+            if (state.legacy) {
+              retiring = await privateRegistryIo(async () => retirementFromLegacy(state.records, conversationId,
+                (row) => validRecord(row, conversationId, sessionsRoot, true)));
+              await privateRegistryIo(() => archiveLegacy(directory, contents, SUBAGENT_REGISTRY_MAX_BYTES));
+              records = [];
+              // The old host can no longer read this envelope. No cleanup before its durable commit.
+              await publish(records);
+            } else {
+              retiring = state.retiring;
+              records = state.records as StoredSubagentInstance[];
+            }
           }
-          const ids = new Set<string>();
+          const ids = new Set(retiring?.instances.map((row) => row.id));
           for (const record of records) {
             if (!validRecord(record, conversationId, sessionsRoot) || ids.has(record.id)) {
               throw new Error("Invalid subagent instance registry record.");
             }
             ids.add(record.id);
           }
+          await recoverRetired();
           // Validate the complete snapshot before recovery can retire any session.
           for (const record of records) {
             if (record.ownerReceipt && record.incarnation && options.resolveOwner) {
@@ -433,6 +497,7 @@ export function createSubagentInstanceRegistry(options: {
         } finally { await lock.release(); }
       });
       const required = (records: StoredSubagentInstance[], id: string): StoredSubagentInstance => {
+        assertNotRetired(id);
         const record = records.find((entry) => entry.id === id);
         if (!record || !isLiveSubagentInstance(record)) throw new Error(`Unknown, closed or expired subagent instance "${id}". Live ids: ${records.filter(isLiveSubagentInstance).map((entry) => entry.id).join(", ") || "none"}.`);
         return record;
@@ -513,6 +578,8 @@ export function createSubagentInstanceRegistry(options: {
           let released: { release(): Promise<void> } | undefined;
           try { await transaction(async (records) => {
             const identity = publication.identity;
+            const old = retired(identity.instanceId);
+            if (old?.debt) return await publishRetired(old, phase, publication, options.resolveOwner);
             const record = records.find((entry) => entry.id === identity.instanceId);
             if (phase === "acknowledge") {
               // The job durably copied this exact settled certificate before the
@@ -611,10 +678,11 @@ export function createSubagentInstanceRegistry(options: {
           }
         },
         list: () => transaction(async (records) => records.sort((a, b) => Number(isLiveSubagentInstance(b)) - Number(isLiveSubagentInstance(a)))),
-        get: (id) => transaction(async (records) => records.find((record) => record.id === id)),
+        get: (id) => transaction(async (records) => { assertNotRetired(id); return records.find((record) => record.id === id); }),
         create: async (spec, access) => {
           let acquired: { path: string; release(): Promise<void> } | undefined;
           try { return await transaction(async (records) => {
+          if (retiring?.instances.some((row) => row.debt)) throw new SubagentRecoveryError("subagent_owner_unavailable");
           const { verification, claim, ...retainedSpec } = spec;
           if (!spec.definition.grant || !claim) throw new SubagentRecoveryError("subagent_stale_turn");
           if (verification && !options.registerVerification) throw new SubagentRecoveryError("subagent_recovery_policy_unavailable");
@@ -634,6 +702,7 @@ export function createSubagentInstanceRegistry(options: {
             id = `${prefix}-${index}`;
           }
           if (!ID.test(id)) throw new Error("Instance id must be lowercase kebab-case, 1–40 characters.");
+          if (retiring) retiring.instances = retiring.instances.filter((row) => row.id !== id);
           const previous = records.find((record) => record.id === id);
           if (previous && previous.status !== "closed") throw new Error(`Duplicate subagent instance "${id}".${suffix}`);
           if (previous) {

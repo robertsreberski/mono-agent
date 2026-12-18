@@ -41,7 +41,7 @@ const { acquireAgentRootOwnership, releaseAgentRootOwnershipWhenIdle } = await i
 const { registerProcessJobsRoot } = await import("../../../dist/process-jobs/process-jobs-root-registry.js");
 const { openProcessJobsService } = await import("../../../dist/process-jobs/process-jobs-service.js");
 const { PROCESS_JOBS_DEFAULTS } = await import("../../../dist/process-jobs/process-jobs-config.js");
-const { createSubagentInstanceRegistry, subagentConversationRoot } = await import("../../../dist/subagents/subagent-instances.js");
+const { createSubagentInstanceRegistry, subagentConversationRoot, subagentInstanceSessionId } = await import("../../../dist/subagents/subagent-instances.js");
 const { buildSubagentsOptions } = await import("../../../dist/composition/configured-subagents.js");
 const { openProcessJobStore } = await import("../../../dist/process-jobs/process-jobs-store.js");
 const { readProcessIncarnation, processIncarnationsEqual } = await import("@mono-agent/conversation/process-incarnation");
@@ -128,6 +128,8 @@ async function sessionFile(instances) {
 }
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 async function owner(root, scenario) {
+  const legacy = scenario === "legacy-running";
+  if (legacy) scenario = "running";
   const explicitRole = scenario.startsWith("choices-");
   if (explicitRole) scenario = scenario.slice("choices-".length);
   setInterval(() => {}, 1000); // Scoped to this deliberately SIGKILLed fixture owner.
@@ -270,7 +272,7 @@ async function owner(root, scenario) {
     if (certificateScenario) assert.equal(row.choice.last.token, record.jobId);
     else assert.equal(row.choice.pending.phase, "armed");
   }
-  const evidence = { explicitRole, jobId: record.jobId, command: record.subagentOwnership.command, targetStarted: !phase, wakes: f.wakes(), certificateScenario, scenario, sessionHash };
+  const evidence = { legacy, explicitRole, jobId: record.jobId, command: record.subagentOwnership.command, targetStarted: !phase, wakes: f.wakes(), certificateScenario, scenario, sessionHash };
   await writeFile(resolve(root, "proof.json"), JSON.stringify(evidence));
   process.send({ ready: true });
   // Kept alive only until the foreground proof parent sends physical SIGKILL.
@@ -339,6 +341,13 @@ async function recover(root, expectedWakes, attempt) {
     assert.equal(record.state, proof.wakes ? "timed_out" : "interrupted");
     assert.equal(f.wakes(), expectedWakes);
     if (proof.command.pgid !== null) assert.throws(() => process.kill(-proof.command.pgid, 0), { code: "ESRCH" });
+    if (proof.legacy) {
+      await assert.rejects(f.instances.get("proof"), /closed on upgrade; start a new instance/);
+      assert.equal(await f.service.checkSubagentOwnerIndex(origin.conversationId, []), "clear");
+      assert.equal((await readFile(resolve(root, "executions.txt"), "utf8")).trim(), "start");
+      console.log(JSON.stringify({ kind: "legacy-crash-reopen", state: record.state, wakes: f.wakes(), result: "passed" }));
+      return;
+    }
     const instance = await f.instances.get("proof");
     assert.equal(instance.activeTurn, undefined); assert.equal(instance.recovery.continuity, "unknown");
     if (proof.explicitRole) {
@@ -411,7 +420,8 @@ if (mode === "owner" || mode === "recover") {
     else await recover(root, Number(process.argv[4]), Number(process.argv[5]));
   } finally { process.off("disconnect", driverLost); }
 } else {
-  assert(["choices-running", "choices-certificate-after-copy", "running", "mid-operation", "reader-failure", "terminal", "preparing", "attested", "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
+  assert(["legacy-running", "choices-running", "choices-certificate-after-copy", "running", "mid-operation", "reader-failure", "terminal", "preparing", "attested",
+    "release-fence", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"].includes(mode));
   // Scratch belongs to the caller. A peer driver never scans or removes it.
   const root = await mkdtemp(resolve(verification, "managed-crash-"));
   const host = child(["owner", root, mode]);
@@ -423,7 +433,20 @@ if (mode === "owner" || mode === "recover") {
     host.process.kill("SIGKILL");
     assert.equal((await host.exited).signal, "SIGKILL");
     if (mode === "running") process.kill(-proof.command.pgid, 0); // Survives the owner, really needs recovery.
-    if (!["certificate-lost-ack", "certificate-after-ack"].includes(mode)) {
+    if (proof.legacy) {
+      // Preserve the actual crash's owner, lease, job, process group and command. Only the private row uses the predecessor grammar.
+      process.kill(-proof.command.pgid, 0);
+      const file = resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json");
+      const [row] = JSON.parse(await readFile(file, "utf8")).records;
+      delete row.choice;
+      delete row.preProvider;
+      row.sessionId = subagentInstanceSessionId(origin.conversationId, row.id);
+      row.definition = { name: row.name, description: "Check the example.", systemPrompt: row.systemPrompt, allowedTools: ["Exec"] };
+      await writeFile(file, JSON.stringify([row]));
+      const held = await createSubagentInstanceRegistry({ root: resolve(root, "children"), retireSession: assert.fail }).open(origin.conversationId);
+      await assert.rejects(held.get("proof"), /fenced on upgrade/);
+      assert.equal(JSON.parse(await readFile(file, "utf8")).retiring.instances[0].debt.owner.identity.jobId, proof.jobId);
+    } else if (!["certificate-lost-ack", "certificate-after-ack"].includes(mode)) {
       const unavailable = await createSubagentInstanceRegistry({ root: resolve(root, "children"), retireSession: async () => {} }).open(origin.conversationId, { existingOnly: true });
       if (["mid-operation", "reader-failure"].includes(mode)) {
         const held = await unavailable.inspect("proof", {});

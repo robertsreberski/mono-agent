@@ -27,7 +27,10 @@ export type SubagentOwnerResolution =
   | { readonly state: "held" | "unavailable" }
   /** Owned, operational store has no retained job or live admission; not proof it never ran. */
   | { readonly state: "orphaned"; readonly identity: SubagentOwnerIdentity }
-  | { readonly state: "released" | "not_admitted"; readonly usage?: import("./types.js").InstanceUsage; readonly identity: SubagentOwnerIdentity; readonly sequence: number; readonly resumeAfterStop?: true; readonly receiptPending?: boolean; readonly receiptRecorded?: boolean; readonly neverStarted?: true; readonly reason?: SubagentFailureReason; readonly continuity: SubagentContinuity; readonly certifiedTimeout?: true };
+  | { readonly state: "released" | "not_admitted";
+      readonly usage?: import("./types.js").InstanceUsage; readonly identity: SubagentOwnerIdentity; readonly sequence: number; readonly resumeAfterStop?: true; readonly wakePending?: boolean;
+      readonly receiptPending?: boolean; readonly receiptRecorded?: boolean; readonly neverStarted?: true; readonly reason?: SubagentFailureReason;
+      readonly continuity: SubagentContinuity; readonly certifiedTimeout?: true };
 
 export class SubagentRecoveryError extends Error {
   constructor(readonly code: "subagent_owner_unavailable" | "subagent_ownership_held" | "subagent_recovery_required" | "subagent_stale_turn" | "subagent_recovery_ack_invalid" | "subagent_recovery_ack_stale" | "subagent_recovery_already_consumed" | "subagent_recovery_ack_conflict" | "subagent_recovery_not_retained" | "subagent_recovery_background_required" | "subagent_recovery_policy_unavailable" | "subagent_recovery_policy_denied") {

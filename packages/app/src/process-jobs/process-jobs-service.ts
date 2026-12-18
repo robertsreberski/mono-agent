@@ -1019,7 +1019,10 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       if (!isTerminalProcessJobState(record.state) || hasUnresolvedSubagentOwnership(record) || owner.publication.state !== "confirmed") return { state: "held" };
       // Positive job/disposition proof can certify the registry while its durable
       // acknowledgement still pins retention/capacity. It is not absence evidence.
-      return { state: record.rejectedAdmission ? "not_admitted" : "released", identity, sequence: owner.publication.sequence, receiptPending: hasPendingSubagentReleaseReceipt(record), receiptRecorded: owner.publication.receiptRecorded === owner.publication.sequence, continuity: owner.disposition?.continuity ?? "unknown",
+      return { state: record.rejectedAdmission ? "not_admitted" : "released", identity, sequence: owner.publication.sequence,
+        ...(!record.rejectedAdmission && !["delivered", "suppressed"].includes(record.wake.state) ? { wakePending: true } : {}),
+        receiptPending: hasPendingSubagentReleaseReceipt(record), receiptRecorded: owner.publication.receiptRecorded === owner.publication.sequence,
+        continuity: owner.disposition?.continuity ?? "unknown",
         ...(this.neverStarted(record) ? { neverStarted: true as const } : {}),
         ...(owner.usage ? { usage: structuredClone(owner.usage) } : {}),
         ...(owner.disposition?.resumeAfterStop ? { resumeAfterStop: true as const } : {}),

@@ -9,7 +9,7 @@ import { implicitModelRuntimeOptions } from "./request-model-override.js";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { configuredToolPolicyInput as toolPolicyInput } from "../host/computer-use.js";
 import { computerExposure } from "../channels/browser-intent.js";
-import { isLiveSubagentInstance } from "../subagents/subagent-instances.js";
+import { isLiveSubagentInstance, persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
 import {
   createConversationHarness,
   createSessionRuntimeResolver,
@@ -269,11 +269,14 @@ async function createConfiguredConversationHarnessInternal(
   const roleRuntime = options.runtimeForModel;
   const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(roleRuntime === undefined ? {} : { runtimeForModel: roleRuntime }),
     privateRoots: antigravityHostPrivateRoots(config, processJobsRegistry, processJobsProtectionPosture) };
-  const instanceRegistry = createConfiguredSubagentRegistry({
+  const recoveryRegistry = createConfiguredSubagentRegistry({
     config, runtime, agentRoot, processJobsRegistry, processJobs: internalHooks.processJobs,
     harnessSandboxPolicy, clearSessionsBoundaryOptions, sandboxEngine,
   });
-  bindConfiguredManagedSubagents(config, instanceRegistry, internalHooks.processJobs);
+  // Recovery must remain available even if new persistent turns have been disabled.
+  bindConfiguredManagedSubagents(config, recoveryRegistry, internalHooks.processJobs);
+  await recoveryRegistry?.retireLegacy();
+  const instanceRegistry = persistentSubagentsEnabled(config) ? recoveryRegistry : undefined;
   // The web operator responder decides built-in desktop exposure per request,
   // so its children are configured per request too (persistent or not).
   const computerPerRequest = internalHooks.computerUseExtension !== undefined;

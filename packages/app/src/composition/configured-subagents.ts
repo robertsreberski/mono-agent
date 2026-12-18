@@ -554,8 +554,7 @@ export function createConfiguredSubagentRegistry(input: {
     hostAccess: () => ({ workspace: config.runtime.workspace, readableRoots: [...(config.tools.filesystem?.readableRoots ?? [])],
       sandboxPolicy: mergeSandboxPolicies(harnessSandboxPolicy, clearSessionsSandboxPolicy(clearSessionsBoundaryOptions)), sandboxEngine }),
   });
-  const instanceRegistry = persistentSubagentsEnabled(config)
-    ? createSubagentInstanceRegistry({
+  const instanceRegistry = createSubagentInstanceRegistry({
         root: subagentInstancesRoot(config),
         ...config.subagents?.instances,
         ...subagentRecoveryAccess,
@@ -580,8 +579,7 @@ export function createConfiguredSubagentRegistry(input: {
           if (!runtime.retireDurableSession) throw new Error("Runtime cannot retire durable subagent sessions.");
           await runtime.retireDurableSession(id, root);
         },
-      })
-    : undefined;
+      });
   return instanceRegistry;
 }
 
