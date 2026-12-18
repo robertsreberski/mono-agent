@@ -1002,7 +1002,7 @@ describe("parent steer", () => {
     expect(await controller.steer!(identity, "too late", steerAdmission())).toMatchObject({ delivery: "rejected", reason: "inactive" });
   }, 20_000);
 
-  it("refuses a queued turn that has no provider loop yet, and a foreground turn", async () => {
+  it("queued_agy_steer_is_unsupported: a queued native turn instead reports not_started", async () => {
     const f = await managedFixture(undefined, { maxQueued: 1 }); const gate = deferred<any>();
     const run = vi.fn(() => gate.promise); const { agent, send } = tools(f, run);
     const first = await agent.execute("hold", { id: "holder", persist: true, background: true, prompt: "hold" });

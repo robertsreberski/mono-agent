@@ -1674,6 +1674,23 @@ describe("one explicit role through native Pi and official ACP", () => {
       expect(budget()).toMatchObject({ input: 1000, ...measured });
     }, 30_000);
 
+  it.each([0, 100])("null_final_usage_is_lower_bound_not_exact: valid final replaces the provisional, input=%i", async (input) => {
+    const resultUsage = { inputTokens: input, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0, totalTokens: input };
+    const f = await setup({ scenario: { resultUsage } });
+    const { agent, budget } = f.tools();
+    const expected = { costUsd: expect.closeTo(input * 0.3 / 1_000_000, 12) };
+    const totals = { ...expected, input, output: 0, cacheRead: 0, cacheWrite: 0 };
+    await agent.execute("foreground", { name: "builder", persist: true, id: "fg", prompt: "Report." });
+    expect(f.events.find((event) => event.phase === "agent_completed").subagent).toMatchObject(expected);
+    expect(budget()).toMatchObject(totals);
+    expect((await f.instances.get("fg"))!.usage).toMatchObject(totals);
+    const detached = await agent.execute("detached", { name: "builder", persist: true, background: true, id: "bg", prompt: "Report." });
+    const job = await delivered(f.service, detached.details.jobId);
+    expect(job).toMatchObject({ state: "succeeded", subagentProgress: expected });
+    expect((await f.instances.get("bg"))!.usage).toMatchObject(totals);
+    expect(budget()).toMatchObject(totals);
+  }, 30_000);
+
   it("switch_stamp_fits_utf8_result_budgets", async () => {
     const f = await mixed(); const options = f.build();
     const run = options.run as import("@mono-agent/turn/host/types").RuntimeSubagentRun;
