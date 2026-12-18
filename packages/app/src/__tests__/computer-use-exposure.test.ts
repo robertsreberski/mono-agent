@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadMonoAgentConfig, type MonoAgentConfig } from "@mono-agent/config";
 import type { BrowserTurnScope } from "@mono-agent/channel-operator";
 import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
-import type { RuntimeRunOptions } from "@mono-agent/turn/host/types";
+import { resolveSubagentRoute } from "@mono-agent/contracts";
+import { accessFor, primaryFixture } from "./fixtures/native-child.js";
+import type { RuntimeRunOptions, RuntimeSubagentRunRequest, RuntimeSubagentsOptions } from "@mono-agent/turn/host/types";
 
 import { browserTurnOperator, computerExposure } from "../channels/browser-intent.js";
 import { buildSubagentsOptions, createSubagentsRuntimeExtension } from "../composition/configured-subagents.js";
@@ -25,7 +27,9 @@ beforeEach(async () => {
   const jsonPath = join(dir, "config.json");
   await writeFile(jsonPath, JSON.stringify({ runtime: { model: "openai:gpt-5.5" }, context: { identityPath: "IDENTITY.md" },
     tools: { computerUse: { backend: "cua-driver", command } },
-    subagents: { enabled: true, definitions: [{ name: "desk", description: "Desktop helper", prompt: "Help.", mcpServers: ["computer-use"] }] } }));
+    subagents: { enabled: true, definitions: { version: 2, profiles: [
+      { name: "desk", description: "Desktop helper", prompt: "Help.", native: { mcpServers: ["computer-use"] } },
+    ] } } }));
   config = await loadMonoAgentConfig({ cwd: dir, jsonPath });
 });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
@@ -40,6 +44,17 @@ function ownerRequest(web: Record<string, unknown> = { computerUse: { schema: 1 
   };
 }
 const operator = (verify: (scope: BrowserTurnScope, phase: "claim" | "bind") => Promise<void> = vi.fn(async () => {}), configured = true) => ({ verify, operator: browserTurnOperator(base.sourceId, verify, { configured }) });
+
+async function dispatch(options: RuntimeSubagentsOptions, overrides: Partial<RuntimeSubagentRunRequest> = {}) {
+  const definition = options.definitions![0]!;
+  const route = resolveSubagentRoute(definition.grant, { parent: { model: config.runtime.model, context1M: false } });
+  const choiceAccess = accessFor(dir);
+  const choicePin = await options.pinChoice!({ definition, selected: route, access: choiceAccess, cwd: dir });
+  const deadlineAt = Date.now() + 60_000;
+  return options.run!({ definition, route, choiceAccess, choicePin, prompt: "Look", matchesChoicePrompt: (text) => text === "Look",
+    cwd: dir, callId: "desktop", callIndex: 1, depth: 1, maxTurns: 2, abortSignal: new AbortController().signal,
+    deadlineAt, turnBudget: { deadlineAt, phase: "main", limitedBy: "turn_timeout" }, onEvent: () => {}, armChoice: async () => {}, ...overrides });
+}
 
 describe("built-in desktop exposure on the web operator responder", () => {
   it("is configured only for tui/ACP operator clients and withheld for web, unknown or missing metadata", async () => {
@@ -183,12 +198,9 @@ describe("built-in desktop exposure on the web operator responder", () => {
     const runtime = { run: vi.fn(async (_prompt: string, options: RuntimeRunOptions) => { runs.push(options); return { text: "ok" }; }) } as never;
     const deps = { runtime, baseModel: config.runtime.model };
     const child = async (exposure: "configured" | "admitted" | "withheld" | undefined, detached = false) => {
-      const options = buildSubagentsOptions(config, deps, undefined, exposure === undefined ? undefined : () => exposure) as unknown as {
-        subagents: { definitions: Array<{ name: string; mcpServers: Record<string, unknown> }>; run(request: unknown): Promise<unknown> } };
-      const definition = options.subagents.definitions[0]!;
-      await options.subagents.run({ systemPrompt: "Help.", prompt: "Look", definition, maxTurns: 2, depth: 1,
-        abortSignal: new AbortController().signal, onEvent() {}, ...(detached ? { detached: true } : {}) });
-      return Object.keys((runs.at(-1) as unknown as { mcpServers: Record<string, unknown> }).mcpServers);
+      const options = buildSubagentsOptions(config, deps, undefined, exposure === undefined ? undefined : () => exposure)!;
+      expect(await dispatch(options.subagents, detached ? { detached: true } : {})).toMatchObject({ delivery: "delivered" });
+      return Object.keys(runs.at(-1)!.mcpServers!);
     };
     expect(await child(undefined)).toEqual(["computer-use"]);
     expect(await child("configured")).toEqual(["computer-use"]);
@@ -199,50 +211,54 @@ describe("built-in desktop exposure on the web operator responder", () => {
     let current: "admitted" | "withheld" = "withheld";
     const extension = createSubagentsRuntimeExtension(config, deps, undefined, () => current);
     const built = (await extension({ request: { conversationId: "web:t", userMessage: "", abortSignal: new AbortController().signal }, runId: "r", context: {} as never }))
-      .runtimeOptions as unknown as { subagents: { definitions: Array<{ mcpServers: Record<string, unknown> }>; run(request: unknown): Promise<unknown> } };
+      .runtimeOptions!.subagents as RuntimeSubagentsOptions;
     current = "admitted";
-    await built.subagents.run({ systemPrompt: "Help.", prompt: "Look", definition: built.subagents.definitions[0], maxTurns: 2, depth: 1, abortSignal: new AbortController().signal, onEvent() {} });
-    expect(Object.keys((runs.at(-1) as unknown as { mcpServers: Record<string, unknown> }).mcpServers)).toEqual(["computer-use"]);
+    expect(await dispatch(built)).toMatchObject({ delivery: "delivered" });
+    expect(Object.keys(runs.at(-1)!.mcpServers!)).toEqual(["computer-use"]);
   });
 
   it("keeps plain requests working when a desktop profile's driver is missing; only a child that would receive it refuses", async () => {
     const missing = { ...config, tools: { ...config.tools, computerUse: { backend: "cua-driver" as const, command: join(dir, "absent") } } } as MonoAgentConfig;
     const runs: RuntimeRunOptions[] = [];
     const runtime = { run: vi.fn(async (_prompt: string, options: RuntimeRunOptions) => { runs.push(options); return { text: "ok" }; }) } as never;
-    const deps = { runtime, baseModel: missing.runtime.model };
+    const deps = { runtime, baseModel: missing.runtime.model, runtimeForModel: primaryFixture(runtime, async () => true) };
     let current: "admitted" | "withheld" | "configured" = "withheld";
     const extension = createSubagentsRuntimeExtension(missing, deps, undefined, () => current);
     const plain = { request: { conversationId: "web:t", userMessage: "Hello", abortSignal: new AbortController().signal }, runId: "r", context: {} as never };
     // Building the request's options (every plain web turn) no longer throws.
-    const built = (await extension(plain)).runtimeOptions as unknown as { subagents: { definitions: Array<Record<string, unknown>>; run(request: unknown): Promise<unknown> } };
-    const definition = built.subagents.definitions[0]!;
-    expect(definition).toMatchObject({ mcpServers: {}, mcpServerNames: ["computer-use"] });
-    const child = (extra: Record<string, unknown> = {}) => built.subagents.run({ systemPrompt: "Help.", prompt: "Look", definition, maxTurns: 2, depth: 1,
-      abortSignal: new AbortController().signal, onEvent() {}, ...extra });
-    // A withheld parent's child never receives the built-in, so it runs as before.
-    await child();
-    expect((runs.at(-1) as unknown as { mcpServers: Record<string, unknown> }).mcpServers).toEqual({});
-    // A child that would receive it refuses visibly instead of running without it.
+    const built = (await extension(plain)).runtimeOptions!.subagents as RuntimeSubagentsOptions;
+    expect(built.definitions![0]!.grant.native?.mcpServers).toEqual(["computer-use"]);
+    const instance = { id: "i-1", sessionId: "s-1", sessionsRoot: dir, incarnation: "fictional", turnToken: "turn", fresh: true, turns: 0 };
+    expect(await dispatch(built)).toMatchObject({ delivery: "delivered" });
+    expect(runs.at(-1)!.mcpServers).toEqual({});
+    // Refuse the missing driver before either stateless or primary-only dispatch.
     for (const exposure of ["admitted", "configured"] as const) {
       current = exposure;
       const count = runs.length;
-      await expect(child()).rejects.toThrow(/needs computer use, but the cua-driver executable was not found/u);
-      await expect(child({ instance: { id: "i-1", sessionId: "s-1", sessionsRoot: dir }, definition: { name: "desk", mcpServerNames: ["computer-use"] } }))
-        .rejects.toThrow(/needs computer use/u);
+      for (const request of [{}, { instance }]) {
+        expect(await dispatch(built, request)).toMatchObject({ delivery: "not_delivered", failure: {
+          kind: "refused", message: expect.stringContaining("needs computer use, but the cua-driver executable was not found"),
+        } });
+      }
       expect(runs).toHaveLength(count);
     }
     current = "withheld";
-    await child({ instance: { id: "i-1", sessionId: "s-1", sessionsRoot: dir }, definition: { name: "desk", mcpServerNames: ["computer-use"] } });
-    expect((runs.at(-1) as unknown as { mcpServers: Record<string, unknown> }).mcpServers).toEqual({});
-    // A truly unknown custom name is still a configuration error, at build and at an instance's start.
+    await dispatch(built, { instance });
+    expect(runs).toHaveLength(2);
+    expect(runs.at(-1)!.mcpServers).toEqual({});
+    // A truly unknown custom name is still a configuration error.
     const unknownJson = join(dir, "unknown.json");
     await writeFile(unknownJson, JSON.stringify({ runtime: { model: "openai:gpt-5.5" }, context: { identityPath: "IDENTITY.md" },
       tools: { computerUse: { backend: "cua-driver", command: join(dir, "absent") } },
-      subagents: { enabled: true, definitions: [{ name: "odd", description: "Unknown server", prompt: "Help.", mcpServers: ["example-unknown"] }] } }));
+      subagents: { enabled: true, definitions: { version: 2, profiles: [
+        { name: "odd", description: "Unknown server", prompt: "Help.", native: { mcpServers: ["example-unknown"] } },
+      ] } } }));
     const unknown = await loadMonoAgentConfig({ cwd: dir, jsonPath: unknownJson });
     await expect(createSubagentsRuntimeExtension(unknown, deps, undefined, () => "withheld")(plain)).rejects.toThrow(/references MCP server "example-unknown"/u);
-    current = "admitted";
-    await expect(child({ instance: { id: "i-2", sessionId: "s-2", sessionsRoot: dir }, definition: { name: "odd", mcpServerNames: ["example-unknown"] } }))
-      .rejects.toThrow(/references MCP server "example-unknown"/u);
+    // A substituted role at dispatch cannot inherit the original grant.
+    const before = runs.length;
+    const definition = { ...built.definitions![0]!, name: "odd" };
+    expect(await dispatch(built, { definition, instance })).toMatchObject({ delivery: "not_delivered", failure: { kind: "refused" } });
+    expect(runs).toHaveLength(before);
   });
 });

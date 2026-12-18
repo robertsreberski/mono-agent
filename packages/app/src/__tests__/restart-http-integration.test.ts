@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { startTuiAdapter } from "@mono-agent/channel-operator";
+import { SETTINGS_V2_SUBAGENTS_HEADER, SETTINGS_V2_SUBAGENTS_HEADER_VALUE, startTuiAdapter } from "@mono-agent/channel-operator";
 import { createSupervisedRestartAuthority } from "../service/restart/supervised-restart-authority.js";
 import { createSupervisedRestartLatch, AGENT_RESTART_EXIT_CODE } from "../service/restart/supervised-restart-latch.js";
 import { systemdUnitName } from "../service/systemd/systemd.js";
@@ -546,10 +546,13 @@ it("does not give a sandbox-only operator service other groups’ preview author
   try {
     const { process, revision } = await f.service.v2.read("sandbox");
     const previewUrl = `${adapter.baseUrl}/v2/agent-settings/preview`;
-    for (const intent of [
-      { kind: "subagents-enable" },
-      { kind: "edit", basic: [], edits: [{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }] },
-    ]) expect((await f.post({ version: 2, process, revision, intent }, previewUrl)).status).toBe(501);
+    // An unnegotiated subagent intent is refused at decoding, even before group checks.
+    const enable = { version: 2, process, revision, intent: { kind: "subagents-enable" } };
+    expect((await f.post(enable, previewUrl)).status).toBe(400);
+    expect((await fetch(previewUrl, { method: "POST", headers: { "content-type": "application/json", [SETTINGS_V2_SUBAGENTS_HEADER]: SETTINGS_V2_SUBAGENTS_HEADER_VALUE },
+      body: JSON.stringify(enable) })).status).toBe(501);
+    const tools = { kind: "edit", basic: [], edits: [{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }] };
+    expect((await f.post({ version: 2, process, revision, intent: tools }, previewUrl)).status).toBe(501);
     expect(preview).not.toHaveBeenCalled();
     const supported = await f.post({ version: 2, process, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "sandbox.mode", value: "native" }] } }, previewUrl);
     expect(supported.status).toBe(200);

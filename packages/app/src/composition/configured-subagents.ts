@@ -365,7 +365,8 @@ export function buildSubagentsOptions(
     // is missing now, refuses visibly instead of running without it.
     if (childComputer && config.tools.computerUse !== undefined && native.mcpServers?.includes(COMPUTER_USE_SERVER_NAME) === true
       && !Object.hasOwn(childServers, COMPUTER_USE_SERVER_NAME)) {
-      throw new Error(`Subagent "${request.definition.name}" needs computer use, but the cua-driver executable was not found. Install it separately or set tools.computerUse.command.`);
+      return { text: "", delivery: "not_delivered", failure: { kind: "refused",
+        message: `Subagent "${request.definition.name}" needs computer use, but the cua-driver executable was not found. Install it separately or set tools.computerUse.command.` } };
     }
     // Each native journal begin needs a distinct id. The optional checkpoint
     // is a second journal operation in the SAME fenced instance turn. Only

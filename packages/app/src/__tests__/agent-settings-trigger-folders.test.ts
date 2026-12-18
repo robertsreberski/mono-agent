@@ -116,7 +116,7 @@ it("keeps a trusted absolute value on unrelated edits and allows clearing it wit
   await writeFile(f.configPath, JSON.stringify(doc));
   await f.folder("harbor", { "harbor.md": job() });
   expect((await f.read()).fields[0]).toMatchObject({ saved: { value: doc.cron.dir }, folderBinding: { kept: true } });
-  const other = await f.review([{ kind: "set", field: "subagents.maxConcurrent", value: 3 }]);
+  const other = await f.review([{ kind: "set", field: "providers.piNative.piMaxRetries", value: 3 }]);
   await f.save(other);
   expect(JSON.parse(await readFile(f.configPath, "utf8")).cron.dir).toBe(doc.cron.dir);
   await f.save(await f.review([clearCron]));

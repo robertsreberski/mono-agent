@@ -200,7 +200,9 @@ it.each([
     runtime: { model: "openai-codex:gpt-6.1-terra", workspace: "." },
     context: { identityPath: "./IDENTITY.md", selectedSkills: [] },
     tools: { allowedTools: allowed, disallowedTools: [] },
-    subagents: { enabled: true, definitions: [{ name: "researcher", description: "A synthetic researcher.", prompt: "Synthetic instructions." }] },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [
+      { name: "researcher", description: "A synthetic researcher.", prompt: "Synthetic instructions." },
+    ] } },
     artifacts: { dir: "./artifacts" },
   };
   await writeFile(configReadPath, JSON.stringify(config));
