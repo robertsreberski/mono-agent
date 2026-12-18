@@ -15,16 +15,22 @@ export interface StepView {
   readonly status: SubagentStep["status"];
   readonly input?: unknown;
   readonly output?: unknown;
+  /** The host's explicit `- before` / `+ after` change excerpt for an Edit; never inferred from an output. */
+  readonly diffExcerpt?: string;
   readonly workdir?: string;
   readonly executionMs?: number;
 }
+
+/** A shared step with the change excerpt core is adding to the contract (`diffExcerpt`, optional). */
+export type SharedStep = SubagentStep & { readonly diffExcerpt?: string };
 
 /**
  * A job's step, the same for every harness: its input summary. Current job steps carry no output; a result preview
  * an older retained card still has is shown once that step completed.
  */
-export const jobStep = (step: SubagentStep): StepView => ({ id: step.id, toolName: step.toolName, status: step.status,
+export const jobStep = (step: SharedStep): StepView => ({ id: step.id, toolName: step.toolName, status: step.status,
   ...(previewText(step.argsSummary) === undefined ? {} : { input: step.argsSummary }),
+  ...(previewText(step.diffExcerpt) === undefined ? {} : { diffExcerpt: step.diffExcerpt }),
   ...(step.status !== "complete" || previewText(step.resultPreview) === undefined ? {} : { output: step.resultPreview }),
   ...(step.workdir === undefined ? {} : { workdir: step.workdir }), ...(step.executionMs === undefined ? {} : { executionMs: step.executionMs }) });
 
@@ -35,8 +41,9 @@ export const previewText = (value: unknown): string | undefined => typeof value 
 export interface StepDiff { readonly removed?: string; readonly added?: string }
 
 /**
- * An Edit's change, for every harness: a native Edit's old and new text, or the plain `- before` / `+ after` excerpt a
- * shared preview carries (not a patch). A failed edit, or one that shared no change, has none.
+ * An Edit's change, for every harness: a native Edit's old and new text, or the host's explicit `diffExcerpt` (plain
+ * `- before` / `+ after` text, not a patch). An output is never read as a change, whatever its first character.
+ * A failed edit, or one that shared no change, has none.
  */
 export function stepDiff(step: StepView): StepDiff | undefined {
   if (step.toolName !== "Edit" || step.status === "failed") return undefined;
@@ -45,7 +52,7 @@ export function stepDiff(step: StepView): StepDiff | undefined {
     const { old_string: removed, new_string: added } = input as Record<string, unknown>;
     if (typeof removed === "string" && typeof added === "string" && removed !== added) return { ...(removed ? { removed } : {}), ...(added ? { added } : {}) };
   }
-  const text = previewText(step.output);
+  const text = previewText(step.diffExcerpt);
   if (text === undefined) return undefined;
   // The excerpt is "- removed" then "+ added", each optional; the added part starts at the first line marked "+ ".
   if (text.startsWith("+ ")) return { added: text.slice(2) };
@@ -73,7 +80,6 @@ const absent = (status: StepView["status"]) => status === "running" ? "A preview
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-const isCommand = (toolName: string) => toolName === "Bash" || toolName === "Exec";
 
 /** The keys that name a step's input, as its summary reads them: a command, else a path, pattern, URL and the like. */
 function primaryKeys(toolName: string, input: Record<string, unknown>): readonly string[] {
@@ -84,17 +90,17 @@ function primaryKeys(toolName: string, input: Record<string, unknown>): readonly
 }
 
 /**
- * A step's input as plain text, the same for every harness: its primary argument (a path, pattern, command or URL;
- * a command without the leading `cd` its directory already names), then any other argument as a compact
- * `key: value` line. A shared text preview is already that primary argument.
+ * A step's input as plain text, the same for every harness: its primary argument (a path, pattern, command or URL),
+ * then any other argument as a `key: value` line. A command is shown exactly as given, whitespace, line breaks and
+ * any leading `cd` included; only one-line summaries normalize it. A shared text preview is shown as the host wrote it.
  */
 export function stepInputText(step: StepView): string | undefined {
   const { input, toolName } = step;
-  if (typeof input === "string") return previewText(input) === undefined ? undefined : isCommand(toolName) ? formatToolPreview(toolName, input, step.workdir)?.full ?? input : input;
+  if (typeof input === "string") return previewText(input);
   const record = asRecord(input);
   if (record === undefined) return input === undefined || input === null ? undefined : safeJson(input);
   const used = primaryKeys(toolName, record);
-  const primary = used.length === 0 ? undefined : isCommand(toolName) ? formatToolPreview(toolName, record, step.workdir)?.full : record[used[0]!] as string;
+  const primary = used.length === 0 ? undefined : toolName === "Exec" ? formatToolPreview(toolName, record)?.full : record[used[0]!] as string;
   const rest = Object.entries(record).filter(([key, value]) => !used.includes(key) && value !== undefined && value !== null)
     .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
   return [primary, ...rest].filter((line): line is string => line !== undefined && line !== "").join("\n") || undefined;
@@ -123,7 +129,10 @@ export function StepPreview({ step, inputShown = false }: { readonly step: StepV
   </div>;
 }
 
-/** A run of the same tool: each member's input (in full) and status, then its own output or diff. */
+/**
+ * A run of the same tool: each member's compact input and status, then its own full input (unless the compact line
+ * already is all of it), output or diff.
+ */
 export function StepMembers({ steps }: { readonly steps: readonly StepView[] }) {
   return <div className="activity-payload">
     <ol className="subagent-step-members">{steps.map((step) => {
@@ -131,7 +140,7 @@ export function StepMembers({ steps }: { readonly steps: readonly StepView[] }) 
       return <li key={step.id} data-status={step.status} title={preview?.location}>
         <p className="subagent-step-member-head"><span className="subagent-step-member-input">{preview?.full ?? stepSummary(step, 96) ?? step.toolName}</span>
           <span className="subagent-step-member-status">{step.status}</span></p>
-        <StepPreview step={step} inputShown={preview !== undefined} />
+        <StepPreview step={step} inputShown={preview !== undefined && preview.full === stepInputText(step)} />
       </li>;
     })}</ol>
   </div>;

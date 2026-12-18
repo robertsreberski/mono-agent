@@ -60,9 +60,13 @@ describe("synthetic background agent job commands", () => {
       expect(rows[1]!.querySelector(".subagent-step-member-status")?.textContent).toBe("running");
       for (const row of rows) {
         expect(row.querySelector(".process-job-command-location")).toBeNull();
-        expect(row.textContent).not.toContain("job-card-command-display");
+        expect(row.querySelector(".subagent-step-member-head")!.textContent).not.toContain("job-card-command-display");
         expect(row.getAttribute("title")).toBe(directory);
       }
+      // Expanded, a command reads exactly as given: the first one's leading cd stays (no workdir makes it redundant),
+      // while a command whose compact line already is all of it isn't repeated.
+      expect(rows[0]!.querySelector(".activity-payload pre")?.textContent).toBe(fixture.subagentProgress.recent[0]!.argsSummary);
+      expect(rows[1]!.querySelector(".activity-payload pre")).toBeNull();
       const call = rows[0]!.querySelector(".subagent-step-member-input")!;
       expect(getComputedStyle(call).whiteSpace).toBe("normal");
       expect(rows[0]!.querySelector(".subagent-step-member-status")!.getBoundingClientRect().right)

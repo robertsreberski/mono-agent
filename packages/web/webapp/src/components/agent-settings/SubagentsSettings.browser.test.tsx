@@ -621,6 +621,15 @@ it("tells no Agent (nothing starts) from no AgentManage (one-off subagents only)
   expect(setup.queryByRole("button", { name: /^Draft/u })).toBeNull();
 });
 
+it("offers AskParent only to native persistent subagents, and says Antigravity models can neither ask nor be steered", async () => {
+  mock(async (group) => fixture(group, background()));
+  await open(1440, 1100);
+  const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("What subagents inherit"))!;
+  details.open = true;
+  const askParent = [...details.querySelectorAll("dt")].find((term) => term.textContent === "AskParent")!.nextElementSibling!;
+  expect(askParent).toHaveTextContent("Persistent subagents on native models can ask Atlas a question with AskParent, unless a profile blocks it. Antigravity models can’t ask, and can’t be steered.");
+});
+
 it("names what still limits setup instead of claiming success, and tells saved from drafted values", async () => {
   const ready = { "subagents.maxConcurrent": v(8), "processJobs.enabled": v(true), "processJobs.maxActivePerConversation": v(8) };
   const jobs = background({ saved: { enabled: true, maxActivePerConversation: 8, maxConcurrent: 8, unprotectedState: false, maxQueued: 8, maxQueueAgeMs: 300_000, maxChainDepth: 4 } });

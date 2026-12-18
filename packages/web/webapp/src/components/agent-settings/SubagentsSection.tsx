@@ -68,7 +68,7 @@ export function SubagentsSection({ agent, editor, catalog, navigate, compound, r
   const [announcement, announce] = useState("");
   const id = useId();
   const discovery = useAgyListing(delegation === undefined ? undefined : () => api.antigravityModelsV2(agent.sourceId, delegation.process),
-    `${agent.sourceId}\n${delegation?.process.pid}\n${delegation?.process.startedAt}`, delegation?.process);
+    `${agent.sourceId}\n${delegation?.process.pid}\n${delegation?.process.startedAt}`, delegation?.process, undefined, editor.current);
   /** Applies one edit to the draft; false when the page is locked or the reducer refused it. */
   const dispatch = (action: SubagentsAction): boolean => {
     if (tablesLocked) return false;

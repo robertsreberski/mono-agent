@@ -37,9 +37,11 @@ export interface AgyListingState {
  * telemetry off and without a prompt; this only asks when a picker needs them, never on page load or on a timer.
  * One request at a time, answers for another agent or process (or a superseded request) are dropped, and automatic
  * attempts stop after {@link AGY_AUTO_ATTEMPTS} without a usable answer until the operator asks or the scope changes.
+ * `read` is the settings read the scope came from: a new successful read (a reconnect can keep the same process)
+ * clears a "stale" answer and restores the automatic attempts.
  */
 export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityModels>) | undefined, scope: string,
-  process: { readonly pid: number; readonly startedAt: string } | undefined, now: () => number = Date.now): AgyListingState {
+  process: { readonly pid: number; readonly startedAt: string } | undefined, now: () => number = Date.now, read?: object): AgyListingState {
   const [state, setState] = useState<{ readonly scope: string; readonly listing: AgyListing; readonly at?: number; readonly loading: boolean }>({ scope, listing: undefined, loading: false });
   const current = useRef({ scope, process, discover, now });
   current.current = { scope, process, discover, now };
@@ -55,6 +57,11 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; window.clearTimeout(timer.current); }; }, []);
   // Another agent or process: nothing listed for the earlier one counts, and its follow-up is dropped.
   useEffect(() => { window.clearTimeout(timer.current); timer.current = undefined; wanted.current = undefined; }, [scope]);
+  // Settings read again: what a stale answer asked for has happened, so listing may be asked for again.
+  useEffect(() => {
+    autos.current = { scope: current.current.scope, count: 0 };
+    setState((previous) => previous.listing === "stale" ? { ...previous, listing: undefined } : previous);
+  }, [read]);
 
   const run = useCallback((auto: boolean) => {
     const { discover: ask, scope: at, process: owner } = current.current;

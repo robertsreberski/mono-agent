@@ -34,6 +34,8 @@ interface SubagentCallView {
   readonly toolName: string;
   readonly args?: unknown;
   readonly result?: unknown;
+  /** The host's explicit Edit change excerpt (`- before` / `+ after`), when it shares one. */
+  readonly diffExcerpt?: string;
   readonly executionMs?: number;
   readonly history?: Record<string, unknown>;
   readonly status: ToolCallStatus;
@@ -165,6 +167,7 @@ const subagentView = (data: unknown): SubagentView | undefined => {
         toolName: call.toolName,
         ...(call.args === undefined || call.args === null ? {} : { args: isDelegationTool(call.toolName) ? operatorDelegationArguments(call.args) : call.args }),
         ...(call.result === undefined || call.result === null ? {} : { result: isDelegationTool(call.toolName) ? operatorDelegationValue(call.result) : call.result }),
+        ...(typeof call.diffExcerpt === "string" ? { diffExcerpt: call.diffExcerpt } : {}),
         ...(finiteDuration(call.executionMs) === undefined
           ? {}
           : { executionMs: call.executionMs as number }),
@@ -236,6 +239,7 @@ function CommandSummary({ preview, summary }: {
 /** A call as the step every card renders, whichever harness ran it. */
 const stepOf = (call: SubagentCallView): StepView => ({ id: call.toolCallId, toolName: call.toolName, status: call.status,
   ...(call.args === undefined ? {} : { input: call.args }), ...(call.result === undefined ? {} : { output: call.result }),
+  ...(call.diffExcerpt === undefined ? {} : { diffExcerpt: call.diffExcerpt }),
   ...(call.executionMs === undefined ? {} : { executionMs: call.executionMs }) });
 /**
  * Every step reads as plain text, on every harness. Only a payload the server cut short (which offers to load the rest)
@@ -245,8 +249,9 @@ const plainStep = (call: SubagentCallView) => call.argsTruncated !== true && cal
 const stepDuration = (call: SubagentCallView) => call.executionMs === undefined ? call.status === "running" ? "running" : undefined : formatToolDuration(call.executionMs);
 
 /**
- * One step, the same card for every harness: an Edit's change as a diff, a shared text preview as text, and anything
- * else as the step's input and output.
+ * One step, the same card for every harness: a payload the server cut short (or one that may hold an image) as the
+ * full payload view with its notice and Load full output; otherwise an Edit's change as a diff, and anything else as
+ * the step's input and output in plain text.
  */
 function SubagentStep({ call }: { readonly call: SubagentCallView }) {
   const repairToolCall = useToolCallRepair();
@@ -263,17 +268,17 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
       failed={failedLabel(call.status === "failed" ? 1 : 0, false)}
       duration={stepDuration(call)}
     >
-      {diff !== undefined ? <div className="activity-payload"><span>Diff</span><DiffExcerpt diff={diff} />
-        {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</div>
-        : plain ? <><StepPreview step={step} />
-          {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</>
-        : <ActivityPayload
+      {!plain ? <ActivityPayload
           args={call.args}
           result={call.result}
           resultIsError={call.status === "failed"}
           error={historyFailure}
           {...truncationProps(call, call.toolCallId, repairToolCall)}
-        />}
+        />
+        : diff !== undefined ? <div className="activity-payload"><span>Diff</span><DiffExcerpt diff={diff} />
+          {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</div>
+        : <><StepPreview step={step} />
+          {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</>}
     </ActivityStep>
   );
 }

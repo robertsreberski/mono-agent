@@ -21,11 +21,11 @@ const nativeCalls = (bash: Status) => [
   { toolCallId: "n-edit", toolName: "Edit", args: { file_path: "schedule/frost.ts", old_string: BEFORE, new_string: AFTER }, result: "The file schedule/frost.ts has been updated.", status: "complete", executionMs: 22 },
   { toolCallId: "n-bash", toolName: "Bash", args: { command: "pnpm test -- frost" }, ...(bash === "complete" ? { result: TEST_OUTPUT, executionMs: 6_400 } : {}), status: bash },
 ];
-/** An Antigravity child's transcript calls: the host's bounded text previews, an Edit's change as a `- / +` excerpt. */
+/** An Antigravity child's transcript calls: the host's bounded text previews, an Edit's change as its explicit `- / +` excerpt. */
 const agyCalls = (bash: Status) => [
   { toolCallId: "a-read", toolName: "Read", args: "schedule/frost.ts", result: "export function lastFrost(zone: Zone): Date {", status: "complete", executionMs: 21 },
   { toolCallId: "a-grep", toolName: "Grep", args: "roundToDay", result: "schedule/frost.ts:14:  return roundToDay(raw, \"floor\");", status: "complete", executionMs: 70 },
-  { toolCallId: "a-edit", toolName: "Edit", args: "schedule/frost.ts", result: `- ${BEFORE}\n+ ${AFTER}`, status: "complete", executionMs: 25 },
+  { toolCallId: "a-edit", toolName: "Edit", args: "schedule/frost.ts", diffExcerpt: `- ${BEFORE}\n+ ${AFTER}`, status: "complete", executionMs: 25 },
   { toolCallId: "a-bash", toolName: "Bash", args: "pnpm test -- frost", ...(bash === "complete" ? { result: TEST_OUTPUT, executionMs: 6_900 } : {}), status: bash },
 ];
 
@@ -63,4 +63,17 @@ export function parityJob(harness: "native" | "antigravity", finished: boolean, 
       route: { requested: { model, effort: "high" }, ...(finished ? { executed: { model, effort: "high" }, disposition: "requested" as const } : {}) },
       toolCalls: 4, failedCalls: 0, recent, costUsd: agy ? 0.27 : 0.31,
       ...(finished ? { answerHead: REPORT, answerTruncated: false } : {}) } };
+}
+
+/**
+ * What the producers send for a completed child, for each harness: a native child reports the route it ran; an
+ * Antigravity child only the route it requested (ACP reports no executed model). Job steps are input-only.
+ */
+export function producerChat(harness: "native" | "antigravity") {
+  const chat = chatSubagent(harness, "complete");
+  return harness === "native" ? chat : { ...chat, attribution: { requested: { model: "gemini-4-hydrogen", effort: "high" }, disposition: "requested", transitions: [], retries: [] } };
+}
+export function producerJob(harness: "native" | "antigravity"): Extract<ProcessJobProjection, { kind: "internal" }> {
+  const job = parityJob(harness, true);
+  return harness === "native" ? job : { ...job, subagentProgress: { ...job.subagentProgress!, route: { requested: { model: "gemini-4-hydrogen", effort: "high" }, disposition: "requested" } } };
 }

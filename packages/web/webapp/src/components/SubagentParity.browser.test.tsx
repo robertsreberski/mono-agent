@@ -4,7 +4,7 @@ import { commands, page } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { backgroundSubagentJob } from "../test/background-subagent-fixtures";
-import { chatSubagent, PARITY_CATALOG, parityJob, TASK } from "../test/subagent-parity-fixture";
+import { chatSubagent, PARITY_CATALOG, parityJob, producerChat, producerJob, TASK } from "../test/subagent-parity-fixture";
 import type { ProcessJobProjection } from "../types";
 import "../styles.css";
 
@@ -191,6 +191,31 @@ describe("one subagent card for every harness", () => {
       expect(agy!.textContent).toBe(native!.textContent);
       cleanup();
     }
+  });
+});
+
+describe("producer-shaped cards", () => {
+  it("renders a completed Antigravity child with only its requested route, and input-only job steps, with the same step rail as native", () => {
+    const view = render(<RouteCapabilitiesProvider agent={null} catalogByProvider={PARITY_CATALOG}>
+      <section aria-label="Native model">{subagent(producerChat("native"))}{dock(producerJob("native"))}</section>
+      <section aria-label="Antigravity model">{subagent(producerChat("antigravity"))}{dock(producerJob("antigravity"))}</section>
+    </RouteCapabilitiesProvider>);
+    for (const card of screen.getAllByRole("group", { name: /background job/u })) card.setAttribute("open", "");
+    openAll(view.container);
+    const [native, agy] = [screen.getByRole("region", { name: "Native model" }), screen.getByRole("region", { name: "Antigravity model" })];
+    // Every step, transcript and job, has the same structure on both harnesses.
+    const steps = (card: Element) => [...card.querySelectorAll(".activity-step")].map(structure);
+    expect(steps(agy)).toEqual(steps(native));
+    expect(labels(stepByTool(agy.querySelector(".activity-row")!, "Edit"))).toEqual(["Diff"]);
+    // The requested route is never shown as one that ran; native reports its executed route.
+    const [nativeBadge, agyBadge] = [native, agy].map((card) => card.querySelector<HTMLElement>(".activity-row .route-badge")!);
+    expect(agyBadge!.getAttribute("aria-label")).toMatch(/requested, not a confirmed run/u);
+    expect(agyBadge!.getAttribute("title")).not.toMatch(/Ran with/u);
+    expect(nativeBadge!.getAttribute("title")).toMatch(/Ran with morgan:standard/u);
+    // Current job steps carry no result preview: every job step shows its input alone.
+    expect(producerJob("antigravity").subagentProgress!.recent.every((step) => step.resultPreview === undefined)).toBe(true);
+    for (const card of [native, agy]) expect([...card.querySelectorAll(".process-job-subagent-progress .activity-step")].map((step) => [step.querySelector(".activity-step-tool")?.textContent, labels(step)]))
+      .toEqual([["Read", ["Input"]], ["Grep", ["Input"]], ["Edit", ["Input"]], ["Bash", ["Input"]], ["Report", []]]);
   });
 });
 

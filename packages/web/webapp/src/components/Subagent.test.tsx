@@ -286,6 +286,25 @@ describe("SubagentPart", () => {
     await waitFor(() => expect(repair.mock.calls.map(([id]) => id)).toEqual(["c1", "c3"]));
   });
 
+  it("shows a single Edit the host cut short with its notice and loader, never as a silently clipped diff", async () => {
+    const repair = vi.fn(async (_toolCallId: string) => true);
+    const { container } = render(
+      <ToolCallRepairProvider repair={repair}>
+        {part({
+          ...delegation,
+          result: undefined,
+          calls: [{ toolCallId: "e1", toolName: "Edit", args: { file_path: "/repo/a.ts", old_string: "old", new_string: "x".repeat(400) },
+            argsTruncated: true, argsBytes: 6_020, result: "The file /repo/a.ts has been updated.", status: "complete" }],
+        })}
+      </ToolCallRepairProvider>,
+    );
+
+    expect(container.querySelector(".activity-diff")).toBeNull();
+    expect(screen.getByText("Preview only, 6,020 chars.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load full output" }));
+    await waitFor(() => expect(repair).toHaveBeenCalledWith("e1"));
+  });
+
   it("marks a truncated report even when the server sent no size for it", async () => {
     // The flags and the byte count are independent: `resultBytes` is optional on
     // the wire, and a note that only marked the sized ones rendered the head of

@@ -140,6 +140,37 @@ describe("Antigravity model listing for a picker", () => {
     expect(result.current.listing).toBeUndefined();
   });
 
+  it("recovers from a stale answer after exhausted attempts when the settings are read again for the same process", async () => {
+    const discover = vi.fn(async () => failed("timeout"));
+    let read = {};
+    const { result, rerender } = renderHook(() => useAgyListing(discover, "atlas", first, undefined, read));
+    act(() => result.current.ensure!(picker));
+    for (let attempt = 0; attempt < AGY_AUTO_ATTEMPTS; attempt += 1) {
+      await flush();
+      await act(async () => { vi.advanceTimersByTime(AGY_RETRY_MS); });
+    }
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS);
+    act(() => result.current.ensure!(picker));
+    expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS);
+    // A console reconnect that keeps the agent's PID and start time: the manual list comes back stale.
+    discover.mockImplementation(async () => { throw new ApiError("Settings changed.", 409, "agent_settings_conflict"); });
+    act(() => result.current.list!());
+    await flush();
+    expect(result.current.listing).toBe("stale");
+    // The same read again changes nothing; a new successful read clears it and restores the automatic attempts.
+    rerender();
+    expect(result.current.listing).toBe("stale");
+    read = {};
+    rerender();
+    expect(result.current.listing).toBeUndefined();
+    discover.mockImplementation(async () => answer());
+    act(() => result.current.ensure!(picker));
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS + 2);
+    expect(typeof result.current.listing === "object" && result.current.listing.status).toBe("ok");
+  });
+
   it("reports a request that fails to reach the agent, and offers nothing without a listing endpoint", async () => {
     const discover = vi.fn(async () => { throw new Error("offline"); });
     const { result } = renderHook(() => useAgyListing(discover, "atlas", first));

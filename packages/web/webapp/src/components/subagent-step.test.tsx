@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { DiffExcerpt, jobStep, stepDiff, stepInputText, stepOutputText, stepSummary, StepPreview, subagentCostText, type StepView } from "./subagent-step";
+import { DiffExcerpt, jobStep, stepDiff, stepInputText, StepMembers, stepOutputText, stepSummary, StepPreview, subagentCostText, type StepView } from "./subagent-step";
 
 // Fictional steps; the same shapes the transcript and the job card receive from either harness.
 const edit = (step: Partial<StepView>): StepView => ({ id: "e", toolName: "Edit", status: "complete", ...step });
@@ -11,19 +11,21 @@ describe("one step shape for every harness", () => {
       .toEqual({ id: "a", toolName: "Read", status: "complete", input: "notes/a.md", output: "# A", workdir: "/w", executionMs: 4 });
     expect(jobStep({ id: "b", toolName: "Bash", argsSummary: "pnpm test", resultPreview: "ok", status: "running" })).toEqual({ id: "b", toolName: "Bash", status: "running", input: "pnpm test" });
     expect(jobStep({ id: "c", toolName: "Activity", argsSummary: " ", status: "failed" })).toEqual({ id: "c", toolName: "Activity", status: "failed" });
+    expect(jobStep({ id: "d", toolName: "Edit", argsSummary: "a.ts", diffExcerpt: "- x\n+ y", status: "complete" })).toEqual({ id: "d", toolName: "Edit", status: "complete", input: "a.ts", diffExcerpt: "- x\n+ y" });
   });
 
-  it("reads an Edit's change from a native Edit's old and new text or a shared excerpt, and nothing else", () => {
+  it("reads an Edit's change from a native Edit's old and new text or the host's explicit excerpt, never from an output", () => {
     expect(stepDiff(edit({ input: { file_path: "a.ts", old_string: "one\ntwo", new_string: "three" } }))).toEqual({ removed: "one\ntwo", added: "three" });
     expect(stepDiff(edit({ input: { file_path: "a.ts", old_string: "", new_string: "new" } }))).toEqual({ added: "new" });
-    expect(stepDiff(edit({ input: "a.ts", output: "- before\n+ after" }))).toEqual({ removed: "before", added: "after" });
-    expect(stepDiff(edit({ input: "a.ts", output: "- first\nsecond\n+ third" }))).toEqual({ removed: "first\nsecond", added: "third" });
-    expect(stepDiff(edit({ output: "+ only added" }))).toEqual({ added: "only added" });
-    expect(stepDiff(edit({ output: "- only removed" }))).toEqual({ removed: "only removed" });
-    // Not a diff: plain output, a failed edit, another tool, or an unchanged edit.
+    expect(stepDiff(edit({ input: "a.ts", diffExcerpt: "- before\n+ after" }))).toEqual({ removed: "before", added: "after" });
+    expect(stepDiff(edit({ input: "a.ts", diffExcerpt: "- first\nsecond\n+ third" }))).toEqual({ removed: "first\nsecond", added: "third" });
+    expect(stepDiff(edit({ diffExcerpt: "+ only added" }))).toEqual({ added: "only added" });
+    expect(stepDiff(edit({ diffExcerpt: "- only removed" }))).toEqual({ removed: "only removed" });
+    // Not a diff: an output (even one that starts like an excerpt), a failed edit, another tool, or an unchanged edit.
     expect(stepDiff(edit({ output: "The file was updated." }))).toBeUndefined();
-    expect(stepDiff(edit({ status: "failed", output: "- a\n+ b" }))).toBeUndefined();
-    expect(stepDiff({ id: "r", toolName: "Read", status: "complete", output: "- a\n+ b" })).toBeUndefined();
+    expect(stepDiff(edit({ input: "notes.md", output: "- Updated the heading\n+ Added a summary" }))).toBeUndefined();
+    expect(stepDiff(edit({ status: "failed", diffExcerpt: "- a\n+ b" }))).toBeUndefined();
+    expect(stepDiff({ id: "r", toolName: "Read", status: "complete", diffExcerpt: "- a\n+ b" })).toBeUndefined();
     expect(stepDiff(edit({ input: { old_string: "same", new_string: "same" } }))).toBeUndefined();
   });
 
@@ -31,7 +33,7 @@ describe("one step shape for every harness", () => {
     const step = (toolName: string, input: unknown): StepView => ({ id: "s", toolName, status: "complete", input });
     // A native call's structured input and an Antigravity preview of it read the same.
     for (const [tool, native, shared, text] of [["Read", { file_path: "notes/a.md" }, "notes/a.md", "notes/a.md"], ["Grep", { pattern: "roundToDay" }, "roundToDay", "roundToDay"],
-      ["Bash", { command: "cd '/w' && pnpm test" }, "cd '/w' && pnpm test", "pnpm test"], ["WebFetch", { url: "https://example.test/a" }, "https://example.test/a", "https://example.test/a"]] as const) {
+      ["Bash", { command: "pnpm test" }, "pnpm test", "pnpm test"], ["WebFetch", { url: "https://example.test/a" }, "https://example.test/a", "https://example.test/a"]] as const) {
       expect(stepInputText(step(tool, native))).toBe(text);
       expect(stepInputText(step(tool, shared))).toBe(text);
     }
@@ -39,6 +41,12 @@ describe("one step shape for every harness", () => {
     expect(stepInputText(step("Grep", { pattern: "frost", path: "schedule", "-n": true, head_limit: 5 }))).toBe("schedule\npattern: frost\n-n: true\nhead_limit: 5");
     expect(stepInputText(step("Exec", { executable: "pnpm", args: ["test", "--", "frost"], timeout: 30 }))).toBe("pnpm test -- frost\ntimeout: 30");
     expect(stepInputText(step("Activity", { notes: "first\nsecond" }))).toBe("first\nsecond");
+    // A command exactly as given: its leading cd (even against another workdir), quoted spacing and line breaks.
+    const command = "cd '/repo/other' && printf 'a  b'\npwd";
+    expect(stepInputText(step("Bash", { command, workdir: "/repo" }))).toBe(`${command}\nworkdir: /repo`);
+    expect(stepInputText({ id: "s", toolName: "Bash", status: "complete", input: { command: "cd /w && pnpm test" }, workdir: "/w" })).toBe("cd /w && pnpm test");
+    // Only the one-line summary normalizes it.
+    expect(stepSummary(step("Bash", { command, workdir: "/repo" }))).toBe("printf 'a b' pwd");
     expect(stepInputText(step("Read", undefined))).toBeUndefined();
     // Outputs: a string as written (real newlines, no quotes), text blocks joined, anything else as JSON.
     expect(stepOutputText("Tests  7 passed\nDone")).toBe("Tests  7 passed\nDone");
@@ -55,6 +63,31 @@ describe("one step shape for every harness", () => {
     expect([...view.container.querySelectorAll(".activity-diff-line")].map((line) => [line.className, line.textContent]))
       .toEqual([["activity-diff-line is-removed", "- <b>old</b>\n"], ["activity-diff-line is-removed", "- kept\n"], ["activity-diff-line is-added", "+ new\n"]]);
     expect(view.container.querySelector("b")).toBeNull();
+  });
+
+  it("shows an Edit whose output is bullet prose as Output, not as a diff", () => {
+    const view = render(<StepPreview step={edit({ input: "notes.md", output: "- Updated the heading\n+ Added a summary" })} />);
+    expect([...view.container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent)).toEqual(["Input", "Output"]);
+    expect(view.container.querySelector(".activity-diff")).toBeNull();
+    expect(view.container.querySelector("pre:last-of-type")!.textContent).toBe("- Updated the heading\n+ Added a summary");
+  });
+
+  it("expands each clustered member's full input: secondary arguments and line breaks kept, compact line alone only when it is all of it", () => {
+    const grep = (id: string, pattern: string): StepView => ({ id, toolName: "Grep", status: "complete", input: { path: "src", pattern }, output: `${pattern} hit` });
+    const view = render(<StepMembers steps={[grep("g1", "alpha"), grep("g2", "beta"),
+      { id: "r1", toolName: "Read", status: "complete", input: { file_path: "a.md", offset: 10, limit: 5 } },
+      { id: "b1", toolName: "Bash", status: "complete", input: { command: "pnpm test" }, output: "ok" }]} />);
+    const members = [...view.container.querySelectorAll(".subagent-step-members > li")];
+    const inputs = (member: Element) => [...member.querySelectorAll(".activity-payload")].flatMap((payload) => {
+      const label = [...payload.children].find((child) => child.tagName === "SPAN" && child.textContent === "Input");
+      return label === undefined ? [] : [label.nextElementSibling!.textContent];
+    });
+    expect(inputs(members[0]!)).toEqual(["src\npattern: alpha"]);
+    expect(inputs(members[1]!)).toEqual(["src\npattern: beta"]);
+    expect(inputs(members[2]!)).toEqual(["a.md\noffset: 10\nlimit: 5"]);
+    // The compact head already is the whole command: no second copy.
+    expect(inputs(members[3]!)).toEqual([]);
+    expect(members[3]!.querySelector(".subagent-step-member-input")!.textContent).toBe("pnpm test");
   });
 
   it("summarises a step by its input, else its output's first line, and says when nothing was shared", () => {
