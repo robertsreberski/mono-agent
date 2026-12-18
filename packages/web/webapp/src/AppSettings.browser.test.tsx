@@ -105,17 +105,24 @@ vi.mock("./api", async (original) => {
   return { ...module, api: { ...module.api, latestAgentRestart: latestRestart } };
 });
 import { App } from "./App";
-const position = (): number => (window as unknown as Window & { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index;
+type Navigation = { readonly currentEntry: { readonly index: number; readonly key: string }; traverseTo(key: string): { readonly finished: Promise<unknown> } };
+const navigation = (): Navigation => (window as unknown as { navigation: Navigation }).navigation;
+const position = (): number => navigation().currentEntry.index;
 // Chromium keeps 50 session history entries per tab and drops the oldest, so
 // every index this file compares shifts once its own entries pass that cap.
 // Left in place, each case's pushes stack on the last, and the cases near the
 // end of the file run within a few entries of it. Return to the entry each
 // case began on, so the next case's first push discards what this one left.
+// By its key, never by distance: a Back the app issued as a case ended (a
+// swipe or Escape close) may still be in flight, and a relative go() on top
+// of it steps past this frame's first entry into the test runner's own page,
+// which closes it ("Browser connection was closed") and ends the whole run.
 let firstEntry = 0;
-beforeEach(() => { firstEntry = position(); });
+let firstKey = "";
+beforeEach(() => { firstEntry = position(); firstKey = navigation().currentEntry.key; });
 afterEach(async () => {
   cleanup();
-  if (position() !== firstEntry) window.history.go(firstEntry - position());
+  if (navigation().currentEntry.key !== firstKey) await navigation().traverseTo(firstKey).finished.catch(() => undefined);
   await waitFor(() => expect(position()).toBe(firstEntry));
 });
 beforeEach(() => {
@@ -146,6 +153,13 @@ it("keeps new conversation in the global palette and preserves its direct shortc
   await waitFor(() => expect(storeMock.createThread).toHaveBeenCalledOnce());
   fireEvent.keyDown(window, { key: "O", metaKey: true, shiftKey: true });
   await waitFor(() => expect(storeMock.createThread).toHaveBeenCalledTimes(2));
+});
+
+it("returns each case to its first entry even when the app's own Back is still in flight as the case ends", () => {
+  // The next case runs only if the runner's page survived: a relative return would have left this frame.
+  window.history.pushState(null, "", "/?settings=directory");
+  expect(position()).toBe(firstEntry + 1);
+  window.history.back();
 });
 
 describe("settings screen navigation", () => {
