@@ -8,10 +8,15 @@
 - **Upgrade required:** replace the old subagent config with named model
   approvals and version 2 profiles. Even a disabled `subagents` block needs
   conversion. Run `mono-agent config migrate --dry-run` with the target CLI.
+  For automation, `--check` exits 1 if conversion is needed, 0 if current,
+  or 2 if refused. Rename reserved aliases before migrating.
   Drain jobs, stop and back up the agent, migrate with `--yes`, then validate
   and start. Native and Antigravity instances close on upgrade; start new
   ones. Do not retry the old updater against migrated config. See the
   [upgrade and rollback steps](docs/config/index.md#upgrading-subagents).
+- Refuse a foreground delegation before launch if the parent cannot fit
+  another result receipt. Keep reported Antigravity token counts when a
+  missing or inconsistent total prevents pricing.
 - Let profiles select exact aliases or all shared approvals, including future
   additions. Default to the parent's current model or a selected alias.
   New profiles start read-only. Review changes in Settings before saving:

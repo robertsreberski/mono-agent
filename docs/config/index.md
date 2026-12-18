@@ -124,8 +124,11 @@ Old native and Antigravity instances close on upgrade. Save any needed results
 first. Migration converts config only; it does not drain jobs or move sessions.
 
 1. From the service working directory, use the verified **target** CLI and the
-   absolute config path. `--check` reports whether conversion is needed;
-   `--dry-run` also summarizes aliases and profiles. Both are read-only.
+   absolute config path. Migration resolves relative paths from the config
+   directory. `--check` exits 0 if current, 1 if conversion is needed, or 2
+   if refused. `--dry-run` summarizes new aliases and profiles. Both are
+   read-only. Rename v1 aliases `parent`, `agent` or `all` and update their
+   references before migrating.
    Add `--json` for a versioned result. A refusal names the field to repair;
    never bypass it by mixing the two config formats. For an old `@agent-default`,
    choose an approved default or remove the default to follow the current parent.
