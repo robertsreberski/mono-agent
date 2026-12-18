@@ -247,6 +247,32 @@ describe("aliases never reattach a profile's saved grant to another model", () =
   });
 });
 
+describe("what saving an approved model approves", () => {
+  const novaAt = (draft: SubagentsDraft) => approvedModels(draft.models).find((model) => model.name === "nova")!;
+  const draft = draftOf("mixed", []);
+  const nova = novaAt(draft).index;
+
+  it("is new when an Antigravity alias comes back on its base ID without the exact IDs its saved effort map approved", () => {
+    expect(novaAt(draft).newTarget).toBe(false);
+    const native = run(draft, { type: "model-target", index: nova, target: { harness: "native", model: "morgan:mini" } });
+    expect(novaAt(native).newTarget).toBe(true);
+    const back = run(native, { type: "model-target", index: nova, target: { harness: "antigravity-cli", model: "example-nova" } });
+    expect(novaAt(back).model).toBe("example-nova");
+    expect(novaAt(back).newTarget).toBe(true);
+  });
+
+  it("is new when the effort map under the same model ID approves other exact IDs, and not when it is the same map in another order", () => {
+    const changed = run(draft, { type: "model-target", index: nova, target: { harness: "antigravity-cli", model: "example-nova", label: "Example Nova", efforts: ["low=example-nova-low", "high=example-nova-max"] } });
+    expect(novaAt(changed).newTarget).toBe(true);
+    const reordered = run(draft, { type: "model-target", index: nova, target: { harness: "antigravity-cli", model: "example-nova", label: "Example Nova", efforts: ["high=example-nova-high", "low=example-nova-low"] } });
+    expect(novaAt(reordered).newTarget).toBe(false);
+    // A native alias pointed away and back is the saved target again.
+    const standard = approvedModels(draft.models).find((model) => model.name === "standard")!.index;
+    const away = run(draft, { type: "model-target", index: standard, target: { harness: "native", model: "morgan:mini" } }, { type: "model-target", index: standard, target: { harness: "native", model: "morgan:standard" } });
+    expect(approvedModels(away.models)[standard]!.newTarget).toBe(false);
+  });
+});
+
 describe("the profile limit", () => {
   it("keeps Restore within the profile limit: a removed profile comes back only after another is removed", () => {
     const full = draftOf("none", Array.from({ length: SETTINGS_V2_MAX_ROWS }, (_, n) => profile(n, {})));

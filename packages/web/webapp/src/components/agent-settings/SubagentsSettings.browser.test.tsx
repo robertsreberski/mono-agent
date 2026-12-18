@@ -360,6 +360,26 @@ it("asks for the same consent when an existing alias is pointed at an Antigravit
   expect(trigger).toHaveAccessibleDescription(/Used by builder .*Approving it is consent: profiles that use it send their tasks and instructions to Google/u);
 });
 
+it("asks for consent again when a mapped Antigravity alias comes back on its base ID by exact ID", async () => {
+  mock();
+  vi.spyOn(api, "antigravityModelsV2").mockResolvedValue(notSignedIn());
+  await open(1440, 1100);
+  const models = approvedModels();
+  const trigger = models.getByRole("button", { name: "Model for hydrogen" });
+  // Away to a native model, then back to the same base ID typed exactly: the saved effort map's exact IDs are no longer approved as saved.
+  await userEvent.click(trigger);
+  await userEvent.click(await waitFor(() => chip("Morgan Cloud")));
+  await userEvent.click(await screen.findByRole("option", { name: /Atlas Fast/u }));
+  await waitFor(() => expect(trigger).toHaveTextContent("Morgan CloudAtlas Fast"));
+  expect(models.queryByText(/^Approving it is consent/u)).toBeNull();
+  await userEvent.click(trigger);
+  await userEvent.click(await waitFor(() => chip("Antigravity")));
+  await userEvent.type(screen.getByRole("combobox", { name: "Search models" }), "gemini-4-hydrogen");
+  await userEvent.click(await screen.findByRole("option", { name: "Use exact ID “gemini-4-hydrogen”" }));
+  await waitFor(() => expect(trigger).toHaveTextContent(/^Antigravity/u));
+  expect(trigger).toHaveAccessibleDescription(/Approving it is consent: profiles that use it send their tasks and instructions to Google/u);
+});
+
 it("opens Advanced, and says why, when a narrower access level leaves a native override it no longer allows", async () => {
   mock();
   await open(1440, 1400);

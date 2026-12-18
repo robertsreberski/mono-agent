@@ -81,12 +81,17 @@ export interface ApprovedModel {
   readonly context1M?: boolean;
   /** An Antigravity model's effort → exact ID map. */
   readonly efforts?: Readonly<Partial<Record<string, string>>>;
-  /** It runs a different model than saved (or isn't saved): saving approves this target. */
+  /** It runs a different target than saved (or isn't saved): saving approves this target, and every exact ID it maps. */
   readonly newTarget: boolean;
 }
 function efforts(raw: unknown): ApprovedModel["efforts"] {
   if (!Array.isArray(raw)) return undefined;
   try { return parseSettingsV2SubagentEfforts(strings(raw)); } catch { return undefined; }
+}
+/** What saving a row approves: its harness and model, and for Antigravity every exact ID its effort map adds, as one comparable key. */
+function targetIdentity(cells: Cells): string {
+  const ids = cells.harness === "antigravity-cli" ? [...new Set([String(cells.model), ...Object.values(efforts(cells.efforts) ?? {}).filter((id): id is string => id !== undefined)])].sort() : [String(cells.model)];
+  return JSON.stringify([cells.harness, ids]);
 }
 /** The inventory as drafted, in order; a row without a name, harness or model can't be approved by a profile. */
 export function approvedModels(models: Table): readonly ApprovedModel[] {
@@ -97,7 +102,7 @@ export function approvedModels(models: Table): readonly ApprovedModel[] {
     const map = efforts(cells.efforts);
     const saved = savedOf(models, row);
     return [{ index, key: row.handle ?? `new-${index}`, saved: saved?.name !== undefined, name: cells.name, harness, model: cells.model,
-      newTarget: saved?.harness !== harness || saved.model !== cells.model,
+      newTarget: saved === undefined || targetIdentity(saved) !== targetIdentity(cells),
       ...(typeof cells.label === "string" ? { label: cells.label } : {}), explicit: cells.visibility === "explicit",
       ...(typeof cells.context1M === "boolean" ? { context1M: cells.context1M } : {}), ...(map === undefined ? {} : { efforts: map }) }];
   });
@@ -339,7 +344,7 @@ export function subagentsReducer(draft: SubagentsDraft, action: SubagentsAction)
       return setProfile(draft, action.index, (cells) => {
         if (action.on) return cells.models === "all" ? undefined : { models: "all" };
         if (cells.models !== "all") return undefined;
-        // Off is never wider than on: the list it was saved with (explicit-only names included, removed ones not), the
+        // Off is never wider than what was saved: the list it was saved with (explicit-only names included, removed ones not), the
         // empty list a saved profile without one has, or for a profile saved with all (or new) exactly what all allows now.
         const saved = savedOf(profiles, profiles.rows[action.index]!);
         if (saved !== undefined && saved.models === undefined) return { models: null };
