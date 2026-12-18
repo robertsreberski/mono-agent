@@ -7511,6 +7511,10 @@
             },
             "args": {},
             "result": {},
+            "diffExcerpt": {
+              "type": "string",
+              "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+            },
             "structuredResult": {
               "description": "A bounded machine-readable tool result, from MCP or a canonical host tool outcome. `result` is model-facing and lossy; consumers validate the schema here."
             },
@@ -12870,6 +12874,10 @@
           "type": "string",
           "description": "Older web cards only, at most 512 UTF-8 bytes. Never a durable job field."
         },
+        "diffExcerpt": {
+          "type": "string",
+          "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+        },
         "workdir": {
           "type": "string"
         },
@@ -18113,6 +18121,10 @@
             },
             "args": {},
             "result": {},
+            "diffExcerpt": {
+              "type": "string",
+              "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+            },
             "structuredResult": {
               "description": "A bounded machine-readable tool result, from MCP or a canonical host tool outcome. `result` is model-facing and lossy; consumers validate the schema here."
             },
@@ -20198,6 +20210,10 @@
         },
         "args": {},
         "result": {},
+        "diffExcerpt": {
+          "type": "string",
+          "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+        },
         "structuredResult": {
           "description": "A bounded machine-readable tool result, from MCP or a canonical host tool outcome. `result` is model-facing and lossy; consumers validate the schema here."
         },

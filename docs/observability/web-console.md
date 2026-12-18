@@ -85,8 +85,9 @@ effective changes before saving. New profiles start read-only. See the
 Transcript and job steps share names for reads, searches, edits, commands and
 fetches. Ambiguous operations stay generic. Background job steps show input
 only. Successful transcript calls can also show short redacted result excerpts,
-including plain-text diffs. These can contain workspace content and are not
-proof of effects. Missing evidence is not an empty result.
+including plain-text diffs. Antigravity Edit results are plain text unless
+the CLI supplies an explicit before/after change. These excerpts can contain
+workspace content and are not proof of effects. Missing evidence is not an empty result.
 Model, effort and cost use the same fields as native activity; requested routes
 are not proof of execution. A price is an estimate, a known minimum is not a
 total, and unknown usage is not zero. Antigravity steering is `unsupported`;

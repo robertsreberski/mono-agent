@@ -618,10 +618,21 @@ describe("Antigravity CLI subagents through the real host", () => {
     const job = await delivered(f.service, launched.details.jobId);
     if (job.kind !== "internal") throw new Error("Expected a detached subagent.");
     expect(job.subagentProgress?.recent.map((call) => call.toolName)).toEqual(names);
-    expect(web.at(-1)).toMatchObject({ arguments: "map.md", content: "- north\n+ west" });
+    expect(web.at(-1)).toMatchObject({ arguments: "map.md", diffExcerpt: "- north\n+ west" });
     expect(job.subagentProgress?.recent.at(-1)).toMatchObject({ argsSummary: "map.md" });
-    expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toMatch(/resultPreview|north|west/u);
+    expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toMatch(/resultPreview|diffExcerpt|north|west/u);
     expect(JSON.stringify([result, launched, f.wake.mock.calls, await f.store.get(launched.details.jobId)])).not.toMatch(/map\.md|north|west|mcp__fiction/u);
+  });
+
+  it("keeps successful Edit bullet prose as web output, not diff evidence", async () => {
+    const text = "- Revised the lunar map";
+    const f = await setup({ scenario: { steps: [
+      { id: "edit", kind: "edit", finish: { rawInput: { path: "map.md" }, rawOutput: { text } } },
+    ] } });
+    await f.tools().agent.execute("bullet", { name: "builder", prompt: "Check." });
+    const web = await operatorStream(f.events);
+    expect(web.at(-1)).toMatchObject({ name: "builder▸Edit", arguments: "map.md", content: text });
+    expect(web.at(-1)).not.toHaveProperty("diffExcerpt");
   });
 
   it("delivers late real input and output on one web completion without capturing previews in runtime events", async () => {
@@ -636,12 +647,13 @@ describe("Antigravity CLI subagents through the real host", () => {
     const result = await f.tools().agent.execute("f1", { name: "builder", prompt: "Check." });
     const web = await operatorStream(f.events);
     expect(web.filter((event) => event.type === "tool_call_completed")).toMatchObject([
-      { id: "agent:f1:agy-1", name: "builder▸Edit", arguments: "map.md:12", content: "- north\n+ west" },
+      { id: "agent:f1:agy-1", name: "builder▸Edit", arguments: "map.md:12", diffExcerpt: "- north\n+ west" },
       { id: "agent:f1:agy-2", name: "builder▸Bash", arguments: "echo comet", content: "comet" },
       { id: "agent:f1:agy-3", name: "builder▸Read" },
       { id: "agent:f1:agy-4", name: "builder▸Grep", arguments: "orbit", content: "one result" },
     ]);
     expect(web).toHaveLength(8);
+    expect(web[1]).not.toHaveProperty("content");
     expect(web[4]).not.toHaveProperty("arguments");
     expect(web[5]).not.toHaveProperty("content");
     expect(JSON.stringify([result, f.events, await operatorStream(f.events, "tui"), await operatorStream(structuredClone(f.events))]))

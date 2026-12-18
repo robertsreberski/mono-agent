@@ -501,10 +501,20 @@ describe("Agent tool activity forwarding", () => {
     return { events, done: tool.execute("call-1", params) };
   }
 
+  it("rejects oversized, ambiguous and non-edit diff fields", () => {
+    const diffExcerpt = "- north\n+ west";
+    for (const preview of [{ stepName: "Read", diffExcerpt }, { stepName: "Edit", diffExcerpt: "🌌".repeat(129) },
+      { stepName: "Edit", diffExcerpt, resultPreview: "done" }] as const) {
+      const event = {};
+      attachOperatorToolPreview(event, preview);
+      expect(operatorToolPreview(event)).toBeUndefined();
+    }
+  });
+
   it.each([false, true])("keeps transcript results off detached completion events (failed: %s)", (isError) => {
     const event = { type: "subagent_activity", phase: "completed", id: "call:edit", name: "helper▸Edit", isError,
       subagent: { id: "call", name: "helper", callIndex: 1 } } as const;
-    const preview = { stepName: "Edit", argsSummary: "map.md", resultPreview: "- north\n+ west" } as const;
+    const preview = { stepName: "Edit", argsSummary: "map.md", diffExcerpt: "- north\n+ west" } as const;
     attachOperatorToolPreview(event, preview);
     const report = vi.fn();
     reportDetachedProgress(event, report);

@@ -1,5 +1,5 @@
 import { operatorToolPreview } from "@mono-agent/turn/host";
-import { SUBAGENT_CAPABILITIES, operatorDelegationArguments, operatorDelegationValue, isDelegationTool,
+import { SUBAGENT_CAPABILITIES, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue, isDelegationTool,
   isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
 import { forwardedUpkeepAccounting } from "./harness/external-summary.js";
 import { stripDailyBucketSuffix, hasDailyBucketSuffix } from "./history/conversation-id.js";
@@ -674,6 +674,7 @@ export function streamEventFromRuntimeEvent(
       id,
       name,
       ...(preview?.argsSummary ? { arguments: operatorDelegationArguments(preview.argsSummary) } : {}),
+      ...(preview?.diffExcerpt ? { diffExcerpt: operatorDelegationText(preview.diffExcerpt) } : {}),
       ...(external ? (preview?.resultPreview ? { content: operatorDelegationValue(preview.resultPreview) } : {})
         : hasOwn(event, "content") ? { content: operatorDelegationValue(event.content) } : {}),
       ...(typeof event.isError === "boolean" ? { isError: event.isError } : {}),

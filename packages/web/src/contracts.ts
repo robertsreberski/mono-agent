@@ -746,6 +746,8 @@ export interface WebToolCall {
   readonly toolName: string;
   readonly args?: unknown;
   readonly result?: unknown;
+  /** Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose. */
+  readonly diffExcerpt?: string;
   /**
    * A bounded machine-readable tool result, from MCP or a canonical host tool
    * outcome. `result` is model-facing and lossy; consumers validate the schema here.

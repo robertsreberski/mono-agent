@@ -21,6 +21,8 @@ export interface SubagentStep {
   readonly argsSummary?: string;
   /** Older web cards only, at most 512 UTF-8 bytes. Never a durable job field. */
   readonly resultPreview?: string;
+  /** Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose. */
+  readonly diffExcerpt?: string;
   readonly workdir?: string;
   readonly status: "running" | "complete" | "failed";
   readonly executionMs?: number;

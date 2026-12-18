@@ -49,7 +49,8 @@
   opens the Inbox.
 - Show only tool inputs on native and Antigravity background job steps.
   Keep short, redacted results and edit excerpts in the web transcript
-  when available. These excerpts can contain workspace content.
+  when available. The host now distinguishes Antigravity edit excerpts
+  from ordinary bullet lists. Excerpts can contain workspace content.
 - Fix stopping an Antigravity CLI subagent during a tool call. A confirmed
   cancellation can now close the session without a final tool update. Check
   for partial changes before repeating work.

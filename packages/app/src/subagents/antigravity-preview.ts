@@ -1,4 +1,4 @@
-import { operatorDelegationText, type SubagentStepName } from "@mono-agent/contracts";
+import { operatorDelegationText, type SubagentStep, type SubagentStepName } from "@mono-agent/contracts";
 import { redactSubagentArgumentPreview } from "../process-jobs/process-job-subagent-progress.js";
 
 type Fields = Record<string, unknown>;
@@ -167,28 +167,32 @@ export class AntigravityPreviews {
         const before = this.clean(part.oldText, preview, "output");
         const after = this.clean(part.newText, preview, "output");
         if (typeof part.newText === "string" && (part.oldText == null || typeof part.oldText === "string")) {
-          preview.content = diffExcerpt(before, after);
+          const text = diffExcerpt(before, after);
+          if (text) preview.content = { text, diff: true };
         }
       } else if (keys && !preview.content && part?.type === "content") {
         const block = record(part.content);
         if (block?.type === "text" && visible(block)) {
-          preview.content = head(this.clean(block.text, preview, "output"), 512);
+          const text = head(this.clean(block.text, preview, "output"), 512);
+          if (text) preview.content = { text };
         }
       }
       if (preview.blocked) return;
     }
   }
 
-  finish(preview: ToolPreview) {
+  finish(preview: ToolPreview): Pick<SubagentStep, "argsSummary" | "resultPreview" | "diffExcerpt"> | undefined {
     if (preview.blocked) return undefined;
     const argsSummary = preview.input ?? preview.location ?? preview.diffPath;
     const inputBytes = Buffer.byteLength(argsSummary ?? "");
     if (inputBytes > this.remaining) return undefined;
-    let resultPreview = preview.outputBlocked ? undefined : preview.output ?? preview.content;
-    if (resultPreview && Buffer.byteLength(resultPreview) > this.remaining - inputBytes) resultPreview = undefined;
-    if (!argsSummary && !resultPreview) return undefined;
-    this.remaining -= inputBytes + Buffer.byteLength(resultPreview ?? "");
-    return { ...(argsSummary ? { argsSummary } : {}), ...(resultPreview ? { resultPreview } : {}) };
+    // Keep source and text together: raw output still wins, even when it looks like a diff.
+    const output = preview.output ? { text: preview.output } : preview.content;
+    const include = output && !preview.outputBlocked && Buffer.byteLength(output.text) <= this.remaining - inputBytes;
+    if (!argsSummary && !include) return undefined;
+    this.remaining -= inputBytes + (include ? Buffer.byteLength(output.text) : 0);
+    return { ...(argsSummary ? { argsSummary } : {}),
+      ...(!include ? {} : output.diff ? { diffExcerpt: output.text } : { resultPreview: output.text }) };
   }
 }
 
@@ -200,7 +204,7 @@ export class ToolPreview {
   input: string | undefined;
   output: string | undefined;
   location: string | undefined;
-  content: string | undefined;
+  content: { text: string; diff?: true } | undefined;
   diffPath: string | undefined;
   command = false;
   private mcp = false;

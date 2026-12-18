@@ -4425,6 +4425,25 @@ describe("WebStore subagent parts", () => {
     ] });
   });
 
+  it("retains only explicit bounded successful edit excerpts, separately from prose", async () => {
+    const metadata = { subagent: { id: "call", name: "helper", callIndex: 1, runner: "antigravity-cli" }, synthetic: true };
+    const tool = { type: "tool_call_completed", name: "helper▸Edit", metadata };
+    const diffExcerpt = "- north\n+ west";
+    const content = "- Revised the lunar map";
+    const parts = await turnWith([
+      launch("call", "helper"),
+      { kind: "event", event: { ...tool, id: "edit", diffExcerpt } },
+      { kind: "event", event: { ...tool, id: "prose", content } },
+      { kind: "event", event: { ...tool, id: "failed", diffExcerpt, isError: true } },
+      { kind: "event", event: { ...tool, id: "oversize", diffExcerpt: "🌄".repeat(129) } },
+    ]);
+    const calls = parts.find((part) => part.type === "subagent")!.calls;
+    expect(calls[0]).toMatchObject({ toolName: "Edit", diffExcerpt });
+    expect(calls[0]).not.toHaveProperty("result");
+    expect(calls[1]).toMatchObject({ result: content });
+    for (const call of calls.slice(1)) expect(call).not.toHaveProperty("diffExcerpt");
+  });
+
   it("keeps an Antigravity CLI delegation's runner label and pricing provenance through the store", async () => {
     const parts = await turnWith([
       { kind: "event", event: { type: "tool_call_started", id: "call-agy", name: "Agent", arguments: { name: "gemini-builder", prompt: "fictional" } } },
