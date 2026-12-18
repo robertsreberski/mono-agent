@@ -471,16 +471,21 @@ is not signature verification. `mono-agent doctor` does not run it.
 Every task and model-discovery launch starts with
 `agy acp --disable-telemetry --sandbox --include-default-customizations=false`.
 There is no headless fallback, separate login probe or change to the account's
-telemetry setting. The only other command is the prompt-free quota read
-`agy usage --json` behind [subscription usage](/observability/web-console/#subscription-usage).
-It runs on demand with the same executable check, minimal environment, sandbox
-and process group, in an empty scratch folder. It accepts no telemetry flag, so
-the account's own settings apply. The deprecated saved `enableTelemetry` field does not
+telemetry setting. The deprecated saved `enableTelemetry` field does not
 establish server telemetry status; the launch flag is mandatory regardless
 of that value. Disabling server telemetry does **not** prevent the CLI
 from authenticating, sending your task and workspace context for inference,
 retaining its own history or spending quota. mono-agent retains its usual
 local accounting. It never needs a Google token or API key.
+
+The only other command is the prompt-free quota read `agy usage --json`
+behind [subscription usage](/observability/web-console/#subscription-usage).
+It runs on demand with the same executable check, minimal environment, sandbox
+and process group, in an empty scratch folder, and stops after 8 seconds. That
+command accepts no telemetry flag, so mono-agent passes none: for this read it
+neither changes, requires nor verifies any telemetry preference, and the
+account's own settings apply. The general `settings.json` check below still
+applies to it.
 
 **Saved policy.** Before launch and before delivering work, mono-agent reads
 only the CLI's [documented settings](https://antigravity.google/docs/settings/?tab=cli)

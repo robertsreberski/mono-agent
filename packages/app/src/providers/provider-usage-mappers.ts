@@ -85,14 +85,24 @@ export function mapProviderUsage(provider: Exclude<ProviderUsageId, "antigravity
   return { windows, ...(plan === undefined ? {} : { plan }) };
 }
 
+/** A real calendar day (`YYYY-MM-DD`) as UTC midnight; never a rolled-over date such as February 30. */
+function calendarDay(day: string): string | undefined {
+  const midnight = iso(day + "T00:00:00Z");
+  return midnight?.slice(0, 10) === day ? midnight : undefined;
+}
+/**
+ * An explicitly zoned ISO timestamp on a real calendar day, normalized to UTC.
+ * Never a local-time or rolled-over date. Longer fractions are truncated to milliseconds.
+ */
+export function zonedTimestamp(value: unknown, maxFractionDigits = 3): string | undefined {
+  if (typeof value !== "string" || value.length > 35) return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match || (match[3] !== undefined && match[3].length > maxFractionDigits) || calendarDay(match[1]!) === undefined) return undefined;
+  return iso(`${match[1]}T${match[2]}${match[3] === undefined ? "" : `.${match[3].slice(0, 3)}`}${match[4]}`);
+}
 /** Copilot dates are UTC calendar days or explicit ISO timestamps, never locale dates. */
 function copilotReset(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > 35
-    || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value)) return undefined;
-  const day = value.slice(0, 10);
-  const midnight = iso(day + "T00:00:00Z");
-  if (midnight?.slice(0, 10) !== day) return undefined;
-  return iso(value.length === 10 ? day + "T00:00:00Z" : value);
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? calendarDay(value) : zonedTimestamp(value);
 }
 function mapCopilotUsage(data: Record<string, unknown>): { windows: ProviderUsageWindow[]; plan?: string } {
   const rawPlan = data.copilot_plan;

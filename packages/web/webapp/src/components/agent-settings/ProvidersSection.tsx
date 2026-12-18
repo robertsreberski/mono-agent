@@ -43,7 +43,8 @@ function UsageOnlyCard({ usage, compact }: { readonly usage: ProviderUsage; read
 function ProviderRow({ agent, provider, state, compact }: { readonly agent: AgentSummary; readonly provider: ProviderAuthProviderStatus; readonly state: State; readonly compact: boolean }) {
   const presentation = providerAuthPresentation(provider);
   const result = state.check?.results.find((entry) => entry.providerId === provider.providerId);
-  const usage = state.usage?.providers.find((entry) => entry.providerId === provider.providerId);
+  // CLI quota is never attributed to an auth row, even a custom endpoint that shares its id.
+  const usage = state.usage?.providers.find((entry) => entry.providerId === provider.providerId && entry.providerId !== "antigravity");
   const flowOpen = state.sessionProvider?.providerId === provider.providerId || state.methodProvider?.providerId === provider.providerId;
   return <article className={`settings-provider${usage?.stale ? " is-stale" : ""}`}>
     <div className="settings-provider-head">

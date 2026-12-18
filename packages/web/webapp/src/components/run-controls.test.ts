@@ -64,6 +64,8 @@ describe("activeProviderUsageId", () => {
 
   it("omits providers outside the usage contract", () => {
     expect(activeProviderUsageId("pi:openai-codex:gpt-5.6-sol", undefined)).toBeNull();
+    // A custom endpoint may share the CLI-only quota id; its route never shows that quota.
+    expect(activeProviderUsageId("antigravity:local-model", undefined)).toBeNull();
   });
 });
 

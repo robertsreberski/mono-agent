@@ -95,7 +95,8 @@ export function activeProviderUsageId(
   const model = effectiveModel.trim() || context?.measuredModel || context?.usage?.model;
   if (model === undefined) return null;
   const provider = providerOfModel(model);
-  return isProviderUsageId(provider) ? provider : null;
+  // Antigravity quota belongs to its CLI sign-in, never to a model route (a custom endpoint may share the id).
+  return isProviderUsageId(provider) && provider !== "antigravity" ? provider : null;
 }
 
 /**

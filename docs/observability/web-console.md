@@ -1114,13 +1114,21 @@ cards without auth badges or controls:
 
 Antigravity appears only while enabled subagents approve at least one
 Antigravity CLI model. Its quota comes from the CLI's own `agy usage --json`
-report. The agent runs it on demand, at most once per five minutes, with the
-same executable check, minimal environment, sandbox and owned process group as
-model discovery. No telemetry setting is added or checked, and no credential
-file is read. Used percent is `1 − remaining_fraction`. A reset time appears only
-when the CLI reports one; without it there is no countdown or pace. A failed,
-timed-out, oversized or unrecognised report shows **Usage unavailable**, never
-0 %. Antigravity has no quota history. Upgrade the console together with the
+report. The agent runs it on demand with the same executable check, minimal
+environment, sandbox and owned process group as model discovery, and stops it
+after 8 seconds so the console's request deadline still returns every provider.
+Ordinary reads reuse a successful result for five minutes. **Refresh usage**
+bypasses that freshness but not the five-minute backoff after a failure.
+mono-agent passes no telemetry flag and neither changes, requires nor verifies
+a telemetry preference; the general `settings.json` sanity check still applies.
+No credential file is read. Used percent is `1 − remaining_fraction`. A reset
+time appears only when the CLI reports it as an explicitly zoned timestamp;
+without one there is no countdown or pace. A failed, timed-out, oversized or
+unrecognised report shows **Usage unavailable**, never 0 %. After a prior
+success the last-good windows stay visible, marked stale, beside that error;
+without one there are no windows. Antigravity quota appears only in its own
+card: a custom endpoint that reuses the `antigravity` id keeps its own row and
+never shows this quota. Antigravity has no quota history. Upgrade the console together with the
 agent: an older console rejects a snapshot that contains Antigravity.
 
 Numbers are vendor-reported percent used, clamped to 0–100, not estimates from

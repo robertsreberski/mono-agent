@@ -101,7 +101,7 @@ describe("settings provider density", () => {
       ] },
     ] });
     render(<AgentSettingsScreen section="providers" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />);
-    const meters = await screen.findByLabelText("Antigravity subscription usage");
+    const meters = await screen.findByRole("group", { name: "Antigravity subscription usage" });
     const card = meters.closest("article")!;
     expect(within(card).getByText("Antigravity", { selector: ".settings-provider-name" })).toBeVisible();
     expect(within(card).queryByRole("button")).toBeNull();
@@ -129,9 +129,25 @@ describe("settings provider density", () => {
       { providerId: "antigravity", label: "Antigravity", fetchedAt: new Date().toISOString(), stale: false, windows: [], error: { code: "timeout", message: "Provider request timed out." } },
     ] });
     render(<AgentSettingsScreen section="providers" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />);
-    const meters = await screen.findByLabelText("Antigravity subscription usage");
+    const meters = await screen.findByRole("group", { name: "Antigravity subscription usage" });
     expect(within(meters).getByRole("status")).toHaveTextContent("Usage unavailable — Provider request timed out.");
     expect(within(meters).queryByRole("progressbar")).toBeNull();
+  });
+  it("keeps CLI quota out of a custom endpoint's auth row that shares the antigravity id", async () => {
+    mocks.providerAuthStatus.mockResolvedValue({ schema: "mono-agent.provider-auth.v1", generatedAt: new Date().toISOString(), providers: [
+      { providerId: "antigravity", label: "Local endpoint", state: "not_applicable", verification: "not_verified", methods: [] },
+    ] });
+    mocks.providerUsage.mockResolvedValue({ schema: "mono-agent.provider-usage.v1", providers: [
+      { providerId: "antigravity", label: "Antigravity", fetchedAt: new Date().toISOString(), stale: false, windows: [
+        { kind: "gemini-weekly", label: "Gemini · Weekly", usedPercent: 12, periodMs: 604800000 },
+      ] },
+    ] });
+    render(<AgentSettingsScreen section="providers" layout={touch ? "stacked" : "split"} onClose={() => undefined} onNotice={() => undefined} />);
+    const row = (await screen.findByText("Local endpoint", { selector: ".settings-provider-name" })).closest("article")!;
+    await screen.findByRole("group", { name: "Antigravity subscription usage" });
+    expect(within(row).queryByRole("progressbar")).toBeNull();
+    expect(screen.getAllByRole("group", { name: "Antigravity subscription usage" })).toHaveLength(1);
+    expect(screen.getAllByRole("progressbar", { name: /Antigravity Gemini · Weekly used/ })).toHaveLength(1);
   });
   it("gives provider authentication selects a full 44px coarse hit target", async () => {
     if (!touch) return;

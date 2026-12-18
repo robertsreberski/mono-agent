@@ -28,6 +28,11 @@ const ACP_ARGS = ["acp", "--disable-telemetry", "--sandbox", "--include-default-
 // telemetry flag, so the user's own settings apply unchanged.
 const USAGE_ARGS = ["usage", "--json"];
 const USAGE_MAX_BYTES = 64 * 1024;
+/**
+ * The CLI's own budget. With preflight, group termination (about 2 s) and
+ * cleanup, the whole read stays well inside the console's 15 s usage deadline.
+ */
+export const ANTIGRAVITY_USAGE_TIMEOUT_MS = 8_000;
 const ANTIGRAVITY_LABEL = "Antigravity CLI";
 const ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"] as const;
 const PROMPT_MAX_BYTES = 1024 * 1024;
@@ -543,8 +548,9 @@ export type AntigravityUsageRead =
  * in an empty scratch folder, with bounded output and stderr discarded.
  */
 export async function readAntigravityUsage(config: MonoAgentConfig, sandbox: AntigravityDiscoverySandbox | undefined, env: NodeJS.ProcessEnv = process.env,
-  timeoutMs = DISCOVERY_TIMEOUT_MS): Promise<AntigravityUsageRead> {
+  { timeoutMs = ANTIGRAVITY_USAGE_TIMEOUT_MS, signal }: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<AntigravityUsageRead> {
   const unavailable = (reason: Extract<AntigravityUsageRead, { status: "unavailable" }>["reason"]): AntigravityUsageRead => ({ status: "unavailable", reason });
+  if (signal?.aborted) return unavailable("failed");
   if (sandbox === undefined || sandbox.blocked) return unavailable("sandbox");
   let executable: Binding["executable"];
   try { executable = await resolveExecutable(config.subagents?.antigravity?.command, env); } catch { return unavailable("not-found"); }
@@ -557,16 +563,19 @@ export async function readAntigravityUsage(config: MonoAgentConfig, sandbox: Ant
     // Only the documented settings sanity check discovery also requires; no per-mode deny rules.
     const stamp = await antigravityPolicyStamp(minimal.HOME);
     const folder = await folderIdentity(scratch);
+    if (signal?.aborted) return unavailable("failed");
     const { prepared, childEnv } = await prepareAgy({ executable, args: USAGE_ARGS, cwd: scratch, env: minimal, policy, engine: policy ? sandbox.engine : undefined });
     let handle: ProcessJobProcessHandle;
     try {
+      // A stop (abort) terminates the owned group, released or not.
       handle = startPreparedProcess({ command: prepared.command, args: [...prepared.args], cwd: prepared.cwd, env: childEnv,
         ...(prepared.bindSandboxSocketLifetime ? { bindSandboxSocketLifetime: prepared.bindSandboxSocketLifetime } : {}) },
-      { timeoutMs, maxBufferBytes: USAGE_MAX_BYTES, waitForProcessGroup: true, exactEnvironment: true });
+      { timeoutMs, ...(signal ? { signal } : {}), maxBufferBytes: USAGE_MAX_BYTES, waitForProcessGroup: true, exactEnvironment: true });
     } catch (error) { await prepared.cleanup?.(); throw error; }
     let released = false;
     try {
       const current = await resolveExecutable(config.subagents?.antigravity?.command, env);
+      if (signal?.aborted) throw new Refusal("Antigravity usage read stopped");
       if (current.path !== executable.path || current.identity !== executable.identity
         || await folderIdentity(scratch) !== folder || await antigravityPolicyStamp(minimal.HOME) !== stamp) throw new Refusal("Antigravity CLI executable or settings changed");
       await handle.release();
@@ -577,6 +586,7 @@ export async function readAntigravityUsage(config: MonoAgentConfig, sandbox: Ant
     if (outcome.groupExitConfirmed !== true) return unavailable("failed");
     await prepared.cleanup?.();
     if (!released) return unavailable("failed");
+    if (outcome.aborted) return unavailable("failed");
     if (outcome.timedOut) return unavailable("timeout");
     if (outcome.bufferExceeded) return unavailable("oversized");
     if (outcome.spawnError || outcome.signal || outcome.aborted || outcome.code !== 0) return unavailable("failed");

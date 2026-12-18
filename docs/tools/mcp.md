@@ -675,9 +675,13 @@ quota truth.
 Antigravity is listed only while enabled subagents approve an Antigravity CLI
 model. Its windows come from the CLI's own `agy usage --json` report, one 5-hour
 and one weekly window per model group (`gemini-5h`, `gemini-weekly`,
-`claude-gpt-5h`, `claude-gpt-weekly`). Windows with a reported reset carry a
-burn projection; windows without one do not. A failed or unrecognised report
-returns a fixed `error` and no windows, never 0 %.
+`claude-gpt-5h`, `claude-gpt-weekly`). Windows with a reported reset can carry a
+burn projection; windows without one never do. Ordinary reads reuse a
+successful result for five minutes; `refresh: true` bypasses that freshness but
+not the five-minute backoff after a failure. A failed or unrecognised report
+returns a fixed `error`, never 0 %: with no windows when there was no prior
+success, otherwise with the last-good windows marked `stale: true`, which are
+not a current reading.
 
 The tool prefers this agent's `providers.piAuthPath`, using the existing Pi
 resolver for Claude/Codex OAuth refresh. Copilot OAuth quota reads use the GitHub

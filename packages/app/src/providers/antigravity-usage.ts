@@ -9,6 +9,7 @@ import {
   type AntigravityDiscoverySandbox, type AntigravityUsageRead,
 } from "../subagents/antigravity-cli.js";
 import { PROVIDER_USAGE_CACHE_MS } from "./provider-usage.js";
+import { zonedTimestamp } from "./provider-usage-mappers.js";
 
 const HOUR = 3_600_000;
 const MAX_ITEMS = 32;
@@ -59,12 +60,9 @@ export function parseAntigravityUsage(stdout: string): ProviderUsageWindow[] {
       const remaining = bucket?.remaining_fraction;
       if (window === undefined || typeof remaining !== "number" || !Number.isFinite(remaining) || remaining < 0 || remaining > 1) continue;
       const reset = bucket!.reset_time;
-      let resetsAt: string | undefined;
-      if (reset !== undefined) {
-        const at = typeof reset === "string" && reset.length <= 35 && /^\d{4}-\d\d-\d\dT/u.test(reset) ? Date.parse(reset) : NaN;
-        if (!Number.isFinite(at)) continue;
-        resetsAt = new Date(at).toISOString();
-      }
+      // Only an explicitly zoned timestamp on a real calendar day; anything else skips the bucket.
+      const resetsAt = reset === undefined ? undefined : zonedTimestamp(reset, 9);
+      if (reset !== undefined && resetsAt === undefined) continue;
       const kind: Kind = `${prefix}-${window}`;
       if (found.has(kind)) throw new AntigravityUsageFailure("invalid_response");
       found.set(kind, { kind, ...WINDOWS[kind], usedPercent: Math.round((1 - remaining) * 100), ...(resetsAt === undefined ? {} : { resetsAt }) });
@@ -101,7 +99,7 @@ export function createAntigravityUsageService(options: {
   const resolveAgy = options.resolve ?? resolveExecutable;
   const now = options.now ?? Date.now;
   let entry: Entry | undefined;
-  let stopped = false;
+  const lifetime = new AbortController();
   async function keyFor(target: AntigravityUsageTarget): Promise<string> {
     const command = target.config.subagents?.antigravity?.command;
     const executable = await resolveAgy(command, target.env).catch(() => undefined);
@@ -113,7 +111,7 @@ export function createAntigravityUsageService(options: {
     try {
       let sandbox: AntigravityDiscoverySandbox;
       try { sandbox = await target.sandbox(); } catch { sandbox = { blocked: true }; }
-      const result = await read(target.config, sandbox, target.env);
+      const result = await read(target.config, sandbox, target.env, { signal: lifetime.signal });
       if (result.status !== "ok") throw new AntigravityUsageFailure(failureFor(result));
       current.value = { providerId: "antigravity", label, windows: parseAntigravityUsage(result.stdout), fetchedAt: new Date(now()).toISOString(), stale: false };
     } catch (caught) {
@@ -126,25 +124,38 @@ export function createAntigravityUsageService(options: {
     return current.value;
   }
   async function get(target: AntigravityUsageTarget, manual: boolean): Promise<ProviderUsage | undefined> {
-    if (stopped) return undefined;
+    if (lifetime.signal.aborted) return undefined;
     const key = await keyFor(target);
+    if (lifetime.signal.aborted) return undefined; // never launch after stop
     if (entry?.flight && entry.key !== key) {
       await entry.flight.catch(() => undefined); // never overlap CLI runs, even across a replaced executable
       return get(target, manual);
     }
     if (!entry || entry.key !== key) entry = { key, nextAt: 0 };
     const current = entry;
-    if (manual && current.flight) return structuredClone(await current.flight);
+    if (manual && current.flight) {
+      const value = await current.flight;
+      return lifetime.signal.aborted ? undefined : structuredClone(value);
+    }
     // Manual reads bypass successful freshness, never the failure backoff.
     if (current.value && now() < current.nextAt && (!manual || current.value.error !== undefined)) return structuredClone(current.value);
     if (!current.flight) current.flight = fetchInto(current, target).finally(() => { delete current.flight; });
     if (!manual && current.value && current.value.windows.length > 0) return { ...structuredClone(current.value), stale: true };
     const value = await current.flight;
-    return stopped ? undefined : structuredClone(value);
+    return lifetime.signal.aborted ? undefined : structuredClone(value);
   }
   return {
     snapshot: (target: AntigravityUsageTarget) => get(target, false),
     refresh: (target: AntigravityUsageTarget) => get(target, true),
-    stop() { stopped = true; entry = undefined; },
+    /** Cancel an in-flight read (its process group is terminated) and wait briefly for exit and cleanup; never launch again. */
+    async stop(waitMs = 3_000) {
+      lifetime.abort();
+      const flight = entry?.flight;
+      entry = undefined;
+      if (flight === undefined) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([flight.then(() => undefined, () => undefined), new Promise<void>((done) => { timer = setTimeout(done, waitMs); timer.unref?.(); })]);
+      clearTimeout(timer);
+    },
   };
 }

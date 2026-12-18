@@ -1,6 +1,7 @@
 // Antigravity quota from the CLI's own `agy usage --json` report: the strict
 // parser, the on-demand cache, the real supervised read against a fake `agy`,
 // agent activation and the ProviderUsage tool. Fictional data only.
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -8,13 +9,14 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/conversation";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { PROVIDER_USAGE_SCHEMA, type ProviderUsage } from "@mono-agent/contracts";
+import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAntigravityUsageService, parseAntigravityUsage, type AntigravityUsageTarget } from "../providers/antigravity-usage.js";
-import { PROVIDER_USAGE_CACHE_MS } from "../providers/provider-usage.js";
+import { createProviderUsageService, PROVIDER_USAGE_CACHE_MS } from "../providers/provider-usage.js";
 import { createAgentProviderUsage } from "../providers/provider-usage-scope.js";
 import { createProviderUsageRuntimeExtension } from "../providers/provider-usage-tool.js";
-import { readAntigravityUsage, type AntigravityUsageRead } from "../subagents/antigravity-cli.js";
+import { ANTIGRAVITY_USAGE_TIMEOUT_MS, readAntigravityUsage, type AntigravityUsageRead } from "../subagents/antigravity-cli.js";
 
 const fake = new URL("./fixtures/fake-agy-usage.mjs", import.meta.url);
 const roots: string[] = [];
@@ -62,6 +64,16 @@ describe("agy usage parser", () => {
       ] },
     ] })));
     expect(windows).toEqual([{ kind: "gemini-weekly", label: "Gemini · Weekly", usedPercent: 75, periodMs: 604_800_000 }]);
+  });
+
+  it("accepts only explicitly zoned resets on real calendar days", () => {
+    const resets = (reset_time: unknown) => parseAntigravityUsage(json(usageBody({ groups: gemini([
+      { window: "5h", remaining_fraction: 0.5 }, { window: "weekly", remaining_fraction: 0.5, reset_time },
+    ]) }))).map((window) => [window.kind, window.resetsAt]);
+    expect(resets("2030-01-08T02:00:00.123456789+02:00")).toEqual([["gemini-5h", undefined], ["gemini-weekly", "2030-01-08T00:00:00.123Z"]]);
+    for (const invalid of ["2030-02-30T00:00:00Z", "2030-01-08T00:00:00", "2030-01-08", "2030-13-01T00:00:00Z", "2030-01-08T24:30:00Z", 1893456000]) {
+      expect(resets(invalid), String(invalid)).toEqual([["gemini-5h", undefined]]);
+    }
   });
 
   it.each([
@@ -152,7 +164,7 @@ describe("Antigravity usage cache", () => {
     const f = service([ok()]);
     await Promise.all([f.usage.snapshot(target()), f.usage.refresh(target()), f.usage.snapshot(target())]);
     expect(f.read).toHaveBeenCalledTimes(1);
-    f.usage.stop();
+    await f.usage.stop();
     expect(await f.usage.snapshot(target())).toBeUndefined();
   });
 });
@@ -200,7 +212,7 @@ describe("supervised agy usage read", () => {
   it("stops a CLI that outlives the short timeout", async () => {
     const f = await installAgy({ stdout: usageBody(), delayMs: 10_000 });
     const started = Date.now();
-    expect(await readAntigravityUsage(f.config, { blocked: false }, f.env, 300)).toEqual({ status: "unavailable", reason: "timeout" });
+    expect(await readAntigravityUsage(f.config, { blocked: false }, f.env, { timeoutMs: 300 })).toEqual({ status: "unavailable", reason: "timeout" });
     expect(Date.now() - started).toBeLessThan(8_000);
   });
 
@@ -271,4 +283,52 @@ describe("ProviderUsage tool with Antigravity", () => {
         windows: [expect.objectContaining({ kind: "gemini-5h" }), expect.objectContaining({ kind: "gemini-weekly" })] }]);
     } finally { await client.close(); await bound.cleanup?.(); }
   });
+});
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const usageTarget = (f: Awaited<ReturnType<typeof installAgy>>): AntigravityUsageTarget => ({ config: f.config, env: f.env, sandbox: () => ({ blocked: false }) });
+
+describe("Antigravity usage deadlines and shutdown", () => {
+  it("returns a stalled CLI as a timeout beside a healthy Pi provider, inside the console's 15 s deadline", async () => {
+    const f = await installAgy({ stdout: usageBody(), delayMs: 60_000 });
+    const credential = { type: "oauth", access: "fictional-access", refresh: "fictional-refresh", expires: Date.now() + 86_400_000 };
+    const pi = createProviderUsageService({ copilotCredential: async () => undefined,
+      resolver: Object.assign(vi.fn(), { readCredential: async (id: string) => id === "anthropic" ? credential : undefined }) as never,
+      fetch: (async () => Response.json({ five_hour: { utilization: 20 } })) as never });
+    const antigravity = createAntigravityUsageService();
+    const config = { runtime: { model: parseMonoRuntimeModelReference("anthropic:fictional"), fallbacks: [] }, providers: { piAuthPath: resolve(f.root, "auth.json") },
+      subagents: { enabled: true, antigravity: { command: f.agy }, models: [{ name: "flash", harness: "antigravity-cli", model: "fictional-flash" }] } } as unknown as MonoAgentConfig;
+    const usage = createAgentProviderUsage({ config, drivers: [], input, service: pi,
+      antigravity: { snapshot: () => antigravity.snapshot(usageTarget(f)), refresh: () => antigravity.refresh(usageTarget(f)) } });
+    try {
+      expect(ANTIGRAVITY_USAGE_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
+      const started = Date.now();
+      const snapshot = await usage.snapshot();
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThan(13_000);
+      expect(snapshot.providers.map((p) => [p.providerId, p.error?.code])).toEqual([["anthropic", undefined], ["antigravity", "timeout"]]);
+      expect(snapshot.providers[1]!.windows).toEqual([]);
+      const [start] = await f.starts();
+      expect(alive(start.pid)).toBe(false);
+      expect(existsSync(start.cwd)).toBe(false);
+    } finally { await pi.stop(); await antigravity.stop(); }
+  }, 20_000);
+
+  it("stop cancels an in-flight read, waits for its group and scratch cleanup, and never launches again", async () => {
+    const f = await installAgy({ stdout: usageBody(), delayMs: 60_000 });
+    const antigravity = createAntigravityUsageService();
+    const pending = antigravity.snapshot(usageTarget(f));
+    await vi.waitFor(async () => expect(await f.starts()).toHaveLength(1), { timeout: 5_000 });
+    const [start] = await f.starts();
+    expect(alive(start.pid)).toBe(true);
+    const stopping = Date.now();
+    await antigravity.stop();
+    expect(Date.now() - stopping).toBeLessThan(3_500);
+    expect(await pending).toBeUndefined();
+    expect(alive(start.pid)).toBe(false);
+    expect(existsSync(start.cwd)).toBe(false);
+    expect(await antigravity.snapshot(usageTarget(f))).toBeUndefined();
+    expect(await antigravity.refresh(usageTarget(f))).toBeUndefined();
+    expect(await f.starts()).toHaveLength(1);
+  }, 15_000);
 });
