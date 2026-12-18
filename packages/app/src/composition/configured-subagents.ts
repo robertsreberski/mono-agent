@@ -474,7 +474,11 @@ export function buildSubagentsOptions(
       && receipt.providerSessionId === request.instance!.sessionId
       && result.providerSessionId === request.instance!.sessionId
       && receipt.modelKey === modelReferenceKey(childModel) && typeof receipt.tipId === "string" && receipt.tipId.length > 0) {
-      try { retained = await runtime.recoverSession!(receipt, { appliedInputIds: [] }); } catch { /* Fail closed. */ }
+      try {
+        // Match the native journal to the host mailbox's actual acknowledgements, never to offers or provider text.
+        const appliedInputIds = request.liveInput?.applied?.().map(({ id }) => id) ?? [];
+        retained = await runtime.recoverSession!(receipt, { appliedInputIds });
+      } catch { /* Fail closed. */ }
     }
     const projected = nativeSubagentResult(result);
     const lost = result.failureKind === "session_continuity_lost" || !!request.instance && !projected.failure && !projected.cancelled && !retained;

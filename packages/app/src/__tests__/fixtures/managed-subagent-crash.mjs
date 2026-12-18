@@ -56,7 +56,6 @@ assert(assignedScratch && isAbsolute(assignedScratch), "Managed crash driver nee
 const verification = await realpath(assignedScratch);
 const origin = { conversationId: "web:crash", baseConversationId: "web:crash", bucket: null,
   replyToConversationId: "web:crash", normalizedReplyTarget: "web:crash", runId: "crash", historyBoundary: "crash", channel: "web" };
-const spec = { id: "proof", name: "verifier", systemPrompt: "Verification", definition: { name: "verifier", description: "Verification", systemPrompt: "Verification" } };
 const realSetTimeout = globalThis.setTimeout;
 async function until(description, operation, timeout = 20_000) {
   const deadline = Date.now() + timeout;
@@ -159,9 +158,11 @@ async function owner(root, scenario) {
     tools: { allowedTools: ["Agent", "AgentManage", "Exec"] },
     sandbox: { mode: "off" },
     subagents: { enabled: true, timeoutMs, commandTimeoutMs: 300_000, instances: { root: resolve(root, "children") },
-      ...(explicitRole ? { models: [{ name: "local", model: "openai-codex:gpt-5.5" }] } : {}),
-      definitions: [{ name: "verifier", description: "Bounded verification", prompt: "Run the supplied verification once.", allowedTools: ["Exec"],
-        ...(explicitRole ? { model: "@choices", modelChoices: ["local"] } : {}) }] },
+      ...(explicitRole ? { models: [{ name: "local", harness: "native", model: "openai-codex:gpt-5.5" }] } : {}),
+      definitions: { version: 2, profiles: [{ name: "verifier", description: "Bounded verification", prompt: "Run the supplied verification once.",
+        access: "auto", native: { allowedTools: ["Exec"] },
+        ...(explicitRole ? { models: ["local"], default: "local" } : {}),
+      }] } },
   }));
   const config = await loadMonoAgentConfig({ cwd: root, jsonPath: configPath });
   const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
@@ -172,11 +173,12 @@ async function owner(root, scenario) {
     run: (prompt, options) => engine.run(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key" }),
   };
   const runtime = createMonoRuntime({ fallbackChain: [{ model: config.runtime.model }], resolveAttempt: () => ({ runtime: driver }) });
-  const selected = explicitRole ? createMonoRuntime({ workspace: root }) : undefined;
+  const selected = createMonoRuntime({ workspace: root });
   const runtimeForModel = () => ({ ...selected, prepareNativeDispatch: (prompt, input) => selected.prepareNativeDispatch(prompt, {
     ...input, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key",
   }) });
-  const subagents = buildSubagentsOptions(config, { runtime, baseModel: config.runtime.model, ...(explicitRole ? { runtimeForModel } : {}) }, { conversationId: origin.conversationId, runId: "crash", instances: f.instances }).subagents;
+  const subagents = buildSubagentsOptions(config, { runtime, baseModel: config.runtime.model, runtimeForModel },
+    { conversationId: origin.conversationId, runId: "crash", instances: f.instances }).subagents;
   subagents.backgroundSubagentController = f.service.internalController(origin, 0);
   if (shortCommand) {
     // Hold the actual provider settlement, never its already-settled reporting race.
@@ -207,7 +209,8 @@ async function owner(root, scenario) {
     : [fauxAssistantMessage([command("start", shortCommand ? "done" : undefined)]), fauxAssistantMessage([fauxText("Verification returned.")])]);
   phaseProgress("admitting managed child");
   const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root,
-    ...(explicitRole ? { recoveryAccess: { workspace: root, permitsChildFolder: (folder) => folder === root } } : {}) }).execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
+    recoveryAccess: { workspace: root, permitsChildFolder: (folder) => folder === root } })
+    .execute("crash", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
   if (shortCommand) {
     phaseProgress("waiting for native result and physical command exit");
     // The test needs a timeout disposition, not six seconds of real sleep or
@@ -247,7 +250,7 @@ async function owner(root, scenario) {
     assert.equal(record.subagentCommandReceipts.commands[0].timedOut, false);
   }
   if (certificateScenario) {
-    const records = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8"));
+    const records = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8")).records;
     assert.deepEqual(records[0].recovery && {
       reason: records[0].recovery.reason, continuity: records[0].recovery.continuity,
       certifiedTimeout: records[0].recovery.certifiedTimeout,
@@ -260,7 +263,7 @@ async function owner(root, scenario) {
   }
   const sessionHash = midOperation ? digest(await readFile((await sessionFile(f.instances)).path)) : undefined;
   if (explicitRole) {
-    const [row] = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8"));
+    const [row] = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8")).records;
     assert.equal(record.subagentProgress.roleTurn, undefined); // old durable job reader stays strict
     assert.deepEqual((await f.service.get(record.jobId)).subagentProgress.roleTurn, { alias: "local", source: "native", fresh: true });
     assert.equal(row.choice.generation.route.alias, "local");
@@ -294,7 +297,7 @@ async function recover(root, expectedWakes, attempt) {
         assert.equal(record.state, "timed_out"); assert.equal(record.subagentOwnership.command.state, "released");
         assert.equal(record.subagentCommandReceipts.commands[0].completion, "observed");
         assert.equal(record.subagentCommandReceipts.commands[0].exitCode, 0);
-        const registry = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8"));
+        const registry = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(root, "children"), origin.conversationId), "instances.json"), "utf8")).records;
         assert.equal(registry[0].ownerReceipt.finalized, true);
         assert.deepEqual(registry[0].recovery && {
           reason: registry[0].recovery.reason, continuity: registry[0].recovery.continuity,
@@ -428,6 +431,8 @@ if (mode === "owner" || mode === "recover") {
         assert.equal(held.salvage, undefined);
       }
       await assert.rejects(unavailable.begin("proof"), { code: "subagent_owner_unavailable" });
+      const { name, systemPrompt, definition, choicePin: pin, choiceRoute: selected } = await unavailable.get("proof");
+      const spec = { name, systemPrompt, definition, claim: { choice: { pin, selected } } };
       await assert.rejects(unavailable.create({ ...spec, id: "bypass" }), { code: "subagent_owner_unavailable" });
     } // Acknowledged registry receipts are positive certificates; do not mutate them via an unrelated host.
     for (const [attempt, expectedWakes] of [proof.wakes ? 0 : 1, 0].entries()) {

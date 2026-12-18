@@ -422,7 +422,9 @@ export interface RuntimeSubagentRunRequest extends RuntimeChildBoundary,
   readonly deadlineAt: number;
   readonly turnBudget: RuntimeTurnBudget & { phase: "main" | "wrap_up" };
   readonly ownedForegroundProcesses?: import("./process.js").OwnedForegroundProcesses;
-  readonly liveInput?: AsyncIterable<import("./live-input.js").RuntimeLiveInputMessage> & { markUnsupported(): void; close(): void };
+  readonly liveInput?: AsyncIterable<import("./live-input.js").RuntimeLiveInputMessage> & {
+    markUnsupported(): void; close(): void; applied?(): readonly { readonly id: string }[];
+  };
   readonly callId: string;
   readonly callIndex: number;
   readonly parentRunId?: string;

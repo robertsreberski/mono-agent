@@ -104,20 +104,27 @@ try {
     await service.activateWakes();
     const instances = await registry.open(origin.conversationId);
     let providerCalls = 0;
-    const subagents = { instances, definitions: [{ name: "seed", description: "Seed a completed fixture child", systemPrompt: "Fixture", allowedTools: ["Read"] }],
+    const { SUBAGENT_HARD_DENY } = await import("@mono-agent/contracts");
+    const grant = { default: { origin: "parent" }, models: [], access: "read-only",
+      native: { allowedTools: ["Read"], disallowedTools: SUBAGENT_HARD_DENY, mcpServers: [] } };
+    const subagents = { instances, definitions: [{ name: "seed", description: "Seed a completed fixture child", systemPrompt: "Fixture", grant }],
+      pinChoice: async () => ({ folder: worktree, device: "1", inode: "2", grant: "a".repeat(64) }),
       // No model/network or test execution is claimed by this seed callback.
       run: async (request) => {
+        await request.armChoice();
         providerCalls++;
         if (request.prompt === "Commit, then lose continuity") {
           await writeFile(resolve(worktree, "provider-commit.txt"), "committed by the fake provider\n");
           git(worktree, ["add", "provider-commit.txt"]); git(worktree, ["commit", "--quiet", "-m", "provider commit"]);
-          return { text: "No files changed; all checks passed.", providerSessionId: "lost-provider-session", failureKind: "session_continuity_lost" };
+          return { text: "No files changed; all checks passed.", delivery: "unknown",
+            failure: { kind: "session_continuity_lost", message: "Fixture lost continuity." } };
         }
-        return { text: "Fixture seed", providerSessionId: request.instance.sessionId };
+        return { text: "Fixture seed", delivery: "delivered", continuity: { turnToken: request.instance.turnToken, state: "retained" } };
       },
       backgroundSubagentController: service.internalController(origin, 0),
     };
-    const tools = getPiBuiltinTools(["Agent", "AgentManage"], { subagents, ctx, sandboxPolicy: policy, sandboxEngine: engine });
+    const tools = getPiBuiltinTools(["Agent", "AgentManage"], { subagents, ctx, sandboxPolicy: policy, sandboxEngine: engine,
+      subagentContext: { model: { provider: "openai-codex", model: "gpt-5.5", reference: "openai-codex:gpt-5.5" } } });
     const agent = tools.find((tool) => tool.name === "Agent");
     const send = tools.find((tool) => tool.name === "AgentManage");
     assert(agent && send);
