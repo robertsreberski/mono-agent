@@ -122,7 +122,8 @@ export function convertSubagents(json: SettingsJson): Omit<SubagentMigration, "p
   if (defaults.allowedTools !== undefined) allowedTools(defaults.allowedTools, `${defaultsPath}.allowedTools`);
   if (defaults.mcpServers !== undefined) strings(defaults.mcpServers, `${defaultsPath}.mcpServers`);
   const next = profiles.map((profile, i) => convert(profile, `${path}[${i}]`, defaults, approved));
-  const candidate = { ...json, subagents: { ...source, models: approved.models, definitions: { version: 2, profiles: next },
+  const candidate = { ...json, subagents: { ...source, definitions: { version: 2, profiles: next },
+    ...(approved.models.length ? { models: approved.models } : {}),
     ...(defaults.disallowedTools === undefined ? {} : { denyTools: strings(defaults.disallowedTools, `${defaultsPath}.disallowedTools`) }),
   } } satisfies SettingsJson;
   return { json: candidate, needed: true, aliases: approved.changes };

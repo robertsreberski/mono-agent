@@ -36,8 +36,7 @@ export function inventory(value: SettingsJsonValue | undefined, profiles: readon
   const path = "subagents.models";
   const original = value === undefined ? [] : list(value, path);
   if (original.length > SUBAGENT_MODEL_LIMIT) invalid(path, "exceeds the approval limit");
-  const reserved = new Set<string>([...SUBAGENT_RESERVED_ALIASES, ...profiles.map((p) => String(p.name))]);
-  const used = new Set(reserved);
+  const used = new Set<string>([...SUBAGENT_RESERVED_ALIASES, ...profiles.map((p) => String(p.name))]);
   const changes: AliasChange[] = [];
   const entries = original.map((item, index) => {
     const at = `${path}[${index}]`;
@@ -47,6 +46,7 @@ export function inventory(value: SettingsJsonValue | undefined, profiles: readon
     const name = source.name === undefined && !external ? undefined : text(source.name, `${at}.name`);
     if (name !== undefined) {
       if (!SUBAGENT_MODEL_ALIAS.test(name) || name === "general-purpose" || profiles.some((p) => p.name === name)) invalid(`${at}.name`, "is not a valid v1 alias");
+      if (SUBAGENT_RESERVED_ALIASES.some((reserved) => reserved === name)) invalid(`${at}.name`, "is reserved; rename the alias and its references in v1 before migrating");
       used.add(name);
     }
     return { at, source, name, external };
@@ -63,7 +63,7 @@ export function inventory(value: SettingsJsonValue | undefined, profiles: readon
   const native = new Map<string, Model>();
   const models = entries.map(({ at, source, name: old, external }): Model => {
     const model = text(external ? source.antigravityModel : source.model, `${at}.${external ? "antigravityModel" : "model"}`);
-    const name = old && !reserved.has(old) ? old : allocate(old ?? model, at);
+    const name = old ?? allocate(model, at);
     const result: Model = { name, harness: external ? "antigravity-cli" : "native", model };
     if (old) {
       if (named.has(old)) invalid(`${at}.name`, "duplicates another alias");

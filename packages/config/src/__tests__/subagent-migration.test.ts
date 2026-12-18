@@ -18,6 +18,8 @@ it("returns no change for absent and already-v2 blocks, preserves unrelated data
   expect(migrateSubagents(root, cwd)).toMatchObject({ needed: false, json: root });
   const first = migrate({ definitions: [profile] });
   expect(first.json).toMatchObject({ ...root, subagents: { definitions: { version: 2, profiles: [{ ...profile, default: "parent", models: [] }] } } });
+  expect(first.json.subagents).not.toHaveProperty("models");
+  expect(migrate({ definitions: [profile], models: [] }).json.subagents).toHaveProperty("models", []);
   expect(migrateSubagents(first.json, cwd)).toMatchObject({ needed: false, json: first.json });
 });
 
@@ -92,11 +94,9 @@ it("maps mixed @choices against final auto, keeps exact all-mode and infers only
   expect(config.profiles[2]!.grant.default).toEqual({ origin: "alias", alias: "core" });
 });
 
-it("reserves later aliases and profile names before allocating generated names and rewriting defaults", () => {
-  const result = migrate({ models: [{ ...native, name: "parent" }, { name: "parent-2", model: "anthropic:second" }],
-    definitions: [{ ...profile, name: "parent-3", model: "parent" }] });
-  expect(result.aliases).toEqual([{ path: "subagents.models[0]", alias: "parent-4" }]);
-  expect(result.json.subagents).toMatchObject({ definitions: { profiles: [{ models: ["parent-4", "parent-2"], default: "parent-4" }] } });
+it.each(["agent", "parent", "all"])("refuses the reserved alias %s rather than renaming it", (name) => {
+  expect(() => migrate({ models: [{ ...native, name }], definitions: [{ ...profile, model: name }] }))
+    .toThrow("subagents.models[0].name is reserved; rename the alias and its references in v1 before migrating");
 });
 
 const refusal: readonly [string, SettingsJsonValue, string][] = [

@@ -335,6 +335,6 @@ function retiredSubagentFields(config: object): MigrationDiagnostic[] {
     }
   });
   // Do not suggest the command alone can repair an unsupported grant.
-  const guidance = manual.length ? "Resolve the manual repairs first." : "Run `mono-agent config migrate`.";
+  const guidance = manual.length || envelope?.version !== undefined ? "Resolve the manual repairs first." : "Run `mono-agent config migrate`.";
   return [...manual, ...Array.from(retired, (path) => ({ path, message: `${path} uses the retired subagent format. ${guidance}` }))];
 }

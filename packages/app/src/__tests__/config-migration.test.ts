@@ -1,10 +1,15 @@
 import { chmod, link, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { migrateSubagents, resolveJsonMonoAgentConfig } from "@mono-agent/config";
 import { parseCliArgs } from "../cli/cli-args.js";
-import { migrateConfigFile } from "../cli/commands/cli-config-migration.js";
+import { migrateConfigFile, runConfigMigration } from "../cli/commands/cli-config-migration.js";
 
+vi.mock("@mono-agent/config", async (original) => {
+  const config = await original<typeof import("@mono-agent/config")>();
+  return { ...config, migrateSubagents: vi.fn(config.migrateSubagents), resolveJsonMonoAgentConfig: vi.fn(config.resolveJsonMonoAgentConfig) };
+});
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 const parse = (...flags: string[]) => parseCliArgs(["config", "migrate", ...flags]);
@@ -34,6 +39,34 @@ it("is read-only and redacted in both preview modes and refuses unattended write
   expect(await migrateConfigFile(parse("--json"), cwd)).toMatchObject({ status: "refused" });
   expect(await readdir(cwd)).toEqual(["mono-agent.config.json"]);
   expect(await readFile(path, "utf8")).toBe(original);
+});
+
+it("exits 1 for a needed check, 0 when current and 2 for a refusal", async () => {
+  const { cwd, path } = await fixture();
+  const check = () => runConfigMigration(parse("--config", path, "--check"));
+  expect(await check()).toBe(1);
+  expect(await runConfigMigration(parse("--config", path, "--dry-run"))).toBe(0);
+  expect((await migrateConfigFile(parse("--yes"), cwd)).status).toBe("migrated");
+  expect(await check()).toBe(0);
+  await writeFile(path, "{");
+  expect(await check()).toBe(2);
+});
+
+it("validates relative paths against the config folder for preview, reconversion and publication", async () => {
+  const { cwd, path } = await fixture();
+  vi.mocked(migrateSubagents).mockClear();
+  vi.mocked(resolveJsonMonoAgentConfig).mockClear();
+  expect(await migrateConfigFile(parse("--config", path, "--yes"), process.cwd())).toMatchObject({ status: "migrated" });
+  expect(vi.mocked(migrateSubagents).mock.calls.map(([, root]) => root)).toEqual([cwd, cwd]);
+  expect(resolveJsonMonoAgentConfig).toHaveBeenCalledWith(expect.objectContaining({ cwd }));
+});
+
+it("reports a reserved alias with a repair step before writing", async () => {
+  const { cwd, path } = await fixture(JSON.stringify({ ...config, subagents: { models: [{ name: "parent", model: "anthropic:fictional" }] } }));
+  expect(await migrateConfigFile(parse("--yes"), cwd)).toMatchObject({ status: "refused", path: "subagents.models[0].name",
+    guidance: expect.stringContaining("Rename the reserved alias") });
+  expect(await readdir(cwd)).toEqual(["mono-agent.config.json"]);
+  expect(JSON.parse(await readFile(path, "utf8")).subagents.models[0].name).toBe("parent");
 });
 
 it("archives exact bytes once with private permissions without touching Settings Undo", async () => {

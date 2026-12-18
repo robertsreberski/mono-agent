@@ -81,16 +81,22 @@ export async function writeGuardedSettingsJson(
       if (guard.archivePrevious) {
         if (!before || (before.mode & 0o022) !== 0 || guard.commit) return refuse();
         const archive = await stagedTemp(path, before.bytes, true);
-        await verifyArchive(archive.path);
-        await syncDirectory(directoryPath);
-        await guard.verifyBeforePublish?.();
-        await assertDirectory();
-        const copy = await snapshot(archive.path);
-        if (!copy?.bytes.equals(before.bytes) || (copy.mode & 0o777) !== 0o600 || !await sameStagedFile(archive.path, archive.identity)) conflict();
-        if (!await sameStagedFile(temp, stagedConfig.identity) || (await snapshot(temp))?.bytes.toString() !== serialized) conflict();
-        await unchanged(path, before);
-        guard.assertBeforePublish?.();
-        guard.archivePrevious(archive.path);
+        try {
+          await verifyArchive(archive.path);
+          await syncDirectory(directoryPath);
+          await guard.verifyBeforePublish?.();
+          await assertDirectory();
+          const copy = await snapshot(archive.path);
+          if (!copy?.bytes.equals(before.bytes) || (copy.mode & 0o777) !== 0o600 || !await sameStagedFile(archive.path, archive.identity)) conflict();
+          if (!await sameStagedFile(temp, stagedConfig.identity) || (await snapshot(temp))?.bytes.toString() !== serialized) conflict();
+          await unchanged(path, before);
+          guard.assertBeforePublish?.();
+          guard.archivePrevious(archive.path);
+        } catch (error) {
+          // Only remove our unreported staging file, not a replacement by another writer.
+          if (await sameStagedFile(archive.path, archive.identity)) await unlink(archive.path);
+          throw error;
+        }
         await rename(temp, path);
         await syncDirectory(directoryPath);
         return { version: resultHash };

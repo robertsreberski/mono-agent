@@ -40,6 +40,7 @@ describe("readMonoAgentConfigJson", () => {
     [{}, "subagents.definitions"],
     [{ definitions: [] }, "subagents.definitions"],
     [{ definitions: { profiles: [] } }, "subagents.definitions.version"],
+    [{ definitions: { version: 1, profiles: [] } }, "subagents.definitions.version"],
     [{ definitions: { version: 2, profiles: [], defaults: {} } }, "subagents.definitions.defaults"],
     [{ definitions: { version: 2, profiles: [] }, models: ["fictional:model"] }, "subagents.models[0]"],
     [{ definitions: { version: 2, profiles: [] }, models: [{ model: "fictional:model" }] }, "subagents.models[0].name"],
@@ -52,7 +53,9 @@ describe("readMonoAgentConfigJson", () => {
     const original = JSON.stringify({ subagents });
     await writeFile(path, original);
     const error = await readMonoAgentConfigJson(path).catch((error: unknown) => error);
-    expect(error).toMatchObject({ details: { path: field }, message: expect.stringMatching(/Run `mono-agent config migrate`\.$/) });
+    const versioned = "definitions" in subagents && "version" in subagents.definitions;
+    const guidance = versioned ? /Resolve the manual repairs first\.$/ : /Run `mono-agent config migrate`\.$/;
+    expect(error).toMatchObject({ details: { path: field }, message: expect.stringMatching(guidance) });
     expect(JSON.stringify(error)).not.toContain("fictional:model");
     expect(() => resolveJsonMonoAgentConfig({ cwd: dir, json: JSON.parse(original) })).toThrow((error as Error).message);
     expect(await readFile(path, "utf8")).toBe(original);

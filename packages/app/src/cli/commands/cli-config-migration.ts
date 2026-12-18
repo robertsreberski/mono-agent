@@ -20,6 +20,9 @@ function repair(error: unknown): MigrationResult {
   if (path.endsWith(".defaultModel") && error.message.includes("parent's current model")) {
     return refused(path, "choose an approved model as the default, or remove the default to follow the parent's current model");
   }
+  if (path.endsWith(".name") && error.message.includes("is reserved; rename the alias")) {
+    return refused(path, "Rename the reserved alias and its references in v1, then migrate.");
+  }
   if (path.endsWith(".antigravityModel") && error.message.includes("pin the intended")) return refused(path, "Pin the intended exact ID in v1, then retry.");
   return refused(path, "Repair the unsupported or conflicting field manually; check model approvals, access and the selected default.");
 }
@@ -32,11 +35,12 @@ async function confirm(): Promise<boolean> {
 }
 
 /** No host bootstrap, credentials, provider probes or instance state. */
-export async function migrateConfigFile(args: ParsedCliArgs, cwd: string, authorize = confirm): Promise<MigrationResult> {
-  const path = resolve(cwd, args.configPath ?? "mono-agent.config.json");
+export async function migrateConfigFile(args: ParsedCliArgs, invocationDir: string, authorize = confirm): Promise<MigrationResult> {
+  const path = resolve(invocationDir, args.configPath ?? "mono-agent.config.json");
+  const cwd = dirname(path);
   try {
     const file = await lstat(path);
-    const folder = await lstat(dirname(path));
+    const folder = await lstat(cwd);
     if (!file.isFile() || file.nlink !== 1 || file.size > 4 * 1024 * 1024 || !folder.isDirectory() || await realpath(path) !== path
       || [file, folder].some((entry) => (entry.mode & 0o022) !== 0 || process.getuid && entry.uid !== process.getuid())) {
       return refused("$", "Use a regular, unlinked, owner-controlled config and directory (maximum 4 MiB).");
@@ -73,5 +77,5 @@ export async function runConfigMigration(args: ParsedCliArgs): Promise<number> {
     : result.status === "migrated" ? `backup: ${result.backup}; durability: ${result.durability}`
     : result.status === "needed" && result.summary ? JSON.stringify(result.summary) : "";
   process.stdout.write(`${args.json ? JSON.stringify(result) : `Config migration ${result.status}. ${message}`.trim()}\n`);
-  return result.status === "refused" ? 2 : 0;
+  return result.status === "refused" ? 2 : args.check && result.status === "needed" ? 1 : 0;
 }
