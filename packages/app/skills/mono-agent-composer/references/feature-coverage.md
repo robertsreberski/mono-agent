@@ -262,7 +262,7 @@ Unusable Pi entries, malformed hosts and enterprise accounts omit usage rather
 than falling back to a different account. No new config, external MCP declaration or consumer auth store is
 needed. A restrictive allowlist must include `ProviderUsage`; the namespaced
 `mcp__mono-agent-provider-usage__ProviderUsage` and server wildcard aliases also
-work, with deny winning. Optional `provider` filters `anthropic`, `openai-codex`, `opencode-go` or `github-copilot`.
+work, with deny winning. Optional `provider` filters `anthropic`, `openai-codex`, `opencode-go`, `github-copilot` or `antigravity`. Antigravity appears only while enabled subagents approve an Antigravity CLI model; its windows come from `agy usage --json`.
 Snapshots are secret-free, five-minute cached vendor percentages/reset times,
 not local costs; stale/error data is explicitly labelled and absent credentials
 are omitted. Retained usage successes provide weaker **Credential OK** evidence,

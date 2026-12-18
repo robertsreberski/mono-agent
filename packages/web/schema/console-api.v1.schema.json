@@ -9617,7 +9617,8 @@
         "anthropic",
         "openai-codex",
         "opencode-go",
-        "github-copilot"
+        "github-copilot",
+        "antigravity"
       ]
     },
     "ProviderUsageSnapshot": {
@@ -9652,7 +9653,11 @@
             "model",
             "credits",
             "chat",
-            "completions"
+            "completions",
+            "gemini-5h",
+            "gemini-weekly",
+            "claude-gpt-5h",
+            "claude-gpt-weekly"
           ]
         },
         "label": {
@@ -9664,7 +9669,11 @@
             "Fable",
             "Credits",
             "Chat",
-            "Completions"
+            "Completions",
+            "Gemini · 5h",
+            "Gemini · Weekly",
+            "Claude & GPT · 5h",
+            "Claude & GPT · Weekly"
           ]
         },
         "usedPercent": {

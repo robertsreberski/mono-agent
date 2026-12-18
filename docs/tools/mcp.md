@@ -654,7 +654,7 @@ only to tool-set one-offs, not browser edits.
 
 `ProviderUsage` is a read-only app-owned, request-scoped MCP tool. It takes no
 required arguments; optional `provider` accepts only `anthropic`, `openai-codex`,
-`opencode-go`, or `github-copilot`, and optional `refresh` accepts a boolean
+`opencode-go`, `github-copilot` or `antigravity`, and optional `refresh` accepts a boolean
 (absent or `false` keeps the cached read; `true` forces a current read). It works on permitted agent turns on any channel, independently
 of the web console's writable-turn tools. It returns the same
 `mono-agent.provider-usage.v1` JSON snapshot as
@@ -671,6 +671,17 @@ credential lookup or vendor requests. Credentials alone do not activate
 providers. Providers without usable credentials are omitted; an empty providers
 array does not prove any remaining quota. Last-good stale data is not current
 quota truth.
+
+Antigravity is listed only while enabled subagents approve an Antigravity CLI
+model. Its windows come from the CLI's own `agy usage --json` report, one 5-hour
+and one weekly window per model group (`gemini-5h`, `gemini-weekly`,
+`claude-gpt-5h`, `claude-gpt-weekly`). Windows with a reported reset can carry a
+burn projection; windows without one never do. Ordinary reads reuse a
+successful result for five minutes; `refresh: true` bypasses that freshness but
+not the five-minute backoff after a failure. A failed or unrecognised report
+returns a fixed `error`, never 0 %: with no windows when there was no prior
+success, otherwise with the last-good windows marked `stale: true`, which are
+not a current reading.
 
 The tool prefers this agent's `providers.piAuthPath`, using the existing Pi
 resolver for Claude/Codex OAuth refresh. Copilot OAuth quota reads use the GitHub

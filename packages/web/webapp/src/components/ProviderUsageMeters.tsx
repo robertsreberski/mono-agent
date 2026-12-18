@@ -118,7 +118,9 @@ export function ProviderUsageMeters({ usage, density = "default" }: { readonly u
     return () => clearInterval(timer);
   }, [usage]);
   if (!usage) return null;
-  return <div className={density === "compact" ? "context-display-plan-windows" : "provider-usage"} aria-label={`${usage.label} subscription usage`}>
+  // Model-group labels ("Gemini · 5h") are too long for the compact label column: give them their own line.
+  const grouped = usage.providerId === "antigravity" ? " is-grouped" : "";
+  return <div className={density === "compact" ? `context-display-plan-windows${grouped}` : "provider-usage"} role="group" aria-label={`${usage.label} subscription usage`}>
     {usage.stale && density === "default" && <div className="provider-usage-meta">
       <span title={`Fetched ${new Date(usage.fetchedAt).toLocaleString()}`}>Last known usage</span>
     </div>}

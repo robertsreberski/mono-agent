@@ -42,6 +42,35 @@ describe("bounded Copilot projection", () => {
   });
 });
 
+const antigravity = { providerId: "antigravity", label: "Antigravity", fetchedAt: "2026-09-15T12:00:00.000Z", stale: false, windows: [
+  { kind: "gemini-5h", label: "Gemini · 5h", usedPercent: 10, periodMs: 18000000, resetsAt: "2026-09-15T14:00:00.000Z" },
+  { kind: "gemini-weekly", label: "Gemini · Weekly", usedPercent: 5, periodMs: 604800000, resetsAt: "2026-09-20T12:00:00.000Z" },
+  { kind: "claude-gpt-5h", label: "Claude & GPT · 5h", usedPercent: 0, periodMs: 18000000 },
+  { kind: "claude-gpt-weekly", label: "Claude & GPT · Weekly", usedPercent: 0, periodMs: 604800000 },
+] };
+describe("bounded Antigravity projection", () => {
+  it("accepts five distinct providers and the four Antigravity group windows, with or without a reset", () => {
+    const providers = [...good.providers, { ...good.providers[0], providerId: "openai-codex", label: "Codex" }, { ...good.providers[0], providerId: "opencode-go", label: "OpenCode Go" }, copilot, antigravity];
+    expect(parseProviderUsageSnapshot({ schema: PROVIDER_USAGE_SCHEMA, providers })).toEqual({ schema: PROVIDER_USAGE_SCHEMA, providers });
+    expect(() => parseProviderUsageSnapshot({ schema: PROVIDER_USAGE_SCHEMA, providers: [...providers, antigravity] })).toThrow();
+    expect(parseProviderUsageSnapshot({ ...good, providers: [{ ...antigravity, windows: [], error: { code: "unavailable", message: "Provider usage is unavailable." } }] }).providers[0]?.windows).toEqual([]);
+    expect(projectProviderUsage(parseProviderUsageSnapshot({ ...good, providers: [antigravity] }).providers[0]!).map(({ kind }) => kind)).toEqual(["gemini-5h", "gemini-weekly"]);
+  });
+  it.each(["gemini-5h", "gemini-weekly", "claude-gpt-5h", "claude-gpt-weekly"])("restricts %s windows to Antigravity", (kind) => {
+    const window = antigravity.windows.find((item) => item.kind === kind)!;
+    for (const provider of [good.providers[0], { ...copilot, windows: [] }, { ...good.providers[0], providerId: "openai-codex", label: "Codex" }]) {
+      expect(() => parseProviderUsageSnapshot({ ...good, providers: [{ ...provider, windows: [window] }] })).toThrow();
+    }
+  });
+  it.each([
+    { windows: good.providers[0]!.windows }, { windows: [{ kind: "weekly", label: "Weekly", usedPercent: 1, periodMs: 604800000 }] },
+    { windows: [{ ...antigravity.windows[0], label: "Gemini Models" }] }, { windows: [...antigravity.windows, antigravity.windows[0]] },
+    { windows: [antigravity.windows[0], antigravity.windows[0]] }, { windows: [{ ...antigravity.windows[0], usedPercent: -1 }] }, { label: "Antigravity CLI" },
+  ])("rejects foreign, mislabelled, duplicate or out-of-range Antigravity windows", (patch) => {
+    expect(() => parseProviderUsageSnapshot({ ...good, providers: [{ ...antigravity, ...patch }] })).toThrow();
+  });
+});
+
 describe("monthly window projection", () => {
   it.each([
     ["openai-codex", "Codex", true], ["opencode-go", "OpenCode Go", true],

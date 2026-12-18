@@ -11,6 +11,10 @@ import type { ProviderAuthObservationTracker } from "./provider-auth-observation
 import { mapProviderUsage, usageRecord } from "./provider-usage-mappers.js";
 
 export const PROVIDER_USAGE_CACHE_MS = 300_000;
+/** Vendor usage behind Pi or local credentials. Antigravity is read through its own CLI source. */
+type PiUsageId = Exclude<ProviderUsageId, "antigravity">;
+export const PI_USAGE_IDS: readonly PiUsageId[] = PROVIDER_USAGE_IDS.filter((id): id is PiUsageId => id !== "antigravity");
+const isPiUsageId = (id: ProviderUsageId): id is PiUsageId => id !== "antigravity";
 const URLS = {
   anthropic: "https://api.anthropic.com/api/oauth/usage",
   "openai-codex": "https://chatgpt.com/backend-api/wham/usage",
@@ -33,7 +37,7 @@ function copilotHost(marker: unknown): string | undefined {
   try { return new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`).hostname || undefined; }
   catch { return undefined; }
 }
-function identity(provider: ProviderUsageId, selected: SelectedCredential): string {
+function identity(provider: PiUsageId, selected: SelectedCredential): string {
   // Private in-memory equality key, never persisted or returned.
   const { credential, source } = selected;
   const value = provider === "github-copilot" && source === "pi" && credential.type === "oauth"
@@ -42,7 +46,7 @@ function identity(provider: ProviderUsageId, selected: SelectedCredential): stri
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 function nonempty(value: unknown): value is string { return typeof value === "string" && value.trim().length > 0; }
-function usable(provider: ProviderUsageId, selected: SelectedCredential | undefined, now: number): selected is SelectedCredential {
+function usable(provider: PiUsageId, selected: SelectedCredential | undefined, now: number): selected is SelectedCredential {
   if (!selected) return false;
   const { credential } = selected;
   if (provider === "opencode-go" || provider === "github-copilot" && credential.type === "api_key") return credential.type === "api_key" && nonempty(credential.key);
@@ -87,19 +91,19 @@ export function createProviderUsageService(options: {
   const now = options.now ?? Date.now;
   const request = options.fetch ?? fetch;
   const localCopilot = options.copilotCredential ?? createCopilotCredentialDiscovery();
-  const entries = new Map<ProviderUsageId, Entry>();
+  const entries = new Map<PiUsageId, Entry>();
   const lifetime = new AbortController();
   const historyQueue = createProviderUsageHistoryQueue({
     ...(options.historyTimeoutMs === undefined ? {} : { timeoutMs: options.historyTimeoutMs }),
   });
   let historyDegraded = false;
-  async function piCredentialFor(provider: ProviderUsageId): Promise<SelectedCredential | null | undefined> {
+  async function piCredentialFor(provider: PiUsageId): Promise<SelectedCredential | null | undefined> {
     try {
       const credential = await resolver.readCredential?.(provider);
       return credential === undefined ? undefined : { credential, source: "pi" };
     } catch { return null; } // Unknown ownership, not proven absence; never expose auth-file errors.
   }
-  async function credentialFor(provider: ProviderUsageId): Promise<SelectedCredential | undefined> {
+  async function credentialFor(provider: PiUsageId): Promise<SelectedCredential | undefined> {
     const pi = await piCredentialFor(provider);
     if (pi === null) return undefined;
     // Presence owns the account even when unusable; never pair it with an unrelated local login.
@@ -109,7 +113,7 @@ export function createProviderUsageService(options: {
       return nonempty(key) ? { credential: { type: "api_key", key }, source: "local" } : undefined;
     } catch { return undefined; }
   }
-  async function refresh(provider: ProviderUsageId, entry: Entry, initial: SelectedCredential): Promise<ProviderUsage | undefined> {
+  async function refresh(provider: PiUsageId, entry: Entry, initial: SelectedCredential): Promise<ProviderUsage | undefined> {
     const generation = initial.source === "local" ? undefined : options.outcomes?.generation();
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(options.timeoutMs ?? 10_000)]);
     let selected = initial;
@@ -217,7 +221,7 @@ export function createProviderUsageService(options: {
     return entry.value;
   }
   async function read(provider: ProviderUsageId, manual = false): Promise<ProviderUsage | undefined> {
-    if (lifetime.signal.aborted) return undefined;
+    if (lifetime.signal.aborted || !isPiUsageId(provider)) return undefined;
     const credential = await credentialFor(provider);
     if (!usable(provider, credential, now())) {
       if (!entries.get(provider)?.flight) entries.delete(provider);
@@ -249,22 +253,22 @@ export function createProviderUsageService(options: {
   }
   return {
     async snapshot(provider) {
-      const results = await Promise.all((provider === undefined ? PROVIDER_USAGE_IDS : [provider]).map((id) => read(id)));
+      const results = await Promise.all((provider === undefined ? PI_USAGE_IDS : [provider]).map((id) => read(id)));
       return { schema: PROVIDER_USAGE_SCHEMA, providers: results.filter((p): p is ProviderUsage => p !== undefined) };
     },
     async refresh(provider) {
-      const results = await Promise.all((provider === undefined ? PROVIDER_USAGE_IDS : [provider]).map((id) => read(id, true)));
+      const results = await Promise.all((provider === undefined ? PI_USAGE_IDS : [provider]).map((id) => read(id, true)));
       return { schema: PROVIDER_USAGE_SCHEMA, providers: results.filter((p): p is ProviderUsage => p !== undefined) };
     },
     ...(options.history === undefined ? {} : {
       async history(query: Parameters<NonNullable<ProviderUsageOperator["history"]>>[0]) {
         await historyQueue.drain();
-        const result = await options.history!.read(query, query.provider === undefined ? PROVIDER_USAGE_IDS : [query.provider]);
+        const result = await options.history!.read(query, query.provider === undefined ? PI_USAGE_IDS : isPiUsageId(query.provider) ? [query.provider] : []);
         return historyDegraded ? { ...result, storage: "unavailable" as const, providers: [] } : result;
       },
       async clearHistory(provider?: ProviderUsageId) {
         await historyQueue.drain();
-        await options.history!.clear(provider === undefined ? PROVIDER_USAGE_IDS : [provider]);
+        await options.history!.clear(provider === undefined ? PI_USAGE_IDS : isPiUsageId(provider) ? [provider] : []);
         historyDegraded = false;
       },
     }),

@@ -21,9 +21,18 @@ import { AntigravityRefusal as Refusal, antigravityPolicy, antigravityPolicyStam
 
 import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJsonAtomic } from "../durable-state/private-files.js";
 
-// Only the unmodified official ACP server. No independent help, account,
-// discovery or worker processes. Every invocation starts with this exact prefix.
+// Tasks and model discovery use only the unmodified official ACP server, and
+// every such invocation starts with this exact prefix. No help, login or worker processes.
 const ACP_ARGS = ["acp", "--disable-telemetry", "--sandbox", "--include-default-customizations=false"];
+// The one non-ACP read: the CLI's own account quota report. It accepts no
+// telemetry flag, so the user's own settings apply unchanged.
+const USAGE_ARGS = ["usage", "--json"];
+const USAGE_MAX_BYTES = 64 * 1024;
+/**
+ * The CLI's own budget. With preflight, group termination (about 2 s) and
+ * cleanup, the whole read stays well inside the console's 15 s usage deadline.
+ */
+export const ANTIGRAVITY_USAGE_TIMEOUT_MS = 8_000;
 const ANTIGRAVITY_LABEL = "Antigravity CLI";
 const ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"] as const;
 const PROMPT_MAX_BYTES = 1024 * 1024;
@@ -280,18 +289,7 @@ async function runAcp(input: {
       throw new Refusal("Antigravity CLI turn expired or was stopped");
     }
   };
-  const prepared = await prepareSandboxedCommand({ ...(policy ? { policy } : {}), ...(engine ? { engine } : {}),
-    command: { command: executable.path, args, cwd, env } }).catch(() => { throw new Refusal("This agent's sandbox could not prepare Antigravity CLI; nothing ran."); });
-  const childEnv = Object.fromEntries(Object.entries(prepared.env ?? env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-  if (prepared.separateProcessGroup) {
-    await prepared.cleanup?.();
-    throw new Refusal("This sandbox uses a separate process group (including native network-all). Antigravity CLI requires the same HOME and process group; nothing ran.");
-  }
-  if (prepared.cwd !== cwd || (policy?.mode === "native" && prepared.sandboxed !== true) || childEnv.HOME !== env.HOME
-    || Object.entries(childEnv).some(([key, value]) => key !== "TMPDIR" && value !== env[key])) {
-    await prepared.cleanup?.();
-    throw new Refusal("This agent's sandbox could not confine Antigravity CLI in the approved folder, same HOME and process group; nothing ran.");
-  }
+  const { prepared, childEnv } = await prepareAgy({ executable, args, cwd, env, policy, engine });
   const timeoutMs = request ? (Number.isFinite(request.deadlineAt) ? Math.max(1, Math.floor(request.deadlineAt! - Date.now())) : 14_400_000) : DISCOVERY_TIMEOUT_MS;
   const halt = new AbortController();
   let grace: ReturnType<typeof setTimeout> | undefined;
@@ -338,6 +336,24 @@ async function runAcp(input: {
     clearTimeout(grace);
     await exchange;
   }
+}
+
+/** Wrap one agy invocation in the agent's sandbox, refusing any change of folder, HOME, environment or process group. */
+async function prepareAgy({ executable, args, cwd, env, policy, engine }: { executable: Binding["executable"]; args: readonly string[]; cwd: string;
+  env: Record<string, string>; policy: SandboxPolicy | undefined; engine: SandboxEngine | undefined }) {
+  const prepared = await prepareSandboxedCommand({ ...(policy ? { policy } : {}), ...(engine ? { engine } : {}),
+    command: { command: executable.path, args: [...args], cwd, env } }).catch(() => { throw new Refusal("This agent's sandbox could not prepare Antigravity CLI; nothing ran."); });
+  const childEnv = Object.fromEntries(Object.entries(prepared.env ?? env).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  if (prepared.separateProcessGroup) {
+    await prepared.cleanup?.();
+    throw new Refusal("This sandbox uses a separate process group (including native network-all). Antigravity CLI requires the same HOME and process group; nothing ran.");
+  }
+  if (prepared.cwd !== cwd || (policy?.mode === "native" && prepared.sandboxed !== true) || childEnv.HOME !== env.HOME
+    || Object.entries(childEnv).some(([key, value]) => key !== "TMPDIR" && value !== env[key])) {
+    await prepared.cleanup?.();
+    throw new Refusal("This agent's sandbox could not confine Antigravity CLI in the approved folder, same HOME and process group; nothing ran.");
+  }
+  return { prepared, childEnv };
 }
 
 function boundProfile({ definition }: AntigravityRunRequest): BoundProfile {
@@ -471,6 +487,22 @@ export interface AntigravityDiscoverySandbox {
   readonly engine?: SandboxEngine;
 }
 
+/**
+ * Prompt-free reads share one preflight: the running agent's own boundary, a
+ * service HOME whose private state stays outside an empty scratch folder, and
+ * readable settings. Undefined when a protected root overlaps the scratch.
+ */
+async function scratchPreflight(scratch: string, sandbox: AntigravityDiscoverySandbox, env: NodeJS.ProcessEnv) {
+  const policy = sandbox.policy?.mode === "native" ? sandbox.policy : undefined;
+  const minimal = minimalEnvironment(env);
+  await checkHome(minimal.HOME, scratch, policy);
+  for (const root of policy?.protectedRoots ?? []) {
+    const target = await canonical(root) ?? resolve(root);
+    if (within(target, scratch) || within(scratch, target)) return undefined;
+  }
+  return { policy, minimal };
+}
+
 /** Operator-only, single-flight at Settings. No prompt, setters or history requests. */
 export async function discoverAntigravityModels(config: MonoAgentConfig, sandbox: AntigravityDiscoverySandbox | undefined, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): Promise<AntigravityModelDiscovery> {
   const checkedAt = () => now().toISOString();
@@ -481,13 +513,9 @@ export async function discoverAntigravityModels(config: MonoAgentConfig, sandbox
   if (!["darwin", "linux"].includes(process.platform)) return unavailable("failed");
   const scratch = await mkdtemp(join(await realpath(tmpdir()), "mono-agent-agy-models-"));
   try {
-    const policy = sandbox.policy?.mode === "native" ? sandbox.policy : undefined;
-    const minimal = minimalEnvironment(env);
-    await checkHome(minimal.HOME, scratch, policy);
-    for (const root of policy?.protectedRoots ?? []) {
-      const target = await canonical(root) ?? resolve(root);
-      if (within(target, scratch) || within(scratch, target)) return unavailable("sandbox");
-    }
+    const preflight = await scratchPreflight(scratch, sandbox, env);
+    if (preflight === undefined) return unavailable("sandbox");
+    const { policy, minimal } = preflight;
     const stamp = await antigravityPolicyStamp(minimal.HOME);
     const folder = await folderIdentity(scratch);
     const client = new AntigravityAcp();
@@ -502,6 +530,69 @@ export async function discoverAntigravityModels(config: MonoAgentConfig, sandbox
     }
     if (await folderIdentity(scratch) !== folder || await antigravityPolicyStamp(minimal.HOME) !== stamp) return unavailable("failed");
     return { status: "ok", models: client.models, checkedAt: checkedAt() };
+  } catch (error) {
+    return unavailable(error instanceof Refusal && error.message.includes("sandbox") ? "sandbox" : "failed");
+  } finally {
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export type AntigravityUsageRead =
+  | { readonly status: "ok"; readonly stdout: string }
+  | { readonly status: "unavailable"; readonly reason: "not-found" | "sandbox" | "failed" | "timeout" | "oversized" };
+
+/**
+ * The signed-in account's quota, from `agy usage --json` only: no prompt, ACP
+ * session, credential file or telemetry flag. Same executable identity,
+ * minimal environment, sandbox and owned process group as model discovery,
+ * in an empty scratch folder, with bounded output and stderr discarded.
+ */
+export async function readAntigravityUsage(config: MonoAgentConfig, sandbox: AntigravityDiscoverySandbox | undefined, env: NodeJS.ProcessEnv = process.env,
+  { timeoutMs = ANTIGRAVITY_USAGE_TIMEOUT_MS, signal }: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<AntigravityUsageRead> {
+  const unavailable = (reason: Extract<AntigravityUsageRead, { status: "unavailable" }>["reason"]): AntigravityUsageRead => ({ status: "unavailable", reason });
+  if (signal?.aborted) return unavailable("failed");
+  if (sandbox === undefined || sandbox.blocked) return unavailable("sandbox");
+  let executable: Binding["executable"];
+  try { executable = await resolveExecutable(config.subagents?.antigravity?.command, env); } catch { return unavailable("not-found"); }
+  if (!["darwin", "linux"].includes(process.platform)) return unavailable("failed");
+  const scratch = await mkdtemp(join(await realpath(tmpdir()), "mono-agent-agy-usage-"));
+  try {
+    const preflight = await scratchPreflight(scratch, sandbox, env);
+    if (preflight === undefined) return unavailable("sandbox");
+    const { policy, minimal } = preflight;
+    // Only the documented settings sanity check discovery also requires; no per-mode deny rules.
+    const stamp = await antigravityPolicyStamp(minimal.HOME);
+    const folder = await folderIdentity(scratch);
+    if (signal?.aborted) return unavailable("failed");
+    const { prepared, childEnv } = await prepareAgy({ executable, args: USAGE_ARGS, cwd: scratch, env: minimal, policy, engine: policy ? sandbox.engine : undefined });
+    // Preparation can be slow; a stop during it must not create any process.
+    if (signal?.aborted) { await prepared.cleanup?.(); return unavailable("failed"); }
+    let handle: ProcessJobProcessHandle;
+    try {
+      // A stop (abort) terminates the owned group, released or not.
+      handle = startPreparedProcess({ command: prepared.command, args: [...prepared.args], cwd: prepared.cwd, env: childEnv,
+        ...(prepared.bindSandboxSocketLifetime ? { bindSandboxSocketLifetime: prepared.bindSandboxSocketLifetime } : {}) },
+      { timeoutMs, ...(signal ? { signal } : {}), maxBufferBytes: USAGE_MAX_BYTES, waitForProcessGroup: true, exactEnvironment: true });
+    } catch (error) { await prepared.cleanup?.(); throw error; }
+    let released = false;
+    try {
+      const current = await resolveExecutable(config.subagents?.antigravity?.command, env);
+      if (signal?.aborted) throw new Refusal("Antigravity usage read stopped");
+      if (current.path !== executable.path || current.identity !== executable.identity
+        || await folderIdentity(scratch) !== folder || await antigravityPolicyStamp(minimal.HOME) !== stamp) throw new Refusal("Antigravity CLI executable or settings changed");
+      await handle.release();
+      released = true;
+    } catch { handle.cancel(); }
+    const outcome = await handle.completion;
+    // Never clean the sandbox up under a process group that may still be running.
+    if (outcome.groupExitConfirmed !== true) return unavailable("failed");
+    await prepared.cleanup?.();
+    if (!released) return unavailable("failed");
+    if (outcome.aborted) return unavailable("failed");
+    if (outcome.timedOut) return unavailable("timeout");
+    if (outcome.bufferExceeded) return unavailable("oversized");
+    if (outcome.spawnError || outcome.signal || outcome.aborted || outcome.code !== 0) return unavailable("failed");
+    return { status: "ok", stdout: outcome.stdout };
   } catch (error) {
     return unavailable(error instanceof Refusal && error.message.includes("sandbox") ? "sandbox" : "failed");
   } finally {

@@ -1,4 +1,4 @@
-import type { AgentSummary, ProviderAuthMethod, ProviderAuthProviderStatus } from "../../types";
+import type { AgentSummary, ProviderAuthMethod, ProviderAuthProviderStatus, ProviderUsage } from "../../types";
 import { ProviderUsageMeters } from "../ProviderUsageMeters";
 import { Icon } from "../Icon";
 import { relativeTime } from "../time";
@@ -11,6 +11,11 @@ const disclosure = "Check access sends one small model request per configured au
 export function ProvidersSection({ agent, controller, compact = false }: { readonly agent: AgentSummary; readonly controller: State; readonly compact?: boolean }) {
   const state = controller;
   const actionDisclosure = `${agent.supportsProviderUsageRefresh && agent.supportsProviderUsage ? "Refresh usage reads subscription limits without inference. " : ""}${agent.supportsProviderAuthChecks ? disclosure : ""}`;
+  // Usage-only cards: every entry when the agent has no auth support, otherwise only providers signed in
+  // outside this agent (Antigravity uses its own CLI sign-in), never a sign-in control. Other
+  // credential-only usage stays hidden behind its auth row.
+  const usageOnly = agent.supportsProviderAuth !== true ? state.usage?.providers ?? []
+    : state.usage?.providers.filter((usage) => usage.providerId === "antigravity") ?? [];
   if (agent.status === "offline" || agent.supportsProviderAuth !== true && agent.supportsProviderUsage !== true) return <div className="settings-group"><div className="settings-row">{agent.status === "offline" ? "Provider status needs a live connection" : "Not available on this agent."}</div></div>;
   return <>
     <div className="settings-section-actions"><div className="settings-section-actions-row">
@@ -23,7 +28,7 @@ export function ProvidersSection({ agent, controller, compact = false }: { reado
     <div className="settings-group">
       {agent.supportsProviderAuth === true && state.status?.providers.map((provider) => <ProviderRow key={provider.providerId} agent={agent} provider={provider} state={state} compact={compact} />)}
       {agent.supportsProviderAuth !== true && !state.usage?.providers.length && <p className="settings-row-note">No subscription usage available.</p>}
-      {agent.supportsProviderAuth !== true && state.usage?.providers.map((usage) => <article className="settings-provider" key={usage.providerId}><div className="settings-provider-head"><b className="settings-provider-name">{usage.label}</b>{usage.plan && <span className="provider-usage-plan">{usage.plan}</span>}</div>{usage.stale && <span className="settings-freshness is-stale" title={usage.fetchedAt}>Last known · {relativeTime(usage.fetchedAt)} ago</span>}<ProviderUsageMeters usage={usage} density={compact ? "compact" : "default"} /></article>)}
+      {usageOnly.map((usage) => <UsageOnlyCard key={usage.providerId} usage={usage} compact={compact} />)}
     </div>
     {state.restarting && <p className="settings-row-note">Restarting authentication…</p>}
     {state.check && <p className="provider-auth-check-summary">{providerAuthCheckSummary(state.check)}</p>}
@@ -31,10 +36,15 @@ export function ProvidersSection({ agent, controller, compact = false }: { reado
   </>;
 }
 
+function UsageOnlyCard({ usage, compact }: { readonly usage: ProviderUsage; readonly compact: boolean }) {
+  return <article className="settings-provider"><div className="settings-provider-head"><b className="settings-provider-name">{usage.label}</b>{usage.plan && <span className="provider-usage-plan">{usage.plan}</span>}</div>{usage.stale && <span className="settings-freshness is-stale" title={usage.fetchedAt}>Last known · {relativeTime(usage.fetchedAt)} ago</span>}<ProviderUsageMeters usage={usage} density={compact ? "compact" : "default"} /></article>;
+}
+
 function ProviderRow({ agent, provider, state, compact }: { readonly agent: AgentSummary; readonly provider: ProviderAuthProviderStatus; readonly state: State; readonly compact: boolean }) {
   const presentation = providerAuthPresentation(provider);
   const result = state.check?.results.find((entry) => entry.providerId === provider.providerId);
-  const usage = state.usage?.providers.find((entry) => entry.providerId === provider.providerId);
+  // CLI quota is never attributed to an auth row, even a custom endpoint that shares its id.
+  const usage = state.usage?.providers.find((entry) => entry.providerId === provider.providerId && entry.providerId !== "antigravity");
   const flowOpen = state.sessionProvider?.providerId === provider.providerId || state.methodProvider?.providerId === provider.providerId;
   return <article className={`settings-provider${usage?.stale ? " is-stale" : ""}`}>
     <div className="settings-provider-head">

@@ -258,7 +258,7 @@ function ContextView({ threadId, detail, compactThreadId, compactBlocked = false
       : `${estimate ? "about " : last ? "last measured " : ""}${exact(used)} of ${exact(size)} tokens (${estimate ? "about " : ""}${percentText(percent!)}${estimate ? ") after compaction" : ")"}${context.status === "updating" || running ? ", updating" : ""}`;
   const ariaLabel = `Context usage: ${label}${busy ? ", compacting" : ""}.${totals?.total.costUsd === undefined ? "" : ` Estimated cost ${usageCostText(totals.total).spoken}.`}`;
   const availableProviderUsage = providerUsage !== undefined && providerUsage.agent.supportsProviderUsage === true
-    && providerUsage.agent.status !== "offline" && isProviderUsageId(providerUsage.providerId)
+    && providerUsage.agent.status !== "offline" && isProviderUsageId(providerUsage.providerId) && providerUsage.providerId !== "antigravity"
     ? { agent: providerUsage.agent, providerId: providerUsage.providerId } : undefined;
   const firstTurn = totals?.settledAssistantTurns === 0
     && totals.total.tokens === undefined && totals.total.costUsd === undefined

@@ -1,9 +1,15 @@
 export const PROVIDER_USAGE_SCHEMA = "mono-agent.provider-usage.v1" as const;
-export const PROVIDER_USAGE_IDS = ["anthropic", "openai-codex", "opencode-go", "github-copilot"] as const;
+export const PROVIDER_USAGE_IDS = ["anthropic", "openai-codex", "opencode-go", "github-copilot", "antigravity"] as const;
 export type ProviderUsageId = typeof PROVIDER_USAGE_IDS[number];
 export const PROVIDER_USAGE_LABELS: Record<ProviderUsageId, string> = {
-  anthropic: "Claude", "openai-codex": "Codex", "opencode-go": "OpenCode Go", "github-copilot": "GitHub Copilot",
+  anthropic: "Claude", "openai-codex": "Codex", "opencode-go": "OpenCode Go", "github-copilot": "GitHub Copilot", antigravity: "Antigravity",
 };
+/** Closed window labels; the four model-group windows belong to Antigravity only. */
+const WINDOW_LABELS = {
+  session: "Session", weekly: "Weekly", monthly: "Monthly", model: "Fable", credits: "Credits", chat: "Chat", completions: "Completions",
+  "gemini-5h": "Gemini · 5h", "gemini-weekly": "Gemini · Weekly", "claude-gpt-5h": "Claude & GPT · 5h", "claude-gpt-weekly": "Claude & GPT · Weekly",
+} as const;
+const ANTIGRAVITY_WINDOW_KINDS: readonly string[] = ["gemini-5h", "gemini-weekly", "claude-gpt-5h", "claude-gpt-weekly"];
 export const PROVIDER_USAGE_ERRORS = {
   auth_failed: "Credential rejected; re-login to this provider.",
   not_entitled: "No Go subscription.",
@@ -15,8 +21,10 @@ export const PROVIDER_USAGE_ERRORS = {
 } as const;
 export type ProviderUsageErrorCode = keyof typeof PROVIDER_USAGE_ERRORS;
 export interface ProviderUsageWindow {
-  readonly kind: "session" | "weekly" | "monthly" | "model" | "credits" | "chat" | "completions";
-  readonly label: "Session" | "Weekly" | "Monthly" | "Fable" | "Credits" | "Chat" | "Completions";
+  readonly kind: "session" | "weekly" | "monthly" | "model" | "credits" | "chat" | "completions"
+    | "gemini-5h" | "gemini-weekly" | "claude-gpt-5h" | "claude-gpt-weekly";
+  readonly label: "Session" | "Weekly" | "Monthly" | "Fable" | "Credits" | "Chat" | "Completions"
+    | "Gemini · 5h" | "Gemini · Weekly" | "Claude & GPT · 5h" | "Claude & GPT · Weekly";
   readonly usedPercent: number;
   readonly resetsAt?: string;
   /** Nominal duration only; resetsAt is authoritative (month = 30 days). */
@@ -132,7 +140,7 @@ function date(value: unknown): value is string {
 /** Strict, bounded, secret-free projection boundary. Never accepts vendor data directly. */
 export function parseProviderUsageSnapshot(value: unknown): ProviderUsageSnapshot {
   const snapshot = record(value, ["schema", "providers"]);
-  assert(snapshot.schema === PROVIDER_USAGE_SCHEMA && Array.isArray(snapshot.providers) && snapshot.providers.length <= 4 && Object.keys(snapshot.providers).length === snapshot.providers.length);
+  assert(snapshot.schema === PROVIDER_USAGE_SCHEMA && Array.isArray(snapshot.providers) && snapshot.providers.length <= 5 && Object.keys(snapshot.providers).length === snapshot.providers.length);
   const seen = new Set<string>();
   const providers = snapshot.providers.map((input): ProviderUsage => {
     const p = record(input, ["providerId", "label", "plan", "windows", "fetchedAt", "stale", "error"]);
@@ -141,22 +149,22 @@ export function parseProviderUsageSnapshot(value: unknown): ProviderUsageSnapsho
     seen.add(providerId);
     assert(p.label === PROVIDER_USAGE_LABELS[providerId] && date(p.fetchedAt) && typeof p.stale === "boolean");
     assert(p.plan === undefined || (providerId !== "anthropic" && typeof p.plan === "string" && /^[A-Za-z0-9][A-Za-z0-9 -]{0,63}$/.test(p.plan)));
-    assert(Array.isArray(p.windows) && p.windows.length <= 3 && Object.keys(p.windows).length === p.windows.length);
+    assert(Array.isArray(p.windows) && p.windows.length <= (providerId === "antigravity" ? 4 : 3) && Object.keys(p.windows).length === p.windows.length);
     const kinds = new Set<string>();
     const windows = p.windows.map((input): ProviderUsageWindow => {
       const w = record(input, ["kind", "label", "usedPercent", "resetsAt", "periodMs"]);
       assert(typeof w.kind === "string" && !kinds.has(w.kind));
       kinds.add(w.kind);
-      const labels = { session: "Session", weekly: "Weekly", monthly: "Monthly", model: "Fable", credits: "Credits", chat: "Chat", completions: "Completions" } as const;
-      assert(Object.hasOwn(labels, w.kind));
+      assert(Object.hasOwn(WINDOW_LABELS, w.kind));
       const kind = w.kind as ProviderUsageWindow["kind"];
       assert((["credits", "chat", "completions"].includes(kind)) === (providerId === "github-copilot"));
-      assert(w.label === labels[kind] && (kind !== "model" || providerId === "anthropic")
+      assert(ANTIGRAVITY_WINDOW_KINDS.includes(kind) === (providerId === "antigravity"));
+      assert(w.label === WINDOW_LABELS[kind] && (kind !== "model" || providerId === "anthropic")
         && (kind !== "monthly" || providerId === "opencode-go" || providerId === "openai-codex"));
       assert(typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100);
       assert(typeof w.periodMs === "number" && Number.isFinite(w.periodMs) && w.periodMs > 0);
       assert(w.resetsAt === undefined || date(w.resetsAt));
-      return { kind, label: labels[kind], usedPercent: w.usedPercent, periodMs: w.periodMs, ...(w.resetsAt === undefined ? {} : { resetsAt: w.resetsAt }) };
+      return { kind, label: WINDOW_LABELS[kind], usedPercent: w.usedPercent, periodMs: w.periodMs, ...(w.resetsAt === undefined ? {} : { resetsAt: w.resetsAt }) };
     });
     let error: ProviderUsage["error"];
     if (p.error !== undefined) {
@@ -271,7 +279,7 @@ export function parseProviderUsageHistory(value: unknown): ProviderUsageHistory 
   const h = record(value, ["schema", "from", "to", "bucket", "timeZone", "retentionDays", "storage", "providers"]);
   assert(h.schema === PROVIDER_USAGE_HISTORY_SCHEMA && h.retentionDays === 90 && (h.storage === "ready" || h.storage === "unavailable"));
   const range = parseUsageHistoryRange({ from: h.from, to: h.to, bucket: h.bucket, timeZone: h.timeZone });
-  assert(Array.isArray(h.providers) && h.providers.length <= 4 && Object.keys(h.providers).length === h.providers.length);
+  assert(Array.isArray(h.providers) && h.providers.length <= 5 && Object.keys(h.providers).length === h.providers.length);
   const seen = new Set<string>();
   const providers = h.providers.map((input): ProviderUsageHistoryProvider => {
     const p = record(input, ["providerId", "label", "samples", "accountChanges", "downsampled", "truncatedBefore"]);
