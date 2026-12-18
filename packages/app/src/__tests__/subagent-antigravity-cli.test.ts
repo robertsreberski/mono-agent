@@ -1,6 +1,7 @@
 // Antigravity CLI subagents through the real host: configured run, instance
 // registry, process jobs with owned processes, and the Agent/AgentManage tools,
 // against a deterministic fake `agy` executable. Fictional data only.
+import { EventEmitter, once } from "node:events";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -8,6 +9,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ProcessJobProjection } from "@mono-agent/contracts";
 import { createConversationResponder } from "@mono-agent/conversation";
 import { generateEngineTurnResponse } from "@mono-agent/turn/ai";
 import { createMonoRuntime } from "@mono-agent/turn/host";
@@ -75,7 +77,7 @@ async function setup(options: { scenario?: Scenario | Scenario[]; profile?: Reco
   const built = buildSubagentsOptions(config, { runtime: {} as never, baseModel: config.runtime.model, env }) as { subagents: Record<string, unknown> };
   const store = await openProcessJobStore(root, resolve(root, "jobs"));
   const wake = vi.fn(async () => ({ delivered: true as const }));
-  const surfaceUpdate = vi.fn(async () => {});
+  const surfaceUpdate = vi.fn(async (_job: ProcessJobProjection) => {});
   const service = await openProcessJobsService({ cwd: root, workspace: root, store, settings: { ...PROCESS_JOBS_DEFAULTS, ...(options.maxConcurrent ? { maxConcurrent: options.maxConcurrent } : {}), configured: true, enabled: true, stateDir: resolve(root, "jobs") },
     registration: {} as never, attestRegistration: async () => ({} as never), wake, surfaceUpdate });
   services.push(service); await service.activateWakes();
@@ -122,8 +124,9 @@ function parentTools(f: Awaited<ReturnType<typeof setup>>, subagents: Record<str
   return { agent: offered.find((tool) => tool.name === "Agent"), manage: offered.find((tool) => tool.name === "AgentManage"), ctx };
 }
 
+const DURABLE_DELIVERY_TIMEOUT_MS = 15_000;
 const delivered = async (service: ProcessJobsServiceHandle, id: string) => {
-  await vi.waitFor(async () => expect((await service.get(id))?.wake.state).toBe("delivered"), { timeout: 15_000 });
+  await vi.waitFor(async () => expect((await service.get(id))?.wake.state).toBe("delivered"), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
   return (await service.get(id))!;
 };
 
@@ -1978,16 +1981,34 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect(await f.received(1)).toBe("");
     expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: initial.sessionId, choiceRoute: initial.choiceRoute, switchStamp: initial.switchStamp });
   }, 30_000);
+  // Each handoff needs the preceding durable receipt. Budget four serial deliveries
+  // plus setup, admissions, inspection and close under concurrent filesystem load.
+  const managedCrossingJobs = 4;
   it("switches ACP to native to fresh ACP in managed jobs without double publication or inherited context", async () => {
     const f = await mixed(); const id = "detached-role";
+    // The web surface receives a fresh projection after durable wake settlement.
+    // Observe it by job id instead of polling the serialized store through every fsync.
+    const deliveries = new EventEmitter();
+    f.surfaceUpdate.mockImplementation(async (job) => {
+      if (job.wake.state === "delivered") deliveries.emit(job.jobId);
+    });
+    const published = async (jobId: string) => {
+      // A quick job can settle before the caller receives its admission receipt.
+      if (!f.surfaceUpdate.mock.calls.some(([job]) => job.jobId === jobId && job.wake.state === "delivered")) {
+        await once(deliveries, jobId, { signal: AbortSignal.timeout(DURABLE_DELIVERY_TIMEOUT_MS) });
+      }
+      const job = await f.service.get(jobId);
+      expect(job?.wake.state).toBe("delivered");
+      return job!;
+    };
     const started = await f.agent.execute("detached-first", { name: "reviewer", model: "external", id, persist: true, background: true, prompt: "outside-first-canary" });
-    const first = await delivered(f.service, started.details.jobId);
+    const first = await published(started.details.jobId);
     expect(first).toMatchObject({ state: "succeeded", subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: true }, runner: "antigravity-cli", pricedAs: "google:gemini-4-hydrogen", usage: { input: 1000 } } });
     const before = (await f.instances.get(id))!;
     expect(before).toMatchObject({ turns: 1, choiceRoute: { alias: "external", effort: "low" }, usage: { input: 1000 } });
     expect(before.switchStamp).toBeDefined();
     const switchBack = await f.manage.execute("detach-native", { id, model: "local", message: "private-native-canary", handoff: handoff(before.switchStamp!), background: true });
-    const second = await delivered(f.service, switchBack.details.jobId);
+    const second = await published(switchBack.details.jobId);
     expect(second).toMatchObject({ state: "succeeded", subagentProgress: { roleTurn: { alias: "local", source: "native", fresh: true }, route: { requested: { model: "openai-codex:gpt-5.5" } } } });
     expect(JSON.stringify(second)).not.toContain("private-native-canary");
     expect(f.messages[0]).not.toContain("outside-first-canary");
@@ -1995,7 +2016,7 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect(middle).toMatchObject({ turns: 2, choiceRoute: { alias: "local" } });
     expect((await f.instances.inspect(id, { workspace: f.work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.work }) })).switchStamp).toBe(middle.switchStamp);
     const finalStart = await f.manage.execute("detach-outside", { id, model: "external", effort: "medium", message: "Review again.", handoff: handoff(middle.switchStamp!), background: true });
-    const third = await delivered(f.service, finalStart.details.jobId);
+    const third = await published(finalStart.details.jobId);
     expect(third).toMatchObject({ state: "succeeded", subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: true }, runner: "antigravity-cli", route: { requested: { model: "gemini-4-hydrogen", effort: "medium" } }, usage: { input: 1000 } } });
     expect((await f.rpc(2)).filter((call) => call.method === "session/new")).toHaveLength(1);
     for (const text of ["outside-first-canary", "private-native-canary", "Fictional native receipt", middle.switchStamp!]) expect(await f.received(2)).not.toContain(text);
@@ -2008,7 +2029,8 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect(inspection).toMatchObject({ turns: 3, choiceRoute: { alias: "external" }, usage: after.usage, lastTurnUsage: { input: 1000, output: 300 } });
     expect((await f.service.get(started.details.jobId))).toMatchObject({ subagentProgress: { runner: "antigravity-cli", route: { requested: { effort: "low" } } } });
     const again = await f.manage.execute("again", { id, message: "Continue.", background: true });
-    expect(await delivered(f.service, again.details.jobId)).toMatchObject({ subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: false } } });
+    expect(await published(again.details.jobId)).toMatchObject({ subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: false } } });
+    expect(f.wake).toHaveBeenCalledTimes(managedCrossingJobs);
     const identities = [started, switchBack, finalStart, again].map(({ details: { jobId } }) => ({ jobId, turnToken: jobId, instanceId: id,
       instanceIncarnation: before.incarnation!, storeRoot: f.service.settings.stateDir, conversationId: origin.conversationId }));
     const proofs = await f.registry.roleTurns(identities);
@@ -2016,7 +2038,7 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect((await f.registry.roleTurns(identities.map((identity) => ({ ...identity, instanceIncarnation: "other" })))).size).toBe(0);
     await f.manage.execute("close", { id, close: true });
     expect((await f.instances.get(id))!.status).toBe("closed");
-  }, 30_000);
+  }, managedCrossingJobs * DURABLE_DELIVERY_TIMEOUT_MS + 15_000);
   it("restores a managed crossing refused before provider admission for insufficient job runtime", async () => {
     const f = await mixed(); const id = "short-role";
     await f.agent.execute("native", { name: role.name, persist: true, id, prompt: "Start." });
