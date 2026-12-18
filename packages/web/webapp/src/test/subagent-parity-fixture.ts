@@ -1,4 +1,4 @@
-import type { ProcessJobProjection } from "../types";
+import type { CatalogModel, ProcessJobProjection } from "../types";
 import { backgroundSubagentJob } from "./background-subagent-fixtures";
 
 // Simulated state "watering-fix": the same fictional task given to two subagents of the agent Atlas, one on a native
@@ -8,6 +8,11 @@ const REPORT = "lastFrost now rounds to the nearest day instead of down, so a fr
 const BEFORE = "  return roundToDay(raw, \"floor\");", AFTER = "  return roundToDay(raw, \"nearest\");";
 const TEST_OUTPUT = "✓ schedule/frost.test.ts (7 tests)\n\n Test Files  1 passed (1)\n      Tests  7 passed (7)";
 type Status = "running" | "complete";
+
+/** The owning transcript's catalog, as the console supplies it: the native model's name and effort scale. */
+export const PARITY_CATALOG: Readonly<Record<string, { readonly models: readonly CatalogModel[] }>> = { morgan: { models: [
+  { id: "standard", name: "Atlas Standard", provider: "morgan", providerLabel: "Morgan Cloud", reasoning: true, effortLevels: ["low", "medium", "high", "xhigh"] },
+] } };
 
 /** A native child's transcript calls: structured arguments and results. */
 const nativeCalls = (bash: Status) => [
@@ -36,16 +41,19 @@ export function chatSubagent(harness: "native" | "antigravity", status: Status, 
     calls: agy ? agyCalls(status) : nativeCalls(status) };
 }
 
-/** A background job card for each harness: the same steps as job summaries, previews only where the host shares them. */
-export function parityJob(harness: "native" | "antigravity", finished: boolean): Extract<ProcessJobProjection, { kind: "internal" }> {
+/**
+ * A background job card for each harness, with the same shared step fields on both: a job step carries its input
+ * summary only, on every harness (`historicalPreviews` models an older retained card that still has result previews).
+ */
+export function parityJob(harness: "native" | "antigravity", finished: boolean, historicalPreviews = false): Extract<ProcessJobProjection, { kind: "internal" }> {
   const base = backgroundSubagentJob(finished);
   const agy = harness === "antigravity";
   const model = agy ? "gemini-4-hydrogen" : "morgan:standard";
   const last = finished ? "complete" as const : "running" as const;
   const recent = [
-    { id: "j-read", toolName: "Read", argsSummary: "schedule/frost.ts", status: "complete" as const, executionMs: 20, ...(agy ? { resultPreview: "export function lastFrost(zone: Zone): Date {" } : {}) },
+    { id: "j-read", toolName: "Read", argsSummary: "schedule/frost.ts", status: "complete" as const, executionMs: 20, ...(historicalPreviews ? { resultPreview: "export function lastFrost(zone: Zone): Date {" } : {}) },
     { id: "j-grep", toolName: "Grep", argsSummary: "roundToDay", status: "complete" as const, executionMs: 64 },
-    { id: "j-edit", toolName: "Edit", argsSummary: "schedule/frost.ts", status: "complete" as const, executionMs: 41, ...(agy ? { resultPreview: `- ${BEFORE}\n+ ${AFTER}` } : {}) },
+    { id: "j-edit", toolName: "Edit", argsSummary: "schedule/frost.ts", status: "complete" as const, executionMs: 41, ...(historicalPreviews ? { resultPreview: `- ${BEFORE}\n+ ${AFTER}` } : {}) },
     { id: "j-bash", toolName: "Bash", argsSummary: "pnpm test -- schedule", status: last, ...(finished ? { executionMs: 6_400 } : {}) },
   ];
   const startedAt = new Date(Date.now() - 220_000).toISOString();

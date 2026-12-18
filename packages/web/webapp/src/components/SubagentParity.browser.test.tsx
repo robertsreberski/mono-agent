@@ -4,7 +4,7 @@ import { commands, page } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { backgroundSubagentJob } from "../test/background-subagent-fixtures";
-import { chatSubagent, parityJob, TASK } from "../test/subagent-parity-fixture";
+import { chatSubagent, PARITY_CATALOG, parityJob, TASK } from "../test/subagent-parity-fixture";
 import type { ProcessJobProjection } from "../types";
 import "../styles.css";
 
@@ -17,6 +17,7 @@ import { api } from "../api";
 import { ProcessJobPart } from "./ProcessJob";
 import { SubagentPart } from "./Subagent";
 import { ToolFallback } from "./Messages";
+import { RouteCapabilitiesProvider } from "./route-capabilities";
 
 declare module "@vitest/browser/context" {
   interface BrowserCommands { emulateColorScheme(colorScheme: "light" | "dark" | null): Promise<void>; parkPointer(): Promise<void>; prepareCapabilityScreenshots(unscaled?: boolean): Promise<void> }
@@ -43,11 +44,16 @@ const stepByTool = (root: Element, name: string) => [...root.querySelectorAll<HT
 const labels = (step: Element) => [...step.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
 const diffLines = (step: Element) => [...step.querySelectorAll(".activity-diff-line")].map((line) => [line.classList.contains("is-removed") ? "removed" : "added", line.textContent]);
 /** The evidence frame: two cards side by side on a desktop, stacked on a phone, each under a fixture caption. */
-const sideBySide = (width: number, left: ReactNode, right: ReactNode) => <div className="parity-frame" style={{ display: "grid", gap: 20, padding: 20, width,
+const sideBySide = (width: number, left: ReactNode, right: ReactNode) => <RouteCapabilitiesProvider agent={null} catalogByProvider={PARITY_CATALOG}><div className="parity-frame" style={{ display: "grid", gap: 20, padding: 20, width,
   boxSizing: "border-box", gridTemplateColumns: width >= 900 ? "1fr 1fr" : "1fr", background: "var(--app-bg)", color: "var(--text)" }}>
   <section aria-label="Native model"><p className="settings-row-note">Synthetic fixture · native model</p>{left}</section>
   <section aria-label="Antigravity model"><p className="settings-row-note">Synthetic fixture · Antigravity model</p>{right}</section>
-</div>;
+</div></RouteCapabilitiesProvider>;
+/** A card's DOM structure without its text: every element's tag, classes and labelling attributes, in order. A
+ * screen-reader-only note that an amount is an estimate is data, not structure. */
+const structure = (root: Element): string => [root, ...root.querySelectorAll("*")].filter((node) => !node.closest(".sr-only")).map((node) =>
+  [node.tagName, node.getAttribute("class") ?? "", node.getAttribute("role") ?? "", node.hasAttribute("open") ? "open" : "",
+    node.matches(".activity-payload > span") ? node.textContent : ""].join(":")).join("\n");
 
 beforeEach(async () => {
   vi.mocked(api.threadJob).mockImplementation(() => new Promise(() => undefined));
@@ -82,8 +88,24 @@ describe("one subagent card for every harness", () => {
       expect(card.querySelector(".activity-row")!.textContent).not.toMatch(/Antigravity|Native/u);
       expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 1);
     }
-    expect(stepByTool(native, "Bash").querySelectorAll("pre")[0]!.textContent).toContain("\"command\": \"pnpm test -- frost\"");
-    expect(stepByTool(agy, "Bash").querySelectorAll("pre")[0]!.textContent).toBe("pnpm test -- frost");
+    // One plain-text formatter for every harness: the primary argument as text, outputs and the report unquoted.
+    for (const card of [native, agy]) {
+      expect(stepByTool(card, "Bash").querySelectorAll("pre")[0]!.textContent).toBe("pnpm test -- frost");
+      expect(stepByTool(card, "Read").querySelectorAll("pre")[0]!.textContent).toBe("schedule/frost.ts");
+      expect(stepByTool(card, "Grep").querySelectorAll("pre")[0]!.textContent).toBe("roundToDay");
+      expect(stepByTool(card, "Bash").querySelectorAll("pre")[1]!.textContent).toBe("✓ schedule/frost.test.ts (7 tests)\n\n Test Files  1 passed (1)\n      Tests  7 passed (7)");
+      expect(stepByTool(card, "Report").querySelector("pre")!.textContent).toMatch(/^lastFrost now rounds/u);
+      expect(card.textContent).not.toMatch(/\{\s*"|\\n|"schedule|"lastFrost/u);
+    }
+    // The same DOM structure for the same steps, and the same header: profile, model name with effort bars, counts.
+    expect(structure(agy.querySelector(".activity-row")!)).toBe(structure(native.querySelector(".activity-row")!));
+    expect(native.querySelector(".route-badge-model")!.textContent).toBe("Atlas Standard");
+    for (const card of [native, agy]) {
+      const badge = card.querySelector<HTMLElement>(".route-badge")!;
+      expect(badge.querySelector(".effort-signal")!.getAttribute("data-filled")).toBe("3");
+      expect(badge.querySelector(".route-badge-effort")).toBeNull();
+      expect(badge.getAttribute("title")).toMatch(/^Subagent route: Ran with (morgan:standard|gemini-4-hydrogen) · High\. Currently available effort: Low → Medium → High → Extra high/u);
+    }
     expect(native.querySelector(".activity-row")!.textContent).toMatch(/4 tools · 48\.2s · \$0\.18/u);
     expect(agy.querySelector(".activity-row")!.textContent).toMatch(/4 tools · 52\.7s · \$0\.11/u);
     expect(agy.querySelector(".route-badge-model")!.textContent).toBe("Gemini 4 Hydrogen");
@@ -127,6 +149,8 @@ describe("one subagent card for every harness", () => {
     const [native, agy] = [screen.getByRole("region", { name: "Native model" }), screen.getByRole("region", { name: "Antigravity model" })];
     const shape = (line: Element) => [...line.children].filter((child) => !child.classList.contains("process-job-meta-separator"))
       .map((child) => child.classList.contains("route-badge") ? "route" : child.classList.contains("process-job-child-profile") ? "profile" : /\$/u.test(child.textContent ?? "") ? "cost" : child.textContent);
+    // The same template with no harness branch: what differs is only which shared fields each step carries.
+    expect(structure(agy.querySelector(".process-job-live-meta")!)).toBe(structure(native.querySelector(".process-job-live-meta")!));
     for (const card of [native, agy]) {
       const meta = card.querySelector(".process-job-live-meta")!;
       expect(shape(meta)).toEqual(["profile", "route", "4 tools", "cost"]);
@@ -136,10 +160,12 @@ describe("one subagent card for every harness", () => {
       expect(card.querySelectorAll(".process-job-runner, .process-job-subagent-calls")).toHaveLength(0);
     }
     openAll(view.container);
-    // The Antigravity Edit shares its change: the same diff renderer as the transcript. A native job step shares its summary.
-    expect(diffLines(stepByTool(agy, "Edit"))).toEqual([["removed", "-   return roundToDay(raw, \"floor\");\n"], ["added", "+   return roundToDay(raw, \"nearest\");\n"]]);
-    expect(labels(stepByTool(native, "Edit"))).toEqual(["Input"]);
-    expect(labels(stepByTool(agy, "Read"))).toEqual(["Input", "Output"]);
+    // Job steps carry their input only, on every harness: the same rail, every step's input as plain text.
+    for (const card of [native, agy]) {
+      for (const tool of ["Read", "Grep", "Edit", "Bash"]) expect(labels(stepByTool(card, tool))).toEqual(["Input"]);
+      expect(card.querySelectorAll(".process-job-subagent-progress .activity-diff")).toHaveLength(0);
+    }
+    expect(structure(agy.querySelector(".process-job-subagent-progress")!)).toBe(structure(native.querySelector(".process-job-subagent-progress")!));
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     // Evidence frame only: unclip each rail so every expanded step is in one picture (on screen it scrolls).
     if (shotDirectory) for (const rail of view.container.querySelectorAll<HTMLElement>(".process-job-subagent-progress")) {
@@ -148,6 +174,23 @@ describe("one subagent card for every harness", () => {
       }
     }
     await capture(`${name}-subagent-cards-job`, view.container.firstElementChild!);
+  });
+  it("renders job steps from the shared fields only: the same steps with the same fields read the same on both harnesses", () => {
+    const agyJob = parityJob("antigravity", true), nativeJob = parityJob("native", true);
+    const inputOnly = agyJob.subagentProgress!.recent;
+    expect(inputOnly.some((step) => step.resultPreview !== undefined)).toBe(false);
+    // Current input-only steps, and a historical card that still carries result previews: identical on both harnesses.
+    const historical = parityJob("antigravity", true, true).subagentProgress!.recent;
+    for (const recent of [inputOnly, historical]) {
+      const view = render(<>{dock({ ...nativeJob, jobId: "n", subagentProgress: { ...nativeJob.subagentProgress!, recent } })}
+        {dock({ ...agyJob, jobId: "a", subagentProgress: { ...agyJob.subagentProgress!, recent } })}</>);
+      for (const card of screen.getAllByRole("group", { name: /background job/u })) card.setAttribute("open", "");
+      openAll(view.container);
+      const [native, agy] = [...view.container.querySelectorAll(".process-job-subagent-progress")];
+      expect(structure(agy!)).toBe(structure(native!));
+      expect(agy!.textContent).toBe(native!.textContent);
+      cleanup();
+    }
   });
 });
 
@@ -189,7 +232,7 @@ describe("Antigravity turns keep their evidence without a provider badge", () =>
     expect(head.textContent).not.toMatch(/external-review|fresh session|Antigravity/u);
     openAll(view.container);
     expect(view.container.querySelector(".activity-payload")?.textContent).toContain("Checked.");
-    expect(view.container.textContent).not.toMatch(/7f3a7f3a|9c1e9c1e|Check the empty case|0 tools/u);
+    expect(view.container.textContent).not.toMatch(/7f3a7f3a|9c1e9c1e|Check the empty case/u);
   });
 
   it("keeps queued and cancelled admission evidence on the profile without claiming the queued turn ran", async () => {
@@ -202,7 +245,7 @@ describe("Antigravity turns keep their evidence without a provider badge", () =>
       const profile = view.container.querySelector(".process-job-child-profile")!;
       expect(profile.getAttribute("title")).toMatch(/Approved model remote selected for a fresh session/u);
       expect(view.container.querySelectorAll(".subagent-turn, .route-badge, .process-job-runner")).toHaveLength(0);
-      expect(view.container.querySelector(".process-job-live-meta")!.textContent).not.toMatch(/tools|\$|ran|remote|Antigravity/u);
+      expect(view.container.querySelector(".process-job-live-meta")!.textContent).not.toMatch(/\$|ran|remote|Antigravity/u);
     };
     check();
     view.rerender(dock({ ...queued, state: "cancelled", cancelRequested: true, subagentProgress: { ...progress, revision: 2 } }));

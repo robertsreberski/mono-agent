@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { DiffExcerpt, jobStep, stepDiff, stepSummary, StepPreview, subagentCostText, type StepView } from "./subagent-step";
+import { DiffExcerpt, jobStep, stepDiff, stepInputText, stepOutputText, stepSummary, StepPreview, subagentCostText, type StepView } from "./subagent-step";
 
 // Fictional steps; the same shapes the transcript and the job card receive from either harness.
 const edit = (step: Partial<StepView>): StepView => ({ id: "e", toolName: "Edit", status: "complete", ...step });
@@ -25,6 +25,29 @@ describe("one step shape for every harness", () => {
     expect(stepDiff(edit({ status: "failed", output: "- a\n+ b" }))).toBeUndefined();
     expect(stepDiff({ id: "r", toolName: "Read", status: "complete", output: "- a\n+ b" })).toBeUndefined();
     expect(stepDiff(edit({ input: { old_string: "same", new_string: "same" } }))).toBeUndefined();
+  });
+
+  it("formats every harness's input and output as the same plain text", () => {
+    const step = (toolName: string, input: unknown): StepView => ({ id: "s", toolName, status: "complete", input });
+    // A native call's structured input and an Antigravity preview of it read the same.
+    for (const [tool, native, shared, text] of [["Read", { file_path: "notes/a.md" }, "notes/a.md", "notes/a.md"], ["Grep", { pattern: "roundToDay" }, "roundToDay", "roundToDay"],
+      ["Bash", { command: "cd '/w' && pnpm test" }, "cd '/w' && pnpm test", "pnpm test"], ["WebFetch", { url: "https://example.test/a" }, "https://example.test/a", "https://example.test/a"]] as const) {
+      expect(stepInputText(step(tool, native))).toBe(text);
+      expect(stepInputText(step(tool, shared))).toBe(text);
+    }
+    // Other arguments follow as compact key: value lines; a multi-line primary argument keeps its lines.
+    expect(stepInputText(step("Grep", { pattern: "frost", path: "schedule", "-n": true, head_limit: 5 }))).toBe("schedule\npattern: frost\n-n: true\nhead_limit: 5");
+    expect(stepInputText(step("Exec", { executable: "pnpm", args: ["test", "--", "frost"], timeout: 30 }))).toBe("pnpm test -- frost\ntimeout: 30");
+    expect(stepInputText(step("Activity", { notes: "first\nsecond" }))).toBe("first\nsecond");
+    expect(stepInputText(step("Read", undefined))).toBeUndefined();
+    // Outputs: a string as written (real newlines, no quotes), text blocks joined, anything else as JSON.
+    expect(stepOutputText("Tests  7 passed\nDone")).toBe("Tests  7 passed\nDone");
+    expect(stepOutputText([{ type: "text", text: "one" }, { type: "text", text: "two" }])).toBe("one\ntwo");
+    expect(stepOutputText({ ok: true })).toBe("{\n  \"ok\": true\n}");
+    expect(stepOutputText("  ")).toBeUndefined();
+    // A failed native step's text is its error.
+    const failed = render(<StepPreview step={{ id: "f", toolName: "Bash", status: "failed", input: { command: "pnpm test" }, output: "exit 1" }} />);
+    expect([...failed.container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent)).toEqual(["Input", "Error"]);
   });
 
   it("renders a diff as marked text lines, never as markup", () => {
@@ -64,7 +87,7 @@ describe("no Antigravity-only step renderer remains", () => {
     for (const card of ["/src/components/Subagent.tsx", "/src/components/ProcessJobSubagentProgress.tsx", "/src/components/subagent-step.tsx"]) {
       expect(sources[card], card).toBeDefined();
       // No provider word on a card, and no step renderer chosen by harness: the runner only reaches the route
-      // resolver (the model's verified name), the role-turn check and the never-"0 tools" rule.
+      // resolver (the model's verified name) and the role-turn check.
       expect(sources[card], card).not.toMatch(/Antigravity|runner === "antigravity-cli" \?\s*</u);
     }
     expect(sources["/src/components/subagent-step.tsx"]).not.toMatch(/runner|antigravity/iu);

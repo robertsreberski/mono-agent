@@ -66,8 +66,8 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
       fallback={route.isFallback}
       requestedOnly={route.isRequestedOnly}
     />]),
-    // An external CLI may report steps it does not name; never claim "0 tools" for it.
-    ...(progress === undefined || (progress.runner !== undefined && progress.toolCalls === 0) ? [] : [<span key="tools">{progress.toolCalls} {progress.toolCalls === 1 ? "tool" : "tools"}{progress.failedCalls > 0
+    // Every harness names each step it reports (a neutral Activity at least), so the count reads the same on all.
+    ...(progress === undefined ? [] : [<span key="tools">{progress.toolCalls} {progress.toolCalls === 1 ? "tool" : "tools"}{progress.failedCalls > 0
       ? `, ${progress.failedCalls} failed` : ""}</span>]),
     ...(directory?.location === undefined ? [] : [<span key="directory" className="process-job-child-directory"
       title={directory.location} aria-label={`Directory: ${directory.location}`}>{directory.locationLabel}</span>]),

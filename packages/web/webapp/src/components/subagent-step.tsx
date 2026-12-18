@@ -1,6 +1,7 @@
 import type { SubagentStep } from "@mono-agent/contracts/subagent-presentation";
 import { costText, type CostText } from "../usage";
-import { formatToolPreview } from "./tool-preview";
+import { safeJson } from "./json";
+import { formatToolPreview, PREVIEW_KEYS } from "./tool-preview";
 
 /**
  * One subagent step, whichever harness ran it, in the shape every card renders. A transcript call carries its
@@ -18,7 +19,10 @@ export interface StepView {
   readonly executionMs?: number;
 }
 
-/** A job's step: its summary as input, and its result preview only once it completed. */
+/**
+ * A job's step, the same for every harness: its input summary. Current job steps carry no output; a result preview
+ * an older retained card still has is shown once that step completed.
+ */
 export const jobStep = (step: SubagentStep): StepView => ({ id: step.id, toolName: step.toolName, status: step.status,
   ...(previewText(step.argsSummary) === undefined ? {} : { input: step.argsSummary }),
   ...(step.status !== "complete" || previewText(step.resultPreview) === undefined ? {} : { output: step.resultPreview }),
@@ -67,21 +71,54 @@ export function stepSummary(step: StepView, max = 72): string | undefined {
 const absent = (status: StepView["status"]) => status === "running" ? "A preview is shared once the step completes."
   : status === "failed" ? "No preview is shared for a failed step." : "No input or output was shared for this step.";
 
-/** A shared input as written; a command without the leading `cd` its directory already names. */
-const inputText = (step: StepView): string | undefined => {
-  const input = previewText(step.input);
-  return input === undefined || (step.toolName !== "Bash" && step.toolName !== "Exec") ? input : formatToolPreview(step.toolName, input, step.workdir)?.full ?? input;
-};
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const isCommand = (toolName: string) => toolName === "Bash" || toolName === "Exec";
+
+/** The keys that name a step's input, as its summary reads them: a command, else a path, pattern, URL and the like. */
+function primaryKeys(toolName: string, input: Record<string, unknown>): readonly string[] {
+  if (toolName === "Bash") return typeof input.command === "string" ? ["command"] : [];
+  if (toolName === "Exec") return typeof input.executable === "string" ? ["executable", "args"] : [];
+  const named = PREVIEW_KEYS.find((key) => previewText(input[key]) !== undefined) ?? Object.keys(input).find((key) => previewText(input[key]) !== undefined);
+  return named === undefined ? [] : [named];
+}
+
+/**
+ * A step's input as plain text, the same for every harness: its primary argument (a path, pattern, command or URL;
+ * a command without the leading `cd` its directory already names), then any other argument as a compact
+ * `key: value` line. A shared text preview is already that primary argument.
+ */
+export function stepInputText(step: StepView): string | undefined {
+  const { input, toolName } = step;
+  if (typeof input === "string") return previewText(input) === undefined ? undefined : isCommand(toolName) ? formatToolPreview(toolName, input, step.workdir)?.full ?? input : input;
+  const record = asRecord(input);
+  if (record === undefined) return input === undefined || input === null ? undefined : safeJson(input);
+  const used = primaryKeys(toolName, record);
+  const primary = used.length === 0 ? undefined : isCommand(toolName) ? formatToolPreview(toolName, record, step.workdir)?.full : record[used[0]!] as string;
+  const rest = Object.entries(record).filter(([key, value]) => !used.includes(key) && value !== undefined && value !== null)
+    .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
+  return [primary, ...rest].filter((line): line is string => line !== undefined && line !== "").join("\n") || undefined;
+}
+
+/** A step's output (or a report) as plain text: a string as written, text blocks joined, anything else as JSON. */
+export function stepOutputText(value: unknown): string | undefined {
+  if (typeof value === "string") return previewText(value) === undefined ? undefined : value;
+  if (value === undefined || value === null) return undefined;
+  if (Array.isArray(value) && value.length > 0 && value.every((block) => asRecord(block)?.type === "text" && typeof asRecord(block)?.text === "string")) {
+    return value.map((block) => (block as { text: string }).text).join("\n");
+  }
+  return safeJson(value);
+}
 
 /** Shared text previews (or a diff) for one step; each part only when present. `inputShown`: a member head already shows the input. */
 export function StepPreview({ step, inputShown = false }: { readonly step: StepView; readonly inputShown?: boolean }) {
   const diff = stepDiff(step);
-  const input = inputText(step), output = previewText(step.output);
+  const input = stepInputText(step), output = step.status === "running" ? undefined : stepOutputText(step.output);
   const body = diff !== undefined || output !== undefined || (!inputShown && input !== undefined);
   if (!body && inputShown && input !== undefined) return null;
   return <div className="activity-payload">
     {diff === undefined && !inputShown && input !== undefined && <><span>Input</span><pre>{input}</pre></>}
-    {diff !== undefined ? <><span>Diff</span><DiffExcerpt diff={diff} /></> : output !== undefined && <><span>Output</span><pre>{output}</pre></>}
+    {diff !== undefined ? <><span>Diff</span><DiffExcerpt diff={diff} /></> : output !== undefined && <><span>{step.status === "failed" ? "Error" : "Output"}</span><pre>{output}</pre></>}
     {!body && <p className="activity-payload-note">{absent(step.status)}</p>}
   </div>;
 }

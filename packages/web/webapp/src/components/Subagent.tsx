@@ -17,7 +17,8 @@ import {
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
 import { safeJson } from "./json";
-import { DiffExcerpt, StepMembers, StepPreview, stepDiff, stepSummary, subagentCostText, type StepView } from "./subagent-step";
+import { DiffExcerpt, StepMembers, StepPreview, stepDiff, stepOutputText, stepSummary, subagentCostText, type StepView } from "./subagent-step";
+import { mayHaveToolImage } from "./tool-result-images";
 import { roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
 import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
@@ -232,13 +233,15 @@ function CommandSummary({ preview, summary }: {
   </span>;
 }
 
-/** A call as the step every card renders: its output only once it completed, unless it is the native error text. */
+/** A call as the step every card renders, whichever harness ran it. */
 const stepOf = (call: SubagentCallView): StepView => ({ id: call.toolCallId, toolName: call.toolName, status: call.status,
   ...(call.args === undefined ? {} : { input: call.args }), ...(call.result === undefined ? {} : { output: call.result }),
   ...(call.executionMs === undefined ? {} : { executionMs: call.executionMs }) });
-/** A step the host shared only as short text previews (or not at all): shown as text, never as JSON. */
-const sharedPreview = (call: SubagentCallView) => call.argsTruncated !== true && call.resultTruncated !== true
-  && (call.args === undefined || typeof call.args === "string") && (call.result === undefined || typeof call.result === "string");
+/**
+ * Every step reads as plain text, on every harness. Only a payload the server cut short (which offers to load the rest)
+ * or one that may hold an image keeps the full payload view.
+ */
+const plainStep = (call: SubagentCallView) => call.argsTruncated !== true && call.resultTruncated !== true && !mayHaveToolImage(call.result);
 const stepDuration = (call: SubagentCallView) => call.executionMs === undefined ? call.status === "running" ? "running" : undefined : formatToolDuration(call.executionMs);
 
 /**
@@ -250,7 +253,7 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
   const historyFailure = toolHistoryFailure(call.history);
   const step = stepOf(call);
   const diff = stepDiff(step);
-  const shared = sharedPreview(call);
+  const plain = plainStep(call);
   const preview = call.args === undefined ? undefined : formatToolPreview(call.toolName, call.args, undefined,
     call.toolName === "Bash" || call.toolName === "Exec" ? 48 : 72);
   return (
@@ -262,7 +265,7 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
     >
       {diff !== undefined ? <div className="activity-payload"><span>Diff</span><DiffExcerpt diff={diff} />
         {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</div>
-        : shared ? <><StepPreview step={call.status === "complete" ? step : { ...step, output: undefined }} />
+        : plain ? <><StepPreview step={step} />
           {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</>
         : <ActivityPayload
           args={call.args}
@@ -331,7 +334,7 @@ const clusterTruncation = (
 function SubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluster }) {
   const repairToolCall = useToolCallRepair();
   // Shared previews and edits keep each member's own input, output or diff beside it, on every harness.
-  const members = cluster.calls.every(sharedPreview) || cluster.calls.some((call) => stepDiff(stepOf(call)) !== undefined);
+  const members = cluster.calls.every(plainStep);
   const results = cluster.calls.flatMap((call) => call.result === undefined ? [] : [call.result]);
   const failures = cluster.calls.flatMap((call) => {
     const failure = toolHistoryFailure(call.history);
@@ -351,7 +354,8 @@ function SubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluste
       failed={failedLabel(cluster.failedCount, true)}
       duration={cluster.executionMs === undefined ? undefined : formatToolDuration(cluster.executionMs)}
     >
-      {members ? <StepMembers steps={cluster.calls.map((call) => sharedPreview(call) && call.status !== "complete" ? { ...stepOf(call), output: undefined } : stepOf(call))} /> : <ActivityPayload
+      {members ? <><StepMembers steps={cluster.calls.map(stepOf)} />
+        {failures.length > 0 && <p className="activity-error">{[...new Set(failures)].join("\n")}</p>}</> : <ActivityPayload
         args={joinPayloads(cluster.calls.map((call) => call.args))}
         result={results.length === 0 ? undefined : joinPayloads(results)}
         imageResults={results}
@@ -424,7 +428,8 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   const task = (turn === undefined ? view.label : undefined) ?? view.prompt?.replace(/\s+/gu, " ").trim();
   const cost = subagentCostText(view.costUsd, view.knownCostUsd);
   const metaParts: ReadonlyArray<string | CostText> = [
-    ...(view.runner && !view.calls.length ? [] : [`${String(view.calls.length)} tool${view.calls.length === 1 ? "" : "s"}`]),
+    // Every harness names each step it reports (a neutral Activity at least), so the count reads the same on all.
+    `${String(view.calls.length)} tool${view.calls.length === 1 ? "" : "s"}`,
     ...(view.executionMs === undefined ? [] : [formatToolDuration(view.executionMs)]),
     // An unknown total with a priced part reads as that part's floor ("$2.48+").
     ...(cost === undefined ? [] : [cost]),
@@ -433,7 +438,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
     ...(historyFailure === undefined ? [] : ["history not saved"]),
   ];
   const meta = metaParts.map((part, index) => <Fragment key={index}>
-    {index > 0 ? " · " : ""}{typeof part === "string" ? part : <CostFigure cost={part}
+    {index > 0 ? " · " : ""}{typeof part === "string" ? part : <CostFigure cost={part} className="subagent-cost"
       {...(view.pricedAs === undefined ? {} : { title: `Estimated from reported tokens at ${view.pricedAs} rates; not a bill.` })} />}
   </Fragment>);
   // The delegation's OWN reported route, collapsed-visible: executed, then
@@ -505,7 +510,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
               ? { onLoadFull: repairDelegation }
               : {})}
           >
-            {safeJson(view.result)}
+            {stepOutputText(view.result) ?? safeJson(view.result)}
           </SubagentNote>
         )}
         {historyFailure !== undefined && <SubagentNote title="History">{historyFailure}</SubagentNote>}

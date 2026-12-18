@@ -12,6 +12,8 @@ const part = (data: unknown) =>
   // props, which this rendering never touches.
   <SubagentPart {...({ data } as unknown as SubagentProps)} />;
 
+/** The header's meta line as one string (the cost is its own element). */
+const meta = (text: string) => (_content: string, element: Element | null) => element?.classList.contains("activity-row-time") === true && element.textContent === text;
 const delegation = {
   type: "subagent",
   toolCallId: "call-1",
@@ -131,8 +133,8 @@ describe("SubagentPart", () => {
     const { container } = render(part(delegation));
 
     const nested = container.querySelectorAll("details.activity-step");
-    expect(within(nested[1] as HTMLElement).getByText("/repo/a.ts")).toBeInTheDocument();
-    expect(within(nested[2] as HTMLElement).getByText("x")).toBeInTheDocument();
+    expect(nested[1]!.querySelector(".activity-step-summary")).toHaveTextContent("/repo/a.ts");
+    expect(nested[2]!.querySelector(".activity-step-summary")).toHaveTextContent("x");
     // A step says nothing about a call that simply worked; a failure is the one
     // thing worth calling out at this depth.
     expect(within(nested[1] as HTMLElement).queryByText("done")).not.toBeInTheDocument();
@@ -167,9 +169,9 @@ describe("SubagentPart", () => {
     expect(screen.getByText("300ms")).toBeInTheDocument();
     const step = screen.getByText("Read ×2").closest("details")!;
     fireEvent.click(screen.getByText("Read ×2").closest("summary")!);
-    const input = step.querySelector(".activity-payload pre")!;
-    expect(input.textContent).toContain("one.md");
-    expect(input.textContent).toContain("two.md");
+    // Each member's input as plain text, beside its own output or error.
+    expect([...step.querySelectorAll(".subagent-step-member-input")].map((input) => input.textContent)).toEqual(["one.md", "two.md"]);
+    expect([...step.querySelectorAll(".subagent-step-members pre")].map((pre) => pre.textContent)).toEqual(["one", "{\n  \"error\": \"denied\"\n}"]);
     expect(screen.getByText(/history_writer_closed/u)).toBeInTheDocument();
   });
 
@@ -467,7 +469,7 @@ describe("SubagentPart", () => {
     // The run total this folds into cannot say which delegation spent it.
     render(part({ ...delegation, costUsd: 0.0042 }));
 
-    expect(screen.getByText("2 tools · 12.4s · $0.0042")).toBeVisible();
+    expect(screen.getByText(meta("2 tools · 12.4s · $0.0042"))).toBeVisible();
   });
 
   it("prices an unknown delegation with a priced part as one floor, spoken as at least", () => {
@@ -481,12 +483,12 @@ describe("SubagentPart", () => {
   it("keeps an unknown delegation with nothing priced as cost unknown", () => {
     render(part({ ...delegation, costUsd: null }));
 
-    expect(screen.getByText("2 tools · 12.4s · cost unknown")).toBeVisible();
+    expect(screen.getByText(meta("2 tools · 12.4s · cost unknown"))).toBeVisible();
   });
 
   it("shows a measured zero as data, and omits the price, and its separator, when nothing was measured", () => {
     const { unmount } = render(part({ ...delegation, costUsd: 0 }));
-    expect(screen.getByText("2 tools · 12.4s · $0.00")).toBeVisible();
+    expect(screen.getByText(meta("2 tools · 12.4s · $0.00"))).toBeVisible();
     unmount();
     const { costUsd: _cost, ...unpriced } = delegation as Record<string, unknown>;
     render(part(unpriced));

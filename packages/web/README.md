@@ -170,8 +170,14 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   Read, Grep, Edit, Bash, WebFetch and neutral Activity steps, an Edit's
   change as plain `- before` / `+ after` diff lines (a native Edit's old and
   new text, or the excerpt an Antigravity step shares), and shared text
-  previews only when present. The same profile, model and effort badge,
-  tool count and cost appear on every card, with no provider named. A route
+  previews only when present. One plain-text formatter serves every
+  harness: a step's primary argument (path, pattern, command or URL) as
+  text with other arguments as `key: value` lines, and string outputs and
+  the report as written. The same profile, model and effort badge (the
+  model's resolved name with its effort scale, from the transcript's
+  catalog or verified Antigravity metadata), tool count and cost appear on
+  every card, with no provider named. Job steps render from the shared
+  step fields only, with no harness branch. A route
   that was only requested is marked as not a confirmed run. A measured zero
   cost is shown, a known part of an unknown total reads as a minimum
   (`$0.04+`), an unknown total says so, and no amount shows no figure.
