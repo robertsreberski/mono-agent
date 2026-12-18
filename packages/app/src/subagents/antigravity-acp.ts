@@ -4,18 +4,19 @@ import {
 import { attachOperatorToolPreview } from "@mono-agent/turn/host";
 import type { ProcessJobProcessHandle } from "@mono-agent/turn/host/types";
 
+import { bridgeQuestion, bridgeServer, isBridgeCall } from "./antigravity-ask-parent.js";
 import { AcpOutput, AcpOverflow, checkAcpLimit } from "./antigravity-acp-output.js";
 import { type AntigravityPreviews, ToolPreview } from "./antigravity-preview.js";
 import { AntigravityRefusal } from "./antigravity-policy.js";
 import { compareSemver, isExactSemver } from "../service/update/semver.js";
 
 // One official ACP v1 process per task or model listing. Exactly one host RPC
-// outstanding; client-bound requests have their own ID direction and no grants.
+// outstanding; client-bound requests have their own ID direction.
 type ObjectValue = Record<string, unknown>;
 type Model = { id: string; label?: string };
 type Selector = { current: string; values: Set<string> };
 // Cancelled closes local progress; only the server can report a terminal tool update.
-type Tool = { id: string; hidden?: true; preview?: ToolPreview; state: "open" | "cancelled" | "done" };
+type Tool = { id: string; ask?: ReturnType<typeof bridgeQuestion>; hidden?: true; preview?: ToolPreview; state: "open" | "cancelled" | "done" };
 type Pending = { id: number; method: string; selector?: [string, string]; resolve: (value: ObjectValue) => void; reject: () => void };
 const MIN_AGY_VERSION = "1.5.32";
 const malformed = "its ACP output stream was malformed";
@@ -98,6 +99,7 @@ export interface AntigravityTask {
   readonly family?: string;
   readonly effort?: string;
   readonly mode: string;
+  readonly askParent?: true;
   readonly text: string;
   readonly previews?: AntigravityPreviews;
   readonly onEvent: (event: unknown) => void;
@@ -119,6 +121,7 @@ export class AntigravityAcp {
   #promptEnded = false;
   #cancelled = false;
   #finished = false;
+  #question: NonNullable<ReturnType<typeof bridgeQuestion>> | undefined;
   #answer = "";
   #answerBytes = 0;
   #trailingHighSurrogate = false;
@@ -143,6 +146,7 @@ export class AntigravityAcp {
     this.#previews = task?.previews;
   }
 
+  get question() { return this.#question; }
   get answer() { return this.#answer.trim(); }
   get diagnostics() { return this.#output.diagnostics; }
 
@@ -167,7 +171,8 @@ export class AntigravityAcp {
       await verify();
       const prior = this.#task?.sessionId;
       this.#opening = true;
-      const session = await this.#request(prior ? "session/resume" : "session/new", { cwd, mcpServers: [], ...(prior ? { sessionId: prior } : {}) });
+      const mcpServers = this.#task?.askParent ? [bridgeServer()] : [];
+      const session = await this.#request(prior ? "session/resume" : "session/new", { cwd, mcpServers, ...(prior ? { sessionId: prior } : {}) });
       const id = session.sessionId;
       if (prior && prior !== id) { this.lost = true; return fail("it resumed a different conversation"); }
       if (typeof id !== "string" || !ACP_SESSION_ID.test(id)) return fail(malformed);
@@ -351,7 +356,15 @@ export class AntigravityAcp {
       }
       const params = object(frame.params);
       if (params.sessionId !== this.sessionId || !this.sent || this.#promptEnded || !Array.isArray(params.options)) return fail(malformed);
-      const choices = params.options.map(object).filter((option) => option.kind === "reject_once");
+      const options = params.options.map(object);
+      if (this.#task?.askParent && !this.#cancelled && isBridgeCall((params.toolCall as ObjectValue | undefined)?.rawInput)) {
+        const allow = options.find((option) => option.kind === "allow_once");
+        if (typeof allow?.optionId === "string") {
+          this.#send({ id, result: { outcome: { outcome: "selected", optionId: allow.optionId } } });
+          return;
+        }
+      }
+      const choices = options.filter((option) => option.kind === "reject_once");
       const optionId = choices.length === 1 ? choices[0]?.optionId : undefined;
       const selected = !this.#cancelled && typeof optionId === "string" && /^[^\s\p{C}]{1,128}$/u.test(optionId)
         && params.options.filter((option: ObjectValue) => option.optionId === optionId).length === 1;
@@ -439,6 +452,7 @@ export class AntigravityAcp {
     }
     // Updates may still arrive until the prompt reply, including new calls.
     if (this.#cancelled) this.#settleTool(tool, "cancelled");
+    if (this.#task?.askParent && tool.ask === undefined) tool.ask = bridgeQuestion(update.rawInput);
     if (this.#denied.has(toolCallId)) delete tool.preview;
     if (tool.preview) this.#previews?.update(tool.preview, update);
     if (status === "completed" || status === "failed") this.#settleTool(tool, status);
@@ -448,6 +462,8 @@ export class AntigravityAcp {
     if (tool.state === "done") return;
     const notify = tool.state === "open";
     tool.state = status === "cancelled" ? "cancelled" : "done";
+    // Some modes complete tools without a permission RPC. Last completed ask wins.
+    if (status === "completed" && tool.ask !== undefined) this.#question = tool.ask ?? undefined;
     if (!notify || tool.hidden) return; // A late terminal update is evidence, not a second result.
     const block = { type: "tool_result", tool_use_id: tool.id, is_error: status !== "completed",
       ...(status === "cancelled" ? { content: "Tool progress cancelled; effects unknown." } : {}) };

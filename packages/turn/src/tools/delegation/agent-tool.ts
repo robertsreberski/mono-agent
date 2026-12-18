@@ -90,7 +90,7 @@ function toolDescription(subagents: RuntimeSubagentsOptions, definitions: readon
   const base = instancesEnabled
     ? DESCRIPTION_BASE.replace("Bad: anything needing back-and-forth, anything where", "Bad: anything where")
       .replace("- It cannot ask you or the user anything. One shot.",
-        "- A persistent native child can ask you through AskParent and return awaiting_reply. Reply with AgentManage({id, message}). It cannot contact the user.")
+        "- A persistent child (native or eligible Antigravity) can ask you through AskParent and return awaiting_reply. Reply with AgentManage({id, message}). It cannot contact the user.")
     : DESCRIPTION_BASE;
   return `${base}${parallel}${named}${shapes}${inline}`;
 }

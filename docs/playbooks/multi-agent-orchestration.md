@@ -99,14 +99,15 @@ Give the orchestrator a compound task ("research X then write a summary"); confi
 ## Let a persistent child ask for direction
 
 Start a child with `Agent({persist: true, prompt: "Review the design"})`.
-A child can call `AskParent({question: "Which scope?", options: ["API", "UI"]})`
-to save its question and end its turn. The successful parent-facing result has
+A native child can call `AskParent({question: "Which scope?", options: ["API", "UI"]})`
+to save its question and end its turn. Eligible Antigravity children use
+`ask_parent` with the same inputs, then end their turn. The parent-facing result has
 status `awaiting_reply`, an instance id, and the structured question. Answer with
 `AgentManage({id, message: "Focus on the API"})`; the child resumes its own durable
 context. Global or profile `AskParent` denies disable this dialogue. The child
 cannot contact the user: the parent decides whether to answer or ask the user.
-Failed replies leave the question pending. Close-only retires the instance;
-there is no background execution or automatic wake in this dialogue path.
+Failed replies leave the question pending. Close-only retires the instance.
+For a detached child the question arrives in the completion wake.
 
 ## Detached persistent work
 

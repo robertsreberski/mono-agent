@@ -116,11 +116,11 @@ export function Inherited({ label, r, background, denied, navigate, available }:
       <div><dt>Blocked for {label}</dt><dd>{denied === undefined ? "Couldn’t be read here, so nothing is assumed; profile tool counts don’t include these blocks. Check Capabilities → Built-in tools."
         : denied.length ? <>{denied.join(", ")}. Also blocked for every subagent.</> : "Nothing is blocked."}</dd></div>
       <div><dt>Never for subagents</dt><dd>{SUBAGENT_HARD_DENY.join(", ")}. Subagents never start or steer other subagents.</dd></div>
-      <div><dt>AskParent</dt><dd>{available.persistent === "on" ? `Persistent subagents on native models can ask ${label} a question with AskParent, unless a profile blocks it. Antigravity models can’t ask, and can’t be steered.`
+      <div><dt>AskParent</dt><dd>{available.persistent === "on" ? `Persistent subagents can ask ${label} a question unless tool policy blocks AskParent. For Antigravity this requires edit, auto or unrestricted access and no MCP deny in saved CLI settings. Antigravity can’t be steered.`
         : available.persistent === "blocked" ? `Configured, but not offered now: persistent subagents can’t run. ${available.reasons.find((reason) => /Agent/u.test(reason)) ?? ""}`
         : available.persistent === "unknown" ? `Offered only if ${label} may use Agent and AgentManage, which couldn’t be read here.`
         : available.delegation ? "Not offered while persistent subagents are off." : "Not offered while delegation is off."}</dd></div>
-      <div><dt>MCP servers</dt><dd>Only the servers a profile lists for its native models.</dd></div>
+      <div><dt>MCP servers</dt><dd>Native models get only the servers their profile lists. For eligible Antigravity turns, mono-agent provides one server with just the ask_parent tool.</dd></div>
       {background?.protection && background.protection.retainedRoots > 0 && <div><dt>Earlier job storage</dt><dd>{plural(background.protection.retainedRoots, "folder")} from earlier background work {background.protection.required ? "stay protected" : "remain"}.</dd></div>}
     </dl>
     <p className="settings-row-note">These are saved settings. The sandbox engine isn’t started or checked here.</p>

@@ -16,14 +16,18 @@
 // --model is a verified effort variant (gemini-4-hydrogen-low, ...) whose
 // sibling agy lists, approves that family as one model at just those two
 // efforts and switches the persistent follow-up's effort (a separate field) in
-// the same conversation; the detached follow-up must keep it. Profiles run read-only; skip-permissions never runs.
+// the same conversation; the detached follow-up must keep it. By default the real smoke runs read-only.
+// --real --ask-parent instead runs four edit turns and one unrestricted
+// (--dangerously-skip-permissions) turn. Use only in an isolated test account.
 //
 // --real is operator-only: it runs the separately installed, signed-in official
 // agy on the pinned --model and at most that one listed sibling (no other model
-// ID is ever sent), spends that account's Antigravity quota on four short
+// ID is ever sent), spends that account's Antigravity quota on four or five short
 // synthetic turns, and never runs in CI. The negative checks (a different model
 // or mode at setup, policy drift, another session) run only in --fake.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { registerHooks } from "node:module";
@@ -45,6 +49,7 @@ if (real) {
     if (!value(name) || !check(value(name))) { console.error(`--real requires ${name} (absolute path or exact model ID).`); process.exit(2); }
   }
   if (!flag("--yes")) {
+    if (flag("--ask-parent")) console.error("Parent question smoke includes edit and unrestricted (--dangerously-skip-permissions) turns.");
     console.error(`--real will run ${value("--command")} with model ${value("--model")} in ${value("--workdir")} using your Antigravity sign-in and quota, with synthetic prompts only. Re-run with --yes.`);
     process.exit(2);
   }
@@ -78,8 +83,7 @@ async function until(check, ms = 300_000) {
 const root = await mkdtemp(resolve(process.cwd(), "node_modules/.antigravity-smoke-"));
 let service, ownership;
 const evidence = { scenario: real ? "real-agy" : "fake-agy" };
-let failed = false;
-try {
+async function run() {
   const work = real ? resolve(value("--workdir")) : resolve(root, "work");
   await mkdir(work, { recursive: true });
   if (real && (await readdir(work)).length > 0) throw new Error("--workdir must be an empty scratch folder.");
@@ -110,8 +114,9 @@ try {
   const registration = real ? undefined : await registerProcessJobsRoot({ agentRoot: work, workspace: work, stateDir, coordinator: ownership.coordinator });
   const store = await openProcessJobStore(root, stateDir);
   const settings = { ...PROCESS_JOBS_DEFAULTS, configured: true, enabled: true, stateDir, unsafeAllowUnprotectedState: !real };
+  let lastWake;
   service = await openProcessJobsService({ cwd: real ? root : work, workspace: real ? root : work, store, settings,
-    ...(real ? { registration: {}, attestRegistration: async () => ({}) } : { registration }), wake: async () => ({ delivered: true }) });
+    ...(real ? { registration: {}, attestRegistration: async () => ({}) } : { registration }), wake: async (input) => { lastWake = input; return { delivered: true }; } });
   await service.activateWakes();
   const registryRoot = resolve(root, "children");
   const registry = createSubagentInstanceRegistry({ root: registryRoot, retireSession: (id, sessionsRoot) => retireAntigravityBinding(id, sessionsRoot),
@@ -171,6 +176,86 @@ try {
     return { ...delegate(config, {}, onEvent, undefined, engine),
       priced: antigravityRatesReference(sibling ?? model) !== undefined };
   };
+  async function checkParentQuestions() {
+    const settingsFile = resolve(env.HOME, ".gemini/antigravity-cli/settings.json");
+    const digest = async () => createHash("sha256").update(await readFile(settingsFile)).digest("hex");
+    const color = { question: "Which color?", options: ["red", "blue"] };
+    const shape = { question: "Which shape?", options: ["circle", "square"] };
+    const prompt = (input) => `Call the ask_parent tool on mono-parent exactly once with ${JSON.stringify(input)}. Do not use any other tools. End your turn immediately after the call. When the parent replies, repeat only their chosen word.`;
+    if (!real) {
+      await writeFile(settingsFile, "{}"); // Only the disposable fake CLI's HOME.
+      const ask = (input, permission = true) => {
+        const rawInput = { ServerName: "mono-parent", ToolName: "ask_parent", Arguments: input };
+        return { ...compatible, promptSteps: [{ id: "ask", kind: "execute", start: { rawInput }, pending: true }],
+          ...(permission ? { serverRequest: "session/request_permission", toolCall: { toolCallId: "private-tool-ask", rawInput } } : {}),
+          changes: [{ toolCallId: "private-tool-ask", status: "completed" }], response: "" };
+      };
+      await scenario([ask(color), { response: "blue" }, ask(shape), { response: "square" }, ask(color, false)]);
+    }
+    const before = await digest();
+    // Observe only the number of permission replies. No wire data in the evidence.
+    const { AntigravityAcp } = await import("../dist/subagents/antigravity-acp.js");
+    const runAcp = AntigravityAcp.prototype.run;
+    let replies = 0, rejected = 0;
+    AntigravityAcp.prototype.run = async function (handle, ...args) {
+      await runAcp.call(this, { ...handle, writeInput: (line) => {
+        if (JSON.parse(line).result?.outcome) replies++;
+        return handle.writeInput(line);
+      } }, ...args);
+      rejected += this.rejected;
+    };
+    const proof = evidence.askParent = {};
+    try {
+      const { agent, manage } = tools({ access: "edit" });
+      const id = "ask-edit";
+      const start = { name: "antigravity-smoke", persist: true, id, workdir: work, prompt: prompt(color) };
+      const checkQuestion = async (instanceId, expected) => {
+        const record = await instances.get(instanceId);
+        assert.equal(record.status, "awaiting_reply");
+        assert.ok(isDeepStrictEqual(record.pendingQuestion, expected), "registry has the exact question and options");
+        return readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot), "utf8");
+      };
+      const first = await agent.execute("ask-edit", start);
+      assert.equal(first.details.subagent.status, "awaiting_reply", "edit child asked its parent");
+      assert.ok(isDeepStrictEqual(first.details.subagent.question, color), "parent received the exact question and options");
+      const binding = await checkQuestion(id, color);
+      assert.equal(rejected, 0, "edit did not refuse the question");
+      assert.equal(replies, 1, "edit allowed exactly one request");
+      proof.edit = { status: "awaiting_reply", allows: replies };
+      const reply = async (word) => {
+        const answer = await manage.execute(`reply-${word}`, { id, message: word });
+        assert.equal(answer.details.subagent.status, "ok");
+        assert.ok(answer.content[0].text.toLowerCase().includes(word), "answer uses the parent's choice");
+        const record = await instances.get(id);
+        assert.ok(!record.pendingQuestion, "question cleared");
+        assert.ok(await readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot), "utf8") === binding, "same conversation binding");
+      };
+      await reply("blue");
+      proof.boundReply = true;
+      const bg = await manage.execute("ask-detached", { id, message: prompt(shape), background: true });
+      await until(async () => (await service.get(bg.details.jobId))?.wake.state === "delivered");
+      assert.ok(lastWake.projection.jobId === bg.details.jobId && lastWake.projection.instanceId === id, "matching detached wake");
+      assert.ok(isDeepStrictEqual(lastWake.projection.subagentQuestion, shape), "wake has question and options");
+      assert.ok(lastWake.prompt.includes(JSON.stringify(shape)), "wake prompt includes the question and options");
+      assert.ok(await checkQuestion(id, shape) === binding, "detached turn kept the binding");
+      await reply("square");
+      proof.detachedWakeAndReply = true;
+      await manage.execute("close-edit", { id, close: true });
+      replies = 0;
+      const unrestricted = tools({ access: "unrestricted" });
+      const other = await unrestricted.agent.execute("ask-unrestricted", { ...start, id: "ask-unrestricted" });
+      assert.equal(other.details.subagent.status, "awaiting_reply", "unrestricted child asked its parent");
+      await checkQuestion("ask-unrestricted", color);
+      assert.equal(replies, 0, "unrestricted question required no permission RPC");
+      proof.unrestricted = { status: "awaiting_reply", permissionReplies: replies };
+      await unrestricted.manage.execute("close-unrestricted", { id: "ask-unrestricted", close: true });
+    } finally {
+      AntigravityAcp.prototype.run = runAcp;
+      proof.settingsUnchanged = before === await digest();
+      assert.ok(proof.settingsUnchanged, "settings.json digest changed");
+    }
+  }
+  if (real && flag("--ask-parent")) return checkParentQuestions();
   const activity = [];
   const { agent, manage, priced } = tools({}, real ? undefined : (event) => activity.push(event));
 
@@ -455,7 +540,13 @@ try {
     for (const line of (await readFile(resolve(bin, "starts.jsonl"), "utf8")).trim().split("\n")) {
       assert.deepEqual(JSON.parse(line).argv, ["acp", "--disable-telemetry", "--sandbox", "--include-default-customizations=false"]);
     }
+    await checkParentQuestions();
   }
+}
+
+let failed = false;
+try {
+  await run();
   console.log(JSON.stringify(evidence, null, 2));
 } catch (error) {
   failed = true;

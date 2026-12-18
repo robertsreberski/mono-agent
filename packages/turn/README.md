@@ -1141,6 +1141,7 @@ isRuntimeSubagentActivityEvent
 **`@mono-agent/turn/tools`**
 
 ```text
+ASK_PARENT_PARAMETERS
 RuntimeBrand
 RuntimeSandbox
 RuntimeSandboxEngine
@@ -1160,6 +1161,7 @@ inspectLocalWeb
 inspectParallelWeb
 isPathAllowed
 isWorkdirAllowed
+normalizeAskParentQuestion
 normalizeBackgroundBashTimeoutMs
 normalizeBackgroundTimeoutMs
 normalizeBashTimeoutMs
@@ -1452,7 +1454,10 @@ current model by default. `AgentManage` retains its committed route until an
 admitted switch. A change of harness requires a fresh, explicit handoff.
 `resolveSubagentRoute` checks the retained and current grants. Dispatch uses a
 typed run request, with delivery, continuity and metering reported separately.
-Native-only AskParent, steering and wrap-up do not apply to Antigravity.
+Steering and wrap-up are native-only. Eligible persistent Antigravity turns
+can return a question at settlement via the host's `ask_parent` MCP tool.
+`@mono-agent/turn/tools` exports `ASK_PARENT_PARAMETERS` and
+`normalizeAskParentQuestion` to share native validation with this adapter.
 Pinned or overridden routes appear in the result header and `details.subagent.requested`;
 `details.subagent.executed` records the successful child route when available.
 Synchronous delegation completion events also carry measured non-zero token usage
@@ -1469,7 +1474,7 @@ to publish a bounded question durably before `AskParent` returns `terminate: tru
 The enclosing result carries `subagentQuestion`, surfaced by Agent/AgentManage as
 successful `awaiting_reply` with structured question/options. AgentManage replies
 resume the same transcript; failed replies preserve the pending question.
-AskParent is child-only and automatic unless denied by global/profile policy.
+Native AskParent is child-only and automatic unless denied by global/profile policy.
 Without the facade, `Agent` stays stateless and `AgentManage` is absent.
 
 Persistent Agent/AgentManage can run detached through the app-private in-process

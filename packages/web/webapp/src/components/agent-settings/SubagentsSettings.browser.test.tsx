@@ -621,13 +621,15 @@ it("tells no Agent (nothing starts) from no AgentManage (one-off subagents only)
   expect(setup.queryByRole("button", { name: /^Draft/u })).toBeNull();
 });
 
-it("offers AskParent only to native persistent subagents, and says Antigravity models can neither ask nor be steered", async () => {
+it("explains when persistent Antigravity subagents can ask the parent and how MCP is limited", async () => {
   mock(async (group) => fixture(group, background()));
   await open(1440, 1100);
   const details = [...document.querySelectorAll<HTMLDetailsElement>(".sa-sections > details")].find((d) => d.textContent?.includes("What subagents inherit"))!;
   details.open = true;
   const askParent = [...details.querySelectorAll("dt")].find((term) => term.textContent === "AskParent")!.nextElementSibling!;
-  expect(askParent).toHaveTextContent("Persistent subagents on native models can ask Atlas a question with AskParent, unless a profile blocks it. Antigravity models can’t ask, and can’t be steered.");
+  expect(askParent).toHaveTextContent("Persistent subagents can ask Atlas a question unless tool policy blocks AskParent.");
+  expect(askParent).toHaveTextContent("For Antigravity this requires edit, auto or unrestricted access and no MCP deny in saved CLI settings. Antigravity can’t be steered.");
+  expect(details).toHaveTextContent("one server with just the ask_parent tool");
 });
 
 it("names what still limits setup instead of claiming success, and tells saved from drafted values", async () => {

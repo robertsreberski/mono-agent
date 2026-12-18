@@ -1462,8 +1462,10 @@ reported as busy. A process crash releases its locks, so a stale running record
 recovers with an interrupted outcome on the next access: `awaiting_reply` if a
 pending question exists, otherwise idle. Session context
 is retained on disk, while an in-flight task is not automatically restarted.
-`AskParent` persists a pending question under the turn lock before its terminating
-tool result returns. `Agent`/`AgentManage` expose it as successful `awaiting_reply`;
+Native `AskParent` persists a pending question under the turn lock before its
+terminating tool result returns. Antigravity's `ask_parent` saves a question
+only at successful settlement, not if the process crashes before then.
+`Agent`/`AgentManage` expose it as successful `awaiting_reply`;
 the parent answers through ordinary `AgentManage` in the same durable transcript.
 Failed replies preserve the pending question and a minimal recovery fence;
 they are not permission to retry the same transcript without certified recovery. Successful replies clear
