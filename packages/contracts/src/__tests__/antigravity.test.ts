@@ -59,38 +59,39 @@ describe("Antigravity CLI model choices", () => {
   });
 });
 
-import { resolveSubagentChoice, type SubagentChoicePolicy } from "../subagent-choices.js";
+import { resolveSubagentRoute, type SubagentGrant } from "../index.js";
 
 describe("role selection is not a harness or permission override", () => {
-  const local = { name: "local", source: "native", model: { provider: "example", model: "main", reference: "example:main" } } as const;
-  const remote = { name: "external", source: "antigravity-cli", model: "example", efforts: { low: "sample-low", high: "sample-high" } } as const;
-  const policy: SubagentChoicePolicy = { choices: [local, remote], defaultModel: "local", effort: "ultra", antigravityMode: "read-only", shareWithAntigravity: true };
+  const local = { name: "local", context1M: false, harness: "native", model: { provider: "example", model: "main", reference: "example:main" } } as const;
+  const remote = { name: "external", harness: "antigravity-cli", model: "example", efforts: { low: "sample-low", high: "sample-high" } } as const;
+  const policy: SubagentGrant = { models: [local, remote], default: { origin: "alias", alias: "local" }, effort: "ultra",
+    access: "read-only", native: { allowedTools: [], disallowedTools: [], mcpServers: [] } };
   it("selects defaults by name, resets effort on alias change and preserves effort on continuation", () => {
-    const active = resolveSubagentChoice(policy);
-    expect(active).toEqual({ alias: "local", source: "native", target: "example:main", effort: "ultra" });
-    const ext = resolveSubagentChoice(policy, { active, model: "external" });
-    expect(ext).toEqual({ alias: "external", source: "antigravity-cli", target: "sample-low", effort: "low" });
-    const high = resolveSubagentChoice(policy, { active: ext, effort: "high" });
-    expect(high.target).toBe("sample-high");
-    expect(resolveSubagentChoice(policy, { active: high, model: "external" })).toEqual(high);
-    expect(resolveSubagentChoice(policy, { active: high, model: "local" })).toEqual(active);
-    expect(() => resolveSubagentChoice(policy, { active: high, effort: "xhigh" })).toThrow();
-    expect(() => resolveSubagentChoice(policy, { model: local.model.reference })).toThrow();
+    const active = resolveSubagentRoute(policy);
+    expect(active).toEqual({ alias: "local", harness: "native", origin: "alias", model: local.model, context1M: false, effort: "ultra" });
+    const ext = resolveSubagentRoute(policy, { active, model: "external" });
+    expect(ext).toEqual({ alias: "external", harness: "antigravity-cli", model: remote.model, exactId: "sample-low", effort: "low" });
+    const high = resolveSubagentRoute(policy, { active: ext, effort: "high" });
+    expect(high).toMatchObject({ exactId: "sample-high" });
+    expect(resolveSubagentRoute(policy, { active: high, model: "external" })).toEqual(high);
+    expect(resolveSubagentRoute(policy, { active: high, model: "local" })).toEqual(active);
+    expect(() => resolveSubagentRoute(policy, { active: high, effort: "xhigh" })).toThrow();
+    expect(() => resolveSubagentRoute(policy, { model: local.model.reference })).toThrow();
   });
   it("requires original and current mappings including effort pairs, context and consent", () => {
     for (const choices of [[local], [local, { ...remote, efforts: { low: "retargeted" } }], [local, { ...remote, name: "renamed" }]]) {
-      expect(() => resolveSubagentChoice(policy, { current: { ...policy, choices }, model: "external" })).toThrow();
+      expect(() => resolveSubagentRoute(policy, { current: { ...policy, models: choices }, model: "external" })).toThrow();
     }
-    expect(() => resolveSubagentChoice(policy, { current: { ...policy, choices: [{ ...local, context1M: true }] } })).toThrow();
-    expect(() => resolveSubagentChoice(policy, { current: { ...policy, antigravityMode: "auto" } })).toThrow();
-    const active = resolveSubagentChoice(policy, { model: "external", effort: "high" });
-    const narrowed = { ...policy, choices: [local, { ...remote, efforts: { low: "sample-low" } }] };
-    expect(() => resolveSubagentChoice(policy, { active, current: narrowed, model: "local" })).toThrow();
-    expect(() => resolveSubagentChoice(policy, { active, current: { ...policy, choices: [local] }, model: "local" })).toThrow();
-    expect(resolveSubagentChoice(policy, { active, current: narrowed, effort: "low" }).target).toBe("sample-low");
-    const siblings: SubagentChoicePolicy = { ...policy, defaultModel: "quick", effort: "low", choices: [
-      { name: "quick", source: "antigravity-cli", model: "gemini-4-hydrogen-low" }, { name: "deep", source: "antigravity-cli", model: "gemini-4-hydrogen-high" }] };
-    expect(resolveSubagentChoice(siblings, { effort: "high" }).alias).toBe("deep");
-    expect(() => resolveSubagentChoice(siblings, { effort: "high", model: "quick" })).toThrow();
+    expect(() => resolveSubagentRoute(policy, { current: { ...policy, models: [{ ...local, context1M: true }] } })).toThrow();
+    expect(() => resolveSubagentRoute(policy, { current: { ...policy, access: "auto" } })).toThrow();
+    const active = resolveSubagentRoute(policy, { model: "external", effort: "high" });
+    const narrowed = { ...policy, models: [local, { ...remote, efforts: { low: "sample-low" } }] };
+    expect(() => resolveSubagentRoute(policy, { active, current: narrowed, model: "local" })).toThrow();
+    expect(() => resolveSubagentRoute(policy, { active, current: { ...policy, models: [local] }, model: "local" })).toThrow();
+    expect(() => resolveSubagentRoute(policy, { active, current: narrowed, effort: "low" })).toThrow();
+    const siblings: SubagentGrant = { ...policy, default: { origin: "alias", alias: "quick" }, effort: "low", models: [
+      { name: "quick", harness: "antigravity-cli", model: "gemini-4-hydrogen-low" }, { name: "deep", harness: "antigravity-cli", model: "gemini-4-hydrogen-high" }] };
+    expect(resolveSubagentRoute(siblings, { effort: "high" }).alias).toBe("deep");
+    expect(() => resolveSubagentRoute(siblings, { effort: "high", model: "quick" })).toThrow();
   });
 });

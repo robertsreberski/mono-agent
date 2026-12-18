@@ -161,6 +161,7 @@ export async function buildTurnTools(runState: PiRunState, {
         // pins a model; the tool closure reads these to build each child request.
         subagentContext: {
           model: options.model,
+          context1M: options.model && options.context1MModels?.[options.model.reference] === true,
           effort: options.effort,
           cwd: options.cwd,
           parentRunId: runCtx?.runId,

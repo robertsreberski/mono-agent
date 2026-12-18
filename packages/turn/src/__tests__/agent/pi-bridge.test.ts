@@ -1,3 +1,4 @@
+import { grant, parent as agentParent } from "./fixtures.js";
 import type { RuntimeMcpAppHost } from "../../contracts/mcp-apps.js";
 import { createToolContext, updateToolContext } from "../../tools/shared/tool-context.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1728,7 +1729,7 @@ describe("getPiBuiltinTools — allow-all wildcard + disallowedTools denylist", 
 
 describe("getPiBuiltinTools Agent registration", () => {
   const subagents = () => ({
-    definitions: [{ name: "researcher", description: "d", systemPrompt: "s" }],
+    definitions: [{ name: "researcher", description: "d", systemPrompt: "s", grant }],
     run: async () => ({ text: "ok", events: [] }),
   });
   const names = (tools: any) => tools.map((tool: any) => tool.name);
@@ -1767,7 +1768,7 @@ describe("getPiBuiltinTools Agent registration", () => {
     const skills = [{ name: "research", description: "Reads the web." }];
     const agent = getPiBuiltinTools(["Agent"], { ctx,
       subagents: { ...subagents(), run },
-      subagentContext: { skills, skillsRoot: "/repo/skills" },
+      subagentContext: { model: agentParent, skills, skillsRoot: "/repo/skills" },
     }).find((tool: any) => tool.name === "Agent");
 
     await agent.execute("c1", { name: "researcher", prompt: "x" });
@@ -1781,7 +1782,7 @@ describe("getPiBuiltinTools Agent registration", () => {
     const runArtifactDir = join(tempWorkspace(), ".mono-agent", "artifacts", "run-agent");
     const answer = "r".repeat(40_000);
     const agent = getPiBuiltinTools(["Agent"], { ctx,
-      subagents: { ...subagents(), run: async () => ({ text: answer, events: [] }) },
+      subagentContext: { model: agentParent }, subagents: { ...subagents(), run: async () => ({ text: answer, delivery: "delivered" }) },
       persistArtifact: makeSink(runArtifactDir),
     }).find((tool: any) => tool.name === "Agent");
 

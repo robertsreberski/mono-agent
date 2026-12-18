@@ -15,4 +15,6 @@ export type { LazyMcpActivation, LazyMcpBinding } from "../tools/mcp/lazy-bindin
 export { aggregateBilling, exactCatalogRatesReference } from "../execution/pi/billing.js";
 export type { AggregateBillingCost, AggregateBillingPricing, AggregateUsageSample } from "../execution/pi/billing.js";
 
-export { attachAntigravityToolPreview, antigravityToolPreview } from "../tools/delegation/operator-preview.js";
+export { attachOperatorToolPreview, operatorToolPreview } from "../tools/delegation/operator-preview.js";
+
+export { nativeSubagentResult } from "../runtime/subagent-result.js";

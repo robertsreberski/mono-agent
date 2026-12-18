@@ -64,3 +64,29 @@ export type SubagentRoute =
       readonly exactId: string;
       readonly effort?: AntigravityEffort;
     };
+
+/** Behavioral policy. Wire discriminants and the final dispatch switch stay explicit. */
+export const SUBAGENT_CAPABILITIES = {
+  native: { steering: true, askParent: true, wrapUp: true, remoteBinding: false, operatorPreviews: false, executedRoute: true, workdir: false },
+  "antigravity-cli": { steering: false, askParent: false, wrapUp: false, remoteBinding: true, operatorPreviews: true, executedRoute: false, workdir: true },
+} as const satisfies Record<SubagentHarness, Record<"steering" | "operatorPreviews" | "askParent" | "wrapUp" | "remoteBinding" | "executedRoute" | "workdir", boolean>>;
+
+export function externalAccess(grant: SubagentGrant): boolean {
+  return grant.models.some(({ harness }) => SUBAGENT_CAPABILITIES[harness].workdir);
+}
+
+/** Host-only admission data. Never tool inputs, job metadata or assistant content. */
+export interface SubagentChoicePin {
+  readonly folder: string;
+  readonly device: string;
+  readonly inode: string;
+  readonly grant: string;
+}
+export interface SubagentChoiceAdmission {
+  readonly pin: SubagentChoicePin;
+  readonly selected: SubagentRoute;
+  readonly requestedModel?: string;
+  readonly requestedEffort?: string;
+  readonly expected?: { readonly incarnation: string; readonly sessionId: string; readonly turns: number };
+  readonly handoff?: { readonly from: string; readonly digest: string };
+}
