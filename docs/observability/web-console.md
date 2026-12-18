@@ -1098,7 +1098,9 @@ matching provider-auth rows, scoped to this agent’s enabled `providers`
 declarations and effective model routes. A local endpoint that shadows a Pi
 provider id does not show meters for that Pi subscription.
 Credentials alone do not activate a provider. With Provider authentication support,
-unmatched usage is not displayed, even while auth status is loading. Operators
+unmatched usage is not displayed, even while auth status is loading. Antigravity
+is the exception: it signs in through its own CLI, so it always shows as a
+usage-only card without an authentication button. Operators
 advertising usage without authentication show their scoped snapshot as meter-only
 cards without auth badges or controls:
 
@@ -1108,6 +1110,18 @@ cards without auth badges or controls:
 | Codex (`openai-codex`) | Session (5h) and/or Weekly (7d), when supplied | Pro 5x, Pro 20x, Business Premium, or the provider's plan label |
 | OpenCode Go (`opencode-go`) | Session, Weekly, Monthly | Go |
 | GitHub Copilot (`github-copilot`) | Monthly Credits on paid plans; Chat and Completions on free plans | Safe provider plan label |
+| Antigravity (`antigravity`) | Gemini · 5h, Gemini · Weekly, Claude & GPT · 5h, Claude & GPT · Weekly, when reported | Not reported; omitted |
+
+Antigravity appears only while enabled subagents approve at least one
+Antigravity CLI model. Its quota comes from the CLI's own `agy usage --json`
+report. The agent runs it on demand, at most once per five minutes, with the
+same executable check, minimal environment, sandbox and owned process group as
+model discovery. No telemetry setting is added or checked, and no credential
+file is read. Used percent is `1 − remaining_fraction`. A reset time appears only
+when the CLI reports one; without it there is no countdown or pace. A failed,
+timed-out, oversized or unrecognised report shows **Usage unavailable**, never
+0 %. Antigravity has no quota history. Upgrade the console together with the
+agent: an older console rejects a snapshot that contains Antigravity.
 
 Numbers are vendor-reported percent used, clamped to 0–100, not estimates from
 session costs. A sole weekly Codex limit stays Weekly even when it occupies the

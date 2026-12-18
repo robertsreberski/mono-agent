@@ -468,10 +468,14 @@ and build suffixes are refused. Without an absolute
 used. Trust that executable and its installation directory: version negotiation
 is not signature verification. `mono-agent doctor` does not run it.
 
-Every launch, including model discovery, starts with
+Every task and model-discovery launch starts with
 `agy acp --disable-telemetry --sandbox --include-default-customizations=false`.
 There is no headless fallback, separate login probe or change to the account's
-telemetry setting. The deprecated saved `enableTelemetry` field does not
+telemetry setting. The only other command is the prompt-free quota read
+`agy usage --json` behind [subscription usage](/observability/web-console/#subscription-usage).
+It runs on demand with the same executable check, minimal environment, sandbox
+and process group, in an empty scratch folder. It accepts no telemetry flag, so
+the account's own settings apply. The deprecated saved `enableTelemetry` field does not
 establish server telemetry status; the launch flag is mandatory regardless
 of that value. Disabling server telemetry does **not** prevent the CLI
 from authenticating, sending your task and workspace context for inference,

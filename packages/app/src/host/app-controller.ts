@@ -4,6 +4,7 @@ import type { BuildIdentity } from "@mono-agent/contracts";
 import { processBuildIdentity } from "../provenance/build-identity.js";
 import { WorkerActivityTracker } from "../durable-state/worker-activity.js";
 import { createAgentProviderUsage } from "../providers/provider-usage-scope.js";
+import { createAntigravityUsageService, type AntigravityUsageTarget } from "../providers/antigravity-usage.js";
 import { createProviderUsageHistoryStore } from "../providers/provider-usage-history.js";
 import { createProviderUsageService } from "../providers/provider-usage.js";
 // Internal host implementation; `app.ts` remains the stable public facade.
@@ -432,6 +433,8 @@ export class MonoAgentAppController implements MonoAgentApp {
   /** Shared by operator reads and every channel; no request-scoped vendor caches. */
   private readonly providerUsageServices = new Map<string, ReturnType<typeof createProviderUsageService>>();
   private providerUsageHistory: ReturnType<typeof createProviderUsageHistoryStore> | undefined;
+  /** One on-demand `agy usage` cache per agent process, keyed by service HOME and executable. */
+  private antigravityUsage: ReturnType<typeof createAntigravityUsageService> | undefined;
   providerUsageFor(config: MonoAgentConfig) {
     const path = config.providers?.piAuthPath ?? "";
     let service = this.providerUsageServices.get(path);
@@ -440,11 +443,16 @@ export class MonoAgentAppController implements MonoAgentApp {
       service = createProviderUsageService({ ...(path ? { path } : {}), outcomes: this.providerAuthObservations, history: history.forScope(path || "default-pi") });
       this.providerUsageServices.set(path, service);
     }
+    const target: AntigravityUsageTarget = { config, env: this.env, sandbox: () => channelsOperations.antigravityDiscoverySandbox(this, config) };
     return createAgentProviderUsage({
       config,
       drivers: this.drivers,
       input: { cwd: this.cwd, configPath: this.configReadPath, env: this.env },
       service,
+      antigravity: {
+        snapshot: () => (this.antigravityUsage ??= createAntigravityUsageService()).snapshot(target),
+        refresh: () => (this.antigravityUsage ??= createAntigravityUsageService()).refresh(target),
+      },
     });
   }
   /** Process-local proof/failure cache shared by every responder and auth status. */

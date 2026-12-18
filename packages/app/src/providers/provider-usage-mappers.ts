@@ -14,7 +14,7 @@ function iso(value: unknown): string | undefined {
   const timestamp = typeof value === "string" ? Date.parse(value) : typeof value === "number" ? value : NaN;
   return Number.isFinite(timestamp) && Math.abs(timestamp) < 8.64e15 ? new Date(timestamp).toISOString() : undefined;
 }
-function window(kind: ProviderUsageWindow["kind"], percent: unknown, reset: unknown): ProviderUsageWindow | undefined {
+function window(kind: keyof typeof labels, percent: unknown, reset: unknown): ProviderUsageWindow | undefined {
   const number = numeric(percent);
   if (number === undefined) return undefined;
   const resetsAt = iso(reset);
@@ -34,7 +34,7 @@ function codexSpendPercentage(limit: Record<string, unknown>): number | undefine
   const total = codexSpendAmount(limit.limit);
   return used !== undefined && total !== undefined && total > 0 ? used / total * 100 : undefined;
 }
-export function mapProviderUsage(provider: ProviderUsageId, body: unknown, headers: Headers, now: number): { windows: ProviderUsageWindow[]; plan?: string } {
+export function mapProviderUsage(provider: Exclude<ProviderUsageId, "antigravity">, body: unknown, headers: Headers, now: number): { windows: ProviderUsageWindow[]; plan?: string } {
   const data = usageRecord(body);
   const windows: ProviderUsageWindow[] = [];
   let plan: string | undefined;

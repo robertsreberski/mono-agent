@@ -389,7 +389,7 @@ for up to two summary requests, including known settled failed outcomes.
 Lost/unsettled requests remain errors; accounting never changes session fences.
 
 
-An app-owned `ProviderUsageOperator` enables keyless `GET ${basePath}/v1/provider-usage` (optional exact `anthropic`, `openai-codex`, `opencode-go` or `github-copilot` provider filter) and `capabilities.providerUsage: {version: 1}`. This no-store read is separate from auth status and validates the secret-free v1 projection. An optional `ProviderUsageOperator.refresh()` additionally advertises `refresh: true` and enables keyless `POST ${basePath}/v1/provider-usage/refresh` (empty JSON object, same strict optional provider query). It awaits a refresh respecting backoff; snapshot-only hosts return an explicit unavailable response, never cached fallback.
+An app-owned `ProviderUsageOperator` enables keyless `GET ${basePath}/v1/provider-usage` (optional exact `anthropic`, `openai-codex`, `opencode-go`, `github-copilot` or `antigravity` provider filter) and `capabilities.providerUsage: {version: 1}`. This no-store read is separate from auth status and validates the secret-free v1 projection. An optional `ProviderUsageOperator.refresh()` additionally advertises `refresh: true` and enables keyless `POST ${basePath}/v1/provider-usage/refresh` (empty JSON object, same strict optional provider query). It awaits a refresh respecting backoff; snapshot-only hosts return an explicit unavailable response, never cached fallback.
 
 Optional `ProviderUsageOperator.history()` advertises `history: {version: 1}`
 within that capability and serves `GET ${basePath}/v1/provider-usage/history`.

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add Antigravity quota to Settings → Providers and the `ProviderUsage` tool
+  while enabled subagents approve an Antigravity CLI model. The agent reads
+  `agy usage --json` on demand (at most every five minutes) and shows the
+  Gemini and Claude & GPT 5-hour and weekly windows, with reset times and pace
+  only when the CLI reports a reset. Failures show as unavailable, never 0 %.
+  No history is kept and your agy settings are left as they are.
+  **Upgrade the console and agent together:** an older console rejects usage
+  snapshots that contain Antigravity.
 - Let Antigravity CLI helpers handle larger edits and longer output streams.
   If a safety limit stops a task, the error now names the resource and limit.
   Check for partial changes before retrying.

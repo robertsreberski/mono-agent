@@ -977,6 +977,8 @@ html[data-embed="sidepanel"] .app-shell { height: 100%; }
 .context-display-plan-bar progress::-webkit-progress-value { background: var(--accent); }
 .context-display-plan-bar progress::-moz-progress-bar { background: var(--accent); }
 .context-display-plan-detail { grid-column: 2 / -1; overflow: hidden; color: var(--text-muted); font-size: 9.5px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.context-display-plan-windows.is-grouped .context-display-plan-window { grid-template-columns: minmax(0, 1fr) auto; }
+.context-display-plan-windows.is-grouped :is(.context-display-plan-label, .context-display-plan-detail) { grid-column: 1 / -1; }
 .context-display-plan-detail .is-ahead { color: var(--warning); }
 .context-display-plan-detail .is-unsustainable { color: var(--danger); }
 .context-display-plan-error { grid-column: 1 / -1; margin: 4px 0 0; color: var(--warning); font-size: 10px; }
