@@ -41,7 +41,7 @@ async function fixture(extra: Record<string, unknown> = {}, loaded?: LoadedBackg
   const edit = (edits: readonly SettingsV2Edit[], groups: readonly SettingsV2Group[] | undefined = HELPERS, subagents = true) => review({ kind: "edit", basic: [], edits }, groups, subagents);
   const save = async (plan: SettingsV2Preview) => {
     if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
-    return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
+    return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true }, { subagents: true });
   };
   const file = async () => JSON.parse(await readFile(configPath, "utf8")) as Record<string, any>;
   const original = await readFile(configPath, "utf8");
@@ -81,6 +81,22 @@ it("keeps profiles opaque for callers without the subagent grammar", async () =>
   await expect(f.edit([{ kind: "rows", field: "subagents.profiles", rows: [] }], HELPERS, false)).rejects.toMatchObject({ code: "agent_settings_invalid" });
   expect(await f.edit([{ kind: "set", field: "subagents.maxTurns", value: 50 }], ["delegation"])).toMatchObject({ kind: "ready" });
   await expect(f.edit([{ kind: "set", field: "processJobs.enabled", value: true }], ["delegation"])).rejects.toMatchObject({ code: "agent_settings_unsupported" });
+});
+
+it("binds Save and Undo receipts to the reviewed subagent grammar", async () => {
+  const f = await fixture({ subagents: objectForm });
+  const edit = await f.edit([{ kind: "set", field: "subagents.maxTurns", value: 50 }]);
+  if (edit.kind !== "ready") throw new Error("Review missing");
+  const unscoped = (receipt: string) => f.service.v2.save({ version: 2, process: edit.process, receipt, confirmed: true });
+  await expect(unscoped(edit.receipt)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect(await f.text()).toBe(f.original);
+  await f.save(edit);
+  const undo = await f.review({ kind: "undo" }, HELPERS);
+  if (undo.kind !== "ready") throw new Error("Undo missing");
+  await expect(unscoped(undo.receipt)).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  expect((await f.file()).subagents.maxTurns).toBe(50);
+  await f.save(undo);
+  expect(await f.text()).toBe(f.original);
 });
 
 it("refuses activation without subagent negotiation", async () => {

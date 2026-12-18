@@ -867,6 +867,12 @@ describe("Antigravity CLI handshake", () => {
   const deps = (f: Awaited<ReturnType<typeof setup>>, initTimeoutMs?: number) => ({ config: f.config, env: f.env, privateRoots: async () => [],
     ...(initTimeoutMs === undefined ? {} : { initTimeoutMs }) });
 
+  it("reports explicit ACP authentication refusal separately from absent CLI and malformed listings", async () => {
+    const f = await setup({ scenario: { authenticationRequired: true } });
+    expect(await discoverAntigravityModels(f.config, { blocked: false }, f.env)).toMatchObject({ status: "unavailable", reason: "not-signed-in", models: [] });
+    expect(await f.calls()).toEqual([]);
+  });
+
   it.each(["1.5.32", "1.5.33", "1.5.100", "1.10.0", "2.0.0"])("negotiates stable agy %s for discovery, prompt and exact resume", async (version) => {
     const f = await setup({ scenario: { version } });
     const { agent, manage } = f.tools();

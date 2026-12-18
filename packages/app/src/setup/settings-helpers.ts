@@ -14,7 +14,7 @@ export type LoadedBackground = SettingsV2BackgroundProjection["loaded"];
 export function subagentEditRefused(active: SettingsJson, next: SettingsJson, negotiated: boolean): boolean {
   if (negotiated || (!active.subagents && !next.subagents)) return false;
   return ["subagents", "tools.allowedTools", "tools.disallowedTools", "tools.mcpConfigPath", "tools.filesystem", "tools.computerUse",
-    "sandbox", "providers.local", "runtime.workspace"].some((key) => !equal(lookup(active, key), lookup(next, key)));
+    "sandbox", "providers.local", "runtime.workspace", "runtime.model", "runtime.fallbacks"].some((key) => !equal(lookup(active, key), lookup(next, key)));
 }
 
 export function helpersInverseRefused(active: SettingsJson, prior: SettingsJson, helpers: boolean, subagents = false): boolean {

@@ -180,18 +180,20 @@ export function registerAgentSettingsRoutes(app: Express, service: WebService, a
     if (typeof revision !== "string" || !/^[a-f0-9]{64}$/u.test(revision) || typeof expiresAt !== "string" || expiresAt.length !== 24
       || !Number.isFinite(Date.parse(expiresAt)) || new Date(expiresAt).toISOString() !== expiresAt) return invalid();
     req.body = undefined;
-    return await service.managedSettingsSave(source, { ...parseSettingsV2SaveInput(save), revision, expiresAt });
+    return await service.managedSettingsSave(source, { ...parseSettingsV2SaveInput(save), revision, expiresAt }, wantsSubagents(req));
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore-preview", exact((req) => exactRequestOrigin(req)), encoding, parserV2, watchdogClaim, compound(async (source, req) => {
     const { groups } = strictBody(req.body, ["groups"]);
-    const view = await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId), groups === undefined ? undefined : scope(req, parseSettingsV2Groups(groups)));
+    const view = await service.managedSettingsRestoreReviewV2(source, requireId(req.params.operationId),
+      groups === undefined ? undefined : scope(req, parseSettingsV2Groups(groups)), ...(wantsSubagents(req) ? [true] as const : []));
     return view.status === "ready" ? settingsV2WatchdogView(view, wantsWatchdog(req)) : view;
   }, true), parseErrorV2);
   app.post("/api/v1/agents/:id/agent-settings/v2/operations/:operationId/restore", exact((req) => exactRequestOrigin(req)), encoding, parserV2, compound(async (source, req) => {
     const { receipt, confirmed, groups } = strictBody(req.body, ["receipt", "confirmed", "groups"]);
     if (confirmed !== true || typeof receipt !== "string" || !/^\d{13}\.[a-f0-9]{64}$/u.test(receipt)) return invalid();
     req.body = undefined;
-    return await service.managedSettingsRestore(source, requireId(req.params.operationId), receipt, 2, groups === undefined ? undefined : scope(req, parseSettingsV2Groups(groups)));
+    return await service.managedSettingsRestore(source, requireId(req.params.operationId), receipt, 2,
+      groups === undefined ? undefined : scope(req, parseSettingsV2Groups(groups)), ...(wantsSubagents(req) ? [true] as const : []));
   }, true), parseErrorV2);
   app.use(path, (_req, res) => fail(res, "agent_settings_invalid", 404));
 }

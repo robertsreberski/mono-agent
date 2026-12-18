@@ -577,10 +577,11 @@ export class OperatorClient {
     }
   }
 
-  async saveAndRestartV2(input: SettingsV2RestartInput) {
+  async saveAndRestartV2(input: SettingsV2RestartInput, subagents = false) {
     const codes = new Map(Object.entries(AGENT_SETTINGS_ERRORS).map(([code, [status]]) => [code, status]));
     const response = await this.request(`${this.baseUrl}/v2/agent-settings/save-and-restart`, {
-      method: "POST", headers: this.headers(true), body: JSON.stringify(input), signal: AbortSignal.timeout(40_000),
+      method: "POST", headers: { ...this.headers(true), ...(subagents ? { [SETTINGS_V2_SUBAGENTS_HEADER]: SETTINGS_V2_SUBAGENTS_HEADER_VALUE } : {}) },
+      body: JSON.stringify(input), signal: AbortSignal.timeout(40_000),
     }, codes);
     return parseSettingsV2RestartResult(JSON.parse(await readBoundedBody(response, SETTINGS_V2_RESPONSE_BYTES, "operator_agent_settings_too_large")));
   }

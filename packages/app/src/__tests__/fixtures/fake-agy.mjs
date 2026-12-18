@@ -118,6 +118,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   if (method === "initialize") {
+    if (scenario.authenticationRequired) { reject(id, -32000); continue; }
     if (scenario.noInit) continue;
     if (scenario.initDelayMs) await new Promise((done) => setTimeout(done, scenario.initDelayMs));
     if (scenario.helpOnly) { process.stdout.write("Usage: acp\n"); process.exit(0); }

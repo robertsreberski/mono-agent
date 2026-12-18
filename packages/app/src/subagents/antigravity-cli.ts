@@ -448,7 +448,8 @@ const DISCOVERY_TIMEOUT_MS = 15_000;
 
 export type AntigravityModelDiscovery =
   | { readonly status: "ok"; readonly models: readonly { readonly id: string; readonly label?: string }[]; readonly checkedAt: string }
-  | { readonly status: "unavailable"; readonly reason: "not-found" | "failed" | "timeout" | "invalid-output" | "sandbox"; readonly models: readonly []; readonly checkedAt: string };
+  | { readonly status: "unavailable"; readonly reason: "not-found" | "not-signed-in" | "failed" | "timeout" | "invalid-output" | "sandbox";
+      readonly models: readonly []; readonly checkedAt: string };
 
 /**
  * The boundary the running agent's own commands get: its effective sandbox
@@ -486,6 +487,7 @@ export async function discoverAntigravityModels(config: MonoAgentConfig, sandbox
         if (await folderIdentity(scratch) !== folder || await antigravityPolicyStamp(minimal.HOME) !== stamp) throw new Refusal("Discovery state changed.");
       } });
     if (outcome.timedOut) return unavailable("timeout");
+    if (client.authenticationRequired) return unavailable("not-signed-in");
     if (outcome.spawnError || outcome.signal || outcome.code !== 0 || !client.closed || client.error || !client.models.length) {
       return unavailable(client.error ? "invalid-output" : "failed");
     }

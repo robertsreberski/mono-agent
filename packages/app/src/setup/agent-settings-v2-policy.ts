@@ -336,9 +336,10 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   for (const profile of subs?.profiles ?? []) {
     const prior = oldProfiles.get(profile.name);
     const { grant } = profile;
-    if (!equal(prior?.grant.models, grant.models) || !equal(prior?.grant.default, grant.default)
+    if (grant.default.origin === "parent" && (!equal(before.runtime.model, after.runtime.model) || !equal(before.runtime.fallbacks, after.runtime.fallbacks))
+      || !equal(prior?.grant.models, grant.models) || !equal(prior?.grant.default, grant.default)
       || prior?.grant.effort !== grant.effort || prior?.selection !== profile.selection) emit("delegation-model-changed");
-    if (equal(profile, prior) && !(agent && !oldAgent)) continue;
+    if (equal(profile, prior) && !(agent && !oldAgent) && !(children && !oldChildren)) continue;
     if (profile.selection === "all") emit("subagent-all-models");
     if (externalAccess(grant)) {
       emit("antigravity-cli");
@@ -354,7 +355,10 @@ export async function evaluateSettingsPolicy(old: SettingsJson, next: SettingsJs
   }
   const folderProofs = [cronReview, endpointReview].flatMap((review) => "folderProof" in review && review.folderProof !== undefined ? [review.folderProof] : []);
   const assertTriggerFoldersCurrent = () => { for (const proof of folderProofs) proof.assertCurrent(); };
-  const dependencies = createHash("sha256").update(JSON.stringify([trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint, cronReview.evidence, folderProofs.map(({ evidence }) => evidence)])).digest("hex");
+  const dependencies = createHash("sha256").update(JSON.stringify([
+    oldSubs?.profiles, subs?.profiles, trust.evidence, flow, oldFlow, sandbox, issues, durable === null ? "env-unknown" : durable?.fingerprint,
+    cronReview.evidence, folderProofs.map(({ evidence }) => evidence),
+  ])).digest("hex");
   return { before, after, issues, assertTriggerFoldersCurrent, effects: [...effects.values(), ...webProviders.effects, ...channelReview.effects, ...listenerReview.effects, ...cronReview.effects, ...endpointReview.effects], listenerStartupProofRequired: listenerReview.startupProofRequired, retainedListenerEnvironment: listenerReview.retainedListenerEnvironment, dependencies,
     ...("control" in cronReview ? { cronControl: cronReview.control } : {}), ...(sandbox === undefined ? {} : { sandbox }), ...trust };
 }

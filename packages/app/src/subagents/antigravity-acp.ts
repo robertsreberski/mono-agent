@@ -131,6 +131,7 @@ export class AntigravityAcp {
   closed = false;
   lost = false;
   error?: string;
+  authenticationRequired = false;
   stopReason?: string;
   resultUsage?: unknown;
   lastTurnUsage?: unknown;
@@ -321,6 +322,7 @@ export class AntigravityAcp {
       if (!pending || pending.id !== id || (("result" in frame) === ("error" in frame))) return fail(malformed);
       if ("error" in frame) {
         const code = object(frame.error).code;
+        this.authenticationRequired = code === -32000;
         // An authentication or remote failure is NOT evidence that a session
         // was deleted. Only a positive identity mismatch proves loss here.
         return fail(code === -32000 ? "authentication required; sign in separately" : `the ACP ${pending.method} request failed`);

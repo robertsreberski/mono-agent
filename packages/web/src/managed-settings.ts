@@ -39,7 +39,7 @@ export interface WebManagedSettingsController {
   abandonSave(sourceId: string, id: string): Promise<void>;
   status(sourceId: string, id?: string): Promise<ManagedSettingsStatus | null>;
   previewRestore(sourceId: string, id: string): Promise<SettingsRestoreReview>;
-  previewRestoreV2?(sourceId: string, id: string, groups?: readonly SettingsV2Group[]): Promise<SettingsV2RestoreReview>;
-  restoreV2?(sourceId: string, id: string, restoreId: string, receipt: string, reserve?: () => boolean, groups?: readonly SettingsV2Group[]): Promise<SettingsRecovery>;
+  previewRestoreV2?(sourceId: string, id: string, groups?: readonly SettingsV2Group[], subagents?: boolean): Promise<SettingsV2RestoreReview>;
+  restoreV2?(sourceId: string, id: string, restoreId: string, receipt: string, reserve?: () => boolean, groups?: readonly SettingsV2Group[], subagents?: boolean): Promise<SettingsRecovery>;
   restore(sourceId: string, id: string, restoreId: string, receipt: string, reserve?: () => boolean): Promise<SettingsRecovery>;
 }

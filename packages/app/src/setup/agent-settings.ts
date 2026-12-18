@@ -834,7 +834,7 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
     antigravityModels: async (raw: unknown) => {
       const request = parseSettingsV2AntigravityModelsInput(raw);
       identity(request);
-      const key = resolve(input.configPath);
+      const key = JSON.stringify([resolve(input.configPath), request.process.pid, request.process.startedAt]);
       let discovering = antigravityDiscoveries.get(key);
       if (discovering === undefined) {
         const run: Promise<AntigravityModelDiscovery> = Promise.resolve().then(async () => {
@@ -846,13 +846,16 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
         antigravityDiscoveries.set(key, run);
         discovering = run;
       }
-      return { ...v2Envelope, ...await discovering };
+      const listing = await discovering;
+      identity(request);
+      return { ...v2Envelope, ...listing };
     },
-    save: (raw) => sanitized("save", async () => {
+    save: (raw, options) => sanitized("save", async () => {
       const request = parseSettingsV2SaveInput(raw);
       identity(request);
       if (busy) return conflict();
       const reviewed = receiptsV2.get(request.receipt);
+      if (reviewed && reviewed.subagents !== (options?.subagents === true)) return conflict();
       receiptsV2.delete(request.receipt);
       if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
       busy = true;
@@ -862,11 +865,12 @@ export function createAgentSettingsService(input: OwnerInput): AgentSettingsServ
       } finally { busy = false; }
     }),
     ...(managed?.worker.authority.prepareHeld === undefined ? {} : {
-      saveAndRestart: (raw, context) => sanitized("save", async () => {
+      saveAndRestart: (raw, context, options) => sanitized("save", async () => {
         const request = parseSettingsV2RestartInput(raw);
         identity(request);
         if (busy) return conflict();
         const reviewed = receiptsV2.get(request.receipt);
+        if (reviewed && reviewed.subagents !== (options?.subagents === true)) return conflict();
         if (reviewed === undefined || reviewed.expires <= now()) return fail("agent_settings_expired");
         if (reviewed.intent.kind === "undo" || reviewed.changeCount === 0 || reviewed.restartUnavailable) return blocked();
         const pending = await input.readCredentialPending?.();

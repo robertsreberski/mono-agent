@@ -686,7 +686,7 @@ describe("validateMonoAgentFolder", () => {
     const configPath = await writeConfig({
       runtime: { model: "openai-codex:gpt-6.1-terra" }, tools: { allowedTools: ["Agent", "AgentManage"] },
       context: { identityPath: "./IDENTITY.md" }, processJobs: { enabled: true },
-      subagents: { enabled, instances: { enabled } },
+      subagents: { enabled, definitions: { version: 2, profiles: [] }, instances: { enabled } },
     });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
     const text = sectionById(report, "process-jobs").details.join("\n");
@@ -829,7 +829,7 @@ describe("validateMonoAgentFolder", () => {
     await chmod(recordPath, 0o600);
     const configPath = await writeConfig({
       runtime: { model: "openai-codex:gpt-6.1-terra" }, context: { identityPath: "./IDENTITY.md" },
-      processJobs: { enabled: true }, subagents: { enabled: true, instances: { enabled: true } },
+      processJobs: { enabled: true }, subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { enabled: true } },
       tools: { allowedTools: ["Agent", "AgentManage"] },
     });
 
@@ -4973,7 +4973,7 @@ describe("validateMonoAgentFolder — tools guardrails & channel cross-checks", 
   it("checks a persistent subagent root without creating it and rejects a file as its parent", async () => {
     const root = join(dir, "children", "nested");
     const configPath = await writeToolsConfig({ allowedTools: ["Agent", "AgentManage"] }, {
-      subagents: { enabled: true, instances: { root } },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root } },
     });
     const good = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
     expect(sectionById(good, "tools").details.join("\n")).toContain(`Persistent subagents: ${root}`);
@@ -4988,7 +4988,7 @@ describe("validateMonoAgentFolder — tools guardrails & channel cross-checks", 
     [["Agent"], [], false], [["*"], [], true], [["*"], ["AgentManage"], false],
     [["*"], ["Agent"], false],
   ])("reports persistence only when both tools are effective: %j/%j", async (allowedTools, disallowedTools, enabled) => {
-    const configPath = await writeToolsConfig({ allowedTools, disallowedTools }, { subagents: { enabled: true } });
+    const configPath = await writeToolsConfig({ allowedTools, disallowedTools }, { subagents: { enabled: true, definitions: { version: 2, profiles: [] } } });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
     const details = sectionById(report, "tools").details.join("\n");
     expect(details.includes("Persistent subagents:")).toBe(enabled);
@@ -4996,7 +4996,7 @@ describe("validateMonoAgentFolder — tools guardrails & channel cross-checks", 
   });
 
   it("reports an explicit AskParent deny as an operator choice", async () => {
-    const configPath = await writeToolsConfig({ allowedTools: ["Agent", "AgentManage"], disallowedTools: ["AskParent"] }, { subagents: { enabled: true } });
+    const configPath = await writeToolsConfig({ allowedTools: ["Agent", "AgentManage"], disallowedTools: ["AskParent"] }, { subagents: { enabled: true, definitions: { version: 2, profiles: [] } } });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
     expect(sectionById(report, "tools").details.join("\n")).toContain("AskParent dialogue disabled by global tool policy (operator choice)");
     expect(sectionById(report, "tools").status).not.toBe("error");
@@ -5004,7 +5004,8 @@ describe("validateMonoAgentFolder — tools guardrails & channel cross-checks", 
 
   it("validates allowed subagent model routes", async () => {
     const configPath = await writeToolsConfig({ allowedTools: ["Read", "Agent"] }, {
-      subagents: { enabled: true, models: [{ name: "helper-model", model: "openai-codex:gpt-6.1-terra" }] },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] },
+        models: [{ name: "helper-model", harness: "native", model: "openai-codex:gpt-6.1-terra" }] },
     });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
     expect(sectionById(report, "tools").details.join("\n")).toContain('Subagent model "helper-model" openai-codex:gpt-6.1-terra runs on');
@@ -5012,22 +5013,38 @@ describe("validateMonoAgentFolder — tools guardrails & channel cross-checks", 
 
   it("rejects unresolved allowed subagent models", async () => {
     const configPath = await writeToolsConfig({ allowedTools: ["Read", "Agent"] }, {
-      subagents: { enabled: true, models: [{ name: "bad-model", model: "openai-codex:nonexistent-subagent-model" }] },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] },
+        models: [{ name: "bad-model", harness: "native", model: "openai-codex:nonexistent-subagent-model" }] },
     });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
     expect(sectionById(report, "tools").status).toBe("error");
     expect(sectionById(report, "tools").details.join("\n")).toContain("subagents.models[0] (bad-model)");
   });
 
+  it("checks external routes granted via all, including unrestricted access and unpriced models", async () => {
+    const configPath = await writeToolsConfig({ allowedTools: ["Read", "Agent"] }, {
+      subagents: { enabled: true, models: [{ name: "remote", harness: "antigravity-cli", model: "fictional-exact-model" }],
+        antigravity: { command: join(dir, "missing-cli") }, definitions: { version: 2, profiles: [
+          { name: "reviewer", description: "Review", prompt: "Check the example.", models: "all", access: "unrestricted" },
+        ] } },
+    });
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
+    const details = sectionById(report, "tools").details.join("\n");
+    expect(details).toContain("reviewer (unrestricted)");
+    expect(details).toContain("subagents.antigravity.command not found");
+    expect(details).toContain("UNSAFE");
+    expect(details).toContain("cost shows as unknown");
+  });
+
   it("rejects a model alias colliding with a profile before readiness", async () => {
     const configPath = await writeToolsConfig({ allowedTools: ["Read", "Agent"] }, {
-      subagents: { enabled: true, models: [{ name: "helper", model: "openai-codex:gpt-6.1-terra" }],
-        definitions: [{ name: "helper", description: "d", prompt: "p" }],
+      subagents: { enabled: true, models: [{ name: "helper", harness: "native", model: "openai-codex:gpt-6.1-terra" }],
+        definitions: { version: 2, profiles: [{ name: "helper", description: "d", prompt: "p" }] },
       },
     });
     const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false });
     expect(report.ok).toBe(false);
-    expect(JSON.stringify(report)).toContain("collides with a subagent name");
+    expect(JSON.stringify(report)).toContain("collides with a helper or model alias");
   });
 
   it("says subagents are off under allow-all, without holding readiness", async () => {

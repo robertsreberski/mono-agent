@@ -95,7 +95,7 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
   const edit = (edits: readonly SettingsV2Edit[]) => review({ kind: "edit", basic: [], edits });
   const save = async (plan: SettingsV2Preview) => {
     if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
-    return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
+    return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true }, { subagents: true });
   };
   return { service, review, edit, save, bytes, cwd, configPath, dotenvPath, config, env, loadPeers, loadProofKey, readCredentialPending, readDurableEnvironment, retain: () => { retained = [join(cwd, "retained")]; } };
 }
@@ -1387,7 +1387,7 @@ it.each(["telegram", "webhook", "openai-api"] as const)("keeps a legacy v0.30.0 
   expect(onAccepted).not.toHaveBeenCalled();
   expect(f.loadProofKey).not.toHaveBeenCalled();
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
-  await expect(f.save(legacy)).resolves.toMatchObject({ kind: "saved" });
+  await expect(f.service.v2.save({ version: 2, process, receipt: legacy.receipt, confirmed: true })).resolves.toMatchObject({ kind: "saved" });
   expect(hasCredentialFence(f.configPath)).toBe(true);
 });
 

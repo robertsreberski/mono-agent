@@ -525,6 +525,30 @@ it("forwards folder negotiation at both hops and binds it to compound restore sc
   }
 });
 
+it.each([false, true])("discovery_reconnect_rejects_late_reply (failure=%s)", async (failure) => {
+  const root = await temporaryRoot(); roots.push(root);
+  let agent = discovered();
+  let settle!: () => void;
+  const service = await WebService.create({ stateDir: join(root, "state"), discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [agent],
+    fetchImpl: async (url) => {
+      if (!String(url).endsWith("/antigravity-models")) {
+        return Response.json({ schema: 1, ...processIdentity, capabilities: { agentSettingsV2: { version: 2, groups: ["delegation", "tools"] } } });
+      }
+      await new Promise<void>((resolve) => { settle = resolve; });
+      if (failure) throw new Error("stale listing");
+      return Response.json({ process: processIdentity, version: 2, status: "ok", checkedAt: processIdentity.startedAt, models: [{ id: "sample" }] });
+    } });
+  try {
+    await service.refreshAgents();
+    const pending = service.antigravityModelsV2("agent-one", { version: 2, process: processIdentity });
+    await vi.waitFor(() => expect(settle).toBeTypeOf("function"));
+    agent = { ...agent, baseUrl: "http://127.0.0.1:4891/gui" };
+    await service.refreshAgents();
+    settle();
+    await expect(pending).rejects.toMatchObject({ code: "agent_settings_conflict" });
+  } finally { settle?.(); await service.stop(); }
+});
+
 it("advertises Helpers apart from the groups older consoles read and fingerprints it", async () => {
   const root = await temporaryRoot(); roots.push(root);
   const claim = { version: 2, groups: ["delegation", "tools", "helpers"] };
