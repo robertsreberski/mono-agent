@@ -41,9 +41,9 @@
   tooltip and accessible description say so; a blocked, unsupported, off or
   disconnected push setting leaves the bell plain, and the bell still only
   opens the Inbox.
-- Add short, redacted input and output previews to successful Antigravity
-  tool calls in web activity and background job cards when the CLI supplies
-  them. These excerpts can contain workspace content.
+- Show only tool inputs on native and Antigravity background job steps.
+  Keep short, redacted results and edit excerpts in the web transcript
+  when available. These excerpts can contain workspace content.
 - Fix stopping an Antigravity CLI subagent during a tool call. A confirmed
   cancellation can now close the session without a final tool update. Check
   for partial changes before repeating work.

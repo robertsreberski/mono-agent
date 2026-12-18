@@ -617,11 +617,13 @@ get no preview. These are untrusted excerpts, not proof of effects or a
 complete transcript. They can include workspace content. The host limits
 input to 256 bytes, output to 512 bytes and all previews to 64 KiB per turn.
 
-The console can retain previews with the original call or background job
-card. They do not enter the parent model's tool result, job output, wake or
-handoff. The agent keeps a small in-memory cache for web job updates, not a
-second copy on disk. A preview that never reached the console may be lost
-after eviction or an agent restart. Upgrade agent and console together.
+The console can retain input and result previews with the original transcript
+call. Background job steps show input only, for both native and Antigravity
+children. Antigravity previews do not enter the parent model's tool result,
+job output, wake or handoff. The agent keeps a small in-memory cache for web
+job updates, not a second copy on disk. A preview that never reached the
+console may be lost after eviction or an agent restart. Upgrade the agent
+and console together.
 
 **Continuity.** The owner-only ACP binding pins the instance incarnation,
 working folder identity, settings fingerprint, profile, executable and remote

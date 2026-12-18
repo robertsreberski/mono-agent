@@ -88,7 +88,8 @@ export function reportDetachedProgress(event: ChildEvent, report?: (event: Runti
     const completed = { type: "tool_completed" as const, id: event.id, failed: event.isError === true,
       ...(preview?.stepName ? { stepName: preview.stepName } : {}),
       ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
-    if (preview) attachOperatorToolPreview(completed, preview);
+    // Detached cards show input only. Output and diff excerpts stay on the transcript event.
+    if (!completed.failed && preview?.argsSummary) attachOperatorToolPreview(completed, { argsSummary: preview.argsSummary });
     report(completed);
   }
 }

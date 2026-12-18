@@ -12,16 +12,14 @@ export const SUBAGENT_STEP_NAMES = ["Read", "Grep", "Edit", "Bash", "WebFetch", 
 export type SubagentStepName = typeof SUBAGENT_STEP_NAMES[number];
 
 /** A bounded operator step; merge completion by id. */
-// The web transcript uses toolCallId/args/result for
-// id/argsSummary/resultPreview. A neutral running step
-// can acquire its name, input and output together on success. A diff excerpt is
-// plain text (- removed / + added), not a patch. Never parse it as authority.
+// Running steps can acquire a name and input on completion. New job steps
+// carry input only; tool results and diff excerpts stay on transcript calls.
 export interface SubagentStep {
   readonly id: string;
   readonly toolName: string;
   /** Redacted, at most 256 UTF-8 bytes. */
   readonly argsSummary?: string;
-  /** Web preview only, at most 512 UTF-8 bytes. Never a durable job field. */
+  /** Older web cards only, at most 512 UTF-8 bytes. Never a durable job field. */
   readonly resultPreview?: string;
   readonly workdir?: string;
   readonly status: "running" | "complete" | "failed";

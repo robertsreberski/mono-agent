@@ -843,9 +843,10 @@ not execution proof or a routing grant. `operatorDelegationArguments`,
 never rewrite the parent model's tool inputs or receipt with these functions.
 
 `SubagentStep` is the bounded job card DTO. Join by `id` and use the latest
-`toolName`, `status`, optional `executionMs`, `argsSummary` (256 UTF-8 bytes),
-`resultPreview` (512 bytes) and `workdir` when present. Chat uses `toolCallId`,
-`args` and `result` for the same evidence. `SUBAGENT_STEP_NAMES` supplies
+`toolName`, `status`, optional `executionMs`, `argsSummary` (256 UTF-8 bytes)
+and `workdir` when present. Job steps show input only. Readers still accept
+`resultPreview` (512 bytes) on older web cards. Chat uses `toolCallId`,
+`args` and `result` for transcript calls. `SUBAGENT_STEP_NAMES` supplies
 Read, Grep, Edit, Bash, WebFetch and neutral Activity. Other and legacy labels
 remain readable. Diff excerpts are plain text, never executable patches.
 The enclosing chat `attribution` or job `route` carries requested model and

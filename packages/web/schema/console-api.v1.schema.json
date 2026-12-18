@@ -12868,7 +12868,7 @@
         },
         "resultPreview": {
           "type": "string",
-          "description": "Web preview only, at most 512 UTF-8 bytes. Never a durable job field."
+          "description": "Older web cards only, at most 512 UTF-8 bytes. Never a durable job field."
         },
         "workdir": {
           "type": "string"

@@ -618,7 +618,9 @@ describe("Antigravity CLI subagents through the real host", () => {
     const job = await delivered(f.service, launched.details.jobId);
     if (job.kind !== "internal") throw new Error("Expected a detached subagent.");
     expect(job.subagentProgress?.recent.map((call) => call.toolName)).toEqual(names);
-    expect(job.subagentProgress?.recent.at(-1)).toMatchObject({ argsSummary: "map.md", resultPreview: "- north\n+ west" });
+    expect(web.at(-1)).toMatchObject({ arguments: "map.md", content: "- north\n+ west" });
+    expect(job.subagentProgress?.recent.at(-1)).toMatchObject({ argsSummary: "map.md" });
+    expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toMatch(/resultPreview|north|west/u);
     expect(JSON.stringify([result, launched, f.wake.mock.calls, await f.store.get(launched.details.jobId)])).not.toMatch(/map\.md|north|west|mcp__fiction/u);
   });
 
@@ -702,7 +704,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect([...inputs, ...outputs].reduce((total, bytes) => total + bytes, 0)).toBeLessThanOrEqual(64 * 1024);
   }, 30_000);
 
-  it("projects correlated ACP previews only to the operator, not the parent, durable job, answer or wake", async () => {
+  it("keeps correlated ACP results on the transcript and only inputs on the web job card", async () => {
     const scenario = { promptSteps: [
       { id: "a", kind: "read", pending: true, start: { rawInput: { AbsolutePath: "docs/orbit.md", prompt: "never-prompt" } } },
       { id: "b", kind: "execute", pending: true, start: { rawInput: { CommandLine: "echo sunrise", headers: { private: "never-header" } } } },
@@ -721,11 +723,12 @@ describe("Antigravity CLI subagents through the real host", () => {
     const id = started.details.jobId;
     const job = await delivered(f.service, id);
     expect(job).toMatchObject({ state: "succeeded", subagentProgress: { toolCalls: 3, failedCalls: 0, recent: [
-      { toolName: "Read", status: "complete", argsSummary: "docs/orbit.md", resultPreview: "orbit report" },
-      { toolName: "Bash", status: "complete", argsSummary: "echo sunrise", resultPreview: "sunrise" },
+      { toolName: "Read", status: "complete", argsSummary: "docs/orbit.md" },
+      { toolName: "Bash", status: "complete", argsSummary: "echo sunrise" },
       { toolName: "Read", status: "complete", argsSummary: "docs/constellation.md" },
     ] } });
-    expect(JSON.stringify(f.surfaceUpdate.mock.calls)).toContain("orbit report");
+    expect(JSON.stringify(f.surfaceUpdate.mock.calls)).toContain("docs/orbit.md");
+    expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toMatch(/resultPreview|orbit report/u);
     expect(JSON.stringify(job)).not.toMatch(/never-|secret-path|private-tool/u);
     const resumed = await manage.execute("b2", { id: "preview-1", message: "Continue." });
     expect(resumed.details.subagent.status).toBe("ok");
@@ -740,7 +743,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     // The operator projection is intentionally not a valid durable v1 job.
     if (job.kind !== "internal" || !job.subagentProgress) throw new Error("missing progress");
     const projected = job.subagentProgress;
-    expect(projected.recent[2]).not.toHaveProperty("resultPreview");
+    for (const step of projected.recent) expect(step).not.toHaveProperty("resultPreview");
     await expect(f.store.mutate((records) => { records.get(id)!.subagentProgress = projected; })).rejects.toThrow();
   });
 
@@ -1616,6 +1619,27 @@ describe("one explicit role through native Pi and official ACP", () => {
     };
     return { ...f, build, native, ordinary, runtimeForModel, messages, faux, ...f.tools(build()) };
   }
+  it("projects the same input-only Read step for native and Antigravity web jobs", async () => {
+    const f = await mixed();
+    const output = "Fictional tool result";
+    await writeFile(resolve(f.work, "notes.txt"), output);
+    f.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("Read", { file_path: "notes.txt" }, { id: "read-sample" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Done.")]),
+    ]);
+    await f.scenario({ steps: [{ id: "read", kind: "read", start: { rawInput: { path: "notes.txt" } }, finish: { rawOutput: output } }] });
+    for (const model of ["local", "external"]) {
+      const started = await f.agent.execute(model, { id: model, name: role.name, model, prompt: "Check the note.", persist: true, background: true });
+      const job = await delivered(f.service, started.details.jobId);
+      if (job.kind !== "internal") throw new Error("Expected a detached subagent.");
+      expect(job.state).toBe("succeeded");
+      expect(job.subagentProgress?.recent).toEqual([
+        { id: expect.any(String), toolName: "Read", status: "complete", argsSummary: expect.stringMatching(/(?:^|\/)notes\.txt$/u), executionMs: expect.any(Number) },
+      ]);
+      expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toContain(output);
+    }
+  }, 30_000);
+
   it.each(["local", "external"].flatMap((model) => [false, true].map((background) => ({ model, background }))))(
     "preflight_refusal_preserves_route_and_turn $model background=$background", async ({ model, background }) => {
       const f = await mixed(); const id = "refusal";

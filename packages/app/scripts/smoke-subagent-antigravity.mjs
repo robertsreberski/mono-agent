@@ -221,11 +221,11 @@ try {
     assert.equal(completed.arguments, "orbit.md");
     assert.equal(completed.content, "sunrise");
     assert.equal(job.subagentProgress.recent[0].argsSummary, "orbit.md");
-    assert.equal(job.subagentProgress.recent[0].resultPreview, "sunrise");
+    assert.doesNotMatch(JSON.stringify(job.subagentProgress.recent), /resultPreview|sunrise/u);
     assert.doesNotMatch(JSON.stringify([activity, oneShot, first, second, bg]), /orbit\.md|sunrise|private-fixture/u);
     assert.doesNotMatch(JSON.stringify([stream, job]), /private-fixture/u);
     assert.equal(oneShot.details.subagent.toolCalls, 2);
-    evidence.operatorPreviews = { foreground: true, detached: true, absentFromParent: true, largeResultMiB: 9 };
+    evidence.operatorPreviews = { foreground: true, detachedInputOnly: true, absentFromParent: true, largeResultMiB: 9 };
     const expected = (1000 * 1.5 + 300 * 7.5 + 400 * 0.075) / 1_000_000;
     assert.equal(await received(), 4, "discovery must not prompt");
     assert.equal(evidence.persistent.instanceUsage.input, 2000);

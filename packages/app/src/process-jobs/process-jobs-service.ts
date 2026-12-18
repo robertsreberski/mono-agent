@@ -455,30 +455,31 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
 
   // Never write these into a job, its artifacts, or a wake projection. This
   // small cache is for the owning web card and same-process reconciliation.
-  private readonly webTools = new Map<string, { conversationId: string; runId: string;
-    calls: Map<string, NonNullable<ReturnType<typeof operatorToolPreview>>> }>();
+  private readonly webTools = new Map<string, { conversationId: string; runId: string; inputs: Map<string, string> }>();
 
   private rememberToolPreview(jobId: string, event: SubagentProgressEvent): void {
     if (event.type !== "tool_completed" || event.failed) return;
-    const preview = operatorToolPreview(event);
+    const input = operatorToolPreview(event)?.argsSummary;
     const origin = this.recordSnapshot.get(jobId)?.origin;
-    if (!preview || origin?.channel !== "web") return;
+    if (!input || origin?.channel !== "web") return;
     let entry = this.webTools.get(jobId);
     if (!entry) {
       if (this.webTools.size >= 32) this.webTools.delete(this.webTools.keys().next().value!);
-      entry = { conversationId: origin.conversationId, runId: origin.runId, calls: new Map() };
+      entry = { conversationId: origin.conversationId, runId: origin.runId, inputs: new Map() };
       this.webTools.set(jobId, entry);
     }
-    if (entry.calls.size >= 50) entry.calls.delete(entry.calls.keys().next().value!);
-    const { stepName: _label, ...text } = preview;
-    entry.calls.set(event.id, text);
+    if (entry.inputs.size >= 50) entry.inputs.delete(entry.inputs.keys().next().value!);
+    entry.inputs.set(event.id, input);
   }
 
   private withToolPreviews(job: ProcessJobProjection): ProcessJobProjection {
     if (job.kind !== "internal" || job.origin.channel !== "web" || !job.subagentProgress || !SUBAGENT_CAPABILITIES[job.subagentProgress.runner ?? "native"].operatorPreviews) return job;
     const entry = this.webTools.get(job.jobId);
     if (!entry || entry.conversationId !== job.origin.conversationId || entry.runId !== job.origin.runId) return job;
-    const recent = job.subagentProgress.recent.map((call) => call.status === "complete" ? { ...call, ...entry.calls.get(call.id) } : call);
+    const recent = job.subagentProgress.recent.map((call) => {
+      const argsSummary = entry.inputs.get(call.id);
+      return call.status === "complete" && argsSummary ? { ...call, argsSummary } : call;
+    });
     return { ...job, subagentProgress: { ...job.subagentProgress, recent } };
   }
 

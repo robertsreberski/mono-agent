@@ -1,6 +1,8 @@
 import { grant, nativeHost, parent as parentModel, pin } from "./fixtures.js";
 import { describe, expect, it, vi } from "vitest";
 import { homedir } from "node:os";
+import { reportDetachedProgress } from "../../tools/delegation/activity.js";
+import { attachOperatorToolPreview, operatorToolPreview } from "../../tools/delegation/operator-preview.js";
 
 const {
   createAgentTool: makeAgent,
@@ -498,6 +500,18 @@ describe("Agent tool activity forwarding", () => {
     const tool = createAgentTool(subagentOptions({ run: runImpl, ...options }), { onEvent: (e: any) => events.push(e) });
     return { events, done: tool.execute("call-1", params) };
   }
+
+  it.each([false, true])("keeps transcript results off detached completion events (failed: %s)", (isError) => {
+    const event = { type: "subagent_activity", phase: "completed", id: "call:edit", name: "helper▸Edit", isError,
+      subagent: { id: "call", name: "helper", callIndex: 1 } } as const;
+    const preview = { stepName: "Edit", argsSummary: "map.md", resultPreview: "- north\n+ west" } as const;
+    attachOperatorToolPreview(event, preview);
+    const report = vi.fn();
+    reportDetachedProgress(event, report);
+    expect(report).toHaveBeenCalledWith({ type: "tool_completed", id: event.id, failed: isError, stepName: "Edit" });
+    expect(operatorToolPreview(report.mock.calls[0]![0])).toEqual(isError ? undefined : { argsSummary: "map.md" });
+    expect(operatorToolPreview(event)).toEqual(preview);
+  });
 
   it("brackets the subagent with its own lifecycle events", async () => {
     const { events, done } = capture(okRun("answer"), { name: "researcher", prompt: "x", description: "find the thing" }, { pinChoice: async () => pin });
