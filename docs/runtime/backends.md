@@ -56,7 +56,10 @@ codex is no longer a runtime backend; use openai-codex:gpt-5.6-terra
 The quoted value is bounded and rendered on one line, so an over-long or
 newline-bearing value cannot flood the output or forge a second diagnostic line.
 
-`openai-codex` is a different auth store from the removed `codex` bridge, so applying that replacement is a deliberate choice, not a rename. Every model-carrying field is checked the same way: `runtime.model`, each `runtime.fallbacks[].model`, each `subagents.definitions[].model`, an `agent-host` `memory.llm.model`, and per-trigger `model` overrides.
+`openai-codex` is a different auth store from the removed `codex` bridge, so applying that replacement is a deliberate choice, not a rename.
+The same checks apply to `runtime.model`, `runtime.fallbacks[].model`, native
+`subagents.models[].model`, an `agent-host` `memory.llm.model`, and per-trigger
+`model` overrides.
 
 Note that `openai-codex` and `opencode-go` are **Pi provider ids**, not survivals of the removed bridges. Routes naming them are ordinary Pi routes and keep working.
 

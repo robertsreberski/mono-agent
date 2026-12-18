@@ -4,6 +4,12 @@ The persistent browser console for mono-agent. It discovers every running local
 agent, keeps multiple independent conversations in owner-private SQLite state,
 and serves the assistant-ui PWA from one always-on process.
 
+The Subagents editor requires `X-Mono-Agent-Settings-Subagents: 2` and a
+positive Delegation response. Model listings are process- and connection-bound,
+not approvals. Subagent transcript and job steps share native tool labels;
+successful CLI calls may attach short, redacted excerpts to the original call
+at completion. See [the operator guide](../../docs/observability/web-console.md#subagents).
+
 ## Category
 
 <!-- package-metadata:start -->

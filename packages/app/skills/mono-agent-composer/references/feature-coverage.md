@@ -166,23 +166,15 @@ fingerprints in existing run artifacts. Use the framework script
 changes; see [measurement](https://docs.mono-agent.dev/runtime/prompt-cache-measurement/).
 
 
-A saved `@choices` role can use all named Approved models with
-`modelChoices: "@all"`, or keep an exact list. All-mode requires an explicit
-`defaultModel` and accepts up to 32 names. With `"@agent-default"` only in
-all-mode, new starts without a named model follow `runtime.model`; the marker
-is not an alias and still works with zero named approvals. It does not follow
-parent overrides or provider fallbacks. All-mode includes present and future
-Antigravity approvals, so disclose what Google can receive during Review. Omit
-`shareWithAntigravity` in all-mode; exact lists with Antigravity still require
-it. Existing instances do not gain new grants after a config edit.
-
-For built-in `Agent` helpers, `subagents.models` offers call-time model choices as
-reference strings or `{name?, model}` objects. Explicit aliases are unique
-lowercase kebab-case names (1–40 characters), distinct from profile names and
-`general-purpose`; unnamed choices use the canonical reference. Model and effort
-resolve independently as call-time override, profile pin, parent effective value,
-then base/runtime default. `effort` works on every call; `model` is offered only
-with a non-empty allow-list. Only `tools` requires an authored `systemPrompt`.
+Use `subagents.definitions: { "version": 2, "profiles": [] }` and named
+`subagents.models` rows with a native or Antigravity CLI harness. Profiles
+select aliases or `models: "all"` (including future shared approvals). Explain
+that approving Antigravity can send tasks, instructions and files to Google.
+The default follows the parent's current model unless set to a selected alias.
+Start read-only; `edit`, `auto` and `unrestricted` need explicit review. Never
+change CLI permissions to make a task pass. Inline helpers use shared native
+approvals only. Use `mono-agent config migrate --dry-run` for older configs.
+Only `tools` requires an authored `systemPrompt`.
 
 
 Persistent in-process helpers use `Agent({persist: true, id?})` followed by

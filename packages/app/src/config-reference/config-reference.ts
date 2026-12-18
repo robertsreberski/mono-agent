@@ -1684,18 +1684,7 @@ function exampleFor(id: string): SettingsJsonValue {
       { model: "openai-codex:gpt-5.6-sol" },
       { model: "anthropic:claude-sonnet-4-6", effort: "high" },
     ],
-    subagents: {
-      enabled: true,
-      maxConcurrent: 5,
-      instances: { enabled: true, maxPerConversation: 8, idleTtlMs: 86_400_000, maxTurns: 60 },
-      models: [{ name: "fable", harness: "native", model: "anthropic:claude-fable-5-1" }],
-      definitions: { version: 2, profiles: [{
-        name: "researcher",
-        description: "Reads code and docs to answer a factual question about the codebase. Read-only.",
-        prompt: "You are a codebase researcher. Answer with file:line citations. Never modify files.",
-        models: ["fable"], native: { allowedTools: ["Read", "Glob", "Grep"] },
-      }] },
-    },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] } },
     "runtime.retry.primaryAttempts": 3,
     "runtime.retry.backoffMs": 2_000,
     "runtime.retry.maxBackoffMs": 30_000,
@@ -1916,9 +1905,7 @@ function descriptionFor(id: string): string {
     return "Canonical ordered fallback routes. Omitted per-route effort means that provider's default.";
   }
   if (id === "subagents") {
-    return "The Agent tool uses definitions: { version: 2, profiles: [...] }. Each profile requires one prompt or promptPath. "
-      + "Use a list of approved aliases or all (shared models only). The default follows the parent's current model unless set to a selected alias. "
-      + "Access defaults to read-only. Approving Antigravity CLI sends tasks and instructions to Google. Use mono-agent config migrate for older files.";
+    return "Use config migrate for older profiles.";
   }
   if (id === "runtime.retry.primaryAttempts") {
     return "Total attempts on runtime.model including the first, before the chain advances. Retries fire only for transient provider failures (overloaded, rate-limited, timeout, network, 5xx); context overflow and bad credentials advance immediately. Set 1 to disable.";

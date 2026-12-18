@@ -95,48 +95,20 @@ doesn't offer these settings can't read or change them: its Undo or managed
 restore of a change that touches them is refused, and no console path writes
 or restores `processJobs.unsafeAllowUnprotectedState`.
 
-A role with [explicit choices](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
-(`model: "@choices"`) uses the exact aliases it lists, or all current and
-future named Approved models with `modelChoices: "@all"`. Review discloses the
-ongoing authorization even when today's aliases would not change. An all-model
-role can use the first Antigravity model you approve, without a profile edit;
-Review discloses the Google data boundary and rechecks instruction file trust.
-An exact list still requires explicit sharing consent to add a CLI alias. A
-plain native profile does not gain any external access.
+A [subagent profile](../runtime/tools-and-guards.md#one-role-with-explicit-model-choices)
+selects approved aliases explicitly or uses `models: "all"`. All-mode includes
+future shared models, including the first Antigravity approval. Approval can
+send the task, instructions and workspace content to Google. Review checks the
+effective grant, including a changed target at unchanged access, activation,
+new tool access and unrestricted external use. The CLI's own saved policy and
+the host's sandbox still apply. Listing models does not authorize them.
 
-Older consoles cannot edit or activate hidden all-model roles or undo their
-configuration changes. Offline managed recovery affecting these roles remains
-owner-terminal only. Review native permissions as well as the external mode.
-On the same source, another model can see the full retained transcript and tool
-context. On a source change, the new session gets only the new task, the
-explicit handoff and the role instructions, not the earlier transcript.
-Antigravity runs with its own permissions and can access eligible working-folder
-contents. Disabling telemetry does not stop Google from processing the work.
-
-Routing a saved profile through Antigravity CLI (including `@antigravity-cli`), or
-widening its Antigravity mode (read only, then accept edits, then auto, then
-skip permissions), is its own Review effect: Google's agent works with its own
-tools and your Antigravity permission rules in its working folder and
-receives the profile's instructions and tasks under your Google account.
-Choosing skip permissions is a separate, high-risk Review effect. Changing a
-profile's Antigravity models or its default, or the approved
-Antigravity models in Approved models is reviewed as a model change. A fixed
-selection or role default cannot be stranded. Removing a non-default choice
-from an all-model role is a reviewed change; it never retargets a live child. Opening a saved Antigravity choice or
-switching the model picker to **Antigravity** automatically lists models
-when needed. A listing can also be refreshed manually. The agent opens and
-closes a telemetry-disabled ACP session without a prompt. The picker can
-retry transient failures while open. Results are untrusted suggestions, not
-approved until you add a model and save. The `agy` executable and
-the folders its children may work in (`subagents.antigravity`) are never
-editable from the console, and no Undo or managed restore from any console
-changes them. Antigravity CLI profiles are their own capability: a console
-reads, offers and edits them only when it sends
-`X-Mono-Agent-Settings-Antigravity: 2` and the agent's Delegation settings
-confirm it, so a console offers the route only to an agent that runs it. A
-console without it (including one with the Subagents (Helpers) settings from
-before this) sees such profiles as unreadable and cannot add, edit or undo
-them; a managed restore that changes them is left to the owner.
+The console negotiates `X-Mono-Agent-Settings-Subagents: 2` separately from
+Helpers. Require `subagents: 2` in the Delegation response before editing.
+Without it, grants stay opaque. Save, Undo and managed restore must match the
+reviewed scope. The shared deny floor and CLI host policy remain file-only.
+A pre-upgrade backup is not a Settings Undo candidate. Follow the
+[manual upgrade and rollback procedure](../config/index.md#upgrading-subagents).
 
 For the edit and recovery workflow, see [Reviewing delegation, tools, and
 sandbox settings](/observability/web-console/#reviewing-delegation-tools-and-sandbox-settings).

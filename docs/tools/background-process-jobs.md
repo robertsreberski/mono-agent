@@ -753,7 +753,7 @@ paths, does not mutate the live controller, and never creates a missing store.
 
 ### Detached persistent children
 
-Antigravity CLI turns (including a CLI selection in an `@choices` role, see
+Antigravity CLI turns (including a CLI selection in a mixed profile, see
 [Antigravity CLI profiles](../runtime/tools-and-guards.md#antigravity-cli-profiles))
 use this same lane: the job owns the `agy` process group, so stop and restart
 reap it, its progress shows bounded operation kinds, and its job

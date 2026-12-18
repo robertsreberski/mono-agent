@@ -662,7 +662,7 @@ In `mono-agent.config.json`:
 3. Replace every `codex:`, `claude:`, `claude-code:`, `codex-cli:`, `acp:`,
    `vercel:<provider>:<model>` and nested `opencode:<provider>:<model>` reference
    — in `runtime.model`, every `runtime.fallbacks[].model`, every
-   `subagents.definitions[].model`, an `agent-host` `memory.llm.model`, and every
+   native `subagents.models[].model`, an `agent-host` `memory.llm.model`, and every
    per-trigger `model` override. The `vercel:`/`opencode:` wrappers unwrap to the
    inner pair; the rest do not — `codex:gpt-5.6-terra` becomes
    `openai-codex:gpt-5.6-terra`, which is a different auth store, so that

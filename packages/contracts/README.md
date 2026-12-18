@@ -397,6 +397,7 @@ AgentSurfaceMessageBudget
 AgentToolEnvironment
 AgentUpkeepAccounting
 AntigravityChoiceShape
+AntigravityEffort
 AntigravityListedModel
 BoundedHttpResponseWriter
 BufferedMessageStream
@@ -549,8 +550,16 @@ ResilientMessageStream
 ResilientMessageStreamLogger
 RunningChannel
 RunningProcessJobChannel
-SUBAGENT_AGENT_DEFAULT
+SUBAGENT_ACCESS_LEVELS
+SUBAGENT_CAPABILITIES
+SUBAGENT_EFFORT_LEVELS
 SUBAGENT_HARD_DENY
+SUBAGENT_HARNESSES
+SUBAGENT_MODEL_ALIAS
+SUBAGENT_MODEL_LIMIT
+SUBAGENT_NATIVE_TOOLS
+SUBAGENT_RESERVED_ALIASES
+SUBAGENT_STEP_NAMES
 SecretSafeLogSink
 SessionToolHistoryEventMetadata
 SessionToolHistoryTerminalState
@@ -559,11 +568,20 @@ SettingsJsonBackup
 SettingsJsonBackupRead
 SettingsJsonError
 SettingsJsonValue
+SubagentAccess
 SubagentChoiceAdmission
 SubagentChoicePin
-SubagentChoicePolicy
-SubagentChoiceRoute
+SubagentDefault
+SubagentEffort
+SubagentGrant
+SubagentHarness
+SubagentModel
+SubagentNativeGrant
 SubagentRoleTurn
+SubagentRoute
+SubagentSelection
+SubagentStep
+SubagentStepName
 USAGE_HISTORY_RETENTION_DAYS
 UsageHistoryRange
 agentAttachmentKindFromMimeType
@@ -590,6 +608,7 @@ decodeAgentAttachmentText
 deriveUpkeepAccounting
 describePeerQuestionForm
 encodeJsonEnvValue
+externalAccess
 fieldSpecMappings
 findDuplicateJsonKeyPaths
 formatLiveInputActivityLine
@@ -679,24 +698,24 @@ readSettingsJsonBackup
 readString
 redactedSecret
 registerNativeNotifyRequest
-resolveSubagentChoice
+resolveSubagentRoute
 restoreGuardedSettingsJson
 sameProviderUsageResetPeriod
 sanitizeInboundHttpHeaders
 sanitizeReplyPartDeliveryOutcomes
 sanitizeRestartProposalReason
+selectionForRoute
 serializeAgentStreamFrame
 setToolActivityPathRoots
 splitTextByCodePoints
 splitTextForChat
-subagentChoiceInputForRoute
-subagentChoiceLabel
 suppressesNotification
 syncDirectory
 toolNameLeaf
 unsupportedReplyPartDeliveryOutcomes
 usageHistoryBucket
 withSettingsJsonLock
+writeGuardedSettingsJson
 writeSettingsJson
 ```
 
@@ -747,14 +766,42 @@ usageHistoryBucket
 **`@mono-agent/contracts/subagent-presentation`**
 
 ```text
-SUBAGENT_AGENT_DEFAULT
+ANTIGRAVITY_EFFORT_ORDER
+ANTIGRAVITY_MODEL_ID
+AntigravityEffort
+SUBAGENT_ACCESS_LEVELS
+SUBAGENT_CAPABILITIES
+SUBAGENT_EFFORT_LEVELS
+SUBAGENT_HARNESSES
+SUBAGENT_MODEL_ALIAS
+SUBAGENT_MODEL_LIMIT
+SUBAGENT_NATIVE_TOOLS
+SUBAGENT_RESERVED_ALIASES
+SUBAGENT_STEP_NAMES
+SubagentAccess
+SubagentChoiceAdmission
+SubagentChoicePin
+SubagentDefault
+SubagentEffort
+SubagentGrant
+SubagentHarness
+SubagentModel
+SubagentNativeGrant
 SubagentRoleTurn
+SubagentRoute
+SubagentStep
+SubagentStepName
+antigravityChoiceEfforts
+antigravityDisplayModel
+antigravityModelVariant
+antigravityVariantId
+externalAccess
+groupAntigravityModels
 isDelegationTool
 isSubagentRoleTurn
 operatorDelegationArguments
 operatorDelegationText
 operatorDelegationValue
-subagentChoiceLabel
 ```
 
 **`@mono-agent/contracts/upkeep-accounting`**
@@ -794,6 +841,16 @@ and host use. `SubagentRoleTurn` is optional admission evidence for one turn,
 not execution proof or a routing grant. `operatorDelegationArguments`,
 `operatorDelegationValue` and `operatorDelegationText` filter observer copies;
 never rewrite the parent model's tool inputs or receipt with these functions.
+
+`SubagentStep` is the bounded job card DTO. Join by `id` and use the latest
+`toolName`, `status`, optional `executionMs`, `argsSummary` (256 UTF-8 bytes),
+`resultPreview` (512 bytes) and `workdir` when present. Chat uses `toolCallId`,
+`args` and `result` for the same evidence. `SUBAGENT_STEP_NAMES` supplies
+Read, Grep, Edit, Bash, WebFetch and neutral Activity. Other and legacy labels
+remain readable. Diff excerpts are plain text, never executable patches.
+The enclosing chat `attribution` or job `route` carries requested model and
+effort separately from executed evidence. `costUsd: null` can carry a
+`knownCostUsd` minimum; absent usage is not a measured zero.
 
 The browser-safe `@mono-agent/contracts/compaction-progress` entrypoint exposes
 `parseCompactionProgress()` for content-free stage updates, operation ID

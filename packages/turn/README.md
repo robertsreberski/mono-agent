@@ -939,8 +939,7 @@ ContinuityUpkeepResult
 LazyMcpActivation
 LazyMcpBinding
 aggregateBilling
-antigravityToolPreview
-attachAntigravityToolPreview
+attachOperatorToolPreview
 completeContinuityUpkeep
 createLazyMcpBinding
 createMonoRuntime
@@ -952,7 +951,9 @@ monoRuntimeSupportsLiveInput
 monoRuntimeSupportsMcpApps
 monoRuntimeSupportsSessionResume
 nativePiModelIdentity
+nativeSubagentResult
 observeMonoToolRosterDuring
+operatorToolPreview
 prepareContinuityUpkeep
 ```
 
@@ -1069,6 +1070,7 @@ ProcessJobStartRequest
 ProcessJobStartResult
 ProcessJobsController
 ProviderDefinition
+RuntimeChildAccess
 RuntimeCompactionPolicy
 RuntimeDispatchProgress
 RuntimeDurableCompactionCheckpoint
@@ -1110,8 +1112,16 @@ RuntimeSessionTurnReconciliationRequest
 RuntimeSessionTurnReconciliationResult
 RuntimeSubagentActivityEvent
 RuntimeSubagentActivityPhase
+RuntimeSubagentDefinition
+RuntimeSubagentExecution
 RuntimeSubagentIdentity
+RuntimeSubagentOutcome
+RuntimeSubagentProgressEvent
 RuntimeSubagentRouteAttribution
+RuntimeSubagentRun
+RuntimeSubagentRunRequest
+RuntimeSubagentRunResult
+RuntimeSubagentsOptions
 RuntimeToolLifecycleEvent
 RuntimeToolLifecyclePersistence
 RuntimeToolLifecycleSink
@@ -1436,11 +1446,13 @@ generation. Diagnostics contain metadata only, never guidance bodies.
 The Pi runtime does not read another tool's filesystem settings, hooks, plugins,
 or project documents. Subagents are the kernel's own in-process delegation
 surface (the `Agent` tool), configured by the host rather than discovered from a
-provider's on-disk profiles. Hosts can offer `subagents.models` as
-`{name, model, key}[]` to allow call-time `Agent.model` choices. `Agent.effort`
-works for configured, authored, and general-purpose helpers; only `tools`
-requires an authored `systemPrompt`. For model and effort independently, call-time
-values override profile pins, then inherit the parent's effective turn values.
+provider's on-disk profiles. The host passes resolved v2 grants.
+`Agent.model` names only an approved alias. A profile follows the parent's
+current model by default. `AgentManage` retains its committed route until an
+admitted switch. A change of harness requires a fresh, explicit handoff.
+`resolveSubagentRoute` checks the retained and current grants. Dispatch uses a
+typed run request, with delivery, continuity and metering reported separately.
+Native-only AskParent, steering and wrap-up do not apply to Antigravity.
 Pinned or overridden routes appear in the result header and `details.subagent.requested`;
 `details.subagent.executed` records the successful child route when available.
 Synchronous delegation completion events also carry measured non-zero token usage
@@ -1452,7 +1464,7 @@ retain the child’s selected profile and use `sessionId`, `sessionsRoot`, and
 `sessionKeepAlive` for true durable resume. Both tools share caps and deny child
 recursion. Each child turn has a four-hour default budget, overridden by the
 profile timeout or, if absent, the global subagent timeout. Parent cancellation
-or the detached job's remaining runtime and settlement reserve can cut it short. A persistent child's host injects `askParentController.submit(question)`
+or the detached job's remaining runtime and settlement reserve can cut it short. A persistent native child's host injects `askParentController.submit(question)`
 to publish a bounded question durably before `AskParent` returns `terminate: true`.
 The enclosing result carries `subagentQuestion`, surfaced by Agent/AgentManage as
 successful `awaiting_reply` with structured question/options. AgentManage replies

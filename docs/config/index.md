@@ -116,6 +116,50 @@ On `start`, each channel prints its initial state: `running`, `waiting_for_confi
 The **secret placement** section is advisory and non-fatal for adapter credentials. Prefer `apiKeyEnv`-style references for core credentials; adapter warnings name the package-owned variable for secrets such as (`telegram.botToken`, `slack.botToken`/`slack.appToken`, `openaiApi.apiKey`, the A2A plugin bearer tokens). The secret value is never printed, and the warning never blocks `start`. The same warnings are also emitted by `mono-agent config`. Core fields show `[json]` or `[default]`; adapter fields may still show `[env]`.
 :::
 
+## Upgrading subagents
+
+A config with `subagents` now needs `definitions: { "version": 2, "profiles": [] }`
+even if delegation is disabled. See [profiles and access levels](../runtime/tools-and-guards.md#subagents-agent).
+Old native and Antigravity instances close on upgrade. Save any needed results
+first. Migration converts config only; it does not drain jobs or move sessions.
+
+1. From the service working directory, use the verified **target** CLI and the
+   absolute config path. `--check` reports whether conversion is needed;
+   `--dry-run` also summarizes aliases and profiles. Both are read-only.
+   Add `--json` for a versioned result. A refusal names the field to repair;
+   never bypass it by mixing the two config formats. For an old `@agent-default`,
+   choose an approved default or remove the default to follow the current parent.
+2. In a maintenance window, stop new work, drain children and confirm parent
+   notifications. Stop the service using its **current controller**. Stop other
+   writers. Back up the stopped state, config, controller and service definitions
+   together. Verify the supported controller handoff if changing installations;
+   stop here if ownership is uncertain.
+3. Run the target migration with `--yes` only after review. It checks the source
+   under the Settings lock and saves the original bytes in a private archive
+   separate from Undo. Interactive confirmation is also available. If durability
+   is unconfirmed, check the file and archive before taking further action.
+4. Validate and start with the target CLI. Pass the same `--env-file` to the
+   controller, validation and start commands when configured. Confirm the
+   running installation, fresh startup snapshot and health.
+
+```bash
+"$TARGET" config migrate --config "$CONFIG" --dry-run
+# Drain jobs and confirm wakes first.
+"$CURRENT" stop --config "$CONFIG"
+# Back up the stopped installation and verify the controller handoff.
+"$TARGET" config migrate --config "$CONFIG" --yes
+"$TARGET" validate --config "$CONFIG"
+"$TARGET" start --config "$CONFIG"
+```
+
+**Rollback:** do not run the old updater against migrated config. Stop the
+candidate and restore the old config bytes and matching controller and service
+definitions before restarting the incumbent. Use only a matched, quiescent
+state backup or fresh roots. Never resurrect jobs or reuse retired sessions.
+If Doctor reports a fenced upgrade, keep the original job store and registry.
+Verify owner release, command cleanup and parent wake before retrying; missing
+state does not prove a job ended. There is no force reset.
+
 ## Related pages
 
 - [Blueprint](/config/blueprint/) — a broad annotated `mono-agent.config.json` example.

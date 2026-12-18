@@ -5,9 +5,18 @@
 - Let Antigravity CLI helpers handle larger edits and longer output streams.
   If a safety limit stops a task, the error now names the resource and limit.
   Check for partial changes before retrying.
-- Let all-model subagent profiles explicitly use the agent’s configured default
-  model on new starts that don’t name an approved model. Named overrides still
-  work, and an unavailable default does not fall back to another model.
+- **Upgrade required:** replace the old subagent config with named model
+  approvals and version 2 profiles. Even a disabled `subagents` block needs
+  conversion. Run `mono-agent config migrate --dry-run` with the target CLI.
+  Drain jobs, stop and back up the agent, migrate with `--yes`, then validate
+  and start. Native and Antigravity instances close on upgrade; start new
+  ones. Do not retry the old updater against migrated config. See the
+  [upgrade and rollback steps](docs/config/index.md#upgrading-subagents).
+- Let profiles select exact aliases or all shared approvals, including future
+  additions. Default to the parent's current model or a selected alias.
+  New profiles start read-only. Review changes in Settings before saving:
+  approving Antigravity can share instructions, tasks and files with Google.
+  Switch harnesses only with a fresh, explicit handoff between settled turns.
 - Let Antigravity CLI helpers use an allowed workspace even when it contains
   `.mono-agent/`. Native folder checks and sandbox protections still apply.
   Review accessible files before sharing with Google: selecting a folder
@@ -22,10 +31,6 @@
   conversation. Rows the console cannot tie to a message open at the latest
   message and say so. The Inbox now opens on **Unread**, listed first, with
   **All** second. Web state moves to schema 53.
-- Let subagent profiles use all current and future named Approved models,
-  including Antigravity, or keep an exact subset. Each profile still picks its
-  default model and effort. Review discloses sharing with Google; existing
-  instances gain no new choices.
 - Highlight the Dashboard's Inbox bell in the accent colour while push
   notifications are on for this device, with or without unread items. Its
   tooltip and accessible description say so; a blocked, unsupported, off or
@@ -66,46 +71,12 @@
   While the step runs, the console shows it only if it is a plain phrase from
   a fixed vocabulary and repeats no word typed, chosen, waited for or in an
   address's path or query in that response; otherwise the action's verb. It is never sent to the browser.
-- Give one saved subagent role an explicit list of native and Antigravity
-  CLI models (`"model": "@choices"`), with its own default model, effort and
-  sharing consent. `AgentManage` can switch sources between settled turns
-  with a short, explicit handoff. Each switch starts fresh, even on return,
-  keeping the same id, working folder, turn limit and cumulative usage.
-  A failure never switches sources. In **Settings → Subagents**, tick the
-  models a profile may use in one list, then set its default and effort.
-  Selecting an Antigravity model and saving through Review authorizes Google
-  to handle the work. Native and Antigravity permissions stay separate.
-  Job cards and transcript entries show the model once, with effort bars
-  when the scale is known. The console hides transfer details. An unavailable
-  instructions file blocks only its role. Interrupted preparation does not
-  spend a turn or replace the previous session. Back up configuration and
-  state before opting in: older versions cannot read these roles or their
-  retained records.
-- Run a saved subagent profile in the official Antigravity CLI (`agy`)
-  instead of the built-in runtime. Existing profiles configured with
-  `"model": "@antigravity-cli"` keep their settings. The same
-  `Agent` and `AgentManage` tools start it in the foreground or background,
-  once or as a persistent subagent that continues its exact Antigravity
-  conversation. Its Antigravity mode (auto by default, accept edits, read
-  only, or skip permissions as an explicit high-risk choice) is set only by
-  you. Approve Antigravity models once in the same **Approved models** list as
-  native ones. The picker lists models automatically when you choose
-  **Antigravity** or open a saved Antigravity choice. It reuses recent
-  results and retries transient failures without changing approved models.
-  Each model appears once even if it supports several efforts. The agent can pick an
-  approved model and, separately, a supported effort per call, and a
-  persistent subagent can switch them between turns in the same conversation. It runs with a minimal environment inside this agent's
-  sandbox, in project folders you allow and never in the agent's own state,
-  and blocked tools it can't honor refuse the profile. Runs and model listings
-  use stable `agy` 1.5.32 or newer with server telemetry disabled. Each launch
-  requires ACP v1, per-turn usage, resume and close. Tasks require a
-  confirmed session, model and mode, AI credit overages off, and saved CLI
-  rules covering all required denies, including read-only restrictions.
-  Background runs appear in the existing job cards
-  labeled **Antigravity**, and their reported tokens and estimated spend,
-  priced from the selected exact model when known, count in the
-  usual totals. Install and sign
-  in to `agy` yourself.
+- Run approved Antigravity CLI models with the same foreground and background
+  tools as native helpers. Install stable `agy` 1.5.32 or newer and sign in
+  separately. Calls use the agent's sandbox and require matching saved CLI
+  permissions. Chat and job steps show bounded previews, model, effort and
+  estimated cost when available. Missing usage is not treated as free.
+  Antigravity does not support steering or asking the parent questions.
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.

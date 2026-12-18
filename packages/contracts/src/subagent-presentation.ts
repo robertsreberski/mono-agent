@@ -11,10 +11,11 @@ export {
 export const SUBAGENT_STEP_NAMES = ["Read", "Grep", "Edit", "Bash", "WebFetch", "Activity"] as const;
 export type SubagentStepName = typeof SUBAGENT_STEP_NAMES[number];
 
-/** A bounded operator step. The web transcript uses toolCallId/args/result for
- * id/argsSummary/resultPreview. Merge completion by id: a neutral running step
- * can acquire its name, input and output together on success. A diff excerpt is
- * plain text (- removed / + added), not a patch. Never parse it as authority. */
+/** A bounded operator step; merge completion by id. */
+// The web transcript uses toolCallId/args/result for
+// id/argsSummary/resultPreview. A neutral running step
+// can acquire its name, input and output together on success. A diff excerpt is
+// plain text (- removed / + added), not a patch. Never parse it as authority.
 export interface SubagentStep {
   readonly id: string;
   readonly toolName: string;

@@ -7419,7 +7419,7 @@
       "additionalProperties": false,
       "description": "What an `agents.changed` says about itself.\n\nA pin is a one-field write the writing tab already applied from the PATCH response, so it names the agent and the new state rather than telling every console to re-read the bootstrap, its skills and its cron. Discovery-driven invalidations carry nothing: an agent that appeared, went away, or advertises something different can have changed anything at all."
     },
-    "Extract<SettingsRecovery,structure-1344545-2419-2445-1344545-2393-2446-1344545-2280-2446-1344545-2244-2447-1344545-0-3677>": {
+    "Extract<SettingsRecovery,structure-1344545-2419-2445-1344545-2393-2446-1344545-2280-2446-1344545-2244-2447-1344545-0-3719>": {
       "type": "object",
       "properties": {
         "status": {
@@ -7458,7 +7458,7 @@
       ],
       "additionalProperties": false
     },
-    "Extract<SettingsRecovery,structure-1344545-2644-2670-1344545-2618-2671-1344545-2486-2671-1344545-2447-2672-1344545-0-3677>": {
+    "Extract<SettingsRecovery,structure-1344545-2644-2670-1344545-2618-2671-1344545-2486-2671-1344545-2447-2672-1344545-0-3719>": {
       "type": "object",
       "properties": {
         "status": {
@@ -8797,43 +8797,7 @@
         "recent": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "toolName": {
-                "type": "string"
-              },
-              "argsSummary": {
-                "type": "string"
-              },
-              "resultPreview": {
-                "type": "string",
-                "description": "Web operator projection only, never persisted in a v1 process job."
-              },
-              "workdir": {
-                "type": "string",
-                "description": "Redacted explicit command directory; older progress records omit it."
-              },
-              "status": {
-                "type": "string",
-                "enum": [
-                  "running",
-                  "complete",
-                  "failed"
-                ]
-              },
-              "executionMs": {
-                "type": "number"
-              }
-            },
-            "required": [
-              "id",
-              "toolName",
-              "status"
-            ],
-            "additionalProperties": false
+            "$ref": "#/definitions/SubagentStep"
           }
         },
         "answerHead": {
@@ -10018,7 +9982,7 @@
           "additionalProperties": false
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2419-2445-1344545-2393-2446-1344545-2280-2446-1344545-2244-2447-1344545-0-3677%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2419-2445-1344545-2393-2446-1344545-2280-2446-1344545-2244-2447-1344545-0-3719%3E"
         }
       ]
     },
@@ -10089,6 +10053,7 @@
           "type": "string",
           "enum": [
             "not-found",
+            "not-signed-in",
             "failed",
             "timeout",
             "invalid-output",
@@ -10125,7 +10090,7 @@
         "version"
       ],
       "additionalProperties": false,
-      "description": "What `agy models` listed, as untrusted display data: discovery is never an approval, and nothing is saved until the operator adds a model and saves."
+      "description": "What non-prompting ACP discovery listed, as untrusted display data: discovery is never an approval, and nothing is saved until the operator adds a model and saves."
     },
     "SettingsV2AntigravityModelsInput": {
       "$ref": "#/definitions/SettingsV2Envelope",
@@ -11244,7 +11209,7 @@
       "type": "string",
       "enum": [
         "subagents.enabled",
-        "subagents.definitions",
+        "subagents.profiles",
         "subagents.models",
         "subagents.maxConcurrent",
         "subagents.maxPerTurn",
@@ -11360,11 +11325,6 @@
         "webhook.endpoints",
         "cron.dir",
         "webhook.dir",
-        "subagents.definitions.defaults.model",
-        "subagents.definitions.defaults.effort",
-        "subagents.definitions.defaults.allowedTools",
-        "subagents.definitions.defaults.disallowedTools",
-        "subagents.definitions.defaults.mcpServers",
         "processJobs.enabled",
         "processJobs.maxActivePerConversation",
         "processJobs.maxConcurrent"
@@ -12222,7 +12182,7 @@
           ]
         },
         {
-          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2644-2670-1344545-2618-2671-1344545-2486-2671-1344545-2447-2672-1344545-0-3677%3E"
+          "$ref": "#/definitions/Extract%3CSettingsRecovery%2Cstructure-1344545-2644-2670-1344545-2618-2671-1344545-2486-2671-1344545-2447-2672-1344545-0-3719%3E"
         }
       ]
     },
@@ -12580,20 +12540,10 @@
           "$ref": "#/definitions/SettingsV2BackgroundProjection",
           "description": "Present only on the Helpers group."
         },
-        "antigravity": {
-          "type": "boolean",
-          "const": true,
-          "description": "Delegation only, for a caller that negotiated it: this agent runs saved profiles in Antigravity CLI."
-        },
-        "subagentAllModels": {
-          "type": "boolean",
-          "const": true,
-          "description": "Delegation only, for a caller that negotiated dynamic role model choices."
-        },
-        "subagentAgentDefault": {
-          "type": "boolean",
-          "const": true,
-          "description": "Delegation only, after negotiation: all-model profiles can follow the agent’s configured default model."
+        "subagents": {
+          "type": "number",
+          "const": 2,
+          "description": "Positive grammar echo on Delegation only. Absent means read-only, irrespective of discovery availability."
         }
       },
       "required": [
@@ -12902,6 +12852,46 @@
       ],
       "additionalProperties": false,
       "description": "Presentation only. Produced by host admission for a single delegation, never reconstructed from a label or a model-authored tool parameter."
+    },
+    "SubagentStep": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        },
+        "argsSummary": {
+          "type": "string",
+          "description": "Redacted, at most 256 UTF-8 bytes."
+        },
+        "resultPreview": {
+          "type": "string",
+          "description": "Web preview only, at most 512 UTF-8 bytes. Never a durable job field."
+        },
+        "workdir": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "complete",
+            "failed"
+          ]
+        },
+        "executionMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "toolName",
+        "status"
+      ],
+      "additionalProperties": false,
+      "description": "A bounded operator step; merge completion by id."
     },
     "WebActiveThreads": {
       "type": "object",
