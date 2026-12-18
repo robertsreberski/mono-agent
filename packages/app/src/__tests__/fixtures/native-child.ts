@@ -7,7 +7,7 @@ export const nativeGrant: SubagentGrant = {
   default: { origin: "parent" }, access: "read-only", models: [],
   native: { allowedTools: ["Read"], disallowedTools: SUBAGENT_HARD_DENY, mcpServers: [] },
 };
-export const selected = resolveSubagentRoute(nativeGrant, { parent: { model: parent, context1M: false } });
+const selected = resolveSubagentRoute(nativeGrant, { parent: { model: parent, context1M: false } });
 export function nativeSpec(name: string, id?: string): InstanceSpec {
   return { name, ...(id ? { id } : {}), systemPrompt: "Review", claim: { choice: { pin, selected } },
     definition: { name, description: "Review", systemPrompt: "Review", grant: nativeGrant } };

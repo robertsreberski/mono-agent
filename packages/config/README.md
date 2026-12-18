@@ -486,10 +486,7 @@ Every symbol exported by each public code entrypoint is listed below.
 ```text
 ALLOW_ALL_TOOLS
 ANTIGRAVITY_CAPABLE_TOOLS
-ANTIGRAVITY_EFFORT_LEVELS
-ANTIGRAVITY_MODES
 AntigravityEffort
-AntigravityMode
 ArtifactRetentionConfig
 CORE_CONFIG_FIELD_IDS
 ConfigViewField

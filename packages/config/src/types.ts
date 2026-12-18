@@ -179,8 +179,6 @@ export type MonoAgentSubagentConfig = {
   | { readonly promptPath: string; readonly prompt?: never }
 );
 
-export type AntigravityMode = "read-only" | "accept-edits" | "auto" | "skip-permissions";
-
 /**
  * Whether the agent may author a specialized subagent at call time instead of
  * picking a pre-declared profile, and the ceiling for the runtime-owned

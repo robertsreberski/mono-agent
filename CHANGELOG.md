@@ -14,6 +14,10 @@
   and start. Native and Antigravity instances close on upgrade; start new
   ones. Do not retry the old updater against migrated config. See the
   [upgrade and rollback steps](docs/config/index.md#upgrading-subagents).
+- **Breaking:** Remove `ANTIGRAVITY_MODES`, `AntigravityMode` and
+  `ANTIGRAVITY_EFFORT_LEVELS` from `@mono-agent/config`. Use
+  `SUBAGENT_ACCESS_LEVELS` and `SubagentAccess` for profile access, and
+  `ANTIGRAVITY_EFFORT_ORDER` from `@mono-agent/contracts` for CLI effort.
 - Refuse a foreground delegation before launch if the parent cannot fit
   another result receipt. Keep reported Antigravity token counts when a
   missing or inconsistent total prevents pricing.

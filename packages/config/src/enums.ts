@@ -1,15 +1,9 @@
-import { ANTIGRAVITY_EFFORT_ORDER, SUBAGENT_EFFORT_LEVELS } from "@mono-agent/contracts";
+import { SUBAGENT_EFFORT_LEVELS } from "@mono-agent/contracts";
 
 export const EFFORT_LEVELS = SUBAGENT_EFFORT_LEVELS;
 
-/** Internal ACP operating modes, not authored profile fields. */
-export const ANTIGRAVITY_MODES = ["read-only", "accept-edits", "auto", "skip-permissions"] as const;
-
 /** Tools whose blocks the `read-only` deny rules honor: writes, commands and web access. */
 export const ANTIGRAVITY_READ_ONLY_HONORED_TOOLS = ["Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;
-
-/** Recognized CLI efforts. The selected ACP model must also offer the level. */
-export const ANTIGRAVITY_EFFORT_LEVELS = ANTIGRAVITY_EFFORT_ORDER;
 
 /** Tools Antigravity can exercise itself; a block on any of them cannot be honored by its loop. */
 export const ANTIGRAVITY_CAPABLE_TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "Bash", "Exec", "WebFetch", "WebSearch"] as const;
