@@ -22,7 +22,6 @@ const { openProcessJobStore } = await import("../dist/process-jobs/process-jobs-
 const { PROCESS_JOBS_DEFAULTS } = await import("../dist/process-jobs/process-jobs-config.js");
 const { createAgentTool } = await import("../../turn/dist/tools/delegation/agent-tool.js");
 const { createAgentManageTool } = await import("../../turn/dist/tools/delegation/agent-manage-tool.js");
-const { generateEngineTurnResponse } = await import("../../turn/dist/execution/pi/run.js");
 const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import("../../turn/node_modules/@earendil-works/pi-ai/dist/index.js");
 
 const STEER_TEXT = "steered mid-turn: prefer the smaller diff";
@@ -36,7 +35,7 @@ async function until(check, label = "bounded local proof deadline") {
   }
 }
 const root = await mkdtemp(resolve(process.cwd(), "node_modules/.subagent-steer-smoke-"));
-const owner = createMonoRuntime();
+const owner = createMonoRuntime({ workspace: root });
 const origin = { conversationId: "web:steer-smoke", baseConversationId: "web:steer-smoke", bucket: null, replyToConversationId: "web:steer-smoke", normalizedReplyTarget: "web:steer-smoke", runId: "parent", historyBoundary: "parent", channel: "web" };
 let service;
 let releaseStep;
@@ -65,18 +64,23 @@ try {
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: resolve(root, "IDENTITY.md") },
     tools: { allowedTools: ["Agent", "AgentManage"] },
-    subagents: { enabled: true, instances: { root: registryRoot } },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: registryRoot } },
   } });
   const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
   const models = createModels(); models.setProvider(faux.provider);
   let childLiveInput = "absent";
-  const runtime = { recoverSession: owner.recoverSession.bind(owner), run: async (prompt, options) => {
-    childLiveInput = options.liveInput === undefined ? "absent" : "supplied";
-    return generateEngineTurnResponse(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "controlled-faux-key" });
-  } };
-  const subagents = buildSubagentsOptions(config, { runtime, baseModel: config.runtime.model }, { conversationId: origin.conversationId, runId: "parent", instances }).subagents;
+  const runtimeForModel = () => ({ ...owner, prepareNativeDispatch: async (prompt, options) => {
+    const lease = await owner.prepareNativeDispatch(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models,
+      resolvePiApiKey: async () => "controlled-faux-key" });
+    return { ...lease, run: (session) => {
+      childLiveInput = options.liveInput === undefined ? "absent" : "supplied";
+      return lease.run(session);
+    } };
+  } });
+  const subagents = buildSubagentsOptions(config, { runtime: owner, runtimeForModel, baseModel: config.runtime.model },
+    { conversationId: origin.conversationId, runId: "parent", instances }).subagents;
   subagents.backgroundSubagentController = service.internalController(origin, 0);
-  const context = { cwd: root, model: config.runtime.model };
+  const context = { cwd: root, model: config.runtime.model, recoveryAccess: { workspace: root, permitsChildFolder: (folder) => folder === root } };
   const agent = createAgentTool(subagents, context); const send = createAgentManageTool(subagents, context);
 
   const midTurn = deferred(); const resumeTurn = deferred(); releaseStep = resumeTurn.resolve;

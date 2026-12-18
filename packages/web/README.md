@@ -4,6 +4,12 @@ The persistent browser console for mono-agent. It discovers every running local
 agent, keeps multiple independent conversations in owner-private SQLite state,
 and serves the assistant-ui PWA from one always-on process.
 
+The Subagents editor requires `X-Mono-Agent-Settings-Subagents: 2` and a
+positive Delegation response. Model listings are process- and connection-bound,
+not approvals. Subagent transcript and job steps share native tool labels;
+successful CLI calls may attach short, redacted excerpts to the original call
+at completion. See [the operator guide](../../docs/observability/web-console.md#subagents).
+
 ## Category
 
 <!-- package-metadata:start -->
@@ -159,6 +165,24 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   presentation detail in an adjacent optional marker in the same message,
   outside the strict v1 job envelope. Older readers ignore the marker and
   may drop it on rewrite.
+- Render a subagent the same way whichever harness ran it. Transcript and
+  background job cards use one step card (`components/subagent-step.tsx`):
+  Read, Grep, Edit, Bash, WebFetch and neutral Activity steps, an Edit's
+  change as plain `- before` / `+ after` diff lines (a native Edit's old and
+  new text, or a transcript call's canonical `diffExcerpt`, each line read by
+  its own mark; an output is never read as a diff), and shared text
+  previews only when present. One plain-text formatter serves every
+  harness: a step's primary argument (path, pattern, command or URL) as
+  text with other arguments as `key: value` lines, and string outputs and
+  the report as written; an expanded command reads exactly as given. A
+  payload the server cut short keeps its notice and Load full output. The same profile, model and effort badge (the
+  model's resolved name with its effort scale, from the transcript's
+  catalog or verified Antigravity metadata), tool count and cost appear on
+  every card, with no provider named. Job steps render from the shared
+  step fields only, input only, with no harness branch. A route
+  that was only requested is marked as not a confirmed run. A measured zero
+  cost is shown, a known part of an unknown total reads as a minimum
+  (`$0.04+`), an unknown total says so, and no amount shows no figure.
 - Keep an opt-in, console-wide estimate of active console time per local day,
   agent, project and conversation in owner-private state, readable offline by
   `mono-agent web time`; see [console time tracking](#console-time-tracking-opt-in).
@@ -245,6 +269,39 @@ credentials. Local users/processes and sufficiently network-enabled model tools
 can reach it. After restart, dotenv credentials also remain inherited by
 Exec/Bash tools; credential entry does not prevent deliberate tool-driven
 credential access or exfiltration. There is no new authentication layer.
+
+### Settings → Subagents
+
+**Settings → Agent → Subagents** edits delegation limits, background setup,
+profiles and the approved-models inventory in the same draft and Review as
+Capabilities. It negotiates the one v2 subagent grammar
+(`X-Mono-Agent-Settings-Subagents: 2`) on every Settings v2 request; an agent
+that does not echo `subagents: 2` on Delegation is shown read-only.
+
+- **Approved models** is one ordered inventory. Every row is an alias, the
+  model it runs and its provider, named the same way for every model;
+  Antigravity is one more provider tab in the model picker,
+  where its non-prompting listing status (including not signed in, with the
+  terminal sign-in instruction) and exact-ID entry live; with no native
+  provider the picker opens on it. Approving an Antigravity model, by adding
+  it or by pointing an existing alias at it, is the consent that profiles
+  using it send tasks and instructions to Google. A model a profile lists or
+  defaults to can't be removed; a new alias can be renamed until saved, and
+  profiles follow it. A saved alias, even one removed in the draft, and any
+  name a profile still refers to can't be given to another model.
+- **A profile sheet** has Who it is, Instructions, Models ("Allow all approved
+  models" or a checklist; default "Parent’s current model" or an allowed
+  alias; effort limited to what the default model supports), Access (one
+  level: Read-only, Edit, Auto or Unrestricted, marked high risk), Advanced
+  native tool overrides (closed by default; lists only narrow the level) and
+  Limits. New profiles allow all approved models, follow the parent's model
+  and are read-only.
+- Every edit is one action of the pure `subagentsReducer`
+  (`webapp/src/components/agent-settings/subagent-draft.ts`): nothing widens a
+  profile unless the action is that widening, an emptied list stays empty
+  rather than becoming "all", and a default or effort is never switched
+  silently. A draft the agent would refuse stays visible, with each problem
+  named at its field.
 
 ### Usage analytics screen
 
@@ -3372,7 +3429,7 @@ Decisions the system makes:
 
 Covered: directory and agent switcher; New conversations; Providers (rows,
 compact actions, sign-in flow, add provider); Subagents (summary, profiles,
-setup, shared settings, model choices, profile sheet); Capabilities (tree,
+setup, approved models, profile sheet); Capabilities (tree,
 field grid, lists, tokens, fallback routes, credentials, draft bar, recovery,
 Review); Restart & status; About; Appearance; Chrome extension; Data & cache;
 Notifications; the discard, clear-cache and undo dialogs. States drawn and
@@ -3395,8 +3452,10 @@ Exceptions, on purpose:
   charts, tables). Embedded in Settings they take the type steps, buttons,
   selects and dialogs; chart axis labels stay at 11px. Updates keeps 44px
   actions on any window up to 900px wide.
-- The model picker's popover belongs to chat and is unchanged; only its
-  trigger is drawn as a Settings field.
+- The model picker's popover belongs to chat; only its trigger is drawn as
+  a Settings field. In Settings → Subagents it also offers the agent's
+  Antigravity models as one more provider tab, with that tab's listing status
+  and exact-ID entry inside it.
 
 For labelled evidence frames at 1440px (fine pointer) and 390px (coarse
 pointer), light and dark, plus the narrow unsaved states at 320px and the

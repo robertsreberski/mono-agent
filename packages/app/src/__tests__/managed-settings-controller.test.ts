@@ -64,18 +64,23 @@ vi.mock("../service/managed-runtime/background-runtime.js", async (original) => 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true }))); });
 
-async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false, listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string }, cronJobs: false | "schedule" | "prompt" | "endpoint" | "endpoint-prompt" | "folder" | "jobs" = false, roleModels: boolean | "agent-default" = false) {
+async function setup(expanded = false, linkedBindings = false, webProviders = false, triggerFolder?: "cron" | "webhook", prepareOnly = false,
+  listener?: { readonly host: string; readonly withBearer: boolean; readonly proposedHost?: string },
+  cronJobs: false | "schedule" | "prompt" | "endpoint" | "endpoint-prompt" | "folder" | "jobs" = false, roleModels: boolean | "retarget" = false) {
   const home = trustedTestScratch(".settings-recovery-"); roots.push(home); state.home = home;
   const path = join(home, "mono-agent.config.json");
   let original = expanded ? ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" }, "sandbox": { "mode": "off" } }\n'
     : ' { "agent": { "name": "Harbor" }, "runtime": { "model": "openai-codex:gpt-6.1-terra" }, "context": { "identityPath": "IDENTITY.md" } }\n';
+  const linkedProfile = (tool: string) => ({ definitions: { version: 2, profiles: [
+    { name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", access: "auto", native: { allowedTools: [tool], mcpServers: ["harbor"] } },
+  ] } });
   if (linkedBindings) {
     await writeFile(join(home, "mcp.json"), '{"mcpServers":{"harbor":{"command":"fictional-driver"}}}', { mode: 0o600 });
     await writeFile(join(home, "prompt.md"), "Fictional helper prompt.", { mode: 0o600 });
     await symlink("mcp.json", join(home, "mcp-link.json"));
     await symlink("prompt.md", join(home, "prompt-link.md"));
     original = `${JSON.stringify({ ...JSON.parse(original), tools: { mcpConfigPath: "mcp-link.json", allowedTools: ["Read", "Agent"] },
-      subagents: { enabled: true, definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Bash"], mcpServers: ["harbor"] }] } })}\n`;
+      subagents: { enabled: true, ...linkedProfile("Bash") } })}\n`;
   }
   if (webProviders) original = `${JSON.stringify({ ...JSON.parse(original), tools: { web: { search: { backend: ["parallel", "ollama"] } } }, providers: {
     grove: { type: "openai_compat", baseUrl: "http://127.0.0.1:8080/v1" }, piNative: { cacheRetention: "short" },
@@ -93,10 +98,11 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
     await writeFile(join(home, "cron", "harbor.md"), "---\nexpression: '0 7 * * 1-5'\npreflight: [\"node\", \"check.js\"]\n---\nFictional Harbor prompt.", { mode: 0o600 });
     await writeFile(join(home, "grove", "atlas.md"), "---\nexpression: '0 9 * * 1-5'\n---\nFictional Atlas prompt.", { mode: 0o600 });
   } else if (cronJobs && cronJobs !== "jobs") original = `${JSON.stringify({ ...JSON.parse(original), cron: { jobs: [job] } })}\n`;
-  const role = { name: "reviewer", description: "Check the example", prompt: "Check the fictional example.", model: "@choices", defaultModel: roleModels === "agent-default" ? "@agent-default" : "local" };
-  const approvedNative = { name: "local", model: "openai-codex:gpt-6.1-terra" };
-  if (roleModels) original = `${JSON.stringify({ ...JSON.parse(original), subagents: { models: [approvedNative, { name: "outside", model: "@antigravity-cli", antigravityModel: "example-model" }],
-    definitions: [{ ...role, modelChoices: "@all" }] } })}\n`;
+  const role = { name: "reviewer", description: "Check the example", prompt: "Check the fictional example.", models: "all", default: "local" };
+  const approvedNative = { name: "local", harness: "native", model: "openai-codex:gpt-6.1-terra" };
+  const outside = { name: "outside", harness: "antigravity-cli", model: "example-model" };
+  if (roleModels) original = `${JSON.stringify({ ...JSON.parse(original), subagents: { models: [approvedNative, outside],
+    definitions: { version: 2, profiles: [role] } } })}\n`;
   await writeFile(path, original);
   await writeFile(join(home, "IDENTITY.md"), "# Identity\nA fictional fixture.\n");
   if (triggerFolder !== undefined) {
@@ -148,10 +154,15 @@ async function setup(expanded = false, linkedBindings = false, webProviders = fa
   expect(await controller.prepareSave(sourceId, id, { version: expanded ? 2 : 1, process, confirmed: true, receipt: "a".repeat(64), revision: "b".repeat(64), expiresAt: new Date(clock + 60_000).toISOString() })).toEqual({ available: true });
   if (!prepareOnly) await withManagedSettingsLifecycle(target, async (held) => {
     await managedSettingsOperationWriter.checkpoint(held, id, { phase: "saving" });
-    await writeSettingsJson({ path, patch: roleModels === "agent-default" ? { runtime: { model: "openai-codex:gpt-6.1-sol" } } : roleModels ? { subagents: { models: [approvedNative] } } : cronJobs === "jobs" ? { processJobs: { enabled: true, maxActivePerConversation: 8 } } : cronJobs === "folder" ? { cron: { dir: "grove" } } : cronJobs === "endpoint" ? { webhook: { endpoints: [endpoint, { name: "atlas-relay", path: "/hooks/atlas" }] } }
+    await writeSettingsJson({ path, patch: roleModels === "retarget"
+      ? { subagents: { models: [{ ...approvedNative, model: "openai-codex:gpt-6.1-sol" }, outside] } }
+      : roleModels ? { subagents: { models: [approvedNative] } } : cronJobs === "jobs" ? { processJobs: { enabled: true, maxActivePerConversation: 8 } }
+        : cronJobs === "folder" ? { cron: { dir: "grove" } } : cronJobs === "endpoint" ? { webhook: { endpoints: [endpoint, { name: "atlas-relay", path: "/hooks/atlas" }] } }
       : cronJobs === "endpoint-prompt" ? { webhook: { endpoints: [{ ...endpoint, prompt: "Fictional Grove relay." }] } } : cronJobs ? { cron: { jobs: [cronJobs === "schedule" ? { ...job, expression: "30 6 * * 1-5" } : { ...job, prompt: "Fictional Grove brief." }] } } : listener !== undefined ? { openaiApi: { enabled: false, ...(listener.proposedHost === undefined ? {} : { host: listener.proposedHost }) } } : webProviders ? { tools: { web: { search: { backend: ["ollama", "parallel"] } } }, providers: {
       grove: { baseUrl: "http://127.0.0.1:8081/v1" }, piNative: { cacheRetention: "long" },
-    } } : linkedBindings ? { subagents: { definitions: [{ name: "reviewer", description: "Fictional helper", promptPath: "prompt-link.md", allowedTools: ["Read"], mcpServers: ["harbor"] }] } } : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } }, guarded: { expectedVersion: (await readSettingsJson(path)).version,
+    } } : linkedBindings ? { subagents: linkedProfile("Read") }
+      : expanded ? { sandbox: { mode: "native", network: { mode: "none" } } } : { agent: { name: "Fixture startup failure" } },
+    guarded: { expectedVersion: (await readSettingsJson(path)).version,
       validate: async () => undefined, commit: { signal: new AbortController().signal,
         beforeBackup: ({ version, backupDigest }) => managedSettingsOperationWriter.checkpoint(held, id, { phase: "save_intent", intent: { configDigest: version, backupDigest, changeCount: 1 } }),
         onPublished: () => undefined,
@@ -440,11 +451,16 @@ it("requires a versioned recovery receipt and binds the true effects of restorin
 it.each([false, true])("restores unchanged linked MCP and prompt bindings, reviewing helper widening (owner=%s)", async (owner) => {
   const f = await setup(true, true);
   f.observe(undefined);
-  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id);
+  const review = owner ? (await f.controller.previewOwnerRestore(f.path))?.review : await f.controller.previewRestoreV2!(f.sourceId, f.id, ["delegation"], true);
   expect(review).toMatchObject({ status: "ready", version: 2, effects: [{ code: "delegation-expanded" }] });
   if (review?.status !== "ready") throw new Error("Expected a reviewed restore.");
+  if (!owner) {
+    expect(await f.controller.restoreV2!(f.sourceId, f.id, "hidden", review.receipt, undefined, ["delegation"]))
+      .toEqual({ status: "unavailable", reason: "owner_restore_only" });
+    expect(await readFile(f.path, "utf8")).not.toBe(f.original);
+  }
   const outcome = owner ? await f.controller.restoreForOwner(f.sourceId, f.id, "linked-restore", review.receipt)
-    : await f.controller.restoreV2!(f.sourceId, f.id, "linked-restore", review.receipt);
+    : await f.controller.restoreV2!(f.sourceId, f.id, "linked-restore", review.receipt, undefined, ["delegation"], true);
   expect(outcome).toEqual({ status: "available" });
   expect(await readFile(f.path, "utf8")).toBe(f.original);
   expect(f.runner.mock.calls.filter(([args]) => args[0] === "kickstart")).toHaveLength(owner ? 0 : 1);
@@ -833,7 +849,7 @@ it("needs Helpers review for a ProcessJobs inverse from a console, but not from 
   expect((await f.controller.previewOwnerRestore(f.path))?.review).toMatchObject({ status: "ready" });
 });
 
-it("keeps managed restores of an all-model role’s first external approval owner-only", async () => {
+it("requires a negotiated restore for an all-model profile’s first external approval", async () => {
   const f = await setup(true, false, false, undefined, false, undefined, false, true);
   f.observe(undefined);
   const groups = ["delegation", "helpers"] as const;
@@ -847,8 +863,8 @@ it("keeps managed restores of an all-model role’s first external approval owne
   expect(await readFile(f.path, "utf8")).toBe(f.original);
 });
 
-it("keeps a managed retarget of the configured subagent default owner-only", async () => {
-  const f = await setup(true, false, false, undefined, false, undefined, false, "agent-default");
+it("keeps a managed retarget of a named subagent default owner-only without negotiation", async () => {
+  const f = await setup(true, false, false, undefined, false, undefined, false, "retarget");
   f.observe(undefined);
   const groups = ["delegation", "helpers"] as const;
   expect(await f.controller.previewRestoreV2!(f.sourceId, f.id, [...groups])).toEqual({ status: "unavailable", reason: "owner_restore_only" });
@@ -856,7 +872,7 @@ it("keeps a managed retarget of the configured subagent default owner-only", asy
   expect(owner).toMatchObject({ status: "ready", effects: expect.arrayContaining([{ code: "delegation-model-changed" }]) });
   if (owner?.status !== "ready") throw new Error("Missing fixture review.");
   expect(await f.controller.restoreV2!(f.sourceId, f.id, "default-restore", owner.receipt, undefined, [...groups])).toEqual({ status: "unavailable", reason: "owner_restore_only" });
-  expect(JSON.parse(await readFile(f.path, "utf8")).runtime.model).toBe("openai-codex:gpt-6.1-sol");
+  expect(JSON.parse(await readFile(f.path, "utf8")).subagents.models[0].model).toBe("openai-codex:gpt-6.1-sol");
 });
 
 it.each([

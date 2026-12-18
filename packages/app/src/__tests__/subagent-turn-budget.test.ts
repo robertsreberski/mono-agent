@@ -1,3 +1,5 @@
+import { accessFor, primaryFixture } from "./fixtures/native-child.js";
+import { modelReferenceKey } from "@mono-agent/turn/host/config";
 // What a delegated child is told about its own limits, end to end through the
 // app's subagent runner: the host turn envelope carries the effective clock,
 // turn and command limits as of the moment the child starts, and nothing of
@@ -35,25 +37,27 @@ async function setup() {
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: resolve(root, "IDENTITY.md") },
     tools: { allowedTools: ["Agent", "AgentManage"] },
-    subagents: { enabled: true, timeoutMs: 300_000, maxTurns: 40, inline: { enabled: false },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] }, timeoutMs: 300_000, maxTurns: 40, inline: { enabled: false },
       instances: { root: resolve(root, "children"), maxTurns: 12 } },
   } });
   const calls: Record<string, any>[] = [];
   const respond: Array<(options: Record<string, any>) => Record<string, unknown>> = [];
   const runtime = { run: vi.fn(async (_prompt: string, options: Record<string, any>) => {
     calls.push(options);
-    return { text: "done", ...(options.sessionId ? { providerSessionId: options.sessionId } : {}), ...respond.shift()?.(options) };
+    return { text: "done", ...(options.sessionId ? { providerSessionId: options.sessionId, providerSessionRecovery: { ...options.sessionRecovery, providerSessionId: options.sessionId,
+      modelKey: modelReferenceKey(config.runtime.model), tipId: "synthetic-tip" } } : {}), ...respond.shift()?.(options) };
   }) };
-  const access = { workspace: root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root }) };
+  const access = { ...accessFor(root), sandboxPolicy: createSandboxPolicy({ root }) };
   const registry = createSubagentInstanceRegistry({ root: resolve(root, "children"), maxTurns: 12,
     ...createSubagentRecoveryAccess({ privateRoots: async () => [resolve(root, "children")], hostAccess: () => access }),
     retireSession: async () => undefined });
   const handle = await registry.open("budget-conversation");
-  const built = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+  const built = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+    runtimeForModel: primaryFixture(runtime, async () => true) },
     { conversationId: "budget-conversation", runId: "parent", instances: handle })!;
   const options = built.subagents as Parameters<typeof createAgentTool>[0];
   const context = { model: config.runtime.model, recoveryAccess: access };
-  return { built, options, calls, respond, agent: createAgentTool(options, context)!, send: createAgentManageTool(options as never, context)! };
+  return { built, options, calls, respond, context, agent: createAgentTool(options, context)!, send: createAgentManageTool(options as never, context)! };
 }
 
 function envelope(options: Record<string, any>) {
@@ -125,12 +129,15 @@ describe("delegated turn budget envelope", () => {
 
   it("separates a job-clamped clock, the job deadline and the job-based command ceiling after setup delay", async () => {
     freezeClock(T);
-    const { options, calls } = await setup();
-    // The tool fixed the child timer before a 5 s setup delay reached the runner.
-    vi.setSystemTime(T + 5_000);
-    await (options as any).run({ systemPrompt: "Review", prompt: "Review the fictional draft", definition: { name: "helper" },
-      maxTurns: 40, depth: 1, abortSignal: new AbortController().signal, detached: true, deadlineAt: T + 66_000,
-      turnBudget: { deadlineAt: T + 60_000, limitedBy: "job_runtime", jobDeadlineAt: T + 66_000, instanceTurn: { number: 2 }, phase: "main" } });
+    const { options, calls, agent } = await setup();
+    // Capture a real admission. Setup delay advances the clock before the child starts.
+    const run = options!.run!;
+    options!.run = (request) => {
+      vi.setSystemTime(T + 5_000);
+      return run({ ...request, detached: true, deadlineAt: T + 66_000,
+        turnBudget: { deadlineAt: T + 60_000, limitedBy: "job_runtime", jobDeadlineAt: T + 66_000, instanceTurn: { number: 2 }, phase: "main" } });
+    };
+    await agent.execute("call", { prompt: "Review the fictional draft" });
     const { facts } = envelope(calls[0]!);
     expect(facts.budget).toEqual({ asOf: iso(T + 5_000), turnDeadline: iso(T + 60_000), turnRemainingMs: 55_000,
       turnLimitedBy: "job_runtime", jobDeadline: iso(T + 66_000), jobRemainingMs: 61_000, maxTurns: 40, instanceTurn: 2, instanceMaxTurns: 12 });

@@ -201,7 +201,9 @@ describe("ProviderUsage tool", () => {
       context: { identityPath: "IDENTITY.md" },
       runtime: { model: "openai:gpt-5.5" },
       providers: { piAuthPath: authPath, ...(id === "opencode-go" ? { [id]: {} } : {}) },
-      ...(id === "github-copilot" ? { subagents: { enabled: true, models: ["github-copilot:gpt-5"] } } : {}),
+      ...(id === "github-copilot" ? { subagents: {
+        enabled: true, definitions: { version: 2, profiles: [] }, models: [{ name: "helper", harness: "native", model: "github-copilot:gpt-5" }],
+      } } : {}),
     } });
     const options = { config, env: {}, drivers: [], input: { cwd: root, configPath: join(root, "config.json"), env: {} } };
     const usage = createAgentProviderUsage({ ...options, service });

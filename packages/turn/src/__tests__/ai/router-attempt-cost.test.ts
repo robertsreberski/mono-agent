@@ -1,3 +1,5 @@
+import { grant, parent as childParent, pin } from "../agent/fixtures.js";
+import { nativeSubagentResult } from "../../runtime/subagent-result.js";
 // Router attempt accounting: what earlier attempts of one logical run spent is
 // kept exactly once in the run's cost receipts and result. A deterministic fake
 // multi-attempt backend stands in for the provider; every figure is fictional.
@@ -186,10 +188,10 @@ describe("router attempt accounting", () => {
   });
 
   it("counts a shared synchronous child budget once across attempts", async () => {
-    const subagents = { definitions: [{ name: "researcher", description: "Fictional helper.", systemPrompt: "Help.", allowedTools: ["Read"] }],
+    const subagents = { definitions: [{ name: "researcher", description: "Fictional helper.", systemPrompt: "Help.", grant }],
       run: async (request: any) => {
         request.onEvent({ type: "cost_accumulated", sdk: "pi", model: "faux:child", cumulativeUsd: 0.5, tokens: tokens(40, 5) });
-        return { text: "child done", events: [] };
+        return nativeSubagentResult({ text: "child done", events: [] });
       } };
     // The Pi bridge folds the logical run's synchronous child budget into each
     // attempt receipt the same way.
@@ -199,7 +201,7 @@ describe("router attempt accounting", () => {
     };
     const delegate = async (options: RunOptions) => {
       options.onEvent?.({ type: "tool_execution_start", toolName: "Agent", toolCallId: "fictional-call" });
-      await createAgentTool(options.subagents, { parentRunId: "logical-1", onEvent: (event: Event) => options.onEvent?.(event) }).execute("fictional-call", { prompt: "x" });
+      await createAgentTool(options.subagents, { model: childParent, parentRunId: "logical-1", onEvent: (event) => options.onEvent?.(event as Event) })!.execute("fictional-call", { prompt: "x" });
     };
     const { result, receipts } = await runRouted([
       { result: (options) => ({ ...retryableFailure(PRIMARY, undefined), usage: withChildren(options, { cost: 0.1, input: 10 }) }) },

@@ -8,12 +8,13 @@ sidebar:
 This playbook shows how one orchestrator agent delegates subtasks to named specialist responders (a researcher and a writer) through the loopback-by-default `AskCollaborator` MCP tool. The wiring is code-only: you build collaborator responders, create a runtime extension, and attach it to the orchestrator per request.
 
 For in-process helpers, the built-in [Agent tool](/runtime/tools-and-guards/#subagents-agent)
-provides a config-first option. Configure `subagents.models` to offer model choices,
-then select `model` and `effort` on each call; omitted values inherit profile pins
-or the parent's effective route for ordinary native profiles. For a fixed
-subset, all named approved models (optionally using the agent’s configured model
-as the default), or a fresh-session handoff between native and
-Antigravity CLI turns, see [Explicit model choices](/runtime/tools-and-guards/#one-role-with-explicit-model-choices).
+provides a config-first option. Name each approved model in `subagents.models`
+and select its alias in `subagents.definitions.profiles[].models`. Calls can
+request a selected alias with `model` and a compatible `effort`. New helpers
+use the profile's `default` or follow the parent if it is omitted. Continuations
+keep their current route unless you change it. For shared approvals and
+fresh-session handoffs between native and Antigravity CLI turns, see
+[Explicit model choices](/runtime/tools-and-guards/#one-role-with-explicit-model-choices).
 For continued work in one conversation, create a
 helper with `persist: true` and resume or close it using `AgentManage`; configure
 `subagents.instances` for its idle TTL and caps. The collaborator setup below remains useful for
@@ -126,7 +127,7 @@ job runtime; foreground children use remaining turn time minus a settlement
 reserve (10% for short turns, at most 15 seconds). The child timer, parent abort,
 and detached job deadline still apply throughout execution. The child turn
 budget defaults to four hours; set `subagents.timeoutMs` or override it with
-`definitions[].timeoutMs` (1,000–14,400,000 ms). Omit `processJobs.maxRuntimeMs`
+`subagents.definitions.profiles[].timeoutMs` (1,000–14,400,000 ms). Omit `processJobs.maxRuntimeMs`
 to give a detached child job its requested turn budget plus settlement. An
 explicit limit still caps the job, and the effective child timer can be shorter
 because setup and the settlement reserve take time. A settled native-certified

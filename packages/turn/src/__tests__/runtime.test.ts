@@ -1,3 +1,4 @@
+import { grant } from "./agent/fixtures.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const executeMock = vi.fn();
@@ -437,9 +438,10 @@ describe("createRuntime", () => {
 
 describe("createRuntime subagent seam", () => {
   const model = modelRef("faux", "m");
-  const subagents = {
-    definitions: [{ name: "researcher", description: "d", systemPrompt: "child system prompt" }],
-  };
+  const definition = { name: "researcher", description: "d", systemPrompt: "child system prompt",
+    grant: { ...grant, native: { ...grant.native!, allowedTools: ["Read"] } } };
+  const subagents = { definitions: [definition] };
+  const route = { harness: "native", origin: "parent", context1M: false, model };
 
   it("supplies a kernel self-run so the Agent tool works without host wiring", async () => {
     executeMock.mockResolvedValue({ text: "ok", events: [] });
@@ -455,14 +457,24 @@ describe("createRuntime subagent seam", () => {
     [{}, "parent", "xhigh"],
     [{ model: modelRef("faux", "pinned"), effort: "low" }, "pinned", "low"],
     [{ model: modelRef("faux", "override"), effort: "high" }, "override", "high"],
-  ])("applies child definition over parent route: %j", async (definition, expectedModel, expectedEffort) => {
+  ])("applies child definition over parent route: %j", async (_override, expectedModel, expectedEffort) => {
     executeMock.mockResolvedValue({ text: "ok", events: [] });
     const runtime = createRuntime();
     await runtime.run("parent", { model, subagents });
     const childRun = executeMock.mock.calls[0]![1].subagents.run;
     executeMock.mockClear();
-    await childRun({ systemPrompt: "child", prompt: "x", definition, model: modelRef("faux", "parent"), effort: "xhigh" });
+    await childRun({ prompt: "x", definition, route: { ...route, model: modelRef("faux", expectedModel), effort: expectedEffort } });
     expect(executeMock.mock.calls[0]![1]).toMatchObject({ model: modelRef("faux", expectedModel), effort: expectedEffort });
+  });
+
+  it("refuses named MCP grants rather than silently dropping the servers in kernel self-run", async () => {
+    executeMock.mockResolvedValue({ text: "ok", events: [] });
+    const runtime = createRuntime();
+    await runtime.run("parent", { model, subagents });
+    const childRun = executeMock.mock.calls[0]![1].subagents.run;
+    await expect(childRun({ route, definition: { ...definition, grant: { ...grant, native: { ...grant.native!, mcpServers: ["example"] } } } }))
+      .rejects.toThrow("Resolving subagent MCP servers");
+    expect(executeMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not overwrite a host-supplied run callback", async () => {
@@ -484,7 +496,7 @@ describe("createRuntime subagent seam", () => {
     const result = await childRun({
       systemPrompt: "child system prompt",
       prompt: "do the thing",
-      definition: { name: "researcher", allowedTools: ["Read"] },
+      definition, route,
       model,
       maxTurns: 7,
       depth: 1,
@@ -514,7 +526,7 @@ describe("createRuntime subagent seam", () => {
       const childRun = executeMock.mock.calls[0]![1].subagents.run;
       executeMock.mockClear();
       const turnBudget = { deadlineAt: Date.now() + 600_000, limitedBy: "turn_timeout", phase: "main" };
-      await childRun({ systemPrompt: "s", prompt: "Review the fictional draft", definition: { name: "researcher" }, model,
+      await childRun({ systemPrompt: "s", prompt: "Review the fictional draft", definition, route,
         maxTurns: 3, depth: 1, turnBudget, abortSignal: new AbortController().signal, onEvent: () => {} });
       const childOptions = executeMock.mock.calls[0]![1];
       expect(childOptions.turnBudget).toEqual(turnBudget);
@@ -523,7 +535,7 @@ describe("createRuntime subagent seam", () => {
         + "their results returning.]\n\nReview the fictional draft" }]);
       // An unrepresentable deadline adds only the valid turn fact, never a throw.
       executeMock.mockClear();
-      await childRun({ systemPrompt: "s", prompt: "p", definition: { name: "researcher" }, model, maxTurns: 3, depth: 1,
+      await childRun({ systemPrompt: "s", prompt: "p", definition, route, maxTurns: 3, depth: 1,
         turnBudget: { deadlineAt: 9e15, limitedBy: "turn_timeout" }, abortSignal: new AbortController().signal, onEvent: () => {} });
       expect(executeMock.mock.calls[0]![1].messages[0].content).toMatch(/^\[Host budget as of [^\]]*: at most 3 model responses;[^\]]*\]\n\np$/u);
     } finally { vi.useRealTimers(); }
@@ -546,7 +558,7 @@ describe("createRuntime subagent seam", () => {
     await childRun({
       systemPrompt: "s",
       prompt: "p",
-      definition: { name: "researcher", allowedTools: ["WebSearch", "WebFetch"] },
+      definition: { ...definition, grant: { ...grant, native: { ...grant.native!, allowedTools: ["WebSearch", "WebFetch"] } } }, route,
       model,
       maxTurns: 3,
       depth: 1,
@@ -573,7 +585,7 @@ describe("createRuntime subagent seam", () => {
     await childRun({
       systemPrompt: "s",
       prompt: "p",
-      definition: { name: "researcher", allowedTools: ["Read"] },
+      definition, route,
       model,
       maxTurns: 3,
       depth: 1,
@@ -601,7 +613,7 @@ describe("createRuntime subagent seam", () => {
     await childRun({
       systemPrompt: "s",
       prompt: "p",
-      definition: { name: "researcher", allowedTools: ["Read"] },
+      definition, route,
       model,
       maxTurns: 3,
       depth: 1,

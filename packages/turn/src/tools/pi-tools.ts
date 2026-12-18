@@ -619,8 +619,9 @@ export function getPiBuiltinTools(allowedTools: any, {
   const selected = allowAll ? Object.keys(all) : allowedTools;
   const denied = new Set(Array.isArray(disallowedTools) ? disallowedTools : []);
   const names = [...new Set(selected)].filter((name: any) => !denied.has(name)).sort();
-  const tools = names.map((name: any) => all[name as keyof typeof all]).filter(Boolean);
   const skillTool = readSkillTool(skillNames, { skillsRoot, dataDir, skills });
+  type Tool = NonNullable<(typeof all)[keyof typeof all] | typeof skillTool> & { executionMode?: string | undefined };
+  const tools: Tool[] = names.map((name: string) => all[name as keyof typeof all]).filter((tool): tool is NonNullable<typeof tool> => !!tool);
   // Deny-check the canonical PascalCase name AND the legacy snake_case alias so
   // an old denylist keeps disabling the tool after the rename.
   if (skillTool && !denied.has("ReadSkill") && !denied.has("read_skill" /* legacy alias */)) tools.push(skillTool);

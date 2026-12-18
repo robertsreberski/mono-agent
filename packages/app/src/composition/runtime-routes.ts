@@ -38,12 +38,9 @@ export function configuredProcessJobsRoutesOnlyPiNative(config: MonoAgentConfig)
 
     if (config.subagents?.enabled === true) {
       for (const choice of config.subagents.models ?? []) {
+        if (choice.harness === "antigravity-cli") continue;
+        if (choice.harness !== "native") return false;
         assertParsedRuntimeModelReference(choice.model);
-      }
-      for (const definition of config.subagents.definitions ?? []) {
-        if (definition.model !== undefined) {
-          assertParsedRuntimeModelReference(definition.model);
-        }
       }
     }
     const memoryLlm = config.memory?.llm;

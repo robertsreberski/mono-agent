@@ -124,7 +124,8 @@ export function configRuntimeFlags(config: MonoAgentConfig, scope: "conversation
 }
 
 /** Provider transport/retry policy only; never inherit parent execution authority. */
-export function configProviderOptions(config: MonoAgentConfig, { subagent = false }: { subagent?: boolean } = {}): Partial<Pick<StaticRuntimeOptions, "piTransport" | "piMaxRetries" | "maxRetryDelayMs" | "piRequestRetryBudgetMs">> {
+export function configProviderOptions(config: MonoAgentConfig, { subagent = false }: { subagent?: boolean } = {}): Partial<Pick<
+  import("@mono-agent/turn/host/types").RuntimeRunOptions, "piTransport" | "piMaxRetries" | "maxRetryDelayMs" | "piRequestRetryBudgetMs">> {
   const piNative = config.providers?.piNative;
   return {
     // Disabled parent requests must also stay compatible with single-shot hosts

@@ -23,11 +23,11 @@ const savedPeers: readonly SettingsV2Row[] = [
 ];
 const projections: Partial<Record<SettingsV2Field, SettingsV2Projection["saved"]>> = {
   "subagents.enabled": { state: "value", value: true },
-  "subagents.definitions": { state: "value", value: [
-    { handle: "1".repeat(64), cells: { name: "researcher", description: "Finds reliable references for Atlas.", prompt: { bytes: 42, digest: "b".repeat(12) }, model: "morgan:fast", effort: "low", allowedTools: ["Read", "Grep", "Glob", "WebFetch"] } },
-    { handle: "2".repeat(64), cells: { name: "reviewer", description: "Checks the first draft.", promptPath: "prompts/review.md" } },
+  "subagents.profiles": { state: "value", value: [
+    { handle: "1".repeat(64), cells: { name: "researcher", description: "Finds reliable references for Atlas.", prompt: { bytes: 42, digest: "b".repeat(12) }, models: ["quick"], default: "quick", effort: "low", "native.allowedTools": ["Read", "Grep", "Glob", "WebFetch"] } },
+    { handle: "2".repeat(64), cells: { name: "reviewer", description: "Checks the first draft.", promptPath: "prompts/review.md", models: "all" } },
   ] },
-  "subagents.models": { state: "value", value: [{ handle: "3".repeat(64), cells: { name: "quick", model: "grove:fast" } }, { handle: "4".repeat(64), cells: { name: "deep", model: "harbor:deep" } }] },
+  "subagents.models": { state: "value", value: [{ handle: "3".repeat(64), cells: { name: "quick", harness: "native", model: "grove:fast" } }, { handle: "4".repeat(64), cells: { name: "deep", harness: "native", model: "harbor:deep" } }] },
   peers: { state: "value", value: savedPeers },
   "tools.allowedTools": { state: "value", value: ["Read", "Grep", "Glob", "Bash", "LegacyShell"] },
   "tools.disallowedTools": { state: "value", value: ["Bash", "OldSend"] },

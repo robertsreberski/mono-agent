@@ -1207,7 +1207,7 @@ describe("resolveJsonMonoAgentConfig", () => {
   context: {
     identityPath: "IDENTITY.md"
   },
-  subagents: { enabled: true, instances }
+  subagents: { definitions: { version: 2, profiles: [] }, enabled: true, instances }
 } });
     expect(config.subagents?.instances).toEqual({ ...instances, root: "/repo/children" });
   });
@@ -1223,101 +1223,49 @@ describe("resolveJsonMonoAgentConfig", () => {
   context: {
     identityPath: "IDENTITY.md"
   },
-  subagents: { instances: instances as never }
+  subagents: { definitions: { version: 2, profiles: [] }, instances: instances as never }
 } })).toThrow(/instances/u);
   });
 
   it("loads subagent profiles and caps", () => {
-    const config = resolveJsonMonoAgentConfig({
-      cwd: "/repo",
-      json: {
-  runtime: {
-    model: "pi:openai-codex:gpt-5.5"
-  },
-  context: {
-    identityPath: "IDENTITY.md"
-  },
-  subagents: {
-          enabled: true,
-          maxConcurrent: 3,
-          definitions: [
-            { name: "researcher", description: "Reads code.", prompt: "You research.", allowedTools: ["Read", "Grep"] },
-            { name: "test-runner", description: "Runs tests.", promptPath: "./agents/test-runner.md", model: "openai-codex:gpt-5.6-sol", timeoutMs: 900_000 },
-          ],
-        }
-},
+    const config = resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
+      ...baseJson,
+      subagents: {
+        enabled: true, maxConcurrent: 3,
+        models: [{ name: "test", harness: "native", model: "openai-codex:gpt-5.6-sol" }],
+        definitions: { version: 2, profiles: [
+          { name: "researcher", description: "Reads code.", prompt: "You research.", native: { allowedTools: ["Read", "Grep"] } },
+          { name: "test-runner", description: "Runs tests.", promptPath: "./agents/test-runner.md", models: ["test"], default: "test", timeoutMs: 900_000 },
+        ] },
+      },
+    } });
+    expect(config.subagents).toMatchObject({ enabled: true, maxConcurrent: 3 });
+    expect(config.subagents?.profiles[0]).toMatchObject({
+      name: "researcher", description: "Reads code.", prompt: "You research.", grant: { native: { allowedTools: ["Read", "Grep"] } },
     });
-
-    expect(config.subagents?.enabled).toBe(true);
-    expect(config.subagents?.maxConcurrent).toBe(3);
-    expect(config.subagents?.definitions?.[0]).toEqual({
-      name: "researcher",
-      description: "Reads code.",
-      prompt: "You research.",
-      allowedTools: ["Read", "Grep"],
-    });
-    expect(config.subagents?.definitions?.[1]?.promptPath).toBe("/repo/agents/test-runner.md");
-    expect(config.subagents?.definitions?.[1]?.model).toMatchObject({ provider: "openai-codex", model: "gpt-5.6-sol" });
+    expect(config.subagents?.profiles[1]?.promptPath).toBe("/repo/agents/test-runner.md");
+    expect(config.subagents?.profiles[1]?.grant.models[0]?.model).toMatchObject({ provider: "openai-codex", model: "gpt-5.6-sol" });
   });
 
   it("bounds global and per-profile native child timeouts to four hours", () => {
-    const load = (subagents: unknown) => resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
-      runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" }, subagents: subagents as never,
-    } });
-    const definition = (timeoutMs: number) => ({ name: "researcher", description: "Research", prompt: "Read", timeoutMs });
-    expect(load({ timeoutMs: 14_400_000 }).subagents?.timeoutMs).toBe(14_400_000);
-    expect(() => load({ timeoutMs: 14_400_001 })).toThrow(/timeoutMs must be an integer between 1000 and 14400000/u);
-    expect(load({ definitions: [definition(14_400_000)] }).subagents?.definitions?.[0]?.timeoutMs).toBe(14_400_000);
-    expect(() => load({ definitions: [definition(14_400_001)] })).toThrow(/timeoutMs must be an integer between 1000 and 14400000/u);
-  });
-
-  it("loads named and shorthand subagent model choices", () => {
-    const config = resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
-  runtime: {
-    model: "pi:openai-codex:gpt-5.5"
-  },
-  context: {
-    identityPath: "IDENTITY.md"
-  },
-  subagents: { models: ["openai-codex:gpt-5.5", { name: "fable", model: "anthropic:claude-fable-5-1" }] }
-} });
-    expect(config.subagents?.models).toEqual([
-      { model: expect.objectContaining({ provider: "openai-codex", model: "gpt-5.5" }) },
-      { name: "fable", model: expect.objectContaining({ provider: "anthropic", model: "claude-fable-5-1" }) },
-    ]);
-  });
-
-  it.each([
-    [{ models: {} }, /models must be an array/u],
-    [{ models: [null] }, /string or object/u],
-    [{ models: [{}] }, /model reference string/u],
-    [{ models: ["not-a-reference"] }, /models\[0\] model .*not a valid runtime model reference/u],
-    [{ models: [{ name: "Bad:name", model: "anthropic:x" }] }, /name must be lowercase/u],
-    [{ models: [{ name: "a".repeat(41), model: "anthropic:x" }] }, /1-40/u],
-    [{ models: [{ model: "anthropic:x", typo: true }] }, /unknown field "typo"/u],
-    [{ models: ["anthropic:x", "pi:anthropic:x"] }, /duplicate model reference/u],
-    [{ models: [{ name: "a", model: "anthropic:x" }, { name: "a", model: "anthropic:y" }] }, /duplicate model name/u],
-    [{ models: [{ name: "general-purpose", model: "anthropic:x" }] }, /collides/u],
-    [{ models: [{ name: "helper", model: "anthropic:x" }], definitions: [{ name: "helper", description: "d", prompt: "p" }] }, /collides/u],
-    [{ models: ["private-provider:x"] }, /subagents.models\[0\].model is not available/u],
-  ])("rejects invalid subagent model choices: %j", (payload, expected) => {
-    expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
-  runtime: {
-    model: "pi:openai-codex:gpt-5.5"
-  },
-  context: {
-    identityPath: "IDENTITY.md"
-  },
-  subagents: payload as never
-} })).toThrow(expected);
+    const load = (timeoutMs: number, profileTimeoutMs: number) => resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
+      ...baseJson, subagents: { timeoutMs, definitions: { version: 2, profiles: [
+        { name: "researcher", description: "Research", prompt: "Read", timeoutMs: profileTimeoutMs },
+      ] } },
+    } }).subagents;
+    const result = load(14_400_000, 14_400_000);
+    expect(result?.timeoutMs).toBe(14_400_000);
+    expect(result?.profiles[0]?.timeoutMs).toBe(14_400_000);
+    expect(() => load(14_400_001, 1_000)).toThrow(/timeoutMs must be an integer between 1000 and 14400000/u);
+    expect(() => load(1_000, 14_400_001)).toThrow(/timeoutMs must be an integer between 1000 and 14400000/u);
   });
 
   it.each([0, 120_000, 180_000])("reads child providerRetryBudgetMs=%s", (providerRetryBudgetMs) => {
-    const config = resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents: { providerRetryBudgetMs } } });
+    const config = resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents: { definitions: { version: 2, profiles: [] }, providerRetryBudgetMs } } });
     expect(config.subagents?.providerRetryBudgetMs).toBe(providerRetryBudgetMs);
   });
   it.each([-1, 180_001, 1.5, "120000", null, Infinity])("rejects invalid providerRetryBudgetMs=%s", (providerRetryBudgetMs) => {
-    expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents: { providerRetryBudgetMs: providerRetryBudgetMs as never } } }))
+    expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents: { definitions: { version: 2, profiles: [] }, providerRetryBudgetMs: providerRetryBudgetMs as never } } }))
       .toThrow(/providerRetryBudgetMs must be an integer/);
   });
 
@@ -1329,7 +1277,7 @@ describe("resolveJsonMonoAgentConfig", () => {
   context: {
     identityPath: "IDENTITY.md"
   },
-  subagents: { enabled: true, commandTimeoutMs }
+  subagents: { definitions: { version: 2, profiles: [] }, enabled: true, commandTimeoutMs }
 } });
     expect(config.subagents?.commandTimeoutMs).toBe(commandTimeoutMs);
   });
@@ -1342,7 +1290,7 @@ describe("resolveJsonMonoAgentConfig", () => {
   context: {
     identityPath: "IDENTITY.md"
   },
-  subagents: { commandTimeoutMs: commandTimeoutMs as never }
+  subagents: { definitions: { version: 2, profiles: [] }, commandTimeoutMs: commandTimeoutMs as never }
 } })).toThrow(/commandTimeoutMs must be an integer/);
   });
 
@@ -1362,6 +1310,7 @@ describe("resolveJsonMonoAgentConfig", () => {
   },
   subagents: {
           enabled: true,
+          definitions: { version: 2, profiles: [] },
           inline: { enabled: false, allowedTools: ["Read", "Edit", "Bash"] },
         }
 },
@@ -1371,40 +1320,16 @@ describe("resolveJsonMonoAgentConfig", () => {
   });
 
   it.each([
-    ["a non-object payload", "[]", /subagents must be an object/u],
-    ["a nameless definition", JSON.stringify({ definitions: [{ description: "d", prompt: "p" }] }), /name must be lowercase kebab-case/u],
-    ["a non-kebab name", JSON.stringify({ definitions: [{ name: "Researcher", description: "d", prompt: "p" }] }), /name must be lowercase kebab-case/u],
-    ["a duplicate name", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p" }, { name: "a", description: "d2", prompt: "p2" }] }), /duplicate definition name "a"/u],
-    ["a missing description", JSON.stringify({ definitions: [{ name: "a", prompt: "p" }] }), /needs a non-empty description/u],
-    ["both prompt and promptPath", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", promptPath: "./x.md" }] }), /exactly one of prompt or promptPath/u],
-    ["neither prompt nor promptPath", JSON.stringify({ definitions: [{ name: "a", description: "d" }] }), /exactly one of prompt or promptPath/u],
-    ["the allow-all wildcard", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", allowedTools: ["*"] }] }), /cannot use the \* wildcard/u],
-    ["a self-referential Agent grant", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", allowedTools: ["Agent"] }] }), /subagents never spawn subagents/u],
-    ["an out-of-range maxConcurrent", JSON.stringify({ maxConcurrent: 99 }), /maxConcurrent must be an integer between 1 and 10/u],
-    ["a non-object inline policy", JSON.stringify({ inline: [] }), /inline must be an object/u],
-    ["an inline allow-all wildcard", JSON.stringify({ inline: { allowedTools: ["*"] } }), /cannot use the \* wildcard/u],
-    ["a profile AgentManage grant", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", allowedTools: ["AgentManage"] }] }), /cannot allow Agent or AgentManage/u],
-    ["an inline AgentManage grant", JSON.stringify({ inline: { allowedTools: ["AgentManage"] } }), /cannot allow Agent or AgentManage/u],
-    ["an inline Agent grant", JSON.stringify({ inline: { allowedTools: ["Agent"] } }), /subagents never spawn subagents/u],
-    // The rename carries no alias, so a stale entry must name its migration
-    // instead of being read as an unknown (and therefore inert) tool.
-    ["a profile AgentSend grant", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", allowedTools: ["AgentSend"] }] }),
-      /allowedTools\[0\] lists AgentSend, which was renamed to AgentManage\. Remove the entry: subagents cannot use AgentManage\./u],
-    ["an inline AgentSend grant", JSON.stringify({ inline: { allowedTools: ["AgentSend"] } }),
-      /allowedTools\[0\] lists AgentSend, which was renamed to AgentManage/u],
-    ["a profile AgentSend denial", JSON.stringify({ definitions: [{ name: "a", description: "d", prompt: "p", disallowedTools: ["AgentSend"] }] }),
-      /disallowedTools\[0\] lists AgentSend, which was renamed to AgentManage/u],
-  ])("rejects %s", (_label, payload, expected) => {
-    expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
-  runtime: {
-    model: "pi:openai-codex:gpt-5.5"
-  },
-  context: {
-    identityPath: "IDENTITY.md"
-  },
-  subagents: JSON.parse(payload)
-} }))
-      .toThrow(expected);
+    ["a non-object payload", [], /subagents must be an object/u],
+    ["an out-of-range maxConcurrent", { maxConcurrent: 99 }, /maxConcurrent must be an integer between 1 and 10/u],
+    ["a non-object inline policy", { inline: [] }, /inline must be an object/u],
+    ["an inline allow-all wildcard", { inline: { allowedTools: ["*"] } }, /cannot use the \* wildcard/u],
+    ["an inline AgentManage grant", { inline: { allowedTools: ["AgentManage"] } }, /cannot allow Agent or AgentManage/u],
+    ["an inline Agent grant", { inline: { allowedTools: ["Agent"] } }, /subagents never spawn subagents/u],
+    ["an inline AgentSend grant", { inline: { allowedTools: ["AgentSend"] } }, /allowedTools\[0\] lists AgentSend, which was renamed to AgentManage/u],
+  ] as const)("rejects %s", (_label, payload, expected) => {
+    const subagents = Array.isArray(payload) ? payload : { definitions: { version: 2, profiles: [] }, ...payload };
+    expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents } as MonoAgentConfigJson })).toThrow(expected);
   });
 
   it("materializes same-model retry defaults", () => {
@@ -2207,46 +2132,20 @@ describe("resolveJsonMonoAgentConfig", () => {
     })).toThrow('Provider "private-provider" used by runtime.model is not available; add "providers": { "private-provider": { "type": "openai_compat", "baseUrl": "https://..." } }');
   });
 
-  it("rejects an unlisted provider named only by a subagent profile model", () => {
-    expect(() => resolveJsonMonoAgentConfig({
-      cwd: "/repo",
-      json: {
-  runtime: {
-    model: "pi:openai-codex:gpt-5.5"
-  },
-  context: {
-    identityPath: "IDENTITY.md"
-  },
-  subagents: {
-          definitions: [
-            { name: "researcher", description: "digs", prompt: "go", model: "openai-codex:gpt-5.5" },
-            { name: "reviewer", description: "checks", prompt: "go", model: "private-provider:model-one" },
-          ],
-        }
-},
-    })).toThrow('Provider "private-provider" used by subagents.definitions[1].model is not available');
-  });
-
-  it("accepts a subagent profile model whose provider is declared in the map", () => {
-    const config = resolveJsonMonoAgentConfig({
-      cwd: "/repo",
-      json: {
-  runtime: {
-    model: "pi:openai-codex:gpt-5.5"
-  },
-  context: {
-    identityPath: "IDENTITY.md"
-  },
-  providers: {
-          "my-gateway": { type: "openai_compat", baseUrl: "http://127.0.0.1:9000/v1" },
-        },
-  subagents: {
-          definitions: [{ name: "reviewer", description: "checks", prompt: "go", model: "my-gateway:model-one" }],
-        }
-},
-    });
-
-    expect(config.subagents?.definitions?.[0]?.model).toMatchObject({ provider: "my-gateway" });
+  it("checks native provider coverage even for an explicit-only approval after an external row", () => {
+    const subagents = {
+      definitions: { version: 2, profiles: [] },
+      models: [
+        { harness: "antigravity-cli", name: "alternate", model: "example-model" },
+        { harness: "native", name: "gateway", model: "my-gateway:model-one", visibility: "explicit" },
+      ],
+    } as const;
+    expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { ...baseJson, subagents } }))
+      .toThrow('Provider "my-gateway" used by subagents.models[1].model is not available');
+    const config = resolveJsonMonoAgentConfig({ cwd: "/repo", json: {
+      ...baseJson, subagents, providers: { "my-gateway": { type: "openai_compat", baseUrl: "http://127.0.0.1:9000/v1" } },
+    } });
+    expect(config.subagents?.models[1]?.model).toMatchObject({ provider: "my-gateway" });
   });
 
   it("admits a bare autodiscoverable route without fabricating a provider endpoint", () => {
@@ -4467,9 +4366,8 @@ describe("rejected model references name their replacement in the message", () =
   },
   subagents: {
             enabled: true,
-            definitions: [
-              { name: "helper", description: "d", prompt: "p", model: "codex:gpt-5.6-sol" },
-            ],
+            definitions: { version: 2, profiles: [] },
+            models: [{ harness: "native", name: "alias", model: "codex:gpt-5.6-sol" }],
           }
 },
       }),
@@ -4597,7 +4495,8 @@ describe("echoed model references are bounded and cannot forge diagnostic lines"
     subagent: (model: string) => ({
       subagents: {
         enabled: true,
-        definitions: [{ name: "helper", description: "d", prompt: "p", model }],
+        definitions: { version: 2 as const, profiles: [] },
+        models: [{ harness: "native" as const, name: "alias", model }],
       },
     }),
     memoryLlm: (model: string) => ({

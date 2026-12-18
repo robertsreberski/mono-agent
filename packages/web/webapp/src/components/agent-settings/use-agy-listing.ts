@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { ApiError } from "../../api";
 import { listedAgyModels, type AgyListing } from "./ModelChoicePicker";
 
 /** A listing older than this is read again the next time a picker needs Antigravity models. */
@@ -36,9 +37,11 @@ export interface AgyListingState {
  * telemetry off and without a prompt; this only asks when a picker needs them, never on page load or on a timer.
  * One request at a time, answers for another agent or process (or a superseded request) are dropped, and automatic
  * attempts stop after {@link AGY_AUTO_ATTEMPTS} without a usable answer until the operator asks or the scope changes.
+ * `read` is the settings read the scope came from: a new successful read (a reconnect can keep the same process)
+ * clears a "stale" answer and restores the automatic attempts.
  */
 export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityModels>) | undefined, scope: string,
-  process: { readonly pid: number; readonly startedAt: string } | undefined, now: () => number = Date.now): AgyListingState {
+  process: { readonly pid: number; readonly startedAt: string } | undefined, now: () => number = Date.now, read?: object): AgyListingState {
   const [state, setState] = useState<{ readonly scope: string; readonly listing: AgyListing; readonly at?: number; readonly loading: boolean }>({ scope, listing: undefined, loading: false });
   const current = useRef({ scope, process, discover, now });
   current.current = { scope, process, discover, now };
@@ -54,6 +57,11 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; window.clearTimeout(timer.current); }; }, []);
   // Another agent or process: nothing listed for the earlier one counts, and its follow-up is dropped.
   useEffect(() => { window.clearTimeout(timer.current); timer.current = undefined; wanted.current = undefined; }, [scope]);
+  // Settings read again: what a stale answer asked for has happened, so listing may be asked for again.
+  useEffect(() => {
+    autos.current = { scope: current.current.scope, count: 0 };
+    setState((previous) => previous.listing === "stale" ? { ...previous, listing: undefined } : previous);
+  }, [read]);
 
   const run = useCallback((auto: boolean) => {
     const { discover: ask, scope: at, process: owner } = current.current;
@@ -78,8 +86,9 @@ export function useAgyListing(discover: (() => Promise<SettingsV2AntigravityMode
         run(true);
       }, AGY_RETRY_MS);
     };
-    ask().then((result) => settle(owner !== undefined && (result.process.pid !== owner.pid || result.process.startedAt !== owner.startedAt) ? "error" : result),
-      () => settle("error"));
+    // An answer for another process, or the console's stale-process conflict, is "stale": asking again can't help until the settings are read again.
+    ask().then((result) => settle(owner !== undefined && (result.process.pid !== owner.pid || result.process.startedAt !== owner.startedAt) ? "stale" : result),
+      (failure: unknown) => settle(failure instanceof ApiError && failure.code === "agent_settings_conflict" ? "stale" : "error"));
   }, []);
 
   const ensure = useCallback((owner: object) => {

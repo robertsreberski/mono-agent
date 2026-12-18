@@ -22,8 +22,6 @@ const { createSubagentInstanceRegistry } = await import("../../../dist/subagents
 const { buildSubagentsOptions } = await import("../../../dist/composition/configured-subagents.js");
 const { openProcessJobStore } = await import("../../../dist/process-jobs/process-jobs-store.js");
 const { createAgentTool } = await import("../../../../turn/dist/tools/delegation/agent-tool.js");
-const { generateEngineTurnResponse } = await import("../../../../turn/dist/execution/pi/run.js");
-const { createToolContext, updateToolContext } = await import("@mono-agent/turn/tools");
 const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import("../../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js");
 const { keepVerificationScratch, pruneVerificationScratch, removeVerificationScratch } = await import("./verification-scratch.mjs");
 
@@ -70,18 +68,17 @@ try {
     tools: { allowedTools: ["Agent", "AgentManage", "Exec"] },
     sandbox: { mode: "off" },
     subagents: { enabled: true, timeoutMs: 300_000, commandTimeoutMs: 300_000, instances: { root: registryRoot },
-      definitions: [{ name: "verifier", description: "Bounded verification", prompt: "Run the supplied verification once.", allowedTools: ["Exec"] }] },
+      definitions: { version: 2, profiles: [{ name: "verifier", description: "Bounded verification", prompt: "Run the supplied verification once.",
+        access: "auto", native: { allowedTools: ["Exec"] },
+      }] } },
   } });
   const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
   const models = createModels(); models.setProvider(faux.provider);
-  // The driver owns one explicit tool context for this fixture run: the retired
-  // process-global configuration seam is gone, so tools read the workspace from it.
-  const toolContext = createToolContext({ workspace: root });
-  const driver = { configureTools: (next) => updateToolContext(toolContext, { ...next, workspace: root }),
-    run: (prompt, options) => generateEngineTurnResponse(prompt, { ...options, toolContext, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key" }),
-  };
-  runtime = createMonoRuntime({ fallbackChain: [{ model: config.runtime.model }], resolveAttempt: () => ({ runtime: driver }) });
-  const subagents = buildSubagentsOptions(config, { runtime, baseModel: config.runtime.model },
+  runtime = createMonoRuntime({ workspace: root });
+  const runtimeForModel = () => ({ ...runtime, prepareNativeDispatch: (prompt, input) => runtime.prepareNativeDispatch(prompt, {
+    ...input, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key",
+  }) });
+  const subagents = buildSubagentsOptions(config, { runtime, runtimeForModel, baseModel: config.runtime.model },
     { conversationId: origin.conversationId, runId: "proof", instances }).subagents;
   subagents.backgroundSubagentController = service.internalController(origin, 0);
   const script = `setTimeout(() => process.stdout.write('owned-proof-completed'), ${durationMs})`;
@@ -90,7 +87,9 @@ try {
     fauxAssistantMessage([fauxText("Verification tool completed.")]),
   ]);
   const startedAt = Date.now();
-  const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root }).execute("proof", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
+  const receipt = await createAgentTool(subagents, { model: config.runtime.model, cwd: root,
+    recoveryAccess: { workspace: root, permitsChildFolder: (folder) => folder === root } })
+    .execute("proof", { name: "verifier", persist: true, background: true, id: "proof", prompt: "Execute the supplied verification once." });
   const deadline = startedAt + durationMs + 30_000;
   let job;
   while (Date.now() < deadline) {

@@ -101,7 +101,7 @@ function finish() {
   if (answer) for (const text of [answer.slice(0, 3), answer.slice(3)]) update("agent_message_chunk", { content: { type: "text", text } });
   if (scenario.rpcError) return reject(id, scenario.rpcError);
   respond(id, { stopReason: scenario.stopReason ?? cancelReason ?? "end_turn", sessionId: scenario.resultConversationId,
-    ...(scenario.resultUsage === null ? {} : { usage: scenario.resultUsage ?? usage }) });
+    ...(scenario.omitResultUsage ? {} : { usage: Object.hasOwn(scenario, "resultUsage") ? scenario.resultUsage : usage }) });
   if (scenario.duplicate) respond(id, {});
   if (!scenario.noTurnUsage) report(); // Deliberately late duplicate, not incremental spend.
   if (scenario.lateWork) update("agent_message_chunk", { content: { type: "text", text: "Unsolicited." } });
@@ -118,6 +118,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   if (method === "initialize") {
+    if (scenario.authenticationRequired) { reject(id, -32000); continue; }
     if (scenario.noInit) continue;
     if (scenario.initDelayMs) await new Promise((done) => setTimeout(done, scenario.initDelayMs));
     if (scenario.helpOnly) { process.stdout.write("Usage: acp\n"); process.exit(0); }

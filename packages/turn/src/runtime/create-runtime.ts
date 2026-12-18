@@ -1,3 +1,4 @@
+import { nativeSubagentResult } from "./subagent-result.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { RuntimePromptOverrides } from "../contracts/policy.js";
 import type { RuntimeSubagentRunRequest, NativePreparedDispatch } from "../contracts/runtime.js";
@@ -138,7 +139,7 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
   let self: any;
 
   /** The child's prompt behind one concise as-of budget snapshot, when it has a budget. */
-  const withBudgetSnapshot = (request: any): string => {
+  const withBudgetSnapshot = (request: RuntimeSubagentRunRequest): string => {
     const snapshot = formatBudgetSnapshot(request.turnBudget, { maxTurns: request.maxTurns, now: Date.now() });
     return snapshot === undefined ? request.prompt : `${snapshot}\n\n${request.prompt}`;
   };
@@ -155,50 +156,50 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
    * `getPiBuiltinTools` refuses to register the tool at depth >= 1, so a custom
    * callback cannot produce a grandchild even if it ignores the rest.
    */
-  const defaultSubagentRun = async (request: any) => {
-    // Only the app host can launch the Antigravity CLI; never run such a profile here instead.
-    if (request.definition?.choicePolicy) throw new Error("Explicit subagent choices require the mono-agent app host.");
-    if (request.definition?.antigravity) throw new Error(`Subagent "${String(request.definition.name)}" runs in Antigravity CLI, which needs the mono-agent app host.`);
-    return defaultNativeSubagentRun(request);
+  const defaultSubagentRun = async (request: RuntimeSubagentRunRequest, parent: Partial<RuntimeRunOptions>) => {
+    if (request.route.harness !== "native" || !request.definition.grant.native || request.instance) {
+      throw new Error("Persistent or external subagents require the mono-agent app host.");
+    }
+    const native = request.definition.grant.native;
+    if (native.mcpServers.length) throw new Error("Resolving subagent MCP servers requires the mono-agent app host.");
+    return nativeSubagentResult(await self.run(request.definition.systemPrompt, {
+      model: request.route.model,
+      // A child must never be less confined than its parent. The policy is a
+      // per-run option, not a host key, so without forwarding it the child would
+      // run with no sandbox at all — and its default tools include WebFetch and
+      // WebSearch, so even a read-only profile could bypass network policy.
+      ...(request.sandboxPolicy === undefined ? {} : { sandboxPolicy: request.sandboxPolicy }),
+      ...(request.sandboxEngine === undefined ? {} : { sandboxEngine: request.sandboxEngine }),
+      // The parent's disclosed skills, for the same reason: they are a per-run
+      // option, so a child that does not receive them has no ReadSkill tool and no
+      // index, and must rediscover by trial and error what its parent could look
+      // up. A host-supplied `run` may gate this; the default has no route or deny
+      // list of its own to consult, so it forwards what it was given.
+      ...(request.skills === undefined ? {} : { skills: request.skills }),
+      ...(request.skillsRoot === undefined ? {} : { skillsRoot: request.skillsRoot }),
+      ...(request.toolEnvironment === undefined ? {} : { toolEnvironment: request.toolEnvironment }),
+      ...(parent.webSearchConfig === undefined ? {} : { webSearchConfig: parent.webSearchConfig }),
+      ...(parent.webRequestCoordinator === undefined ? {} : { webRequestCoordinator: parent.webRequestCoordinator }),
+      ...(parent.webFetchConfig === undefined ? {} : { webFetchConfig: parent.webFetchConfig }),
+      ...(parent.webBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: parent.webBrowserCommandResolver }),
+      ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+      // A profile that pins effort — declared or authored at call time — means it
+      // on this path too; dropping it would silently run the child at the
+      // parent's level while reporting the profile's.
+      effort: request.route.effort,
+      messages: [{ role: "user", content: withBudgetSnapshot(request) }],
+      maxTurns: request.maxTurns,
+      // Informational limits only: the snapshot above plus sparse request-only
+      // refresh notes. A host-supplied run renders its own envelope instead.
+      ...(request.turnBudget === undefined ? {} : { turnBudget: request.turnBudget }),
+      allowedTools: native.allowedTools,
+      disallowedTools: native.disallowedTools,
+      mcpServers: {},
+      abortSignal: request.abortSignal,
+      onEvent: request.onEvent,
+      subagents: { depth: (request.depth ?? 1) },
+    }));
   };
-  const defaultNativeSubagentRun = async (request: any) => self.run(request.systemPrompt, {
-    // The tool merges call-time overrides into the definition; otherwise inherit.
-    model: request.definition?.model ?? request.model,
-    // A child must never be less confined than its parent. The policy is a
-    // per-run option, not a host key, so without forwarding it the child would
-    // run with no sandbox at all — and its default tools include WebFetch and
-    // WebSearch, so even a read-only profile could bypass network policy.
-    ...(request.sandboxPolicy === undefined ? {} : { sandboxPolicy: request.sandboxPolicy }),
-    ...(request.sandboxEngine === undefined ? {} : { sandboxEngine: request.sandboxEngine }),
-    // The parent's disclosed skills, for the same reason: they are a per-run
-    // option, so a child that does not receive them has no ReadSkill tool and no
-    // index, and must rediscover by trial and error what its parent could look
-    // up. A host-supplied `run` may gate this; the default has no route or deny
-    // list of its own to consult, so it forwards what it was given.
-    ...(request.skills === undefined ? {} : { skills: request.skills }),
-    ...(request.skillsRoot === undefined ? {} : { skillsRoot: request.skillsRoot }),
-    ...(request.toolEnvironment === undefined ? {} : { toolEnvironment: request.toolEnvironment }),
-    ...(request.webSearchConfig === undefined ? {} : { webSearchConfig: request.webSearchConfig }),
-    ...(request.webRequestCoordinator === undefined ? {} : { webRequestCoordinator: request.webRequestCoordinator }),
-    ...(request.webFetchConfig === undefined ? {} : { webFetchConfig: request.webFetchConfig }),
-    ...(request.webBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: request.webBrowserCommandResolver }),
-    ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
-    // A profile that pins effort — declared or authored at call time — means it
-    // on this path too; dropping it would silently run the child at the
-    // parent's level while reporting the profile's.
-    effort: request.definition?.effort ?? request.effort,
-    messages: [{ role: "user", content: withBudgetSnapshot(request) }],
-    maxTurns: request.maxTurns,
-    // Informational limits only: the snapshot above plus sparse request-only
-    // refresh notes. A host-supplied run renders its own envelope instead.
-    ...(request.turnBudget === undefined ? {} : { turnBudget: request.turnBudget }),
-    allowedTools: request.definition?.allowedTools,
-    disallowedTools: request.definition?.disallowedTools,
-    mcpServers: request.definition?.mcpServers ?? {},
-    abortSignal: request.abortSignal,
-    onEvent: request.onEvent,
-    subagents: { depth: (request.depth ?? 1) },
-  });
 
   const executeRequest = async (systemPrompt: string, options: Partial<RuntimeRunOptions> = {}, prepare: boolean = false) => {
     if (Object.hasOwn(options, "settings")) {
@@ -238,13 +239,7 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
       ? undefined
       : {
           ...options.subagents,
-          run: options.subagents.run ?? ((request: RuntimeSubagentRunRequest) => defaultSubagentRun({
-            ...request,
-            ...(options.webSearchConfig === undefined ? {} : { webSearchConfig: options.webSearchConfig }),
-            ...(options.webRequestCoordinator === undefined ? {} : { webRequestCoordinator: options.webRequestCoordinator }),
-            ...(options.webFetchConfig === undefined ? {} : { webFetchConfig: options.webFetchConfig }),
-            ...(options.webBrowserCommandResolver === undefined ? {} : { webBrowserCommandResolver: options.webBrowserCommandResolver }),
-          })),
+          run: options.subagents.run ?? ((request: RuntimeSubagentRunRequest) => defaultSubagentRun(request, options)),
         };
     const { onCompactionRecorded: ownedRecorder, ...requestOptions } = options;
     delete (requestOptions as Record<string, unknown>).continuityRecording;

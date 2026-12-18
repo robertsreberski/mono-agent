@@ -1,6 +1,32 @@
-/** A profile-default selector, never an approved model alias or a tool input. */
-export const SUBAGENT_AGENT_DEFAULT = "@agent-default";
-export const subagentChoiceLabel = (alias: string): string => alias === SUBAGENT_AGENT_DEFAULT ? "Agent’s default model" : alias;
+// Browser-safe entry point: use the same inventory and effort vocabulary as admission.
+export * from "./subagent-routes.js";
+export { SUBAGENT_NATIVE_TOOLS } from "./subagent-tools.js";
+export {
+  ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, antigravityChoiceEfforts, antigravityDisplayModel,
+  antigravityModelVariant, antigravityVariantId, groupAntigravityModels, type AntigravityEffort,
+} from "./antigravity.js";
+
+/** Display names for common cards, never tool invocation or permission evidence.
+ * Unknown native tools and historical labels remain readable as generic steps. */
+export const SUBAGENT_STEP_NAMES = ["Read", "Grep", "Edit", "Bash", "WebFetch", "Activity"] as const;
+export type SubagentStepName = typeof SUBAGENT_STEP_NAMES[number];
+
+/** A bounded operator step; merge completion by id. */
+// Running steps can acquire a name and input on completion. New job steps
+// carry input only; tool results and diff excerpts stay on transcript calls.
+export interface SubagentStep {
+  readonly id: string;
+  readonly toolName: string;
+  /** Redacted, at most 256 UTF-8 bytes. */
+  readonly argsSummary?: string;
+  /** Older web cards only, at most 512 UTF-8 bytes. Never a durable job field. */
+  readonly resultPreview?: string;
+  /** Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose. */
+  readonly diffExcerpt?: string;
+  readonly workdir?: string;
+  readonly status: "running" | "complete" | "failed";
+  readonly executionMs?: number;
+}
 
 /** Presentation only. Produced by host admission for a single delegation,
  * never reconstructed from a label or a model-authored tool parameter. */

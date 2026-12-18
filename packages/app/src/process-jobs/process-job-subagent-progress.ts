@@ -1,3 +1,4 @@
+import { SUBAGENT_STEP_NAMES } from "@mono-agent/contracts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
@@ -6,14 +7,7 @@ import type { InstanceUsage } from "../subagents/types.js";
 import { redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
 
-/** Private transient descriptors, never provider events or tool result bodies. */
-export type SubagentProgressEvent =
-  | { readonly type: "started"; readonly profile: string; readonly label?: string; readonly runner?: "antigravity-cli" }
-  /** Pricing provenance and reported reasoning tokens of the settled child turn (Antigravity CLI). */
-  | { readonly type: "pricing"; readonly pricedAs?: string; readonly reasoning?: number }
-  | { readonly type: "route"; readonly requested?: unknown; readonly executed?: unknown; readonly disposition?: unknown }
-  | { readonly type: "tool_started"; readonly id: string; readonly toolName: string; readonly argsSummary?: string; readonly workdir?: string }
-  | { readonly type: "tool_completed"; readonly id: string; readonly failed: boolean; readonly executionMs?: number };
+export type SubagentProgressEvent = import("@mono-agent/turn/host/types").RuntimeSubagentProgressEvent;
 
 type Call = ProcessJobSubagentProgress["recent"][number];
 
@@ -121,6 +115,7 @@ export function redactSubagentArgumentPreview(
   value: string,
   secrets: readonly string[],
   home: string = homedir(),
+  layout: "compact" | "lines" = "compact",
 ): string {
   const scan = value.slice(0, 16_384);
   const truncated = scan.length < value.length;
@@ -144,9 +139,15 @@ export function redactSubagentArgumentPreview(
     // prevents matching again from later within that same run.
     .replace(/(?!(?<=~)\/)(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{40,}(?![A-Za-z0-9+/=_-])/gu, "[REDACTED]")
     .replace(/(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{24,}(?![A-Za-z0-9_+=-])/gu, "[REDACTED]")
-    .replace(/\s+/gu, " ")
     .trim();
-  const redacted = finalizePreviewRedaction(recognized, secrets);
+  const redacted = finalizePreviewRedaction(recognized.replace(/\s+/gu, " "), secrets);
+  if (layout === "lines") {
+    // Scrub the entire field before splitting. Never restore text that the
+    // single-line pass redacted across a whitespace or line boundary.
+    const lines = finalizePreviewRedaction(recognized.replace(/\r\n?|[\u2028\u2029]/gu, "\n"), secrets);
+    if (lines.replace(/\s+/gu, " ") !== redacted) return "[redacted]";
+    return lines || "[redacted]";
+  }
   return redacted || "[redacted]";
 }
 
@@ -266,6 +267,7 @@ export class SubagentJobProgress {
         this.value = { ...previous, failedCalls: Math.min(previous.toolCalls, previous.failedCalls + (event.failed ? 1 : 0)),
           recent: previous.recent.map((call, i) => i !== index ? call : { ...call,
             status: event.failed ? "failed" : "complete",
+            ...(!event.failed && event.stepName && SUBAGENT_STEP_NAMES.includes(event.stepName) ? { toolName: event.stepName } : {}),
             ...(Number.isFinite(event.executionMs) && event.executionMs! >= 0
               ? { executionMs: Math.min(Number.MAX_SAFE_INTEGER, Math.floor(event.executionMs!)) } : {}) }) };
       }

@@ -81,8 +81,14 @@ describe("runtimeUsesFallbackRouter", () => {
 it("checks call-time subagent models before granting process-job authority", () => {
   expect(configuredProcessJobsRoutesOnlyPiNative({ runtime: { model: primary },
     subagents: { enabled: true, models: [{ model: local }] },
+  } as never)).toBe(false);
+  expect(configuredProcessJobsRoutesOnlyPiNative({ runtime: { model: primary },
+    subagents: { enabled: true, models: [{ harness: "antigravity-cli", model: "fictional-id" }] },
   } as never)).toBe(true);
   expect(configuredProcessJobsRoutesOnlyPiNative({ runtime: { model: primary },
-    subagents: { enabled: true, models: [{ model: { provider: "openai", model: "bad", reference: "mismatched:reference" } }] },
+    subagents: { enabled: true, models: [{ harness: "native", model: local }] },
+  } as never)).toBe(true);
+  expect(configuredProcessJobsRoutesOnlyPiNative({ runtime: { model: primary },
+    subagents: { enabled: true, models: [{ harness: "native", model: { provider: "openai", model: "bad", reference: "mismatched:reference" } }] },
   } as never)).toBe(false);
 });

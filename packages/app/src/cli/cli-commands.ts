@@ -164,6 +164,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
   }
 
+  if (args.command === "config" && args.positionals[0] === "migrate") {
+    const { runConfigMigration } = await import("./commands/cli-config-migration.js");
+    return runConfigMigration(args);
+  }
   const invocationCwd = process.cwd();
   // Capture the exported shell before dotenv loading. Guided init retains only
   // worker-operational values and reports shell/background credential drift;

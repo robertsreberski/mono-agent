@@ -51,6 +51,8 @@ export type AgentStreamEvent =
       readonly name?: string;
       readonly arguments?: unknown;
       readonly content?: unknown;
+      /** Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose. */
+      readonly diffExcerpt?: string;
       /**
        * A bounded machine-readable tool result, from MCP or a canonical host tool
        * outcome. `content` is model-facing and deliberately lossy; consumers that need

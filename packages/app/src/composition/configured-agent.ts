@@ -9,7 +9,7 @@ import { implicitModelRuntimeOptions } from "./request-model-override.js";
 import { effectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { configuredToolPolicyInput as toolPolicyInput } from "../host/computer-use.js";
 import { computerExposure } from "../channels/browser-intent.js";
-import { isLiveSubagentInstance } from "../subagents/subagent-instances.js";
+import { isLiveSubagentInstance, persistentSubagentsEnabled } from "../subagents/subagent-instances.js";
 import {
   createConversationHarness,
   createSessionRuntimeResolver,
@@ -25,7 +25,7 @@ import type {
 import { homedir } from "node:os";
 import { resolve as resolvePath } from "node:path";
 
-import { isNativeNotifyRequest, isSilentTurnAlreadyVisible, setToolActivityPathRoots, subagentChoiceLabel } from "@mono-agent/contracts";
+import { isNativeNotifyRequest, isSilentTurnAlreadyVisible, setToolActivityPathRoots, type SubagentRoute } from "@mono-agent/contracts";
 import { processJobWakeContextForRequest } from "../process-jobs/process-jobs-context.js";
 import type { AgentResponder } from "@mono-agent/contracts";
 import { MonoAgentConfigError, assertNoRetiredMonoAgentConfig } from "@mono-agent/config";
@@ -266,14 +266,17 @@ async function createConfiguredConversationHarnessInternal(
           ? {}
           : { onUnavailable: options.onMemoryRememberUnavailable }),
       });
-  const roleRuntime = config.subagents?.definitions?.some((role) => role.choicePolicy) ? options.runtimeForModel : runtimeForModel;
+  const roleRuntime = options.runtimeForModel;
   const subagentDeps = { runtime, baseModel: model, ...(options.env === undefined ? {} : { env: options.env }), ...(roleRuntime === undefined ? {} : { runtimeForModel: roleRuntime }),
     privateRoots: antigravityHostPrivateRoots(config, processJobsRegistry, processJobsProtectionPosture) };
-  const instanceRegistry = createConfiguredSubagentRegistry({
+  const recoveryRegistry = createConfiguredSubagentRegistry({
     config, runtime, agentRoot, processJobsRegistry, processJobs: internalHooks.processJobs,
     harnessSandboxPolicy, clearSessionsBoundaryOptions, sandboxEngine,
   });
-  bindConfiguredManagedSubagents(config, instanceRegistry, internalHooks.processJobs);
+  // Recovery must remain available even if new persistent turns have been disabled.
+  bindConfiguredManagedSubagents(config, recoveryRegistry, internalHooks.processJobs);
+  await recoveryRegistry?.retireLegacy();
+  const instanceRegistry = persistentSubagentsEnabled(config) ? recoveryRegistry : undefined;
   // The web operator responder decides built-in desktop exposure per request,
   // so its children are configured per request too (persistent or not).
   const computerPerRequest = internalHooks.computerUseExtension !== undefined;
@@ -482,9 +485,7 @@ async function createConfiguredConversationHarnessInternal(
         ...(record.recoveryBlocked ? { recoveryBlocked: true } : {}),
         ...(record.pendingQuestion ? { pendingQuestion: record.pendingQuestion } : {}),
         ageMs: Math.max(0, Date.now() - record.updatedAt),
-        route: record.pendingChoiceRoute ? ["pending", record.pendingChoiceRoute.source, subagentChoiceLabel(record.pendingChoiceRoute.alias), record.pendingChoiceRoute.target, record.pendingChoiceRoute.effort].filter(Boolean).join("/")
-          : record.choiceRoute ? [record.choiceRoute.source, subagentChoiceLabel(record.choiceRoute.alias), record.choiceRoute.target, record.choiceRoute.effort].filter(Boolean).join("/")
-          : [record.definition.model?.reference, record.definition.effort].filter(Boolean).join("/"),
+        route: record.pendingChoiceRoute ? `pending/${routeLabel(record.pendingChoiceRoute)}` : record.choiceRoute ? routeLabel(record.choiceRoute) : "",
       })) }),
     ...(runtimeOptionsForRequest === undefined
       ? {}
@@ -638,4 +639,8 @@ function supportsSessionResume(): boolean {
   } catch {
     return false;
   }
+}
+
+function routeLabel(route: SubagentRoute): string {
+  return [route.harness, route.alias ?? "parent", route.harness === "native" ? route.model.reference : route.model, route.effort].filter(Boolean).join("/");
 }

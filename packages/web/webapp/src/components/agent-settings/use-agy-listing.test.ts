@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import { ApiError } from "../../api";
 import { AGY_AUTO_ATTEMPTS, AGY_LISTING_STALE_MS, AGY_RETRY_MS, useAgyListing } from "./use-agy-listing";
 
 // Synthetic agent processes and model IDs only.
@@ -100,11 +101,11 @@ describe("Antigravity model listing for a picker", () => {
     pending.resolve(answer());
     await flush();
     expect(result.current.listing).toBeUndefined();
-    // The new process is asked for itself; an answer claiming another process is an error, not models.
+    // The new process is asked for itself; an answer claiming another process is stale, not models.
     discover.mockImplementation(async () => answer(first));
     act(() => result.current.ensure!(picker));
     await flush();
-    expect(result.current.listing).toBe("error");
+    expect(result.current.listing).toBe("stale");
     discover.mockImplementation(async () => answer(second));
     act(() => result.current.list!());
     await flush();
@@ -139,12 +140,48 @@ describe("Antigravity model listing for a picker", () => {
     expect(result.current.listing).toBeUndefined();
   });
 
+  it("recovers from a stale answer after exhausted attempts when the settings are read again for the same process", async () => {
+    const discover = vi.fn(async () => failed("timeout"));
+    let read = {};
+    const { result, rerender } = renderHook(() => useAgyListing(discover, "atlas", first, undefined, read));
+    act(() => result.current.ensure!(picker));
+    for (let attempt = 0; attempt < AGY_AUTO_ATTEMPTS; attempt += 1) {
+      await flush();
+      await act(async () => { vi.advanceTimersByTime(AGY_RETRY_MS); });
+    }
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS);
+    act(() => result.current.ensure!(picker));
+    expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS);
+    // A console reconnect that keeps the agent's PID and start time: the manual list comes back stale.
+    discover.mockImplementation(async () => { throw new ApiError("Settings changed.", 409, "agent_settings_conflict"); });
+    act(() => result.current.list!());
+    await flush();
+    expect(result.current.listing).toBe("stale");
+    // The same read again changes nothing; a new successful read clears it and restores the automatic attempts.
+    rerender();
+    expect(result.current.listing).toBe("stale");
+    read = {};
+    rerender();
+    expect(result.current.listing).toBeUndefined();
+    discover.mockImplementation(async () => answer());
+    act(() => result.current.ensure!(picker));
+    await flush();
+    expect(discover).toHaveBeenCalledTimes(AGY_AUTO_ATTEMPTS + 2);
+    expect(typeof result.current.listing === "object" && result.current.listing.status).toBe("ok");
+  });
+
   it("reports a request that fails to reach the agent, and offers nothing without a listing endpoint", async () => {
     const discover = vi.fn(async () => { throw new Error("offline"); });
     const { result } = renderHook(() => useAgyListing(discover, "atlas", first));
     act(() => result.current.ensure!(picker));
     await flush();
     expect(result.current.listing).toBe("error");
+    // The console's stale-process conflict is told apart: asking again can't help until settings are read again.
+    discover.mockImplementation(async () => { throw new ApiError("Settings changed.", 409, "agent_settings_conflict"); });
+    act(() => result.current.list!());
+    await flush();
+    expect(result.current.listing).toBe("stale");
     const none = renderHook(() => useAgyListing(undefined, "atlas", first));
     expect(none.result.current.ensure).toBeUndefined();
     expect(none.result.current.list).toBeUndefined();

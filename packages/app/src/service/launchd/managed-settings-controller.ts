@@ -391,8 +391,9 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       ...(provenance === undefined ? {} : { verifiedRuntimeProvenanceDetail: provenance }) });
   }
   async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1): Promise<SettingsRestoreReview>;
-  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 2, groups?: readonly SettingsV2Group[]): Promise<SettingsV2RestoreReview>;
-  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1 | 2, groups: readonly SettingsV2Group[] = []): Promise<SettingsRestoreReview | SettingsV2RestoreReview> {
+  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 2, groups?: readonly SettingsV2Group[], subagents?: boolean): Promise<SettingsV2RestoreReview>;
+  async function preview(record: ManagedSettingsOperation, owner: boolean, version: 1 | 2,
+    groups: readonly SettingsV2Group[] = [], subagents = false): Promise<SettingsRestoreReview | SettingsV2RestoreReview> {
     try {
       return await withQuiescence(record, owner, async (current, observed) => {
         if (hasCredentialFence(current.binding.configPath)) return NO_RECOVERY("credential_setup_unfinished");
@@ -402,8 +403,8 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         if (!matchActiveInputs(durable.snapshot, inputs)) return NO_RECOVERY("target_changed");
         const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
-        // A console restore never changes the trusted-host gate, and needs Helpers review for ProcessJobs and hidden profile semantics.
-        if (!owner && helpersInverseRefused(inputs.active, inputs.priorJson, groups.includes("helpers"))) return NO_RECOVERY("owner_restore_only");
+        // A console restore never changes the trusted-host gate, and needs separate negotiation for ProcessJobs and subagent semantics.
+        if (!owner && helpersInverseRefused(inputs.active, inputs.priorJson, groups.includes("helpers"), subagents)) return NO_RECOVERY("owner_restore_only");
         if (version === 2) {
           const report = await withConfigCandidate(inputs.prior, (path) => restoreValidation(current, path, durable, assessment));
           if (!report.structurallyValid) return NO_RECOVERY("prior_invalid");
@@ -419,7 +420,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
           || !groups.includes("trigger-folders") && (["cron", "webhook"] as const).some((kind) => triggerFolderChanged(kind, inputs.active, inputs.priorJson))))
           && !effects.some(({ code }) => code === "other-config-restored")) effects.push({ code: "other-config-restored" });
         const expires = now() + REVIEW_MS;
-        const receipt = `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups])}`;
+        const receipt = `${expires}.${token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups, subagents])}`;
         rememberControl(receipt, expires, assessment.inverse.kind === "reviewed" ? assessment.inverse.cronControl?.evidence : undefined);
         return { status: "ready", receipt,
           expiresAt: new Date(expires).toISOString(), savedAt: current.save.savedAt,
@@ -428,7 +429,8 @@ export function createManagedSettingsController(options: ControllerOptions): Web
     } catch { return unavailable(); }
   }
 
-  async function execute(sourceId: string, id: string, nextId: string, receipt: string, owner: boolean, version: 1 | 2, reserve?: () => boolean, groups: readonly SettingsV2Group[] = []): Promise<SettingsRecovery> {
+  async function execute(sourceId: string, id: string, nextId: string, receipt: string, owner: boolean, version: 1 | 2,
+    reserve?: () => boolean, groups: readonly SettingsV2Group[] = [], subagents = false): Promise<SettingsRecovery> {
     try {
       const record = await lookup(sourceId, id);
       if (record === undefined || record.operationId !== id) return NO_RECOVERY("target_changed");
@@ -443,8 +445,8 @@ export function createManagedSettingsController(options: ControllerOptions): Web
         const durable = await captureForRestore(current, observed);
         const assessment = await assessRestore(current, inputs, durable, version).catch(() => undefined);
         if (assessment === undefined) return NO_RECOVERY("prior_invalid");
-        if (!owner && helpersInverseRefused(inputs.active, inputs.priorJson, groups.includes("helpers"))) return NO_RECOVERY("owner_restore_only");
-        const expected = token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups]);
+        if (!owner && helpersInverseRefused(inputs.active, inputs.priorJson, groups.includes("helpers"), subagents)) return NO_RECOVERY("owner_restore_only");
+        const expected = token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(assessment), groups, subagents]);
         if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
           // Still refused. A receipt this controller issued, whose bound Automations
           // state differs from the current one, names that change to a console that
@@ -494,7 +496,7 @@ export function createManagedSettingsController(options: ControllerOptions): Web
               if (checked !== undefined && checked.inverse.kind === "reviewed" && checked.inverse.cronControl?.evidence !== reviewedControl) {
                 refusal = automationsChanged; throw new Error("Automations state changed after review.");
               }
-              if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(checked), groups]) !== expected) {
+              if (checked === undefined || token(current, expires, inputs.priorDigest, owner, version, [...reviewEvidence(checked), groups, subagents]) !== expected) {
                 refusal = NO_RECOVERY("prior_invalid"); throw new Error("Restore review inputs changed.");
               }
               lastChecked = checked;
@@ -583,11 +585,11 @@ export function createManagedSettingsController(options: ControllerOptions): Web
       return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 1);
     },
     restore: (sourceId, id, restoreId, receipt, reserve) => execute(sourceId, id, restoreId, receipt, false, 1, reserve),
-    async previewRestoreV2(sourceId, id, groups) {
+    async previewRestoreV2(sourceId, id, groups, subagents) {
       const record = await lookup(sourceId, id).catch(() => undefined);
-      return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 2, groups);
+      return record === undefined || record.operationId !== id ? NO_RECOVERY("no_confirmed_save") : await preview(record, false, 2, groups, subagents);
     },
-    restoreV2: (sourceId, id, restoreId, receipt, reserve, groups) => execute(sourceId, id, restoreId, receipt, false, 2, reserve, groups),
+    restoreV2: (sourceId, id, restoreId, receipt, reserve, groups, subagents) => execute(sourceId, id, restoreId, receipt, false, 2, reserve, groups, subagents),
     async previewOwnerRestore(path) {
       const canonical = await realpath(resolve(path));
       const record = await readManagedSettingsOperation(target(deriveLaunchdLabel(canonical)));

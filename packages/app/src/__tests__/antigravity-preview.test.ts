@@ -83,6 +83,17 @@ describe("Antigravity preview filtering", () => {
     expect(previews.finish(tool)).toBeUndefined();
   });
 
+  it("marks only canonical edit content as a diff, never bullet prose, raw output or replaced content", () => {
+    const previews = turn();
+    const text = "- Revised the lunar map";
+    for (const update of [{ rawOutput: text }, { content: [{ type: "content", content: { type: "text", text } }] }]) {
+      const tool = new ToolPreview("edit");
+      previews.update(tool, { rawInput: { path }, content: [diff] });
+      previews.update(tool, update);
+      expect(previews.finish(tool)).toEqual({ argsSummary: path, resultPreview: text });
+    }
+  });
+
   it("preserves display priority and independent output filtering on safe multi-target calls", () => {
     const previews = turn();
     const search = new ToolPreview("search");
@@ -109,7 +120,7 @@ describe("Antigravity preview filtering", () => {
     expect(previews.finish(many)).toBeUndefined();
     const later = new ToolPreview("edit");
     previews.update(later, { locations: Array(8).fill({ path }), content: Array(8).fill(diff) });
-    expect(previews.finish(later)).toEqual({ argsSummary: path, resultPreview: "- north\n+ east" });
+    expect(previews.finish(later)).toEqual({ argsSummary: path, diffExcerpt: "- north\n+ east" });
   });
 
   it("does not charge rejected over-limit fields against later small tools", () => {
@@ -146,12 +157,38 @@ describe("Antigravity preview filtering", () => {
     expect(previews.finish(last)).toEqual({ argsSummary: path });
   });
 
+  it("marks every removed and added line, even when the file contains signed list items", () => {
+    expect(edit("map\n+ moon", "map\n+ moons")).toEqual({ argsSummary: path, diffExcerpt: "- map\n- + moon\n+ map\n+ + moons" });
+    expect(edit("sky\r\n\r\n- day", "sky\r+ night")?.diffExcerpt).toBe("- sky\n- \n- - day\n+ sky\n+ + night");
+    expect(edit("", "sky\n- day")?.diffExcerpt).toBe("+ sky\n+ - day");
+    expect(edit("sky\n- day", "")?.diffExcerpt).toBe("- sky\n- - day");
+  });
+
+  it("counts line markers in the byte budget and never emits a partial line or a partial pair", () => {
+    const old = "🌊".repeat(60), next = "🌙".repeat(60);
+    const result = edit(`${old}\nabc\nlonger`, `${next}\nxyz\nlonger`);
+    expect(result?.diffExcerpt).toBe(`- ${old}\n- abc\n+ ${next}\n+ xyz`);
+    expect(Buffer.byteLength(result!.diffExcerpt!)).toBeLessThanOrEqual(512);
+    expect(edit("🌊".repeat(70), "shore")).toEqual({ argsSummary: path });
+    expect(edit("first\nhidden value\none", "second")).toEqual({ argsSummary: path });
+    expect(edit("first\u2028X-Private: withheld", "second")).toEqual({ argsSummary: path });
+  });
+
+  it("keeps a late MCP-labelled edit's safe target and output as plain activity", () => {
+    const previews = turn();
+    const tool = new ToolPreview("edit");
+    previews.update(tool, { content: [diff] });
+    previews.update(tool, { title: "mcp__orbit" });
+    expect(tool.stepName()).toBe("Activity");
+    expect(previews.finish(tool)).toEqual({ argsSummary: path, resultPreview: "- north\n+ east" });
+  });
+
   it("shows a real change past a long common prefix only after full filtering", () => {
     const prefix = "unchanged content\n".repeat(50);
     const result = edit(`${prefix}old hidden value one`, `${prefix}new hidden value two`);
     expect(result?.argsSummary).toBe(path);
-    expect(result?.resultPreview).toMatch(/^- .*old .*\n\+ .*new /u);
-    expect(result?.resultPreview).not.toContain("hidden");
+    expect(result?.diffExcerpt).toMatch(/^- .*old .*\n\+ .*new /u);
+    expect(result?.diffExcerpt).not.toContain("hidden");
     expect(edit(`${prefix}hidden value one`, `${prefix}hidden value two`)).toEqual({ argsSummary: path });
     expect(edit(`${prefix}old`, `${prefix}new\nX-Private: withheld`)).toEqual({ argsSummary: path });
     const unbroken = "🧭".repeat(100);

@@ -1,4 +1,6 @@
 import type { ProcessJobWakeInput } from "../process-jobs/types.js";
+import { createSubagentInstanceRegistry, subagentConversationRoot, subagentInstanceSessionId } from "../subagents/subagent-instances.js";
+import { nativeSpec, settled } from "./fixtures/native-child.js";
 import { WorkerActivityTracker } from "../durable-state/worker-activity.js";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -177,6 +179,60 @@ it.each(["tags", "project-and-tags"])("certifies a %s web completion steer over 
 });
 
 describe("held subagent obligations", () => {
+  it("publishes intent before confirm for a rejected legacy reservation with only an ownerLink", async () => {
+    const cwd = await mkdtemp(join(process.cwd(), ".job-upgrade-")); ownershipRoots.push(cwd);
+    const fixture = { cwd, settings: { ...PROCESS_JOBS_DEFAULTS, configured: true, enabled: true, stateDir: join(cwd, "jobs") } };
+    const { stateDir } = fixture.settings;
+    const root = join(fixture.cwd, "children");
+    const { conversationId } = ORIGIN;
+    const folder = subagentConversationRoot(root, conversationId);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    const jobId = randomUUID(), incarnation = randomUUID();
+    const file = join(folder, "instances.json");
+    await writeFile(file, JSON.stringify([{ id: "child", conversationId, incarnation, name: "reviewer", systemPrompt: "Review",
+      definition: { name: "reviewer", systemPrompt: "Review", description: "Check." }, sessionsRoot: join(folder, "sessions"),
+      sessionId: subagentInstanceSessionId(conversationId, "child"), status: "queued", turns: 0, createdAt: 1, updatedAt: 1,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }, ownerLink: { storeRoot: stateDir, jobId },
+      reservation: { token: jobId }, activeTurn: { kind: "detached", token: jobId, settlementPending: true } }]), { mode: 0o600 });
+    const store = await openProcessJobStore(fixture.cwd, stateDir);
+    const record = durableRecord(jobId, { tool: "Agent", kind: "internal", instanceId: "child", childStillBusy: false, rejectedAdmission: true,
+      state: "failed", pid: null, pgid: null, completedAt: "2026-08-14T10:00:03.000Z", subagentOwnership: {
+        schemaVersion: 1, instanceIncarnation: incarnation, turnToken: jobId, registryRoot: root,
+        owner: { pid: 123, incarnation: INCARNATION, settlement: "not_started" }, revoked: true, seenCalls: [],
+        publication: { state: "pending", sequence: 1 }, disposition: { status: "failed", reason: "continuation_not_started", continuity: "retained" },
+      } });
+    delete record.processIncarnation;
+    record.wake.state = "failed";
+    await store.ensureArtifacts(jobId);
+    await store.mutate((records) => { records.set(jobId, record); });
+    const wake = vi.fn(async () => ({ delivered: true as const }));
+    const service = await startService(fixture, { wake });
+    try {
+      const registry = createSubagentInstanceRegistry({ root, retireSession: vi.fn(), resolveOwner: (id) => service.resolveSubagentOwner!(id),
+        checkOwnerIndex: (id, known) => service.checkSubagentOwnerIndex!(id, known) });
+      await registry.retireLegacy();
+      const owner = async () => JSON.parse(await readFile(file, "utf8")).retiring.instances[0].debt.owner;
+      expect(await owner()).toMatchObject({ phase: "pending", sequence: 0 });
+      const handle = await registry.open(conversationId);
+      const other = nativeSpec("reviewer", "another");
+      await expect(handle.create(other)).rejects.toMatchObject({ code: "subagent_ownership_held" });
+      const phases: string[] = [];
+      service.bindManagedSubagents!({ root, verify: vi.fn(), publish: async (phase, publication) => {
+        phases.push(phase);
+        await (await registry.open(conversationId)).publishOwned(phase, publication);
+      } });
+      await service.activateWakes();
+      await vi.waitFor(async () => expect(await owner()).toMatchObject({ phase: "acknowledge", sequence: 1 }), { timeout: 5_000 });
+      expect(phases).toEqual(["intent", "confirm", "finalize", "acknowledge"]);
+      // Rejected records are discarded after acknowledgement. Absence isn't a release proof on the next open.
+      const { identity } = await owner();
+      await vi.waitFor(async () => expect(await service.resolveSubagentOwner!(identity)).toMatchObject({ state: "orphaned" }));
+      expect((await settled(handle, other)).status).toBe("idle");
+      await expect((await registry.open(conversationId)).get("child")).rejects.toThrow("fenced on upgrade");
+      expect(wake).not.toHaveBeenCalled();
+    } finally { await service.stop(); }
+  }, 30_000);
+
   it("reopens optional child tokens from a durable progress record without producing them", async () => {
     const cwd = await mkdtemp(join(process.cwd(), ".job-usage-reader-")); ownershipRoots.push(cwd);
     const stateDir = join(cwd, "jobs");

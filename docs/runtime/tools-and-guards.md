@@ -37,75 +37,57 @@ only for a restrictive explicit allowlist, appends `Agent`, while omitted or
 allow-all policy, deny rules and profiles stay untouched. It refuses when the
 policy denies `Agent` or when no `subagents` block is configured.
 
+When a `subagents` block is present, include `definitions.version: 2` and
+`definitions.profiles`, even if the list is empty. For a previous installation,
+[convert the config before upgrading](../config/index.md#upgrading-subagents).
+
 ```json
 {
   "tools": { "allowedTools": ["Read", "Glob", "Grep", "Agent", "AgentManage"] },
   "subagents": {
     "enabled": true,
-    "maxConcurrent": 5,
-    "models": [{ "name": "fable", "model": "anthropic:claude-fable-5-1" }, "openai-codex:gpt-6-astra"],
-    "definitions": [
-      {
-        "name": "researcher",
-        "description": "Reads code and docs to answer a factual question. Read-only.",
-        "prompt": "You are a codebase researcher. Answer with file:line citations. Never modify files.",
-        "allowedTools": ["Read", "Glob", "Grep", "WebFetch"],
-        "maxTurns": 25
-      }
-    ]
-  }
-}
-```
-
-Each definition needs exactly one of `prompt` or `promptPath`. The `Agent` tool
-takes `{prompt, name?, description?, model?, effort?}`; with no `name` it runs a
-read-only general-purpose researcher. `model` is offered only when the operator
-configures a non-empty `subagents.models` allow-list. Entries can be full model
-reference strings or `{name?, model}` objects. An omitted name uses the canonical
-reference; explicit aliases must be lowercase kebab-case, 1–40 characters, unique,
-and distinct from profile names and `general-purpose`. Duplicate model references
-are rejected. Unknown call-time choices fail with the allowed names.
-
-Model and effort each resolve independently: **call-time override → profile pin →
-parent effective value → base/runtime default**. Inheritance follows the parent's
-current turn, including per-conversation model choices and effort overrides.
-Both options work with configured profiles, authored helpers, and general-purpose,
-even when authoring is disabled. The parent's fallback chain does not implicitly
-add choices to `subagents.models`.
-
-**Shared profile settings and model choice names.** The array above stays
-valid and is never rewritten. To give every saved profile the same model,
-effort, tools, blocked tools or MCP servers, opt into the object form instead:
-
-```json
-{
-  "subagents": {
-    "enabled": true,
-    "models": [{ "name": "fable", "model": "anthropic:claude-fable-5-1" }],
+    "models": [{ "name": "fable", "harness": "native", "model": "anthropic:claude-fable-5-1" }],
     "definitions": {
-      "defaults": { "model": "fable", "allowedTools": ["Read", "Glob", "Grep", "WebFetch"], "disallowedTools": ["Bash"] },
-      "profiles": [
-        { "name": "researcher", "description": "Answers factual questions with citations.", "promptPath": "prompts/researcher.md" },
-        { "name": "editor", "description": "Tightens wording.", "prompt": "Edit for clarity. Keep the author's voice.", "allowedTools": ["Read"] }
-      ]
+      "version": 2,
+      "profiles": [{
+        "name": "researcher",
+        "description": "Find callers in the codebase.",
+        "prompt": "Cite file and line numbers.",
+        "models": ["fable"],
+        "access": "read-only",
+        "native": { "allowedTools": ["Read", "Glob", "Grep"] }
+      }]
     }
   }
 }
 ```
 
-`defaults` applies to saved profiles only; helpers the agent describes itself
-and the general-purpose helper never use it. A profile's own `model`, `effort`,
-`allowedTools` and `mcpServers` replace the shared value, and its
-`disallowedTools` add to the shared ones. An explicit empty `allowedTools: []`
-keeps the read-only set (`Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`)
-instead of the shared list. `defaults.allowedTools` can't list `*`, `Agent` or
-`AgentManage`. A profile or `defaults` model written without a provider prefix,
-such as `"fable"`, names a `subagents.models` choice; full references and
-`{ "model": …, "context1M": … }` pins work as before. Naming a model directly
-in a profile does not add it to `subagents.models`, but every listed choice is
-also one the agent may pick for any helper at call time, or for a persistent subagent
-through `AgentManage`. Agent versions before this layout refuse the object form
-and choice names with a validation error rather than ignoring them.
+Each profile has a unique name, a description and exactly one of `prompt`
+or `promptPath`. It can set `timeoutMs`, `effort`, `models`, `default`,
+`access` and `native`. With no `models` list, the profile grants no named
+alternatives. A new start follows the parent's current model unless you
+set `default` to a selected alias. Only approved aliases are accepted as
+call-time `model` values; `parent` is a default, not an alias. Effort must
+fit the selected model. A continuation with no overrides keeps its route.
+
+`subagents.models` holds up to 32 rows with unique lowercase kebab-case
+names (1–40 characters), distinct from profile names and `agent`, `all`,
+`parent` and `general-purpose`. Each row includes `harness` and `model`.
+Native rows use provider-qualified references and can set `context1M`.
+`visibility: "explicit"` excludes a row from all-mode, inline helpers and
+the general-purpose helper. Listing a model in discovery does not grant it.
+The loader checks names, cross-row references, effort maps and tool limits
+that the generated JSON schema cannot fully express.
+
+**Access and native tools.** `read-only` is the default: Read, Glob, Grep,
+WebFetch and WebSearch. `edit` adds Write and Edit. `auto` also allows Bash
+and Exec. `unrestricted` starts with the same native tools as `auto` and can
+explicitly include NodeRepl. `native.allowedTools` replaces the preset within
+that ceiling; `[]` selects no preset tools. `native.disallowedTools` adds to
+the agent's denies and file-only `subagents.denyTools`. `native.mcpServers`
+selects separately trusted servers by name; review the effects they allow.
+`native.maxTurns` applies only to native runs. The `native` section requires
+a native route. For external access see [Antigravity CLI profiles](#antigravity-cli-profiles).
 
 **How many run at once.** Helpers started from one reply share
 `subagents.maxConcurrent` (default 5, at most 10) and `subagents.maxPerTurn`
@@ -163,6 +145,7 @@ back in the result so the model stops asking for it:
 {
   "subagents": {
     "enabled": true,
+    "definitions": { "version": 2, "profiles": [] },
     "inline": { "allowedTools": ["Read", "Glob", "Grep", "Edit", "Bash"] }
   }
 }
@@ -175,9 +158,9 @@ it. Omitting `inline.allowedTools` caps authored subagents and general-purpose a
 the parent agent's own built-ins (its `tools.allowedTools` minus
 `tools.disallowedTools`), so a helper never reaches further than the agent that
 built it. Omitting `tools` on the call gives a read-only helper. Set
-`inline.enabled` to `false` to allow only pre-declared profiles; the `Agent`
-tool then takes exactly `{prompt, name?, description?}` with `name` restricted
-to the configured profiles.
+`inline.enabled` to `false` to remove `systemPrompt` and `tools` from `Agent`.
+Configured profiles still accept their approved model aliases, and omitting
+`name` still selects the built-in general-purpose helper.
 
 **What comes back.** The main agent receives the subagent's final answer plus a
 compact log — one line per tool call with a short argument summary, ok/error,
@@ -251,24 +234,21 @@ replayed. The window is not a hard request timeout; unknown-outcome resends can
 duplicate billing. Exhaustion retains bounded request-attributed phase/count/
 time/cause diagnostics. See [provider retry timing and ownership](/runtime/fallback/#provider-outage-window).
 
-**Guardrails.** A subagent is read-only unless its profile enumerates more (or,
-for one built at call time, unless its `tools` request survives the ceiling), and
-it never receives `Agent`, `AgentManage`, `AskUser`, or any channel-send tool — it cannot
-message the user or spawn subagents of its own. It inherits the parent's sandbox
-and cannot widen it, gets no MCP servers unless its profile names them, and runs
-with no provider session of its own. Without a call-time override or profile pin,
-it inherits the parent's effective model and effort. A child using the base model
-uses the shared fallback/retry runtime; a different resolved model goes through
-the host's `runtimeForModel` callback so the shared router cannot replace it with
-the base model.
+**Guardrails.** A native helper never receives `Agent`, `AgentManage`,
+`AskUser` or channel-send tools. It cannot widen the parent sandbox.
+Persistent native children and named native selections require primary-only
+dispatch. A stateless child following its parent can use normal approved
+routing. A refused selection never silently changes to another harness.
 
-**Skills.** A subagent inherits the parent's skill index and the `ReadSkill` tool
+**Skills.** A native subagent inherits the parent's skill index and the `ReadSkill` tool
 whenever the agent runs with `context.skillDisclosure: "index"` and a
 `context.skillsRoot` — the index is appended to the profile prompt, and the child
-pulls any body it needs on demand. It never receives inlined skill bodies:
+pulls any body it needs on demand. Do not list `ReadSkill` in
+`native.allowedTools`: skill disclosure supplies it separately. The child
+never receives inlined skill bodies:
 `selectedSkills` and `skillMaxBytes` are full-disclosure concepts and do not carry
 over. Under full disclosure a child gets no index, matching its parent. Opt a
-profile out with `"disallowedTools": ["ReadSkill"]`, which withholds both the tool
+profile out with `native.disallowedTools: ["ReadSkill"]`, which withholds both the tool
 and the index. A profile pinned to a model whose runtime lacks skill support
 is skipped automatically rather than failing the run, since a
 non-empty skill list makes skill support a routing requirement.
@@ -301,8 +281,8 @@ is offered only when the host configured any; `effort` takes the usual levels.
 Both compose with `background: true`, `close: true` and `ack`, and both are
 rejected — starting no turn and writing nothing — with `stop`, `steer`,
 `inspect` and close-only calls, and for an unknown model name or effort level.
-A turn that fails keeps the new route, because the next continuation should
-inherit what was asked for. Any ordinary failed child turn can continue the same
+A preflight refusal preserves the old route. Once delivery may have begun,
+inspect the resulting state instead of assuming the previous route survived. Any ordinary failed child turn can continue the same
 instance only after native recovery certifies retained continuity, actual
 ownership settles, and the parent inspects and acknowledges the evidence.
 Detached recovery also requires `background: true`. Re-check partial effects;
@@ -377,88 +357,45 @@ hosts without a conversation registry retain stateless `Agent` and reject
 
 ### One role with explicit model choices
 
-A saved role can approve an exact alias list or follow saved choices with
-`"modelChoices": "@all"`. Each alias selects the native runtime or the official
-Antigravity CLI. No call can pick a different source for an alias. A fixed list
-never expands. `"@all"` follows all current and future named Approved models
-(`subagents.models`) on the next configuration load, including Antigravity
-models. Provider discovery and unnamed legacy references don't count. Plain
-native profiles and inline helpers do **not** gain an external route. An existing explicit-role instance never acquires an alias
-or route it did not start with. Older loaders refuse `"@all"`; before downgrading,
-use reviewed Undo or replace it with an explicit reviewed alias list.
+A profile can list an exact set of aliases or use `models: "all"` to approve
+all shared rows, including future additions. **Approving Antigravity authorizes
+Google to receive the task, instructions and accessible workspace content.**
+That includes the first external approval added to an all-model profile.
+Use an exact list to avoid future expansion. New approvals never extend an
+existing instance. Continuations require both retained and current approval.
 
 ```json
 {
   "subagents": {
     "enabled": true,
-    "instances": { "enabled": true },
-    "antigravity": { "roots": ["/absolute/worktrees"] },
     "models": [
-      { "name": "local-review", "model": "openai-codex:gpt-5.5" },
-      { "name": "external-review", "model": "@antigravity-cli",
-        "antigravityModel": "gemini-4-hydrogen",
-        "antigravityEfforts": { "low": "gemini-4-hydrogen-low", "high": "gemini-4-hydrogen-high" } }
+      { "name": "local-review", "harness": "native", "model": "openai-codex:gpt-5.5" },
+      { "name": "external-review", "harness": "antigravity-cli", "model": "gemini-4-hydrogen",
+        "efforts": { "low": "gemini-4-hydrogen-low", "high": "gemini-4-hydrogen-high" } }
     ],
-    "definitions": [{
-      "name": "reviewer",
-      "description": "Check a proposed change.",
-      "prompt": "Check the change against its requirements. Report evidence and omissions.",
-      "model": "@choices",
-      "modelChoices": ["local-review", "external-review"],
-      "defaultModel": "local-review",
-      "effort": "high",
-      "allowedTools": ["Read", "Glob", "Grep"],
-      "maxTurns": 12,
-      "shareWithAntigravity": true,
-      "antigravityMode": "read-only"
-    }]
+    "definitions": {
+      "version": 2,
+      "profiles": [{
+        "name": "reviewer",
+        "description": "Check boundary cases.",
+        "prompt": "Explain each finding with a minimal example.",
+        "models": ["local-review", "external-review"],
+        "default": "local-review",
+        "access": "read-only"
+      }]
+    }
   }
 }
 ```
 
-Use the app host and up to 32 eligible **named** saved choices. `defaultModel`
-is required with `"@all"` or more than one listed choice. For `"@all"` only, set
-`"defaultModel": "@agent-default"` for new starts that omit `model` to use the
-loaded agent’s `runtime.model`, even with no approved alias. Do not pass
-`"@agent-default"` to `Agent` or `AgentManage`: it is not an alias and does not
-use an approval slot. There is no fallback to list order, the parent turn’s
-model, or another provider. Set `effort` on the profile, not the choice.
-The shared defaults do not select a route here. Do not mix in legacy CLI
-pins, subsets or defaults. Omission on a follow-up keeps the last committed
-alias and effort. A new alias uses its own supported effort, preferring the
-profile effort; a requested effort that cannot be honored fails. Native turns
-require that exact prepared primary route. A refusal or failure never picks
-another source. Only aliases and mappings still approved under the original
-and the current policy qualify. If the bound agent default changes, omission
-on an instance using that route does not retarget it: close it and start another.
-A stale default route cannot export a cross-source handoff. Older runtimes reject
-this opt-in, including a retained registry containing its instance rows after
-config rollback. Use a compatible runtime to manage those rows; reverting the
-setting alone does not downgrade the registry.
-
-**Review both permissions and data sharing.** Only native turns use the role's
-native tools, servers and `maxTurns`. With `"@all"`, selecting the policy and
-confirming Review authorizes all approved aliases, including Antigravity
-models you approve later. The Review for a new approval discloses if the model
-can then run in Antigravity. Omit `shareWithAntigravity` in all-mode; an exact
-list that includes a CLI choice still requires `shareWithAntigravity: true`.
-On an Antigravity turn, Google's agent can receive the shared instructions,
-task, explicit handoff and working folder contents under its own permissions.
-This is operator consent for the role, **not** a new human confirmation per
-transfer. Clear any explicit `antigravityMode` when removing the last eligible
-CLI choice. Read the [CLI setup and mode
-requirements](#antigravity-cli-profiles), including the exact saved denies
-required for the example. Native providers are not necessarily local.
-Changing models on the **same** source can expose the full conversation and
-tool context to another approved model, including another native provider.
-
-For a mixed role, both the parent's native access and the [Antigravity CLI
-folder rules](#antigravity-cli-profiles) apply even on a native first turn.
-Omit `workdir` on `Agent` to use the parent's working folder, or select an
-eligible folder explicitly. Keep the same folder and worktree on every turn.
-A shared `promptPath` must also be in an eligible folder; instructions are
-limited to 64 KiB. Changing permissions, instructions or the
-folder can require closing and starting another instance.
+An external approval uses the exact ID returned by the CLI, or an `efforts`
+map whose values are the approved exact IDs. In the example, request `low`
+or `high` explicitly when switching. A mapped row does not also approve its
+display ID. Never reuse an exact ID in another row or effort. An external-only
+profile names an external default and lists no native models. File instructions
+shared externally must be readable, regular, single-linked, canonical and at
+most 64 KiB. Changing permissions, instructions or the working folder can
+require closing an instance and starting a new one.
 
 ### Switching sources
 
@@ -509,52 +446,15 @@ only in that same generation, under the original deadline and as part of
 the same logical turn. If the first native turn left no resumable session,
 the checkpoint fails rather than replaying the handoff.
 
-**Downgrade:** back up configuration and private state together before
-opting in. Older readers reject `@choices` and can reject the private
-registry even after close: terminal records are retained. Quiesce work and
-use a compatible snapshot of both the registry and job store if rollback
-is necessary. Never strip unknown fields, delete a live owner or replay a
-turn from a backup. Reconcile external effects separately.
+**Downgrade:** older versions cannot open v2 configuration or resume retired
+sessions. Follow [the manual handoff](../config/index.md#upgrading-subagents).
 
 ### Antigravity CLI profiles
 
-A saved profile whose `model` is `"@antigravity-cli"` runs through the official,
-unmodified [Antigravity CLI](https://antigravity.google/docs/cli/reference)
-(`agy`) over ACP instead of the built-in runtime, through the same
-`Agent` and `AgentManage` tools, instance registry and background jobs. The
-`@` keeps the value apart from every model reference and model choice name,
-and earlier versions refuse the file rather than run the profile natively.
-
-```json
-{
-  "subagents": {
-    "enabled": true,
-    "antigravity": { "command": "/absolute/path/to/agy", "roots": ["/absolute/worktrees"] },
-    "models": [
-      { "name": "hydrogen", "model": "@antigravity-cli", "antigravityModel": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen",
-        "antigravityEfforts": { "low": "gemini-4-hydrogen-low", "medium": "gemini-4-hydrogen-medium", "high": "gemini-4-hydrogen-high" } },
-      { "name": "example", "model": "@antigravity-cli", "antigravityModel": "example-model-1" }
-    ],
-    "definitions": [{
-      "name": "gemini-builder",
-      "description": "Implements a well-specified change in the given folder.",
-      "promptPath": "prompts/gemini-builder.md",
-      "model": "@antigravity-cli",
-      "antigravityMode": "accept-edits",
-      "antigravityDefault": "hydrogen",
-      "effort": "high"
-    }, {
-      "name": "gemini-reader",
-      "description": "Reads a folder and answers questions about it.",
-      "promptPath": "prompts/gemini-reader.md",
-      "model": "@antigravity-cli",
-      "antigravityMode": "read-only",
-      "antigravityChoices": ["hydrogen"],
-      "effort": "low"
-    }]
-  }
-}
-```
+A profile that selects an approved `antigravity-cli` alias runs through the
+official CLI, not a local model adapter. It shares the same `Agent` and
+`AgentManage` lifecycle as native helpers. The profile's `access` controls
+both harnesses. Native-only overrides do not grant the CLI any tools.
 
 **Setup.** Install the official `agy` **1.5.32 or newer** on macOS or Linux
 and sign in separately under the service account. Discovery and every turn
@@ -600,49 +500,23 @@ reports. mono-agent does not edit the file, grant trust or change permissions.
   account's existing policy fits it. This check is not a lock against another
   process modifying the file or an independent audit of CLI enforcement.
 
-**Approved models.** A `subagents.models` row with model `"@antigravity-cli"`
-approves one Antigravity model: a `name`, an `antigravityModel` and an optional
-`label`; at most 32 such rows. A row has no default and no effort: `default`
-on such a row is refused.
-`antigravityModel` is an exact `agy` model ID, used exactly as written, or,
-with `antigravityEfforts`, a model ACP lists at several efforts, each
-mapped to the exact ID that runs it, for example
-`{ "low": "gemini-4-hydrogen-low", "high": "gemini-4-hydrogen-high" }`. That
-mapping is what the model supports, not a setting: the shared choice has no
-effort. They share the name space of built-in model choices but are never
-built-in routes, and a built-in profile can't use them. A profile uses all of
-them, or `antigravityChoices` names a subset. A profile that can use one model
-runs it by default; one that can use several must name its default with
-`antigravityDefault`, never taken from the list order, so approving a second
-model asks each profile that uses all of them to pick one. Its own `effort` is its default effort,
-among those its default model supports (else that model's lowest), so two
-profiles can share one model at different efforts. A profile can instead pin
-one exact `antigravityModel`; without either it runs Antigravity's own default
-model. The earlier `antigravityRates` key is refused: pricing is automatic. In
-Settings → Subagents → Approved models, the model picker offers
-**Antigravity** beside **Native**. Switching to Antigravity or opening a
-saved Antigravity choice automatically requests a listing if the picker
-has no recent usable one. The agent reads model IDs in a fresh ACP session
-and closes it without a prompt, history listing or selector change.
-It runs with the same startup flags and settings checks (an empty private
-folder, at most 15 seconds, 64 KiB of stdout and 256 KiB of stderr) inside
-the running agent's effective sandbox, including the protection it keeps for
-earlier background jobs. When that boundary is unavailable nothing runs.
-One listing runs at a time per agent and every console asking meanwhile
-shares it. The picker can retry
-a transient failure while open. Loading the page or reading the file does
-not start a listing. Rows are untrusted; nothing is approved until you add a model
-and save through Review. A model a profile uses can't be removed.
+**Discovery.** An operator can request a prompt-free listing in Settings.
+The agent runs the CLI inside its existing boundary. A successful response
+lists the models available now; it never edits approvals. A missing executable,
+an explicit sign-in requirement, or an unavailable sandbox blocks listing.
+Discovery is not a test of the model, permissions or quota.
 
-**Modes.** `antigravityMode` is the operator's alone and never chosen per
-call, from least to most permissive:
+**Access.** Only the operator can choose the profile's level:
 
-| Mode | ACP selection | What it means |
-| --- | --- | --- |
-| `read-only` | `default` plus required saved denies | Requires all six entries `write_file(*)`, `command(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`, `read_url(*)` before launch. Reads can still need approval. A permission-rule boundary, not OS isolation. |
-| `accept-edits` | `accept-edits` | Workspace edits can proceed. Existing CLI permissions still apply. |
-| `auto` (default) | `auto` | The CLI can approve commands and access outside the selected folder. If Auto isn't offered or isn't confirmed, the task isn't sent. |
-| `skip-permissions` | `default` with `--dangerously-skip-permissions` at launch | High risk, explicitly reviewed operator choice only. Not eligible with operator denies, saved asks or denies, or strict permissions. Never rely on this mode for isolation. |
+- `read-only` (default): requires all six saved denies `write_file(*)`,
+  `command(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`, `read_url(*)`.
+  Reads can still need approval. This is not OS isolation.
+- `edit`: selects `accept-edits` for workspace edits, subject to CLI permissions.
+- `auto`: selects `auto`. The CLI can approve commands and access outside the
+  selected folder. Missing or unconfirmed mode selection refuses delivery.
+- `unrestricted`: high risk. Launches with `--dangerously-skip-permissions`.
+  Incompatible with operator denies, saved asks or denies, or strict permissions.
+  Never rely on this level for isolation.
 
 The host never approves a permission request, saves a permission choice or provides
 ACP filesystem, terminal or MCP access. This cannot intercept actions the CLI
@@ -653,28 +527,9 @@ honors agent-wide or shared blocks on `Write`, `Edit`, `Bash`, `Exec`,
 `WebFetch` and `WebSearch` through its deny rules; any other block on a tool
 Antigravity runs itself refuses the profile.
 
-**Model and effort per call.** `Agent` and an `AgentManage` message may name
-an approved model (by choice name) and, as a separate field, an effort
-(`none`, `low`, `medium`, `high`, `xhigh`, `max`), independently or together,
-foreground or detached. Omitted on a new subagent they are the profile's
-default model and effort; omitted on a follow-up they are the instance's last
-model and effort. A model listed at several efforts runs as the exact ID of the
-chosen effort, and only efforts it supports are accepted. An exact ID that
-names its effort (verified: `gemini-4-hydrogen-low`, `-medium`, `-high`,
-`-xhigh`) runs at exactly that effort, so changing only its effort selects an
-approved sibling. Naming the model already running keeps its effort. Another
-model, on a new subagent or a follow-up, starts at the profile's default effort
-when it supports it (an exact ID with no known efforts takes the profile's
-effort as given), else its lowest, never the previous model's effort.
-An unapproved choice, a built-in choice, an unsupported effort or a sibling
-that isn't approved fails before anything runs, and a follow-up stays in the
-same conversation on its new model. A follow-up chooses only among the models
-it started with that the current configuration still approves under the same
-name for the same ID, and only the efforts that still map to the same exact ID:
-a renamed or swapped choice, a revoked current model, or a revoked current
-effort (also when the call names the same model again) fails before the turn
-is admitted, never falling back to another effort, while changing only the
-effort to one still approved runs.
+**Model and effort per call.** Select an approved alias and, when needed,
+a supported effort. The host checks the exact model and mode before sending
+the task; failure is not permission to retry against a different model.
 
 **Working folder.** Omit `workdir` to inherit the parent's working folder,
 or pass an absolute path to an existing directory. A persistent child keeps
@@ -764,11 +619,13 @@ get no preview. These are untrusted excerpts, not proof of effects or a
 complete transcript. They can include workspace content. The host limits
 input to 256 bytes, output to 512 bytes and all previews to 64 KiB per turn.
 
-The console can retain previews with the original call or background job
-card. They do not enter the parent model's tool result, job output, wake or
-handoff. The agent keeps a small in-memory cache for web job updates, not a
-second copy on disk. A preview that never reached the console may be lost
-after eviction or an agent restart. Upgrade agent and console together.
+The console can retain input and result previews with the original transcript
+call. Background job steps show input only, for both native and Antigravity
+children. Antigravity previews do not enter the parent model's tool result,
+job output, wake or handoff. The agent keeps a small in-memory cache for web
+job updates, not a second copy on disk. A preview that never reached the
+console may be lost after eviction or an agent restart. Upgrade the agent
+and console together.
 
 **Continuity.** The owner-only ACP binding pins the instance incarnation,
 working folder identity, settings fingerprint, profile, executable and remote

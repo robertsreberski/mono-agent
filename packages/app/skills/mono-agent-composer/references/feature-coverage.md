@@ -33,7 +33,7 @@ requests may be retained and reviewed.
 | --- | --- | --- | --- |
 | Model backends: Pi-only `<provider>:<model>` (OpenAI, OpenAI-Codex, Copilot, Anthropic, OpenRouter, OpenCode-through-Pi, Ollama, LM Studio, ...); a legacy `pi:` prefix is canonicalized away | config | `runtime.model` | `runtime.multi-backend` |
 | Configured local peer delegation | config | `peers.<name>.sourceId` maps a named local ACP target; explicitly allow `PeerAgent` in `tools.allowedTools`. `send` uses a caller-bound durable thread; `stop` cancels the active turn. Background requires a wake-capable origin and ProcessJobs; ACP-served calls are foreground only. Peer AskUser is unsupported (`interaction_required`), and peer text is not owner approval | `agent-app.peer-agent` |
-| Subagent delegation via the Agent tool | config | pi runtime only. Requires BOTH `subagents.enabled: true` and `Agent` in `tools.allowedTools`. Each definition needs exactly one of `prompt` or `promptPath`; omitted `allowedTools` means a read-only default set and `"*"` is rejected. Subagents are capped by `maxConcurrent` (5) and `maxPerTurn` (20), never receive Agent/AskUser/channel-send tools, and cannot spawn subagents. Opt-in `definitions: { defaults, profiles }` shares model, effort, tools, blocked tools and MCP servers across saved profiles (own values replace, blocks add up); a colon-free `model` names a `subagents.models` choice. The web console edits all of this in Settings → Subagents | `runtime.subagents` |
+| Subagent delegation via the Agent tool | config | Enable `subagents.enabled` and allow `Agent`. See the v2 profile rules below. | `runtime.subagents` |
 | Persistent subagent instances | config | `subagents.instances` controls root, live capacity, idle TTL and total child turns. `Agent({persist:true})` creates an instance and `AgentManage` continues or closes it in the same conversation, or cooperatively stops detached work with exclusive `stop:true`; registries and session transcripts survive restarts. Disabling instances preserves stateless Agent. With ProcessJobs on an exact-conversation Pi route, persistent Agent/AgentManage accept background:true, return a durable receipt and wake once; unresolved timeout/cancellation reports childStillBusy:true and retains ownership until actual settlement | `runtime.subagent-instances` |
 | Same-model retries before failover | config | `runtime.retry.primaryAttempts` (default 2) gives the primary a second attempt before the chain advances; per-route `runtime.fallbacks[].attempts` opts a backup in. Only transient provider failures retry — context overflow and bad credentials still advance. Set `primaryAttempts` to 1 to disable | `runtime.retry` |
 | Backup models on retryable provider failure | config | `runtime.fallbacks[]`, each route owning optional exact effort (omission = provider default) | `runtime.fallback-models` |
@@ -166,23 +166,21 @@ fingerprints in existing run artifacts. Use the framework script
 changes; see [measurement](https://docs.mono-agent.dev/runtime/prompt-cache-measurement/).
 
 
-A saved `@choices` role can use all named Approved models with
-`modelChoices: "@all"`, or keep an exact list. All-mode requires an explicit
-`defaultModel` and accepts up to 32 names. With `"@agent-default"` only in
-all-mode, new starts without a named model follow `runtime.model`; the marker
-is not an alias and still works with zero named approvals. It does not follow
-parent overrides or provider fallbacks. All-mode includes present and future
-Antigravity approvals, so disclose what Google can receive during Review. Omit
-`shareWithAntigravity` in all-mode; exact lists with Antigravity still require
-it. Existing instances do not gain new grants after a config edit.
-
-For built-in `Agent` helpers, `subagents.models` offers call-time model choices as
-reference strings or `{name?, model}` objects. Explicit aliases are unique
-lowercase kebab-case names (1–40 characters), distinct from profile names and
-`general-purpose`; unnamed choices use the canonical reference. Model and effort
-resolve independently as call-time override, profile pin, parent effective value,
-then base/runtime default. `effort` works on every call; `model` is offered only
-with a non-empty allow-list. Only `tools` requires an authored `systemPrompt`.
+Use `subagents.definitions: { "version": 2, "profiles": [] }` and named
+`subagents.models` rows with a native or Antigravity CLI harness. Profiles
+need exactly one of `prompt` or `promptPath`. Select aliases or use
+`models: "all"` (including future shared approvals). Set `native.allowedTools`
+to narrow a native profile's access. With indexed skills, `ReadSkill` is
+supplied separately; never add it to `native.allowedTools`. Children do not
+receive `Agent`, `AskUser` or channel-send tools. `maxConcurrent` and
+`maxPerTurn` default to 5 and 20 respectively. Edit profiles and approvals
+in Settings → Subagents. Explain
+that approving Antigravity can send tasks, instructions and files to Google.
+The default follows the parent's current model unless set to a selected alias.
+Start read-only; `edit`, `auto` and `unrestricted` need explicit review. Never
+change CLI permissions to make a task pass. Inline helpers use shared native
+approvals only. Use `mono-agent config migrate --dry-run` for older configs.
+Only `tools` requires an authored `systemPrompt`.
 
 
 Persistent in-process helpers use `Agent({persist: true, id?})` followed by

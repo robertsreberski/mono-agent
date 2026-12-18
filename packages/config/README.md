@@ -365,9 +365,9 @@ A model declaration can opt into 1M context:
 }
 ```
 
-`runtime.model` and `subagents.definitions[].model` accept either the existing
-string or `{ model, context1M? }`; effort stays outside that object. Existing
-`runtime.fallbacks[]` and `subagents.models[]` object entries accept a sibling
+`runtime.model` accepts a string or `{ model, context1M? }`; effort stays
+outside that object. `runtime.fallbacks[]` and native `subagents.models[]` rows
+accept a sibling
 `context1M` boolean. Models with no explicit declaration are off; explicit true/false declarations for
 the same model must agree. Validation rejects flags on unknown/ineligible models
 and custom providers shadowing built-ins. Eligibility is inferred from the pinned
@@ -375,15 +375,23 @@ Pi catalog: `openai` or `openai-codex` GPT chat models with a 272,000-token wind
 and a matching long-input pricing tier. It is not a subscription guarantee.
 The normalized runtime map is an internal resolved form, not a JSON config field.
 
-For saved subagent roles with `model: "@choices"`, `modelChoices` is an exact
-alias list or `"@all"`. All-mode authorizes up to 32 named `subagents.models`
-approvals at load, including Antigravity, with an explicit `defaultModel`.
-Choose an approved alias or `"@agent-default"` (all-mode only) to use configured
-`runtime.model` on new starts that omit `model`. With `"@agent-default"`, zero
-named approvals is valid; the default is not an alias and consumes no slot.
-Future approvals apply to new starts; provider discovery is not approval.
-`shareWithAntigravity` is required for exact lists with Antigravity aliases and
-must be omitted for `"@all"`.
+### Subagent configuration v2
+
+Every `subagents` block needs `definitions: { "version": 2, "profiles": [] }`.
+Approve named `subagents.models` rows with `harness: "native"` or
+`"antigravity-cli"` and a model reference or exact CLI ID. A profile selects
+aliases with `models: ["review"]` or `models: "all"` (current and future shared
+rows; excludes `visibility: "explicit"`). Its optional `default` is `parent`
+(the current parent model) or a selected alias. Only approved native models
+shared with inline helpers are available to call-time authors.
+
+Access defaults to `read-only`. `edit` adds changes, `auto` permits command
+execution, `unrestricted` allows high-risk access. Native overrides narrow
+the tool preset within the ceiling or name MCP servers; they never transfer
+to the CLI. Approving a CLI model can share instructions, tasks and workspace
+content with Google. Use `mono-agent config migrate --dry-run` before upgrading.
+See [profiles](../../docs/runtime/tools-and-guards.md#subagents-agent) and
+[upgrade and rollback](../../docs/config/index.md#upgrading-subagents).
 
 ## Architecture
 
@@ -478,10 +486,7 @@ Every symbol exported by each public code entrypoint is listed below.
 ```text
 ALLOW_ALL_TOOLS
 ANTIGRAVITY_CAPABLE_TOOLS
-ANTIGRAVITY_CLI_ROUTE
-ANTIGRAVITY_EFFORT_LEVELS
-ANTIGRAVITY_MODES
-AntigravityMode
+AntigravityEffort
 ArtifactRetentionConfig
 CORE_CONFIG_FIELD_IDS
 ConfigViewField
@@ -498,15 +503,30 @@ MEMORY_LLM_PROVIDERS
 MEMORY_MODES
 MEMORY_WRITE_MODES
 MemoryMode
+ModelRow
 MonoAgentConfig
 MonoAgentConfigError
 MonoAgentConfigJson
 MonoAgentMemoryEmbeddingsJson
 MonoAgentRuntimeFallbackJson
 MonoAgentSubagentConfig
-MonoAgentSubagentDefinitionDefaultsJson
-MonoAgentSubagentDefinitionJson
+MonoAgentSubagentsConfig
+ProfileRow
 RENAMED_TOOL_NAMES
+SUBAGENT_ACCESS_LEVELS
+SUBAGENT_HARNESSES
+SUBAGENT_MODEL_ALIAS
+SUBAGENT_MODEL_LIMIT
+SUBAGENT_NATIVE_TOOLS
+SUBAGENT_RESERVED_ALIASES
+SubagentAccess
+SubagentDefault
+SubagentGrant
+SubagentHarness
+SubagentMigration
+SubagentModel
+SubagentNativeGrant
+SubagentRoute
 assertNoRetiredMonoAgentConfig
 buildMonoAgentConfigView
 defaultSessionsRoot
@@ -514,6 +534,7 @@ findJsonSecretConfigWarnings
 findRemovedConfigWarnings
 hasRetiredPiSessionsRoot
 loadMonoAgentConfig
+migrateSubagents
 modelReferenceFromConfigJson
 readMonoAgentConfigJson
 readSandboxConfig
@@ -523,6 +544,7 @@ renamedToolName
 resolveConfiguredProviders
 resolveConfiguredSessionsRoot
 resolveJsonMonoAgentConfig
+sharedNativeSubagentModels
 subagentProviderRoutes
 writeMonoAgentConfigJson
 ```

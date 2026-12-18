@@ -1,3 +1,5 @@
+import { grant, parent as childParent, pin } from "../agent/fixtures.js";
+import { nativeSubagentResult } from "../../runtime/subagent-result.js";
 import { describe, expect, it } from "vitest";
 import { createMetricsObserver } from "../../telemetry/observer.js";
 import { createCompactionUsage, provisionalCompactionRelay, withProvisionalCompaction } from "../../telemetry/compaction-usage.js";
@@ -58,7 +60,7 @@ describe("provisional so-far receipts", () => {
 });
 
 describe("child receipts settled from a so-far receipt", () => {
-  const definitions = [{ name: "helper", description: "Synthetic helper", systemPrompt: "Synthetic work" }];
+  const definitions = [{ name: "helper", description: "Synthetic helper", systemPrompt: "Synthetic work", grant }];
   const childTokens = { input: 7, output: 1, cacheReadTokens: 0, cacheCreationTokens: 0 };
 
   it("never certifies a child's so-far amount when it ends without a final receipt", async () => {
@@ -67,8 +69,8 @@ describe("child receipts settled from a so-far receipt", () => {
       onEvent?.({ type: "cost_accumulated", provisional: true, cumulativeUsd: 0.4, tokens: childTokens });
       throw new Error("Synthetic child failure");
     } };
-    const tool = createAgentTool(options, { parentRunId: "fictional-thrown-child", onEvent: (event: any) => activity.push(event) });
-    await tool.execute("fictional-call", { name: "helper", prompt: "Synthetic task" });
+    const tool = createAgentTool(options, { model: childParent, parentRunId: "fictional-thrown-child", onEvent: (event: any) => activity.push(event) });
+    await tool!.execute("fictional-call", { name: "helper", prompt: "Synthetic task" });
     expect(subagentUsageForRun(options, "fictional-thrown-child")).toMatchObject({ costUsd: null, knownCostUsd: 0.4, input: 7 });
     expect(activity.find((event) => event.phase === "agent_completed")?.subagent).toMatchObject({ costUsd: null, knownCostUsd: 0.4 });
   });
@@ -79,37 +81,39 @@ describe("child receipts settled from a so-far receipt", () => {
       onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0.5, tokens: childTokens });
       return { text: "Synthetic answer", events: [] };
     } };
-    await createAgentTool(finalEvent, { parentRunId: "fictional-final-event" })!.execute("fictional-call", { name: "helper", prompt: "Synthetic task" });
+    await createAgentTool(finalEvent, { model: childParent, parentRunId: "fictional-final-event" })!.execute("fictional-call", { name: "helper", prompt: "Synthetic task" });
     expect(subagentUsageForRun(finalEvent, "fictional-final-event")).toEqual({ costUsd: 0.5, input: 7, output: 1, cacheRead: 0, cacheWrite: 0 });
 
     const finalResult: any = { definitions, run: async ({ onEvent }: any) => {
       onEvent?.({ type: "cost_accumulated", provisional: true, cumulativeUsd: 0.4, tokens: childTokens });
-      return { text: "Synthetic answer", usage: { input_tokens: 7, output_tokens: 1, cost_usd: 0.5 }, events: [] };
+      return nativeSubagentResult({ text: "Synthetic answer", usage: { input_tokens: 7, output_tokens: 1, cost_usd: 0.5 } });
     } };
-    await createAgentTool(finalResult, { parentRunId: "fictional-final-result" })!.execute("fictional-call", { name: "helper", prompt: "Synthetic task" });
+    await createAgentTool(finalResult, { model: childParent, parentRunId: "fictional-final-result" })!.execute("fictional-call", { name: "helper", prompt: "Synthetic task" });
     expect(subagentUsageForRun(finalResult, "fictional-final-result")).toMatchObject({ costUsd: 0.5 });
   });
 
   it("settles a detached child that failed after a so-far receipt as an unknown floor", async () => {
     const settled: any[] = [];
     const instances = {
+      armChoice: async () => {}, noteChoice: async () => {},
       create: async (spec: any) => ({ id: "fictional-instance", turns: 0, status: "idle", sessionId: "fictional-session", sessionsRoot: "/tmp/fictional", ...spec }),
       reserve: async (id: any) => ({ id, incarnation: "", activeTurn: { token: "fictional-token" }, sessionId: "fictional-session", sessionsRoot: "/tmp/fictional" }),
       begin: async (id: any) => ({ id, incarnation: "", activeTurn: { token: "fictional-token" }, sessionId: "fictional-session", sessionsRoot: "/tmp/fictional" }),
       get: async (id: any) => ({ id, turns: 1, status: "idle" }),
       releaseReservation: async () => {},
     };
-    const execution = { deadlineAt: Date.now() + 60_000, managed: { started: async () => {},
+    const execution = { deadlineAt: Date.now() + 60_000, managed: { withRegistry: <T>(work: () => Promise<T>) => work(), started: async () => {},
       settled: async (report: any) => settled.push(report), report: async () => {}, ownedForegroundProcesses: undefined } };
     const background = { startInternal: async (options: any) => {
       await options.run(new AbortController().signal, () => {}, () => {}, execution);
       return { jobId: "fictional-job", instanceId: "fictional-instance", state: "failed", startedAt: new Date().toISOString() };
     } };
-    const options: any = { definitions, instances, backgroundSubagentController: background, run: async ({ onEvent }: any) => {
+    const options: any = { definitions, pinChoice: async () => pin, instances, backgroundSubagentController: background, run: async ({ onEvent }: any) => {
       onEvent?.({ type: "cost_accumulated", provisional: true, cumulativeUsd: 0.4, tokens: childTokens });
       return { text: null, error: "Synthetic provider failure", failureKind: "provider_unavailable", events: [] };
     } };
-    await createAgentTool(options, { parentRunId: "fictional-detached" })!.execute("fictional-call", { name: "helper", prompt: "Synthetic task", persist: true, background: true });
+    await createAgentTool(options, { model: childParent, parentRunId: "fictional-detached" })!
+      .execute("fictional-call", { name: "helper", prompt: "Synthetic task", persist: true, background: true });
     expect(settled).toHaveLength(1);
     expect(settled[0].usage).toMatchObject({ costUsd: null, knownCostUsd: 0.4, input: 7 });
   });

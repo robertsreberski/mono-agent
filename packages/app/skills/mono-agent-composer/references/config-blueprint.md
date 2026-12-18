@@ -197,18 +197,25 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
     }
   },
 
-  // Native child turns default to four hours. timeoutMs and definitions[].timeoutMs
+  // Native child turns default to four hours. timeoutMs and definitions.profiles[].timeoutMs
   // accept 1000–14400000 ms; the profile overrides the global setting.
   // Detached setup and settlement time can shorten the turn.
   "subagents": {
     "enabled": true,
-    "definitions": [{ "name": "researcher", "description": "Research", "prompt": "Read and summarize evidence." }]
+    "models": [{ "name": "fable", "harness": "native", "model": "anthropic:claude-fable-5-1" }],
+    "definitions": {
+      "version": 2,
+      "profiles": [{
+        "name": "researcher",
+        "description": "Research",
+        "prompt": "Read and summarize evidence.",
+        "models": ["fable"],                 // allowed aliases for this profile
+        "default": "fable",                 // omit to follow the parent on a new start
+        "access": "read-only",
+        "native": { "allowedTools": ["Read", "Grep"] }
+      }]
+    }
   },
-  // Optional object form: shared settings for saved profiles only. Own values
-  // replace them; blocked tools add up. A colon-free model names a
-  // subagents.models choice. Older agent versions refuse this form.
-  // "subagents": { "enabled": true, "models": [{ "name": "fable", "model": "anthropic:claude-fable-5-1" }],
-  //   "definitions": { "defaults": { "model": "fable", "allowedTools": ["Read", "Grep"] }, "profiles": [ ... ] } },
 
   // Human-in-the-loop bridge: structured blocking AskUser plus
   // run-scoped project-MCP progress. It auto-starts when either ask tool is

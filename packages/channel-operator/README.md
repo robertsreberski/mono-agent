@@ -511,18 +511,13 @@ and reason without emitting raw filesystem or adapter errors. Older consoles
 retain the separate job and endpoint groups and receive `other-config-restored`
 when Undo also restores a folder binding.
 
-All-model subagent roles add `X-Mono-Agent-Settings-Subagent-All-Models: 1`
-on top of Helpers and Antigravity v2. A negotiated Delegation snapshot reports
-`subagentAllModels: true`. Preview accepts `modelChoices: "@all"` only under
-that trusted negotiation; Review binds the policy and its authorization for all
-current and future named Approved models. Adding the first Antigravity approval
-for an all-model role also discloses sharing with Google and rechecks instruction
-file trust. Earlier readers cannot change or activate opaque roles or undo their
-policy changes. The additional `X-Mono-Agent-Settings-Subagent-Agent-Default: 1`
-negotiation depends on all-model access and echoes `subagentAgentDefault: true`
-in Delegation. It admits the `"@agent-default"` profile default only with
-`"@choices"` and `"@all"`. Readers without it cannot change the opaque grant
-or silently retarget its agent default.
+Negotiate subagent settings with `X-Mono-Agent-Settings-Subagents: 2` on
+each request. A Delegation snapshot must echo `subagents: 2` before editing.
+This scope is independent of Helpers or having the CLI installed. The
+`subagents.profiles` wire field maps to `subagents.definitions.profiles`
+under version 2. Unnegotiated values are opaque, not empty approvals.
+Preview, Save and Undo bind to the same scope. An explicit, prompt-free
+model listing is never authority to approve a model or change permissions.
 
 ### Start here
 
@@ -641,8 +636,6 @@ MAX_CRON_OPERATOR_SUMMARY_REPLY_PART_OUTCOMES
 MAX_FRAME_BYTES
 RedactedTuiAdapterConfig
 RequestToolEnvironmentConfig
-SETTINGS_V2_ANTIGRAVITY_HEADER
-SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE
 SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
@@ -663,10 +656,8 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
-SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER
-SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE
-SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER
-SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE
+SETTINGS_V2_SUBAGENTS_HEADER
+SETTINGS_V2_SUBAGENTS_HEADER_VALUE
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
@@ -727,6 +718,11 @@ SettingsV2Saved
 SettingsV2Scalar
 SettingsV2Service
 SettingsV2Snapshot
+SettingsV2SubagentModelCells
+SettingsV2SubagentModelEditCells
+SettingsV2SubagentProfileCells
+SettingsV2SubagentProfileEditCells
+SettingsV2SubagentScope
 SettingsV2Unavailable
 SettingsV2Value
 TUI_CONFIG_FIELDS
@@ -791,18 +787,18 @@ parseSettingsV2RestartResult
 parseSettingsV2SaveInput
 parseSettingsV2Saved
 parseSettingsV2Snapshot
+parseSettingsV2SubagentEfforts
 parseSettingsV2Value
 publishCompactionPreviewCredential
 redactTuiAdapterConfig
-settingsV2AntigravityNegotiated
 settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
 settingsV2HelpersNegotiated
 settingsV2Rows
-settingsV2SubagentAgentDefaultNegotiated
-settingsV2SubagentAllModelsNegotiated
+settingsV2SubagentEffortCells
+settingsV2SubagentsNegotiated
 settingsV2WatchdogView
 settingsV2WebBackendLabel
 startTuiAdapter
@@ -887,8 +883,6 @@ LEGACY_CREDENTIAL_CARDS
 MAX_CAPABILITY_ACTION_BYTES
 MAX_CAPABILITY_SETUP_BYTES
 OperatorStreamFrameTooLargeError
-SETTINGS_V2_ANTIGRAVITY_HEADER
-SETTINGS_V2_ANTIGRAVITY_HEADER_VALUE
 SETTINGS_V2_ANTIGRAVITY_MODEL_REASONS
 SETTINGS_V2_CLAIM
 SETTINGS_V2_CREDENTIAL_CHANNELS
@@ -909,10 +903,8 @@ SETTINGS_V2_MAX_ROWS
 SETTINGS_V2_PROMPT_BYTES
 SETTINGS_V2_REQUEST_BYTES
 SETTINGS_V2_RESPONSE_BYTES
-SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER
-SETTINGS_V2_SUBAGENT_AGENT_DEFAULT_HEADER_VALUE
-SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER
-SETTINGS_V2_SUBAGENT_ALL_MODELS_HEADER_VALUE
+SETTINGS_V2_SUBAGENTS_HEADER
+SETTINGS_V2_SUBAGENTS_HEADER_VALUE
 SETTINGS_V2_TELEGRAM_WATCHDOG_HEADER
 SETTINGS_V2_TRIGGER_FOLDERS_HEADER
 SettingsV2ActivationCode
@@ -973,6 +965,11 @@ SettingsV2Saved
 SettingsV2Scalar
 SettingsV2Service
 SettingsV2Snapshot
+SettingsV2SubagentModelCells
+SettingsV2SubagentModelEditCells
+SettingsV2SubagentProfileCells
+SettingsV2SubagentProfileEditCells
+SettingsV2SubagentScope
 SettingsV2Unavailable
 SettingsV2Value
 ValueByFieldV1
@@ -1014,19 +1011,19 @@ parseSettingsV2RestartResult
 parseSettingsV2SaveInput
 parseSettingsV2Saved
 parseSettingsV2Snapshot
+parseSettingsV2SubagentEfforts
 parseSettingsV2Value
 readBoundedNdjsonLines
 readCompactionPreviewCredential
 readOperatorStreamFrames
-settingsV2AntigravityNegotiated
 settingsV2CronNegotiated
 settingsV2CronScope
 settingsV2EndpointsNegotiated
 settingsV2EndpointsScope
 settingsV2HelpersNegotiated
 settingsV2Rows
-settingsV2SubagentAgentDefaultNegotiated
-settingsV2SubagentAllModelsNegotiated
+settingsV2SubagentEffortCells
+settingsV2SubagentsNegotiated
 settingsV2WatchdogView
 settingsV2WebBackendLabel
 ```

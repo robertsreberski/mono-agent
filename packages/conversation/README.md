@@ -7,6 +7,11 @@ This is the host conversation/history orchestration package. The separate
 `@mono-agent/turn/engine` entrypoint owns the model-run loop, native journal, storage
 and compaction kit; provider glue lives in `@mono-agent/turn`.
 
+For subagent steps, the web responder merges an operator-only argument and
+result excerpt by call ID on successful completion. The native and CLI paths
+share model, effort and cost fields; only positive evidence can supply an
+executed model. No CLI preview enters parent history or wake output.
+
 ## Category
 
 <!-- package-metadata:start -->

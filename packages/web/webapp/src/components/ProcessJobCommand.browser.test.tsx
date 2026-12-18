@@ -52,21 +52,25 @@ describe("synthetic background agent job commands", () => {
       expect(displayedPreview.scrollWidth).toBeLessThanOrEqual(displayedPreview.clientWidth + 1);
       if (shotDirectory) await page.elementLocator(view.container.querySelector(".process-job-stack")!).screenshot({ path: `${shotDirectory}/synthetic-job-command-collapsed-${width}.png` });
       cluster.setAttribute("open", "");
-      const rows = [...cluster.querySelectorAll(".process-job-subagent-calls li")];
+      const rows = [...cluster.querySelectorAll(".subagent-step-members > li")];
       expect(rows).toHaveLength(3);
-      expect(rows[0]!.querySelector(".process-job-subagent-call")?.textContent).toContain("pnpm --filter @mono-agent/web test && pnpm --dir packages/web/webapp run typecheck && node scripts/check-package-architecture.mjs");
-      expect(rows[0]!.querySelector(".process-job-subagent-call")?.textContent).not.toContain("cd '/synthetic/worktrees/mono-agent/job-card-command-display'");
-      expect(rows[1]!.querySelector(".process-job-subagent-call")?.textContent).toBe("pnpm --dir packages/web/webapp run typecheck");
-      expect(rows[1]!.querySelector(".process-job-subagent-status")?.textContent).toBe("running");
+      expect(rows[0]!.querySelector(".subagent-step-member-input")?.textContent).toContain("pnpm --filter @mono-agent/web test && pnpm --dir packages/web/webapp run typecheck && node scripts/check-package-architecture.mjs");
+      expect(rows[0]!.querySelector(".subagent-step-member-input")?.textContent).not.toContain("cd '/synthetic/worktrees/mono-agent/job-card-command-display'");
+      expect(rows[1]!.querySelector(".subagent-step-member-input")?.textContent).toBe("pnpm --dir packages/web/webapp run typecheck");
+      expect(rows[1]!.querySelector(".subagent-step-member-status")?.textContent).toBe("running");
       for (const row of rows) {
         expect(row.querySelector(".process-job-command-location")).toBeNull();
-        expect(row.textContent).not.toContain("job-card-command-display");
+        expect(row.querySelector(".subagent-step-member-head")!.textContent).not.toContain("job-card-command-display");
         expect(row.getAttribute("title")).toBe(directory);
       }
-      const call = rows[0]!.querySelector(".process-job-subagent-call")!;
+      // Expanded, a command reads exactly as given: the first one's leading cd stays (no workdir makes it redundant),
+      // while a command whose compact line already is all of it isn't repeated.
+      expect(rows[0]!.querySelector(".activity-payload pre")?.textContent).toBe(fixture.subagentProgress.recent[0]!.argsSummary);
+      expect(rows[1]!.querySelector(".activity-payload pre")).toBeNull();
+      const call = rows[0]!.querySelector(".subagent-step-member-input")!;
       expect(getComputedStyle(call).whiteSpace).toBe("normal");
-      expect(rows[0]!.querySelector(".process-job-subagent-status")!.getBoundingClientRect().right)
-        .toBeCloseTo(rows[1]!.querySelector(".process-job-subagent-status")!.getBoundingClientRect().right, 0);
+      expect(rows[0]!.querySelector(".subagent-step-member-status")!.getBoundingClientRect().right)
+        .toBeCloseTo(rows[1]!.querySelector(".subagent-step-member-status")!.getBoundingClientRect().right, 0);
       if (shotDirectory) await page.elementLocator(view.container.querySelector(".process-job-stack")!).screenshot({ path: `${shotDirectory}/synthetic-job-command-expanded-${width}.png` });
 
       // With no running member the same cluster should describe its latest call,

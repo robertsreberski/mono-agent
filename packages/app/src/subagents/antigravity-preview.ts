@@ -1,4 +1,4 @@
-import { operatorDelegationText } from "@mono-agent/contracts";
+import { operatorDelegationText, type SubagentStep, type SubagentStepName } from "@mono-agent/contracts";
 import { redactSubagentArgumentPreview } from "../process-jobs/process-job-subagent-progress.js";
 
 type Fields = Record<string, unknown>;
@@ -37,7 +37,7 @@ const denial = /permission denied|access denied|\bunauthorized\b/iu;
 const sensitiveTarget = /(?:^|[\s/'"])(?:\.env\b|\.ssh\b|\.aws\b|\.gemini\b|\.npmrc\b|\.netrc\b|\.git-credentials\b|auth\.json\b|\.?credentials?\b|id_rsa\b)|\.(?:pem|p12|key)\b/iu;
 const privateText = [
   /[\p{Cf}\p{Cs}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u,
-  /(?:^|\n)\s*(?:\{|\[)|["'][\w-]+["']\s*:/u,
+  /(?:^|[\r\n\u2028\u2029])\s*(?:\{|\[)|["'][\w-]+["']\s*:/u,
   /prompt|reasoning|thought|<\/?think|handoff|switchStamp|operator-instructions|delegated task|jsonrpc|sessionId|toolCallId|_meta/iu,
   /authorization|cookie|headers?|private key|data:[^\s,]*;base64/iu,
   /\b(?:printenv|env)\b|\$[A-Za-z_{]|(?:^|\s)(?:-H|--header)\s|:\/\/[^\s]*[?@]/iu,
@@ -50,20 +50,31 @@ function head(text: string | undefined, bytes: number): string | undefined {
   return data.length <= bytes ? text : data.subarray(0, bytes - 3).toString("utf8").replace(/�$/u, "") + "…";
 }
 
-/** Compare fully scrubbed text, never raw slices. If clipping hides the
- * change, resume at the first differing word or omit an ambiguous pair. */
+/** Bound each side including markers. Skip common leading lines only when
+ * needed, and omit the excerpt rather than imply a one-sided change. */
 function diffExcerpt(before: string | undefined, after: string | undefined): string | undefined {
   if (before === after) return undefined;
+  const sideBytes = 250;
+  const removed = before?.split("\n") ?? [], added = after?.split("\n") ?? [];
   let start = 0;
-  if (before && after && (Buffer.byteLength(before) > 248 || Buffer.byteLength(after) > 248)) {
-    for (let i = 0; i < before.length && before[i] === after[i]; i++) {
-      if (before[i] === " ") start = i + 1;
+  if (Buffer.byteLength(before ?? "") + 2 * removed.length > sideBytes || Buffer.byteLength(after ?? "") + 2 * added.length > sideBytes) {
+    while (start < removed.length && removed[start] === added[start]) start++;
+  }
+  const excerpt: string[] = [];
+  for (const [lines, marker] of [[removed, "- "], [added, "+ "]] as const) {
+    let remaining = sideBytes;
+    for (let i = start; i < lines.length; i++) {
+      const line = marker + lines[i];
+      const bytes = Buffer.byteLength(line);
+      if (bytes > remaining) {
+        if (i === start) return undefined;
+        break;
+      }
+      excerpt.push(line);
+      remaining -= bytes + 1; // separator before the next line
     }
   }
-  const removed = head(start && before ? `… ${before.slice(start)}` : before, 248);
-  const added = head(start && after ? `… ${after.slice(start)}` : after, 248);
-  if (removed === added) return undefined;
-  return [removed && `- ${removed}`, added && `+ ${added}`].filter(Boolean).join("\n");
+  return excerpt.join("\n");
 }
 
 /** A turn-wide ceiling in addition to the ACP byte/frame limits. No raw
@@ -73,7 +84,7 @@ export class AntigravityPreviews {
   private remaining = 64 * 1024;
   constructor(private readonly secrets: readonly string[], private readonly prompts: readonly string[]) {}
 
-  private clean(value: unknown, preview: ToolPreview, side: "input" | "output"): string | undefined {
+  private clean(value: unknown, preview: ToolPreview, side: "input" | "output", layout: "compact" | "lines" = "compact"): string | undefined {
     if (preview.blocked || typeof value !== "string" || !value.length) return undefined;
     // Reject before even trimming. Only admitted scans consume the shared
     // budget; the minimum charge also bounds repeated tiny updates.
@@ -85,11 +96,11 @@ export class AntigravityPreviews {
     if (denial.test(value) || sensitiveTarget.test(value)) return preview.withhold("input");
     // A standalone code label in output isn't a header. Never exempt a line
     // with a value, or relax the filter on the command or target itself.
-    const header = value.split(/\r\n?|\n/u).some((line) => /^\s*[A-Za-z][\w-]*:(?!\/\/)/u.test(line)
+    const header = value.split(/\r\n?|[\n\u2028\u2029]/u).some((line) => /^\s*[A-Za-z][\w-]*:(?!\/\/)/u.test(line)
       && !(side === "output" && /^\s*(?:else|except|finally|try):\s*$/u.test(line)));
     if (header || privateText.some((pattern) => pattern.test(value))
       || this.prompts.some((text) => text && value.includes(text)) || operatorDelegationText(value) !== value) return preview.withhold(side);
-    const safe = redactSubagentArgumentPreview(value, this.secrets);
+    const safe = redactSubagentArgumentPreview(value, this.secrets, undefined, layout);
     return safe === "[REDACTED]" || safe === "[redacted]" ? preview.withhold(side) : safe;
   }
 
@@ -116,6 +127,7 @@ export class AntigravityPreviews {
   }
 
   update(preview: ToolPreview, change: Fields): void {
+    if (typeof change.title === "string") preview.classifyTitle(change.title);
     // A kind can first arrive on an update. Never reinterpret already
     // collected data after a conflicting kind, in particular `think`.
     if (preview.kind === "tool" && typeof change.kind === "string" && inputKeys.has(change.kind)) preview.kind = change.kind;
@@ -134,6 +146,7 @@ export class AntigravityPreviews {
         : this.target(preview, change.rawInput, preview.kind === "fetch");
       if (preview.blocked || (preview.kind === "fetch" && !input)) return preview.withhold("input");
       if (keys) preview.input = head(input, 256);
+      if (preview.kind === "execute") preview.command = Boolean(fields && preview.input);
     }
     if (Array.isArray(locations)) {
       preview.location = undefined;
@@ -162,31 +175,35 @@ export class AntigravityPreviews {
         if (!path) return preview.withhold("input");
         if (preview.kind !== "edit" || preview.content) continue;
         preview.diffPath = head(path, 256);
-        const before = this.clean(part.oldText, preview, "output");
-        const after = this.clean(part.newText, preview, "output");
+        const before = this.clean(part.oldText, preview, "output", "lines");
+        const after = this.clean(part.newText, preview, "output", "lines");
         if (typeof part.newText === "string" && (part.oldText == null || typeof part.oldText === "string")) {
-          preview.content = diffExcerpt(before, after);
+          const text = diffExcerpt(before, after);
+          if (text) preview.content = { text, diff: true };
         }
       } else if (keys && !preview.content && part?.type === "content") {
         const block = record(part.content);
         if (block?.type === "text" && visible(block)) {
-          preview.content = head(this.clean(block.text, preview, "output"), 512);
+          const text = head(this.clean(block.text, preview, "output"), 512);
+          if (text) preview.content = { text };
         }
       }
       if (preview.blocked) return;
     }
   }
 
-  finish(preview: ToolPreview) {
+  finish(preview: ToolPreview): Pick<SubagentStep, "argsSummary" | "resultPreview" | "diffExcerpt"> | undefined {
     if (preview.blocked) return undefined;
     const argsSummary = preview.input ?? preview.location ?? preview.diffPath;
     const inputBytes = Buffer.byteLength(argsSummary ?? "");
     if (inputBytes > this.remaining) return undefined;
-    let resultPreview = preview.outputBlocked ? undefined : preview.output ?? preview.content;
-    if (resultPreview && Buffer.byteLength(resultPreview) > this.remaining - inputBytes) resultPreview = undefined;
-    if (!argsSummary && !resultPreview) return undefined;
-    this.remaining -= inputBytes + Buffer.byteLength(resultPreview ?? "");
-    return { ...(argsSummary ? { argsSummary } : {}), ...(resultPreview ? { resultPreview } : {}) };
+    // Keep source and text together: raw output still wins, even when it looks like a diff.
+    const output = preview.output ? { text: preview.output } : preview.content;
+    const include = output && !preview.outputBlocked && Buffer.byteLength(output.text) <= this.remaining - inputBytes;
+    if (!argsSummary && !include) return undefined;
+    this.remaining -= inputBytes + (include ? Buffer.byteLength(output.text) : 0);
+    return { ...(argsSummary ? { argsSummary } : {}),
+      ...(!include ? {} : output.diff && preview.stepName() === "Edit" ? { diffExcerpt: output.text } : { resultPreview: output.text }) };
   }
 }
 
@@ -198,9 +215,30 @@ export class ToolPreview {
   input: string | undefined;
   output: string | undefined;
   location: string | undefined;
-  content: string | undefined;
+  content: { text: string; diff?: true } | undefined;
   diffPath: string | undefined;
+  command = false;
+  private mcp = false;
+  private shell = false;
   constructor(public kind: string) {}
+
+  // Never emit or retain provider titles. Only exact, non-argument tool labels
+  // may corroborate execution; neither a location nor output identifies a shell.
+  classifyTitle(title: string): void {
+    this.mcp ||= /^mcp(?:$|[\s._:/-])/iu.test(title);
+    this.shell ||= /^(?:bash|run[_ ](?:shell[_ ])?command)$/iu.test(title);
+  }
+  stepName(): SubagentStepName {
+    if (this.mcp || this.blocked) return "Activity";
+    switch (this.kind) {
+      case "read": return "Read";
+      case "search": return "Grep";
+      case "edit": return "Edit";
+      case "fetch": return "WebFetch";
+      case "execute": return this.command || this.shell ? "Bash" : "Activity";
+      default: return "Activity";
+    }
+  }
 
   // A private target invalidates the entire call. Unsafe output invalidates
   // all result sources (including earlier updates), not a known-safe target.

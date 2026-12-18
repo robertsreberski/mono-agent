@@ -24,7 +24,6 @@ const { openProcessJobStore } = await import("../dist/process-jobs/process-jobs-
 const { PROCESS_JOBS_DEFAULTS } = await import("../dist/process-jobs/process-jobs-config.js");
 const { createAgentTool } = await import("../../turn/dist/tools/delegation/agent-tool.js");
 const { createAgentManageTool } = await import("../../turn/dist/tools/delegation/agent-manage-tool.js");
-const { generateEngineTurnResponse } = await import("../../turn/dist/execution/pi/run.js");
 const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import("../../turn/node_modules/@earendil-works/pi-ai/dist/index.js");
 
 function deferred() { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; }
@@ -36,7 +35,7 @@ async function until(check) {
   }
 }
 const root = await mkdtemp(resolve(process.cwd(), "node_modules/.subagent-stop-smoke-"));
-const owner = createMonoRuntime();
+const owner = createMonoRuntime({ workspace: root });
 const origin = { conversationId: "web:stop-smoke", baseConversationId: "web:stop-smoke", bucket: null, replyToConversationId: "web:stop-smoke", normalizedReplyTarget: "web:stop-smoke", runId: "parent", historyBoundary: "parent", channel: "web" };
 let service;
 let releaseLate;
@@ -50,7 +49,7 @@ try {
   });
   await service.activateWakes();
   const registryRoot = resolve(root, "children");
-  const access = { workspace: root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root }) };
+  const access = { workspace: root, permitsChildFolder: (folder) => folder === root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root }) };
   const registry = createSubagentInstanceRegistry({ root: registryRoot,
     ...createSubagentRecoveryAccess({ service, privateRoots: async () => [stateDir, registryRoot], hostAccess: () => access }),
     retireSession: (id, root) => owner.retireDurableSession(id, root),
@@ -68,16 +67,21 @@ try {
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: resolve(root, "IDENTITY.md") },
     tools: { allowedTools: ["Agent", "AgentManage"] },
-    subagents: { enabled: true, instances: { root: registryRoot } },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: registryRoot } },
   } });
   const faux = fauxProvider({ provider: config.runtime.model.provider, models: [{ id: config.runtime.model.model }], tokensPerSecond: undefined });
   const models = createModels(); models.setProvider(faux.provider);
   const sessions = [];
-  const runtime = { recoverSession: owner.recoverSession.bind(owner), run: async (prompt, options) => {
-    sessions.push(options.sessionId);
-    return generateEngineTurnResponse(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "controlled-faux-key" });
-  } };
-  const subagents = buildSubagentsOptions(config, { runtime, baseModel: config.runtime.model }, { conversationId: origin.conversationId, runId: "parent", instances }).subagents;
+  const runtimeForModel = () => ({ ...owner, prepareNativeDispatch: async (prompt, options) => {
+    const lease = await owner.prepareNativeDispatch(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models,
+      resolvePiApiKey: async () => "controlled-faux-key" });
+    return { ...lease, run: (session) => {
+      sessions.push(session.sessionId);
+      return lease.run(session);
+    } };
+  } });
+  const subagents = buildSubagentsOptions(config, { runtime: owner, runtimeForModel, baseModel: config.runtime.model },
+    { conversationId: origin.conversationId, runId: "parent", instances }).subagents;
   subagents.backgroundSubagentController = service.internalController(origin, 0);
   const context = { cwd: root, model: config.runtime.model, recoveryAccess: access, persistArtifact: createToolHistoryArtifactSink({ artifactRoot: resolve(root, "artifacts"), runId: "parent" }) };
   const agent = createAgentTool(subagents, context); const send = createAgentManageTool(subagents, context);
@@ -161,7 +165,7 @@ try {
     failedDraftExcluded: true, toolResultPaired: true, ackRequired: true, finalStatus: "closed" }));
 
   const late = deferred(); releaseLate = late.resolve; let lateRequest;
-  const held = { ...subagents, run: async (request) => { lateRequest = request; return late.promise; } };
+  const held = { ...subagents, run: async (request) => { await request.armChoice(); lateRequest = request; return late.promise; } };
   const heldAgent = createAgentTool(held, context); const heldSend = createAgentManageTool(held, context);
   const uncooperative = await heldAgent.execute("hold", { id: "held", persist: true, background: true, prompt: "hold" });
   await until(() => lateRequest !== undefined);
@@ -169,7 +173,7 @@ try {
   assert.equal(busy.details.stop.status, "stop_requested"); assert.equal(busy.details.stop.childStillBusy, true); assert.equal(busy.details.stop.resumable, false);
   assert.ok(elapsedMs <= 6_000); assert.equal((await instances.get("held")).status, "running");
   await assert.rejects(() => heldAgent.execute("capacity", { id: "blocked", persist: true, background: true, prompt: "no slot" }));
-  late.resolve({ text: "settled", subagentContinuity: { turnToken: lateRequest.turnToken, state: "retained" } });
+  late.resolve({ text: "settled", delivery: "delivered", continuity: { turnToken: lateRequest.instance.turnToken, state: "retained" } });
   await until(async () => { const record = await instances.get("held"); return record.status === "idle" && !record.recoveryBlocked; });
   await heldSend.execute("close", { id: "held", close: true });
   console.log(JSON.stringify({ scenario: "bounded-uncooperative-stop", receipt: busy.details.stop, elapsedMs, capacityRetained: true,

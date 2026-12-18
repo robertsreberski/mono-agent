@@ -1,6 +1,6 @@
 const PREVIEW_MAX = 72;
 const PATH_LIKE = /^(?:\.{0,2}\/|~\/|\/)?[\p{L}\p{N}._@+-]+(?:\/[\p{L}\p{N}._@+-]+)+$/u;
-const PREVIEW_KEYS = ["file_path", "path", "filePath", "pattern", "command", "query", "url", "prompt", "description", "name"] as const;
+export const PREVIEW_KEYS = ["file_path", "path", "filePath", "pattern", "command", "query", "url", "prompt", "description", "name"] as const;
 
 const text = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined;

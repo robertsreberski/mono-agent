@@ -56,7 +56,7 @@ const { buildSubagentsOptions, antigravityHostPrivateRoots } = await import("../
 const { createSubagentInstanceRegistry } = await import("../dist/subagents/subagent-instances.js");
 const { createSubagentRecoveryAccess } = await import("../dist/subagents/subagent-recovery-access.js");
 const { antigravityBindingPath, antigravityRatesReference, discoverAntigravityModels, retireAntigravityBinding } = await import("../dist/subagents/antigravity-cli.js");
-const { antigravityModelVariant, antigravityVariantId, SUBAGENT_AGENT_DEFAULT } = await import("@mono-agent/contracts");
+const { antigravityModelVariant, antigravityVariantId } = await import("@mono-agent/contracts");
 const { openProcessJobsService } = await import("../dist/process-jobs/process-jobs-service.js");
 const { openProcessJobStore } = await import("../dist/process-jobs/process-jobs-store.js");
 const { PROCESS_JOBS_DEFAULTS } = await import("../dist/process-jobs/process-jobs-config.js");
@@ -127,7 +127,8 @@ try {
   // retained roots. Never create a job store under an operator's workspace.
   const base = { sandbox: { mode: "off" }, runtime: { model: "openai-codex:gpt-5.5", workspace: work }, context: { identityPath: "IDENTITY.md" }, artifacts: { dir: resolve(root, "artifacts") } };
   // Discovery: one ACP new/close exchange, no prompt and no model use.
-  const discovery = await discoverAntigravityModels(resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] } } } }),
+  const discovery = await discoverAntigravityModels(resolveJsonMonoAgentConfig({ cwd: root, json: { ...base,
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] }, antigravity: { command, roots: [work] } } } }),
     // Like this smoke's own runs: no agent sandbox. The host passes its running boundary instead.
     { blocked: false }, env);
   evidence.discovery = { status: discovery.status, count: discovery.models.length, listsPinned: discovery.models.some((entry) => entry.id === model) };
@@ -159,12 +160,13 @@ try {
   }
   const tools = (definition = {}, onEvent, sandbox, engine) => {
     // One model approved with just the pinned effort and its listed sibling (each its exact listed ID); the profile defaults to the pinned effort.
-    const choices = sibling === undefined ? undefined : [{ name: "smoke-family", model: "@antigravity-cli", antigravityModel: variant.family,
-      antigravityEfforts: { [variant.effort]: model, [switchEffort]: sibling } }];
+    const approval = { name: "smoke-family", harness: "antigravity-cli", ...(sibling === undefined ? { model }
+      : { model: variant.family, efforts: { [variant.effort]: model, [switchEffort]: sibling } }) };
     const config = resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, ...(sandbox ? { sandbox } : {}),
-      subagents: { enabled: true, antigravity: { command, roots: [work] }, ...(choices === undefined ? {} : { models: choices }), definitions: [{ name: "antigravity-smoke", description: "Synthetic smoke helper.",
-        prompt: "You are a synthetic smoke-test helper. Follow the task exactly.", model: "@antigravity-cli", antigravityMode: "read-only",
-        ...(choices === undefined ? { antigravityModel: model } : { effort: variant.effort }), ...definition }] },
+      subagents: { enabled: true, antigravity: { command, roots: [work] }, models: [approval], definitions: { version: 2, profiles: [
+        { name: "antigravity-smoke", description: "Synthetic smoke helper.", prompt: "You are a synthetic smoke-test helper. Follow the task exactly.",
+          models: [approval.name], default: approval.name, access: "read-only", ...(sibling === undefined ? {} : { effort: variant.effort }), ...definition },
+      ] } },
     } });
     return { ...delegate(config, {}, onEvent, undefined, engine),
       priced: antigravityRatesReference(sibling ?? model) !== undefined };
@@ -180,7 +182,7 @@ try {
   assert.equal(first.details.subagent.status, "ok", "first persistent turn succeeded");
   const record = await instances.get("smoke");
   const binding = JSON.parse(await readFile(antigravityBindingPath(record.sessionId, record.sessionsRoot), "utf8"));
-  assert.equal(binding.schema, "mono-agent.antigravity-binding.acp.v2");
+  assert.equal(binding.schema, "mono-agent.antigravity-binding.acp.v3");
   assert.ok(!("lastUsage" in binding), "per-prompt usage requires no baseline");
   // The follow-up also switches effort when a verified sibling was approved: same conversation, other model ID.
   const second = await manage.execute("persist-2", { id: "smoke", message: "What was the fictional code word? Reply with it only.", ...(switchEffort === undefined ? {} : { effort: switchEffort }) });
@@ -219,11 +221,11 @@ try {
     assert.equal(completed.arguments, "orbit.md");
     assert.equal(completed.content, "sunrise");
     assert.equal(job.subagentProgress.recent[0].argsSummary, "orbit.md");
-    assert.equal(job.subagentProgress.recent[0].resultPreview, "sunrise");
+    assert.doesNotMatch(JSON.stringify(job.subagentProgress.recent), /resultPreview|sunrise/u);
     assert.doesNotMatch(JSON.stringify([activity, oneShot, first, second, bg]), /orbit\.md|sunrise|private-fixture/u);
     assert.doesNotMatch(JSON.stringify([stream, job]), /private-fixture/u);
     assert.equal(oneShot.details.subagent.toolCalls, 2);
-    evidence.operatorPreviews = { foreground: true, detached: true, absentFromParent: true, largeResultMiB: 9 };
+    evidence.operatorPreviews = { foreground: true, detachedInputOnly: true, absentFromParent: true, largeResultMiB: 9 };
     const expected = (1000 * 1.5 + 300 * 7.5 + 400 * 0.075) / 1_000_000;
     assert.equal(await received(), 4, "discovery must not prompt");
     assert.equal(evidence.persistent.instanceUsage.input, 2000);
@@ -248,10 +250,10 @@ try {
         return { ...native, run: () => { throw new Error("Unprepared native dispatch"); }, prepareNativeDispatch: (prompt, input) =>
           prepare(prompt, { ...input, piResolvedModel: faux.getModel(target.model), piResolvedModels: catalogue }) };
       };
-      const initialModels = [{ name: "local", model: base.runtime.model }, { name: "external", model: "@antigravity-cli", antigravityModel: model }];
+      const initialModels = [{ name: "local", harness: "native", model: base.runtime.model }, { name: "external", harness: "antigravity-cli", model }];
       const configFor = (models, mode = "read-only") => resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] }, models,
-        definitions: [{ name: "reviewer", description: "Synthetic role.", prompt: "Check the example.", model: "@choices",
-          modelChoices: "@all", defaultModel: "local", ...(mode === null ? {} : { antigravityMode: mode }) }] } } });
+        definitions: { version: 2, profiles: [{ name: "reviewer", description: "Synthetic role.", prompt: "Check the example.",
+          models: "all", default: "local", ...(mode === null ? {} : { access: mode }) }] } } } });
       const toolsFor = (models, mode) => {
         const { agent, manage } = delegate(configFor(models, mode), native, undefined, runtimeForModel);
         return { start: agent, follow: manage };
@@ -271,8 +273,8 @@ try {
       assert.doesNotMatch(nativeInputs[1], /native-canary|external-canary|Fictional checkpoint 0/u);
       assert.equal(await received(), 5);
       assert.doesNotMatch(await readFile(resolve(bin, "calls.jsonl"), "utf8"), /native-canary|Fictional checkpoint 0/u);
-      evidence.explicitRole = { sources: [n, a, b].map((result) => result.details.subagent.selected.source), turns: state.turns, freshOnReturn: true };
-      const laterModel = { name: "later", model: "openai-codex:gpt-5.4" };
+      evidence.explicitRole = { sources: [n, a, b].map((result) => result.details.subagent.selected.harness), turns: state.turns, freshOnReturn: true };
+      const laterModel = { name: "later", harness: "native", model: "openai-codex:gpt-5.4" };
       const updated = toolsFor([...initialModels, laterModel]);
       await assert.rejects(updated.follow.execute("old-later", { id, message: "Check the example.", model: "later" }), /does not approve/u);
       assert.equal(nativeInputs.length, 2);
@@ -281,9 +283,9 @@ try {
       const fresh = await updated.start.execute("fresh-later", { name: "reviewer", id: freshId, persist: true, model: "later", prompt: "Check the example." });
       assert.equal(fresh.details.subagent.selected.alias, "later");
       assert.equal(fresh.details.subagent.status, "ok");
-      await assert.rejects(follow.execute("removed", { id: freshId, message: "Keep the current route." }), /grant or role defaults changed/u);
+      await assert.rejects(follow.execute("removed", { id: freshId, message: "Keep the current route." }), /model grant changed/u);
       const remapped = toolsFor([...initialModels, { ...laterModel, model: "openai-codex:gpt-5.3-codex" }]);
-      await assert.rejects(remapped.follow.execute("remapped", { id: freshId, message: "Keep the current route." }), /grant or role defaults changed/u);
+      await assert.rejects(remapped.follow.execute("remapped", { id: freshId, message: "Keep the current route." }), /model grant changed/u);
       assert.equal(nativeInputs.length, 4);
       assert.equal(await received(), 5);
       evidence.allModelSnapshots = { oldDeniedLater: true, oldKeptOriginal: true, freshUsedLater: true, removalAndRemapDenied: true };
@@ -300,7 +302,7 @@ try {
       assert.equal(await received(), 5);
       const next = await afterExternal.start.execute("new-external", { name: "reviewer", model: "external", prompt: "Check the example." });
       assert.equal(next.details.subagent.status, "ok");
-      assert.equal(next.details.subagent.selected.source, "antigravity-cli");
+      assert.equal(next.details.subagent.selected.harness, "antigravity-cli");
       assert.equal(await received(), 6);
       await beforeExternal.follow.execute("close-original", { id: originalId, close: true });
       evidence.firstExternalApproval = { oldDeniedBeforePrompt: true, newStartUsedApproval: true };
@@ -313,12 +315,12 @@ try {
       let failedDispatches = 0;
       const modelRef = parseMonoRuntimeModelReference;
       const defaultsFor = (primary, fail = false) => {
-        const models = [{ name: "shared", model: shared }, initialModels[1]];
+        const models = [{ name: "shared", harness: "native", model: shared }, { name: "primary", harness: "native", model: primary }, initialModels[1]];
         const config = resolveJsonMonoAgentConfig({ cwd: root, json: { ...base,
           runtime: { ...base.runtime, model: primary, fallbacks: [{ model: backup }], retry: { primaryAttempts: 2 } },
-          subagents: { enabled: true, antigravity: { command, roots: [work] }, models, definitions: { defaults: { model: shared }, profiles: [
-            { name: "reviewer", description: "Synthetic default role.", prompt: "Check the example.", model: "@choices",
-              modelChoices: "@all", defaultModel: SUBAGENT_AGENT_DEFAULT, antigravityMode: "read-only", allowedTools: ["Read"] },
+          subagents: { enabled: true, antigravity: { command, roots: [work] }, models, definitions: { version: 2, profiles: [
+            { name: "reviewer", description: "Synthetic default role.", prompt: "Check the example.",
+              models: "all", default: "primary", access: "read-only", native: { allowedTools: ["Read"] } },
           ] } },
         } });
         const factory = (target) => {
@@ -346,28 +348,29 @@ try {
       const defaults = defaultsFor(configured);
       const firstDefault = await defaults.start.execute("default-first", { name: "reviewer", id: "default-role", persist: true, prompt: "Check the first example." });
       assert.equal(firstDefault.details.subagent.status, "ok");
-      assert.equal(firstDefault.details.subagent.selected.target, configured);
+      assert.equal(firstDefault.details.subagent.selected.model.reference, configured);
       assert.equal(firstDefault.details.subagent.selected.effort, undefined, "do not borrow the parent’s effort");
-      assert.equal((await instances.get("default-role")).choiceRoute.target, configured);
+      assert.equal((await instances.get("default-role")).choiceRoute.model.reference, configured);
       const resumedDefault = await defaults.follow.execute("default-again", { id: "default-role", message: "Check another example." });
-      assert.equal(resumedDefault.details.subagent.selected.target, configured);
+      assert.equal(resumedDefault.details.subagent.selected.model.reference, configured);
       assert.equal(resumedDefault.details.subagent.status, "ok");
       const update = defaultsFor(parent);
-      await assert.rejects(update.follow.execute("default-drift", { id: "default-role", message: "Should not run." }), /grant or role defaults changed/u);
-      await assert.rejects(update.follow.execute("default-drift-handoff", { id: "default-role", model: "external", message: "Should not export.", handoff: handoff(resumedDefault) }), /grant or role defaults changed/u);
-      await assert.rejects(defaults.start.execute("explicit-marker", { name: "reviewer", model: SUBAGENT_AGENT_DEFAULT, prompt: "Should not run." }), /unknown model/u);
+      await assert.rejects(update.follow.execute("default-drift", { id: "default-role", message: "Should not run." }), /model grant changed/u);
+      await assert.rejects(update.follow.execute("default-drift-handoff",
+        { id: "default-role", model: "external", message: "Should not export.", handoff: handoff(resumedDefault) }), /model grant changed/u);
+      await assert.rejects(defaults.start.execute("explicit-marker", { name: "reviewer", model: "parent", prompt: "Should not run." }), /unknown model/u);
       await assert.rejects(defaults.start.execute("raw-reference", { name: "reviewer", model: configured, prompt: "Should not run." }), /unknown model/u);
       const named = await defaults.start.execute("default-named", { name: "reviewer", model: "shared", id: "default-named", persist: true, prompt: "Check using an alias." });
-      assert.equal(named.details.subagent.selected.target, shared);
-      const retainedNamed = await update.follow.execute("default-named-retained", { id: "default-named", message: "Keep the named route." });
-      assert.equal(retainedNamed.details.subagent.selected.target, shared);
+      assert.equal(named.details.subagent.selected.model.reference, shared);
+      const retainedNamed = await defaults.follow.execute("default-named-retained", { id: "default-named", message: "Keep the named route." });
+      assert.equal(retainedNamed.details.subagent.selected.model.reference, shared);
       assert.equal(retainedNamed.details.subagent.status, "ok");
       const freshDefault = await update.start.execute("new-default", { name: "reviewer", prompt: "Check on the updated default." });
-      assert.equal(freshDefault.details.subagent.selected.target, parent);
+      assert.equal(freshDefault.details.subagent.selected.model.reference, parent);
       assert.equal(freshDefault.details.subagent.status, "ok");
       const handoffDefault = await defaults.follow.execute("default-to-cli", { id: "default-role", model: "external", message: "Hand off the example.", handoff: handoff(resumedDefault) });
       assert.equal(handoffDefault.details.subagent.status, "ok");
-      assert.equal(handoffDefault.details.subagent.selected.source, "antigravity-cli");
+      assert.equal(handoffDefault.details.subagent.selected.harness, "antigravity-cli");
       const failing = await defaultsFor(configured, true).start.execute("failed-default", { name: "reviewer", prompt: "Report the synthetic primary failure." });
       assert.equal(failing.details.subagent.status, "failed");
       assert.match(failing.content[0].text, /Synthetic primary unavailable/u);
@@ -376,22 +379,21 @@ try {
       const detachedJob = () => service.get(detachedDefault.details.jobId);
       await until(async () => (await detachedJob())?.wake.state === "delivered", 10_000);
       assert.equal((await detachedJob()).state, "succeeded");
-      assert.equal((await instances.get("detached-default")).choiceRoute.target, configured);
-      assert.equal((await detachedJob()).subagentProgress.roleTurn, undefined, "the reserved default is not a named job badge");
+      assert.equal((await instances.get("detached-default")).choiceRoute.model.reference, configured);
+      assert.equal((await detachedJob()).subagentProgress.roleTurn.alias, "primary");
       await defaults.follow.execute("close-detached-default", { id: "detached-default", close: true });
       assert.deepEqual(defaultRoutes, [configured, configured, shared, shared, parent, configured, configured]);
       assert.deepEqual(attempted, defaultRoutes, "no backup, retries or implicit reroutes");
       assert.ok(events.some((event) => event.subagent?.attribution?.requested?.model === configured));
-      assert.ok(!events.some((event) => event.subagent?.roleTurn?.alias === SUBAGENT_AGENT_DEFAULT));
+      assert.ok(events.some((event) => event.subagent?.roleTurn?.alias === "primary"));
       await defaults.follow.execute("close-default", { id: "default-role", close: true });
       await defaults.follow.execute("close-named", { id: "default-named", close: true });
-      evidence.agentDefault = { distinctRoutes: true, retainedAndFresh: true, detached: true, staleRefused: true, namedAndCliAvailable: true, failedDispatches, backupDispatches: 0 };
+      evidence.approvedDefault = { distinctRoutes: true, retainedAndFresh: true, detached: true, staleRefused: true, namedAndCliAvailable: true, failedDispatches, backupDispatches: 0 };
 
     } finally { await native.disposeAllSessions?.(); }
     const beforePrivate = await received();
-    assert.equal(beforePrivate, 7, "the configured default handoff reached the CLI once");
-    const refused = await agent.execute("private", { name: "antigravity-smoke", workdir: stateDir, prompt: "Check the example." });
-    assert.match(refused.content[0].text, /private state/u);
+    assert.equal(beforePrivate, 7, "the approved default handoff reached the CLI once");
+    await assert.rejects(agent.execute("private", { name: "antigravity-smoke", workdir: stateDir, prompt: "Check the example." }), /private state/u);
     assert.equal(await received(), beforePrivate);
     assert.ok((await readFile(resolve(bin, "starts.jsonl"), "utf8")).trim().split("\n").slice(1).every((line) => JSON.parse(line).cwd === work));
     evidence.workspace = { explicit: true, inherited: true, unsafeOff: true, directStoreRefused: true };

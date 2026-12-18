@@ -1,136 +1,124 @@
 import { useEffect, useRef, useState } from "react";
-import type { SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
-import { groupAntigravityModels, type AntigravityListedModel } from "../../../../../contracts/src/antigravity.js";
+import { settingsV2SubagentEffortCells, type SettingsV2AntigravityModels } from "../../../../../channel-operator/src/agent-settings-v2.js";
+import type { AntigravityListedModel } from "../../../../../contracts/src/antigravity.js";
+import { ANTIGRAVITY_MODEL_ID, groupAntigravityModels } from "@mono-agent/contracts/subagent-presentation";
 import { Icon } from "../Icon";
 import { ModelSelector, type ModelSelectorOption } from "../assistant-ui/ModelSelector";
 import { canonicalRef } from "./agent-settings-presentation";
 import type { SettingsCatalog } from "./AgentSettingsField";
+import { ANTIGRAVITY_PROVIDER, SourceBadge, type ModelIdentity } from "./model-source";
+import type { ModelTarget } from "./subagent-draft";
+import type { AgyListingState } from "./use-agy-listing";
 
-const AGY_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const agyKey = (model: string) => `agy:${model}`;
-
-export type ChoiceSource = "native" | "agy";
-/** The agent's own Antigravity model listing (over ACP, no prompt): not asked yet, in flight, failed to reach, or its answer. */
-export type AgyListing = SettingsV2AntigravityModels | "loading" | "error" | undefined;
-/** What an approved model runs: a native model reference, or an approved Antigravity model. */
-export type ChoiceValue =
-  | { readonly source: "native"; readonly model?: string }
-  | { readonly source: "agy"; readonly id: string; readonly label?: string };
-
-const unavailableText = (listing: AgyListing) => listing === "error" ? "the agent couldn’t be asked"
-  : typeof listing === "object" && listing.status === "unavailable" ? listing.reason === "not-found" ? "Antigravity (agy) isn’t installed for this agent"
-    : listing.reason === "timeout" ? "Antigravity didn’t answer in time" : listing.reason === "sandbox" ? "this agent’s sandbox can’t run it now"
-      : listing.reason === "invalid-output" ? "its list couldn’t be read" : "Antigravity didn’t list any models"
-    : undefined;
+/**
+ * The agent's own Antigravity model listing (over ACP, no prompt): not asked yet, in flight, failed to reach, answered for
+ * an agent process that is no longer the one these settings were read from, or its answer. A listing is never an approval.
+ */
+export type AgyListing = SettingsV2AntigravityModels | "loading" | "error" | "stale" | undefined;
+const AGY = ANTIGRAVITY_PROVIDER.id;
+/** An Antigravity row's picker key: under the slash-bearing Antigravity identity, so never a native `provider:model` reference. */
+const agyKey = (model: string) => `${AGY}#${model}`;
 
 /** The grouped models agy listed: each model once, a model listed at several efforts keeping each effort's exact ID. */
 export const listedAgyModels = (listing: AgyListing): readonly AntigravityListedModel[] =>
   typeof listing === "object" && listing.status === "ok" ? groupAntigravityModels(listing.models) : [];
 
+const reasons: Readonly<Record<string, string>> = {
+  "not-signed-in": "Antigravity isn’t signed in on this agent’s machine. Run agy in a terminal there and sign in with a Google account, then check again.",
+  "not-found": "Antigravity isn’t installed for this agent. Install the Antigravity CLI on the agent’s machine, then check again.",
+  timeout: "Antigravity didn’t answer in time.", sandbox: "This agent’s sandbox can’t run Antigravity now.",
+  "invalid-output": "Antigravity’s model list couldn’t be read.", failed: "Antigravity couldn’t list its models.",
+};
+
+/** Where an Antigravity listing stands, with its one deliberate action, shown inside the Antigravity tab. */
+function DiscoveryStatus({ discovery }: { readonly discovery: AgyListingState }) {
+  const { listing } = discovery;
+  const loading = discovery.loading || listing === "loading";
+  const count = listedAgyModels(listing).length;
+  const failed = listing === "error" ? "The agent couldn’t be asked." : listing === "stale" ? "The agent restarted or reconnected since these settings were read. Reload them, then list again." : typeof listing === "object" && listing.status === "unavailable" ? reasons[listing.reason ?? "failed"] ?? reasons.failed : undefined;
+  const text = loading ? count > 0 ? "Listing models again…" : "Listing models from Antigravity…"
+    : failed ?? (typeof listing === "object" ? `Antigravity listed ${count === 1 ? "1 model" : `${count} models`}.` : "Not listed yet.");
+  return <p className="model-selector__change-hint" role={!loading && failed !== undefined ? "alert" : "status"}>{text}{" "}
+    {discovery.list !== undefined && listing !== "stale" && <button type="button" className="model-selector__inline-action" aria-disabled={loading || undefined} onClick={() => { if (!loading) discovery.list!(); }}>
+      <Icon name="refresh" size={13} />{loading ? "Listing…" : listing === undefined ? "List models" : failed !== undefined ? "Check again" : "List again"}</button>}
+    {" "}Or type an exact model ID.</p>;
+}
+
 /**
- * One approved model's model, in the same picker as native settings models.
- * Native or Antigravity is chosen inside it, like provider navigation. The
- * picker asks for Antigravity models when it needs them: opened on an
- * Antigravity choice, or switched to Antigravity. Never when the page loads.
+ * The picker's rows and what each one chooses. Every row resolves through one typed map from its picker key to
+ * its target, so a native provider that happens to be called `antigravity` is just another native provider.
  */
-export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid, descriptionId, used, agy, sourceLocked, onNative, onAgy }: {
-  readonly catalog: SettingsCatalog; readonly value: ChoiceValue; readonly label: string; readonly id?: string;
-  readonly disabled: boolean; readonly invalid?: boolean; readonly descriptionId?: string;
-  /** Native models already a choice, by catalog ID, with why. */
-  readonly used: ReadonlyMap<string, string>;
-  /** Antigravity, when the agent offers it here. */
-  readonly agy?: {
-    readonly listing: AgyListing;
-    /** A listing is in flight; an earlier answer stays on screen meanwhile. */
-    readonly loading?: boolean;
-    /** The operator's own listing; absent when this agent can't list. */
-    readonly list?: () => void;
-    /** Lists when this picker (`owner`) needs the models and none usable are known (missing, empty, stale or failed). */
-    readonly ensure?: (owner: object) => void;
-    /** This picker no longer needs them: closed, back on Native, or gone. */
-    readonly release?: (owner: object) => void;
-    /** Why a listed model can't be chosen again, if it can't. */
-    readonly taken: (model: AntigravityListedModel) => string | undefined;
-    /** Why no further Antigravity model can be added. */
-    readonly full?: string;
+export function pickerChoices(catalog: SettingsCatalog, value: ModelIdentity | undefined, listed: readonly AntigravityListedModel[],
+  taken: (target: ModelIdentity, mapped?: readonly string[]) => string | undefined) {
+  const targets = new Map<string, ModelTarget>();
+  const agyValue = value?.harness === "antigravity-cli" ? value : undefined;
+  const ref = value?.harness === "native" ? value.model : "";
+  const found = catalog.options.find((item) => item.id === canonicalRef(ref));
+  const native = catalog.options.map((item): ModelSelectorOption => {
+    const id = item.id === canonicalRef(ref) ? ref : item.id;
+    targets.set(id, { harness: "native", model: id });
+    const reason = id === ref ? undefined : taken({ harness: "native", model: item.id });
+    return { ...item, id, efforts: [], ...(reason === undefined ? {} : { unavailableReason: reason }) };
+  });
+  const agyRow = (target: ModelTarget, reason?: string): ModelSelectorOption => {
+    targets.set(agyKey(target.model), target);
+    return { id: agyKey(target.model), name: target.label ?? target.model, description: target.model, provider: AGY, providerLabel: ANTIGRAVITY_PROVIDER.label, efforts: [],
+      ...(reason === undefined ? {} : { unavailableReason: reason }) };
   };
-  /** Why this choice can't change source (for example, profiles use it). */
-  readonly sourceLocked?: string;
-  readonly onNative: (model: string) => void;
-  readonly onAgy: (model: AntigravityListedModel) => void;
+  const agy = listed.map((model) => {
+    const target: ModelTarget = { harness: "antigravity-cli", model: model.model, ...(model.label === undefined ? {} : { label: model.label }),
+      ...(model.efforts === undefined ? {} : { efforts: settingsV2SubagentEffortCells(model.efforts) }) };
+    return agyValue?.model === model.model ? agyRow({ ...target, ...(agyValue.label === undefined ? {} : { label: agyValue.label }) })
+      : agyRow(target, taken({ harness: "antigravity-cli", model: model.model }, Object.values(model.efforts ?? {})));
+  });
+  // The value as it is saved, when the catalog or the listing doesn't show it.
+  const current: ModelSelectorOption | undefined = agyValue !== undefined ? agyRow({ harness: "antigravity-cli", model: agyValue.model, ...(agyValue.label === undefined ? {} : { label: agyValue.label }) })
+    : ref === "" ? undefined : found ? { ...found, id: ref, efforts: [] }
+    : { id: ref, name: ref, description: catalog.status === "stale" ? "Retained as written" : "Not in this agent’s catalog · kept as written", retained: true, efforts: [] };
+  if (current !== undefined && !targets.has(current.id)) targets.set(current.id, { harness: "native", model: ref });
+  const shown = current !== undefined && [...native, ...agy].some((model) => model.id === current.id);
+  return { models: [...(current === undefined || shown ? [] : [current]), ...native, ...agy], targets, key: agyValue !== undefined ? agyKey(agyValue.model) : ref, current, found, ref, agyValue };
+}
+
+/**
+ * The model an approved alias runs, in the same picker as every Settings model. Antigravity is one more provider tab:
+ * choosing it (or opening on an Antigravity model, or when it is the only provider) asks the agent for its models;
+ * never on page load. Leaving the tab says the models are no longer needed.
+ */
+export function ModelChoicePicker({ catalog, value, label, id, disabled, invalid, descriptionId, taken, discovery, onChange }: {
+  readonly catalog: SettingsCatalog; readonly value: ModelIdentity | undefined; readonly label: string; readonly id?: string;
+  readonly disabled: boolean; readonly invalid?: boolean; readonly descriptionId?: string;
+  /** Why a model can't be chosen here (already approved), if it can't. */
+  readonly taken: (target: ModelIdentity, mapped?: readonly string[]) => string | undefined;
+  readonly discovery: AgyListingState;
+  readonly onChange: (target: ModelTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
   // This picker's own identity for the listing: its close or unmount never cancels another picker's follow-up.
   const [owner] = useState(() => ({}));
-  const releaseRef = useRef(agy?.release);
-  releaseRef.current = agy?.release;
-  useEffect(() => () => releaseRef.current?.(owner), [owner]);
-  const [tab, setTab] = useState<ChoiceSource>(value.source);
-  const showAgy = tab === "agy" && (agy !== undefined || value.source === "agy");
-  // Native rows, as the settings route picker shows them: the saved reference first, kept as written when not in the catalog.
-  const ref = value.source === "native" ? value.model ?? "" : "";
-  const key = canonicalRef(ref);
-  const found = catalog.options.find((item) => item.id === key);
-  const native = catalog.options.map((item) => { const reason = used.get(item.id); return { ...item, efforts: [], ...(reason === undefined || item.id === key ? {} : { unavailableReason: `Already ${reason}` }) }; });
-  const nativeCurrent: ModelSelectorOption | undefined = ref === "" ? undefined : found ? { ...found, id: ref, efforts: [] }
-    : { id: ref, name: ref, description: catalog.status === "stale" ? "Retained as written" : "Not in this agent’s catalog · kept as written", retained: true, efforts: [] };
-  const listed = listedAgyModels(agy?.listing);
-  const agyModels: ModelSelectorOption[] = listed.map((model) => {
-    const own = value.source === "agy" && model.model === value.id;
-    const reason = own ? undefined : agy?.taken(model);
-    // This choice's own model keeps its saved name.
-    const name = (own ? value.label : undefined) ?? model.label;
-    return { id: agyKey(model.model), name: name ?? model.model, ...(name === undefined ? {} : { description: model.model }), efforts: [],
-      ...(reason === undefined ? {} : { unavailableReason: reason }) };
-  });
-  const agyCurrent: ModelSelectorOption | undefined = value.source === "agy" ? { id: agyKey(value.id), name: value.label ?? value.id, ...(value.label === undefined ? {} : { description: value.id }), efforts: [] } : undefined;
-  const selectedValue = value.source === "agy" ? agyKey(value.id) : ref;
-  const models = showAgy ? (agyCurrent !== undefined && !agyModels.some((model) => model.id === agyCurrent.id) ? [agyCurrent, ...agyModels] : agyModels)
-    : nativeCurrent === undefined ? native : [nativeCurrent, ...native.filter((item) => item.id !== key)];
-  // Reselecting the model this choice already runs changes nothing: its saved mapping, which may approve fewer
-  // efforts than agy lists now, is never replaced by the listing.
-  const isCurrent = (model: string) => value.source === "agy" && model === value.id;
+  const release = useRef(discovery.release);
+  release.current = discovery.release;
+  useEffect(() => () => release.current(owner), [owner]);
+  const { models, targets, key, current, found, ref, agyValue } = pickerChoices(catalog, value, listedAgyModels(discovery.listing), taken);
+  // With no native provider, the Antigravity tab is the only one: it opens there, with its status and exact-ID entry.
+  const agyOnly = catalog.providers.length === 0 && !catalog.options.some((option) => option.provider !== undefined);
+  const startOnAgy = agyValue !== undefined || agyOnly;
   const choose = (next: string) => {
-    if (showAgy) { const model = listed.find((entry) => agyKey(entry.model) === next); if (model && !isCurrent(model.model)) onAgy(model); return; }
-    if (next !== ref) onNative(next);
+    const target = targets.get(next);
+    // Reselecting the model this alias already runs changes nothing: a saved effort map is never replaced by a listing.
+    if (target === undefined || next === key) return;
+    onChange(target);
   };
-  const failed = unavailableText(agy?.listing);
-  const loading = agy?.loading === true || agy?.listing === "loading";
-  // One action that stays in place (and keeps focus) while it lists: never removed mid-flight.
-  const refresh = agy?.list === undefined ? null : <button type="button" className="model-selector__inline-action" aria-disabled={loading || undefined} onClick={() => { if (!loading) agy.list!(); }}>
-    <Icon name="refresh" size={13} />{loading ? "Listing…" : agy.listing === undefined ? "List models" : failed !== undefined ? "Try again" : "List again"}</button>;
-  const status = !showAgy ? undefined
-    : <p className="model-selector__change-hint" role={!loading && failed !== undefined ? "alert" : "status"}>
-      {agy?.full !== undefined ? `${agy.full} ` : ""}
-      {loading ? `${listed.length > 0 ? "Listing models again" : "Listing models from Antigravity"}: the agent opens it over ACP with telemetry off, reads its model IDs without sending a prompt, and closes it. `
-        : failed !== undefined ? `Models couldn’t be listed: ${failed}. ` : typeof agy?.listing === "object" ? `Antigravity listed ${listed.length === 1 ? "1 model" : `${listed.length} models`}. `
-        : agy?.list !== undefined ? "Not listed yet. " : ""}
-      Type an exact ID to use it as written.{refresh !== null && <> {refresh}</>}
-    </p>;
-  const sources = agy === undefined && value.source !== "agy" ? undefined : {
-    label: "Source", value: tab,
-    options: [{ id: "native", label: "Native", ...(value.source !== "native" && sourceLocked !== undefined ? { disabledReason: sourceLocked } : {}) },
-      { id: "agy", label: "Antigravity", ...(value.source !== "agy" && (sourceLocked ?? agy?.full ?? (agy === undefined ? "Not offered by this agent" : undefined)) !== undefined
-        ? { disabledReason: sourceLocked ?? agy?.full ?? "Not offered by this agent" } : {}) }],
-    onChange: (next: string) => {
-      const source = next === "agy" ? "agy" : "native";
-      setTab(source);
-      // Switching to Antigravity needs its models: listed now unless a usable, recent listing is known.
-      if (source === "agy") agy?.ensure?.(owner); else agy?.release?.(owner);
-    },
-  };
-  return <ModelSelector models={models} value={selectedValue} effort="" open={open} disabled={disabled}
-    onOpenChange={(next) => {
-      if (next) { setTab(value.source); if (value.source === "agy") agy?.ensure?.(owner); } else agy?.release?.(owner);
-      setOpen(next);
-    }}
-    onValueChange={choose} onEffortChange={() => undefined} agentProviders={showAgy ? [] : catalog.providers}
-    {...(value.source === "native" && ref !== "" && found === undefined && catalog.status === "current" ? { badge: "custom" as const } : {})}
-    editor={{ label, catalog: showAgy ? "current" : catalog.status, invalid, descriptionId, closeOnSelect: true, ...(id === undefined ? {} : { id }), empty: "Choose a model",
-      ...(sources === undefined ? {} : { sources }),
-      ...(value.source === "agy" ? { marker: <span className="model-selector__source" title="Runs in Antigravity"><Icon name="agent" size={12} />Antigravity</span> } : {}),
-      ...(value.source === "agy" ? { current: agyCurrent! } : nativeCurrent === undefined ? {} : { current: nativeCurrent }),
-      ...(status === undefined ? {} : { status, emptyList: "No listed models." }),
-      ...(showAgy ? { freeform: { accepts: (query: string) => AGY_MODEL_ID.test(query) && agy?.full === undefined && (agy?.taken({ model: query }) === undefined || (value.source === "agy" && value.id === query)),
-        label: (query: string) => `Use exact ID “${query}”`, onSelect: (query: string) => { if (!isCurrent(query)) onAgy({ model: query }); } } } : {}) }} />;
+  return <ModelSelector models={models} value={key} effort="" open={open} disabled={disabled}
+    onOpenChange={(next) => { if (next && startOnAgy) discovery.ensure?.(owner); if (!next) discovery.release(owner); setOpen(next); }}
+    onValueChange={choose} onEffortChange={() => undefined} agentProviders={[...catalog.providers, ANTIGRAVITY_PROVIDER]}
+    providerStatus={{ ...Object.fromEntries(catalog.providers.map(({ id: provider }) => [provider, "loaded" as const])), [AGY]: discovery.loading ? "loading" : "loaded" }}
+    {...(value?.harness === "native" && ref !== "" && found === undefined && catalog.status === "current" ? { badge: "custom" as const } : {})}
+    editor={{ label, catalog: catalog.status, invalid, descriptionId, closeOnSelect: true, ...(id === undefined ? {} : { id }), empty: "Choose a model", emptyList: "No models to show.",
+      ...(value === undefined ? {} : { marker: <SourceBadge target={value} catalog={catalog} /> }), ...(current === undefined ? {} : { current }),
+      ...(startOnAgy ? { initialProvider: AGY } : {}),
+      onProviderChange: (provider: string | null) => { if (provider === AGY) discovery.ensure?.(owner); else discovery.release(owner); },
+      providerNote: { provider: AGY, content: <DiscoveryStatus discovery={discovery} /> },
+      freeform: { provider: AGY, accepts: (query: string) => ANTIGRAVITY_MODEL_ID.test(query) && (query === agyValue?.model || taken({ harness: "antigravity-cli", model: query }) === undefined),
+        label: (query: string) => `Use exact ID “${query}”`, onSelect: (query: string) => { if (query !== agyValue?.model) onChange({ harness: "antigravity-cli", model: query }); } } }} />;
 }

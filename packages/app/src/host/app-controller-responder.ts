@@ -382,7 +382,7 @@ export async function buildResponder(
   // on the chain primary instead of the requested model. Only a genuinely
   // unrouted runtime honors the per-run model directly.
   const runtimeForModel = runtimeUsesFallbackRouter(coreConfig.runtime)
-    || coreConfig.subagents?.definitions?.some((role) => role.choicePolicy?.choices.some((entry) => entry.source === "native"))
+    || coreConfig.subagents?.enabled
     ? controller.buildRuntimeForModel(modelBoundaryConfig)
     : undefined;
   const retiredSelectedSkills = coreConfig.context.selectedSkills.filter(isRetiredProjectSkillName);

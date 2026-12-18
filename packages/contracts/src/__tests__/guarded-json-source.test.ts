@@ -94,6 +94,20 @@ it("rejects stale versions, duplicate keys (including escaped aliases), and vali
     expect((await readdir(f.root)).sort()).toEqual([".gitignore", "config.json"]);
   }
 });
+it("cleans the unreported migration archive after a late conflict", async () => {
+  const f = await fixture();
+  const archivePrevious = vi.fn();
+  await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: {
+    expectedVersion: f.version, validate: async () => {}, archivePrevious,
+    verifyBeforePublish: async () => {
+      expect((await readdir(f.root)).filter((name) => name.endsWith(".bak"))).toHaveLength(1);
+      await writeFile(f.path, '{"manual":true}');
+    },
+  } })).rejects.toMatchObject({ code: "config_conflict" });
+  expect(archivePrevious).not.toHaveBeenCalled();
+  expect(await readFile(f.path, "utf8")).toBe('{"manual":true}');
+  expect((await readdir(f.root)).sort()).toEqual([".gitignore", "config.json"]);
+});
 it("detects a concurrent manual edit at publication and cleans temporary files", async () => {
   const f = await fixture();
   await expect(writeSettingsJson({ path: f.path, patch: { added: true }, guarded: { expectedVersion: f.version, validate: async () => { await writeFile(f.path, '{"manual":true}'); } } })).rejects.toMatchObject({ code: "config_conflict" });

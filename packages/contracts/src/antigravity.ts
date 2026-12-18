@@ -25,7 +25,8 @@ export function antigravityVariantId(family: string, effort: string): string | u
 }
 
 /** Recognized Antigravity efforts, lowest first. */
-export const ANTIGRAVITY_EFFORT_ORDER: readonly string[] = ["none", "low", "medium", "high", "xhigh", "max"];
+export const ANTIGRAVITY_EFFORT_ORDER = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+export type AntigravityEffort = typeof ANTIGRAVITY_EFFORT_ORDER[number];
 
 /**
  * One approved Antigravity CLI model as configured: an exact ID, or a model

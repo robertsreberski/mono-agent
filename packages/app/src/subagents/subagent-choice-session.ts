@@ -2,15 +2,16 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { EFFORT_LEVELS } from "@mono-agent/config";
-import { isSubagentRoleTurn, type SubagentRoleTurn, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, SUBAGENT_AGENT_DEFAULT, resolveSubagentChoice, subagentChoiceInputForRoute,
-  type SubagentChoiceAdmission, type SubagentChoicePin, type SubagentChoicePolicy, type SubagentChoiceRoute } from "@mono-agent/contracts";
+import { isSubagentRoleTurn, type SubagentRoleTurn, ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID,
+  SUBAGENT_ACCESS_LEVELS, SUBAGENT_CAPABILITIES, SUBAGENT_HARD_DENY, SUBAGENT_RESERVED_ALIASES, externalAccess, resolveSubagentRoute, selectionForRoute,
+  type SubagentChoiceAdmission, type SubagentChoicePin, type SubagentGrant, type SubagentRoute } from "@mono-agent/contracts";
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
 import { isSubagentUuid, SubagentRecoveryError } from "./subagent-registry-ownership.js";
 import type { SubagentRecoveryBinding } from "./subagent-recovery-binding.js";
 import type { InstanceUsage, SubagentInstance } from "./types.js";
 import { addInstanceUsage, isInstanceUsage } from "./usage.js";
 
-interface Generation { id: string; route: SubagentChoiceRoute }
+interface Generation { id: string; route: SubagentRoute }
 interface Intent extends Generation {
   token: string;
   admission: string;
@@ -19,7 +20,7 @@ interface Intent extends Generation {
 }
 /** Private field of the existing instance row, never part of a process job or ownership certificate. */
 export interface ChoiceSession {
-  version: 1;
+  version: 2;
   pin: SubagentChoicePin;
   generation: Generation;
   pending?: Intent;
@@ -42,53 +43,59 @@ const effort = (value: unknown) => value === undefined || typeof value === "stri
 function stale(): never { throw new SubagentRecoveryError("subagent_stale_turn"); }
 
 export function choiceSessionId(record: RecordWithSession, generation: Generation): string {
-  return `sub-${digest(["choice.v1", record.conversationId, record.id, record.incarnation, generation.route.source, generation.id]).slice(0, 40)}`;
+  return `sub-${digest(["choice.v2", record.conversationId, record.id, record.incarnation, generation.route.harness, generation.id]).slice(0, 40)}`;
 }
 
-function validPolicy(policy: SubagentChoicePolicy): boolean {
-  const followsAgent = policy.defaultModel === SUBAGENT_AGENT_DEFAULT;
-  if (!exact(policy, ["choices", "defaultModel", "effort", "shareWithAntigravity", "antigravityMode"]) || !effort(policy.effort)
-    || !Array.isArray(policy.choices) || !policy.choices.length || policy.choices.length > (followsAgent ? 33 : 32)
-    || (!followsAgent && !alias(policy.defaultModel))) return false;
+const strings = (value: unknown) => Array.isArray(value) && value.every((v) => typeof v === "string" && !!v.trim()) && new Set(value).size === value.length;
+function validPolicy(policy: SubagentGrant): boolean {
+  if (!exact(policy, ["models", "default", "effort", "access", "native"]) || !effort(policy.effort)
+    || !Array.isArray(policy.models) || policy.models.length > 32 || !SUBAGENT_ACCESS_LEVELS.includes(policy.access)) return false;
   const names = new Set<string>();
-  let cli = false;
-  for (const choice of policy.choices) {
-    if (!choice || names.has(choice.name) || (choice.name === SUBAGENT_AGENT_DEFAULT
-      ? !followsAgent || choice.source !== "native" || choice.context1M !== undefined : !alias(choice.name))) return false;
-    names.add(choice.name);
-    if (choice.source === "native") {
-      if (!exact(choice, ["source", "name", "model", "context1M"]) || (choice.context1M !== undefined && typeof choice.context1M !== "boolean")
-        || !isDeepStrictEqual(parseMonoRuntimeModelReference(choice.model.reference), choice.model)) return false;
+  for (const entry of policy.models) {
+    if (!entry || !alias(entry.name) || names.has(entry.name) || SUBAGENT_RESERVED_ALIASES.some((name) => name === entry.name)
+      || entry.visibility !== undefined && entry.visibility !== "explicit" || entry.label !== undefined && typeof entry.label !== "string") return false;
+    names.add(entry.name);
+    const common = ["name", "model", "label", "visibility", "harness"];
+    if (entry.harness === "native") {
+      if (!exact(entry, [...common, "context1M"]) || typeof entry.context1M !== "boolean"
+        || !isDeepStrictEqual(parseMonoRuntimeModelReference(entry.model.reference), entry.model)) return false;
     } else {
-      cli = true;
-      if (choice.source !== "antigravity-cli" || !exact(choice, ["source", "name", "model", "efforts"]) || typeof choice.model !== "string" || !ANTIGRAVITY_MODEL_ID.test(choice.model)) return false;
-      if (choice.efforts !== undefined && (!exact(choice.efforts, [...ANTIGRAVITY_EFFORT_ORDER]) || !Object.keys(choice.efforts).length
-        || !Object.values(choice.efforts).every((id) => typeof id === "string" && ANTIGRAVITY_MODEL_ID.test(id))
-        || new Set(Object.values(choice.efforts)).size !== Object.keys(choice.efforts).length)) return false;
+      if (entry.harness !== "antigravity-cli" || !exact(entry, [...common, "efforts"]) || typeof entry.model !== "string" || !ANTIGRAVITY_MODEL_ID.test(entry.model)) return false;
+      if (entry.efforts !== undefined && (!exact(entry.efforts, [...ANTIGRAVITY_EFFORT_ORDER]) || !Object.keys(entry.efforts).length
+        || !Object.values(entry.efforts).every((id) => typeof id === "string" && ANTIGRAVITY_MODEL_ID.test(id))
+        || new Set(Object.values(entry.efforts)).size !== Object.keys(entry.efforts).length)) return false;
     }
   }
-  return names.has(policy.defaultModel) && (cli ? policy.shareWithAntigravity === true && ["read-only", "auto", "accept-edits", "skip-permissions"].includes(policy.antigravityMode!)
-    : policy.shareWithAntigravity === undefined && policy.antigravityMode === undefined);
+  const native = policy.native;
+  if (!!native !== (policy.default.origin === "parent" || policy.models.some((m) => m.harness === "native"))) return false;
+  if (native && (!exact(native, ["allowedTools", "disallowedTools", "mcpServers", "maxTurns"])
+    || !strings(native.allowedTools) || !strings(native.disallowedTools) || !strings(native.mcpServers)
+    || native.allowedTools.some((tool) => tool === "*" || SUBAGENT_HARD_DENY.includes(tool))
+    || native.maxTurns !== undefined && (!Number.isSafeInteger(native.maxTurns) || native.maxTurns < 1))) return false;
+  return policy.default.origin === "parent" ? exact(policy.default, ["origin"])
+    : policy.default.origin === "alias" && exact(policy.default, ["origin", "alias"]) && names.has(policy.default.alias);
 }
 
 /** Validate every derivable key before cleanup, projection or recovery. Never trust a stored filename. */
 export function validChoiceSession(record: RecordWithSession): boolean {
   try {
-    const state = record.choice!, policy = record.definition.choicePolicy!;
-    if (!isSubagentUuid(record.incarnation) || !record.recoveryBinding || !validPolicy(policy) || record.definition.model || record.definition.antigravity
-      || !exact(state, ["version", "pin", "generation", "pending", "last", "fingerprints", "retire", "jobs"]) || state.version !== 1) return false;
+    const state = record.choice!, policy = record.definition.grant;
+    if (!isSubagentUuid(record.incarnation) || !record.recoveryBinding || !validPolicy(policy)
+      || !exact(state, ["version", "pin", "generation", "pending", "last", "fingerprints", "retire", "jobs"]) || state.version !== 2) return false;
     const pin = state.pin;
     if (!exact(pin, ["folder", "device", "inode", "grant"]) || !token(pin.grant) || !isAbsolute(pin.folder) || pin.folder !== resolve(pin.folder)
       || Buffer.byteLength(pin.folder) > 4096 || /[\p{C}]/u.test(pin.folder) || ![pin.device, pin.inode].every((v) => typeof v === "string" && /^\d{1,32}$/u.test(v))) return false;
     const valid = (g: Generation) => isSubagentUuid(g.id) && effort(g.route.effort)
-      && isDeepStrictEqual(g.route, resolveSubagentChoice(policy, subagentChoiceInputForRoute(g.route)));
+      && (g.route.harness !== "native" || typeof g.route.context1M === "boolean" && isDeepStrictEqual(parseMonoRuntimeModelReference(g.route.model.reference), g.route.model))
+      && isDeepStrictEqual(g.route, resolveSubagentRoute(policy, selectionForRoute(g.route)));
     const generation = (g: Generation) => exact(g, ["id", "route"]) && valid(g);
     if (!generation(state.generation) || choiceSessionId(record, state.generation) !== record.sessionId
       || !Array.isArray(state.fingerprints) || state.fingerprints.length > 500 || !state.fingerprints.every(token) || new Set(state.fingerprints).size !== state.fingerprints.length
       || !Array.isArray(state.retire) || state.retire.length > 3 || !state.retire.every((g) => generation(g) && (g.id !== state.generation.id || ["closed", "expired"].includes(record.status)))) return false;
     if (state.jobs !== undefined && (!Array.isArray(state.jobs) || state.jobs.length > 512
       || !state.jobs.every((job) => exact(job, ["key", "turn"]) && token(job.key) && isSubagentRoleTurn(job.turn)
-        && policy.choices.some((choice) => choice.name === job.turn.alias && choice.source === job.turn.source))
+        && (job.turn.alias === "parent" ? job.turn.source === "native" && policy.default.origin === "parent"
+          : policy.models.some((choice) => choice.name === job.turn.alias && choice.harness === job.turn.source)))
       || new Set(state.jobs.map((job) => job.key)).size !== state.jobs.length)) return false;
     if ((record.turns > 0) !== !!state.last || state.last !== undefined && (!exact(state.last, ["token", "nonce", "usage", "prior"]) || !token(state.last.nonce) || !isInstanceUsage(state.last.prior) || !isSubagentUuid(state.last.token) || !isInstanceUsage(state.last.usage))) return false;
     const aggregate: InstanceUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 };
@@ -102,10 +109,10 @@ export function validChoiceSession(record: RecordWithSession): boolean {
     return intent === undefined ? !record.activeTurn && (record.turns > 0 || record.status === "closed" || record.recovery?.reason === "settlement_unknown" && record.recovery.continuity === "unknown")
       : exact(intent, ["id", "route", "token", "admission", "phase", "usage"]) && valid(intent) && intent.token === record.activeTurn?.token && isSubagentUuid(intent.token)
         && intent.token !== state.last?.token && token(intent.admission) && (intent.usage === undefined || ["armed", "wrap_up"].includes(intent.phase) && isInstanceUsage(intent.usage))
-        && (intent.phase !== "wrap_up" || intent.route.source === "native")
-        && (intent.phase !== "lost_unsent" || intent.route.source === "antigravity-cli" && record.turns > 0 && intent.id === state.generation.id)
+        && (intent.phase !== "wrap_up" || SUBAGENT_CAPABILITIES[intent.route.harness].wrapUp)
+        && (intent.phase !== "lost_unsent" || SUBAGENT_CAPABILITIES[intent.route.harness].remoteBinding && record.turns > 0 && intent.id === state.generation.id)
         && ["prepared", "unsent", "lost_unsent", "armed", "wrap_up"].includes(intent.phase) && (record.status === "running" || record.status === "queued" && intent.phase === "prepared")
-        && (intent.route.source === state.generation.route.source) === (intent.id === state.generation.id);
+        && (intent.route.harness === state.generation.route.harness) === (intent.id === state.generation.id);
   } catch { return false; }
 }
 
@@ -113,8 +120,7 @@ export function validChoiceSession(record: RecordWithSession): boolean {
 export function switchStamp(record: RecordWithSession): string | undefined {
   const state = record.choice;
   if (!state?.last || record.status !== "idle" || record.lastStatus !== "ok" || record.activeTurn || record.recovery || record.pendingQuestion
-    || !record.recoveryBinding || state.retire.length || !record.definition.choicePolicy?.shareWithAntigravity
-    || !record.definition.choicePolicy.choices.some((entry) => entry.source === "native")) return undefined;
+    || !record.recoveryBinding || state.retire.length || !externalAccess(record.definition.grant) || !record.definition.grant.native) return undefined;
   // This is the settled row's random nonce, not a process/recovery token.
   // stageChoice also compares incarnation, session, logical turn and grant.
   return state.last.nonce;
@@ -122,8 +128,7 @@ export function switchStamp(record: RecordWithSession): string | undefined {
 
 /** Called under the instance transaction before status changes, or to check a detached claim at begin. */
 export function stageChoice(record: RecordWithSession, request: SubagentChoiceAdmission | undefined, turnToken: string, queued = false): void {
-  const policy = record.definition.choicePolicy;
-  if (!policy && !request) return;
+  const policy = record.definition.grant;
   if (!policy || !request || !isSubagentUuid(turnToken)) stale();
   const state = record.choice;
   if (queued) {
@@ -135,15 +140,18 @@ export function stageChoice(record: RecordWithSession, request: SubagentChoiceAd
     if (!expected || expected.incarnation !== record.incarnation || expected.turns !== record.turns || expected.sessionId !== record.sessionId
       || !isDeepStrictEqual(state.pin, request.pin) || state.pending || state.retire.length || !state.last || state.last.token === turnToken) stale();
   } else if (request.expected || record.turns) stale();
-  const route = resolveSubagentChoice(policy, { active: state?.generation.route, model: request.requestedModel, effort: request.requestedEffort });
+  const route = resolveSubagentRoute(policy, {
+    active: state?.generation.route, model: request.requestedModel, effort: request.requestedEffort,
+    ...(!state && request.selected.harness === "native" && !request.selected.alias ? { parent: request.selected } : {}),
+  });
   if (!isDeepStrictEqual(route, request.selected)) stale();
-  const crossing = state && state.generation.route.source !== route.source;
+  const crossing = state && state.generation.route.harness !== route.harness;
   if (crossing) {
     if (request.requestedModel !== route.alias || !request.handoff || !token(request.handoff.from) || !token(request.handoff.digest) || request.handoff.from !== switchStamp(record)) stale();
   } else if (request.handoff !== undefined) stale();
   const candidate = { id: !state || crossing ? randomUUID() : state.generation.id, route };
   if (!state) {
-    record.choice = { version: 1, generation: candidate, fingerprints: [], pin: structuredClone(request.pin), retire: [] };
+    record.choice = { version: 2, generation: candidate, fingerprints: [], pin: structuredClone(request.pin), retire: [] };
     record.sessionId = choiceSessionId(record, candidate);
   }
   record.choice!.pending = { ...candidate, token: turnToken, admission: digest(request), phase: "prepared" };
@@ -160,12 +168,12 @@ export function armChoice(record: RecordWithSession, turnToken: string, sessionI
   const intent = pending(record, turnToken);
   if (record.recovery || choiceSessionId(record, intent) !== sessionId || !["main", "wrap_up"].includes(phase)) stale();
   if (phase === "wrap_up") {
-    if (intent.phase !== "armed" || intent.route.source !== "native" || cliSessionId !== undefined) stale();
+    if (intent.phase !== "armed" || !SUBAGENT_CAPABILITIES[intent.route.harness].wrapUp || cliSessionId !== undefined) stale();
     intent.phase = "wrap_up";
     return;
   }
   if (intent.phase !== "prepared") stale();
-  if (intent.route.source === "antigravity-cli") {
+  if (SUBAGENT_CAPABILITIES[intent.route.harness].remoteBinding) {
     if (!cliSessionId || cliSessionId.length > 512) stale();
     const seen = record.choice!.fingerprints;
     const fingerprint = digest(cliSessionId);
@@ -201,9 +209,9 @@ export function deferRetire(record: RecordWithSession, generation = record.choic
 /** One reducer for foreground finish, managed confirm and restart. A durable
  * arm is necessary for promotion or charging. Its absence rules out task
  * delivery, but does NOT certify that a process preparing it has drained. */
-export function settleChoice(record: RecordWithSession, proof: "uncertain" | "released" | "never_started", usage?: Partial<InstanceUsage>): "legacy" | "restore" | "promoted" | "unknown" {
+export function settleChoice(record: RecordWithSession, proof: "uncertain" | "released" | "never_started", usage?: Partial<InstanceUsage>): "restore" | "promoted" | "unknown" {
   const state = record.choice;
-  if (!state) return "legacy";
+  if (!state) stale();
   const intent = state.pending;
   if (!intent || intent.token !== record.activeTurn?.token || intent.token === state.last?.token) stale();
   if (proof === "never_started" && !["prepared", "unsent"].includes(intent.phase)) stale();

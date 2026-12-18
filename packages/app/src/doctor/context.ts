@@ -48,7 +48,7 @@ export async function contextSection(config: MonoAgentConfig, cwd: string, setti
       details.push(`Soul file is missing: ${config.context.soulPath}`);
     }
   }
-  const definitions = config.subagents?.definitions ?? [];
+  const definitions = config.subagents?.profiles ?? [];
   const warningPaths = [config.context.identityPath,
     ...activeSelectedSkills.flatMap(skill => config.context.skillsRoot ? [join(config.context.skillsRoot, skill, "SKILL.md")] : []),
     ...definitions.flatMap(def => def.promptPath ? [def.promptPath] : [])];
@@ -61,7 +61,7 @@ export async function contextSection(config: MonoAgentConfig, cwd: string, setti
   }
   for (const [index, definition] of definitions.entries()) {
     if (definition.prompt === undefined) continue;
-    for (const warning of historyPromptReferences(definition.prompt, `subagents.definitions[${index}].prompt`)) warn(warning);
+    for (const warning of historyPromptReferences(definition.prompt, `subagents.definitions.profiles[${index}].prompt`)) warn(warning);
   }
 
   for (const skill of retiredSelectedSkills) {

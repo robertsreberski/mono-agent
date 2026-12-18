@@ -1,5 +1,6 @@
-import { antigravityToolPreview } from "@mono-agent/turn/host";
-import { operatorDelegationArguments, operatorDelegationValue, isDelegationTool, isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
+import { operatorToolPreview } from "@mono-agent/turn/host";
+import { SUBAGENT_CAPABILITIES, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue, isDelegationTool,
+  isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
 import { forwardedUpkeepAccounting } from "./harness/external-summary.js";
 import { stripDailyBucketSuffix, hasDailyBucketSuffix } from "./history/conversation-id.js";
 import type { ConversationHarness, ConversationHarnessFailure, ConversationHarnessSessionBoundary } from "./harness/contracts.js";
@@ -665,13 +666,15 @@ export function streamEventFromRuntimeEvent(
     }
     // ACP arguments can first arrive on the final update. The web store
     // merges them into the original call by id, without a second start.
-    const external = context?.web && !lifecycle && event.subagent.runner === "antigravity-cli";
-    const preview = external && !event.isError ? antigravityToolPreview(event) : undefined;
+    const harness = event.subagent.runner === "antigravity-cli" ? event.subagent.runner : "native";
+    const external = context?.web && !lifecycle && SUBAGENT_CAPABILITIES[harness].operatorPreviews;
+    const preview = external && !event.isError ? operatorToolPreview(event) : undefined;
     return {
       type: "tool_call_completed",
       id,
       name,
       ...(preview?.argsSummary ? { arguments: operatorDelegationArguments(preview.argsSummary) } : {}),
+      ...(preview?.diffExcerpt ? { diffExcerpt: operatorDelegationText(preview.diffExcerpt) } : {}),
       ...(external ? (preview?.resultPreview ? { content: operatorDelegationValue(preview.resultPreview) } : {})
         : hasOwn(event, "content") ? { content: operatorDelegationValue(event.content) } : {}),
       ...(typeof event.isError === "boolean" ? { isError: event.isError } : {}),

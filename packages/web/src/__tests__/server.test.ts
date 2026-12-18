@@ -3554,20 +3554,24 @@ describe("web HTTP server", () => {
   it("costs a subscribed console what changed, not the conversation once per write", async () => {
     const { baseUrl } = await start({ fetchImpl: historyThenStreamedAnswerFetch() });
     const threadId = await createThread(baseUrl, "agent-one");
-    // One tool-heavy turn of history, so a re-read is nothing like the size of
-    // the write that provokes it.
-    await settleTurn(baseUrl, threadId, "first");
-
     const stream = await fetch(`${baseUrl}/api/v1/events?thread=${encodeURIComponent(threadId)}`);
     const reader = stream.body?.getReader();
     if (reader === undefined) throw new Error("Expected an SSE response body.");
     let streamBytes = 0;
     const next = sseEventReader(reader, (count) => { streamBytes += count; });
     expect(await next()).toMatchObject({ type: "ready" });
+
+    // Subscribe before creating the tool-heavy history so we can drain its
+    // delayed Inbox hint before measuring the next turn.
+    await settleTurn(baseUrl, threadId, "first");
+    await drainTurn(next);
+    expect(await next()).toMatchObject({ type: "threads.changed" });
+    expect(await next()).toMatchObject({ type: "inbox.changed" });
     const readyBytes = streamBytes;
 
     await settleTurn(baseUrl, threadId, "second");
     const streamed = await drainTurn(next);
+    expect(await next()).toMatchObject({ type: "threads.changed" });
     const deltas = streamed.filter((event) => event.type === "message.delta");
     const turnBytes = streamBytes - readyBytes;
 
@@ -3835,6 +3839,7 @@ function sseEventReader(
       const boundary = buffered.indexOf("\n\n");
       if (boundary >= 0) {
         const frame = buffered.slice(0, boundary);
+        onBytes?.(Buffer.byteLength(frame) + 2); // Include the frame delimiter, not other events in the same chunk.
         buffered = buffered.slice(boundary + 2);
         const data = frame.split("\n").find((line) => line.startsWith("data: "));
         if (data !== undefined) return JSON.parse(data.slice(6)) as Record<string, unknown>;
@@ -3842,7 +3847,6 @@ function sseEventReader(
       }
       const chunk = await readSseChunk(reader);
       if (chunk.done) throw new Error("SSE stream ended before the next event.");
-      onBytes?.(chunk.value?.byteLength ?? 0);
       buffered += decoder.decode(chunk.value, { stream: true });
     }
   };

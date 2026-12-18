@@ -1,5 +1,8 @@
 import type { JsonEnvFieldSpec, SettingsJsonValue } from "@mono-agent/contracts";
-import { DEFAULT_AGENT_ATTACHMENT_MAX_BYTES, SUBAGENT_AGENT_DEFAULT } from "@mono-agent/contracts";
+import {
+  ANTIGRAVITY_EFFORT_ORDER, ANTIGRAVITY_MODEL_ID, DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
+  SUBAGENT_ACCESS_LEVELS, SUBAGENT_MODEL_ALIAS, SUBAGENT_MODEL_LIMIT, SUBAGENT_RESERVED_ALIASES,
+} from "@mono-agent/contracts";
 import {
   ALLOW_ALL_TOOLS,
   CORE_CONFIG_FIELD_IDS,
@@ -1059,7 +1062,7 @@ export function assertKnownAppConfigKeys(json: object): void {
 
 function unknownPathsForSchema(value: unknown, schema: JsonSchema, path: string): ReadonlySet<string> {
   let alternatives = Array.isArray(schema.oneOf) ? schema.oneOf.filter(isPlainObject) : [];
-  // An array-or-object union (`subagents.definitions`) is checked against the
+  // An array-or-object union is checked against the
   // alternative of the value's own shape, so neither form hides unknown keys.
   if (alternatives.some((candidate) => candidate.type === "array") && alternatives.some((candidate) => candidate.type === "object")
     && (Array.isArray(value) || isPlainObject(value))) {
@@ -1157,40 +1160,39 @@ function isSchemaObject(value: unknown): value is JsonSchema & { properties: Rec
   return isPlainObject(value) && isPlainObject(value.properties);
 }
 
+const subagentAlias = { type: "string", pattern: SUBAGENT_MODEL_ALIAS.source, not: { enum: SUBAGENT_RESERVED_ALIASES } };
+const subagentList = { type: "array", items: { type: "string", minLength: 1 } };
+
 function subagentDefinitionSchema(): JsonSchema {
-  const namedAlias = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" };
+  const text = { type: "string", pattern: "\\S" };
   return {
-    type: "object",
-    additionalProperties: false,
-    required: ["name", "description"],
-    if: { required: ["model"], properties: { model: { const: "@choices" } } },
-    then: { required: ["modelChoices"], not: { anyOf: ["antigravityModel", "antigravityChoices", "antigravityDefault"].map((key) => ({ required: [key] })) },
-      if: { properties: { modelChoices: { const: "@all" } } },
-      then: { required: ["defaultModel"], not: { required: ["shareWithAntigravity"] } },
-      else: { properties: { defaultModel: namedAlias }, if: { properties: { modelChoices: { type: "array", minItems: 2 } } }, then: { required: ["defaultModel"] } } },
-    else: { not: { anyOf: ["modelChoices", "defaultModel", "shareWithAntigravity"].map((key) => ({ required: [key] })) } },
+    type: "object", additionalProperties: false, required: ["name", "description"],
+    allOf: [{ oneOf: [{ required: ["prompt"] }, { required: ["promptPath"] }] }],
     properties: {
-      name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$" },
-      description: { type: "string", minLength: 1 },
-      prompt: { type: "string", minLength: 1 },
-      promptPath: { type: "string", minLength: 1 },
-      model: { ...modelSelectionSchema(), description: "A model reference, a { model, context1M } pin, (string only) a subagents.models choice name, or \"@choices\" for a policy for named saved choices, or \"@antigravity-cli\" to run this profile through the official Antigravity CLI." },
-      effort: { type: "string", enum: EFFORT_LEVELS },
-      modelChoices: { anyOf: [{ const: "@all" }, { type: "array", uniqueItems: true, minItems: 1, maxItems: 32, items: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" } }],
-        description: "With @choices only: an exact list, or @all for all current and future named approved models, including Antigravity CLI. At most 32 aliases." },
-      defaultModel: { anyOf: [namedAlias, { const: SUBAGENT_AGENT_DEFAULT }], description: "One allowed alias, or @agent-default only with @all to use configured runtime.model on new starts that omit model. Required with @all or multiple listed choices." },
-      shareWithAntigravity: { const: true, description: "Required for an exact list that includes Antigravity CLI. Omit for @all, which authorizes all approved models and permits sharing instructions, tasks, working folder and explicit handoffs with Google's agent if an Antigravity model is used." },
-      antigravityModel: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", description: "With model \"@antigravity-cli\": pin this one Antigravity model ID listed by ACP instead of approved model choices. An unknown ID fails the run." },
-      antigravityMode: { type: "string", enum: ["auto", "accept-edits", "read-only", "skip-permissions"], default: "auto", description: "When Antigravity CLI is authorized: auto (requires confirmed Auto), accept-edits, read-only (requires saved denies for writes, commands, MCP and web actions) or skip-permissions (high risk, operator only, incompatible with required denies). Never chosen per call." },
-      antigravityChoices: { type: "array", minItems: 1, maxItems: 32, uniqueItems: true, items: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }, description: "With model \"@antigravity-cli\": the Antigravity CLI model choice names (subagents.models) this profile may use; default all of them." },
-      antigravityDefault: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: "With model \"@antigravity-cli\": the model choice used when a call names none. Required when the profile can use several Antigravity CLI models; with one, that one." },
-      allowedTools: { type: "array", items: { type: "string", minLength: 1 } },
-      disallowedTools: { type: "array", items: { type: "string", minLength: 1 } },
-      mcpServers: { type: "array", items: { type: "string", minLength: 1 } },
-      maxTurns: { type: "integer", minimum: 1, maximum: 400 },
-      timeoutMs: { type: "integer", minimum: 1_000, maximum: 14_400_000, description: "Override the global child turn budget for this profile." },
+      name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]*$", not: { const: "general-purpose" } },
+      description: text, prompt: text, promptPath: text,
+      models: { anyOf: [{ const: "all" }, { type: "array", uniqueItems: true, maxItems: SUBAGENT_MODEL_LIMIT, items: subagentAlias }] },
+      default: { anyOf: [{ const: "parent" }, subagentAlias], default: "parent" },
+      effort: { type: "string", enum: EFFORT_LEVELS }, access: { type: "string", enum: SUBAGENT_ACCESS_LEVELS, default: "read-only" },
+      timeoutMs: { type: "integer", minimum: 1_000, maximum: 14_400_000 },
+      native: { type: "object", additionalProperties: false, properties: {
+        allowedTools: subagentList, disallowedTools: subagentList, mcpServers: subagentList,
+        maxTurns: { type: "integer", minimum: 1, maximum: 400 },
+      } },
     },
   };
+}
+
+function subagentModelSchema(): JsonSchema {
+  const exact = { type: "string", pattern: ANTIGRAVITY_MODEL_ID.source };
+  const common = { name: subagentAlias, visibility: { const: "explicit" }, label: { type: "string", minLength: 1, maxLength: 80 } };
+  const row = { type: "object", additionalProperties: false, required: ["harness", "name", "model"] };
+  return { oneOf: [
+    { ...row, properties: { ...common, harness: { const: "native" }, model: { type: "string", minLength: 1 }, context1M: { type: "boolean" } } },
+    { ...row, properties: { ...common, harness: { const: "antigravity-cli" }, model: exact,
+      efforts: { type: "object", minProperties: 1, additionalProperties: false, properties: Object.fromEntries(ANTIGRAVITY_EFFORT_ORDER.map((level) => [level, exact])) },
+    } },
+  ] };
 }
 
 function modelSelectionSchema(): JsonSchema {
@@ -1249,6 +1251,7 @@ export function schemaForField(field: ConfigReferenceField): JsonSchema {
       schema.type = "object";
       if (field.jsonPath === "subagents") {
         schema.additionalProperties = false;
+        schema.required = ["definitions"];
         schema.properties = {
           enabled: { type: "boolean" },
           instances: { type: "object", additionalProperties: false, properties: {
@@ -1269,38 +1272,11 @@ export function schemaForField(field: ConfigReferenceField): JsonSchema {
           } },
           commandTimeoutMs: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, default: 1_800_000, description: "Foreground Bash/Exec ceiling for every child in milliseconds; clamped to the child's remaining turn or process-job runtime." },
           maxTurns: { type: "integer", minimum: 1, maximum: 400 },
-          models: {
-            type: "array",
-            items: { anyOf: [
-              { type: "string", minLength: 1 },
-              { type: "object", additionalProperties: false, required: ["model"], properties: {
-                name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" },
-                model: { type: "string", minLength: 1, description: "A model reference, or \"@antigravity-cli\" for an approved Antigravity CLI model (then name and antigravityModel are required)." },
-                context1M: { type: "boolean" },
-                antigravityModel: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", description: "With model \"@antigravity-cli\": the exact ACP model ID, or with antigravityEfforts the model those efforts belong to." },
-                antigravityEfforts: { type: "object", minProperties: 1, additionalProperties: false, propertyNames: { enum: ["none", "low", "medium", "high", "xhigh", "max"] },
-                  patternProperties: { "^(none|low|medium|high|xhigh|max)$": { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" } },
-                  description: "With model \"@antigravity-cli\": the efforts ACP lists this model at, each mapped to the exact ACP model ID that runs it (for example { \"low\": \"gemini-4-hydrogen-low\" }). Capability only: a profile or call picks the effort." },
-                label: { type: "string", minLength: 1, maxLength: 80, description: "With model \"@antigravity-cli\": display label." },
-              } },
-            ] },
-          },
-          definitions: {
-            description: "Saved profiles: an array, or the opt-in object form { defaults, profiles } whose defaults apply to every profile. Earlier versions refuse the object form.",
-            oneOf: [
-              { type: "array", items: subagentDefinitionSchema() },
-              { type: "object", additionalProperties: false, required: ["profiles"], properties: {
-                defaults: { type: "object", additionalProperties: false, description: "Shared values for saved profiles only. A profile's own model, effort, allowedTools and mcpServers replace them; disallowedTools add up.", properties: {
-                  model: { type: "string", minLength: 1, description: "A model reference or a subagents.models choice name." },
-                  effort: { type: "string", enum: EFFORT_LEVELS },
-                  allowedTools: { type: "array", items: { type: "string", minLength: 1 } },
-                  disallowedTools: { type: "array", items: { type: "string", minLength: 1 } },
-                  mcpServers: { type: "array", items: { type: "string", minLength: 1 } },
-                } },
-                profiles: { type: "array", items: subagentDefinitionSchema() },
-              } },
-            ],
-          },
+          models: { type: "array", maxItems: SUBAGENT_MODEL_LIMIT, items: subagentModelSchema() },
+          denyTools: subagentList,
+          definitions: { type: "object", additionalProperties: false, required: ["version", "profiles"], properties: {
+            version: { const: 2 }, profiles: { type: "array", items: subagentDefinitionSchema() },
+          } },
           inline: {
             type: "object",
             additionalProperties: false,
@@ -1571,7 +1547,7 @@ function defaultValueFor(id: string): SettingsJsonValue | undefined {
     "tools.conversationSearch.datedSnippets": false,
     "tools.conversationRead.enabled": false,
     "runtime.fallbacks": [],
-    subagents: { enabled: false },
+    subagents: { enabled: false, definitions: { version: 2, profiles: [] } },
     "slack.resolveUserNames": true,
     "slack.resolveChannelNames": true,
     "slack.threadContext.enabled": true,
@@ -1708,18 +1684,7 @@ function exampleFor(id: string): SettingsJsonValue {
       { model: "openai-codex:gpt-5.6-sol" },
       { model: "anthropic:claude-sonnet-4-6", effort: "high" },
     ],
-    subagents: {
-      enabled: true,
-      maxConcurrent: 5,
-      instances: { enabled: true, maxPerConversation: 8, idleTtlMs: 86_400_000, maxTurns: 60 },
-      models: [{ name: "fable", model: "anthropic:claude-fable-5-1" }, "openai-codex:gpt-6-astra"],
-      definitions: [{
-        name: "researcher",
-        description: "Reads code and docs to answer a factual question about the codebase. Read-only.",
-        prompt: "You are a codebase researcher. Answer with file:line citations. Never modify files.",
-        allowedTools: ["Read", "Glob", "Grep"],
-      }],
-    },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] } },
     "runtime.retry.primaryAttempts": 3,
     "runtime.retry.backoffMs": 2_000,
     "runtime.retry.maxBackoffMs": 30_000,
@@ -1940,7 +1905,7 @@ function descriptionFor(id: string): string {
     return "Canonical ordered fallback routes. Omitted per-route effort means that provider's default.";
   }
   if (id === "subagents") {
-    return "Subagent profiles the Agent tool can deploy, plus its caps. Init --subagents configures one-off Agent calls only; --background-subagents also enables persistent children, AgentManage, and ProcessJobs for detached runs. providerRetryBudgetMs (integer 0–180000 ms, default 120000) gives child assistant requests an outage recovery window; 0 restores legacy retries. piNative.piMaxRetries:0 disables both retry kinds. Parent outage recovery is configured independently by providers.piNative.requestRetryBudgetMs. Bedrock retains AWS retry ownership. instances enables conversation-scoped persistent children when subagents are enabled and effective tool policy allows both Agent and AgentManage: root defaults to <artifacts.dir>/../subagents, maxPerConversation is 1–32 (default 8), idleTtlMs is 60000–604800000 (default 86400000), and maxTurns is 1–500 (default 60). Agent persist:true creates a child; AgentManage resumes or closes it. Persistent children automatically receive AskParent on native turns only, unless global/profile policy denies it; it durably saves a question and returns successful awaiting_reply. Answer through ordinary AgentManage in the same session. Disabling instances preserves stateless Agent. Native Agent and AgentManage turns default to a four-hour budget. definitions[].timeoutMs overrides subagents.timeoutMs; both accept 1000–14400000 ms. If processJobs.maxRuntimeMs is omitted, detached native jobs get their bounded requested turn budget plus settlement. A detached child's actual timer is clamped to remaining job runtime less a settlement margin (10% for short jobs, at most 15 s). Setup can shorten it, and an explicit hard job cap still wins. commandTimeoutMs (positive integer milliseconds, default 1800000) is the foreground Bash/Exec ceiling for all children: detached children clamp it to their process job's remaining runtime, and foreground children clamp it to their remaining turn time minus a settlement reserve (10% for short turns, at most 15 s). Child timers and parent aborts still stop commands sooner; interactive parent turns keep the 120 s default. models is an operator allow-list of model reference strings or {name?, model} objects; an omitted name uses the canonical reference. Explicit names must be lowercase kebab-case (1-40 characters), unique, and distinct from profile names and general-purpose; duplicate models are rejected. Agent accepts model from that list and effort on every call shape. Each value resolves as call-time override, profile pin, parent effective value, then base/runtime default. Disabled unless enabled is true, in which case Agent must also appear in tools.allowedTools. Each definition needs exactly one of prompt or promptPath; omitted allowedTools means a read-only default set, and the \"*\" wildcard is rejected. definitions may instead be the object { defaults, profiles }: defaults (model, effort, allowedTools, disallowedTools, mcpServers) apply to saved profiles only, never to authored or general-purpose helpers; a profile's own model, effort, allowedTools and mcpServers replace them, disallowedTools add up, and an explicit empty profile allowedTools keeps the read-only default set. Versions before this form refuse it. A string profile or defaults model may name a models choice; listing a choice also authorizes call-time Agent overrides and AgentManage retargets, while a direct reference pins one profile without adding a choice. The agent may also author a specialized subagent at call time unless inline.enabled is false; inline.allowedTools caps what an authored subagent may request, defaulting to the parent agent's own built-ins. maxConcurrent is a ceiling, not a scheduling guarantee: Agent and read-only calls can overlap even when stateful tools are offered, but an invoked stateful, MCP, or unknown call is an exclusive FIFO barrier. Background jobs and detached children release admission on their started receipt. Use model \"@choices\" with modelChoices (1–32 named saved aliases or \"@all\"), defaultModel (required for \"@all\" or multiple listed aliases) and optional effort. \"@all\" authorizes all current and future named approved models for new starts, including Antigravity CLI, never discovered or unnamed models. Do not set shareWithAntigravity for \"@all\"; exact lists with an Antigravity alias still require shareWithAntigravity: true. Configure antigravityMode only while the profile has an Antigravity choice. A saved profile whose model is \"@antigravity-cli\" runs through the official, separately installed Antigravity CLI (stable agy 1.5.32 or newer with ACP v1, turnUsage, resume and close; telemetry disabled; signed in separately by the operator) instead of the built-in runtime. Its antigravityMode (auto by default, accept-edits, read-only or skip-permissions) is operator-only and never chosen per call. Approved Antigravity models are models rows with model \"@antigravity-cli\", a name, an antigravityModel, and an optional label (at most 32 rows; defaults belong to profiles). antigravityModel is an exact agy model ID, or with antigravityEfforts a model agy lists at several efforts, each mapped to its exact ID; any other ID is used exactly as written. A profile uses them all or antigravityChoices, with antigravityDefault, or pins one exact antigravityModel; its own effort is its default effort, among those its default model supports (else that model's lowest), so profiles sharing one model may default to different efforts. Agent and AgentManage may pick an approved model and, separately, an effort (none, low, medium, high, xhigh or max) per call; a model listed at several efforts runs as its exact ID for that effort, a follow-up keeps the instance's last model and effort unless changed, and nothing unapproved or unsupported is ever chosen in its place. Such a profile cannot use allowedTools, disallowedTools, mcpServers, maxTurns or shared defaults. Agent-wide or shared blocks on Read, Glob, Grep, Write, Edit, Bash, Exec, WebFetch or WebSearch refuse it because Antigravity uses its own tools, except that read-only honors blocks on writes, commands and web access. subagents.antigravity.command (absolute path; default agy on the service PATH), subagents.antigravity.roots (absolute folders; default runtime.workspace) and subagents.antigravity.deny are file-only. The service account needs readable CLI settings with credit overages and non-workspace access off, request-review or stricter, and all required denies already saved. Per-turn ACP usage is estimated at the selected exact model’s rates: a verified model ID's catalog model or an exact unambiguous catalog match; otherwise cost is unknown. The earlier antigravityRates key is refused.";
+    return "Use config migrate for older profiles.";
   }
   if (id === "runtime.retry.primaryAttempts") {
     return "Total attempts on runtime.model including the first, before the chain advances. Retries fire only for transient provider failures (overloaded, rate-limited, timeout, network, 5xx); context overflow and bad credentials advance immediately. Set 1 to disable.";

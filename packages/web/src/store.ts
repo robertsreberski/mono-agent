@@ -10230,7 +10230,7 @@ function applyEvent(
     if (tool === undefined || isDelegationTool(tool) || event.metadata?.synthetic === true || findSubagentPart(parts, event.id)) {
       // Before both live patches and durable preview/offload, including
       // replays from a host that did not yet filter presentation copies.
-      event = filteredPayloads(event, ["arguments", "partialResult", "content", "structuredContent", "metadata"]);
+      event = filteredPayloads(event, ["arguments", "partialResult", "content", "diffExcerpt", "structuredContent", "metadata"]);
     }
   }
   if (event.type === "assistant_thought") {
@@ -10324,9 +10324,12 @@ function applyEvent(
         }, historyUpdate));
         return;
       }
+      const toolName = subagentToolName(event.name ?? existingSubagentToolName(group, event.id) ?? "Tool");
       upsertSubagentCall(parts, group, {
         toolCallId: event.id,
-        toolName: subagentToolName(event.name ?? existingSubagentToolName(group, event.id) ?? "Tool"),
+        toolName,
+        ...(status === "complete" && toolName === "Edit" && typeof event.diffExcerpt === "string" && event.diffExcerpt.trim()
+          && Buffer.byteLength(event.diffExcerpt) <= 512 ? { diffExcerpt: event.diffExcerpt } : {}),
         ...(event.arguments === undefined ? {} : { args: event.arguments }),
         ...(event.content === undefined ? {} : { result: event.content }),
         ...(event.structuredContent === undefined ? {} : { structuredResult: event.structuredContent }),

@@ -92,22 +92,10 @@ interface ProviderCoverageRoute {
   readonly path: string;
 }
 
-/**
- * Every authored `subagents.definitions[].model` is a real route: the harness
- * builds a runtime for it exactly like a fallback, so it must pass the same
- * provider gate. Left unchecked, a typo'd provider id loaded fine and only blew
- * up mid-turn, inside a subagent, where the failure is hardest to attribute.
- */
-export function subagentProviderRoutes(
-  subagents: MonoAgentConfig["subagents"] | undefined,
-): readonly ProviderCoverageRoute[] {
-  return [...(subagents?.models ?? []).map((choice, index) => ({
-    model: choice.model, path: `subagents.models[${index}].model`,
-  })), ...(subagents?.definitions ?? []).flatMap((definition, index) =>
-    definition.model === undefined
-      ? []
-      : [{ model: definition.model, path: `subagents.definitions[${index}].model` }],
-  )];
+/** Preserve the authored index, even with interleaved CLI rows. Explicit native pins still require provider coverage. */
+export function subagentProviderRoutes(subagents: MonoAgentConfig["subagents"]): readonly ProviderCoverageRoute[] {
+  return (subagents?.models ?? []).flatMap((row, index) => row.harness === "native"
+    ? [{ model: row.model, path: `subagents.models[${index}].model` }] : []);
 }
 
 /**
@@ -388,13 +376,11 @@ export function collectContext1MDeclarations(json: MonoAgentConfigJson, provider
   };
   objectDeclaration(json.runtime?.model, "runtime.model");
   json.runtime?.fallbacks?.forEach((route, index) => declarations.push({ model: route.model, value: route.context1M, path: `runtime.fallbacks[${index}].context1M` }));
-  const definitions = json.subagents?.definitions;
-  const arrayForm = Array.isArray(definitions);
-  const profiles: unknown = arrayForm ? definitions : (definitions as { readonly profiles?: unknown } | undefined)?.profiles;
-  const profilePath = arrayForm ? "subagents.definitions" : "subagents.definitions.profiles";
-  // Defaults models are strings only, so they declare no context1M.
-  if (Array.isArray(profiles)) profiles.forEach((definition: unknown, index) => objectDeclaration((definition as { readonly model?: unknown } | null)?.model, `${profilePath}[${index}].model`));
-  json.subagents?.models?.forEach((choice, index) => { if (typeof choice !== "string") declarations.push({ model: choice.model, value: choice.context1M, path: `subagents.models[${index}].context1M` }); });
+  // The subagent parser checks the full row shape. Only native references can declare context.
+  const inventory = json.subagents?.models;
+  if (Array.isArray(inventory)) inventory.forEach((row, index) => {
+    if (row?.harness === "native") declarations.push({ model: row.model, value: row.context1M, path: `subagents.models[${index}].context1M` });
+  });
   const result: Record<string, boolean> = {};
   const paths: Record<string, string> = {};
   for (const declaration of declarations) {

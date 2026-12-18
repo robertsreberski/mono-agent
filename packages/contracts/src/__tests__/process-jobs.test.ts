@@ -267,6 +267,8 @@ describe("internal subagent progress projection", () => {
     const call = { ...progress.recent[0], resultPreview: "orbit" };
     const job = (recent: unknown[]) => ({ ...internal(), subagentProgress: { ...external, recent } });
     expect(parseProcessJobProjection(job([call]))).toEqual(job([call]));
+    // Transcript-only evidence must not enter the job wire format.
+    expect(() => parseProcessJobProjection(job([{ ...progress.recent[0], toolName: "Edit", diffExcerpt: "- old\n+ new" }]))).toThrow();
     expect(isProcessJobSubagentProgress({ ...progress, recent: [call] })).toBe(false);
     expect(() => parseProcessJobProjection({ ...job([call]), origin: { ...projection().origin, channel: "tui", conversationId: "tui:other" } })).toThrow();
     for (const resultPreview of [undefined, null, " ", 1, {}, "🌄".repeat(129)]) {

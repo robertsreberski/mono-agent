@@ -1,3 +1,6 @@
+import { accessFor, arm, finish, nativeGrant, nativeSpec, parent, pin, primaryFixture, settled, start } from "./fixtures/native-child.js";
+import { nativeSubagentResult } from "@mono-agent/turn/host";
+import type { RuntimeSubagentRunRequest } from "@mono-agent/turn/host/types";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -32,7 +35,7 @@ const { createAgentManageTool } = await import(new URL("./delegation/agent-manag
 
 const origin = { conversationId: "slack:C1:1.1#bucket", baseConversationId: "slack:C1:1.1", bucket: "bucket",
   replyToConversationId: "slack:C1:1.1", normalizedReplyTarget: "slack:C1:1.1", runId: "parent", historyBoundary: "parent", channel: "slack" };
-const spec = { id: "helper", name: "helper", systemPrompt: "Review", definition: { name: "helper", description: "Review", systemPrompt: "Review" } };
+const spec = { ...nativeSpec("helper"), id: "helper" };
 const roots: string[] = [];
 const services: ProcessJobsServiceHandle[] = [];
 const queuedStopProofs: Promise<unknown>[] = [];
@@ -68,9 +71,16 @@ async function fixture(overrides: Partial<ProcessJobsSettings> | ((root: string)
   return { root, service, instances, registry, wake, signalProcess, options, store };
 }
 function tools(f: Awaited<ReturnType<typeof fixture>>, run: (request: any) => Promise<any>, extra = {}) {
-  const options = { instances: f.instances, run, backgroundSubagentController: f.service.internalController(origin, 0), ...extra };
-  const context = { recoveryAccess: { workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) } };
-  return { options, agent: createAgentTool(options, context), send: presentTool(createAgentManageTool(options, context)) };
+  const host = async (request: RuntimeSubagentRunRequest) => {
+    await request.armChoice?.();
+    const raw = await run(request);
+    return { ...nativeSubagentResult(raw), ...(raw?.subagentQuestion ? { question: raw.subagentQuestion } : {}),
+      ...(raw?.continuity ? { continuity: raw.continuity } : {}) };
+  };
+  const options = { instances: f.instances, definitions: [spec.definition], run: host, pinChoice: async () => pin,
+    backgroundSubagentController: f.service.internalController(origin, 0), ...extra };
+  const context = { model: parent, recoveryAccess: { ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) } };
+  return { options, agent: createAgentTool(options, context)!, send: presentTool(createAgentManageTool(options, context)) };
 }
 const done = async (service: ProcessJobsServiceHandle, id: string) => {
   await vi.waitFor(async () => expect((await service.get(id))?.wake.state).toBe("delivered"), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
@@ -201,7 +211,7 @@ async function bindManagedFixture(f: Awaited<ReturnType<typeof fixture>>,
   retireSession: (id: string, root: string) => Promise<unknown> = async () => {}, writeRegistry?: typeof writeJsonAtomic) {
   const registry = createSubagentInstanceRegistry({ root: resolve(f.root, "children"), retireSession, ...(writeRegistry ? { writeRegistry } : {}),
     ...createSubagentRecoveryAccess({ service: f.service, privateRoots: async () => [resolve(f.root, "jobs"), resolve(f.root, "children")],
-      hostAccess: () => ({ workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) }) }),
+      hostAccess: () => ({ ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) }) }),
     ownerForReservation: (jobId) => ({ jobId, storeRoot: f.service.settings.stateDir }),
     resolveOwner: (identity) => f.service.resolveSubagentOwner!(identity),
   });
@@ -272,7 +282,7 @@ describe("parent stop", () => {
     const run = vi.fn(async (request: any) => {
       sessions.push(request.instance.sessionId);
       if (sessions.length === 1) { entered.resolve(); await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true })); }
-      return { text: "retained", subagentContinuity: { turnToken: request.turnToken, state: "retained" } };
+      return { text: "retained", continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     });
     const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
@@ -288,6 +298,14 @@ describe("parent stop", () => {
     await done(f.service, first.details.jobId);
     expect((await send.execute("idle", { id: "helper", stop: true })).details.stop.status).toBe("already_idle");
     const next = await send.execute("resume", { id: "helper", background: true, message: "next" }); await done(f.service, next.details.jobId);
+    for (const [job, fresh] of [[first, true], [next, false]] as const) {
+      const jobId = job.details.jobId;
+      const roleTurn = { alias: "parent", source: "native", fresh };
+      expect(await f.service.get(jobId)).toMatchObject({ subagentProgress: { roleTurn } });
+      const proofs = await f.registry.roleTurns([{ jobId, turnToken: jobId, instanceId: "helper", instanceIncarnation: (await f.instances.get("helper"))!.incarnation!,
+        conversationId: origin.conversationId, storeRoot: f.service.settings.stateDir }]);
+      expect([...proofs.values()]).toEqual([roleTurn]);
+    }
     expect(sessions).toEqual([sessions[0], sessions[0]]);
     await send.execute("close", { id: "helper", close: true });
     expect(f.wake).toHaveBeenCalledTimes(2);
@@ -305,7 +323,7 @@ describe("parent stop", () => {
       await expect(send.execute("busy", { id: "helper", message: "next" })).rejects.toThrow("busy");
       await expect(send.execute("close", { id: "helper", close: true })).rejects.toThrow("busy");
       await expect(agent.execute("capacity", { id: "other", persist: true, background: true, prompt: "no" })).rejects.toThrow();
-      gate.resolve({ text: "late", subagentContinuity: { turnToken: request.turnToken, state: "retained" } });
+      gate.resolve({ text: "late", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
       await vi.waitFor(async () => { const record = await f.instances.get("helper"); expect(record).toMatchObject({ status: "idle", turns: 1 }); expect(record?.recoveryBlocked).not.toBe(true); }, { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
       const successorGate = deferred<any>(); const successorTools = tools(f, async () => successorGate.promise);
       const successor = await successorTools.send.execute("resume", { id: "helper", background: true, message: "next" });
@@ -321,7 +339,7 @@ describe("parent stop", () => {
     // confirmation explicitly instead of adding latency to every registry write.
     const f = await managedFixture();
     const gate = deferred<any>();
-    const providerEntered = deferred<{ turnToken: string }>();
+    const providerEntered = deferred<{ instance: { turnToken: string } }>();
     const confirmationEntered = deferred<number>();
     const releaseConfirmation = deferred<void>();
     const run = vi.fn(async (input: any) => { providerEntered.resolve(input); return gate.promise; });
@@ -369,7 +387,7 @@ describe("parent stop", () => {
         });
         provisionalSequence = ownership!.publication.sequence;
       }, { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
-      gate.resolve({ text: "late", subagentContinuity: { turnToken: retained ? request.turnToken : "wrong", state: "retained" } });
+      gate.resolve({ text: "late", continuity: { turnToken: retained ? request.instance.turnToken : "wrong", state: "retained" } });
       const [settled, sequence] = await withinDurableDelivery(
         Promise.all([trueSettlement.promise, confirmationEntered.promise]), "True settlement and registry confirmation",
       );
@@ -445,7 +463,7 @@ describe("parent stop", () => {
       { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     expect(f.wake).toHaveBeenCalledOnce();
     expect(f.wake.mock.calls[0]![0]).toMatchObject({ projection: { state: "cancelled", childStillBusy: true } });
-    gate.resolve({ text: "late", subagentContinuity: { turnToken: request.turnToken, state: "retained" } });
+    gate.resolve({ text: "late", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
     await vi.waitFor(() => expect(stranded).toBe(true), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     await f.service.stop();
     // The older binary had also committed the retained certificate one sequence
@@ -536,7 +554,7 @@ describe("parent stop", () => {
       await unknownConfirmHeld.promise;
       vi.useRealTimers();
 
-      providerGate.resolve({ text: "late", subagentContinuity: { turnToken: request.turnToken, state: "retained" } });
+      providerGate.resolve({ text: "late", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
       // Order the late true settlement before the held grace publication resumes.
       await vi.waitFor(async () => expect((await f.store.get(first.details.jobId))?.subagentOwnership?.owner.settlement).toBe("settled"),
         { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
@@ -647,7 +665,11 @@ describe("parent stop", () => {
         if (phase === "confirm" && publication.released) throw new Error("injected publication failure");
         await (await f.registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication);
       } });
-    const { agent, send } = tools(f, async (request: any) => { entered.resolve(); await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true })); return { text: "partial", subagentContinuity: { turnToken: request.turnToken, state: "retained" } }; });
+    const { agent, send } = tools(f, async (request) => {
+      entered.resolve();
+      await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true }));
+      return { text: "partial", continuity: { turnToken: request.instance.turnToken, state: "retained" } };
+    });
     const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
     expect((await send.execute("stop", { id: "helper", stop: true })).details.stop).toMatchObject({ status: "stop_requested", resumable: false, childStillBusy: true });
     await expect(send.execute("resume", { id: "helper", message: "no" })).rejects.toThrow("busy");
@@ -675,7 +697,7 @@ describe("parent stop", () => {
     await f.service.cancel(started.details.jobId);
     const receipt = await stopObservingDurableSettlement(f.store, started.details.jobId, () => {
       const stopping = send.execute("stop", { id: "helper", stop: true });
-      gate.resolve({ text: "partial", subagentContinuity: { turnToken: request.turnToken, state: "retained" } });
+      gate.resolve({ text: "partial", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
       return stopping;
     });
     expect(receipt.details.stop).toMatchObject({ code: "subagent_stop_recovery_required", stopRequested: false });
@@ -695,7 +717,11 @@ describe("parent stop", () => {
   }, 30_000);
   it.each([undefined, { turnToken: "wrong", state: "retained" }])("missing/mismatched recovery evidence never authorizes resume: %j", async (continuity) => {
     const f = await managedFixture(); const entered = deferred<void>();
-    const { agent, send } = tools(f, async (request: any) => { entered.resolve(); await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true })); return { cancelled: true, subagentContinuity: continuity }; });
+    const { agent, send } = tools(f, async (request: RuntimeSubagentRunRequest) => {
+      entered.resolve();
+      await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true }));
+      return { cancelled: true, continuity };
+    });
     const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
     const receipt = await stopObservingDurableSettlement(f.store, started.details.jobId, () => send.execute("stop", { id: "helper", stop: true }));
     expect(receipt.details.stop).toMatchObject({ code: "subagent_stop_recovery_required", stopRequested: true });
@@ -851,7 +877,7 @@ describe("parent steer", () => {
       const next = await iterator.next();
       steered.push(next.value.body);
       expect(next.value.acknowledge()).toBe("recorded");
-      return { text: `acted on: ${next.value.body}`, subagentContinuity: { turnToken: request.turnToken, state: "retained" } };
+      return { text: `acted on: ${next.value.body}`, continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     });
     const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
@@ -884,7 +910,7 @@ describe("parent steer", () => {
       expect(next.value.acknowledge()).toBe("recorded");
       read.resolve(next.value.id);
       await finish.promise;
-      return { text: "done", subagentContinuity: { turnToken: request.turnToken, state: "retained" } };
+      return { text: "done", continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     });
     const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
@@ -988,7 +1014,7 @@ describe("parent steer", () => {
     expect(await controller.steer!(identity, "too late", steerAdmission())).toMatchObject({ delivery: "rejected", reason: "inactive" });
   }, 20_000);
 
-  it("refuses a queued turn that has no provider loop yet, and a foreground turn", async () => {
+  it("queued_agy_steer_is_unsupported: a queued native turn instead reports not_started", async () => {
     const f = await managedFixture(undefined, { maxQueued: 1 }); const gate = deferred<any>();
     const run = vi.fn(() => gate.promise); const { agent, send } = tools(f, run);
     const first = await agent.execute("hold", { id: "holder", persist: true, background: true, prompt: "hold" });
@@ -1021,7 +1047,7 @@ describe("orphaned managed reservations", () => {
     const root = resolve(f.root, "children");
     const registry = createSubagentInstanceRegistry({ root, retireSession,
       ...createSubagentRecoveryAccess({ service, privateRoots: async () => [service.settings.stateDir, root],
-        hostAccess: () => ({ workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) }) }),
+        hostAccess: () => ({ ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) }) }),
       ownerForReservation: (jobId) => ({ jobId, storeRoot: service.settings.stateDir }),
       resolveOwner: (identity) => service.resolveSubagentOwner!(identity),
       checkOwnerIndex: (conversationId, known) => service.checkSubagentOwnerIndex!(conversationId, known),
@@ -1036,11 +1062,12 @@ describe("orphaned managed reservations", () => {
   async function persistOrphans(f: Awaited<ReturnType<typeof fixture>>, ids: readonly string[]) {
     const directory = subagentConversationRoot(resolve(f.root, "children"), origin.conversationId);
     const file = resolve(directory, "instances.json");
-    const records = JSON.parse(await readFile(file, "utf8"));
+    const records = JSON.parse(await readFile(file, "utf8")).records;
     for (const record of records) {
       if (!ids.includes(record.id)) continue;
       const jobId = randomUUID();
       record.status = "queued";
+      record.choice.pending = { ...record.choice.generation, token: jobId, admission: "a".repeat(64), phase: "prepared" };
       record.activeTurn = { token: jobId, kind: "detached", settlementPending: true };
       record.reservation = { token: jobId };
       record.ownerLink = { jobId, storeRoot: f.service.settings.stateDir };
@@ -1049,7 +1076,7 @@ describe("orphaned managed reservations", () => {
       const lock = await acquireSqliteLease(resolve(directory, "turn-locks", record.id));
       await lock.release();
     }
-    await writeJsonAtomic(file, records, true);
+    await writeJsonAtomic(file, { version: 2, records }, true);
     return records;
   }
 
@@ -1064,7 +1091,9 @@ describe("orphaned managed reservations", () => {
       await done(f.service, next.details.jobId);
       await f.instances.get(id); // Certify the older receipt before pruning it.
     }
-    await f.instances.create({ ...spec, id: "fresh-orphan" });
+    const fresh = await f.instances.create({ ...spec, id: "fresh-orphan" });
+    await f.instances.noteChoice(fresh.id, fresh.activeTurn!.token, { noDelivery: true });
+    await finish(f.instances, fresh.id, { status: "failed" });
     await f.service.stop();
     await f.store.applyRetention({ ...f.service.settings, retention: { ...f.service.settings.retention, maxAgeMs: 1 } }, new Date(Date.now() + 10_000));
     expect(await f.store.list()).toEqual([]);
@@ -1089,12 +1118,15 @@ describe("orphaned managed reservations", () => {
     expect(run).toHaveBeenCalledOnce();
     for (const orphan of persisted) {
       const record = await instances.get(orphan.id);
-      expect(record).toMatchObject({ status: orphan.createdForAdmission ? "closed" : "idle", lastStatus: "interrupted",
+      expect(record).toMatchObject({ status: "idle", turns: orphan.turns, lastStatus: "interrupted",
         recovery: { turnToken: orphan.activeTurn.token, reason: "settlement_unknown", continuity: "unknown" } });
       expect(record).not.toHaveProperty("activeTurn"); expect(record).not.toHaveProperty("reservation");
       expect(record?.recovery).not.toHaveProperty("certifiedTimeout");
       if (orphan.createdForAdmission) {
-        expect(retireSession).toHaveBeenCalledWith(orphan.sessionId, orphan.sessionsRoot);
+        // Missing job bytes are not proof that its owner released anything.
+        await expect(instances.begin(orphan.id)).rejects.toMatchObject({ code: "subagent_recovery_required" });
+        await instances.close(orphan.id);
+        expect(retireSession).toHaveBeenCalledWith(orphan.sessionId, orphan.sessionsRoot, "native");
         continue;
       }
       const inspected = await send.execute(`inspect-${orphan.id}`, { id: orphan.id, inspect: true });
@@ -1122,6 +1154,8 @@ describe("orphaned managed reservations", () => {
   it("protects an in-flight pre-persist admission even when its registry writer has no local turn lock", async () => {
     const f = await managedFixture(undefined, {}, true);
     const created = await f.instances.create(spec);
+    await f.instances.noteChoice(created.id, created.activeTurn!.token, { noDelivery: true });
+    await finish(f.instances, created.id, { status: "failed" });
     const [orphan] = await persistOrphans(f, [created.id]);
     const registry = registryFor(f, f.service);
     const entered = deferred<void>(); const release = deferred<void>(); const run = vi.fn();
@@ -1179,8 +1213,8 @@ describe("orphaned managed reservations", () => {
   });
 
   it("does not treat a locally locked pre-admission reservation as abandoned", async () => {
-    const f = await managedFixture(); const created = await f.instances.create(spec); const jobId = randomUUID();
-    await f.instances.reserve(created.id, jobId);
+    const f = await managedFixture(); const jobId = randomUUID();
+    const created = await f.instances.create({ ...spec, claim: { ...spec.claim, reservation: jobId } });
     const identity = { storeRoot: f.store.stateDir, jobId, conversationId: origin.conversationId,
       instanceId: created.id, instanceIncarnation: created.incarnation!, turnToken: jobId };
     expect(await f.service.resolveSubagentOwner!(identity)).toEqual({ state: "orphaned", identity });
@@ -1191,17 +1225,16 @@ describe("orphaned managed reservations", () => {
       managed: { instanceIncarnation: created.incarnation!, turnToken: jobId }, timeoutMs: 0,
       run: async () => ({ status: "ok", output: "must not run" }), cleanup: () => f.instances.releaseReservation(created.id, jobId) }))
       .rejects.toMatchObject({ code: "process_job_invalid" });
-    expect(await f.instances.get(created.id)).toMatchObject({ status: "idle" });
+    expect(await f.instances.get(created.id)).toMatchObject({ status: "closed", turns: 0 });
   });
 });
 
 describe("managed background admission", () => {
   it("releases healthy pre-persistence refusals and surfaces the allowlisted cause", async () => {
     const f = await managedFixture(); const run = vi.fn(async () => ({ text: "done" }));
-    await f.instances.create(spec);
-    await f.instances.begin("helper");
+    await start(f.instances, spec);
     const question = { question: "Which scope?", options: ["Small", "Large"] };
-    await f.instances.finish("helper", { status: "awaiting_reply", question });
+    await finish(f.instances, "helper", { status: "awaiting_reply", question });
     let depth = f.service.settings.maxChainDepth;
     const { agent, send } = tools(f, run, { backgroundSubagentController: f.service.internalController(origin, () => depth) });
     await expect(send.execute("refused-continuation", { id: "helper", message: "Small", background: true }))
@@ -1212,7 +1245,7 @@ describe("managed background admission", () => {
       .rejects.toMatchObject({ code: "process_job_chain_depth_exceeded" });
     expect(await f.instances.get("fresh")).toMatchObject({ status: "closed", turns: 0 });
     const rejected = JSON.parse(await readFile(resolve(subagentConversationRoot(resolve(f.root, "children"), origin.conversationId), "instances.json"), "utf8"));
-    for (const record of rejected) {
+    for (const record of rejected.records) {
       for (const key of ["activeTurn", "reservation", "ownerLink", "createdForAdmission", "recovery"]) expect(record).not.toHaveProperty(key);
     }
     expect(await f.store.list()).toEqual([]); expect(run).not.toHaveBeenCalled();
@@ -1226,8 +1259,8 @@ describe("managed background admission", () => {
 
   it("bounds never-admitted proof to the exact healthy admission and cleanup flight", async () => {
     const f = await managedFixture();
-    const created = await f.instances.create(spec); const jobId = randomUUID();
-    await f.instances.reserve(created.id, jobId);
+    const jobId = randomUUID();
+    const created = await f.instances.create({ ...spec, claim: { ...spec.claim, reservation: jobId } });
     const identity = { storeRoot: f.store.stateDir, jobId, conversationId: origin.conversationId,
       instanceId: created.id, instanceIncarnation: created.incarnation!, turnToken: jobId };
     const cleanup = vi.fn(async () => {
@@ -1239,7 +1272,7 @@ describe("managed background admission", () => {
       instanceId: created.id, managed: { instanceIncarnation: created.incarnation!, turnToken: jobId }, timeoutMs: 0,
       run: async () => ({ status: "ok", output: "must not run" }), cleanup })).rejects.toMatchObject({ code: "process_job_invalid" });
     expect(cleanup).toHaveBeenCalledOnce();
-    expect(await f.instances.get(created.id)).toMatchObject({ status: "idle", turns: 0 });
+    expect(await f.instances.get(created.id)).toMatchObject({ status: "closed", turns: 0 });
     expect(await f.service.resolveSubagentOwner!(identity)).toEqual({ state: "orphaned", identity });
     expect(await f.store.list()).toEqual([]);
   });
@@ -1714,7 +1747,7 @@ describe("managed detached production execution", () => {
     const next = tools(f, nextRun, { timeoutMs: 20_000 });
     // A reported failure correctly blocks creating arbitrary replacement instances;
     // this independently existing idle child still has its own admission authority.
-    if (mode === "late-provider") await f.instances.create({ ...spec, id: "second" });
+    if (mode === "late-provider") await settled(f.instances, { ...spec, id: "second" });
     try {
       const a = await first.agent.execute("A", { persist: true, background: true, id: "first", prompt: "hold" });
       await vi.waitFor(() => expect(firstRun).toHaveBeenCalledOnce(), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
@@ -1763,7 +1796,7 @@ describe("managed detached production execution", () => {
     provider.resolve({ text: "late completion" });
     await vi.waitFor(() => expect(intercepted).toBe(true), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     const registryFile = resolve(subagentConversationRoot(resolve(f.root, "children"), origin.conversationId), "instances.json");
-    expect(JSON.parse(await readFile(registryFile, "utf8"))[0].ownerReceipt.finalized).toBe(fault === "after-write-lost-ack");
+    expect(JSON.parse(await readFile(registryFile, "utf8")).records[0].ownerReceipt.finalized).toBe(fault === "after-write-lost-ack");
     expect(await f.store.get(receipt.details.jobId)).toMatchObject({ wake: { state: "delivered" },
       subagentOwnership: { publication: { state: "confirmed", receiptPending: true } } });
     if (fault === "after-write-lost-ack") {
@@ -1784,7 +1817,7 @@ describe("managed detached production execution", () => {
       publish: async (phase, publication) => (await registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication),
     });
     await vi.waitFor(async () => expect((await f.store.get(receipt.details.jobId))?.subagentOwnership?.publication.receiptPending).toBe(false), { timeout: 5000 });
-    expect(JSON.parse(await readFile(registryFile, "utf8"))[0].ownerReceipt.finalized).toBe(true);
+    expect(JSON.parse(await readFile(registryFile, "utf8")).records[0].ownerReceipt.finalized).toBe(true);
     const instances = await registry.open(origin.conversationId, { existingOnly: true });
     for (const invalid of [
       { ...lastPublication!, sequence: lastPublication!.sequence + 1 },
@@ -1903,7 +1936,7 @@ describe("managed detached production execution", () => {
     // instances; do not let get/list opportunistically repair this certificate.
     const registryFile = resolve(subagentConversationRoot(resolve(f.root, "children"), origin.conversationId), "instances.json");
     const before = JSON.parse(await readFile(registryFile, "utf8"));
-    expect(before[0].ownerReceipt).toMatchObject({ jobId: receipt.details.jobId });
+    expect(before.records[0].ownerReceipt).toMatchObject({ jobId: receipt.details.jobId });
     await f.service.stop();
     const reopened = await openProcessJobsService({ ...f.options,
       now: () => new Date(Date.now() + 10_000),
@@ -1992,7 +2025,7 @@ describe("managed detached production execution", () => {
       const gated = tools(f, run, { instances, timeoutMs: 3_000 });
       const second = await gated.send.execute("gated", request);
       await began.promise;
-      expect((await f.instances.get("helper"))?.definition.effort).toBe("high");
+      expect((await f.instances.get("helper"))?.pendingChoiceRoute?.effort).toBe("high");
       await f.service.cancel(second.details.jobId);
       releaseBegin.resolve();
       await done(f.service, second.details.jobId);
@@ -2033,7 +2066,7 @@ describe("managed detached production execution", () => {
 
   it("names the live-instance limit and remedy before a new child can be admitted", async () => {
     const f = await managedFixture();
-    for (let index = 0; index < 8; index++) await f.instances.create({ ...spec, id: `idle-${index}` });
+    for (let index = 0; index < 8; index++) await settled(f.instances, { ...spec, id: `idle-${index}` });
     const { agent } = tools(f, async () => ({ text: "not invoked" }));
     await expect(agent.execute("ninth", { persist: true, background: true, id: "ninth", prompt: "work" }))
       .rejects.toThrow("8/8 (subagents.instances.maxPerConversation); close idle instances or raise the configured limit");
@@ -2116,8 +2149,9 @@ describe("managed detached production execution", () => {
     const confirming = deferred<void>(); const finishConfirmation = deferred<void>();
     const { agent } = tools(f, async () => { await held.promise; return { text: "done" }; });
     const holder = await agent.execute("holder", { persist: true, background: true, id: "holder", prompt: "hold" });
-    const instance = await f.instances.create({ ...spec, id: "rejected" });
-    const jobId = randomUUID(); const reserved = await f.instances.reserve(instance.id, jobId);
+    const jobId = randomUUID();
+    const reserved = await f.instances.create({ ...spec, id: "rejected", claim: { ...spec.claim, reservation: jobId } });
+    const instance = reserved;
     let verifierCalls = 0;
     f.service.bindManagedSubagents!({ root: resolve(f.root, "children"),
       verify: async (identity) => {
@@ -2152,7 +2186,7 @@ describe("managed detached production execution", () => {
       expect(await f.service.get(jobId)).toBeUndefined();
       expect((await f.service.list()).some((job) => job.jobId === jobId)).toBe(false);
       expect((await f.service.counts()).failed).toBe(0);
-      expect(await f.instances.get(instance.id)).toMatchObject({ status: "idle", turns: 0 });
+      expect(await f.instances.get(instance.id)).toMatchObject({ status: "closed", turns: 0 });
       expect((await f.instances.get(instance.id))?.recovery).toBeUndefined();
       expect(f.wake).not.toHaveBeenCalled();
       await expect(controller.startInternal(request)).rejects.toThrow();
@@ -2328,23 +2362,23 @@ describe("detached persistent subagents", () => {
     const f = await fixture({ maxConcurrent: 1, maxQueued: 1, maxActivePerConversation: 3 });
     const gate = deferred<any>(); const run = vi.fn(() => gate.promise); const { agent, send } = tools(f, run);
     const first = await agent.execute("a", { persist: true, background: true, id: "first", prompt: "first" });
-    await f.instances.create(spec);
+    await settled(f.instances, spec);
     const queued = await send.execute("b", { id: "helper", message: "queued", background: true });
     expect(queued.details.state).toBe("queued");
-    expect(await f.instances.get("helper")).toMatchObject({ status: "queued", turns: 0, reservation: { token: queued.details.jobId } });
+    expect(await f.instances.get("helper")).toMatchObject({ status: "queued", turns: 1, reservation: { token: queued.details.jobId } });
     await expect(send.execute("c", { id: "helper", message: "duplicate", background: true })).rejects.toThrow(/busy/);
     const denied = tools(f, run, { backgroundSubagentController: { startInternal: async () => { throw new Error("admission rejected"); } } });
     await expect(denied.agent.execute("d", { persist: true, background: true, id: "denied", prompt: "reject" })).rejects.toThrow("controller is unavailable");
     expect(await f.instances.get("denied")).toMatchObject({ status: "closed", turns: 0 });
     await f.service.cancel(queued.details.jobId); await done(f.service, queued.details.jobId);
-    expect(await f.instances.get("helper")).toMatchObject({ status: "idle", turns: 0 });
+    expect(await f.instances.get("helper")).toMatchObject({ status: "idle", turns: 1 });
     expect(run).toHaveBeenCalledOnce();
     gate.resolve({ text: "done" }); await done(f.service, first.details.jobId);
   });
 
   it.each(["timeout", "cancel"])("reports unresolved %s once, retains the lock/question, and keeps an unknown-continuity fence after late settlement", async (mode) => {
     const f = await fixture(); const gate = deferred<any>();
-    const { agent, send, options } = tools(f, async (request) => { await f.instances.markAwaiting(request.instance.id, { question: "Scope?" }); return gate.promise; },
+    const { agent, send, options } = tools(f, async (request) => { await f.instances.markAwaiting(request.instance.id, { question: "Scope?" }, request.instance.turnToken); return gate.promise; },
       { timeoutMs: mode === "timeout" ? 1_500 : 60_000 });
     const receipt = await agent.execute("a", { persist: true, background: true, id: "helper", prompt: "work" });
     if (mode === "cancel") await f.service.cancel(receipt.details.jobId);
@@ -2390,7 +2424,7 @@ describe("detached persistent subagents", () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 1_800));
       return begun;
     } };
-    const agent = createAgentTool(options, { recoveryAccess: { workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) } });
+    const agent = createAgentTool(options, { model: parent, recoveryAccess: { ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) } })!;
     const first = await agent.execute("slow-admission", { persist: true, background: true, id: "helper", prompt: "work" });
     await done(f.service, first.details.jobId);
     await vi.waitFor(async () => expect((await f.instances.get("helper"))?.status).toBe("closed"), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
@@ -2402,7 +2436,7 @@ describe("detached persistent subagents", () => {
     const { agent, send } = tools(f, async (request: any) => {
       await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true }));
       return { cancelled: true, failureKind: "session_continuity_lost",
-        subagentContinuity: { turnToken: request.turnToken, state: "retained" } };
+        continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     }, { timeoutMs: 1_500 });
     const first = await agent.execute("loss", { persist: true, background: true, id: "helper", prompt: "work" });
     await done(f.service, first.details.jobId);
@@ -2443,23 +2477,26 @@ describe("detached persistent subagents", () => {
     expect(agent.parameters.properties.background).toBeDefined(); expect(send.parameters.properties.background).toBeDefined();
     await expect(agent.execute("a", { prompt: "x", background: true })).rejects.toThrow(/persist/);
     await expect(send.execute("b", { id: "helper", close: true, background: true })).rejects.toThrow(/message/);
-    const bare = createAgentTool({ instances: f.instances, run });
+    const bare = createAgentTool({ instances: f.instances, run, pinChoice: async () => pin }, { model: parent })!;
     expect(bare.parameters.properties.background).toBeDefined();
     await expect(bare.execute("c", { prompt: "x", persist: true, background: true })).rejects.toThrow(/unavailable/);
     expect(run).not.toHaveBeenCalled(); expect(await f.service.list()).toEqual([]);
   });
 
-  it("keeps reservation ownership through failed stale-token finish and recovers orphan reservations", async () => {
-    const f = await fixture(); await f.instances.create(spec); const token = randomUUID();
-    await f.instances.reserve("helper", token); await f.instances.begin("helper", token);
+  it("keeps reservation ownership through stale-token finish and an orphan with no release proof", async () => {
+    const f = await fixture(); const token = randomUUID();
+    await f.instances.create({ ...spec, claim: { ...spec.claim, reservation: token } });
+    await arm(f.instances, await f.instances.begin("helper", token, undefined, undefined, spec.claim));
     await expect(f.instances.finish("helper", { status: "ok" }, randomUUID())).rejects.toThrow(/ownership/);
     await expect(f.instances.begin("helper")).rejects.toThrow(/busy/);
     await f.instances.finish("helper", { status: "ok" }, token);
     const file = resolve(subagentConversationRoot(resolve(f.root, "children"), origin.conversationId), "instances.json");
-    const records = JSON.parse(await readFile(file, "utf8")); records[0].status = "queued"; records[0].reservation = { token: randomUUID() };
+    const records = JSON.parse(await readFile(file, "utf8")); const row = records.records[0]; const next = randomUUID();
+    row.status = "queued"; row.reservation = { token: next }; row.activeTurn = { token: next, kind: "detached", settlementPending: true };
+    row.choice.pending = { ...row.choice.generation, token: next, admission: "a".repeat(64), phase: "prepared" };
     await writeFile(file, JSON.stringify(records));
-    expect(await f.instances.get("helper")).toMatchObject({ status: "idle", lastStatus: "interrupted" });
-    expect((await f.instances.get("helper"))?.reservation).toBeUndefined();
+    expect(await f.instances.get("helper")).toMatchObject({ status: "queued", turns: 1, reservation: { token: next } });
+    await expect(f.instances.begin("helper")).rejects.toThrow("subagent_owner_unavailable");
     expect(await (await f.registry.open("slack:other:1")).get("helper")).toBeUndefined();
   });
 
@@ -2500,20 +2537,23 @@ it.each(["missing", "run", "revision", "session", "model", "tip", "false", "thro
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: resolve(f.root, "IDENTITY.md") },
     tools: { allowedTools: ["Agent", "AgentManage"] },
-    subagents: { enabled: true, instances: { root: resolve(f.root, "children") } },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(f.root, "children") } },
   } });
-  const instance = await f.instances.create(spec); const turnToken = randomUUID();
-  const receipt = { runId: fault === "run" ? "wrong" : turnToken, revision: fault === "revision" ? 1 : 0,
-    providerSessionId: fault === "session" ? "wrong" : instance.sessionId,
-    modelKey: fault === "model" ? "wrong:model" : config.runtime.model.reference, tipId: fault === "tip" ? "" : "tip" };
   const recoverSession = vi.fn(async () => { if (fault === "throw") throw new Error("recovery failed"); return false; });
-  const runtime = { recoverSession, run: vi.fn(async (_prompt: string, _options: any) => ({ error: "Fictional failure", providerSessionId: instance.sessionId,
-    ...(fault === "missing" ? {} : { providerSessionRecovery: receipt }) })) };
-  const options: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
-    { conversationId: origin.conversationId, runId: "parent", instances: f.instances });
-  const result = await options.subagents.run({ instance, turnToken, detached: true, definition: spec.definition, prompt: "first", systemPrompt: "stable", maxTurns: 2, depth: 1, abortSignal: new AbortController().signal });
-  expect(result.subagentContinuity).toEqual({ turnToken, state: "unknown" });
-  expect(runtime.run.mock.calls[0]?.[1]).toMatchObject({ sessionRecovery: { runId: turnToken, revision: 0 } });
+  const runtime = { recoverSession, run: vi.fn(async (_prompt: string, options: Record<string, unknown>) => {
+    const { runId } = options.sessionRecovery as { runId: string };
+    const receipt = { runId: fault === "run" ? "wrong" : runId, revision: fault === "revision" ? 1 : 0,
+      providerSessionId: fault === "session" ? "wrong" : options.sessionId,
+      modelKey: fault === "model" ? "wrong:model" : config.runtime.model.reference, tipId: fault === "tip" ? "" : "tip" };
+    return { error: "Fictional failure", providerSessionId: options.sessionId, ...(fault === "missing" ? {} : { providerSessionRecovery: receipt }) };
+  }) };
+  const options = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+    runtimeForModel: primaryFixture(runtime, recoverSession) }, { conversationId: origin.conversationId, runId: "parent", instances: f.instances });
+  const tool = createAgentTool(options!.subagents, { cwd: f.root, model: config.runtime.model, recoveryAccess: accessFor(f.root) })!;
+  await tool.execute("fault", { id: "helper", persist: true, prompt: "first" });
+  const { recovery } = (await f.instances.get("helper"))!;
+  expect(recovery).toMatchObject({ continuity: "unknown" });
+  expect(runtime.run.mock.calls[0]?.[1]).toMatchObject({ sessionRecovery: { runId: recovery!.turnToken, revision: 0 } });
   expect(recoverSession).toHaveBeenCalledTimes(["false", "throw"].includes(fault) ? 1 : 0);
 });
 
@@ -2525,7 +2565,7 @@ it.each([false, true])("certified failed child requires ack and continues same n
     const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: {
       runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: resolve(f.root, "IDENTITY.md") },
       tools: { allowedTools: ["Agent", "AgentManage"] },
-      subagents: { enabled: true, instances: { root: resolve(f.root, "children") } },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(f.root, "children") } },
     } });
     const piPath = fileURLToPath(new URL("../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js", import.meta.url));
     const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import(piPath);
@@ -2545,7 +2585,8 @@ it.each([false, true])("certified failed child requires ack and continues same n
       calls.push(options);
       return generateEngineTurnResponse(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key" });
     } };
-    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+      runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) },
       { conversationId: origin.conversationId, runId: "parent", instances: f.instances })!.subagents;
     if (background) subagents.backgroundSubagentController = f.service.internalController(origin, 0);
     const publications: any[] = [];
@@ -2556,8 +2597,8 @@ it.each([false, true])("certified failed child requires ack and continues same n
         await (await f.registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication);
       },
     });
-    const access = { workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) };
-    const agent = createAgentTool(subagents, { cwd: f.root, model: config.runtime.model, recoveryAccess: access });
+    const access = { ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) };
+    const agent = createAgentTool(subagents, { cwd: f.root, model: config.runtime.model, recoveryAccess: access })!;
     const send = presentTool(createAgentManageTool(subagents, { cwd: f.root, model: config.runtime.model, recoveryAccess: access }));
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("Read", { file_path: "evidence.txt" }, { id: "completed-read" })]),
@@ -2565,7 +2606,7 @@ it.each([false, true])("certified failed child requires ack and continues same n
         { stopReason: "error", errorMessage: "Fictional connection error" }),
     ]);
     const first = await agent.execute("failed", { id: "helper", persist: true, background, prompt: "original failed-turn input" });
-    if (background) expect((await done(f.service, first.details.jobId)).state).toBe("failed");
+    if ("jobId" in first.details) expect((await done(f.service, first.details.jobId)).state).toBe("failed");
     else expect(first.details.subagent.status).toBe("failed");
     const original = (await f.instances.get("helper"))!;
     expect(original).toMatchObject({ status: "idle", recovery: { reason: "failed", continuity: "retained" } });
@@ -2612,7 +2653,7 @@ it.each(["cooperative", "late"])("certified %s detached child timeout resumes re
     const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: {
       runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: resolve(f.root, "IDENTITY.md") },
       tools: { allowedTools: ["Agent", "AgentManage"] },
-      subagents: { enabled: true, timeoutMs: 1_500, instances: { root: resolve(f.root, "children") } },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(f.root, "children") } },
     } });
     const piPath = fileURLToPath(new URL("../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js", import.meta.url));
     const { createModels, fauxProvider, fauxAssistantMessage, fauxText } = await import(piPath);
@@ -2626,7 +2667,8 @@ it.each(["cooperative", "late"])("certified %s detached child timeout resumes re
       if (mode === "late" && calls.length === 1) { lateNative.resolve(); await releaseLate.promise; }
       return result;
     } };
-    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+      runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) },
       { conversationId: origin.conversationId, runId: "parent", instances: f.instances })!.subagents;
     subagents.backgroundSubagentController = f.service.internalController(origin, 0);
     const publications: any[] = [];
@@ -2637,8 +2679,10 @@ it.each(["cooperative", "late"])("certified %s detached child timeout resumes re
         await (await f.registry.open(publication.identity.conversationId, { existingOnly: true })).publishOwned(phase, publication);
       },
     });
-    const access = { workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) };
-    const agent = createAgentTool(subagents, { model: config.runtime.model, recoveryAccess: access });
+    const access = { ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) };
+    // Only the first turn must time out. Resume with the normal budget so
+    // session recovery and durable writes need not race the injected deadline.
+    const agent = createAgentTool({ ...subagents, timeoutMs: 1_500 }, { model: config.runtime.model, recoveryAccess: access })!;
     const send = presentTool(createAgentManageTool(subagents, { model: config.runtime.model, recoveryAccess: access }));
     faux.setResponses([async (_context: any, options: any) => {
       await new Promise<void>((resolve) => options.signal.addEventListener("abort", () => resolve(), { once: true }));
@@ -2690,7 +2734,7 @@ it("stop seals first and resumed tool-bearing turns on the same native session",
       runtime: { model: "openai-codex:gpt-5.5" },
       context: { identityPath: resolve(f.root, "IDENTITY.md") },
       tools: { allowedTools: ["Agent", "AgentManage"] },
-      subagents: { enabled: true, instances: { root: resolve(f.root, "children") } },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(f.root, "children") } },
     } });
     const piPath = fileURLToPath(new URL("../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js", import.meta.url));
     const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import(piPath);
@@ -2700,11 +2744,12 @@ it("stop seals first and resumed tool-bearing turns on the same native session",
       calls.push(options);
       return generateEngineTurnResponse(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key" });
     } };
-    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+      runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) },
       { conversationId: origin.conversationId, runId: "parent", instances: f.instances })!.subagents;
     subagents.backgroundSubagentController = f.service.internalController(origin, 0);
-    const agent = createAgentTool(subagents, { model: config.runtime.model, cwd: f.root });
-    const send = presentTool(createAgentManageTool(subagents, { model: config.runtime.model, cwd: f.root }));
+    const agent = createAgentTool(subagents, { model: config.runtime.model, cwd: f.root, recoveryAccess: accessFor(f.root) })!;
+    const send = presentTool(createAgentManageTool(subagents, { model: config.runtime.model, cwd: f.root, recoveryAccess: accessFor(f.root) }));
     for (let turn = 0; turn < 2; turn++) {
       const entered = deferred<void>();
       faux.setResponses([
@@ -2750,7 +2795,7 @@ it("G08: retained failure acknowledgement resumes the exact session JSONL after 
       runtime: { model: "openai-codex:gpt-5.5" },
       context: { identityPath: resolve(f.root, "IDENTITY.md") },
       tools: { allowedTools: ["Agent", "AgentManage"] },
-      subagents: { enabled: true, timeoutMs: 3000, instances: { root: resolve(f.root, "children") } },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, timeoutMs: 3000, instances: { root: resolve(f.root, "children") } },
     } });
     const piPath = fileURLToPath(new URL("../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js", import.meta.url));
     const { createModels, fauxProvider, fauxAssistantMessage, fauxText } = await import(piPath);
@@ -2760,11 +2805,12 @@ it("G08: retained failure acknowledgement resumes the exact session JSONL after 
       calls.push(options);
       return generateEngineTurnResponse(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key" });
     } };
-    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+      runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) },
       { conversationId: origin.conversationId, runId: "parent", instances: f.instances })!.subagents;
     subagents.backgroundSubagentController = f.service.internalController(origin, 0);
-    const context = { model: config.runtime.model, recoveryAccess: { workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) } };
-    const agent = createAgentTool(subagents, context); const send = presentTool(createAgentManageTool(subagents, context));
+    const context = { model: config.runtime.model, recoveryAccess: { ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) } };
+    const agent = createAgentTool(subagents, context)!; const send = presentTool(createAgentManageTool(subagents, context));
     f.service.bindManagedSubagents!({ root: resolve(f.root, "children"),
       verify: async (identity) => (await f.registry.open(identity.conversationId, { existingOnly: true })).verifyOwner(identity),
       publish: async (phase, publication) => {
@@ -2818,7 +2864,7 @@ it.each([false, true])("real Pi fake transport: detached AskParent and backgroun
       runtime: { model: "openai-codex:gpt-5.5" },
       context: { identityPath: resolve(f.root, "IDENTITY.md") },
       tools: { allowedTools: ["Agent", "AgentManage"] },
-      subagents: { enabled: true, instances: { root: resolve(f.root, "children") } },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(f.root, "children") } },
     } });
     const piPath = fileURLToPath(new URL("../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js", import.meta.url));
     const { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } = await import(piPath);
@@ -2829,11 +2875,13 @@ it.each([false, true])("real Pi fake transport: detached AskParent and backgroun
       await gate.promise;
       return generateEngineTurnResponse(prompt, { ...options, piResolvedModel: faux.getModel(), piResolvedModels: models, resolvePiApiKey: async () => "faux-key" });
     } };
-    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model },
+    const subagents: any = buildSubagentsOptions(config, { runtime: runtime as never, baseModel: config.runtime.model,
+      runtimeForModel: primaryFixture(runtime, owner.recoverSession!.bind(owner)) },
       { conversationId: origin.conversationId, runId: "parent", instances: f.instances })!.subagents;
     subagents.backgroundSubagentController = f.service.internalController(origin, 0);
     faux.setResponses([fauxAssistantMessage([fauxToolCall("AskParent", { question: "Which scope?", options: ["Small", "Large"] })])]);
-    const first = await createAgentTool(subagents, { model: config.runtime.model }).execute("first", { persist: true, background: true, id: "helper", prompt: "first task" });
+    const first = await createAgentTool(subagents, { model: config.runtime.model, recoveryAccess: accessFor(f.root) })!
+      .execute("first", { persist: true, background: true, id: "helper", prompt: "first task" });
     expect(f.wake).not.toHaveBeenCalled(); gate.resolve();
     const questionJob = await done(f.service, first.details.jobId);
     expect(questionJob.state).toBe("succeeded");
@@ -2846,13 +2894,15 @@ it.each([false, true])("real Pi fake transport: detached AskParent and backgroun
     await owner.disposeSession!(record.sessionId);
     let input: any;
     faux.setResponses([(context: any) => { input = context; return fauxAssistantMessage([fauxText("Small scope answer")]); }]);
-    const second = await presentTool(createAgentManageTool(subagents)).execute("second", { id: "helper", message: "Small", background: true });
+    const second = await presentTool(createAgentManageTool(subagents, { model: config.runtime.model, recoveryAccess: accessFor(f.root) }))
+      .execute("second", { id: "helper", message: "Small", background: true });
     expect((await done(f.service, second.details.jobId)).state).toBe("succeeded");
     expect(JSON.stringify(input.messages)).toContain("first task"); expect(JSON.stringify(input.messages)).toContain("Which scope?");
     expect(await transcripts()).toEqual(files);
     expect(await f.instances.get("helper")).toMatchObject({ status: "idle", turns: 2 });
     faux.setResponses([fauxAssistantMessage([fauxText("Closed successfully")])]);
-    const third = await presentTool(createAgentManageTool(subagents)).execute("third", { id: "helper", message: "Finish", background: true, close: true });
+    const third = await presentTool(createAgentManageTool(subagents, { model: config.runtime.model, recoveryAccess: accessFor(f.root) }))
+      .execute("third", { id: "helper", message: "Finish", background: true, close: true });
     await done(f.service, third.details.jobId);
     expect((await f.instances.get("helper"))?.status).toBe("closed");
     expect(await transcripts()).toEqual([]); expect(f.wake).toHaveBeenCalledTimes(3);
@@ -2869,9 +2919,9 @@ it("failed child preserves a pending question and bounded question wakes survive
   expect(job.output.preview.length).toBeLessThanOrEqual(80);
   expect(job.subagentQuestion).toEqual(question);
   expect((f.wake.mock.calls[0]![0] as any).prompt).toContain(question.question);
-  await f.instances.create(spec); await f.instances.begin("helper");
-  await f.instances.markAwaiting("helper", { question: "Pending?" });
-  await f.instances.finish("helper", { status: "awaiting_reply", question: { question: "Pending?" } });
+  const firstTurn = await start(f.instances, spec);
+  await f.instances.markAwaiting("helper", { question: "Pending?" }, firstTurn.activeTurn!.token);
+  await finish(f.instances, "helper", { status: "awaiting_reply", question: { question: "Pending?" } });
   const { send } = tools(f, async () => { throw new Error("provider unavailable"); });
   const failed = await send.execute("failed", { id: "helper", message: "Try", background: true, close: true });
   expect((await done(f.service, failed.details.jobId)).state).toBe("failed");
@@ -2883,9 +2933,9 @@ it("G10: failed close after retained acknowledgement preserves the pending quest
   // AgentManage reuses definition.timeoutMs on every later continuation. Leave
   // enough room under the fixture's job cap for real-time failed publication.
   const f = await managedFixture(undefined, { maxRuntimeMs: 60_000 });
-  await f.instances.create(spec); await f.instances.begin("helper");
-  await f.instances.markAwaiting("helper", { question: "Pending scope?", options: ["Small", "Large"] });
-  await f.instances.finish("helper", { status: "awaiting_reply", question: { question: "Pending scope?", options: ["Small", "Large"] } });
+  const firstTurn = await start(f.instances, spec);
+  await f.instances.markAwaiting("helper", { question: "Pending scope?", options: ["Small", "Large"] }, firstTurn.activeTurn!.token);
+  await finish(f.instances, "helper", { status: "awaiting_reply", question: { question: "Pending scope?", options: ["Small", "Large"] } });
   expect(await f.instances.get("helper")).toMatchObject({ status: "awaiting_reply", pendingQuestion: { question: "Pending scope?" } });
 
   // Ordered phases, not a timing margin. The production deadlines stay at their
@@ -2964,7 +3014,7 @@ it("G10: failed close after retained acknowledgement preserves the pending quest
     expect((await done(f.service, timedOut.details.jobId)).state).toBe("timed_out");
     expect(await f.instances.get("helper")).toMatchObject({ status: "awaiting_reply", pendingQuestion: { question: "Pending scope?" } });
 
-    const inspected = await f.instances.inspect("helper", { workspace: f.root, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: f.root }) });
+    const inspected = await f.instances.inspect("helper", { ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) });
     expect(inspected).toMatchObject({ status: "ready", recovery: { continuity: "retained" } });
     const failedRun = vi.fn(async () => { throw new Error("provider unavailable"); });
     const failedTools = tools(f, failedRun);
@@ -3123,8 +3173,10 @@ it("keeps detached live progress out of the parent stream and persists it separa
 it("projects the requested detached route while running and the executed fallback after settlement", async () => {
   const f = await fixture();
   const gate = deferred<any>();
-  const definitions = [{ name: "routed", description: "Route fixture", systemPrompt: "Work", allowedTools: ["Read"],
-    model: { provider: "provider", model: "primary", reference: "provider:primary" }, effort: "high" }];
+  const definitions = [{ name: "routed", description: "Route fixture", systemPrompt: "Work",
+    grant: { ...nativeGrant, default: { origin: "alias", alias: "preferred" }, effort: "high", models: [
+      { name: "preferred", harness: "native", model: { provider: "provider", model: "primary", reference: "provider:primary" }, context1M: false },
+    ] } }];
   const { agent } = tools(f, async (request) => {
     request.onEvent({ type: "provider_execution_config", model: "provider:primary", effort: "high", effectiveEffort: "high" });
     request.onEvent({ type: "provider_failover_started", from: "provider:primary", to: "provider:fallback", attemptIndex: 1, reason: "overloaded" });
@@ -3154,8 +3206,10 @@ it.each([
   ["awaiting-reply", { subagentQuestion: { question: "Which scope?" } }],
 ])("preserves a pinned requested route when a %s result reports no executed route", async (_case, result) => {
   const f = await fixture();
-  const definitions = [{ name: "pinned", description: "Pinned route fixture", systemPrompt: "Work", allowedTools: ["Read"],
-    model: { provider: "provider", model: "primary", reference: "provider:primary" }, effort: "high" }];
+  const definitions = [{ name: "pinned", description: "Pinned route fixture", systemPrompt: "Work",
+    grant: { ...nativeGrant, default: { origin: "alias", alias: "preferred" }, effort: "high", models: [
+      { name: "preferred", harness: "native", model: { provider: "provider", model: "primary", reference: "provider:primary" }, context1M: false },
+    ] } }];
   const { agent } = tools(f, async () => result, { definitions });
   const receipt = await agent.execute(`pinned-${_case}`, { name: "pinned", persist: true, background: true, id: "helper", prompt: "work" });
   const job = await done(f.service, receipt.details.jobId);
@@ -3166,13 +3220,13 @@ it.each([
   expect(job.subagentProgress?.route).not.toHaveProperty("executed");
 });
 
-it("omits detached route progress when the profile requests no route", async () => {
+it("records the inherited detached launch model without claiming execution", async () => {
   const f = await fixture();
-  const definitions = [{ name: "unrouted", description: "No route fixture", systemPrompt: "Work", allowedTools: ["Read"] }];
+  const definitions = [{ name: "unrouted", description: "No route fixture", systemPrompt: "Work", grant: nativeGrant }];
   const { agent } = tools(f, async () => ({ text: "done" }), { definitions });
   const receipt = await agent.execute("no-route", { name: "unrouted", persist: true, background: true, id: "helper", prompt: "work" });
   const job = await done(f.service, receipt.details.jobId);
-  expect(job.subagentProgress).not.toHaveProperty("route");
+  expect(job.subagentProgress?.route).toEqual({ requested: { model: parent.reference } });
 });
 
 it("ignores private progress emitted after internal cancellation grace expires", async () => {
@@ -3234,7 +3288,7 @@ it.each([
     await writeFile(configPath, JSON.stringify({ processJobs: { enabled: true, stateDir: "jobs", maxRuntimeMs: cap } }));
     return await loadProcessJobsSettings({ cwd, configPath });
   }));
-  const run = vi.fn(async (request: any) => ({ text: "done", subagentContinuity: { turnToken: request.turnToken, state: "retained" } }));
+  const run = vi.fn(async (request: any) => ({ text: "done", continuity: { turnToken: request.instance.turnToken, state: "retained" } }));
   const { agent, send } = tools(f, run);
 
   const first = await agent.execute("start", { persist: true, background: true, id: "helper", prompt: "Start work" });
@@ -3312,15 +3366,19 @@ it.each([
   const config = resolveJsonMonoAgentConfig({ cwd: process.cwd(), json: {
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: resolve(process.cwd(), "IDENTITY.md") },
-    subagents: { enabled: true, ...(commandTimeoutMs === undefined ? {} : { commandTimeoutMs }) },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] }, ...(commandTimeoutMs === undefined ? {} : { commandTimeoutMs }) },
   } });
   const run = vi.fn(async (_prompt: string, _options: any) => ({ text: "done" }));
   const subagents: any = buildSubagentsOptions(config, { runtime: { run } as never, baseModel: config.runtime.model })!.subagents;
-  await subagents.run({ systemPrompt: "Work", prompt: "test", definition: { name: "helper", allowedTools: ["Bash", "Exec"] },
-    maxTurns: 2, depth: 1, abortSignal: new AbortController().signal,
-    ...(detached ? { detached: true } : {}),
-    ...(remaining === undefined ? {} : { deadlineAt: Date.now() + remaining }),
-  });
+  const tool = createAgentTool({ ...subagents, run: (request: RuntimeSubagentRunRequest) =>
+    subagents.run({ ...request, ...(detached ? { detached: true } : {}), deadlineAt: remaining === undefined ? undefined : Date.now() + remaining }) },
+    { model: parent, recoveryAccess: accessFor(process.cwd()) })!;
+  const result = await tool.execute("probe", { prompt: "work" });
+  if (remaining === undefined || !Number.isFinite(remaining) || remaining < 0) {
+    expect(result.details.subagent.status).toBe("failed");
+    expect(run).not.toHaveBeenCalled();
+    return;
+  }
   const options = run.mock.calls[0]![1];
   if (expected === undefined) expect(options).not.toHaveProperty("toolLimits");
   else expect(options.toolLimits).toEqual({ bashTimeoutMs: expected });
@@ -3338,12 +3396,12 @@ it.each([
   const config = resolveJsonMonoAgentConfig({ cwd: process.cwd(), json: {
     runtime: { model: "openai-codex:gpt-5.5" },
     context: { identityPath: resolve(process.cwd(), "IDENTITY.md") },
-    subagents: { enabled: true, timeoutMs: 300_000, ...(configured === undefined ? {} : { commandTimeoutMs: configured }) },
+    subagents: { enabled: true, definitions: { version: 2, profiles: [] }, timeoutMs: 300_000, ...(configured === undefined ? {} : { commandTimeoutMs: configured }) },
   } });
   const run = vi.fn(async (_prompt: string, _options: any) => ({ text: "done" }));
   const options: any = buildSubagentsOptions(config, { runtime: { run } as never, baseModel: config.runtime.model })!.subagents;
   const request = vi.fn(options.run);
-  const tool = createAgentTool({ ...options, run: request });
+  const tool = createAgentTool({ ...options, run: request }, { model: parent, recoveryAccess: accessFor(process.cwd()) })!;
   await tool.execute("foreground", { prompt: "work" });
   expect(request.mock.calls[0]![0]).toMatchObject({ deadlineAt: 1_300_000 });
   expect(request.mock.calls[0]![0]).not.toHaveProperty("detached");

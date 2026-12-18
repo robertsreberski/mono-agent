@@ -89,13 +89,13 @@ async function fixture(extra = {}, options: { retained?: boolean; desktop?: bool
       ...options.policy,
     } });
   const review = async (intent: SettingsV2Intent, groups?: readonly SettingsV2Group[]) => {
-    const { version, process, revision } = await service.v2.read("delegation");
-    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }));
+    const { version, process, revision } = await service.v2.read("delegation", { subagents: true });
+    return parseSettingsV2Preview(await service.v2.preview({ version, process, revision, intent, ...(groups === undefined ? {} : { groups }) }, { subagents: true }));
   };
   const edit = (edits: readonly SettingsV2Edit[]) => review({ kind: "edit", basic: [], edits });
   const save = async (plan: SettingsV2Preview) => {
     if (plan.kind !== "ready") throw new Error(`Not ready: ${JSON.stringify(plan.issues)}`);
-    return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true });
+    return service.v2.save({ version: 2, process: plan.process, receipt: plan.receipt, confirmed: true }, { subagents: true });
   };
   return { service, review, edit, save, bytes, cwd, configPath, dotenvPath, config, env, loadPeers, loadProofKey, readCredentialPending, readDurableEnvironment, retain: () => { retained = [join(cwd, "retained")]; } };
 }
@@ -144,20 +144,23 @@ it("gates the old Enable writer and preserves unset/empty/wildcard and denies in
 });
 
 it("replaces a hidden inline prompt with a keyed digest, preserves other cells, and refuses stale row handles", async () => {
-  const f = await fixture({ subagents: { definitions: [{ name: "researcher", prompt: "Fictional hidden prior instructions.", description: "Research helper", timeoutMs: 12000 }] } });
-  const snapshot = await f.service.v2.read("delegation");
-  const field = snapshot.fields.find(({ id }) => id === "subagents.definitions")!;
+  const f = await fixture({ subagents: { definitions: { version: 2 as const, profiles: [
+      { name: "researcher", prompt: "Fictional hidden prior instructions.", description: "Research helper", timeoutMs: 12000 },
+    ] } } });
+  const snapshot = await f.service.v2.read("delegation", { subagents: true });
+  const field = snapshot.fields.find(({ id }) => id === "subagents.profiles")!;
   expect(JSON.stringify(snapshot)).not.toContain("hidden prior instructions");
   const handle = (field.saved.state === "value" ? field.saved.value : []) as readonly { handle: string }[];
-  const edit = { kind: "rows", field: "subagents.definitions", rows: [{ handle: handle[0]!.handle, cells: { prompt: "Fictional replacement\nwith two lines." } }] } as const;
+  const edit = { kind: "rows", field: "subagents.profiles", rows: [{ handle: handle[0]!.handle, cells: { prompt: "Fictional replacement\nwith two lines." } }] } as const;
   const plan = await f.edit([edit]);
   expect(plan.issues).toEqual([]);
   expect(plan.kind).toBe("ready");
   expect(JSON.stringify(plan)).not.toContain("Fictional replacement");
   expect(plan.changes[0]?.after).toMatchObject({ value: [{ cells: { prompt: { digest: expect.stringMatching(/^[a-f0-9]{12}$/u), bytes: Buffer.byteLength("Fictional replacement\nwith two lines.") } } }] });
   await f.save(plan);
-  expect(JSON.parse(await readFile(f.configPath, "utf8")).subagents.definitions).toEqual([{ name: "researcher", description: "Research helper", prompt: "Fictional replacement\nwith two lines.", timeoutMs: 12000 }]);
-  expect(await f.edit([edit])).toMatchObject({ kind: "blocked", issues: [{ code: "unknown-row", field: "subagents.definitions" }] });
+  expect(JSON.parse(await readFile(f.configPath, "utf8")).subagents.definitions.profiles).toEqual([
+    { name: "researcher", description: "Research helper", prompt: "Fictional replacement\nwith two lines.", timeoutMs: 12000 }]);
+  expect(await f.edit([edit])).toMatchObject({ kind: "blocked", issues: [{ code: "unknown-row", field: "subagents.profiles" }] });
   await expect(f.edit([{ ...edit, rows: [{ cells: { prompt: "é".repeat(4097) } }] }])).rejects.toMatchObject({ code: "agent_settings_prompt_too_large" });
 });
 
@@ -220,7 +223,7 @@ it("reports retained jobs, refuses network edits while off, and binds effect dri
 
 it("bounds peer identities and treats an alias replacement as remove + add", async () => {
   const f = await fixture({ peers: { research: { sourceId: "offline-source" } } });
-  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("delegation"));
+  const snapshot = parseSettingsV2Snapshot(await f.service.v2.read("delegation", { subagents: true }));
   expect(snapshot.peers).toHaveLength(128);
   expect(snapshot.peers).not.toContain("offline-source");
   expect(snapshot.peers).not.toContain("unrepresentable-source!");
@@ -231,9 +234,9 @@ it("bounds peer identities and treats an alias replacement as remove + add", asy
 });
 
 it("retains oversized collections and raw model row spelling without treating profile order as editable", async () => {
-  const old = ["openai-codex:gpt-6.1-sol", { name: "quick", model }];
-  const f = await fixture({ subagents: { models: old }, tools: { allowedTools: Array.from({ length: 33 }, (_, i) => `Retained${i}`) } });
-  const snapshot = await f.service.v2.read("delegation");
+  const old = [{ name: "first", harness: "native", model: "openai-codex:gpt-6.1-sol" }, { name: "quick", harness: "native", model }];
+  const f = await fixture({ subagents: { definitions: { version: 2, profiles: [] }, models: old }, tools: { allowedTools: Array.from({ length: 33 }, (_, i) => `Retained${i}`) } });
+  const snapshot = await f.service.v2.read("delegation", { subagents: true });
   const saved = snapshot.fields.find(({ id }) => id === "subagents.models")?.saved;
   if (saved?.state !== "value" || !Array.isArray(saved.value)) throw new Error("Expected model rows.");
   const rows = [...saved.value].reverse().map(({ handle }) => ({ handle, cells: {} }));
@@ -257,16 +260,19 @@ it("repairs an unmatched host fallback opt-in as one choice without touching oth
 
 it("reports profile and inline grants beyond the parent allow list in both review directions", async () => {
   const f = await fixture({ tools: { allowedTools: ["Read", "Agent"], disallowedTools: ["Exec"] },
-    subagents: { enabled: true, definitions: [{ name: "researcher", prompt: "Fictional instructions", description: "Research helper", allowedTools: ["Read", "Bash"], disallowedTools: ["Write"] }] } });
+    subagents: { enabled: true, definitions: { version: 2 as const, profiles: [
+      { name: "researcher", prompt: "Fictional instructions", description: "Research helper", access: "auto",
+        native: { allowedTools: ["Read", "Bash"], disallowedTools: ["Write"] } },
+    ] } } });
   const effects = [{ code: "delegation-expanded" }];
   const rows = async (allowedTools: string[]) => {
-    const group = await f.service.v2.read("delegation");
-    const current = group.fields.find(({ id }) => id === "subagents.definitions")!.saved;
+    const group = await f.service.v2.read("delegation", { subagents: true });
+    const current = group.fields.find(({ id }) => id === "subagents.profiles")!.saved;
     if (current.state !== "value" || !Array.isArray(current.value)) throw new Error("Missing profiles.");
-    return f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle: (current.value[0] as { handle: string }).handle, cells: { allowedTools } }] }]);
+    return f.edit([{ kind: "rows", field: "subagents.profiles", rows: [{ handle: (current.value[0] as { handle: string }).handle, cells: { "native.allowedTools": allowedTools } }] }]);
   };
   expect(await f.edit([{ kind: "set", field: "subagents.inline.enabled", value: true }])).toMatchObject({ kind: "ready", effects: [] });
-  expect(await rows(["Read", "Bash", "Exec", "Write", "AskUser"])).toMatchObject({ kind: "ready", effects: [] });
+  expect(await rows(["Read", "Bash", "Exec", "Write"])).toMatchObject({ kind: "ready", effects: [] });
   await f.save(await rows(["Read"]));
   const undoProfile = await f.review({ kind: "undo" });
   expect(undoProfile).toMatchObject({ kind: "ready", effects });
@@ -439,7 +445,9 @@ it("refuses Save and exact Undo when an earlier executable supersedes the review
 
 it("leaves unchanged MCP and prompt bindings alone, including after enabling and on Undo", async () => {
   const f = await fixture({ tools: { allowedTools: ["Read", "Agent"], mcpConfigPath: "mcp-link.json", mcpRequestContextServers: ["harbor"] },
-    subagents: { enabled: true, definitions: [{ name: "researcher", description: "Research", promptPath: "prompt-link.md", mcpServers: ["harbor"] }] } });
+    subagents: { enabled: true, definitions: { version: 2 as const, profiles: [
+      { name: "researcher", description: "Research", promptPath: "prompt-link.md", native: { mcpServers: ["harbor"] } },
+    ] } } });
   // The target may be unavailable after startup. Neither reading nor hashing
   // retained links is required to review unrelated changes or an exact Undo.
   await symlink("missing-mcp.json", join(f.cwd, "mcp-link.json"));
@@ -447,7 +455,7 @@ it("leaves unchanged MCP and prompt bindings alone, including after enabling and
   const tools = await f.service.v2.read("tools");
   expect(tools.fields.find(({ id }) => id === "tools.mcpRequestContextServers")).toMatchObject({ unavailable: { code: "mcp-unavailable" } });
   await f.save(await f.edit([{ kind: "set", field: "subagents.enabled", value: false }]));
-  expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: true }])).toMatchObject({ kind: "blocked", issues: [{ code: "mcp-unavailable", field: "subagents.definitions" }] });
+  expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: true }])).toMatchObject({ kind: "blocked", issues: [{ code: "mcp-unavailable", field: "subagents.profiles" }] });
   const undo = await f.review({ kind: "undo" });
   expect(undo).toMatchObject({ kind: "ready", effects: expect.arrayContaining([{ code: "delegation-expanded" }, { code: "mcp-exposure" }]) });
   await f.save(undo);
@@ -467,14 +475,14 @@ it("keeps other reads available when sandbox inspection fails", async () => {
 });
 
 it("names composed file/history and child lifetime, expiry and model effects", async () => {
-  const f = await fixture({ subagents: { enabled: true }, tools: { allowedTools: ["Read", "Agent", "AgentManage"] } });
+  const f = await fixture({ subagents: { enabled: true, definitions: { version: 2, profiles: [] } }, tools: { allowedTools: ["Read", "Agent", "AgentManage"] } });
   await mkdir(join(f.cwd, "notes"));
   const review = await f.edit([
     { kind: "set", field: "tools.filesystem.readableRoots", value: ["notes"] },
     { kind: "set", field: "tools.conversationRead.enabled", value: true },
     { kind: "set", field: "subagents.instances.maxPerConversation", value: 9 },
     { kind: "set", field: "subagents.instances.idleTtlMs", value: 172_800_000 },
-    { kind: "rows", field: "subagents.models", rows: [{ cells: { name: "quick", model } }] },
+    { kind: "rows", field: "subagents.models", rows: [{ cells: { name: "quick", harness: "native", model } }] },
   ]);
   expect(review).toMatchObject({ kind: "ready", effects: expect.arrayContaining([
     { code: "file-access-expanded" }, { code: "history-access" }, { code: "child-lifetime-expanded" },
@@ -502,7 +510,9 @@ it("does not distinguish malformed newly selected MCP bytes from an unsafe path"
 
 it("exposes declared profile MCP servers when delegation becomes callable, without reading the retained file", async () => {
   const f = await fixture({ tools: { mcpConfigPath: "never-opened.json", allowedTools: ["Read", "Agent"] },
-    subagents: { enabled: false, definitions: [{ name: "researcher", prompt: "Fictional instructions", description: "Research helper", mcpServers: ["harbor"] }] } },
+    subagents: { enabled: false, definitions: { version: 2 as const, profiles: [
+      { name: "researcher", prompt: "Fictional instructions", description: "Research helper", native: { mcpServers: ["harbor"] } },
+    ] } } },
     { policy: { loadedMcp: () => [{ name: "harbor", transport: "stdio", continuation: true }] } });
   expect(await f.edit([{ kind: "set", field: "subagents.enabled", value: true }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }, { code: "mcp-exposure" }] });
 });
@@ -529,22 +539,26 @@ it("marks unverified Windows paths unavailable without hiding other settings", a
   for (const id of ["tools.computerUse.backend", "tools.mcpConfigPath", "tools.filesystem.readableRoots"]) {
     expect(fields.find((field) => field.id === id)).toMatchObject({ unavailable: { code: "path-platform-unsupported" } });
   }
-  expect((await f.service.v2.read("delegation")).fields).toEqual(expect.arrayContaining([expect.objectContaining({ id: "subagents.definitions", promptPathUnavailable: "path-platform-unsupported" })]));
+  expect((await f.service.v2.read("delegation", { subagents: true })).fields).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "subagents.profiles", promptPathUnavailable: "path-platform-unsupported" })]));
   expect(await f.edit([{ kind: "set", field: "tools.mcpConfigPath", value: "mcp.json" }])).toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported", field: "tools.mcpConfigPath" }] });
-  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ cells: { name: "helper", description: "Fictional helper", promptPath: "prompt.md" } }] }])).toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported", field: "subagents.definitions" }] });
+  expect(await f.edit([{ kind: "rows", field: "subagents.profiles", rows: [{ cells: { name: "helper", description: "Fictional helper", promptPath: "prompt.md" } }] }]))
+    .toMatchObject({ kind: "blocked", issues: [{ code: "path-platform-unsupported", field: "subagents.profiles" }] });
   expect(await f.edit([{ kind: "set", field: "tools.disallowedTools", value: ["Exec"] }])).toMatchObject({ kind: "ready" });
 });
 
-it("reports normalized empty-list widening, persistent AskParent and the runtime retry default", async () => {
+it("distinguishes empty overrides from inline default widening, persistent AskParent and the runtime retry default", async () => {
   const f = await fixture({ tools: { allowedTools: ["Read", "Agent", "AgentManage"] },
-    subagents: { enabled: true, inline: { allowedTools: ["Read"] }, definitions: [{ name: "researcher", prompt: "Fictional instructions", description: "Research helper", allowedTools: ["Read"], disallowedTools: ["AskParent"] }] } });
-  const fields = (await f.service.v2.read("delegation")).fields;
-  const list = fields.find(({ id }) => id === "subagents.definitions")?.saved;
+    subagents: { enabled: true, inline: { allowedTools: ["Read"] }, definitions: { version: 2 as const, profiles: [
+      { name: "researcher", prompt: "Fictional instructions", description: "Research helper", native: { allowedTools: ["Read"], disallowedTools: ["AskParent"] } },
+    ] } } });
+  const fields = (await f.service.v2.read("delegation", { subagents: true })).fields;
+  const list = fields.find(({ id }) => id === "subagents.profiles")?.saved;
   if (list?.state !== "value") throw new Error("Missing fixture profile.");
   const handle = (list.value as readonly { handle: string }[])[0]!.handle;
-  const row = (cells: Record<string, readonly string[]>) => f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells }] }]);
-  expect(await row({ allowedTools: [] })).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }] });
-  expect(await row({ disallowedTools: [] })).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }] });
+  const row = (cells: Record<string, readonly string[]>) => f.edit([{ kind: "rows", field: "subagents.profiles", rows: [{ handle, cells }] }]);
+  expect(await row({ "native.allowedTools": [] })).toMatchObject({ kind: "ready", effects: [] });
+  expect(await row({ "native.disallowedTools": [] })).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }] });
   expect(await f.edit([{ kind: "set", field: "subagents.inline.allowedTools", value: [] }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-expanded" }] });
   expect(await f.edit([{ kind: "set", field: "subagents.providerRetryBudgetMs", value: 130_000 }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-model-changed" }] });
   expect(await f.edit([{ kind: "set", field: "subagents.providerRetryBudgetMs", value: 110_000 }])).toMatchObject({ kind: "ready", effects: [] });
@@ -564,7 +578,9 @@ it("does not resurrect a desktop backend when a review also edits its command", 
 });
 
 it("uses attested prompt bytes in the context scan and does not reopen a retained prompt", async () => {
-  const f = await fixture({ subagents: { definitions: [{ name: "helper", description: "Fictional helper", promptPath: "gone.md" }] } });
+  const f = await fixture({ subagents: { definitions: { version: 2 as const, profiles: [
+      { name: "helper", description: "Fictional helper", promptPath: "gone.md" },
+    ] } } });
   const resolved = resolveJsonMonoAgentConfig({ cwd: f.cwd, json: f.config });
   const path = join(f.cwd, "gone.md");
   await writeFile(path, "Fictional instructions", { mode: 0o600 });
@@ -581,7 +597,9 @@ it("uses one attested byte sample when a changed MCP file is also the profile pr
   const f = await fixture();
   const path = join(f.cwd, "shared.json"), bytes = Buffer.from('{"mcpServers":{"harbor":{"command":"fictional-driver"}}}');
   await writeFile(path, bytes, { mode: 0o600 });
-  const after = { ...f.config, tools: { mcpConfigPath: "shared.json" }, subagents: { definitions: [{ name: "helper", description: "Fictional helper", promptPath: "shared.json" }] } };
+  const after = { ...f.config, tools: { mcpConfigPath: "shared.json" }, subagents: { definitions: { version: 2 as const, profiles: [
+      { name: "helper", description: "Fictional helper", promptPath: "shared.json" },
+    ] } } };
   const proof = await attestChangedSettingsPaths(resolveJsonMonoAgentConfig({ cwd: f.cwd, json: f.config }), resolveJsonMonoAgentConfig({ cwd: f.cwd, json: after }), f.config, after, { cwd: f.cwd, configPath: f.configPath, env: f.env });
   expect(proof.evidence).toHaveLength(1);
   expect(proof.files.get(path)?.bytes).toEqual(bytes);
@@ -646,12 +664,14 @@ it("reports saved sandbox mode, network and fallback separately from the loaded 
 });
 
 it("reviews a profile changing from authored effort back to inherited effort", async () => {
-  const f = await fixture({ tools: { allowedTools: ["Agent"] }, subagents: { enabled: true, definitions: [{ name: "helper", description: "Fictional helper", prompt: "Fictional instructions", effort: "low" }] } });
-  const group = await f.service.v2.read("delegation");
-  const saved = group.fields.find(({ id }) => id === "subagents.definitions")?.saved;
+  const f = await fixture({ tools: { allowedTools: ["Agent"] }, subagents: { enabled: true, definitions: { version: 2 as const, profiles: [
+      { name: "helper", description: "Fictional helper", prompt: "Fictional instructions", effort: "low" },
+    ] } } });
+  const group = await f.service.v2.read("delegation", { subagents: true });
+  const saved = group.fields.find(({ id }) => id === "subagents.profiles")?.saved;
   if (saved?.state !== "value" || !Array.isArray(saved.value)) throw new Error("Missing fixture profile.");
   const handle = (saved.value[0] as { handle: string }).handle;
-  expect(await f.edit([{ kind: "rows", field: "subagents.definitions", rows: [{ handle, cells: { effort: null } }] }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-model-changed" }] });
+  expect(await f.edit([{ kind: "rows", field: "subagents.profiles", rows: [{ handle, cells: { effort: null } }] }])).toMatchObject({ kind: "ready", effects: [{ code: "delegation-model-changed" }] });
 });
 
 async function providerRows(f: Awaited<ReturnType<typeof fixture>>) {
@@ -1352,11 +1372,11 @@ function decodeV030Preview(raw: SettingsV2Preview) {
 it.each(["telegram", "webhook", "openai-api"] as const)("keeps a legacy v0.30.0 Preview decodable but refuses its Save and restart with a %s fence", async (card) => {
   const f = await fixture({}, { durable: true, managed: true });
   await withCredentialPublication(f.configPath, () => beginCredentialPublication(f.configPath, f.dotenvPath, card));
-  const { process, revision } = await f.service.v2.read("delegation");
-  const wire = { version: 2, process, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "subagents.maxConcurrent", value: 2 }] } } as const;
+  const { process, revision } = await f.service.v2.read("providers");
+  const wire = { version: 2, process, revision, intent: { kind: "edit", basic: [], edits: [{ kind: "set", field: "providers.piNative.piMaxRetries", value: 2 }] } } as const;
   const raw = await f.service.v2.preview(wire);
   const legacy = decodeV030Preview(raw);
-  expect(legacy).toMatchObject({ kind: "ready", changes: [{ field: "subagents.maxConcurrent" }] });
+  expect(legacy).toMatchObject({ kind: "ready", changes: [{ field: "providers.piNative.piMaxRetries" }] });
   if (legacy.kind !== "ready") throw new Error("Expected a ready Preview.");
   const negotiated = await f.service.v2.preview({ ...wire, groups: [] });
   expect(negotiated).toMatchObject({ kind: "ready", restartUnavailable: "credential-setup-unfinished" });
@@ -1367,7 +1387,7 @@ it.each(["telegram", "webhook", "openai-api"] as const)("keeps a legacy v0.30.0 
   expect(onAccepted).not.toHaveBeenCalled();
   expect(f.loadProofKey).not.toHaveBeenCalled();
   expect(await readFile(f.configPath, "utf8")).toBe(f.bytes);
-  await expect(f.save(legacy)).resolves.toMatchObject({ kind: "saved" });
+  await expect(f.service.v2.save({ version: 2, process, receipt: legacy.receipt, confirmed: true })).resolves.toMatchObject({ kind: "saved" });
   expect(hasCredentialFence(f.configPath)).toBe(true);
 });
 

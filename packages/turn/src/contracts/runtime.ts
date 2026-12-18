@@ -375,102 +375,86 @@ export type RuntimeRequest = RuntimeRunOptions & Pick<TurnHostOptions, "resolveC
 /**
  * One named subagent profile the `Agent` built-in can deploy.
  */
-export type RuntimeSubagentDefinition = {
-  /**
-   * Model-visible identifier and the tool's `name` enum value.
-   */
-  name: string;
-  /**
-   * Model-visible: when to pick this profile.
-   */
-  description: string;
-  /**
-   * Full system prompt for the child run.
-   */
-  systemPrompt: string;
-  /**
-   * Absent inherits the parent's effective route.
-   */
-  model?: RuntimeModelRef;
-  effort?: string;
-  /**
-   * Absent uses the safe read-only default set.
-   */
-  allowedTools?: ReadonlyArray<string>;
-  disallowedTools?: ReadonlyArray<string>;
-  mcpServers?: {
-    [x: string]: any;
+export interface RuntimeSubagentDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly systemPrompt: string;
+  readonly grant: import("@mono-agent/contracts").SubagentGrant;
+  readonly timeoutMs?: number;
+  readonly helper?: "inline" | "general-purpose";
+}
+
+export interface RuntimeChildBoundary {
+  readonly sandboxPolicy?: import("../host/sandbox/contracts.js").SandboxPolicy;
+  readonly sandboxEngine?: import("../host/sandbox/contracts.js").SandboxEngine;
+  readonly unavailable?: boolean;
+}
+export interface RuntimeChildAccess extends RuntimeChildBoundary {
+  readonly currentSandbox?: () => RuntimeChildBoundary;
+  readonly workspace?: string;
+  readonly permitsChildFolder: (folder: string) => boolean;
+  readonly permitsInstructionFile?: (path: string) => boolean;
+}
+
+export interface RuntimeSubagentRunRequest extends RuntimeChildBoundary,
+  Pick<RuntimeRunOptions, "webFetchConfig" | "webSearchConfig" | "webBrowserCommandResolver"> {
+  readonly webRequestCoordinator?: object;
+  readonly definition: RuntimeSubagentDefinition;
+  readonly route: import("@mono-agent/contracts").SubagentRoute;
+  readonly matchesChoicePrompt: (text: string) => boolean;
+  readonly choicePin?: import("@mono-agent/contracts").SubagentChoicePin;
+  readonly choiceAccess?: RuntimeChildAccess;
+  readonly requestedFolder?: string;
+  readonly armChoice?: (sessionId?: string) => Promise<void>;
+  readonly markAwaiting?: (question: NonNullable<RuntimeSubagentOutcome["question"]>) => Promise<void>;
+  readonly prompt: string;
+  readonly instance?: {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly sessionsRoot: string;
+    readonly incarnation: string;
+    readonly turnToken: string;
+    readonly turns: number;
+    readonly fresh: boolean;
+    readonly previousRoute?: import("@mono-agent/contracts").SubagentRoute;
   };
-  /**
-   * Retained selections, resolved against current host policy.
-   */
-  mcpServerNames?: ReadonlyArray<string>;
-  maxTurns?: number;
-  timeoutMs?: number;
-  /**
-   * Present when the operator routed this saved profile through the official
-   * Antigravity CLI. The host runs it; the child has no built-in tools and
-   * never inherits the parent's route. A call may pick only among `choices`.
-   */
-  antigravity?: RuntimeAntigravityProfile;
-  /** Original role grant. Never used as an implicit parent route. */
-  choicePolicy?: import("@mono-agent/contracts").SubagentChoicePolicy;
-  selectedRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
-};
-
-export type RuntimeAntigravityChoice = {
-  /** Name a call uses (`model`), shared with built-in model choice names. */
-  name: string;
-  /** The exact ACP model ID, or with `efforts` the model they belong to. */
-  model: string;
-  label?: string;
-  /** The efforts this model supports, each with the exact ID that runs it. */
-  efforts?: Readonly<Record<string, string>>;
-};
-
-export type RuntimeAntigravityProfile = {
-  /**
-   * The ACP model ID to run: the profile's default, or on an instance its
-   * last selected choice. Absent uses Antigravity's own default.
-   */
-  model?: string;
-  /** Operator-only; never selectable per call. */
-  mode: "read-only" | "accept-edits" | "auto" | "skip-permissions";
-  /** Approved choices a call may select; absent when the profile pins one model or none. */
-  choices?: ReadonlyArray<RuntimeAntigravityChoice>;
-};
-
-/**
- * Instance routing is host-owned; the child receives only its own durable transcript.
- */
-export type RuntimeSubagentRunRequest = {
-  [x: string]: any;
-} & {
-  detached?: true;
-  /** Command-ceiling source: the job deadline when detached, the child timer otherwise. */
-  deadlineAt?: number;
-  /** The child's own effective limits for the model; `deadlineAt` above stays the command source. */
-  turnBudget?: RuntimeTurnBudget;
-  instance?: {
-    id: string;
-    sessionId: string;
-    sessionsRoot: string;
-    /** Registry incarnation; binds host-owned continuation state to this instance only. */
-    incarnation?: string;
-    /** Completed turns before this one: 0 is the instance's first turn. */
-    turns?: number;
+  readonly detached?: true;
+  readonly deadlineAt: number;
+  readonly turnBudget: RuntimeTurnBudget & { phase: "main" | "wrap_up" };
+  readonly ownedForegroundProcesses?: import("./process.js").OwnedForegroundProcesses;
+  readonly liveInput?: AsyncIterable<import("./live-input.js").RuntimeLiveInputMessage> & {
+    markUnsupported(): void; close(): void; applied?(): readonly { readonly id: string }[];
   };
-  /** Antigravity CLI only: the requested working folder; host-validated against operator roots. */
-  workdir?: string;
-};
+  readonly callId: string;
+  readonly callIndex: number;
+  readonly parentRunId?: string;
+  readonly cwd?: string;
+  readonly depth: number;
+  readonly maxTurns: number;
+  readonly skills?: readonly { name: string; description?: string }[];
+  readonly skillsRoot?: string;
+  readonly toolEnvironment?: NonNullable<RuntimeRunOptions["toolEnvironment"]>;
+  readonly abortSignal: AbortSignal;
+  readonly onEvent: (event: unknown) => void;
+}
 
-/**
- * Owning-layer callback that actually executes one child turn. The kernel
- * supplies a self-run fallback so `createRuntime` works without host wiring;
- * app replaces it so subagent runs get the configured fallback chain,
- * same-model retries, and run recording.
- */
-export type RuntimeSubagentRun = (request: RuntimeSubagentRunRequest) => Promise<RuntimeResult>;
+export interface RuntimeSubagentRunResult {
+  readonly numTurns?: number;
+  readonly text: string;
+  readonly delivery: "not_delivered" | "delivered" | "unknown";
+  readonly failure?: { kind: string; message: string };
+  readonly cancelled?: true;
+  readonly question?: { question: string; options?: readonly string[] };
+  readonly continuity?: { turnToken: string; state: "retained" | "lost" | "unknown" };
+  readonly executed?: { model?: string; effort?: string; effectiveEffort?: string };
+  readonly metering?: {
+    tokens?: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning?: number };
+    cost: { kind: "exact"; usd: number } | { kind: "lower_bound"; knownUsd: number } | { kind: "unknown" };
+    pricedAs?: string;
+  };
+}
+
+export type RuntimeSubagentRun = (request: RuntimeSubagentRunRequest) => Promise<RuntimeSubagentRunResult>;
 
 /**
  * Policy for the runtime-owned general-purpose helper and subagents the model
@@ -492,8 +476,8 @@ export type RuntimeInlineSubagentsOptions = {
 };
 
 export type RuntimeSubagentInstance = {
-  choiceRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
-  pendingChoiceRoute?: import("@mono-agent/contracts").SubagentChoiceRoute;
+  choiceRoute?: import("@mono-agent/contracts").SubagentRoute;
+  pendingChoiceRoute?: import("@mono-agent/contracts").SubagentRoute;
   choicePin?: import("@mono-agent/contracts").SubagentChoicePin;
   choiceFresh?: boolean;
   switchStamp?: string;
@@ -545,19 +529,7 @@ export type RuntimeSubagentRecoveryRequest = {
   description?: string;
 };
 
-/**
- * A new route for the turn being admitted. The host persists it on the stored
- * definition, so later continuations inherit it.
- */
-export type RuntimeSubagentRoute = {
-  choice?: import("@mono-agent/contracts").SubagentChoiceAdmission;
-  model?: RuntimeModelRef;
-  effort?: string;
-  /** Antigravity CLI instances only, as persisted: the exact approved ACP model ID this and later turns run. */
-  antigravityModel?: string;
-  /** Antigravity CLI instances only, as a call names it: the approved model choice name. Never persisted. */
-  antigravityChoice?: string;
-};
+export type RuntimeSubagentRoute = { choice: import("@mono-agent/contracts").SubagentChoiceAdmission };
 
 /**
  * Host-owned, conversation-scoped persistent instance facade. No filesystem implementation belongs in the kernel.
@@ -572,7 +544,7 @@ export type RuntimeSubagentInstances = {
     name: string;
     systemPrompt: string;
     definition: RuntimeSubagentDefinition;
-    claim?: { choice: import("@mono-agent/contracts").SubagentChoiceAdmission; reservation?: string };
+    claim: { choice: import("@mono-agent/contracts").SubagentChoiceAdmission; reservation?: string };
     verification?: {
       workdir: string;
       reportPath?: string;
@@ -590,32 +562,49 @@ export type RuntimeSubagentInstances = {
   reserve?: (id: string, token: string, acknowledgement?: RuntimeSubagentRecoveryRequest, access?: unknown, route?: RuntimeSubagentRoute, createdForAdmission?: boolean) => Promise<RuntimeSubagentInstance>;
   releaseReservation?: (id: string, token: string) => Promise<void>;
   begin: (id: string, token?: string, acknowledgement?: RuntimeSubagentRecoveryRequest, access?: unknown, route?: RuntimeSubagentRoute) => Promise<RuntimeSubagentInstance>;
-  finish: (id: string, outcome: {
-    status: string;
-    failureKind?: "session_continuity_lost";
-    question?: {
-      question: string;
-      options?: string[];
-    };
-    usage?: {
-      input?: number;
-      output?: number;
-      cacheRead?: number;
-      cacheWrite?: number;
-      costUsd?: number | null;
-  knownCostUsd?: number;
-    };
-    answerHead?: string;
-  }, token?: string) => Promise<RuntimeSubagentInstance>;
+  finish: (id: string, outcome: RuntimeSubagentOutcome, token?: string) => Promise<RuntimeSubagentInstance>;
   close: (id: string, access?: unknown) => Promise<RuntimeSubagentInstance>;
 };
 
+/** Private transient descriptors, never provider events or tool result bodies. */
+export type RuntimeSubagentProgressEvent =
+  | { readonly type: "started"; readonly profile: string; readonly label?: string; readonly runner?: "antigravity-cli" }
+  /** Pricing provenance and reported reasoning tokens of the settled child turn (Antigravity CLI). */
+  | { readonly type: "pricing"; readonly pricedAs?: string; readonly reasoning?: number }
+  | { readonly type: "route"; readonly requested?: unknown; readonly executed?: unknown; readonly disposition?: unknown }
+  | { readonly type: "tool_started"; readonly id: string; readonly toolName: string; readonly argsSummary?: string; readonly workdir?: string }
+  | { readonly type: "tool_completed"; readonly id: string; readonly failed: boolean; readonly executionMs?: number;
+      readonly stepName?: import("@mono-agent/contracts").SubagentStepName };
+
+export interface RuntimeSubagentOutcome {
+  status: string;
+  failureKind?: "session_continuity_lost";
+  question?: { question: string; options?: string[] };
+  usage?: Partial<RuntimeSubagentInstance["usage"]>;
+  answerHead?: string;
+  continuity?: NonNullable<RuntimeSubagentRunResult["continuity"]>;
+  certifiedTimeout?: true;
+  closeAfterSuccess?: boolean;
+}
+
+export interface RuntimeSubagentExecution {
+  readonly deadlineAt: number;
+  readonly managed?: {
+    readonly ownedForegroundProcesses: import("./process.js").OwnedForegroundProcesses;
+    readonly liveInput?: NonNullable<RuntimeSubagentRunRequest["liveInput"]>;
+    /** Enter and drain individual registry operations, never the lifetime of a provider. */
+    withRegistry<T>(operation: () => Promise<T>): Promise<T>;
+    started(): Promise<void>;
+    settled(outcome?: RuntimeSubagentOutcome): Promise<void>;
+    report(outcome: RuntimeSubagentOutcome): Promise<void>;
+  };
+}
+
 export type RuntimeSubagentsOptions = {
-  /** Check file-backed CLI instructions before copying them into a new persistent row. */
-  checkAntigravityStart?: (input: { name: string; folder?: string; access?: unknown }) => Promise<void>;
   /** App-owned validation at admission and again just before delivery. */
-  pinChoice?: (input: { name: string; selected: import("@mono-agent/contracts").SubagentChoiceRoute; prior?: import("@mono-agent/contracts").SubagentChoicePin;
-    cwd?: string; workdir?: string; access?: unknown }) => Promise<import("@mono-agent/contracts").SubagentChoicePin>;
+  pinChoice?: (input: { definition: RuntimeSubagentDefinition; selected: import("@mono-agent/contracts").SubagentRoute;
+    prior?: import("@mono-agent/contracts").SubagentChoicePin; cwd?: string; workdir?: string; requestedFolder?: string; access?: RuntimeChildAccess;
+  }) => Promise<import("@mono-agent/contracts").SubagentChoicePin>;
   /**
    * Named profiles.
    */
@@ -627,6 +616,7 @@ export type RuntimeSubagentsOptions = {
     name: string;
     model: RuntimeModelRef;
     key: string;
+    context1M?: boolean;
   }>;
   backgroundSubagentController?: {
     managed?: boolean;
@@ -676,10 +666,8 @@ export type RuntimeSubagentsOptions = {
       /**
        * Nested-run callback; absent uses the kernel self-run.
        */
-      run(signal: AbortSignal, writeOutput: (text: string) => void, reportProgress: (event: any) => void, execution?: {
-        deadlineAt: number;
-        managed?: any;
-      }): Promise<{
+      run(signal: AbortSignal, writeOutput: (text: string) => void,
+        reportProgress: (event: RuntimeSubagentProgressEvent) => void, execution?: RuntimeSubagentExecution): Promise<{
         answer?: string;
         output: string;
         status: string;
@@ -746,13 +734,6 @@ export type RuntimeResult = {
    * Absence/malformed evidence never certifies no progress.
    */
   dispatchProgress?: RuntimeDispatchProgress;
-  /**
-   * App-owned detached settlement evidence.
-   */
-  subagentContinuity?: {
-    turnToken: string;
-    state: "retained" | "unknown" | "lost";
-  };
   subagentQuestion?: {
     question: string;
     options?: string[];

@@ -10,7 +10,7 @@ exports[`resolver extraction preservation > preserves complete shapes and ordere
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: domains 1`] = `
 {
-  "config": "8fc914a9d3fe7514e316d5539f6ee4642b2e0c32edd2b4a08c0f195c7294bbd8",
+  "config": "5b00418bbf80317ba188f6d0739e958e37b89bb3711f502513c59375c624712f",
   "redacted": "fe7bfb672e075379f8c07c1e37360643cc55c479670076ae3f00cb5fd7dc7848",
   "view": "ca5c6a8dd0dd0fa5fc10d027d1a85148d735cfa48d52a0714eb02609fea4b90e",
 }
@@ -26,7 +26,7 @@ exports[`resolver extraction preservation > preserves complete shapes and ordere
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: sparse 1`] = `
 {
-  "config": "895e15c2167a30e33c6de84c4f17cdb3799d933224a55bbb30f4bb1aaf55c357",
+  "config": "4842ce6a269ea10a241f80dca65b63ac29f6a5225af2b305ad6d1c91a622fa50",
   "redacted": "a1d2668cb5514bf57e9a0beba8726c95a38c26f884042bb962ed5c98c8792320",
   "view": "e81c5459ae4d17133db591ce7bf0da33ee1ed68baffe01ca13bfbd175d07b990",
 }

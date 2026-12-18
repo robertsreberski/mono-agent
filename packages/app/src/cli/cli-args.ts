@@ -341,8 +341,30 @@ export function firstCliPositional(tokens: readonly string[]): string | undefine
   return undefined;
 }
 
+function parseConfigMigration(tokens: readonly string[]): ParsedCliArgs {
+  const flags = new Set<string>();
+  let configPath: string | undefined;
+  for (let i = 0; i < tokens.length; i++) {
+    const flag = tokens[i]!;
+    if (flags.has(flag) || !["--config", "--check", "--dry-run", "--json", "--yes"].includes(flag)) {
+      throw new Error("Usage: mono-agent config migrate [--config <path>] [--check | --dry-run] [--json] [--yes]");
+    }
+    flags.add(flag);
+    if (flag === "--config") configPath = requireValue(tokens, ++i, flag);
+  }
+  if (["--dry-run", "--check", "--yes"].filter((flag) => flags.has(flag)).length > 1) {
+    throw new Error("Choose only one of --check, --dry-run and --yes.");
+  }
+  return {
+    command: "config", positionals: ["migrate"], ...(configPath === undefined ? {} : { configPath }),
+    dryRun: flags.has("--dry-run"), check: flags.has("--check"), json: flags.has("--json"), yes: flags.has("--yes"),
+    force: false, foreground: false, follow: false, all: false, includeMemory: false,
+  };
+}
+
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const [command, ...rest] = argv;
+  if (command === "config" && rest[0] === "migrate") return parseConfigMigration(rest.slice(1));
   if (command === "preflight") {
     const parsed = parseHostPreflightArgs(rest);
     return { command: parsed.help ? "help" : "preflight", positionals: parsed.help ? ["preflight"] : [],

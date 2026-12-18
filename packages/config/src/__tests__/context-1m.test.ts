@@ -16,10 +16,12 @@ describe("model declarations with 1M context", () => {
   });
   it.each([true, false])("normalizes an explicit %s across all declaration forms", (context1M) => {
     const result = load({ runtime: { model: { model: ref, context1M }, fallbacks: [{ model: "openai:gpt-6-sol", context1M }] },
-      subagents: { enabled: true, models: [{ name: "alternate", model: "openai:gpt-6.1-sol", context1M }],
-        definitions: [{ name: "helper", description: "Synthetic helper", prompt: "Synthetic instructions", model: { model: "openai-codex:gpt-6-sol", context1M } }] } });
-    expect(result.runtime.context1MModels).toEqual({ [ref]: context1M, "openai:gpt-6-sol": context1M, "openai:gpt-6.1-sol": context1M, "openai-codex:gpt-6-sol": context1M });
-    expect(result.subagents?.definitions?.[0]?.model?.reference).toBe("openai-codex:gpt-6-sol");
+      subagents: { enabled: true, models: [
+        { harness: "native", name: "alternate", model: "openai:gpt-6.1-sol", context1M },
+        { harness: "native", name: "primary", model: ref },
+      ], definitions: { version: 2, profiles: [{ name: "helper", description: "Synthetic helper", prompt: "Read.", models: "all" }] } } });
+    expect(result.runtime.context1MModels).toEqual({ [ref]: context1M, "openai:gpt-6-sol": context1M, "openai:gpt-6.1-sol": context1M });
+    expect(result.subagents?.profiles[0]?.grant.models[1]).toMatchObject({ model: { reference: ref }, context1M });
   });
   it.each([null, [], 42, { model: ref, effort: "low" }, { model: ref, context1M: "true" }, { context1M: true }])("rejects a malformed selection object", (model) => {
     expect(() => load({ runtime: { model } })).toThrow();
@@ -28,12 +30,14 @@ describe("model declarations with 1M context", () => {
     for (const context1M of [true, false]) expect(() => load({ runtime: { model: { model, context1M } } })).toThrow(/eligible/u);
   });
   it("rejects conflicting declarations with the second path and the first declaration named", () => {
-    expect(() => load({ runtime: { model: { model: ref, context1M: true } }, subagents: { enabled: true, models: [{ model: ref, context1M: false }] } }))
+    const subagents = { definitions: { version: 2, profiles: [] }, models: [{ harness: "native", name: "primary", model: ref, context1M: false }] };
+    expect(() => load({ runtime: { model: { model: ref, context1M: true } }, subagents }))
       .toThrow(/subagents\.models\[0\]\.context1M conflicts with runtime\.model\.context1M/u);
   });
   it("normalizes legacy Pi prefixes to the same model-keyed policy", () => {
     expect(load({ runtime: { model: { model: `pi:${ref}`, context1M: true } } }).runtime.context1MModels).toEqual({ [ref]: true });
-    expect(() => load({ runtime: { model: { model: `pi:${ref}`, context1M: true } }, subagents: { models: [{ model: ref, context1M: false }] } })).toThrow(/conflicts/u);
+    const subagents = { definitions: { version: 2, profiles: [] }, models: [{ harness: "native", name: "primary", model: ref, context1M: false }] };
+    expect(() => load({ runtime: { model: { model: `pi:${ref}`, context1M: true } }, subagents })).toThrow(/conflicts/u);
   });
   it("admits a built-in provider allowlist that does not shadow its endpoint", () => {
     expect(load({ runtime: { model: { model: ref, context1M: true } }, providers: { "openai-codex": { models: [{ name: "gpt-6.1-sol" }] } } }).runtime.context1MModels).toEqual({ [ref]: true });

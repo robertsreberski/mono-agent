@@ -1,4 +1,5 @@
-import { canSwitchSources, choiceContinuation, externalChoices, handoffSchema } from "./choice-route.js";
+import { choiceContinuation, handoffSchema } from "./handoff.js";
+import { aliases, canSwitchSources, currentGrant } from "./admission.js";
 // @ts-check
 import { steerSubagent } from "./agent-manage-steer.js";
 import { stopSubagent } from "./agent-manage-stop.js";
@@ -14,10 +15,7 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
   const background = instances?.reserve && instances?.releaseReservation && subagents.backgroundSubagentController;
   // Same admission as Agent's `model`: the property exists only when the host
   // configured call-time choices, so the schema is self-describing.
-  const models = [...(subagents.models ?? [])].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  // Antigravity CLI choices share the `model` input; the instance's own profile decides which apply.
-  const cliChoices = [...new Set((subagents.definitions ?? []).flatMap((definition) => externalChoices(definition).map((choice) => choice.name)))].sort();
-  const modelNames = [...models.map((choice) => choice.name), ...cliChoices];
+  const modelNames = aliases(subagents);
   return {
     name: "AgentManage", label: "AgentManage",
     description: "Manage a persistent subagent instance created by Agent with persist: true — continue it, run it detached, stop a detached turn, inspect its recovery state, or close it. Instance ids appear in Agent results and the Session envelope. One mode per call:"
@@ -39,13 +37,12 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         background: { type: "boolean", description: "Run this continuation detached and wake this conversation when it settles; requires message." },
         description: { type: "string", maxLength: 80, description: "Short label for the job card (at most 80 characters); accepted and ignored by stop." },
         inspect: { type: "boolean", description: "Return recovery evidence only, running no model; use alone with id." },
-        ...((subagents.definitions ?? []).some((d) => canSwitchSources(d.choicePolicy)) ? { handoff: handoffSchema } : {}),
+        ...((subagents.definitions ?? []).some((d) => canSwitchSources(d.grant)) ? { handoff: handoffSchema } : {}),
         ack: { type: "string", maxLength: 128, description: "Acknowledgement token from the inspect evidence; authorizes one continuation and requires message." },
         effort: { type: "string", enum: [...EFFORT_LEVELS],
           description: "Run this continuation and every later one at this reasoning effort instead of the instance's retained one; requires message. Only same-source changes keep prior context. A source change requires an explicit model and handoff, and always starts fresh." },
         ...(modelNames.length === 0 ? {} : { model: { type: "string", enum: modelNames,
-          description: `Run this continuation and every later one on this model instead of the instance's retained one; requires message. Only same-source changes keep prior context. A source change requires an explicit model and handoff, and always starts fresh.${models.length === 0 ? "" : ` Choices: ${models.map((choice) => `${choice.name} → ${choice.key}`).join(", ")}.`}`
-            + (cliChoices.length === 0 ? "" : ` Antigravity CLI choices (${cliChoices.join(", ")}) apply only where the role approves them.`) } }),
+          description: "Run on an approved alias. Crossing harnesses requires an explicit model and fresh handoff." } }),
       },
     },
     async execute(callId: string, params: { id: string; message?: string; close?: boolean; stop?: boolean; steer?: string; description?: string; background?: boolean; inspect?: boolean; ack?: string; model?: string; effort?: string; handoff?: unknown; }, signal?: AbortSignal) {
@@ -70,17 +67,8 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
       if ((params.model !== undefined || params.effort !== undefined) && params.message === undefined) {
         throw new Error("Error: model and effort only apply to a continuation with message.");
       }
-      const override = params.model === undefined ? undefined : models.find((choice) => choice.name === params.model);
-      const cliChoice = params.model !== undefined && override === undefined && cliChoices.includes(params.model) ? params.model : undefined;
-      if (params.model !== undefined && override === undefined && cliChoice === undefined) {
-        throw new Error(`Error: unknown model "${params.model}". Choices: ${modelNames.join(", ") || "none configured"}.`);
-      }
-      if (params.effort !== undefined && !EFFORT_LEVELS.includes(params.effort)) {
-        throw new Error(`Error: unknown effort "${params.effort}". Choices: ${EFFORT_LEVELS.join(", ")}.`);
-      }
-      const route = override === undefined && cliChoice === undefined && params.effort === undefined ? undefined
-        : { ...(override === undefined ? {} : { model: override.model }), ...(cliChoice === undefined ? {} : { antigravityChoice: cliChoice }),
-          ...(params.effort === undefined ? {} : { effort: params.effort }) };
+      if (params.model !== undefined && !modelNames.includes(params.model)) throw new Error(`Error: unknown model "${params.model}". Choices: ${modelNames.join(", ") || "none configured"}.`);
+      if (params.effort !== undefined && !EFFORT_LEVELS.includes(params.effort)) throw new Error(`Error: unknown effort "${params.effort}". Choices: ${EFFORT_LEVELS.join(", ")}.`);
       if (params.ack !== undefined && (typeof params.ack !== "string" || !params.ack || params.ack.length > 128 || params.message === undefined || !instances.checkAcknowledgement)) throw new Error("Error: ack requires a recovery-capable instance and a message.");
       const acknowledgement: import("../../contracts/runtime.js").RuntimeSubagentRecoveryRequest | undefined = params.ack === undefined ? undefined : { ack: params.ack, message: params.message!,
         ...(params.model === undefined ? {} : { model: params.model }), ...(params.effort === undefined ? {} : { effort: params.effort }),
@@ -106,8 +94,9 @@ export function createAgentManageTool(subagents: import("../../contracts/runtime
         return { content: [{ type: "text", text: `<subagent: ${record.name} · instance ${record.id} · turn ${record.turns} · closed>` }],
           details: { tool: "AgentManage", subagent: { name: record.name, status: "ok", instance: { id: closed.id, turns: closed.turns, status: closed.status } } } };
       }
-      const choice = choiceContinuation(record, subagents.definitions?.find((d) => d.name === record.name)?.choicePolicy, params);
-      const tool = createAgentTool(subagents, context, { record, ...(choice ? { choiceRequest: choice.request } : {}), close: params.close, ...(acknowledgement ? { acknowledgement } : {}), ...(route === undefined ? {} : { route }) } as NonNullable<Parameters<typeof createAgentTool>[2]>);
+      const choice = choiceContinuation(record, currentGrant(subagents, record.definition), params);
+      const tool = createAgentTool(subagents, context, { record, choiceRequest: choice.request,
+        ...(params.close ? { close: true } : {}), ...(acknowledgement ? { acknowledgement } : {}) })!;
       const minutes = Math.max(0, Math.floor((Date.now() - record.updatedAt) / 60_000));
       return await tool.execute(callId, {
         ...(params.background === undefined ? {} : { background: params.background }),

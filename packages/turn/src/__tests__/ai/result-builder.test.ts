@@ -1,3 +1,5 @@
+import { grant } from "../agent/fixtures.js";
+import { nativeSubagentResult } from "../../runtime/subagent-result.js";
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -174,10 +176,10 @@ it("refreshes the so-far receipt when a synchronous child settles, before the ne
       model: { provider: "faux", model: "synthetic-priced", reference: "faux:synthetic-priced" },
       piResolvedModel: faux.getModel(), piResolvedModels: models, cwd: root, allowedTools: ["Agent"],
       resolveCustomPricing: () => ({ input: 1, output: 1, cacheRead: 1, cacheWrite: 1, source: "synthetic", priced: true }),
-      subagents: { definitions: [{ name: "helper", description: "Synthetic helper", systemPrompt: "Synthetic work" }],
+      subagents: { definitions: [{ name: "helper", description: "Synthetic helper", systemPrompt: "Synthetic work", grant }],
         run: async ({ onEvent }: { onEvent?: (event: unknown) => void }) => {
           onEvent?.({ type: "cost_accumulated", cumulativeUsd: 0.25, tokens: { input: 7, output: 1 } });
-          return { text: "Synthetic child answer", usage: { input_tokens: 7, output_tokens: 1, cost_usd: 0.25 }, events: [] };
+          return nativeSubagentResult({ text: "Synthetic child answer", usage: { input_tokens: 7, output_tokens: 1, cost_usd: 0.25 } });
         } },
       messages: [{ role: "user", content: "Synthetic input" }], compaction: { enabled: false }, piMaxRetries: 0,
       onEvent(event: { type: string }) { events.push(event); },

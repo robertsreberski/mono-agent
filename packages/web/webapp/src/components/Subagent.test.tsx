@@ -12,6 +12,8 @@ const part = (data: unknown) =>
   // props, which this rendering never touches.
   <SubagentPart {...({ data } as unknown as SubagentProps)} />;
 
+/** The header's meta line as one string (the cost is its own element). */
+const meta = (text: string) => (_content: string, element: Element | null) => element?.classList.contains("activity-row-time") === true && element.textContent === text;
 const delegation = {
   type: "subagent",
   toolCallId: "call-1",
@@ -131,8 +133,8 @@ describe("SubagentPart", () => {
     const { container } = render(part(delegation));
 
     const nested = container.querySelectorAll("details.activity-step");
-    expect(within(nested[1] as HTMLElement).getByText("/repo/a.ts")).toBeInTheDocument();
-    expect(within(nested[2] as HTMLElement).getByText("x")).toBeInTheDocument();
+    expect(nested[1]!.querySelector(".activity-step-summary")).toHaveTextContent("/repo/a.ts");
+    expect(nested[2]!.querySelector(".activity-step-summary")).toHaveTextContent("x");
     // A step says nothing about a call that simply worked; a failure is the one
     // thing worth calling out at this depth.
     expect(within(nested[1] as HTMLElement).queryByText("done")).not.toBeInTheDocument();
@@ -167,9 +169,9 @@ describe("SubagentPart", () => {
     expect(screen.getByText("300ms")).toBeInTheDocument();
     const step = screen.getByText("Read ×2").closest("details")!;
     fireEvent.click(screen.getByText("Read ×2").closest("summary")!);
-    const input = step.querySelector(".activity-payload pre")!;
-    expect(input.textContent).toContain("one.md");
-    expect(input.textContent).toContain("two.md");
+    // Each member's input as plain text, beside its own output or error.
+    expect([...step.querySelectorAll(".subagent-step-member-input")].map((input) => input.textContent)).toEqual(["one.md", "two.md"]);
+    expect([...step.querySelectorAll(".subagent-step-members pre")].map((pre) => pre.textContent)).toEqual(["one", "{\n  \"error\": \"denied\"\n}"]);
     expect(screen.getByText(/history_writer_closed/u)).toBeInTheDocument();
   });
 
@@ -282,6 +284,46 @@ describe("SubagentPart", () => {
     // One control, every truncated member, one at a time: each repair rewrites
     // the same conversation state.
     await waitFor(() => expect(repair.mock.calls.map(([id]) => id)).toEqual(["c1", "c3"]));
+  });
+
+  it("shows a single Edit the host cut short with its notice and loader, never as a silently clipped diff", async () => {
+    const repair = vi.fn(async (_toolCallId: string) => true);
+    const { container } = render(
+      <ToolCallRepairProvider repair={repair}>
+        {part({
+          ...delegation,
+          result: undefined,
+          calls: [{ toolCallId: "e1", toolName: "Edit", args: { file_path: "/repo/a.ts", old_string: "old", new_string: "x".repeat(400) },
+            argsTruncated: true, argsBytes: 6_020, result: "The file /repo/a.ts has been updated.", status: "complete" }],
+        })}
+      </ToolCallRepairProvider>,
+    );
+
+    expect(container.querySelector(".activity-diff")).toBeNull();
+    expect(screen.getByText("Preview only, 6,020 chars.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load full output" }));
+    await waitFor(() => expect(repair).toHaveBeenCalledWith("e1"));
+  });
+
+  it("draws an Antigravity Edit's diff only from its canonical excerpt, and keeps bullet prose as output", () => {
+    // The shapes the console store records: an excerpt with no prose result, and prose with no excerpt.
+    const { container } = render(part({
+      ...delegation,
+      runner: "antigravity-cli",
+      calls: [
+        { toolCallId: "edit", toolName: "Edit", args: "notes/map.md", diffExcerpt: "- north\n+ west", status: "complete" },
+        { toolCallId: "read", toolName: "Read", args: "notes/map.md", status: "complete" },
+        { toolCallId: "prose", toolName: "Edit", args: "notes/map.md", result: "- Revised the lunar map\n+ Added a legend", status: "complete" },
+      ],
+    }));
+    const steps = [...container.querySelectorAll(".activity-step")].filter((step) => step.querySelector(".activity-step-tool")?.textContent === "Edit");
+    const labels = (step: Element) => [...step.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
+    expect(labels(steps[0]!)).toEqual(["Diff"]);
+    expect([...steps[0]!.querySelectorAll(".activity-diff-line")].map((line) => [line.className, line.textContent]))
+      .toEqual([["activity-diff-line is-removed", "- north\n"], ["activity-diff-line is-added", "+ west\n"]]);
+    expect(labels(steps[1]!)).toEqual(["Input", "Output"]);
+    expect(steps[1]!.querySelector(".activity-diff")).toBeNull();
+    expect(steps[1]!.querySelectorAll("pre")[1]!.textContent).toBe("- Revised the lunar map\n+ Added a legend");
   });
 
   it("marks a truncated report even when the server sent no size for it", async () => {
@@ -467,7 +509,7 @@ describe("SubagentPart", () => {
     // The run total this folds into cannot say which delegation spent it.
     render(part({ ...delegation, costUsd: 0.0042 }));
 
-    expect(screen.getByText("2 tools · 12.4s · $0.0042")).toBeVisible();
+    expect(screen.getByText(meta("2 tools · 12.4s · $0.0042"))).toBeVisible();
   });
 
   it("prices an unknown delegation with a priced part as one floor, spoken as at least", () => {
@@ -481,12 +523,15 @@ describe("SubagentPart", () => {
   it("keeps an unknown delegation with nothing priced as cost unknown", () => {
     render(part({ ...delegation, costUsd: null }));
 
-    expect(screen.getByText("2 tools · 12.4s · cost unknown")).toBeVisible();
+    expect(screen.getByText(meta("2 tools · 12.4s · cost unknown"))).toBeVisible();
   });
 
-  it("omits the price, and its separator, when the runtime priced nothing", () => {
-    render(part({ ...delegation, costUsd: 0 }));
-
+  it("shows a measured zero as data, and omits the price, and its separator, when nothing was measured", () => {
+    const { unmount } = render(part({ ...delegation, costUsd: 0 }));
+    expect(screen.getByText(meta("2 tools · 12.4s · $0.00"))).toBeVisible();
+    unmount();
+    const { costUsd: _cost, ...unpriced } = delegation as Record<string, unknown>;
+    render(part(unpriced));
     expect(screen.getByText("2 tools · 12.4s")).toBeVisible();
   });
 

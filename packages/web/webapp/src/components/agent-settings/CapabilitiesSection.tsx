@@ -95,7 +95,7 @@ export function CapabilitiesSection({ session, ...props }: CapabilityContentProp
   return <CapabilityContent {...props} editor={props.editor ?? localEditor} session={retained} />;
 }
 
-const noCatalog: SettingsCatalog = { options: [], providers: [], status: "loading", labels: new Map(), providerLabels: new Map() };
+const noCatalog: SettingsCatalog = { options: [], providers: [], status: "loading", labels: new Map(), nonReasoning: new Set(), providerLabels: new Map() };
 function CapabilityContent({ agent, restart = null, active = true, session, link, anchor, editor, restartLink, catalog = noCatalog, compound, managedNotice, runningCount }: CapabilityContentProps & { readonly editor: AgentSettingsEditor; readonly session: ReturnType<typeof useCapabilitySession> }) {
   const identity = capabilityIdentity(agent);
   const identityRef = useRef(identity);

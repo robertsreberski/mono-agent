@@ -105,17 +105,24 @@ vi.mock("./api", async (original) => {
   return { ...module, api: { ...module.api, latestAgentRestart: latestRestart } };
 });
 import { App } from "./App";
-const position = (): number => (window as unknown as Window & { navigation: { currentEntry: { index: number } } }).navigation.currentEntry.index;
+type Navigation = { readonly currentEntry: { readonly index: number; readonly key: string }; traverseTo(key: string): { readonly finished: Promise<unknown> } };
+const navigation = (): Navigation => (window as unknown as { navigation: Navigation }).navigation;
+const position = (): number => navigation().currentEntry.index;
 // Chromium keeps 50 session history entries per tab and drops the oldest, so
 // every index this file compares shifts once its own entries pass that cap.
 // Left in place, each case's pushes stack on the last, and the cases near the
 // end of the file run within a few entries of it. Return to the entry each
 // case began on, so the next case's first push discards what this one left.
+// By its key, never by distance: a Back the app issued as a case ended (a
+// swipe or Escape close) may still be in flight, and a relative go() on top
+// of it steps past this frame's first entry into the test runner's own page,
+// which closes it ("Browser connection was closed") and ends the whole run.
 let firstEntry = 0;
-beforeEach(() => { firstEntry = position(); });
+let firstKey = "";
+beforeEach(() => { firstEntry = position(); firstKey = navigation().currentEntry.key; });
 afterEach(async () => {
   cleanup();
-  if (position() !== firstEntry) window.history.go(firstEntry - position());
+  if (navigation().currentEntry.key !== firstKey) await navigation().traverseTo(firstKey).finished.catch(() => undefined);
   await waitFor(() => expect(position()).toBe(firstEntry));
 });
 beforeEach(() => {
@@ -146,6 +153,13 @@ it("keeps new conversation in the global palette and preserves its direct shortc
   await waitFor(() => expect(storeMock.createThread).toHaveBeenCalledOnce());
   fireEvent.keyDown(window, { key: "O", metaKey: true, shiftKey: true });
   await waitFor(() => expect(storeMock.createThread).toHaveBeenCalledTimes(2));
+});
+
+it("returns each case to its first entry even when the app's own Back is still in flight as the case ends", () => {
+  // The next case runs only if the runner's page survived: a relative return would have left this frame.
+  window.history.pushState(null, "", "/?settings=directory");
+  expect(position()).toBe(firstEntry + 1);
+  window.history.back();
 });
 
 describe("settings screen navigation", () => {
@@ -345,15 +359,15 @@ describe("settings screen navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open a conversation" }));
     await waitFor(() => expect(storeMock.setConversationVisible).toHaveBeenLastCalledWith(true));
   });
-  it("closes a Subagents profile sheet with phone Back before leaving the page, keeping its draft and focus", async () => {
+  it("closes a Subagents profile sheet and the add-model sheet with phone Back before leaving the page, keeping its draft and focus", async () => {
     await page.viewport(390, 844);
     const { SETTINGS_V2_FIELDS, SETTINGS_V2_FIELD_IDS } = await import("../../../channel-operator/src/agent-settings-v2.js");
     const process = { pid: 42, startedAt: "2030-01-02T12:00:00.000Z" };
     vi.spyOn(api, "agentSettingsV2").mockImplementation(async (_source, group) => ({ version: 2, process, revision: "a".repeat(64), group, undo: "missing",
       fields: SETTINGS_V2_FIELD_IDS.filter((id) => SETTINGS_V2_FIELDS[id][0] === group).map((id) => ({ id, saved: id === "subagents.enabled" ? { state: "value" as const, value: true }
-        : id === "subagents.definitions" ? { state: "value" as const, value: [{ handle: "1".repeat(64), cells: { name: "reviewer", description: "Checks a fictional draft.", prompt: { bytes: 40, digest: "d".repeat(12) } } }] }
+        : id === "subagents.profiles" ? { state: "value" as const, value: [{ handle: "1".repeat(64), cells: { name: "reviewer", description: "Checks a fictional draft.", prompt: { bytes: 40, digest: "d".repeat(12) }, models: "all" } }] }
         : { state: "unset" as const } })),
-      knownTools: ["Read", "Grep"], callableTools: ["Read"], toolEvidence: "policy" as const, peers: [], mcpServers: [],
+      knownTools: ["Read", "Grep"], callableTools: ["Read"], toolEvidence: "policy" as const, peers: [], mcpServers: [], ...(group === "delegation" ? { subagents: 2 as const } : {}),
       ...(group === "helpers" ? { background: { support: "supported" as const, defaults: { maxActivePerConversation: 4, maxConcurrent: 8 }, caps: { maxActivePerConversation: 8, maxConcurrent: 32 }, loaded: { state: "unknown" as const } } } : {}) }));
     storeMock.selectedAgent = agent("atlas", { label: "Atlas", restart: { supported: true }, status: "online", agentSettingsV2Groups: ["delegation", "tools"], agentSettingsV2Helpers: true }) as never;
     render(<App />);
@@ -377,6 +391,18 @@ describe("settings screen navigation", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(position()).toBe(leafPosition));
     expect(screen.getByRole("heading", { name: "Subagents", level: 1 })).toBeVisible();
+    // Adding an approved model is a sheet of its own: Back closes it, and Cancel also returns through history.
+    document.getElementById("subagents-models")!.closest("details")!.open = true;
+    fireEvent.click(await screen.findByRole("button", { name: "Add approved model" }));
+    await screen.findByRole("dialog", { name: "Add approved model" });
+    expect(position()).toBe(leafPosition + 1);
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(position()).toBe(leafPosition);
+    fireEvent.click(screen.getByRole("button", { name: "Add approved model" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Add approved model" })).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(position()).toBe(leafPosition));
     // The next Back leaves the page.
     window.history.back();
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Profiles" })).toBeNull());

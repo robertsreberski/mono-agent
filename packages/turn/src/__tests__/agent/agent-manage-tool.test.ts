@@ -1,11 +1,14 @@
+import { grant, nativeHost, parent, pin as folder } from "./fixtures.js";
 import assert from "node:assert/strict";
 import { describe, it, expect, vi } from "vitest";
-import { createAgentTool, SUBAGENT_HARD_DENY } from "../../tools/delegation/agent-tool.js";
+import { createAgentTool as makeAgent, SUBAGENT_HARD_DENY } from "../../tools/delegation/agent-tool.js";
 import { createAgentManageTool } from "../../tools/delegation/agent-manage-tool.js";
 import { getPiBuiltinTools } from "../../tools/pi-tools.js";
 import { createToolContext } from "../../tools/shared/tool-context.js";
 
 const ctx = createToolContext();
+const createAgentTool = (options: Parameters<typeof makeAgent>[0], context: Parameters<typeof makeAgent>[1] = {}) =>
+  makeAgent(options, { model: parent, ...context })!;
 
 function setup(overrides: any = {}) {
   const records = new Map();
@@ -15,17 +18,27 @@ function setup(overrides: any = {}) {
     create: vi.fn(async (spec: any) => {
       const id = spec.id ?? "critic-1";
       if (records.has(id)) throw new Error("Duplicate instance; Live ids: critic-1");
-      const record = { ...spec, id, sessionId: "sub-test", sessionsRoot: "/test/sessions", status: "idle", turns: 0, updatedAt: Date.now() - 120_000 };
+      const { choice } = spec.claim;
+      const record = { ...spec, id, sessionId: "sub-test", sessionsRoot: "/test/sessions", status: "running", turns: 0,
+        incarnation: "first", activeTurn: { token: "one" }, choicePin: choice.pin, pendingChoiceRoute: choice.selected, updatedAt: Date.now() - 120_000 };
       records.set(id, record); return record;
     }),
-    // Mirrors the real registry: a route supplied with the turn is applied to
-    // the stored definition inside the admission, so later reads see it.
-    begin: vi.fn(async (id: any, _token: any, _ack: any, _access: any, route: any) => { const r = records.get(id); if (r.status === "running") throw new Error("busy"); if (route) r.definition = { ...r.definition, ...route }; r.status = "running"; return r; }),
-    finish: vi.fn(async (id: any, outcome: any) => { const r = records.get(id); r.status = "idle"; r.turns++; r.lastStatus = outcome.status; return r; }),
+    armChoice: vi.fn(), noteChoice: vi.fn(),
+    begin: vi.fn(async (id, _token, _ack, _access, route) => {
+      const r = records.get(id);
+      if (r.status === "running") throw new Error("busy");
+      r.pendingChoiceRoute = route.choice.selected;
+      r.activeTurn = { token: "next" }; r.status = "running"; return r;
+    }),
+    finish: vi.fn(async (id, outcome) => {
+      const r = records.get(id); r.choiceRoute = r.pendingChoiceRoute; delete r.pendingChoiceRoute; delete r.activeTurn;
+      r.status = "idle"; r.turns++; r.lastStatus = outcome.status; return r;
+    }),
     close: vi.fn(async (id: any) => { const r = records.get(id); r.status = "closed"; return r; }),
   };
-  const options = { instances, run: vi.fn(async () => ({ text: "answer" })), ...overrides };
-  const context = { parentRunId: "parent" };
+  const options = { instances, pinChoice: async () => folder, ...overrides,
+    run: vi.fn(nativeHost(overrides.run ?? (async () => ({ text: "answer" })))) };
+  const context = { parentRunId: "parent", model: parent };
   return { records, instances, options, agent: createAgentTool(options, context), send: presentTool(createAgentManageTool(options, context)) };
 }
 describe("persistent Agent and AgentManage", () => {
@@ -44,8 +57,8 @@ describe("persistent Agent and AgentManage", () => {
   it("creates, resumes a stored definition, reports turns and closes", async () => {
     const { agent, send, options, instances } = setup();
     const first = await agent.execute("a", { prompt: "first", persist: true, id: "critic-1" });
-    expect(first.content[0].text).toContain("instance critic-1 · turn 1");
-    expect(first.details.subagent.instance).toEqual({ id: "critic-1", turns: 1, status: "idle" });
+    expect(first.content[0]!.text).toContain("instance critic-1 · turn 1");
+    expect(first.details).toMatchObject({ subagent: { instance: { id: "critic-1", turns: 1, status: "idle" } } });
     const second = await send.execute("b", { id: "critic-1", message: "second", close: true });
     expect(second.content[0].text).toContain("instance critic-1 · turn 2 · closed");
     expect(options.run.mock.calls[1][0]).toMatchObject({ instance: { sessionId: "sub-test", sessionsRoot: "/test/sessions" } });
@@ -54,17 +67,17 @@ describe("persistent Agent and AgentManage", () => {
     expect(second.details.tool).toBe("AgentManage");
   });
   it("continues the stored profile without resolving general-purpose against the current ceiling", async () => {
-    const profile = { name: "writer", description: "Writes", systemPrompt: "Write", allowedTools: ["Bash"] };
+    const profile = { name: "writer", description: "Writes", systemPrompt: "Write", grant: { ...grant, access: "auto", native: { ...grant.native, allowedTools: ["Bash"] } } };
     const { agent, send, options } = setup({ definitions: [profile], inline: { allowedTools: ["Bash"] } });
     await agent.execute("a", { prompt: "first", name: "writer", persist: true, id: "writer-1" });
     const result = await send.execute("b", { id: "writer-1", message: "continue" });
     expect(result.details.subagent.status).toBe("ok");
-    expect(options.run.mock.calls[1][0].definition.allowedTools).toEqual(["Bash"]);
+    expect(options.run.mock.calls[1][0].definition.grant.native.allowedTools).toEqual(["Bash"]);
   });
   it("keeps stateless concurrency limits independent across parent turns", async () => {
     let release: any;
     const gate = new Promise((done: any) => { release = done; });
-    const options = { maxConcurrent: 1, run: vi.fn(async () => { await gate; return { text: "done" }; }) };
+    const options = { maxConcurrent: 1, run: vi.fn(async () => { await gate; return { text: "done", delivery: "delivered" as const }; }) };
     const first = createAgentTool(options, { parentRunId: "one" }).execute("a", { prompt: "a" });
     const second = createAgentTool(options, { parentRunId: "two" }).execute("b", { prompt: "b" });
     try { await vi.waitFor(() => expect(options.run).toHaveBeenCalledTimes(2)); }
@@ -111,7 +124,7 @@ describe("persistent Agent and AgentManage", () => {
     options.run.mockImplementationOnce(async () => { controller.abort(); return { text: "answer" }; });
     await expect(send.execute("b", { id: "critic-1", message: "last", close: true }, controller.signal)).rejects.toThrow(/aborted/);
     expect(instances.close).not.toHaveBeenCalled();
-    expect(instances.finish).toHaveBeenLastCalledWith("critic-1", expect.objectContaining({ status: "cancelled" }));
+    expect(instances.finish).toHaveBeenLastCalledWith("critic-1", expect.objectContaining({ status: "cancelled" }), "next");
   });
   it("attributes spilled continuation output to AgentManage", async () => {
     const { agent, options } = setup();
@@ -208,16 +221,16 @@ it("closes an awaiting instance without running an answer, but keeps a new quest
 
   const second = setup();
   await second.agent.execute("a", { persist: true, id: "critic", prompt: "review" });
-  second.options.run.mockResolvedValue({ text: "", subagentQuestion: { question: "Another?" } });
+  second.options.run.mockResolvedValue({ text: "", question: { question: "Another?" } });
   const result = await second.send.execute("answer", { id: "critic", message: "API", close: true });
   expect(result.details.subagent).toMatchObject({ status: "awaiting_reply", question: { question: "Another?" } });
-  expect(second.instances.finish).toHaveBeenLastCalledWith("critic", expect.objectContaining({ status: "awaiting_reply", question: { question: "Another?" } }));
+  expect(second.instances.finish).toHaveBeenLastCalledWith("critic", expect.objectContaining({ status: "awaiting_reply", question: { question: "Another?" } }), "next");
   expect(second.instances.close).not.toHaveBeenCalled();
 });
 
 describe("AgentManage recovery boundary", () => {
   it("passes only host access to inspection and never invokes a provider", async () => {
-    const f = setup(); const recoveryAccess = { host: true };
+    const f = setup(); const recoveryAccess = { host: true, permitsChildFolder: () => false };
     f.instances.inspect = vi.fn(async () => ({ schema: "mono-agent.subagent-recovery.v1", status: "held" }));
     const send = presentTool(createAgentManageTool(f.options, { recoveryAccess }));
     const result = await send.execute("inspect", { id: "helper", inspect: true });
@@ -497,10 +510,10 @@ describe("AgentManage retarget", () => {
     const f = setup({ models: MODELS, ...overrides });
     f.instances.reserve = vi.fn(async (id: any, token: any, _ack: any, _access: any, route: any) => {
       const r = f.records.get(id);
-      if (route) r.definition = { ...r.definition, ...route };
+      if (route) r.pendingChoiceRoute = route.choice.selected;
       r.status = "queued"; r.reservation = { token }; return r;
     });
-    f.instances.releaseReservation = vi.fn(async (id: any) => { const r = f.records.get(id); r.status = "idle"; delete r.reservation; });
+    f.instances.releaseReservation = vi.fn(async (id: any) => { const r = f.records.get(id); r.status = "idle"; delete r.pendingChoiceRoute; delete r.reservation; });
     f.options.backgroundSubagentController ??= { startInternal: vi.fn(async ({ jobId }: any) => { started.push(jobId); return { jobId, state: "queued", startedAt: null }; }) };
     const toolContext = { parentRunId: "parent", ...context };
     return { ...f, started, agent: createAgentTool(f.options, toolContext), send: presentTool(createAgentManageTool(f.options, toolContext)) };
@@ -511,7 +524,7 @@ describe("AgentManage retarget", () => {
     const withoutModels = setup().send;
     expect(withModels.description).toBe(withoutModels.description);
     expect(withModels.parameters.properties.model).toEqual({ type: "string", enum: ["fable", "sol"],
-      description: expect.stringContaining("instead of the instance's retained one; requires message") });
+      description: expect.stringContaining("approved alias") });
     expect(withoutModels.parameters.properties.model).toBeUndefined();
     for (const send of [withModels, withoutModels]) {
       expect(send.parameters.properties.effort.enum).toEqual(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
@@ -524,15 +537,15 @@ describe("AgentManage retarget", () => {
     const f = retarget({}, { onEvent: (event: any) => events.push(event), model: FABLE, effort: "medium" });
     await f.agent.execute("a", { prompt: "first", persist: true, id: "critic-1" });
     const result = await f.send.execute("b", { id: "critic-1", message: "second", model: "sol", effort: "high" });
-    expect(f.instances.begin).toHaveBeenLastCalledWith("critic-1", undefined, undefined, undefined, { model: SOL, effort: "high" });
-    expect(f.records.get("critic-1").definition).toMatchObject({ model: SOL, effort: "high" });
-    expect(f.options.run.mock.calls[1][0].definition).toMatchObject({ model: SOL, effort: "high" });
+    expect(f.instances.begin.mock.calls.at(-1)[4].choice.selected).toMatchObject({ model: SOL, effort: "high" });
+    expect(f.records.get("critic-1").choiceRoute).toMatchObject({ model: SOL, effort: "high" });
+    expect(f.options.run.mock.calls[1][0].route).toMatchObject({ model: SOL, effort: "high" });
     expect(result.details.subagent.requested).toEqual({ model: "openai-codex:gpt-5.6-sol", effort: "high" });
     const startedEvent = events.filter((event: any) => event.phase === "agent_started").at(-1);
     expect(startedEvent.subagent.attribution.requested).toEqual({ model: "openai-codex:gpt-5.6-sol", effort: "high" });
     // A later continuation inherits the retained route without repeating it.
     const inherited = await f.send.execute("c", { id: "critic-1", message: "third" });
-    expect(f.instances.begin).toHaveBeenLastCalledWith("critic-1", undefined, undefined, undefined, undefined);
+    expect(f.instances.begin.mock.calls.at(-1)[4].choice.selected).toMatchObject({ model: SOL, effort: "high" });
     expect(inherited.details.subagent.requested).toEqual({ model: "openai-codex:gpt-5.6-sol", effort: "high" });
   });
 
@@ -540,7 +553,7 @@ describe("AgentManage retarget", () => {
     const f = retarget();
     await f.agent.execute("a", { prompt: "first", persist: true, id: "critic-1" });
     const result = await f.send.execute("b", { id: "critic-1", message: "last", effort: "low", close: true });
-    expect(f.instances.begin).toHaveBeenLastCalledWith("critic-1", undefined, undefined, undefined, { effort: "low" });
+    expect(f.instances.begin.mock.calls.at(-1)[4].choice.selected).toMatchObject({ effort: "low" });
     expect(f.records.get("critic-1").definition.model).toBeUndefined();
     expect(result.details.subagent.requested).toEqual({ effort: "low" });
     expect(f.instances.close).toHaveBeenCalledWith("critic-1");
@@ -553,21 +566,21 @@ describe("AgentManage retarget", () => {
     f.records.get("critic-1").status = "idle";
     const send = presentTool(createAgentManageTool(f.options, { parentRunId: "parent" }));
     await send.execute("b", { id: "critic-1", message: "detached", background: true, model: "fable" });
-    expect(f.instances.reserve.mock.calls[0][4]).toEqual({ model: FABLE });
-    expect(f.records.get("critic-1").definition.model).toEqual(FABLE);
+    expect(f.instances.reserve.mock.calls[0][4].choice.selected).toMatchObject({ model: FABLE });
+    expect(f.records.get("critic-1").pendingChoiceRoute.model).toEqual(FABLE);
     f.records.get("critic-1").status = "idle";
     await send.execute("c", { id: "critic-1", ack: "token", message: "recovered", background: true, effort: "xhigh" });
     expect(f.instances.reserve.mock.calls[1][2]).toMatchObject({ ack: "token", message: "recovered" });
-    expect(f.instances.reserve.mock.calls[1][4]).toEqual({ effort: "xhigh" });
+    expect(f.instances.reserve.mock.calls[1][4].choice.selected).toMatchObject({ effort: "xhigh" });
   });
 
-  it("keeps the new route when the detached start fails after the reservation", async () => {
+  it("keeps the prior route when the detached start fails after the reservation", async () => {
     const f = retarget({ backgroundSubagentController: { startInternal: vi.fn(async () => { throw new Error("job admission refused"); }) } });
     await f.agent.execute("a", { prompt: "first", persist: true, id: "critic-1" });
     f.records.get("critic-1").status = "idle";
     await expect(f.send.execute("b", { id: "critic-1", message: "detached", background: true, model: "sol" })).rejects.toThrow(/process-job controller is unavailable/);
     expect(f.instances.releaseReservation).toHaveBeenCalled();
-    expect(f.records.get("critic-1").definition.model).toEqual(SOL);
+    expect(f.records.get("critic-1").choiceRoute.model).toEqual(parent);
   });
 
   it.each([
@@ -621,9 +634,11 @@ function presentTool(value: ReturnType<typeof createAgentManageTool>) {
 
 describe("explicit source selection and parent handoff", () => {
   const model = { provider: "example", model: "local", reference: "example:local" };
-  const choicePolicy = { defaultModel: "inside", effort: "low", shareWithAntigravity: true, antigravityMode: "read-only", choices: [
-    { name: "inside", source: "native", model }, { name: "outside", source: "antigravity-cli", model: "sample", efforts: { low: "sample-low", high: "sample-high" } }] };
-  const role = { name: "reviewer", systemPrompt: "Review the changes.", description: "Review", allowedTools: ["Read"], mcpServerNames: ["example"], choicePolicy };
+  const role = { name: "reviewer", systemPrompt: "Review the changes.", description: "Review", grant: { ...grant,
+    native: { ...grant.native, allowedTools: ["Read"], mcpServers: ["example"] }, default: { origin: "alias", alias: "inside" }, effort: "low", models: [
+      { name: "inside", harness: "native", context1M: false, model },
+      { name: "outside", harness: "antigravity-cli", model: "sample", efforts: { low: "sample-low", high: "sample-high" } },
+    ] } };
   const pin = { folder: "/fiction/work", device: "1", inode: "2", grant: "a".repeat(64) };
   const stamp = "c".repeat(64);
   const handoff = { from: stamp, decisions: ["Use the stable type."], completed: [], remaining: ["Check the example."] };
@@ -632,7 +647,8 @@ describe("explicit source selection and parent handoff", () => {
     const context = setup({ definitions: [role], models: [{ name: "inside", model, key: model.reference }], pinChoice: vi.fn(async () => pin) });
     const { instances, records } = context;
     const record = { id: request.id, name: role.name, definition: role, systemPrompt: role.systemPrompt, turns: 2, status: "idle", lastStatus: "ok", lastAnswerHead: "previous-answer-canary",
-      choiceRoute: { alias: "inside", target: model.reference, source: "native", effort: "low" }, choicePin: pin, switchStamp: stamp, sessionId: "previous-session", incarnation: "instance", updatedAt: Date.now() };
+      choiceRoute: { alias: "inside", model, harness: "native", context1M: false, origin: "alias", effort: "low" },
+        choicePin: pin, switchStamp: stamp, sessionId: "previous-session", incarnation: "instance", updatedAt: Date.now() };
     records.set(record.id, record);
     Object.assign(instances, { armChoice: vi.fn(), noteChoice: vi.fn(), begin: vi.fn(async () => ({ ...record, activeTurn: { token: "token" }, sessionId: "fresh", choiceFresh: true })) });
     return context;
@@ -642,16 +658,16 @@ describe("explicit source selection and parent handoff", () => {
     expect(agent.description).toContain("outside [antigravity-cli]");
     await agent.execute("one", { name: role.name, prompt: "Check it." });
     await agent.execute("two", { name: role.name, prompt: "Check again.", model: "outside", effort: "high", workdir: pin.folder });
-    expect(options.run.mock.calls[0][0].definition).toMatchObject({ model, effort: "low", allowedTools: ["Read"] });
-    const remote = options.run.mock.calls[1][0].definition;
-    expect(remote).toMatchObject({ antigravity: { model: "sample-high", mode: "read-only" }, effort: "high" });
-    for (const key of ["allowedTools", "disallowedTools", "mcpServerNames", "maxTurns", "model"]) expect(remote).not.toHaveProperty(key);
-    await expect(agent.execute("bad", { name: role.name, prompt: "Review.", handoff })).rejects.toThrow();
+    expect(options.run.mock.calls[0][0].route).toMatchObject({ model, effort: "low" });
+    const remote = options.run.mock.calls[1][0].route;
+    expect(remote).toMatchObject({ harness: "antigravity-cli", exactId: "sample-high", effort: "high" });
+    for (const key of ["allowedTools", "disallowedTools", "mcpServerNames", "maxTurns"]) expect(remote).not.toHaveProperty(key);
+    await expect(agent.execute("bad", { name: role.name, prompt: "Review.", ...{ handoff } })).rejects.toThrow();
   });
   it("uses structured untrusted data only, omits prior answer, stamp and continuity claims", async () => {
     const { send, options, instances } = ready();
     const response = await send.execute("switch", request);
-    expect(response.details.subagent).toMatchObject({ runner: "antigravity-cli", fresh: true, selected: { target: "sample-low" } });
+    expect(response.details.subagent).toMatchObject({ runner: "antigravity-cli", fresh: true, selected: { exactId: "sample-low" } });
     expect(instances.begin.mock.calls[0][4]).toMatchObject({ choice: { handoff: { from: stamp, digest: expect.stringMatching(/^[a-f0-9]{64}$/u) } } });
     const run = options.run.mock.calls[0][0];
     expect(run.instance.sessionId).toBe("fresh");
@@ -659,15 +675,15 @@ describe("explicit source selection and parent handoff", () => {
     expect(run.prompt).toContain("Use the stable type.");
     for (const text of [stamp, "previous-answer-canary", "previous-session", "Prior context is retained"]) expect(run.prompt).not.toContain(text);
     expect(run.prompt).toContain("Review now.");
-    expect(send.parameters.properties.model?.description).toMatch(/source change requires an explicit model and handoff/u);
+    expect(send.parameters.properties.model?.description).toMatch(/requires an explicit model and fresh handoff/u);
     expect(send.parameters.properties.effort.description).not.toContain("keeps its full prior context");
   });
   it("does not upgrade a legacy instance in place when its saved role adopts explicit grants", async () => {
     const { send, instances, records, options } = ready();
     const record = records.get(request.id);
-    const { choicePolicy: _policy, ...legacyRole } = role;
+    const { grant: _policy, ...legacyRole } = role;
     record.definition = { ...legacyRole, model };
-    await expect(send.execute("continue", { id: request.id, message: "Continue." })).rejects.toThrow(/predates/u);
+    await expect(send.execute("continue", { id: request.id, message: "Continue." })).rejects.toThrow(/grant is unavailable/u);
     expect(instances.begin).not.toHaveBeenCalled();
     expect(options.run).not.toHaveBeenCalled();
   });

@@ -49,7 +49,9 @@ export function useSettingsCatalog(agent: AgentSummary | null, editor: AgentSett
     ...Object.entries(agent?.modelOptions ?? {}).flatMap(([ref, model]) => model.label ? [[canonicalRef(ref), model.label] as const] : []),
     ...Object.values(catalog).flatMap(({ models }) => models.map((model) => [canonicalRef(catalogModelReference(model)), model.name] as const)),
   ]), [agent?.modelOptions, catalog]);
-  return { options, providers, labels, providerLabels: new Map((agent?.providers ?? []).map(({ id, label }) => [id, label])), status: evidence?.catalog === "stale" ? "stale" as const
+  // Models the catalog marks without reasoning: a subagent profile may name no effort for them.
+  const nonReasoning = useMemo(() => new Set(Object.values(catalog).flatMap(({ models }) => models.filter((model) => model.reasoning === false).map((model) => canonicalRef(catalogModelReference(model))))), [catalog]);
+  return { options, providers, labels, nonReasoning, providerLabels: new Map((agent?.providers ?? []).map(({ id, label }) => [id, label])), status: evidence?.catalog === "stale" ? "stale" as const
     : evidence?.eligibleProviders.some((id) => catalog[id]?.status !== "loaded" && catalog[id]?.status !== "error") ? "loading" as const : "current" as const };
 }
 export type SettingsCatalog = ReturnType<typeof useSettingsCatalog>;

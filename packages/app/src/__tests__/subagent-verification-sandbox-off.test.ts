@@ -1,3 +1,4 @@
+import { arm, nativeSpec, resume } from "./fixtures/native-child.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -9,7 +10,11 @@ import type { ProcessJobsServiceHandle } from "../process-jobs/process-jobs-serv
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
-const spec = { id: "helper", name: "helper", systemPrompt: "Review", definition: { name: "helper", description: "Review", systemPrompt: "Review" } };
+const spec = nativeSpec("helper", "helper");
+async function seed(f: Awaited<ReturnType<typeof fixture>>) {
+  const row = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  return f.handle.finish(row.id, { status: "ok" }, await arm(f.handle, row));
+}
 
 async function fixture(options: { engine?: "absent" | "unavailable"; service?: boolean; privateRoots?: readonly string[] } = {}) {
   const root = await mkdtemp(resolve(process.cwd(), "node_modules/.verification-sandbox-off-")); roots.push(root);
@@ -38,9 +43,9 @@ async function fixture(options: { engine?: "absent" | "unavailable"; service?: b
     ownerForReservation: (jobId) => ({ jobId, storeRoot: root }) });
   const handle = await registry.open("conversation");
   const file = resolve(subagentConversationRoot(root, "conversation"), "instances.json");
-  const disk = async () => JSON.parse(await readFile(file, "utf8"));
+  const disk = async () => JSON.parse(await readFile(file, "utf8")).records;
   const rewrite = async (mutate: (records: any[]) => void) => {
-    const records = await disk(); mutate(records); await writeFile(file, JSON.stringify(records));
+    const records = await disk(); mutate(records); await writeFile(file, JSON.stringify({ version: 2, records }));
   };
   return { root, parent, workdir, access, runProbe, ports, service, retireSession, registry, handle, file, disk, rewrite,
     noteVerification: (target: unknown) => { verification = target; } };
@@ -48,7 +53,7 @@ async function fixture(options: { engine?: "absent" | "unavailable"; service?: b
 
 it.each(["absent", "unavailable"] as const)("closes a verification-bearing instance with no usable sandbox engine (%s)", async (engine) => {
   const f = await fixture({ engine });
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  const created = await seed(f);
   await expect(f.handle.close(created.id, f.access)).resolves.toMatchObject({ status: "closed" });
   expect(f.retireSession).toHaveBeenCalled();
   expect(f.runProbe).not.toHaveBeenCalled();
@@ -56,7 +61,7 @@ it.each(["absent", "unavailable"] as const)("closes a verification-bearing insta
 
 it.each(["absent", "unavailable"] as const)("continues a verification-bearing instance with an ack and no usable sandbox engine (%s)", async (engine) => {
   const f = await fixture({ engine });
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  const created = await seed(f);
   const turnToken = randomUUID();
   await f.rewrite((records) => {
     records[0].recovery = { turnToken, sequence: 1, reason: "timeout", continuity: "retained" };
@@ -65,14 +70,14 @@ it.each(["absent", "unavailable"] as const)("continues a verification-bearing in
   expect(inspection.ack).toBeTypeOf("string");
   const token = randomUUID();
   await expect(f.handle.reserve(created.id, token,
-    { ack: inspection.ack!, message: "Verified independently; continue.", background: true }, f.access))
+    { ack: inspection.ack!, message: "Verified independently; continue.", background: true }, f.access, resume(created)))
     .resolves.toMatchObject({ status: "queued", activeTurn: { token } });
   expect(f.runProbe).not.toHaveBeenCalled();
 });
 
 it("inspects honestly when observation is unavailable: no verification contract, no disclosed facts", async () => {
   const f = await fixture({ service: true });
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  const created = await seed(f);
   const turnToken = randomUUID(); const jobId = randomUUID();
   const target = (await f.disk())[0].verificationTarget;
   f.noteVerification(target);
@@ -91,7 +96,7 @@ it("inspects honestly when observation is unavailable: no verification contract,
 
 it("reports a certified timeout resumable despite an observation gap, without bypassing policy", async () => {
   const f = await fixture({ service: true });
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  const created = await seed(f);
   const turnToken = randomUUID(); const jobId = randomUUID();
   f.noteVerification((await f.disk())[0].verificationTarget);
   await f.rewrite((records) => {
@@ -104,15 +109,15 @@ it("reports a certified timeout resumable despite an observation gap, without by
     ...createSubagentRecoveryAccess({ service: f.service, privateRoots: async () => [f.workdir], hostAccess: () => f.access }) }).open("conversation");
   await expect(denied.begin(created.id, undefined, undefined, f.access)).rejects.toMatchObject({ code: "subagent_recovery_policy_denied" });
   expect((await f.handle.get(created.id))?.recovery).toMatchObject({ certifiedTimeout: true });
-  const resumed = await f.handle.begin(created.id, undefined, undefined, f.access);
+  const resumed = await f.handle.begin(created.id, undefined, undefined, f.access, resume(created));
   expect(resumed.recovery).toBeUndefined();
-  await f.handle.finish(created.id, { status: "ok" });
+  await f.handle.finish(created.id, { status: "ok" }, await arm(f.handle, resumed));
   expect(f.runProbe).not.toHaveBeenCalled();
 });
 
 it("withholds verification observations without a working sandbox, and still denies a denied target", async () => {
   const f = await fixture({ engine: "unavailable" });
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  const created = await seed(f);
   const target = (await f.disk())[0].verificationTarget;
   const subject = { conversationId: "conversation", instanceId: created.id, verification: target };
   await expect(f.ports.observeRecovery(subject, f.access)).resolves.toEqual({ status: "observation_unavailable" });
@@ -123,7 +128,7 @@ it("withholds verification observations without a working sandbox, and still den
 
 it("still denies ack continuation for a policy-denied verification target", async () => {
   const f = await fixture();
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  const created = await seed(f);
   const turnToken = randomUUID();
   await f.rewrite((records) => {
     records[0].recovery = { turnToken, sequence: 1, reason: "timeout", continuity: "retained" };
@@ -135,25 +140,25 @@ it("still denies ack continuation for a policy-denied verification target", asyn
     ownerForReservation: (jobId) => ({ jobId, storeRoot: f.root }) });
   const deniedHandle = await denied.open("conversation");
   await expect(deniedHandle.reserve(created.id, randomUUID(),
-    { ack: inspection.ack!, message: "next", background: true }, f.access))
+    { ack: inspection.ack!, message: "next", background: true }, f.access, resume(created)))
     .rejects.toMatchObject({ code: "subagent_recovery_policy_denied" });
 });
 
 it("still refuses to close a busy verification-bearing instance", async () => {
   const f = await fixture();
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
-  await f.handle.begin(created.id);
+  const created = await seed(f);
+  const resumed = await f.handle.begin(created.id, undefined, undefined, f.access, resume(created));
   await expect(f.handle.close(created.id, f.access)).rejects.toThrow(/busy/u);
-  await f.handle.finish(created.id, { status: "ok" });
+  await f.handle.finish(created.id, { status: "ok" }, await arm(f.handle, resumed));
   await expect(f.handle.close(created.id, f.access)).resolves.toMatchObject({ status: "closed" });
 });
 
 it("lets a successful managed turn self-close a verification-bearing instance without a sandbox", async () => {
   const f = await fixture();
-  const created = await f.handle.create({ ...spec, verification: { workdir: f.workdir } }, f.access);
+  const created = await seed(f);
   const token = randomUUID();
-  await f.handle.reserve(created.id, token);
-  await f.handle.begin(created.id, token);
+  await f.handle.reserve(created.id, token, undefined, f.access, resume(created));
+  await arm(f.handle, await f.handle.begin(created.id, token, undefined, f.access, resume(created)));
   await f.handle.publishOwned("confirm", { identity: { storeRoot: f.root, jobId: token, conversationId: "conversation",
     instanceId: created.id, instanceIncarnation: created.incarnation!, turnToken: token },
     sequence: 1, disposition: { status: "ok", continuity: "retained", closeAfterSuccess: true },

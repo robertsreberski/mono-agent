@@ -196,7 +196,7 @@ async function readSettingsVersion(configPath: string): Promise<string> {
 }
 
 it("refuses subagent delegation when denied or when no subagents block is configured", async () => {
-  const denied = await fixture({ subagents: { definitions: [SUBAGENT_PROFILE] }, tools: { allowedTools: ["Read"], disallowedTools: ["Agent"] } });
+  const denied = await fixture({ subagents: { definitions: { version: 2, profiles: [SUBAGENT_PROFILE] } }, tools: { allowedTools: ["Read"], disallowedTools: ["Agent"] } });
   expect((await denied.service.read()).actions.find((action) => action.id === "subagents-enable")).toMatchObject({ available: false, reason: "subagents-denied" });
   await expect(denied.service.preview({ action: "subagents-enable", process: denied.process })).rejects.toMatchObject({ code: "capability_action_unavailable" });
   const f = await fixture({ tools: { allowedTools: ["Read"], disallowedTools: ["Bash"] } });

@@ -1,4 +1,5 @@
-import { antigravityToolPreview } from "@mono-agent/turn/host";
+import { SUBAGENT_CAPABILITIES } from "@mono-agent/contracts";
+import { operatorToolPreview } from "@mono-agent/turn/host";
 import { publishManagedJob } from "./managed-publication.js";
 import { deliverProcessJobWake, MAX_WAKE_ATTEMPTS, type WakeAttempt, type WakeDecision } from "./wake-delivery.js";
 import { ProcessJobServiceError } from "./errors.js";
@@ -454,29 +455,31 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
 
   // Never write these into a job, its artifacts, or a wake projection. This
   // small cache is for the owning web card and same-process reconciliation.
-  private readonly webTools = new Map<string, { conversationId: string; runId: string;
-    calls: Map<string, NonNullable<ReturnType<typeof antigravityToolPreview>>> }>();
+  private readonly webTools = new Map<string, { conversationId: string; runId: string; inputs: Map<string, string> }>();
 
   private rememberToolPreview(jobId: string, event: SubagentProgressEvent): void {
     if (event.type !== "tool_completed" || event.failed) return;
-    const preview = antigravityToolPreview(event);
+    const input = operatorToolPreview(event)?.argsSummary;
     const origin = this.recordSnapshot.get(jobId)?.origin;
-    if (!preview || origin?.channel !== "web") return;
+    if (!input || origin?.channel !== "web") return;
     let entry = this.webTools.get(jobId);
     if (!entry) {
       if (this.webTools.size >= 32) this.webTools.delete(this.webTools.keys().next().value!);
-      entry = { conversationId: origin.conversationId, runId: origin.runId, calls: new Map() };
+      entry = { conversationId: origin.conversationId, runId: origin.runId, inputs: new Map() };
       this.webTools.set(jobId, entry);
     }
-    if (entry.calls.size >= 50) entry.calls.delete(entry.calls.keys().next().value!);
-    entry.calls.set(event.id, preview);
+    if (entry.inputs.size >= 50) entry.inputs.delete(entry.inputs.keys().next().value!);
+    entry.inputs.set(event.id, input);
   }
 
   private withToolPreviews(job: ProcessJobProjection): ProcessJobProjection {
-    if (job.kind !== "internal" || job.origin.channel !== "web" || job.subagentProgress?.runner !== "antigravity-cli") return job;
+    if (job.kind !== "internal" || job.origin.channel !== "web" || !job.subagentProgress || !SUBAGENT_CAPABILITIES[job.subagentProgress.runner ?? "native"].operatorPreviews) return job;
     const entry = this.webTools.get(job.jobId);
     if (!entry || entry.conversationId !== job.origin.conversationId || entry.runId !== job.origin.runId) return job;
-    const recent = job.subagentProgress.recent.map((call) => call.status === "complete" ? { ...call, ...entry.calls.get(call.id) } : call);
+    const recent = job.subagentProgress.recent.map((call) => {
+      const argsSummary = entry.inputs.get(call.id);
+      return call.status === "complete" && argsSummary ? { ...call, argsSummary } : call;
+    });
     return { ...job, subagentProgress: { ...job.subagentProgress, recent } };
   }
 
@@ -597,6 +600,9 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       if (expired()) return rejected("expired");
       if (!this.storageOperational || this.stopping || isTerminalProcessJobState(record.state)
         || record.cancelRequested || record.subagentOwnership.revoked) return rejected("inactive");
+      if (!SUBAGENT_CAPABILITIES[record.subagentProgress?.runner ?? "native"].steering) {
+        return { jobId, offerId, delivery: "unsupported", reason: "unsupported" };
+      }
       const mailbox = this.subagentLiveInput.get(jobId);
       // A queued turn can be retried; a started turn with no mailbox cannot.
       if (mailbox === undefined) return rejected(record.startedAt ? "inactive" : "not_started");
@@ -1015,7 +1021,10 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       if (!isTerminalProcessJobState(record.state) || hasUnresolvedSubagentOwnership(record) || owner.publication.state !== "confirmed") return { state: "held" };
       // Positive job/disposition proof can certify the registry while its durable
       // acknowledgement still pins retention/capacity. It is not absence evidence.
-      return { state: record.rejectedAdmission ? "not_admitted" : "released", identity, sequence: owner.publication.sequence, receiptPending: hasPendingSubagentReleaseReceipt(record), receiptRecorded: owner.publication.receiptRecorded === owner.publication.sequence, continuity: owner.disposition?.continuity ?? "unknown",
+      return { state: record.rejectedAdmission ? "not_admitted" : "released", identity, sequence: owner.publication.sequence,
+        ...(!record.rejectedAdmission && !["delivered", "suppressed"].includes(record.wake.state) ? { wakePending: true } : {}),
+        receiptPending: hasPendingSubagentReleaseReceipt(record), receiptRecorded: owner.publication.receiptRecorded === owner.publication.sequence,
+        continuity: owner.disposition?.continuity ?? "unknown",
         ...(this.neverStarted(record) ? { neverStarted: true as const } : {}),
         ...(owner.usage ? { usage: structuredClone(owner.usage) } : {}),
         ...(owner.disposition?.resumeAfterStop ? { resumeAfterStop: true as const } : {}),
@@ -1061,7 +1070,8 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     mailbox.close("closed");
   }
 
-  private managedExecution(jobId: string, deadlineAt: number): ManagedSubagentExecution {
+  private managedExecution(record: DurableProcessJobRecord, deadlineAt: number): ManagedSubagentExecution {
+    const { jobId } = record;
     const commands = createSubagentOwnedCommands({ deadlineAt, maxOutputBytes: this.settings.maxOutputBytes, now: () => this.now().getTime(),
       readIncarnation: this.readIncarnation,
       mutate: async (operation) => await this.withManagedLock(async () => await this.storeMutate("subagent.command", (records) => {
@@ -1076,9 +1086,11 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     this.managedCommands.set(jobId, commands);
     // Keyed on the job id, which is the managed detached turn's token, so an
     // offer aimed at a superseded turn cannot land in this one.
-    const liveInput = createLiveInputMailbox(jobId);
-    this.subagentLiveInput.set(jobId, liveInput);
-    return { ownedForegroundProcesses: commands.processes, liveInput,
+    const supportsSteering = SUBAGENT_CAPABILITIES[record.subagentProgress?.runner ?? "native"].steering;
+    const liveInput = supportsSteering ? createLiveInputMailbox(jobId) : undefined;
+    if (liveInput) this.subagentLiveInput.set(jobId, liveInput);
+    return { ownedForegroundProcesses: commands.processes, ...(liveInput ? { liveInput } : {}),
+      withRegistry: (operation) => this.withManagedRegistry(() => operation()),
       started: async () => {
         this.managedExecutionFlights.add(jobId); this.activityChanged();
         try {
@@ -1468,8 +1480,8 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
         if (initial && launch) {
           const { route } = launch;
           initial.report({ type: "started", profile: launch.profile,
-            ...(route.source === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
-          initial.report({ type: "route", requested: { model: route.target, ...(route.effort ? { effort: route.effort } : {}) } });
+            ...(route.harness === "antigravity-cli" ? { runner: "antigravity-cli" } : {}) });
+          initial.report({ type: "route", requested: { model: route.harness === "native" ? route.model.reference : route.model, ...(route.effort ? { effort: route.effort } : {}) } });
         }
         const record: DurableProcessJobRecord = {
           schemaVersion: 1,
@@ -1540,7 +1552,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           throw error;
         }
         if (notAdmitted) { rejectedManagedJob = jobId; throw notAdmitted; }
-        if (launch) this.cacheRoleTurn(this.managedIdentity(record), { alias: launch.route.alias, source: launch.route.source, fresh: launch.fresh });
+        if (launch) this.cacheRoleTurn(this.managedIdentity(record), { alias: launch.route.alias ?? "parent", source: launch.route.harness, fresh: launch.fresh });
         this.pending.set(jobId, pending);
         this.activityChanged();
         handedOff = true;
@@ -1687,7 +1699,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       };
       const handle = launchInternalProcessJob(executionRequest, current.maxRuntimeMs, current.maxOutputBytes, undefined,
         (chunk) => outputTail.writeStdout(chunk), (event) => this.reportSubagentProgress(jobId, event), Date.parse(startedAt) + current.maxRuntimeMs,
-        pending.request.managed ? this.managedExecution(jobId, Date.parse(startedAt) + current.maxRuntimeMs) : undefined);
+        pending.request.managed ? this.managedExecution(current, Date.parse(startedAt) + current.maxRuntimeMs) : undefined);
       this.active.set(jobId, { ...pending, handle, outputTail, ...(progress ? { progress } : {}) });
       this.activityChanged();
       const settlement = handle.completion

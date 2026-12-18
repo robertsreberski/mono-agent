@@ -115,3 +115,8 @@ export type { DiscoveredProvider } from "./providers/contracts.js";
 export type { OwnedForegroundProcessRequest, OwnedForegroundProcesses } from "./owned-foreground-processes.js";
 
 export type { RuntimeDurableCompactionCheckpoint } from "#turn/contracts/session";
+
+export type {
+  RuntimeSubagentOutcome, RuntimeSubagentProgressEvent, RuntimeSubagentExecution,
+  RuntimeSubagentDefinition, RuntimeSubagentRunRequest, RuntimeSubagentRunResult, RuntimeSubagentRun, RuntimeSubagentsOptions, RuntimeChildAccess,
+} from "#turn/contracts/runtime";

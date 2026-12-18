@@ -753,7 +753,7 @@ paths, does not mutate the live controller, and never creates a missing store.
 
 ### Detached persistent children
 
-Antigravity CLI turns (including a CLI selection in an `@choices` role, see
+Antigravity CLI turns (including a CLI selection in a mixed profile, see
 [Antigravity CLI profiles](../runtime/tools-and-guards.md#antigravity-cli-profiles))
 use this same lane: the job owns the `agy` process group, so stop and restart
 reap it, its progress shows bounded operation kinds, and its job
@@ -833,7 +833,7 @@ the detached job deadline, including for commands started later in the turn.
 Raising the command ceiling does not extend
 `subagents.timeoutMs`, profile timeouts, or `processJobs.maxRuntimeMs`.
 Native child turns default to a four-hour budget, including continuations.
-`definitions[].timeoutMs` overrides `subagents.timeoutMs`; both accept
+`subagents.definitions.profiles[].timeoutMs` overrides `subagents.timeoutMs`; both accept
 1,000–14,400,000 ms. Without an explicit `processJobs.maxRuntimeMs`, the job
 budget defaults to the requested turn budget plus 15 seconds for settlement.
 The detached child timer uses the smaller of the configured turn budget and the

@@ -136,6 +136,7 @@ function assertNoConfigMigrations(config: object, authoredJson: boolean): void {
   }
   migrations.push(...renamed);
   if (authoredJson) migrations.push(...retiredWebSelections(config));
+  if (authoredJson || ownConfigPathValue(config, "subagents.definitions").present) migrations.push(...retiredSubagentFields(config));
   const first = migrations[0];
   if (first === undefined) return;
   throw new MonoAgentConfigError("invalid_json", migrations.map(({ message }) => message).join(" "), {
@@ -166,10 +167,10 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
 } {
   const history: MigrationDiagnostic[] = [];
   const renamed: MigrationDiagnostic[] = [];
-  const check = (container: unknown, path: string, policy?: "root" | "inline" | "definition"): void => {
+  const check = (container: unknown, path: string, policy?: "root" | "inline" | "definition" | "shared"): void => {
     const block = jsonContainer(container);
     if (block === undefined) return;
-    for (const field of ["allowedTools", "disallowedTools"] as const) {
+    for (const field of policy === "shared" ? ["denyTools"] : ["allowedTools", "disallowedTools"]) {
       const value = block[field];
       const csv = authoredJson && policy === "root" && typeof value === "string";
       const list = csv ? readCsv(value) : value;
@@ -181,7 +182,7 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
         const message = retiredHistoryToolMessage(name, entryPath);
         if (message !== undefined) history.push({ path: entryPath, message });
         // Root renames remain advisory in app. Only the subagent parser refused them.
-        if (policy !== "definition" && !(policy === "inline" && field === "allowedTools")) return;
+        if (policy !== "definition" && policy !== "shared" && !(policy === "inline" && field === "allowedTools")) return;
         const replacement = renamedToolName(name);
         if (replacement === undefined) return;
         renamed.push({
@@ -198,6 +199,13 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
   const subagents = jsonContainer(root.subagents);
   if (subagents !== undefined) {
     check(subagents, "subagents");
+    check(subagents, "subagents", "shared");
+    if (!authoredJson && Array.isArray(subagents.profiles)) {
+      subagents.profiles.forEach((profile, index) => {
+        const grant = jsonContainer(jsonContainer(profile)?.grant);
+        check(grant?.native, `subagents.profiles[${index}].grant.native`, "definition");
+      });
+    }
     check(subagents.inline, "subagents.inline", "inline");
     const definitions = subagents.definitions;
     if (Array.isArray(definitions)) {
@@ -208,7 +216,11 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
       if (container !== undefined) {
         check(container.defaults, "subagents.definitions.defaults", "definition");
         if (Array.isArray(container.profiles)) {
-          container.profiles.forEach((definition, index) => check(definition, `subagents.definitions.profiles[${index}]`, "definition"));
+          container.profiles.forEach((definition, index) => {
+            const path = `subagents.definitions.profiles[${index}]`;
+            check(definition, path, "definition");
+            check(jsonContainer(definition)?.native, `${path}.native`, "definition");
+          });
         }
       }
     }
@@ -258,4 +270,74 @@ function selectionEntries(value: unknown): readonly unknown[] {
 
 function hasScalarSetting(value: unknown): boolean {
   return typeof value === "string" ? value.trim().length > 0 : typeof value === "number" || typeof value === "boolean";
+}
+
+const retiredProfileKeys = [
+  "model", "modelChoices", "defaultModel", "shareWithAntigravity", "antigravityModel", "antigravityMode", "antigravityChoices",
+  "antigravityDefault", "antigravityRates", "allowedTools", "disallowedTools", "mcpServers", "maxTurns",
+];
+const retiredSelectors = new Set(["@choices", "@all", "@antigravity-cli", "@agent-default"]);
+
+/** Detect the old grammar before any other parsing. Report only fixed paths, never prompts, model IDs or tool values. */
+function retiredSubagentFields(config: object): MigrationDiagnostic[] {
+  const subagents = jsonContainer(ownConfigPathValue(config, "subagents").value);
+  if (!subagents) return [];
+  const manual: MigrationDiagnostic[] = [];
+  const retired = new Set<string>();
+  const refuse = (path: string, reason: string) => {
+    manual.push({ path, message: `${path} cannot be converted by \`mono-agent config migrate\`: ${reason}.` });
+  };
+  const mark = (path: string, key: string, value: unknown) => {
+    if (value === "@agent-default") {
+      refuse(path, "choose an approved model as the default, or remove the default to follow the parent's current model");
+    } else if (key === "antigravityMode" && (value === "default" || value === "plan")) {
+      refuse(path, "choose a supported permission mode before migrating");
+    } else if (key === "antigravityRates") {
+      refuse(path, "remove the unsupported manual rates; usage is priced automatically when known");
+    } else {
+      retired.add(path);
+    }
+  };
+  const envelope = jsonContainer(subagents.definitions);
+  if (!envelope) retired.add("subagents.definitions");
+  else {
+    if (envelope.version === undefined || envelope.version === 1) retired.add("subagents.definitions.version");
+    else if (envelope.version !== 2) refuse("subagents.definitions.version", "use a reader compatible with this version or supply version 2");
+    if (Object.hasOwn(envelope, "defaults")) retired.add("subagents.definitions.defaults");
+  }
+  if (Array.isArray(subagents.models)) subagents.models.forEach((value: unknown, index) => {
+    const path = `subagents.models[${index}]`;
+    if (typeof value === "string") retired.add(path);
+    const row = jsonContainer(value);
+    if (!row) return;
+    if (envelope?.version === undefined && (row.name === "parent" || row.name === "agent" || row.name === "all")) {
+      refuse(`${path}.name`, `rename the reserved alias \`${row.name}\` and its references in v1 before migrating`);
+    }
+    if (!Object.hasOwn(row, "name")) retired.add(`${path}.name`);
+    if (!Object.hasOwn(row, "harness")) retired.add(`${path}.harness`);
+    if (Object.hasOwn(row, "default")) refuse(`${path}.default`, "remove the inventory default and choose a default per profile");
+    for (const key of ["antigravityModel", "antigravityEfforts", "antigravityRates"]) {
+      if (Object.hasOwn(row, key)) mark(`${path}.${key}`, key, row[key]);
+    }
+    if (typeof row.model === "string" && retiredSelectors.has(row.model)) mark(`${path}.model`, "model", row.model);
+  });
+  const profiles = envelope ? envelope.profiles : subagents.definitions;
+  if (Array.isArray(profiles)) profiles.forEach((value: unknown, index) => {
+    const path = `subagents.definitions${envelope ? ".profiles" : ""}[${index}]`;
+    const row = jsonContainer(value);
+    if (!row) return;
+    for (const key of retiredProfileKeys) {
+      if (Object.hasOwn(row, key)) mark(`${path}.${key}`, key, row[key]);
+    }
+    for (const key of ["default", "models"]) {
+      const selector = row[key];
+      if (typeof selector === "string" && retiredSelectors.has(selector)) mark(`${path}.${key}`, key, selector);
+      if (Array.isArray(selector)) selector.forEach((name, i) => {
+        if (typeof name === "string" && retiredSelectors.has(name)) mark(`${path}.${key}[${i}]`, key, name);
+      });
+    }
+  });
+  // Do not suggest the command alone can repair an unsupported grant.
+  const guidance = manual.length || envelope?.version !== undefined ? "Resolve the manual repairs first." : "Run `mono-agent config migrate`.";
+  return [...manual, ...Array.from(retired, (path) => ({ path, message: `${path} uses the retired subagent format. ${guidance}` }))];
 }

@@ -789,6 +789,19 @@ are normal there. If an agent reports web coordination as unavailable, run
 `mono-agent web-control reset` from the upgraded CLI once no web request is
 active; it clears leases and cooldowns.
 
+### Upgrading subagents
+
+Run `mono-agent config migrate --config <absolute-path> --dry-run` with the
+target CLI. Drain jobs, confirm wakes, stop the incumbent and back up state
+before migrating with `--yes`. Validate before starting. Never point the old
+updater at migrated JSON. See [the full handoff](../../docs/config/index.md#upgrading-subagents).
+
+The first v2 open archives the private v1 registry and fences its native and
+CLI sessions. The job owner still publishes its result and wakes its parent.
+Cleanup requires confirmed release, acknowledgement and a free turn lease.
+Unknown ownership or a missing wake keeps a fence; preserve the job store
+and use Doctor to investigate. No old continuation can run.
+
 ### Detached subagent steering: rollback on any platform
 
 Older binaries cannot read process-job records with detached steer evidence in

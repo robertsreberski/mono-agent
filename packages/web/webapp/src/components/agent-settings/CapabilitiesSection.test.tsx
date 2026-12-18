@@ -353,7 +353,7 @@ it("names an empty fallback list in the drift notice instead of leaving it blank
   const empty = { state: "value", value: [] } as const;
   const current = { ...snapshot, fields: snapshot.fields.map((field) => field.id === "runtime.fallbacks" ? { ...field, saved: empty } : field) };
   const editor = { flight: undefined, canSubmit: true, count: 1, drift: true, reconcilePossible: true, current, changes: { "runtime.fallbacks": empty } } as unknown as AgentSettingsEditor;
-  const catalog: SettingsCatalog = { options: [], providers: [], status: "current", labels: new Map(), providerLabels: new Map() };
+  const catalog: SettingsCatalog = { options: [], providers: [], status: "current", labels: new Map(), nonReasoning: new Set(), providerLabels: new Map() };
   render(<AgentSettingsNotices editor={editor} catalog={catalog} />);
   expect(screen.getByText(/^Fallbacks: File/)).toHaveTextContent("Fallbacks: File No fallbacks · Your edit No fallbacks");
 });

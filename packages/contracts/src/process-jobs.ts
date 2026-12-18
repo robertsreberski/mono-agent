@@ -1,4 +1,4 @@
-import { isDelegationTool, isSubagentRoleTurn, operatorDelegationText, type SubagentRoleTurn } from "./subagent-presentation.js";
+import { isDelegationTool, isSubagentRoleTurn, operatorDelegationText, type SubagentRoleTurn, type SubagentStep } from "./subagent-presentation.js";
 import { AGENT_LIVE_INPUT_MAX_MESSAGES } from "./request.js";
 
 /** Durable lifecycle states shared by process-job hosts and operator clients. */
@@ -163,17 +163,7 @@ export interface ProcessJobSubagentProgress {
   readonly usage?: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number;
     /** Reported reasoning tokens, already included in `output`; informational, never added to totals. */
     readonly reasoning?: number };
-  readonly recent: readonly {
-    readonly id: string;
-    readonly toolName: string;
-    readonly argsSummary?: string;
-    /** Web operator projection only, never persisted in a v1 process job. */
-    readonly resultPreview?: string;
-    /** Redacted explicit command directory; older progress records omit it. */
-    readonly workdir?: string;
-    readonly status: "running" | "complete" | "failed";
-    readonly executionMs?: number;
-  }[];
+  readonly recent: readonly SubagentStep[];
   readonly answerHead?: string;
   readonly answerTruncated?: boolean;
 }

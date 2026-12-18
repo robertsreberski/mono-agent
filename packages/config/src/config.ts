@@ -58,7 +58,7 @@ import {
   replyFileByteLimit,
 } from "./parse/artifacts.js";
 
-import { assertAntigravityPolicy, readSubagentsConfig } from "./parse/subagents.js";
+import { readSubagentsConfig } from "./parse/subagents.js";
 
 import {
   readComputerUseConfig,
@@ -77,6 +77,7 @@ import { readSandboxConfig } from "./parse/sandbox.js";
 
 import { readMemoryConfig } from "./parse/memory.js";
 
+import { convertSubagents, type SubagentMigration } from "./migration/subagents.js";
 import { readTraceabilityConfig } from "./parse/traceability.js";
 
 interface ResolveJsonMonoAgentConfigInput {
@@ -167,7 +168,16 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
   const effort = readEffort(jsonString(runtimeJson?.effort, "runtime.effort"));
   const concurrency = readConcurrencyConfig(json.concurrency);
   const peers = readPeerConfig(json.peers);
-  const subagents = readSubagentsConfig(json.subagents, cwd, model);
+  const providers: NonNullable<MonoAgentConfig["providers"]> = {
+    piAuthPath,
+    ...(providerEnvelope.entries.length === 0 ? {} : { entries: providerEnvelope.entries }),
+    ...(localProviders.length === 0 ? {} : { local: localProviders }),
+    ...(piNative === undefined ? {} : { piNative }),
+  };
+  const configuredProviders = resolveConfiguredProviders({ providers });
+  const context1MModels = collectContext1MDeclarations(json, configuredProviders);
+  const agentDenies = jsonStringArray(toolsJson?.disallowedTools, "tools.disallowedTools");
+  const subagents = readSubagentsConfig(json.subagents, { cwd, contexts: context1MModels, agentDenies, localProviders });
   const subagentRoutes = subagentProviderRoutes(subagents);
   const runtime: MonoAgentConfig["runtime"] = {
     model,
@@ -269,7 +279,7 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
       toolsJson?.allowedTools === undefined
         ? [ALLOW_ALL_TOOLS]
         : jsonStringArray(toolsJson.allowedTools, "tools.allowedTools"),
-    disallowedTools: jsonStringArray(toolsJson?.disallowedTools, "tools.disallowedTools"),
+    disallowedTools: agentDenies,
     ...(fileToolReadableRoots.length === 0 && fileToolWritableRoots.length === 0
       ? {}
       : {
@@ -304,20 +314,11 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
       },
     },
   };
-  assertAntigravityPolicy(subagents, tools.disallowedTools);
 
-  const providers: NonNullable<MonoAgentConfig["providers"]> = {
-    piAuthPath,
-    ...(providerEnvelope.entries.length === 0 ? {} : { entries: providerEnvelope.entries }),
-    ...(localProviders.length === 0 ? {} : { local: localProviders }),
-    ...(piNative === undefined ? {} : { piNative }),
-  };
   // Model switching stays an explicit opt-in tied to an operator-chosen root;
   // the continuous-mode default store does not satisfy it.
   if (session.modelSwitch?.enabled && (!session.root || session.implicitRoot === true)) throw new MonoAgentConfigError(
     "invalid_json", "Model switching requires runtime.session.root.", { path: "runtime.session.root" });
-  const configuredProviders = resolveConfiguredProviders({ providers });
-  const context1MModels = collectContext1MDeclarations(input.json ?? {}, configuredProviders);
   assertConfiguredProviderCoverage(model, fallbacks, configuredProviders, subagentRoutes);
 
   const config: MonoAgentConfig = {
@@ -343,4 +344,11 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
     return { ...config, memory };
   }
   return config;
+}
+
+/** Validate both converted candidates and no-op documents through the ordinary resolver. */
+export function migrateSubagents(json: SubagentMigration["json"], cwd: string): SubagentMigration {
+  const candidate = convertSubagents(json);
+  const resolved = resolveJsonMonoAgentConfig({ json: candidate.json, cwd });
+  return { ...candidate, profiles: resolved.subagents?.profiles.length ?? 0 };
 }

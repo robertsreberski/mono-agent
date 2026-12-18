@@ -57,7 +57,7 @@ export function backgroundWorkFragment(choices: BackgroundWorkChoices): Record<s
   return {
     ...(jobs ? { processJobs: { enabled: true, ...(choices.unsafeWithoutSrt ? { unsafeAllowUnprotectedState: true } : {}) } } : {}),
     ...(choices.unsafeWithoutSrt ? { sandbox: { mode: "off" } } : {}),
-    ...(choices.subagents === "off" ? {} : { subagents: { enabled: true, instances: { enabled: choices.subagents === "persistent" } } }),
+    ...(choices.subagents === "off" ? {} : { subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { enabled: choices.subagents === "persistent" } } }),
   };
 }
 

@@ -1,6 +1,5 @@
 import { AddProvider, providerPreset } from "./AddProvider";
 import { INLINE_SUBAGENT_UNGRANTABLE } from "../../../../../contracts/src/subagent-tools.js";
-import { SUBAGENT_AGENT_DEFAULT, subagentChoiceLabel } from "@mono-agent/contracts/subagent-presentation";
 import { Fragment, useId, useState, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { SETTINGS_V2_FIELDS, SETTINGS_V2_EFFECTS, SETTINGS_V2_EFFECT_TEXT, SETTINGS_V2_MAX_ROWS, SETTINGS_V2_PROMPT_BYTES, isSettingsV2Listener, parseSettingsV2Edit, settingsV2Rows, settingsV2WebBackendLabel,
   type SettingsV2Capability, type SettingsV2Change, type SettingsV2Effect, type SettingsV2Field, type SettingsV2Issue, type SettingsV2Projection,
@@ -17,25 +16,21 @@ export const expandedTitles: Record<SettingsV2Capability, string> = {
   telegram: "Telegram", slack: "Slack", webhook: "Webhook", "openai-api": "OpenAI-compatible API", cron: "Scheduled jobs",
   subagents: "Subagents", "subagent-instances": "Persistent subagents", peers: "Peers", "tool-policy": "Built-in tools",
   "files-history": "Files and history", mcp: "MCP servers", "computer-use": "Desktop control", sandbox: "Sandbox",
-  "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions",
-  "profile-defaults": "Shared profile settings", "background-jobs": "Background work",
+  "web-search": "Web search", "web-fetch": "Web fetch", "provider-definitions": "Provider definitions", "background-jobs": "Background work",
 };
 export const expandedNodes: Record<SettingsV2Capability, string> = {
   telegram: "telegram", slack: "slack", webhook: "webhook", "openai-api": "openai-api", cron: "cron",
   subagents: "subagents", "subagent-instances": "persistent-subagents", peers: "peers", "tool-policy": "built-in-tools",
   "files-history": "files-history", mcp: "mcp", "computer-use": "desktop-control", sandbox: "sandbox",
-  "web-search": "web-search", "web-fetch": "web-fetch", "provider-definitions": "provider-definitions",
-  "profile-defaults": "subagents", "background-jobs": "shell-jobs",
+  "web-search": "web-search", "web-fetch": "web-fetch", "provider-definitions": "provider-definitions", "background-jobs": "shell-jobs",
 };
 export const expandedLabels: Record<SettingsV2Field, string> = {
-  "subagents.enabled": "Delegation", "subagents.definitions": "Profiles", "subagents.models": "Approved models",
+  "subagents.enabled": "Delegation", "subagents.profiles": "Profiles", "subagents.models": "Approved models",
   "subagents.maxConcurrent": "Subagents at once per reply", "subagents.maxPerTurn": "Starts per reply", "subagents.timeoutMs": "Time per run",
   "subagents.commandTimeoutMs": "Command time", "subagents.maxTurns": "Model turns per run", "subagents.providerRetryBudgetMs": "Provider retry budget",
   "subagents.inline.enabled": "Inline subagents", "subagents.inline.allowedTools": "Inline tool ceiling", "subagents.instances.enabled": "Persistent subagents",
   "subagents.instances.maxPerConversation": "Persistent per conversation", "subagents.instances.idleTtlMs": "Persistent kept while idle", "subagents.instances.maxTurns": "Turns per persistent subagent",
-  "subagents.definitions.defaults.model": "Shared model", "subagents.definitions.defaults.effort": "Shared effort",
-  "subagents.definitions.defaults.allowedTools": "Shared tools", "subagents.definitions.defaults.disallowedTools": "Shared blocked tools",
-  "subagents.definitions.defaults.mcpServers": "Shared MCP servers", "processJobs.enabled": "Background work",
+  "processJobs.enabled": "Background work",
   "processJobs.maxActivePerConversation": "Background work per conversation", "processJobs.maxConcurrent": "Background work across the agent",
   peers: "Peers", "tools.allowedTools": "Allowed tools", "tools.disallowedTools": "Always blocked",
   "tools.filesystem.readableRoots": "File tools can read", "tools.filesystem.writableRoots": "File tools can write",
@@ -110,8 +105,14 @@ const choices: Readonly<Record<string, string>> = { native: "Native sandbox", of
   sync: "While the caller waits", async: "Later",
   any: "Every message", mention: "Mentions and replies", listen: "Mentions, replies and context", inherit: "Same as the group",
   "producing-conversation": "Only to the conversation that asked", "run-output": "Only files the run produced",
-  ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible", "@all": "All approved models, now and later",
-  [SUBAGENT_AGENT_DEFAULT]: subagentChoiceLabel(SUBAGENT_AGENT_DEFAULT) };
+  ollama: "Ollama", lmstudio: "LM Studio", openai_compat: "OpenAI-compatible" };
+/** A subagent profile or approved-model cell as a person reads it in Review. */
+const subagentFact = (key: string, cell: unknown): string | undefined =>
+  key === "models" ? cell === "all" ? "All approved models, now and later" : Array.isArray(cell) && cell.length === 0 ? "None: the parent’s current model only" : undefined
+  : key === "default" && cell === "parent" ? "Parent’s current model"
+  : key === "access" && typeof cell === "string" ? ({ "read-only": "Read-only", edit: "Edit", auto: "Auto", unrestricted: "Unrestricted" } as Record<string, string>)[cell]
+  : key === "harness" ? cell === "antigravity-cli" ? "Antigravity" : cell === "native" ? "This agent" : undefined
+  : key === "visibility" && cell === "explicit" ? "Ticked lists only" : undefined;
 export const reasons: Record<SettingsV2Unavailable["code"], string> = {
   "platform-unsupported": "Background work isn’t available on Windows.",
   "path-platform-unsupported": "Path editing isn’t available on Windows. The console can’t verify path ownership on this host.",
@@ -139,7 +140,8 @@ const rowLabels: Record<string, string> = {
   allowedTools: "Allowed tools", disallowedTools: "Blocked tools", mcpServers: "MCP servers", maxTurns: "Turn limit",
   chatId: "Chat ID", topicId: "Topic number", groupMode: "In this topic, answer", command: "Command", callbackId: "Callback ID",
   actionId: "Action ID", label: "Label", channelId: "Posts to", ackText: "First reply", threadReply: "Reply in thread", prompt: "Prompt",
-  timeoutMs: "Timeout", context1M: "Context", sourceId: "Agent", modelChoices: "Models", defaultModel: "Default model", shareWithAntigravity: "Antigravity included", antigravityMode: "Antigravity mode",
+  timeoutMs: "Timeout", context1M: "Context", sourceId: "Agent", models: "Models", default: "Default model", access: "Access", harness: "Runs in", efforts: "Efforts", visibility: "Offered to",
+  "native.allowedTools": "Native allowed tools", "native.disallowedTools": "Native denied tools", "native.mcpServers": "Native MCP servers", "native.maxTurns": "Native model turns",
   id: "Job", enabled: "Scheduled", expression: "Schedule", timezone: "Time zone", conversationId: "Conversation", maxRunMs: "Longest run",
   notify: "Send the result", notifyConversationId: "Send the result to", notifyFailureCooldownHours: "Failure notices",
 };
@@ -262,18 +264,16 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
   const id = useId();
   const [opened, setOpened] = useState<string>();
   const [announcement, announce] = useState("");
-  const [promptMode, setPromptMode] = useState<Readonly<Record<string, "prompt" | "promptPath">>>({});
   const type = SETTINGS_V2_FIELDS[field.id][2];
   if (!settingsV2Rows(type)) return null;
-  const profile = field.id === "subagents.definitions";
   const peers = field.id === "peers";
   const channelRow = field.id === "telegram.topics" ? { singular: "topic", key: "topicId", note: "A topic can answer differently from its group. It never lets a chat in." }
     : field.id === "telegram.commands" ? { singular: "command", key: "command", note: "Shown in Telegram's menu in this order." }
     : field.id === "slack.shortcuts" ? { singular: "shortcut", key: "callbackId", note: "Each one starts work from Slack’s shortcut menu." }
     : field.id === "slack.homeTab.buttons" ? { singular: "button", key: "actionId", note: "Shown in this order." } : undefined;
   const flatTopic = channelRow?.key === "topicId";
-  const expandable = profile || channelRow !== undefined && !flatTopic;
-  const singular = channelRow?.singular ?? (profile ? "profile" : peers ? "peer" : "approved model");
+  const expandable = channelRow !== undefined && !flatTopic;
+  const singular = channelRow?.singular ?? (peers ? "peer" : "approved model");
   const stored = collection(field.saved);
   const originals = new Map(stored.map((row) => [row.handle, row.cells]));
   const draft = editor.expanded[field.id];
@@ -302,7 +302,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
   const List = type.ordered ? "ol" : "ul";
   const cancelled = stored.filter((row) => !rows.some(({ handle }) => row.handle === handle));
   return <section className={`cap-list${flatTopic ? " cap-topic-list" : ""}`} aria-label={expandedLabels[field.id]} aria-describedby={describe}>
-    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{channelRow?.note ?? (profile ? `Named subagents ${label} can start.` : `Shown in this order when ${label} delegates.`)}</span></header>}
+    {!peers && <header><strong>{expandedLabels[field.id]} <small>{rows.length}</small></strong><span className="settings-row-note">{channelRow?.note ?? `Shown in this order when ${label} delegates.`}</span></header>}
     <List>
       {rows.map((row, index) => {
         const key = rowKey(row, index);
@@ -310,7 +310,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
         const alias = cells.alias ?? cells.name;
         const model = typeof cells.model === "string" ? cells.model : "Same as agent";
         const channelName = channelRow && (cells.label ?? cells[channelRow.key]);
-        const name = channelRow ? (channelName == null ? `New ${singular}` : `${flatTopic ? "Topic " : channelRow.key === "command" && !String(channelName).startsWith("/") ? "/" : ""}${String(channelName)}`) : typeof alias === "string" && alias ? alias : profile ? "New profile" : peers ? "New peer" : row.handle === undefined ? "New approved model" : model;
+        const name = channelRow ? (channelName == null ? `New ${singular}` : `${flatTopic ? "Topic " : channelRow.key === "command" && !String(channelName).startsWith("/") ? "/" : ""}${String(channelName)}`) : typeof alias === "string" && alias ? alias : peers ? "New peer" : row.handle === undefined ? "New approved model" : model;
         const open = opened === key;
         const saved = row.handle !== undefined;
         const offline = peers && saved && typeof cells.sourceId === "string" && !snapshot.peers.includes(cells.sourceId);
@@ -344,7 +344,7 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
             disabled={disabled} set={(list) => handleCell(index, name, list)} />;
           else if (keyType === "model") control = <RoutePicker catalog={catalog} used={new Map()} label={rowLabels.model!} disabled={disabled}
             route={typeof item === "string" ? { model: item, ...(typeof cells.effort === "string" ? { effort: cells.effort as AgentSettingsEffort } : {}) } : undefined}
-            onModel={(model) => handleCell(index, name, model)} onEffort={profile && typeof item === "string" ? (effort) => handleCell(index, "effort", effort ?? null) : undefined} />;
+            onModel={(model) => handleCell(index, name, model)} />;
           else if (keyType === "peer") control = <Select id={controlId} disabled={disabled} value={typeof item === "string" ? item : ""}
             onChange={(event) => handleCell(index, name, event.currentTarget.value || null)}>
             <option value="" disabled>Choose an agent</option>
@@ -361,18 +361,14 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
               if (next !== undefined || (!event.currentTarget.value && !event.currentTarget.validity.badInput)) handleCell(index, name, next ?? null);
             }} />;
           return <div className="cap-v2-cell" key={name} data-cell={name}><label htmlFor={immutable || keyType === "model" ? undefined : controlId}>{flatTopic && name === "topicId" ? "Topic" : flatTopic && name === "groupMode" ? "Answer mode" : rowLabels[name] ?? name}</label>
-            <div className={profile ? "cap-row-control" : "cap-flat-control"}>{control}
-              {keyType === "id" && !saved && <p className="settings-row-note">Lowercase letters, digits and hyphens. It can’t be changed after the first save.</p>}
-              {profile && keyType === "model" && typeof item === "string" && <button type="button" className="settings-button is-ghost cap-drawn" disabled={disabled} onClick={() => handleCell(index, name, null)}>Use {label}’s model</button>}</div></div>;
+            <div className="cap-flat-control">{control}
+              {keyType === "id" && !saved && <p className="settings-row-note">Lowercase letters, digits and hyphens. It can’t be changed after the first save.</p>}</div></div>;
         };
-        const persistentMode = promptMode[key] ?? (cells.promptPath == null ? "prompt" : "promptPath");
-        const inline = typeof cells.prompt === "string" ? cells.prompt : "";
-        const advancedSet = ["disallowedTools", "mcpServers", "maxTurns", "timeoutMs"].filter((key) => cells[key] != null).length;
         return <li id={`${id}-${key}-row`} key={key} data-dirty={!saved || Object.keys(row.cells).length > 0 || (type.ordered && stored[index]?.handle !== row.handle) || undefined}>
           <div className="cap-item-row" data-open={open || undefined}>
             <div className="cap-item-id">{expandable ? <button id={`${id}-${key}-open`} type="button" className="settings-button is-ghost" aria-expanded={open} onClick={() => setOpened(open ? undefined : key)}><Icon name="chevron" size={12} />{name}</button> : <><small aria-hidden="true">{type.ordered ? index + 1 : ""}</small>{name}</>}</div>
             <div className="cap-item-summary">{channelRow ? flatTopic ? Object.entries(type.keys).map(([field, kind]) => cell(field, kind))
-              : channelRow.key === "command" ? cells.description as string | undefined : <>{cells.channelId == null ? "Posts where it was started" : <>Posts to <code>{String(cells.channelId)}</code></>}{cells.threadReply === true && " · replies in thread"}</> : profile ? <>{typeof cells.model === "string" ? <ModelName model={cells.model} catalog={catalog} /> : model}<small> · {typeof cells.effort === "string" ? cells.effort : "Default effort"} · {strings(cells.allowedTools).length || "Default"} tools</small></>
+              : channelRow.key === "command" ? cells.description as string | undefined : <>{cells.channelId == null ? "Posts where it was started" : <>Posts to <code>{String(cells.channelId)}</code></>}{cells.threadReply === true && " · replies in thread"}</>
               : peers ? <>{!saved && cell("alias", "id")}{cell("sourceId", "peer")}</> : <>{!saved && cell("name", "id")}{cell("model", "model")}{cell("context1M", "boolean")}</>}</div>
             <span className="cap-item-state">{!saved ? "New" : offline ? "Offline" : undefined}</span>
             <div className="cap-item-actions cap-route-actions">{type.ordered && [-1, 1].map((delta) => <button key={delta} id={`${id}-${key}-move-${delta}`} type="button" className="settings-button is-ghost cap-drawn" data-move={delta}
@@ -387,20 +383,6 @@ function Rows({ field, snapshot, editor, catalog, label, disabled, describe, top
           {offline && <p className="settings-row-note cap-item-reason">Kept as configured; {label} can’t reach it until it is back.</p>}
           {channelRow && expandable && open && <div className="cap-item-body">{Object.entries(type.keys).map(([key, kind]) => cell(key, kind))}
             {cells.threadReply === true && !cells.ackText && <p className="settings-row-note" role="status">Set First reply before choosing Reply in thread.</p>}
-          </div>}
-          {profile && open && <div className="cap-item-body">
-            {cell("name", "id")}{cell("description", "text")}
-            <div className="cap-v2-cell"><label htmlFor={`${id}-${key}-prompt-source`}>Prompt source</label><Select id={`${id}-${key}-prompt-source`} disabled={disabled}
-              value={persistentMode} onChange={(event) => setPromptMode((previous) => ({ ...previous, [key]: event.currentTarget.value as "prompt" | "promptPath" }))}>
-              <option value="prompt">Written here</option><option value="promptPath" disabled={field.promptPathUnavailable !== undefined}>From a file</option></Select></div>
-            {field.promptPathUnavailable && <p className="settings-row-note">{reasons[field.promptPathUnavailable]}</p>}
-            {persistentMode === "prompt" ? <div className="cap-v2-cell"><label htmlFor={`${id}-${key}-prompt`}>Inline prompt</label><div>
-              <textarea className="settings-textarea" id={`${id}-${key}-prompt`} rows={4} disabled={disabled} maxLength={SETTINGS_V2_PROMPT_BYTES} value={inline} placeholder={cells.prompt && typeof cells.prompt === "object" ? "Saved prompt is hidden. Enter text to replace it." : "Write the helper’s instructions"}
-                onChange={(event) => { if (bytes(event.currentTarget.value) <= SETTINGS_V2_PROMPT_BYTES) handleCell(index, "prompt", event.currentTarget.value || null); }} />
-              <p className="settings-row-note">{inline ? `${bytes(inline)} / ${SETTINGS_V2_PROMPT_BYTES} bytes` : "Review shows the prompt’s size, not its text."}</p></div></div> : cell("promptPath", "path")}
-            {cell("model", "model")}{typeof cells.model !== "string" && cell("effort", ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])}{cell("allowedTools", "tools")}
-            <More title="Advanced" count={`4 settings${advancedSet ? ` · ${advancedSet} set` : ""}`}>
-              {cell("disallowedTools", "tools")}{cell("mcpServers", "servers")}{cell("maxTurns", "integer")}{cell("timeoutMs", "duration")}</More>
           </div>}
         </li>;
       })}
@@ -1492,9 +1474,10 @@ export function ExpandedCapability({ capability, snapshot, editor, catalog, labe
         {byId("slack.shortcuts")}{byId("slack.homeTab.enabled")}{byId("slack.homeTab.headerText")}{byId("slack.homeTab.buttons")}
         <More title="Mentions, names and links" count="7 settings">{sMentions.map(byId)}</More>
         <More title="Advanced" count="7 settings">{except(["slack.enabled", "slack.allowedChannelIds", "slack.allowAllChannels", "slack.shortcuts", "slack.homeTab.enabled", "slack.homeTab.headerText", "slack.homeTab.buttons", ...sMentions, ...fields.filter(({ id }) => id.startsWith("slack.threadContext.")).map(({ id }) => id)])}</More></>}
-    </> : capability === "subagents" ? <>{fields.filter(({ id }) => ["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id)).map(render)}
+    </> : capability === "subagents" ? <>{fields.filter(({ id }) => id === "subagents.enabled").map(render)}
+      <p className="settings-row-note">Profiles and approved models are edited in Settings → Subagents.</p>
       {resolved("subagents.enabled") !== true && <button className="settings-button cap-drawn" type="button" disabled={locked || editor.count > 0 || !editor.groups.some((group) => group.group === "tools")} onClick={() => void editor.reviewChanges("subagents-enable")}>Turn on delegation…</button>}
-      <More title="Limits" count="6 settings">{fields.filter(({ id }) => !["subagents.enabled", "subagents.definitions", "subagents.models"].includes(id) && !id.includes(".inline.")).map(render)}</More>
+      <More title="Limits" count="6 settings">{fields.filter(({ id }) => !["subagents.enabled", "subagents.profiles", "subagents.models"].includes(id) && !id.includes(".inline.")).map(render)}</More>
       <More title="Inline subagents" count="2 settings">{fields.filter(({ id }) => id.includes(".inline.")).map(render)}</More></>
       : capability === "provider-definitions" ? <>{fields.filter(({ id }) => id === "providers").map(render)}
         <More title="Pi request options" count={`${fields.length - 1} settings`}>{fields.filter(({ id }) => id !== "providers").map(render)}</More></>
@@ -1527,7 +1510,7 @@ const effectCopy = (label: string) => ({
   "peer-alias-retained": ["Earlier peer conversations stay where they are.", "Removing or renaming a peer does not move or delete them."],
   "mcp-context": ["More tool servers receive request details", "or can report follow-up work."],
   "child-expiry-changed": ["Persistent helper conversations are kept for a different time.", "Nothing is deleted now."],
-  "subagent-all-models": ["A subagent profile can use every approved model.", "New subagents from it can use every approved model, now and any approved later, native or in Antigravity. When one runs in Antigravity, Google receives its instructions, each task, any handoff and eligible files in its working folder, with telemetry off."],
+  "subagent-all-models": ["A subagent profile can use every approved model.", "New subagents from it can use every approved model, now and any approved later, from any provider. When one runs in Antigravity, Google receives its instructions, each task, any handoff and eligible files in its working folder, with telemetry off."],
   "delegation-model-changed": ["Subagents may use a different model.", "Usage and cost can change with it, and another model of the same kind (native, or Antigravity) can see a subagent’s earlier conversation and tool results."],
   "model-route-restored": [`${label} goes back to its earlier models`, "for new turns."],
   "ollama-credential-required": ["Hosted Ollama stays unavailable until a key is bound."],
@@ -1845,11 +1828,14 @@ export function expandedIssueContent(issue: SettingsV2Issue): ReactNode {
   if (issue.code === "destination-removed" && issue.field !== undefined && issue.field !== "cron.jobs") return "A scheduled job sends its result here, and this review removes it. Keep it listed or change that job’s destination.";
   return expandedIssueText[issue.code];
 }
-function RowFacts({ row, catalog }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog }) {
+function RowFacts({ row, catalog, subagents = false }: { readonly row: SettingsV2ModelRow; readonly catalog: SettingsCatalog; readonly subagents?: boolean }) {
   const facts = Object.entries(row.cells).filter(([key]) => !["name", "alias", "id"].includes(key));
   return <>{facts.map(([key, cell], index) => <span key={key}>{index > 0 && " · "}{key === "prompt" && typeof cell === "object" && "digest" in cell
-    ? `Prompt written here, ${cell.bytes} bytes` : <>{modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {key === "model" && cell === "@choices" ? "Picks per call from its approved models" : key === "model" && typeof cell === "string" ? <ModelName model={cell} catalog={catalog} />
-      : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off" : choices[String(cell)] ?? String(cell)}</>}</span>)}</>;
+    ? `Prompt written here, ${cell.bytes} bytes` : <>{subagents ? rowLabels[key] ?? key : modelLabels[key] ?? providerLabels[key] ?? rowLabels[key] ?? key}: {subagents && subagentFact(key, cell) !== undefined ? subagentFact(key, cell)
+      : key === "model" && typeof cell === "string" && (!subagents || row.cells.harness !== "antigravity-cli") ? <ModelName model={cell} catalog={catalog} />
+      : Array.isArray(cell) ? cell.join(", ") : typeof cell === "boolean" ? cell ? "On" : "Off"
+      // An alias, effort or model ID is shown as written: `auto` is an alias here, not "Automatic".
+      : subagents ? String(cell) : choices[String(cell)] ?? String(cell)}</>}</span>)}</>;
 }
 function ExpandedValues({ value, order = false, megabytes = false }: { readonly value: SettingsV2Value; readonly order?: boolean; readonly megabytes?: boolean }) {
   if (value.state !== "value") return <>{value.state === "unset" ? "Default" : value.state === "oversized" ? `${value.count} retained entries` : "Not representable"}</>;
@@ -2004,9 +1990,13 @@ export function ExpandedDiff({ change, catalog, label: agentLabel = "The agent",
     {old.filter((row) => !next.some((item) => matches(row, item))).map((row) => <div key={row.handle}><s>{label(row)}</s> · Removed</div>)}
     {next.flatMap((row) => {
       const previous = old.find((item) => matches(row, item));
-      if (!previous) return [<div key={row.handle}><strong>{label(row)}</strong> Added <small><RowFacts row={row} catalog={catalog} /></small></div>];
+      const subagents = change.field.startsWith("subagents.");
+      if (!previous) return [<div key={row.handle}><strong>{label(row)}</strong> Added <small><RowFacts row={row} catalog={catalog} subagents={subagents} /></small></div>];
       if (JSON.stringify(previous.cells) === JSON.stringify(row.cells)) return [];
-      return [<div className="cap-diff-line" key={row.handle}><span className="cap-before"><RowFacts row={previous} catalog={catalog} /></span><span aria-hidden="true">→</span><strong><RowFacts row={row} catalog={catalog} /></strong></div>];
+      // A changed profile or approved model is named, since its facts leave the name out.
+      if (subagents) return [<div key={row.handle}><small>{label(row)}</small><div className="cap-diff-line"><span className="cap-before"><RowFacts row={previous} catalog={catalog} subagents /></span>
+        <span aria-hidden="true">→</span><strong><RowFacts row={row} catalog={catalog} subagents /></strong></div></div>];
+      return [<div className="cap-diff-line" key={row.handle}><span className="cap-before"><RowFacts row={previous} catalog={catalog} subagents={subagents} /></span><span aria-hidden="true">→</span><strong><RowFacts row={row} catalog={catalog} subagents={subagents} /></strong></div>];
     })}
     {orderChanged && <div className="cap-diff-line"><span className="cap-before">{old.map(label).join(", ")}</span><span aria-hidden="true">→</span><strong>{next.map(label).join(", ")}</strong></div>}
     {next.length === 0 && old.length === 0 && <span>{change.after.state === "unset" ? "Reset to default" : "Empty list"}</span>}

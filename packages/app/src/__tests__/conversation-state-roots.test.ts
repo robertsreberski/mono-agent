@@ -13,7 +13,7 @@ describe("subagent instance purge roots", () => {
       await mkdir(resolve(childRoot, "conversation", "sessions"), { recursive: true });
       await writeFile(resolve(childRoot, "conversation", "instances.json"), "[]");
       const configPath = resolve(root, "mono-agent.config.json");
-      await writeFile(configPath, JSON.stringify({ subagents: { enabled: false, instances: { root: "./children" } } }));
+      await writeFile(configPath, JSON.stringify({ subagents: { enabled: false, definitions: { version: 2, profiles: [] }, instances: { root: "./children" } } }));
       const input = { cwd: root, env: {}, configPath };
       const plan = await resolveConversationStatePurgePlan(input);
       expect(conversationStatePurgePlanEntries(plan)).toContainEqual(expect.objectContaining({ kind: "persistent subagent instances", path: childRoot }));

@@ -61,7 +61,10 @@ async function runCrashProof(scenario: string) {
   }
 }
 
-it.skipIf(process.platform === "win32").each(["choices-running", "choices-certificate-after-copy", "preparing", "attested", "release-fence", "running", "mid-operation", "reader-failure", "terminal", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack"])(
+it.skipIf(process.platform === "win32").each([
+  "legacy-running", "choices-running", "choices-certificate-after-copy", "preparing", "attested", "release-fence", "running", "mid-operation", "reader-failure",
+  "terminal", "certificate-before-write", "certificate-lost-ack", "certificate-after-copy", "certificate-after-ack",
+])(
   "physically kills managed %s owner and reopens twice without replay or duplicate wake",
   (scenario) => runCrashProof(scenario),
   TEST_TIMEOUT_MS,

@@ -20,14 +20,14 @@ it("forwards the effective turn model and effort through the real Agent tool bui
   const built = await buildTurnTools({}, {
     // The Pi provider always hands buildTurnTools an explicit per-run context.
     options: { model, effort: "xhigh", allowedTools: ["Agent"], observeToolRoster, toolContext: createToolContext(),
-      subagents: { run: async (request: RuntimeSubagentRunRequest) => { requests.push(request); return { text: "ok" }; } },
+      subagents: { run: async (request: RuntimeSubagentRunRequest) => { requests.push(request); return { text: "ok", delivery: "delivered" as const }; } },
     },
     capabilities: {}, toolLimits: {}, runtime: {}, resolved: model,
     onEvent: () => {}, runtimeWarnings: [],
   });
   try {
     await built.tools.find((tool) => tool.name === "Agent").execute("inherit", { prompt: "x" });
-    expect(requests[0]).toMatchObject({ model, effort: "xhigh" });
+    expect(requests[0]).toMatchObject({ route: { model, effort: "xhigh", harness: "native", origin: "parent" } });
     expect(observeToolRoster).toHaveBeenCalledExactlyOnceWith(["Agent"]);
   } finally {
     await built.closeRunTools();

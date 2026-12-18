@@ -1063,7 +1063,7 @@
       }
     },
     {
-      "name": "settings-v2-delegation-agent-default",
+      "name": "settings-v2-subagents",
       "type": "ApiSettingsV2Snapshot",
       "value": {
         "version": 2,
@@ -1072,29 +1072,69 @@
           "startedAt": "2030-01-02T12:00:00.000Z"
         },
         "group": "delegation",
+        "subagents": 2,
         "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "antigravity": true,
-        "subagentAllModels": true,
-        "subagentAgentDefault": true,
         "fields": [
           {
             "id": "subagents.enabled",
             "saved": {
-              "state": "unset"
+              "state": "value",
+              "value": true
             }
           },
           {
-            "id": "subagents.definitions",
+            "id": "subagents.profiles",
             "saved": {
               "state": "value",
               "value": [
                 {
-                  "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "handle": "4444444444444444444444444444444444444444444444444444444444444444",
                   "cells": {
                     "name": "reviewer",
-                    "model": "@choices",
-                    "modelChoices": "@all",
-                    "defaultModel": "@agent-default"
+                    "description": "Check the proposed change.",
+                    "prompt": {
+                      "bytes": 42,
+                      "digest": "abcdef123456"
+                    },
+                    "models": "all",
+                    "default": "parent",
+                    "access": "read-only"
+                  }
+                },
+                {
+                  "handle": "5555555555555555555555555555555555555555555555555555555555555555",
+                  "cells": {
+                    "name": "builder",
+                    "description": "Implement the requested change.",
+                    "promptPath": "prompts/builder.md",
+                    "models": [
+                      "standard",
+                      "nova"
+                    ],
+                    "default": "nova",
+                    "effort": "high",
+                    "access": "edit",
+                    "timeoutMs": 300000,
+                    "native.allowedTools": [
+                      "Read",
+                      "Edit"
+                    ],
+                    "native.disallowedTools": [
+                      "WebFetch"
+                    ],
+                    "native.mcpServers": [
+                      "docs"
+                    ],
+                    "native.maxTurns": 12
+                  }
+                },
+                {
+                  "handle": "6666666666666666666666666666666666666666666666666666666666666666",
+                  "cells": {
+                    "name": "reader",
+                    "description": "Read the notes.",
+                    "promptPath": "prompts/reader.md",
+                    "models": []
                   }
                 }
               ]
@@ -1103,7 +1143,40 @@
           {
             "id": "subagents.models",
             "saved": {
-              "state": "unset"
+              "state": "value",
+              "value": [
+                {
+                  "handle": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "cells": {
+                    "name": "standard",
+                    "harness": "native",
+                    "model": "openai:gpt-6-sol",
+                    "context1M": true
+                  }
+                },
+                {
+                  "handle": "2222222222222222222222222222222222222222222222222222222222222222",
+                  "cells": {
+                    "name": "nova",
+                    "harness": "antigravity-cli",
+                    "model": "example-nova",
+                    "label": "Example Nova",
+                    "efforts": [
+                      "low=example-nova-low",
+                      "high=example-nova-high"
+                    ]
+                  }
+                },
+                {
+                  "handle": "3333333333333333333333333333333333333333333333333333333333333333",
+                  "cells": {
+                    "name": "archive",
+                    "harness": "antigravity-cli",
+                    "model": "example-archive",
+                    "visibility": "explicit"
+                  }
+                }
+              ]
             }
           },
           {
@@ -1187,14 +1260,93 @@
         ],
         "undo": "missing",
         "knownTools": [
-          "Read"
+          "Read",
+          "Edit",
+          "WebFetch"
         ],
         "callableTools": [
           "Read"
         ],
         "toolEvidence": "policy",
-        "mcpServers": [],
+        "mcpServers": [
+          {
+            "name": "docs",
+            "transport": "stdio"
+          }
+        ],
         "peers": []
+      }
+    },
+    {
+      "name": "settings-v2-subagents-preview-input",
+      "type": "ApiSettingsV2PreviewInput",
+      "value": {
+        "version": 2,
+        "process": {
+          "pid": 42,
+          "startedAt": "2030-01-02T12:00:00.000Z"
+        },
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "groups": [
+          "delegation"
+        ],
+        "intent": {
+          "kind": "edit",
+          "basic": [],
+          "edits": [
+            {
+              "kind": "rows",
+              "field": "subagents.models",
+              "rows": [
+                {
+                  "handle": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "cells": {}
+                },
+                {
+                  "handle": "2222222222222222222222222222222222222222222222222222222222222222",
+                  "cells": {}
+                },
+                {
+                  "handle": "3333333333333333333333333333333333333333333333333333333333333333",
+                  "cells": {}
+                },
+                {
+                  "cells": {
+                    "name": "extra",
+                    "harness": "antigravity-cli",
+                    "model": "example-extra"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "rows",
+              "field": "subagents.profiles",
+              "rows": [
+                {
+                  "handle": "4444444444444444444444444444444444444444444444444444444444444444",
+                  "cells": {}
+                },
+                {
+                  "handle": "5555555555555555555555555555555555555555555555555555555555555555",
+                  "cells": {
+                    "native.allowedTools": [],
+                    "native.maxTurns": null
+                  }
+                },
+                {
+                  "handle": "6666666666666666666666666666666666666666666666666666666666666666",
+                  "cells": {
+                    "models": [
+                      "extra"
+                    ],
+                    "default": "extra"
+                  }
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -2379,40 +2531,6 @@
         "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "fields": [
           {
-            "id": "subagents.definitions.defaults.model",
-            "saved": {
-              "state": "unset"
-            }
-          },
-          {
-            "id": "subagents.definitions.defaults.effort",
-            "saved": {
-              "state": "unset"
-            }
-          },
-          {
-            "id": "subagents.definitions.defaults.allowedTools",
-            "saved": {
-              "state": "value",
-              "value": [
-                "Read",
-                "Grep"
-              ]
-            }
-          },
-          {
-            "id": "subagents.definitions.defaults.disallowedTools",
-            "saved": {
-              "state": "unset"
-            }
-          },
-          {
-            "id": "subagents.definitions.defaults.mcpServers",
-            "saved": {
-              "state": "unset"
-            }
-          },
-          {
             "id": "processJobs.enabled",
             "saved": {
               "state": "value",
@@ -2499,11 +2617,6 @@
               "kind": "set",
               "field": "processJobs.maxActivePerConversation",
               "value": 8
-            },
-            {
-              "kind": "set",
-              "field": "subagents.definitions.defaults.model",
-              "value": "fable"
             }
           ]
         }

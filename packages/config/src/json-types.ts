@@ -1,9 +1,10 @@
 
-import type { SettingsJson, SettingsJsonValue } from "@mono-agent/contracts";
+import type { AntigravityEffort, SettingsJson, SettingsJsonValue, SubagentAccess } from "@mono-agent/contracts";
 
 import type { PiTransport } from "@mono-agent/turn/host/types";
 
 import type {
+  EffortLevel,
   MemoryBackend,
   MemoryEmbeddingsInstructions,
   MemoryEmbeddingsProvider,
@@ -173,48 +174,36 @@ export interface MonoAgentConfigJson extends SettingsJson {
   readonly subagents?: {
     /** Child provider outage recovery: 0–180000 ms, default 120000; 0 keeps legacy retries. */
     readonly providerRetryBudgetMs?: number;
-  readonly instances?: {
-    /** Default true when subagents are enabled. */
-    readonly enabled?: boolean;
-    /** Default <artifacts.dir>/../subagents. Relative paths use the config directory. */
-    readonly root?: string;
-    /** Live instances per conversation: 1–32, default 8. */
-    readonly maxPerConversation?: number;
-    /** Idle expiry in milliseconds: 60000–604800000, default 86400000. */
-    readonly idleTtlMs?: number;
-    /** Total child turns per instance: 1–500, default 60. */
-    readonly maxTurns?: number;
-  };
-
-    /** Built-in model choices, and Antigravity CLI choices (`model: "@antigravity-cli"` with `antigravityModel`, for a model agy lists at several efforts `antigravityEfforts` mapping each to its exact ID, and an optional `label`; each profile picks its own default). */
-    readonly models?: readonly (string | { readonly name?: string; readonly model: string; readonly context1M?: boolean;
-      readonly antigravityModel?: string; readonly antigravityEfforts?: Readonly<Record<string, string>>; readonly label?: string })[];
+    readonly instances?: {
+      /** Default true when subagents are enabled. */
+      readonly enabled?: boolean;
+      /** Default <artifacts.dir>/../subagents. Relative paths use the config directory. */
+      readonly root?: string;
+      /** Live instances per conversation: 1–32, default 8. */
+      readonly maxPerConversation?: number;
+      /** Idle expiry in milliseconds: 60000–604800000, default 86400000. */
+      readonly idleTtlMs?: number;
+      /** Total child turns per instance: 1–500, default 60. */
+      readonly maxTurns?: number;
+    };
+    readonly models?: readonly ModelRow[];
+    /** File-only deny floor for saved profiles, not inline or general-purpose helpers. */
+    readonly denyTools?: readonly string[];
     readonly enabled?: boolean;
     readonly maxConcurrent?: number;
     readonly maxPerTurn?: number;
     readonly commandTimeoutMs?: number;
     readonly timeoutMs?: number;
     readonly maxTurns?: number;
-    /**
-     * Ceiling on a subagent the MODEL authors at call time. Parsed and validated
-     * by readSubagentsConfig, and read by app composition and doctor — it was simply
-     * missing from this interface, so a config that set it typechecked only by
-     * accident of the whole block being optional.
-     */
+    /** Ceiling for inline and general-purpose helpers. */
     readonly inline?: {
       readonly enabled?: boolean;
       readonly allowedTools?: readonly string[];
     };
-    /**
-     * Saved profiles: the original array, or the opt-in object form whose
-     * `defaults` apply to every profile. Earlier readers refuse the object form.
-     */
-    /** Antigravity CLI executable and the folders its children may work in. */
+    /** Operator-owned settings, not part of the approval inventory. */
     readonly antigravity?: { readonly command?: string; readonly roots?: readonly string[]; readonly deny?: readonly string[] };
-    readonly definitions?: readonly MonoAgentSubagentDefinitionJson[] | {
-      readonly defaults?: MonoAgentSubagentDefinitionDefaultsJson;
-      readonly profiles: readonly MonoAgentSubagentDefinitionJson[];
-    };
+    /** Required even when empty: earlier readers must fail closed on the version key. */
+    readonly definitions: { readonly version: 2; readonly profiles: readonly ProfileRow[] };
   };
   readonly concurrency?: {
     readonly maxConcurrentRuns?: number;
@@ -337,40 +326,38 @@ export interface MonoAgentConfigJson extends SettingsJson {
   readonly providers?: MonoAgentProvidersJson;
 }
 
-/** One saved profile. A string `model` may name a `subagents.models` choice. */
-export type MonoAgentSubagentDefinitionJson = {
-  readonly name?: string;
-  readonly description?: string;
-  readonly prompt?: string;
-  readonly promptPath?: string;
-  readonly model?: MonoAgentModelSelectionJson;
-  readonly effort?: string;
-  readonly allowedTools?: readonly string[];
-  readonly disallowedTools?: readonly string[];
-  readonly mcpServers?: readonly string[];
-  readonly maxTurns?: number;
-  readonly timeoutMs?: number;
-  /** With `model: "@choices"`: a closed list of aliases or "@all" named approved models. */
-  readonly modelChoices?: readonly string[] | "@all";
-  readonly defaultModel?: string;
-  /** Required for an explicit list with Antigravity aliases; forbidden with `modelChoices: "@all"`. */
-  readonly shareWithAntigravity?: true;
-  /** With `model: "@antigravity-cli"`: pin this one ACP model ID (instead of approved model choices). */
-  readonly antigravityModel?: string;
-  /** For a profile that may run in Antigravity: `auto` (default), `accept-edits`, `read-only` or `skip-permissions`. */
-  readonly antigravityMode?: string;
-  /** With `model: "@antigravity-cli"`: the Antigravity model choice names this profile may use (default: all). */
-  readonly antigravityChoices?: readonly string[];
-  /** With `model: "@antigravity-cli"`: the choice used when a call names none; required when the profile can use several, else its only one. */
-  readonly antigravityDefault?: string;
-};
+/** One authored approval. Explicit rows are never included by "all" or offered to helpers. */
+export type ModelRow = {
+  readonly name: string;
+  readonly label?: string;
+  readonly visibility?: "explicit";
+} & (
+  | { readonly harness: "native"; readonly model: string; readonly context1M?: boolean; readonly efforts?: never }
+  | {
+      readonly harness: "antigravity-cli";
+      readonly model: string;
+      readonly efforts?: Readonly<Partial<Record<AntigravityEffort, string>>>;
+      readonly context1M?: never;
+    }
+);
 
-/** Shared values for saved profiles; own values replace them, blocked tools add up. */
-export type MonoAgentSubagentDefinitionDefaultsJson = {
-  /** A model reference or a `subagents.models` choice name (string only). */
-  readonly model?: string;
-  readonly effort?: string;
-  readonly allowedTools?: readonly string[];
-  readonly disallowedTools?: readonly string[];
-  readonly mcpServers?: readonly string[];
-};
+export type ProfileRow = {
+  readonly name: string;
+  readonly description: string;
+  /** Omitted and [] both authorize no callable aliases. */
+  readonly models?: "all" | readonly string[];
+  /** "parent" (default) or a selected alias. */
+  readonly default?: string;
+  readonly effort?: EffortLevel;
+  readonly access?: SubagentAccess;
+  readonly timeoutMs?: number;
+  readonly native?: {
+    readonly allowedTools?: readonly string[];
+    readonly disallowedTools?: readonly string[];
+    readonly mcpServers?: readonly string[];
+    readonly maxTurns?: number;
+  };
+} & (
+  | { readonly prompt: string; readonly promptPath?: never }
+  | { readonly promptPath: string; readonly prompt?: never }
+);

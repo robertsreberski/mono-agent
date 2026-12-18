@@ -34,10 +34,12 @@ it("reports retired fields and all root and subagent policy entries together", (
   const config = {
     tools: { history: {}, allowedTools: ["Read", "ConversationHistory", "mcp__mono-agent-run-history__*"], disallowedTools: ["session_history"] },
     runtime: { permissionMode: "fictional" },
-    subagents: { inline: { allowedTools: ["RunHistory"] }, definitions: [{ disallowedTools: ["mcp__mono-agent-session-history__SessionHistory"] }] },
+    subagents: { inline: { allowedTools: ["RunHistory"] }, denyTools: ["RunHistory"], definitions: { version: 2 as const, profiles: [
+      { name: "sample", description: "Sample", prompt: "Read.", native: { disallowedTools: ["mcp__mono-agent-session-history__SessionHistory"] } },
+    ] } },
   };
   const paths = ["tools.history", "runtime.permissionMode", "tools.allowedTools[1]", "tools.allowedTools[2]", "tools.disallowedTools[0]",
-    "subagents.inline.allowedTools[0]", "subagents.definitions[0].disallowedTools[0]"];
+    "subagents.denyTools[0]", "subagents.inline.allowedTools[0]", "subagents.definitions.profiles[0].native.disallowedTools[0]"];
   for (const assertRetired of [() => assertNoRetiredMonoAgentConfig(config), () => resolveJsonMonoAgentConfig({ cwd: "/fictional-agent", json: config as MonoAgentConfigJson })]) {
     try { assertRetired(); } catch (error) {
       expect(error).toBeInstanceOf(MonoAgentConfigError);
