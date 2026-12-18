@@ -565,6 +565,8 @@ export async function readAntigravityUsage(config: MonoAgentConfig, sandbox: Ant
     const folder = await folderIdentity(scratch);
     if (signal?.aborted) return unavailable("failed");
     const { prepared, childEnv } = await prepareAgy({ executable, args: USAGE_ARGS, cwd: scratch, env: minimal, policy, engine: policy ? sandbox.engine : undefined });
+    // Preparation can be slow; a stop during it must not create any process.
+    if (signal?.aborted) { await prepared.cleanup?.(); return unavailable("failed"); }
     let handle: ProcessJobProcessHandle;
     try {
       // A stop (abort) terminates the owned group, released or not.

@@ -481,7 +481,8 @@ local accounting. It never needs a Google token or API key.
 The only other command is the prompt-free quota read `agy usage --json`
 behind [subscription usage](/observability/web-console/#subscription-usage).
 It runs on demand with the same executable check, minimal environment, sandbox
-and process group, in an empty scratch folder, and stops after 8 seconds. That
+and process group, in an empty scratch folder; the CLI stops after 8 seconds
+and a usage request waits at most 10 seconds for it. That
 command accepts no telemetry flag, so mono-agent passes none: for this read it
 neither changes, requires nor verifies any telemetry preference, and the
 account's own settings apply. The general `settings.json` check below still

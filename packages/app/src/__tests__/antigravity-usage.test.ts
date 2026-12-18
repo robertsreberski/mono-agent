@@ -10,9 +10,17 @@ import type { ConversationHarnessRuntimeOptionsInput } from "@mono-agent/convers
 import type { MonoAgentConfig } from "@mono-agent/config";
 import { PROVIDER_USAGE_SCHEMA, type ProviderUsage } from "@mono-agent/contracts";
 import { parseMonoRuntimeModelReference } from "@mono-agent/turn/host/config";
+import { createSandboxPolicy } from "@mono-agent/turn/host/sandbox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createAntigravityUsageService, parseAntigravityUsage, type AntigravityUsageTarget } from "../providers/antigravity-usage.js";
+// Count process creation without changing it: a stop during preparation must create none.
+const runner = vi.hoisted(() => ({ started: 0 }));
+vi.mock("@mono-agent/turn/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@mono-agent/turn/tools")>();
+  return { ...actual, startPreparedProcess: (...args: Parameters<typeof actual.startPreparedProcess>) => { runner.started += 1; return actual.startPreparedProcess(...args); } };
+});
+
+import { ANTIGRAVITY_USAGE_DEADLINE_MS, createAntigravityUsageService, parseAntigravityUsage, type AntigravityUsageTarget } from "../providers/antigravity-usage.js";
 import { createProviderUsageService, PROVIDER_USAGE_CACHE_MS } from "../providers/provider-usage.js";
 import { createAgentProviderUsage } from "../providers/provider-usage-scope.js";
 import { createProviderUsageRuntimeExtension } from "../providers/provider-usage-tool.js";
@@ -313,6 +321,57 @@ describe("Antigravity usage deadlines and shutdown", () => {
       expect(existsSync(start.cwd)).toBe(false);
     } finally { await pi.stop(); await antigravity.stop(); }
   }, 20_000);
+
+  it("bounds slow preparation at the caller's deadline beside a healthy Pi provider, and lets the read fill the cache", async () => {
+    const f = await installAgy({ stdout: usageBody() });
+    const credential = { type: "oauth", access: "fictional-access", refresh: "fictional-refresh", expires: Date.now() + 86_400_000 };
+    const pi = createProviderUsageService({ copilotCredential: async () => undefined,
+      resolver: Object.assign(vi.fn(), { readCredential: async (id: string) => id === "anthropic" ? credential : undefined }) as never,
+      fetch: (async () => Response.json({ five_hour: { utilization: 20 } })) as never });
+    const antigravity = createAntigravityUsageService();
+    // Stand-in for a slow sandbox boundary or proof: nothing has started when the caller's deadline passes.
+    const slow: AntigravityUsageTarget = { ...usageTarget(f), sandbox: () => new Promise((done) => setTimeout(() => done({ blocked: false }), 12_000)) };
+    const config = { runtime: { model: parseMonoRuntimeModelReference("anthropic:fictional"), fallbacks: [] }, providers: { piAuthPath: resolve(f.root, "auth.json") },
+      subagents: { enabled: true, antigravity: { command: f.agy }, models: [{ name: "flash", harness: "antigravity-cli", model: "fictional-flash" }] } } as unknown as MonoAgentConfig;
+    const usage = createAgentProviderUsage({ config, drivers: [], input, service: pi,
+      antigravity: { snapshot: () => antigravity.snapshot(slow), refresh: () => antigravity.refresh(slow) } });
+    try {
+      expect(ANTIGRAVITY_USAGE_DEADLINE_MS).toBeLessThanOrEqual(12_000);
+      const started = Date.now();
+      const snapshot = await usage.refresh();
+      expect(Date.now() - started).toBeLessThan(ANTIGRAVITY_USAGE_DEADLINE_MS + 1_000);
+      expect(snapshot.providers.map((p) => [p.providerId, p.error?.code, p.windows.length])).toEqual([["anthropic", undefined, 1], ["antigravity", "timeout", 0]]);
+      // The single flight keeps running and publishes its result for the next read.
+      await vi.waitFor(async () => expect(await f.starts()).toHaveLength(1), { timeout: 5_000 });
+      await vi.waitFor(async () => expect((await antigravity.snapshot(slow))?.error).toBeUndefined(), { timeout: 5_000 });
+      expect((await antigravity.snapshot(slow))?.windows).toHaveLength(4);
+      expect(await f.starts()).toHaveLength(1);
+    } finally { await pi.stop(); await antigravity.stop(); }
+  }, 25_000);
+
+  it("creates no process when stopped during sandbox preparation, and cleans the preparation up", async () => {
+    const f = await installAgy({ stdout: usageBody() });
+    let release!: () => void;
+    const prepared = new Promise<void>((done) => { release = done; });
+    const cleanup = vi.fn(async () => undefined);
+    const preparing = vi.fn();
+    const engine = { id: "srt", isAvailable: async () => true,
+      prepareCommand: async (spec: { command: string; args?: readonly string[]; cwd?: string; env?: Record<string, string> }) => {
+        preparing(); await prepared;
+        return { ...spec, args: spec.args ?? [], cwd: spec.cwd!, sandboxed: true, cleanup };
+      } };
+    const policy = createSandboxPolicy({ root: f.root, readableRoots: [f.root] });
+    const stop = new AbortController();
+    const before = runner.started;
+    const reading = readAntigravityUsage(f.config, { blocked: false, policy, engine: engine as never }, f.env, { signal: stop.signal });
+    await vi.waitFor(() => expect(preparing).toHaveBeenCalledOnce());
+    stop.abort();
+    release();
+    expect(await reading).toEqual({ status: "unavailable", reason: "failed" });
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(runner.started).toBe(before);
+    expect(await f.starts()).toEqual([]);
+  });
 
   it("stop cancels an in-flight read, waits for its group and scratch cleanup, and never launches again", async () => {
     const f = await installAgy({ stdout: usageBody(), delayMs: 60_000 });

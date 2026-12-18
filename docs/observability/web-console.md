@@ -1115,8 +1115,10 @@ cards without auth badges or controls:
 Antigravity appears only while enabled subagents approve at least one
 Antigravity CLI model. Its quota comes from the CLI's own `agy usage --json`
 report. The agent runs it on demand with the same executable check, minimal
-environment, sandbox and owned process group as model discovery, and stops it
-after 8 seconds so the console's request deadline still returns every provider.
+environment, sandbox and owned process group as model discovery, and stops the
+CLI after 8 seconds. A usage request waits at most 10 seconds for Antigravity;
+past that it gets **Usage unavailable** (timeout) beside every other provider,
+while the read continues and a later request shows its result.
 Ordinary reads reuse a successful result for five minutes. **Refresh usage**
 bypasses that freshness but not the five-minute backoff after a failure.
 mono-agent passes no telemetry flag and neither changes, requires nor verifies

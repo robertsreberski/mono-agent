@@ -23,6 +23,8 @@ const WINDOWS = {
 } as const satisfies Partial<Record<ProviderUsageWindow["kind"], { label: ProviderUsageWindow["label"]; periodMs: number }>>;
 type Kind = keyof typeof WINDOWS;
 const ORDER = Object.keys(WINDOWS) as Kind[];
+/** Below the console's 15 s usage request deadline, with margin for the rest of the snapshot. */
+export const ANTIGRAVITY_USAGE_DEADLINE_MS = 10_000;
 
 export class AntigravityUsageFailure extends Error {
   constructor(readonly code: ProviderUsageErrorCode) { super(PROVIDER_USAGE_ERRORS[code]); }
@@ -94,6 +96,8 @@ export function createAntigravityUsageService(options: {
   readonly read?: typeof readAntigravityUsage;
   readonly resolve?: typeof resolveExecutable;
   readonly now?: () => number;
+  /** Longest a caller waits; the console's usage request gives up at 15 s. */
+  readonly deadlineMs?: number;
 } = {}) {
   const read = options.read ?? readAntigravityUsage;
   const resolveAgy = options.resolve ?? resolveExecutable;
@@ -123,6 +127,28 @@ export function createAntigravityUsageService(options: {
     current.nextAt = now() + PROVIDER_USAGE_CACHE_MS;
     return current.value;
   }
+  /**
+   * Caller-visible bound over lookup, preparation and the CLI run. On expiry the
+   * caller gets a `timeout` entry (with any last-good windows, marked stale);
+   * the read itself continues in its single flight and fills the cache.
+   */
+  async function bounded(target: AntigravityUsageTarget, manual: boolean): Promise<ProviderUsage | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = Symbol("expired");
+    const deadline = new Promise<typeof expired>((done) => { timer = setTimeout(() => done(expired), options.deadlineMs ?? ANTIGRAVITY_USAGE_DEADLINE_MS); timer.unref?.(); });
+    try {
+      const pending = get(target, manual);
+      pending.catch(() => undefined); // a late settlement after the deadline is never unhandled
+      const result = await Promise.race([pending, deadline]);
+      if (result !== expired) return result;
+    } finally { clearTimeout(timer); }
+    if (lifetime.signal.aborted) return undefined;
+    const previous = entry?.value;
+    const windows = previous?.windows ?? [];
+    return { providerId: "antigravity", label: PROVIDER_USAGE_LABELS.antigravity, windows: structuredClone(windows),
+      fetchedAt: previous?.fetchedAt ?? new Date(now()).toISOString(), stale: windows.length > 0,
+      error: { code: "timeout", message: PROVIDER_USAGE_ERRORS.timeout } };
+  }
   async function get(target: AntigravityUsageTarget, manual: boolean): Promise<ProviderUsage | undefined> {
     if (lifetime.signal.aborted) return undefined;
     const key = await keyFor(target);
@@ -145,8 +171,8 @@ export function createAntigravityUsageService(options: {
     return lifetime.signal.aborted ? undefined : structuredClone(value);
   }
   return {
-    snapshot: (target: AntigravityUsageTarget) => get(target, false),
-    refresh: (target: AntigravityUsageTarget) => get(target, true),
+    snapshot: (target: AntigravityUsageTarget) => bounded(target, false),
+    refresh: (target: AntigravityUsageTarget) => bounded(target, true),
     /** Cancel an in-flight read (its process group is terminated) and wait briefly for exit and cleanup; never launch again. */
     async stop(waitMs = 3_000) {
       lifetime.abort();
