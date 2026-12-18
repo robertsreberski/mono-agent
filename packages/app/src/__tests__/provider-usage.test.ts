@@ -19,7 +19,7 @@ const codexEnterprise = {
 const claude = { five_hour: { utilization: 38, resets_at: RESET }, seven_day: { utilization: 30 }, seven_day_sonnet: { utilization: 99 }, extra_usage: {}, limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Fable" } }, percent: 31, resets_at: RESET }] };
 const go = { usage: { rolling: { percent: 0, status: "ok", resetsAt: RESET }, weekly: { percent: 1, resetsAt: RESET }, monthly: { percent: 17, resetsAt: RESET } } };
 const bodies = { "github-copilot": { quota_snapshots: { premium_interactions: { percent_remaining: 57.9 } } }, anthropic: claude, "openai-codex": codex, "opencode-go": go };
-function fixture(provider: ProviderUsageId = "anthropic") {
+function fixture(provider: Exclude<ProviderUsageId, "antigravity"> = "anthropic") {
   let time = NOW;
   let credential: Record<string, unknown> | undefined = provider === "opencode-go" ? { type: "api_key", key: "fixture-key" } : { type: "oauth", access: "fixture-access", refresh: "fixture-refresh", expires: NOW + 86_400_000, ...(provider === "openai-codex" ? { accountId: "fixture-account" } : {}) };
   const resolver = Object.assign(vi.fn(async () => { credential = { ...credential, access: "fixture-new" }; return "fixture-new"; }), { readCredential: vi.fn(async (id: string) => id === provider ? credential : undefined) });

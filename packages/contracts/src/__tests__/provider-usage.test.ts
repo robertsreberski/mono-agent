@@ -54,7 +54,7 @@ describe("bounded Antigravity projection", () => {
     expect(parseProviderUsageSnapshot({ schema: PROVIDER_USAGE_SCHEMA, providers })).toEqual({ schema: PROVIDER_USAGE_SCHEMA, providers });
     expect(() => parseProviderUsageSnapshot({ schema: PROVIDER_USAGE_SCHEMA, providers: [...providers, antigravity] })).toThrow();
     expect(parseProviderUsageSnapshot({ ...good, providers: [{ ...antigravity, windows: [], error: { code: "unavailable", message: "Provider usage is unavailable." } }] }).providers[0]?.windows).toEqual([]);
-    expect(projectProviderUsage(antigravity).map(({ kind }) => kind)).toEqual(["gemini-5h", "gemini-weekly"]);
+    expect(projectProviderUsage(parseProviderUsageSnapshot({ ...good, providers: [antigravity] }).providers[0]!).map(({ kind }) => kind)).toEqual(["gemini-5h", "gemini-weekly"]);
   });
   it.each(["gemini-5h", "gemini-weekly", "claude-gpt-5h", "claude-gpt-weekly"])("restricts %s windows to Antigravity", (kind) => {
     const window = antigravity.windows.find((item) => item.kind === kind)!;
