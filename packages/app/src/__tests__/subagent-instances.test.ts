@@ -430,6 +430,7 @@ describe("private choice generations", () => {
     for (let reopen = 0; reopen < 2; reopen++) {
       const revived = await registry.open("conversation");
       const row = (await revived.get(first.id))!;
+      expect(row.pendingQuestion).toBeUndefined();
       if (phase === "unsent") {
         expect(row).toMatchObject({ turns: 1, sessionId: first.sessionId, usage: receipt.usage, switchStamp: receipt.switchStamp });
         expect(retireSession).toHaveBeenCalledWith(candidate, first.sessionsRoot, expect.any(String));
@@ -523,7 +524,7 @@ describe("private choice generations", () => {
     await handle.reserve(start.id, token, undefined, undefined, route);
     const target = await handle.begin(start.id, token, undefined, undefined, route);
     await handle.armChoice(start.id, token, target.sessionId, "main", "sample");
-    await expect(handle.markAwaiting(start.id, { question: "Wrong source?" }, token)).rejects.toThrow();
+    await expect(handle.markAwaiting(start.id, { question: "Wrong source?" }, token)).rejects.toThrow("subagent_stale_turn");
     const identity = { ...link, instanceId: start.id, instanceIncarnation: start.incarnation!, turnToken: token, conversationId: "conversation" };
     const partial = { identity, sequence: 1, released: true, disposition: { status: "cancelled", reason: "cancelled", continuity: "unknown" },
       outcome: { status: "cancelled", usage: { input: 3, costUsd: null, knownCostUsd: .25 } } } as const;

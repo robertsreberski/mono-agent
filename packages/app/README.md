@@ -2118,7 +2118,9 @@ throwaway state under the worktree's `node_modules`.
 require stable `agy` 1.5.32 or newer with ACP v1, per-turn usage, resume and
 close. After the same build, run
 `node packages/app/scripts/smoke-subagent-antigravity.mjs --fake` to check
-discovery, prompts and bound follow-ups without an installation or account.
+discovery, prompts, bound follow-ups and parent questions without an installation
+or account. Persistent edit, auto and unrestricted turns can use `ask_parent`
+when tool policy allows `AskParent` and saved CLI settings have no MCP deny.
 
 ### Unknown costs and durable compatibility
 

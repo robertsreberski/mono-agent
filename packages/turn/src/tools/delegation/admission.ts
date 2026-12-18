@@ -43,7 +43,7 @@ export function roleNote(grant: SubagentGrant): string {
     return `${row.name} [${row.harness}]${levels ? ` (efforts ${levels.join("/")})` : ""}`;
   }).join(", ") || "no named overrides";
   return ` (model: ${choices}; default ${grant.default.alias ?? "parent"}${grant.effort ? `/${grant.effort}` : ""}`
-    + (externalAccess(grant) ? `; CLI access ${grant.access}, separate permissions, no AskParent/steering. Workdir must satisfy both policies.` : "")
+    + (externalAccess(grant) ? `; CLI access ${grant.access}, separate permissions, no steering; AskParent only on persistent non-read-only turns when policy permits and saved CLI settings have no MCP deny. Workdir must satisfy both policies.` : "")
     + " Authorized same-source models may access the prior transcript and tool context."
     + (canSwitchSources(grant) ? " Switching sources requires an explicit model and fresh handoff.)" : ")");
 }

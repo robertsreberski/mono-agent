@@ -312,7 +312,9 @@ unless global or current profile tool policy denies `AskParent`. It is absent
 from parent and stateless runs. The question must be non-empty and at most 2,000
 characters; optional choices contain 2–5 non-empty strings of at most 200
 characters, deduplicated after trimming (at least two distinct choices remain).
-The tool durably saves the question before ending the child turn. It never
+The native tool durably saves the question before ending the child turn.
+Eligible persistent Antigravity children use `ask_parent` with the same inputs;
+the host saves their question when the turn settles successfully. Neither tool
 blocks waiting for a reply, calls the parent directly, or contacts the user.
 `AskUser` and channel send tools remain unavailable to children.
 
@@ -518,9 +520,9 @@ Discovery is not a test of the model, permissions or quota.
   Incompatible with operator denies, saved asks or denies, or strict permissions.
   Never rely on this level for isolation.
 
-The host never approves a permission request, saves a permission choice or provides
-ACP filesystem, terminal or MCP access. This cannot intercept actions the CLI
-already permits without asking. `--sandbox` requests the CLI terminal sandbox;
+The host declines permission requests except for `ask_parent` on the bridge
+below. It never saves a permission choice or provides ACP filesystem or
+terminal access. It cannot intercept actions the CLI already permits without asking. `--sandbox` requests the CLI terminal sandbox;
 it does not confine the entire agent or prove terminal containment is available.
 No mode lifts this agent's sandbox, protected folders or blocked tools: a `read-only` profile
 honors agent-wide or shared blocks on `Write`, `Edit`, `Bash`, `Exec`,
@@ -578,6 +580,25 @@ neither widens these policies nor retries an unwrapped task.
 The folder cannot contain or be inside `~/.gemini`. The built-in runtime's
 tools, skills, MCP servers and `maxTurns` do not transfer to the CLI.
 
+**Parent questions.** On persistent `edit`, `auto` and `unrestricted` turns,
+mono-agent offers one stdio MCP server, `mono-parent`, with one tool,
+`ask_parent`. It offers no server if `tools.disallowedTools`, `subagents.denyTools`
+or the profile's native tool policy denies `AskParent`, or if any saved
+`permissions.deny` rule starts with `mcp(`, even for an unrelated tool.
+The host selects `allow_once` only when the CLI names that server and tool.
+It relies on the Antigravity CLI's own MCP tool identity and permission handling;
+it does not independently authenticate calls or detect replay within a prompt.
+Changes in how the CLI reports calls could cause a missed or mistaken question
+or approval. The CLI caches the tool name and schema in
+`~/.gemini/antigravity-cli/mcp/mono-parent/ask_parent.json`; mono-agent neither
+creates, reads nor removes this cache.
+
+The tool asks the child to end its turn. The last completed `ask_parent` call
+supplies the question, even if the CLI never requested permission. Invalid
+arguments give no question. A crash or failure before successful settlement
+saves no new question. As with native children, a late cancellation can leave
+a question visible on a cancelled job without committing it to the instance.
+
 The host negotiates ACP v1, opens the exact session, then sets the listed
 model, its supported thought level when applicable, and the profile mode.
 It checks the returned selectors and updates. Only after these checks (within
@@ -633,7 +654,7 @@ session. Each follow-up starts another protected process and uses
 `session/resume` for that ID, with no transcript replay. It never substitutes
 a fresh session, even on failure. Close and recreate instances with earlier
 headless bindings, changed settings or a replaced CLI. Success requires an
-answer, `end_turn`, successful `session/close` and confirmed clean process
+answer or a pending question, `end_turn`, successful `session/close` and confirmed clean process
 exit. Otherwise the session can require recovery or close. Closing an
 instance retires its local binding, not provider history.
 
@@ -645,7 +666,7 @@ tool results. A racing `end_turn` still needs those results. Cancellation
 never certifies a delivered turn's continuity. Cleanup is best effort within
 the host's deadline; revocation still stops the owned process group.
 
-**Unsupported.** AskParent, steering (`unsupported`), a call-time mode,
+**Unsupported.** Steering (`unsupported`), a call-time mode,
 authoring with `systemPrompt`, salvage, the max-turns wrap-up, and
 Windows.
 

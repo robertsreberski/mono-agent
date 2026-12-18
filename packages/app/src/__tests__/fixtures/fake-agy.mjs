@@ -91,6 +91,7 @@ function finish() {
     setTimeout(() => { process.stdout.write(bytes.subarray(index)); respond(id, { stopReason: "end_turn", usage }); }, 10);
     return;
   }
+  if (scenario.settingsDuringTurn) writeFileSync(settingsPath, JSON.stringify(scenario.settingsDuringTurn));
   if (scenario.driftDuringTurn) update("current_mode_update", { currentModeId: "plan" });
   update("agent_thought_chunk", { content: { type: "text", text: "fictional hidden thought" } }, scenario.conversationId);
   for (const change of scenario.changes ?? []) update("tool_call_update", change);

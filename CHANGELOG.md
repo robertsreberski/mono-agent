@@ -91,7 +91,10 @@
   separately. Calls use the agent's sandbox and require matching saved CLI
   permissions. Chat and job steps show bounded previews, model, effort and
   estimated cost when available. Missing usage is not treated as free.
-  Antigravity does not support steering or asking the parent questions.
+  Antigravity still does not support steering.
+- Let persistent Antigravity helpers ask their parent a question with
+  `ask_parent` on `edit`, `auto` and `unrestricted` turns unless tool policy
+  blocks `AskParent` or saved CLI settings deny MCP. Reply with `AgentManage`.
 - Warn during `mono-agent validate` when a built-in provider's `models` list
   names a model missing from the bundled catalog and therefore absent from the
   model picker. The allowlist warning alone does not fail validation.

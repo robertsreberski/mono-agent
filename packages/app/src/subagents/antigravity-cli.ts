@@ -16,7 +16,8 @@ import { canonical, resolveAntigravityWorkdir, within, type PrivateRoots } from 
 import { processOutputSecrets } from "../process-jobs/process-output-redaction.js";
 import { AntigravityPreviews } from "./antigravity-preview.js";
 import { ACP_SESSION_ID, AntigravityAcp } from "./antigravity-acp.js";
-import { AntigravityRefusal as Refusal, antigravityPolicyStamp } from "./antigravity-policy.js";
+import { parentQuestionInstruction } from "./antigravity-ask-parent.js";
+import { AntigravityRefusal as Refusal, antigravityPolicy, antigravityPolicyStamp } from "./antigravity-policy.js";
 
 import { ensureOwnerOnlyDirectory, pathExists, readBoundedOwnerOnlyFile, writeJsonAtomic } from "../durable-state/private-files.js";
 
@@ -141,11 +142,13 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   };
   const mode = modes[request.definition.grant.access];
   let stamp: string;
+  let mcpDenied: boolean;
   let folder: string;
-  const readStamp = async () => {
+  const readPolicy = async () => {
     await checkHome(env.HOME, cwd, policy);
     const deny = deps.config.subagents?.antigravity?.deny ?? [];
-    return sha256(JSON.stringify([env.HOME, deny, await antigravityPolicyStamp(env.HOME, mode, deny)]));
+    const settings = await antigravityPolicy(env.HOME, mode, deny);
+    return { stamp: sha256(JSON.stringify([env.HOME, deny, settings.stamp])), mcpDenied: settings.mcpDenied };
   };
   try {
     if (!["darwin", "linux"].includes(deps.platform ?? process.platform)) throw new Refusal(`${ANTIGRAVITY_LABEL} subagents are supported on macOS and Linux only.`);
@@ -167,7 +170,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     if (binding !== undefined && cwd !== binding.cwd) throw new Refusal("This instance's working folder is no longer the one it started in; close it and start another.");
     executable = await resolveExecutable(deps.config.subagents?.antigravity?.command, env);
     folder = await folderIdentity(cwd);
-    stamp = await readStamp();
+    ({ stamp, mcpDenied } = await readPolicy());
     if (policy?.mode === "native" && !request.sandboxEngine) throw new Refusal("The native sandbox engine is unavailable; nothing ran.");
     if (binding && (folder !== binding.folderIdentity || stamp !== binding.policyStamp)) {
       throw new Refusal("Antigravity CLI folder or settings changed; close the instance and start another.");
@@ -182,19 +185,23 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   // ACP interprets slash commands as prompt text. Never send a raw user block,
   // even on follow-ups. No line in the framed message can begin a command.
   if (/^\s*\//u.test(request.prompt)) return refuse("Antigravity CLI tasks cannot start with a slash command.");
+  const askParent = !!instance && !!request.markAwaiting && mode !== "read-only" && !mcpDenied
+    && !deps.config.tools.disallowedTools.includes("AskParent") && !deps.config.subagents?.denyTools.includes("AskParent")
+    && !request.definition.grant.native?.disallowedTools.includes("AskParent");
   const envelope = JSON.stringify({ task: first ? firstMessage(request) : request.prompt }).replace(/[\u0085\u2028\u2029]/gu, " ");
-  const text = `Follow this delegated task (JSON): ${envelope}`;
+  const text = `Follow this delegated task (JSON): ${envelope}\n${parentQuestionInstruction(askParent)}`;
   if (Buffer.byteLength(JSON.stringify(text)) > PROMPT_MAX_BYTES) return refuse("The task is too large to send to Antigravity CLI (over 1 MiB).");
   const verify = async () => {
     await request.verifyChoice();
     if (request.abortSignal.aborted || (request.deadlineAt !== undefined && Date.now() >= request.deadlineAt)
       || await checkFolder() !== cwd || await folderIdentity(cwd) !== folder
-      || (instance && JSON.stringify(await readBinding(instance)) !== JSON.stringify(binding)) || await readStamp() !== stamp) {
+      || (instance && JSON.stringify(await readBinding(instance)) !== JSON.stringify(binding)) || (await readPolicy()).stamp !== stamp) {
       throw new Refusal("Antigravity CLI approval, settings, folder or session changed");
     }
   };
   const mapped = request.definition.grant.models.find((m) => m.name === request.route.alias && m.harness === "antigravity-cli" && m.efforts);
   const client = new AntigravityAcp({ mode, text, onEvent: request.onEvent,
+    ...(askParent ? { askParent: true } : {}),
     previews: new AntigravityPreviews(processOutputSecrets(deps.env === process.env ? undefined : deps.env), [request.prompt, request.definition.systemPrompt]),
     ...(request.armChoice ? { arm: async (id: string) => {
       try { await request.armChoice!(id); armed = true; }
@@ -218,12 +225,13 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   const clean = outcome.code === 0 && !outcome.signal && !outcome.spawnError && outcome.groupExitConfirmed === true && !cancelled;
   const usage = turnUsage(client);
   if (client.lost) return lost(`${client.error}; stopped before it received the task.`);
-  if (client.error || !client.closed || client.stopReason !== "end_turn" || !client.answer || !clean) {
+  const empty = !client.answer && !client.question;
+  if (client.error || !client.closed || client.stopReason !== "end_turn" || empty || !clean) {
     const reason = client.error ?? (
       client.stopReason === "cancelled" ? (cancelled ? "the ACP prompt was cancelled" : "the CLI stopped after a denied permission request")
       : cancelled ? "the ACP prompt did not confirm cancellation"
       : client.stopReason !== "end_turn" ? "the ACP prompt did not finish normally"
-      : !client.answer ? "no answer was returned"
+      : empty ? "no answer was returned"
       : `reported success but exited with code ${outcome.code ?? "unknown"}`);
     return { text: "", delivery: !armed && !client.sent && outcome.groupExitConfirmed === true ? "not_delivered" : "unknown",
       failure: { kind: "failed", message: `Antigravity CLI: ${reason}${client.sent ? "" : "; stopped before it received the task"}.` },
@@ -248,7 +256,8 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
     ...(client.rejected ? [`Antigravity CLI permission requests declined: ${client.rejected}.`] : []),
     ...(usage.metering?.cost.kind !== "exact" ? ["Antigravity CLI turn cost is unknown; only confirmed usage is counted."] : []),
   ];
-  return { delivery: "delivered", text: [client.answer, ...notes.map((note) => `\n[note] ${note}`)].join("\n"), ...usage, ...continuity(instance ? "retained" : "unknown") };
+  return { delivery: "delivered", text: [client.answer, ...notes.map((note) => `\n[note] ${note}`)].join("\n"),
+    ...(client.question ? { question: client.question } : {}), ...usage, ...continuity(instance ? "retained" : "unknown") };
 
   function lost(reason: string): RuntimeSubagentRunResult {
     return { text: "", delivery: !armed && request.armChoice ? "not_delivered" : "unknown",
@@ -376,7 +385,7 @@ function firstMessage(request: AntigravityRunRequest): string {
   const deadline = Number.isFinite(request.deadlineAt) ? `\nYour time limit ends at ${new Date(request.deadlineAt!).toISOString()}.` : "";
   return [
     "<operator-instructions>", request.definition.systemPrompt, "</operator-instructions>", "",
-    `You are a subagent started by another agent. You cannot see its conversation and cannot ask it questions; reply with your final answer in the shape the task asks for.${deadline}`,
+    `You are a subagent started by another agent. You cannot see its conversation; reply with your final answer in the shape the task asks for.${deadline}`,
     "", "Task:", request.prompt,
   ].join("\n");
 }

@@ -91,7 +91,9 @@ workspace content and are not proof of effects. Missing evidence is not an empty
 Model, effort and cost use the same fields as native activity; requested routes
 are not proof of execution. A price is an estimate, a known minimum is not a
 total, and unknown usage is not zero. Antigravity steering is `unsupported`;
-Antigravity children cannot ask the parent questions.
+persistent Antigravity children with edit, auto or unrestricted access can ask
+the parent unless tool policy blocks `AskParent` or saved CLI settings deny MCP.
+Settings describes these conditions without inspecting the CLI’s settings file.
 
 ## Reviewing delegation, tools, and sandbox settings
 

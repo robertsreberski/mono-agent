@@ -24,7 +24,7 @@ const SETTINGS = new Set([
   "usageIndicators", "useG1Credits", "useTerminalCursor", "verbosity", "vimInsertFirst",
 ]);
 
-function checkSettings(text: string, mode: string | undefined, operatorDeny: readonly string[]): void {
+function checkSettings(text: string, mode: string | undefined, operatorDeny: readonly string[]): { mcpDenied: boolean } {
   const settings = record(JSON.parse(text));
   if (findDuplicateJsonKeyPaths(text).length || Object.keys(settings).some((key) => !SETTINGS.has(key))) reject();
   for (const [key, value] of Object.entries(settings)) {
@@ -52,8 +52,10 @@ function checkSettings(text: string, mode: string | undefined, operatorDeny: rea
       || !/^(?:command|read_file|write_file|read_url|execute_url|download_url|mcp|unsandboxed)\([^\p{Cc}]+\)$/u.test(item))) reject();
   }
   if ((rules.allow as string[] | undefined)?.some((rule) => rule.startsWith("unsandboxed("))) reject();
-  if (mode === undefined) return; // Model discovery cannot issue a prompt.
-  const deny = new Set((rules.deny ?? []) as string[]);
+  const denied = (rules.deny ?? []) as string[];
+  const mcpDenied = denied.some((rule) => rule.startsWith("mcp("));
+  if (mode === undefined) return { mcpDenied }; // Model discovery cannot issue a prompt.
+  const deny = new Set(denied);
   if (mode === "skip-permissions" && (operatorDeny.length > 0 || deny.size > 0 || (rules.ask as string[] | undefined)?.length || settings.toolPermission === "strict")) {
     throw new AntigravityRefusal("Skip permissions cannot guarantee mandatory Antigravity CLI restrictions; select a different profile mode.");
   }
@@ -63,10 +65,15 @@ function checkSettings(text: string, mode: string | undefined, operatorDeny: rea
     || (mode === "read-only" && READ_ONLY_DENY.some((rule) => !deny.has(rule)))) {
     throw new AntigravityRefusal("Antigravity CLI settings.json permissions.deny must already cover every required operator and read-only deny rule exactly; no settings were changed.");
   }
+  return { mcpDenied };
 }
 
-/** Read only the documented global settings file. Return an opaque drift check, not any setting. */
 export async function antigravityPolicyStamp(home: string | undefined, mode?: string, deny: readonly string[] = []): Promise<string> {
+  return (await antigravityPolicy(home, mode, deny)).stamp;
+}
+
+/** Derive bridge eligibility from the very same settings bytes as the opaque drift check. */
+export async function antigravityPolicy(home: string | undefined, mode?: string, deny: readonly string[] = []) {
   try {
     if (!home || !isAbsolute(home) || await realpath(home) !== resolve(home)) return reject();
     const user = process.getuid?.();
@@ -96,8 +103,9 @@ export async function antigravityPolicyStamp(home: string | undefined, mode?: st
       if (count !== Number(expected.size) || actual.dev !== expected.dev || actual.ino !== expected.ino || actual.ctimeNs !== expected.ctimeNs
         || actual.mtimeNs !== expected.mtimeNs || await realpath(path) !== path) return reject();
       const source = bytes.subarray(0, count);
-      checkSettings(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(source), mode, deny);
-      return createHash("sha256").update(`${actual.dev}:${actual.ino}:${actual.mtimeNs}:${actual.ctimeNs}:`).update(source).digest("hex");
+      const { mcpDenied } = checkSettings(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(source), mode, deny);
+      const stamp = createHash("sha256").update(`${actual.dev}:${actual.ino}:${actual.mtimeNs}:${actual.ctimeNs}:`).update(source).digest("hex");
+      return { stamp, mcpDenied };
     } finally { await file.close(); }
   } catch (error) {
     if (error instanceof AntigravityRefusal) throw error;

@@ -66,6 +66,7 @@ export type SubagentRoute =
     };
 
 /** Behavioral policy. Wire discriminants and the final dispatch switch stay explicit. */
+// askParent governs the native markAwaiting controller. Antigravity returns questions at settlement instead.
 export const SUBAGENT_CAPABILITIES = {
   native: { steering: true, askParent: true, wrapUp: true, remoteBinding: false, operatorPreviews: false, executedRoute: true, workdir: false },
   "antigravity-cli": { steering: false, askParent: false, wrapUp: false, remoteBinding: true, operatorPreviews: true, executedRoute: false, workdir: true },

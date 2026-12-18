@@ -1,5 +1,6 @@
 // Direct tools, host context and diagnostic entry.
 
+export { ASK_PARENT_PARAMETERS, normalizeAskParentQuestion } from "./delegation/ask-parent-tool.js";
 export { readToolImpl } from "./files/read.js";
 export { writeToolImpl } from "./files/write.js";
 export { editToolImpl } from "./files/edit.js";

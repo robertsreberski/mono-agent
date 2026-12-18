@@ -34,7 +34,7 @@ free the checkout location. The fixture then retries without filesystem cleanup.
 Only the operator runs this, after separately installing and signing into the
 official `agy` 1.5.32 or newer (stable, with ACP v1, `turnUsage`, resume
 and close). The same [Antigravity CLI policy](../../../docs/runtime/tools-and-guards.md#antigravity-cli-profiles)
-applies to the smoke: the saved settings must already cover the read-only
+applies to the default smoke: the saved settings must already cover the read-only
 denies and have AI credit overages off. It never edits settings, skips
 permissions or substitutes another mode. It uses telemetry-disabled ACP for
 one no-prompt listing and four quota-consuming synthetic turns in an empty
@@ -54,7 +54,17 @@ fictional code word, instance usage totals, the detached job's label, usage
 and cost, and that close retired the binding) and exits non-zero unless every
 check passed. It prints no prompts, answers, conversation IDs or raw events.
 
-The offline `--fake` Antigravity smoke uses synthetic retained job state inside
+**Parent questions (operator only):** add `--ask-parent` to the `--real`
+command above **instead** of testing read-only access. This spends quota on
+four edit turns and one **unrestricted** (`--dangerously-skip-permissions`)
+turn. Use an isolated test account and empty scratch directory only. Saved
+settings must allow these modes, with no MCP deny or pre-approved MCP calls.
+The smoke checks the question, a reply in the same conversation, a detached
+question and reply, and an unrestricted question without a permission RPC.
+It checks that settings bytes stay unchanged. The CLI may cache the tool
+schema in its service HOME.
+
+The offline `--fake` Antigravity smoke also checks those question flows. It uses synthetic retained job state inside
 `.mono-agent/` and an explicitly validated unsafe-off configuration. It checks
 explicit and inherited folders through the built Pi tools, direct store
 refusal and a 9 MiB tool result that stays out of parent output and web

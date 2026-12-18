@@ -231,14 +231,17 @@ it does not perform live child discovery.
 
 ### Persistent child questions
 
-Persistent children receive `AskParent({question, options?})` automatically unless
-global/profile policy denies it. The tool durably stores the question and ends
-the child turn; `Agent`/`AgentManage` return successful `awaiting_reply` with question
+Persistent native children receive `AskParent({question, options?})` automatically.
+It stores the question and ends the turn. Persistent Antigravity children with
+`edit`, `auto` or `unrestricted` access get `ask_parent` unless any saved CLI
+rule denies MCP. The host offers only that tool and saves the question at
+successful settlement. Global or profile `AskParent` denies disable either path.
+`Agent`/`AgentManage` return successful `awaiting_reply` with question
 details. Reply via ordinary `AgentManage({id, message})` in the same session.
 Failed answers retain the question; success clears it; another question replaces
 it. The Session envelope exposes bounded pending questions after restart.
 Parent/stateless runs have no AskParent, and children cannot use AskUser or
-channel sends. There is no separate config key or background/wake behavior.
+channel sends. There is no separate config key. Detached questions wake the parent.
 
 
 ### Subscription usage (Claude, Codex, OpenCode Go, GitHub Copilot)

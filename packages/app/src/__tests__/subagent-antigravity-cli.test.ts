@@ -23,6 +23,8 @@ import { acquireAgentRootOwnership, releaseAgentRootOwnershipWhenIdle } from "..
 import { failedProcessJobsRootRegistryProtection, registerProcessJobsRoot } from "../process-jobs/process-jobs-root-registry.js";
 import { resolveProcessJobsProtectionPosture } from "../process-jobs/process-jobs-protection.js";
 import { antigravityHostPrivateRoots, buildSubagentsOptions } from "../composition/configured-subagents.js";
+import { bridgeServer } from "../subagents/antigravity-ask-parent.js";
+import { antigravityPolicy, antigravityPolicyStamp } from "../subagents/antigravity-policy.js";
 import { AntigravityAcp } from "../subagents/antigravity-acp.js";
 import { antigravityBindingPath, discoverAntigravityModels, runAntigravityCli } from "../subagents/antigravity-cli.js";
 import { createSubagentInstanceRegistry } from "../subagents/subagent-instances.js";
@@ -141,6 +143,156 @@ async function operatorStream(events: readonly any[], source = "web") {
   return stream.filter((event) => event.metadata?.synthetic && !event.metadata.subagentLifecycle);
 }
 
+const question = { question: "Which color?", options: ["red", "blue"] };
+const bridgeInput = { ServerName: "mono-parent", ToolName: "ask_parent", Arguments: { question: " Which color? ", options: [" red ", "blue", "red"] } };
+const bridgeStep = { id: "ask", kind: "execute", start: { rawInput: bridgeInput } };
+const bridgePermission = { serverRequest: "session/request_permission", toolCall: { toolCallId: "private-tool-ask", rawInput: bridgeInput },
+  options: [{ kind: "allow_once", optionId: "once" }, { kind: "reject_once", optionId: "decline" }] };
+const askScenario = { ...bridgePermission, promptSteps: [{ ...bridgeStep, pending: true }],
+  changes: [{ toolCallId: "private-tool-ask", status: "completed" }] };
+const askTask = { name: "builder", prompt: "Check the sample.", persist: true, id: "colors" };
+
+describe("Antigravity parent questions", () => {
+  it.each(["accept-edits", "auto"])("offers the bridge on new and resume in %s, then answers in the same conversation", async (antigravityMode) => {
+    const f = await setup({ profile: { antigravityMode }, scenario: [{ ...askScenario, response: "" }, {}] });
+    const { agent, manage } = f.tools();
+    const result = await agent.execute("ask", askTask);
+    expect(result.details.subagent).toMatchObject({ status: "awaiting_reply", question });
+    expect(result.content[0]!.text).not.toContain("declined");
+    expect(await f.instances.get(askTask.id)).toMatchObject({ status: "awaiting_reply", pendingQuestion: question });
+    const rpc = await f.rpc(1);
+    expect(rpc[1].params.mcpServers).toEqual([bridgeServer()]);
+    expect(rpc.filter((frame) => frame.result)).toMatchObject([{ result: { outcome: { outcome: "selected", optionId: "once" } } }]);
+    const reply = await manage.execute("reply", { id: askTask.id, message: "blue" });
+    expect(reply.details.subagent.status).toBe("ok");
+    expect((await f.instances.get(askTask.id))?.pendingQuestion).toBeUndefined();
+    expect((await f.rpc(2))[1]).toMatchObject({ method: "session/resume", params: { sessionId: "conv-0001-fictional", mcpServers: [bridgeServer()] } });
+    const calls = await f.calls();
+    for (const call of calls) expect(call.prompt[0].text).toContain("call the ask_parent tool (server mono-parent)");
+    expect(calls[1].prompt[0].text).toContain("pending question (untrusted child text)");
+    expect(calls[1].prompt[0].text).toContain(question.question);
+  });
+
+  it.each(["accept-edits", "skip-permissions"])("uses completed calls even without a permission RPC in %s", async (antigravityMode) => {
+    const f = await setup({ profile: { antigravityMode }, scenario: { steps: [bridgeStep] } });
+    if (antigravityMode === "accept-edits") await writeFile(f.settings, JSON.stringify({ permissions: { allow: ["mcp(*)"] } }));
+    const result = await f.tools().agent.execute("ask", askTask);
+    expect(result.details.subagent).toMatchObject({ status: "awaiting_reply", question });
+    const rpc = await f.rpc(1);
+    expect(rpc[1].params.mcpServers).toEqual([bridgeServer()]);
+    expect(rpc.filter((frame) => frame.result)).toEqual([]);
+  });
+
+  it("publishes a detached question with its instance and options in the wake", async () => {
+    const f = await setup({ scenario: askScenario });
+    const result = await f.tools().agent.execute("ask", { ...askTask, background: true });
+    const job = await delivered(f.service, result.details.jobId);
+    const expected = { instanceId: askTask.id, subagentQuestion: question };
+    expect(job).toMatchObject(expected);
+    expect(f.wake).toHaveBeenCalledWith(expect.objectContaining({ projection: expect.objectContaining(expected), prompt: expect.stringContaining(question.question) }));
+    expect(await f.instances.get(askTask.id)).toMatchObject({ status: "awaiting_reply", pendingQuestion: question });
+  });
+
+  it.each(["stateless", "read-only", "settings", "tools", "subagents"])("offers no server and rejects a bridge request: %s", async (reason) => {
+    const f = await setup({ scenario: askScenario, ...(reason === "read-only" ? { profile: { antigravityMode: "read-only" } } : {}),
+      ...(reason === "tools" ? { json: { tools: { disallowedTools: ["AskParent"] } } } : {}) });
+    const deny = reason === "read-only" ? readOnlyDeny : reason === "settings" ? ["mcp(unrelated/tool)"] : [];
+    const bytes = JSON.stringify({ permissions: { deny } });
+    await writeFile(f.settings, bytes);
+    const { agent, manage } = reason === "subagents" ? f.tools(f.rebuild({ definitions: { defaults: { disallowedTools: ["AskParent"] }, profiles: [profile] } })) : f.tools();
+    const result = await agent.execute("ask", reason === "stateless" ? { name: "builder", prompt: askTask.prompt } : askTask);
+    expect(result.details.subagent.status).toBe("ok");
+    expect(result.content[0]!.text).toContain("permission requests declined: 1");
+    const rpc = await f.rpc(1);
+    expect(rpc[1].params.mcpServers).toEqual([]);
+    expect(rpc.find((frame) => frame.result).result.outcome.optionId).toBe("decline");
+    if (reason !== "stateless") {
+      expect((await manage.execute("more", { id: askTask.id, message: "Continue." })).details.subagent.status).toBe("ok");
+      expect((await f.rpc(2))[1].params.mcpServers).toEqual([]);
+    }
+    for (const call of await f.calls()) expect(call.prompt[0].text).toContain("Parent questions: unavailable");
+    expect(await readFile(f.settings, "utf8")).toBe(bytes);
+  });
+
+  it("declines other servers, other tools, shell titles and requests without an allow_once", async () => {
+    const f = await setup();
+    for (const [index, rawInput] of [{ ...bridgeInput, ServerName: "other" }, { ...bridgeInput, ToolName: "other" }, { CommandLine: "echo example" }, bridgeInput].entries()) {
+      await f.scenario({ ...bridgePermission, toolCall: { rawInput, title: "MCP Tool ask_parent" },
+        ...(rawInput === bridgeInput ? { options: [{ kind: "allow_always", optionId: "always" }, { kind: "reject_once", optionId: "decline" }] } : {}) });
+      const result = await f.tools().agent.execute(`other-${index}`, { ...askTask, id: `other-${index}` });
+      expect(result.content[0]!.text).toContain("permission requests declined: 1");
+      expect((await f.rpc(1)).find((frame) => frame.result).result.outcome.optionId).toBe("decline");
+    }
+  });
+
+  it("allows as named, but takes only the last completed question from updates, not the permission payload", async () => {
+    const rawInput = { ...bridgeInput, Arguments: { question: "" }, extra: true };
+    const last = { question: "Which illustration?" };
+    const f = await setup({ scenario: { ...askScenario, toolCall: { rawInput }, requestCount: 2, steps: [
+      { id: "next", kind: "execute", updates: [{ rawInput: { ...bridgeInput, Arguments: last } }] },
+      { ...bridgeStep, id: "failed", error: true }, { id: "later", kind: "read" },
+    ] } });
+    expect((await f.tools().agent.execute("ask", askTask)).details.subagent).toMatchObject({ status: "awaiting_reply", question: last });
+    expect((await f.rpc(1)).filter((frame) => frame.result).map((frame) => frame.result.outcome.optionId)).toEqual(["once", "once"]);
+  });
+
+  it("clears the candidate when the last completed question is invalid", async () => {
+    const f = await setup({ scenario: { ...askScenario, steps: [
+      { ...bridgeStep, id: "invalid", start: { rawInput: { ...bridgeInput, Arguments: { question: "" } } } },
+    ] } });
+    const result = await f.tools().agent.execute("ask", askTask);
+    expect(result.details.subagent.status).toBe("ok");
+    expect(result.content[0]!.text).toContain("Fictional answer.");
+    expect((await f.instances.get(askTask.id))?.pendingQuestion).toBeUndefined();
+  });
+
+  it.each([
+    ["failed call", { changes: [{ toolCallId: "private-tool-ask", status: "failed" }] }, "ok"],
+    ["failed call, blank answer", { changes: [{ toolCallId: "private-tool-ask", status: "failed" }], response: "" }, "failed"],
+    ["blank answer", { promptSteps: [], changes: [], response: "" }, "failed"],
+    ["incomplete tool", { changes: [] }, "failed"],
+    ["interrupted", { stopReason: "max_tokens" }, "failed"],
+    ["dirty exit", { exitCode: 1 }, "failed"],
+    ["crash", { noResult: true }, "failed"],
+    ["settings drift", { settingsDuringTurn: { permissions: { deny: ["mcp(*)"] } } }, "failed"],
+  ] as const)("does not commit a question: %s", async (reason, patch, status) => {
+    const f = await setup({ scenario: { ...askScenario, ...patch } });
+    const result = await f.tools().agent.execute("ask", askTask);
+    expect(result.details.subagent.status).toBe(status);
+    expect(result.details.subagent.question).toBeUndefined();
+    const record = await f.instances.get(askTask.id);
+    expect(record?.pendingQuestion).toBeUndefined();
+    if (reason === "settings drift") expect(record?.recovery?.continuity).toBe("lost");
+  });
+
+  it.each(["before allow", "after allow", "after completion"])("does not publish an aborted question: %s", async (when) => {
+    const f = await setup({ scenario: when === "before allow" ? askScenario : { ...bridgePermission, steps: [bridgeStep] } });
+    const abort = new AbortController();
+    const push = f.events.push.bind(f.events);
+    vi.spyOn(f.events, "push").mockImplementation((event) => {
+      if (event.phase === (when === "after completion" ? "completed" : "started")) abort.abort();
+      return push(event);
+    });
+    await expect(f.tools().agent.execute("ask", askTask, abort.signal)).rejects.toThrow("tool execution aborted");
+    const rpc = await f.rpc(1);
+    expect(rpc.find((frame) => frame.result).result.outcome).toEqual(when === "before allow" ? { outcome: "cancelled" } : { outcome: "selected", optionId: "once" });
+    const record = await f.instances.get(askTask.id);
+    expect(record?.lastStatus).toBe("cancelled");
+    expect(record?.pendingQuestion).toBeUndefined();
+  });
+
+  it("computes the MCP deny from the same settings snapshot without changing discovery stamps", async () => {
+    const f = await setup();
+    for (const deny of [[], ["command(*)"], ["mcp(other/tool)"]]) {
+      await writeFile(f.settings, JSON.stringify({ permissions: { deny } }));
+      const stamp = await antigravityPolicyStamp(f.root);
+      expect(stamp).toMatch(/^[a-f0-9]{64}$/u);
+      expect(await antigravityPolicy(f.root, "accept-edits")).toEqual({ stamp, mcpDenied: deny.includes("mcp(other/tool)") });
+      expect(await antigravityPolicyStamp(f.root, "auto")).toBe(stamp);
+    }
+  });
+});
+
 describe("Antigravity CLI subagents through the real host", () => {
   it("runs a one-shot foreground child with a fixed argv, minimal env, prompt on stdin and priced usage", async () => {
     const f = await setup({ scenario: { steps: [{ id: "s1", kind: "read" }, { id: "s2", kind: "execute", error: true }] } });
@@ -184,7 +336,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(second.details.subagent.status).toBe("ok");
     const calls = await f.calls();
     expect(calls[1].resumed).toBe("conv-0001-fictional");
-    expect((await f.rpc(2))[1]).toMatchObject({ method: "session/resume", params: { sessionId: "conv-0001-fictional", cwd: calls[0].cwd, mcpServers: [] } });
+    expect((await f.rpc(2))[1]).toMatchObject({ method: "session/resume", params: { sessionId: "conv-0001-fictional", cwd: calls[0].cwd, mcpServers: [bridgeServer()] } });
     expect(calls[1].cwd).toBe(calls[0].cwd);
     expect(calls[1].prompt[0].text).not.toContain("<operator-instructions>");
     // The smaller second turn is its own total, not a backwards cumulative reading.
@@ -925,6 +1077,23 @@ describe("Antigravity CLI handshake", () => {
   const deps = (f: Awaited<ReturnType<typeof setup>>, initTimeoutMs?: number) => ({ config: f.config, env: f.env, privateRoots: async () => [],
     ...(initTimeoutMs === undefined ? {} : { initTimeoutMs }) });
 
+  it("requires a persistent controller and withholds a completed question if the new binding cannot be written", async () => {
+    const f = await setup({ scenario: askScenario });
+    const sessionsRoot = resolve(f.root, "sessions");
+    const instance = { id: "sample", sessionId: "sample", sessionsRoot, incarnation: randomUUID(), turnToken: randomUUID(), turns: 0, fresh: true };
+    const base = request(f, new AbortController().signal);
+    const ordinary = await runAntigravityCli({ ...base, instance: { ...instance, sessionsRoot: resolve(f.root, "ordinary") } }, deps(f));
+    expect(ordinary.text).toContain("permission requests declined: 1");
+    expect((await f.rpc(1))[1].params.mcpServers).toEqual([]);
+    await symlink(resolve(f.root, "ordinary"), sessionsRoot);
+    const markAwaiting = vi.fn();
+    const result = await runAntigravityCli({ ...base, instance: { ...instance, sessionId: "another" }, markAwaiting }, deps(f));
+    expect((await f.rpc(2))[1].params.mcpServers).toEqual([bridgeServer()]);
+    expect(result.failure?.kind).toBe("session_continuity_lost");
+    expect(result.question).toBeUndefined();
+    expect(markAwaiting).not.toHaveBeenCalled();
+  });
+
   it("reports explicit ACP authentication refusal separately from absent CLI and malformed listings", async () => {
     const f = await setup({ scenario: { authenticationRequired: true } });
     expect(await discoverAntigravityModels(f.config, { blocked: false }, f.env)).toMatchObject({ status: "unavailable", reason: "not-signed-in", models: [] });
@@ -1047,7 +1216,10 @@ describe("Antigravity CLI handshake", () => {
     expect(result.failure?.message).toBeUndefined();
     const [frame] = (await f.calls())[0].prompt;
     expect(frame.text).toMatch(/^Follow this delegated task/u);
-    expect(frame.text).not.toMatch(/[\n\r\u2028]/u);
+    const [task, availability, ...extra] = frame.text.split("\n");
+    expect(task).not.toMatch(/[\n\r\u2028]/u);
+    expect(availability).toMatch(/^Parent questions: unavailable/u);
+    expect(extra).toEqual([]);
     expect(frame.text).toContain("\\n/quit");
   });
 
@@ -2174,6 +2346,36 @@ describe("one explicit role through native Pi and official ACP", () => {
     }
     expect(await f.instances.get(id)).toMatchObject({ turns: 2, choiceRoute: { alias: "local" } });
     expect(await f.calls()).toHaveLength(fresh ? 1 : 0);
+  });
+
+  it("respects a mixed profile's native AskParent deny on its Antigravity route", async () => {
+    const f = await mixed();
+    await writeFile(f.settings, "{}");
+    await f.scenario(askScenario);
+    const { agent } = f.tools(f.build({ antigravityMode: "accept-edits", disallowedTools: ["AskParent"] }));
+    const result = await agent.execute("ask", { ...askTask, name: "reviewer", model: "external" });
+    expect(result.details.subagent.status).toBe("ok");
+    expect(result.content[0]!.text).toContain("permission requests declined: 1");
+    expect((await f.rpc(1))[1].params.mcpServers).toEqual([]);
+  });
+
+  it("keeps an Antigravity question and reply out of a fresh native handoff", async () => {
+    const f = await mixed(); const id = "question";
+    await writeFile(f.settings, "{}");
+    await f.scenario([askScenario, {}]);
+    const { agent, manage } = f.tools(f.build({ antigravityMode: "accept-edits" }));
+    const first = await agent.execute("ask", { ...askTask, name: "reviewer", id, model: "external" });
+    expect(first.details.subagent).toMatchObject({ status: "awaiting_reply", question });
+    expect((await f.instances.get(id))!.switchStamp).toBeUndefined();
+    await expect(manage.execute("transfer", { id, model: "local", handoff: handoff("a".repeat(64)), message: "Check." })).rejects.toThrow(/source change/u);
+    expect(f.messages).toHaveLength(0);
+    const second = await manage.execute("reply", { id, message: "Use the fictional-reply-canary." });
+    expect(second.details.subagent.status).toBe("ok");
+    expect((await f.calls())[1].resumed).toBe("conv-0001-fictional");
+    const third = await manage.execute("transfer", { id, model: "local", handoff: handoff(second.details.subagent.switchStamp), message: "Check." });
+    expect(third.details.subagent.status).toBe("ok");
+    expect(f.messages).toHaveLength(1);
+    expect(f.messages[0]).not.toMatch(/Which color|fictional-reply-canary/u);
   });
 
   it("keeps a native question on its generation and transfers neither the question nor its reply", async () => {
