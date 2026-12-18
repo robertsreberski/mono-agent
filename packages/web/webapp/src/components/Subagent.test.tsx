@@ -484,9 +484,12 @@ describe("SubagentPart", () => {
     expect(screen.getByText("2 tools · 12.4s · cost unknown")).toBeVisible();
   });
 
-  it("omits the price, and its separator, when the runtime priced nothing", () => {
-    render(part({ ...delegation, costUsd: 0 }));
-
+  it("shows a measured zero as data, and omits the price, and its separator, when nothing was measured", () => {
+    const { unmount } = render(part({ ...delegation, costUsd: 0 }));
+    expect(screen.getByText("2 tools · 12.4s · $0.00")).toBeVisible();
+    unmount();
+    const { costUsd: _cost, ...unpriced } = delegation as Record<string, unknown>;
+    render(part(unpriced));
     expect(screen.getByText("2 tools · 12.4s")).toBeVisible();
   });
 

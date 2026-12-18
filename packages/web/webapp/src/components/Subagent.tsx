@@ -4,7 +4,7 @@ import type { DataMessagePartProps } from "@assistant-ui/react";
 import { Fragment, type ReactNode } from "react";
 import type { RunAttribution as RunAttributionValue } from "../types";
 
-import { costText, type CostText } from "../usage";
+import type { CostText } from "../usage";
 import { CostFigure } from "./CostFigure";
 import {
   ActivityPayload,
@@ -16,9 +16,9 @@ import {
   truncationProps,
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
-import { ExternalToolGroup, ExternalToolPayload, externalStepSummary, previewText } from "./ExternalToolPreview";
 import { safeJson } from "./json";
-import { ANTIGRAVITY_RUNNER_TITLE, roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
+import { DiffExcerpt, StepMembers, StepPreview, stepDiff, stepSummary, subagentCostText, type StepView } from "./subagent-step";
+import { roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
 import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
@@ -145,7 +145,8 @@ const subagentView = (data: unknown): SubagentView | undefined => {
     ...(finiteDuration(record.executionMs) === undefined
       ? {}
       : { executionMs: record.executionMs as number }),
-    ...(price === null || typeof price === "number" && price > 0 ? { costUsd: price } : {}),
+    // A measured zero is data; an absent amount is not a price.
+    ...(price === undefined ? {} : { costUsd: price }),
     ...(price === null && knownCostUsd !== undefined ? { knownCostUsd } : {}),
     ...(record.attribution !== null && typeof record.attribution === "object" && !Array.isArray(record.attribution)
       ? { attribution: record.attribution as unknown as RunAttributionValue }
@@ -231,60 +232,45 @@ function CommandSummary({ preview, summary }: {
   </span>;
 }
 
-/** An Antigravity step: its shared input and output as plain text, each only when present. */
-function ExternalSubagentStep({ call }: { readonly call: SubagentCallView }) {
-  const input = previewText(call.args), output = call.status === "complete" ? previewText(call.result) : undefined;
-  const historyFailure = toolHistoryFailure(call.history);
-  return (
-    <ActivityStep
-      toolName={call.toolName}
-      summary={externalStepSummary(call.toolName, input, output)}
-      failed={failedLabel(call.status === "failed" ? 1 : 0, false)}
-      duration={call.executionMs === undefined ? call.status === "running" ? "running" : undefined : formatToolDuration(call.executionMs)}
-    >
-      <ExternalToolPayload input={input} output={output} status={call.status} />
-      {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}
-    </ActivityStep>
-  );
-}
+/** A call as the step every card renders: its output only once it completed, unless it is the native error text. */
+const stepOf = (call: SubagentCallView): StepView => ({ id: call.toolCallId, toolName: call.toolName, status: call.status,
+  ...(call.args === undefined ? {} : { input: call.args }), ...(call.result === undefined ? {} : { output: call.result }),
+  ...(call.executionMs === undefined ? {} : { executionMs: call.executionMs }) });
+/** A step the host shared only as short text previews (or not at all): shown as text, never as JSON. */
+const sharedPreview = (call: SubagentCallView) => call.argsTruncated !== true && call.resultTruncated !== true
+  && (call.args === undefined || typeof call.args === "string") && (call.result === undefined || typeof call.result === "string");
+const stepDuration = (call: SubagentCallView) => call.executionMs === undefined ? call.status === "running" ? "running" : undefined : formatToolDuration(call.executionMs);
 
-function ExternalSubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluster }) {
-  const steps = cluster.calls.map((call) => ({ id: call.toolCallId, toolName: call.toolName, status: call.status,
-    input: previewText(call.args), output: call.status === "complete" ? previewText(call.result) : undefined }));
-  const current = steps.at(-1)!;
-  return (
-    <ActivityStep
-      toolName={`${cluster.toolName} ×${String(cluster.calls.length)}`}
-      summary={externalStepSummary(current.toolName, current.input, current.output)}
-      failed={failedLabel(cluster.failedCount, true)}
-      duration={cluster.executionMs === undefined ? undefined : formatToolDuration(cluster.executionMs)}
-    >
-      <ExternalToolGroup steps={steps} />
-    </ActivityStep>
-  );
-}
-
+/**
+ * One step, the same card for every harness: an Edit's change as a diff, a shared text preview as text, and anything
+ * else as the step's input and output.
+ */
 function SubagentStep({ call }: { readonly call: SubagentCallView }) {
   const repairToolCall = useToolCallRepair();
   const historyFailure = toolHistoryFailure(call.history);
-  const preview = formatToolPreview(call.toolName, call.args, undefined,
+  const step = stepOf(call);
+  const diff = stepDiff(step);
+  const shared = sharedPreview(call);
+  const preview = call.args === undefined ? undefined : formatToolPreview(call.toolName, call.args, undefined,
     call.toolName === "Bash" || call.toolName === "Exec" ? 48 : 72);
   return (
     <ActivityStep
       toolName={call.toolName}
-      summary={<CommandSummary preview={preview} summary={preview?.preview} />}
+      summary={<CommandSummary preview={preview} summary={preview?.preview ?? stepSummary(step)} />}
       failed={failedLabel(call.status === "failed" ? 1 : 0, false)}
-      duration={call.executionMs === undefined
-        ? call.status === "running" ? "running" : undefined
-        : formatToolDuration(call.executionMs)}
+      duration={stepDuration(call)}
     >
-      <ActivityPayload
-        args={call.args}
-        result={call.result}
-        resultIsError={call.status === "failed"}
-        error={historyFailure}
-        {...truncationProps(call, call.toolCallId, repairToolCall)}
-      />
+      {diff !== undefined ? <div className="activity-payload"><span>Diff</span><DiffExcerpt diff={diff} />
+        {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</div>
+        : shared ? <><StepPreview step={call.status === "complete" ? step : { ...step, output: undefined }} />
+          {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</>
+        : <ActivityPayload
+          args={call.args}
+          result={call.result}
+          resultIsError={call.status === "failed"}
+          error={historyFailure}
+          {...truncationProps(call, call.toolCallId, repairToolCall)}
+        />}
     </ActivityStep>
   );
 }
@@ -344,6 +330,8 @@ const clusterTruncation = (
 
 function SubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluster }) {
   const repairToolCall = useToolCallRepair();
+  // Shared previews and edits keep each member's own input, output or diff beside it, on every harness.
+  const members = cluster.calls.every(sharedPreview) || cluster.calls.some((call) => stepDiff(stepOf(call)) !== undefined);
   const results = cluster.calls.flatMap((call) => call.result === undefined ? [] : [call.result]);
   const failures = cluster.calls.flatMap((call) => {
     const failure = toolHistoryFailure(call.history);
@@ -363,14 +351,14 @@ function SubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluste
       failed={failedLabel(cluster.failedCount, true)}
       duration={cluster.executionMs === undefined ? undefined : formatToolDuration(cluster.executionMs)}
     >
-      <ActivityPayload
+      {members ? <StepMembers steps={cluster.calls.map((call) => sharedPreview(call) && call.status !== "complete" ? { ...stepOf(call), output: undefined } : stepOf(call))} /> : <ActivityPayload
         args={joinPayloads(cluster.calls.map((call) => call.args))}
         result={results.length === 0 ? undefined : joinPayloads(results)}
         imageResults={results}
         resultIsError={cluster.failedCount > 0}
         error={failures.length === 0 ? undefined : [...new Set(failures)].join("\n")}
         {...clusterTruncation(cluster.calls, repairToolCall)}
-      />
+      />}
     </ActivityStep>
   );
 }
@@ -434,11 +422,12 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   // the turn itself, and the run total it folds into cannot say which one did.
   const turn = view.roleTurn;
   const task = (turn === undefined ? view.label : undefined) ?? view.prompt?.replace(/\s+/gu, " ").trim();
+  const cost = subagentCostText(view.costUsd, view.knownCostUsd);
   const metaParts: ReadonlyArray<string | CostText> = [
     ...(view.runner && !view.calls.length ? [] : [`${String(view.calls.length)} tool${view.calls.length === 1 ? "" : "s"}`]),
     ...(view.executionMs === undefined ? [] : [formatToolDuration(view.executionMs)]),
     // An unknown total with a priced part reads as that part's floor ("$2.48+").
-    ...(view.costUsd === undefined ? [] : [costText(view.costUsd, { knownCostUsd: view.knownCostUsd })]),
+    ...(cost === undefined ? [] : [cost]),
     // The folded row only flags that something is wrong; the note inside carries
     // the wording and the error code, so the two must not disagree.
     ...(historyFailure === undefined ? [] : ["history not saved"]),
@@ -457,8 +446,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   const route = resolveSubagentRoute(view.attribution, view.status, capabilities.agent, capabilities.catalogModels, view.runner);
   const badge = (
     <>
-      {task !== undefined && <span className="subagent-profile" title={route === undefined && view.runner === undefined ? withTurnTitle(view.name, turn) : view.name}>{view.name}</span>}
-      {view.runner === "antigravity-cli" && <span className="process-job-runner" title={route === undefined ? withTurnTitle(ANTIGRAVITY_RUNNER_TITLE, turn) : ANTIGRAVITY_RUNNER_TITLE}>Antigravity</span>}
+      {task !== undefined && <span className="subagent-profile" title={route === undefined ? withTurnTitle(view.name, turn) : view.name}>{view.name}</span>}
       {route !== undefined && <RouteBadge
         modelShort={route.modelShort}
         effortShort={route.effortShort}
@@ -504,10 +492,8 @@ export function SubagentPart({ data }: DataMessagePartProps) {
         {view.calls.length === 0
           ? <p className="subagent-empty">No tool calls recorded.</p>
           : clusteredCalls.map((call) => "kind" in call
-            ? view.runner === "antigravity-cli" ? <ExternalSubagentClusterStep key={call.calls[0]!.toolCallId} cluster={call} />
-              : <SubagentClusterStep key={call.calls[0]!.toolCallId} cluster={call} />
-            : view.runner === "antigravity-cli" ? <ExternalSubagentStep key={call.toolCallId} call={call} />
-              : <SubagentStep key={call.toolCallId} call={call} />)}
+            ? <SubagentClusterStep key={call.calls[0]!.toolCallId} cluster={call} />
+            : <SubagentStep key={call.toolCallId} call={call} />)}
         {view.result !== undefined && (
           <SubagentNote
             title="Report"

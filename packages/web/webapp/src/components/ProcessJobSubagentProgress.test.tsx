@@ -21,9 +21,10 @@ describe("background agent job directory", () => {
     expect(meta.querySelector(".process-job-child-directory")?.textContent).toBe("job-card-command-display");
     expect(meta.querySelector(".process-job-child-directory")?.getAttribute("title")).toBe(directory);
     expect(meta.querySelector(".process-job-child-directory")?.getAttribute("aria-label")).toBe(`Directory: ${directory}`);
-    const bash = view.container.querySelector(".process-job-subagent-calls li")!;
-    expect(bash.textContent).toBe("pnpm testrunning");
-    expect(bash.getAttribute("title")).toBe(directory);
+    // A single running command shows its input without the leading cd; the directory stays in the tooltip.
+    const bash = view.container.querySelector(".process-job-subagent-progress .activity-step")!;
+    expect(bash.querySelector(".activity-payload pre")!.textContent).toBe("pnpm test");
+    expect(bash.querySelector(".process-job-command-preview")!.getAttribute("title")).toBe(directory);
     expect(view.container.querySelector(".process-job-command-location")).toBeNull();
     expect(view.container.querySelector(".activity-step-summary")?.textContent).not.toContain("job-card-command-display");
   });

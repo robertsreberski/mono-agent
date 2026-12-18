@@ -165,6 +165,16 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   presentation detail in an adjacent optional marker in the same message,
   outside the strict v1 job envelope. Older readers ignore the marker and
   may drop it on rewrite.
+- Render a subagent the same way whichever harness ran it. Transcript and
+  background job cards use one step card (`components/subagent-step.tsx`):
+  Read, Grep, Edit, Bash, WebFetch and neutral Activity steps, an Edit's
+  change as plain `- before` / `+ after` diff lines (a native Edit's old and
+  new text, or the excerpt an Antigravity step shares), and shared text
+  previews only when present. The same profile, model and effort badge,
+  tool count and cost appear on every card, with no provider named. A route
+  that was only requested is marked as not a confirmed run. A measured zero
+  cost is shown, a known part of an unknown total reads as a minimum
+  (`$0.04+`), an unknown total says so, and no amount shows no figure.
 - Keep an opt-in, console-wide estimate of active console time per local day,
   agent, project and conversation in owner-private state, readable offline by
   `mono-agent web time`; see [console time tracking](#console-time-tracking-opt-in).

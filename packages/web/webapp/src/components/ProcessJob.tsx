@@ -14,7 +14,7 @@ import {
   type ProcessJobToolName,
 } from "../process-job-presentation";
 import { formatDataBytes } from "../data-usage";
-import { costText } from "../usage";
+import { subagentCostText } from "./subagent-step";
 import { CostFigure } from "./CostFigure";
 import { ActivityPayload, ActivityRow, truncationProps, type ActivityStatus } from "./ActivityRow";
 import { ActivityElapsed, type ActivityTiming } from "./assistant-ui/ActivityElapsed";
@@ -674,11 +674,13 @@ export function ProcessJobCard({
   const supplements: ReactNode[] = [];
   const cost = costAmount(progress);
   const knownCost = knownCostAmount(progress);
-  // An unknown total with a priced part reads as that part's floor ("$2.48+").
-  if (terminal && (cost === null || typeof cost === "number" && cost > 0)) {
-    // An external CLI reports tokens, not prices: say the figure is an estimate at its rates.
+  // The same cost semantics as a transcript subagent: a measured zero is data, a known part of an unknown total is a
+  // minimum, an unknown total says so. While it runs, only a measured amount is shown, as spend so far.
+  const costFigure = subagentCostText(cost, knownCost, terminal ? undefined : "so far");
+  if (costFigure !== undefined && (terminal || typeof cost === "number")) {
+    // Usage reported as tokens is priced at a model's rates: say the figure is an estimate at those rates.
     const pricedAs = typeof progress?.pricedAs === "string" ? progress.pricedAs : undefined;
-    supplements.push(<span key="cost"><CostFigure cost={costText(cost, { knownCostUsd: knownCost })}
+    supplements.push(<span key="cost"><CostFigure cost={costFigure}
       {...(pricedAs === undefined ? {} : { title: `Estimated from reported tokens at ${pricedAs} rates; not a bill.` })} />
       {pricedAs === undefined ? null : <span className="sr-only">, estimated at {pricedAs} rates</span>}</span>);
   }

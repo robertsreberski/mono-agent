@@ -2066,14 +2066,21 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .tool-image-preview img { display: block; max-width: 100%; width: auto; height: auto; max-height: 240px; object-fit: contain; }
 .tool-image-output p, .tool-image-preview > span { margin: 0; color: var(--text-muted); font-size: 12px; }
 .activity-payload > span { color: var(--text-muted); font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
-/* Antigravity step previews: shared excerpts only, each member's input beside its own output. */
+/* Subagent steps on every harness: shared excerpts only, each member's input, output or diff beside it. */
 .activity-payload-note { margin: 0; color: var(--text-muted); font-size: 10px; line-height: 1.4; }
-.external-tool-steps { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.external-tool-steps > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
-.external-tool-steps > li > span { color: var(--text-muted); font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
-.external-tool-step-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; margin: 0; color: var(--text-soft); font-family: var(--font-mono); font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
-.external-tool-step-status { flex: none; color: var(--text-muted); }
-.external-tool-steps > li[data-status="failed"] .external-tool-step-status { color: var(--danger); }
+.subagent-step-members { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.subagent-step-members > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
+.subagent-step-members > li > .activity-payload { padding: 0; }
+.subagent-step-member-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; margin: 0; color: var(--text-soft); font-family: var(--font-mono); font-size: 10px; line-height: 1.4; }
+.subagent-step-member-input { min-width: 0; flex: 1; white-space: normal; overflow-wrap: anywhere; }
+.subagent-step-member-status { flex: none; color: var(--text-muted); }
+.subagent-step-members > li[data-status="failed"] .subagent-step-member-status { color: var(--danger); }
+.subagent-step-members > li[data-status="running"] .subagent-step-member-status { color: var(--process-job-progress-text); }
+/* An edit's change: plain "- before / + after" lines, marked in text and tinted, never a patch. */
+.activity-payload pre.activity-diff { padding: 6px 0; }
+.activity-diff-line { display: block; padding: 0 9px; }
+.activity-diff-line.is-removed { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.activity-diff-line.is-added { color: var(--success); background: color-mix(in srgb, var(--success) 10%, transparent); }
 .activity-payload pre { min-width: 0; max-width: 100%; max-height: 280px; margin: 0; padding: 8px 9px; overflow: auto; overscroll-behavior: contain; color: var(--text-soft); background: color-mix(in srgb, var(--app-bg) 60%, var(--surface)); border: 1px solid var(--line); border-radius: 8px; font-family: var(--font-mono); font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* The quiet stand-in for a tail that has nothing in it yet: same slot as the
    output block, without the framed box a reader would take for content. */
@@ -2561,14 +2568,9 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .process-job-live-meta .route-badge { vertical-align: baseline; }
 .process-job-meta-separator { margin: 0 5px; }
 .process-job-child-profile { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Host-attested execution route of an external CLI child. */
-.process-job-runner { border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 6px; font-size: 11px; line-height: 16px; white-space: nowrap; color: var(--text-muted, inherit); }
 /* A role turn's model choice and session: quiet text, never a source badge of its own. */
 .process-job-subagent-progress .activity-payload { padding: 0 8px 8px; }
 .process-job-subagent-progress .activity-payload pre { max-height: none; overflow: visible; }
-.process-job-subagent-calls { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
-.process-job-subagent-calls li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; color: var(--text-muted); font-size: 10px; line-height: 1.4; }
-.process-job-subagent-call { min-width: 0; flex: 1; font-family: var(--font-mono); white-space: normal; overflow-wrap: anywhere; }
 .process-job-command-summary { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
 .process-job-command-preview { min-width: 0; overflow: hidden; text-overflow: clip; white-space: nowrap; }
 .process-job-command-preview-mobile { display: none; }
@@ -2578,9 +2580,6 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 }
 .process-job-child-directory { color: var(--text-muted); opacity: .78; font-family: var(--font-mono); white-space: nowrap; }
 .process-job-subagent-progress .activity-step-summary:has(.process-job-command-summary) { text-overflow: clip; }
-.process-job-subagent-status { flex: none; font-family: var(--font-mono); font-size: 9px; }
-.process-job-subagent-calls li[data-status="failed"] .process-job-subagent-status { color: var(--danger); }
-.process-job-subagent-calls li[data-status="running"] .process-job-subagent-status { color: var(--process-job-progress-text); }
 @media (max-width: 560px) {
   .process-job-subagent-progress { margin: 0 -8px 0 -37px; }
   .process-job-subagent-progress .activity-step > summary, .process-job-subagent-progress .subagent-empty { padding-left: 37px; }
