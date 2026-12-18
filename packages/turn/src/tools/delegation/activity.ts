@@ -84,9 +84,10 @@ export function reportDetachedProgress(event: ChildEvent, report?: (event: Runti
       ...((toolName === "Bash" || toolName === "Exec") && isRecord(args) && typeof args.workdir === "string" && args.workdir.trim()
         ? { workdir: args.workdir } : {}) });
   } else if (event.phase === "completed" && !event.name.endsWith("▸?")) {
-    const completed = { type: "tool_completed" as const, id: event.id, failed: event.isError === true,
-      ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
     const preview = operatorToolPreview(event);
+    const completed = { type: "tool_completed" as const, id: event.id, failed: event.isError === true,
+      ...(preview?.stepName ? { stepName: preview.stepName } : {}),
+      ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
     if (preview) attachOperatorToolPreview(completed, preview);
     report(completed);
   }
@@ -143,7 +144,10 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
     try {
       const activity: Activity = { type: "subagent_activity", subagent, ...event };
       const preview = capabilities.operatorPreviews && completedBlock && operatorToolPreview(completedBlock);
-      if (preview) attachOperatorToolPreview(activity, preview);
+      if (preview) {
+        if (preview.stepName) activity.name = `${profileName}▸${preview.stepName}`;
+        attachOperatorToolPreview(activity, preview);
+      }
       emit(activity);
     } catch {
       // Operator telemetry is additive; never fail a subagent over it.

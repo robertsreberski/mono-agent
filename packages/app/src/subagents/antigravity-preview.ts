@@ -1,4 +1,4 @@
-import { operatorDelegationText } from "@mono-agent/contracts";
+import { operatorDelegationText, type SubagentStepName } from "@mono-agent/contracts";
 import { redactSubagentArgumentPreview } from "../process-jobs/process-job-subagent-progress.js";
 
 type Fields = Record<string, unknown>;
@@ -116,6 +116,7 @@ export class AntigravityPreviews {
   }
 
   update(preview: ToolPreview, change: Fields): void {
+    if (typeof change.title === "string") preview.classifyTitle(change.title);
     // A kind can first arrive on an update. Never reinterpret already
     // collected data after a conflicting kind, in particular `think`.
     if (preview.kind === "tool" && typeof change.kind === "string" && inputKeys.has(change.kind)) preview.kind = change.kind;
@@ -134,6 +135,7 @@ export class AntigravityPreviews {
         : this.target(preview, change.rawInput, preview.kind === "fetch");
       if (preview.blocked || (preview.kind === "fetch" && !input)) return preview.withhold("input");
       if (keys) preview.input = head(input, 256);
+      if (preview.kind === "execute") preview.command = Boolean(fields && preview.input);
     }
     if (Array.isArray(locations)) {
       preview.location = undefined;
@@ -200,7 +202,28 @@ export class ToolPreview {
   location: string | undefined;
   content: string | undefined;
   diffPath: string | undefined;
+  command = false;
+  private mcp = false;
+  private shell = false;
   constructor(public kind: string) {}
+
+  // Never emit or retain provider titles. Only exact, non-argument tool labels
+  // may corroborate execution; neither a location nor output identifies a shell.
+  classifyTitle(title: string): void {
+    this.mcp ||= /^mcp(?:$|[\s._:/-])/iu.test(title);
+    this.shell ||= /^(?:bash|run[_ ](?:shell[_ ])?command)$/iu.test(title);
+  }
+  stepName(): SubagentStepName {
+    if (this.mcp || this.blocked) return "Activity";
+    switch (this.kind) {
+      case "read": return "Read";
+      case "search": return "Grep";
+      case "edit": return "Edit";
+      case "fetch": return "WebFetch";
+      case "execute": return this.command || this.shell ? "Bash" : "Activity";
+      default: return "Activity";
+    }
+  }
 
   // A private target invalidates the entire call. Unsafe output invalidates
   // all result sources (including earlier updates), not a known-safe target.

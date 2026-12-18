@@ -15,7 +15,7 @@ type ObjectValue = Record<string, unknown>;
 type Model = { id: string; label?: string };
 type Selector = { current: string; values: Set<string> };
 // Cancelled closes local progress; only the server can report a terminal tool update.
-type Tool = { id: string; preview?: ToolPreview; state: "open" | "cancelled" | "done" };
+type Tool = { id: string; hidden?: true; preview?: ToolPreview; state: "open" | "cancelled" | "done" };
 type Pending = { id: number; method: string; selector?: [string, string]; resolve: (value: ObjectValue) => void; reject: () => void };
 const MIN_AGY_VERSION = "1.5.32";
 const malformed = "its ACP output stream was malformed";
@@ -430,8 +430,12 @@ export class AntigravityAcp {
       tool = { id: `agy-${this.#tools.size + 1}`, state: "open" };
       this.#tools.set(toolCallId, tool);
       const name = typeof update.kind === "string" && ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode"].includes(update.kind) ? update.kind : "tool";
-      tool.preview = new ToolPreview(name);
-      this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: tool.id, name }] } });
+      if (name === "think" || name === "switch_mode") tool.hidden = true;
+      else {
+        tool.preview = new ToolPreview(name);
+        if (typeof update.title === "string") tool.preview.classifyTitle(update.title);
+        this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: tool.id, name: tool.preview.stepName() }] } });
+      }
     }
     // Updates may still arrive until the prompt reply, including new calls.
     if (this.#cancelled) this.#settleTool(tool, "cancelled");
@@ -444,14 +448,14 @@ export class AntigravityAcp {
     if (tool.state === "done") return;
     const notify = tool.state === "open";
     tool.state = status === "cancelled" ? "cancelled" : "done";
-    if (!notify) return; // A late terminal update is evidence, not a second result.
+    if (!notify || tool.hidden) return; // A late terminal update is evidence, not a second result.
     const block = { type: "tool_result", tool_use_id: tool.id, is_error: status !== "completed",
       ...(status === "cancelled" ? { content: "Tool progress cancelled; effects unknown." } : {}) };
     // Wait for success before publishing either half: a later denial, failed
     // operation or cancellation must not have already exposed its input.
     const preview = status === "completed" && tool.preview && this.#previews?.finish(tool.preview);
+    if (preview && tool.preview) attachOperatorToolPreview(block, { ...preview, stepName: tool.preview.stepName() });
     delete tool.preview;
-    if (preview) attachOperatorToolPreview(block, preview);
     this.#task?.onEvent({ type: "user", message: { content: [block] } });
   }
 }

@@ -6,6 +6,27 @@ export {
   antigravityModelVariant, antigravityVariantId, groupAntigravityModels, type AntigravityEffort,
 } from "./antigravity.js";
 
+/** Display names for common cards, never tool invocation or permission evidence.
+ * Unknown native tools and historical labels remain readable as generic steps. */
+export const SUBAGENT_STEP_NAMES = ["Read", "Grep", "Edit", "Bash", "WebFetch", "Activity"] as const;
+export type SubagentStepName = typeof SUBAGENT_STEP_NAMES[number];
+
+/** A bounded operator step. The web transcript uses toolCallId/args/result for
+ * id/argsSummary/resultPreview. Merge completion by id: a neutral running step
+ * can acquire its name, input and output together on success. A diff excerpt is
+ * plain text (- removed / + added), not a patch. Never parse it as authority. */
+export interface SubagentStep {
+  readonly id: string;
+  readonly toolName: string;
+  /** Redacted, at most 256 UTF-8 bytes. */
+  readonly argsSummary?: string;
+  /** Web preview only, at most 512 UTF-8 bytes. Never a durable job field. */
+  readonly resultPreview?: string;
+  readonly workdir?: string;
+  readonly status: "running" | "complete" | "failed";
+  readonly executionMs?: number;
+}
+
 /** Presentation only. Produced by host admission for a single delegation,
  * never reconstructed from a label or a model-authored tool parameter. */
 export interface SubagentRoleTurn {

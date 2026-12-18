@@ -387,4 +387,5 @@ export {
   type AntigravityChoiceShape, type AntigravityEffort, type AntigravityListedModel,
 } from "./antigravity.js";
 
-export { isSubagentRoleTurn, type SubagentRoleTurn, isDelegationTool, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue } from "./subagent-presentation.js";
+export { SUBAGENT_STEP_NAMES, type SubagentStepName, type SubagentStep,
+  isSubagentRoleTurn, type SubagentRoleTurn, isDelegationTool, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue } from "./subagent-presentation.js";

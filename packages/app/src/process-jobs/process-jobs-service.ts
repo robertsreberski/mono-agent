@@ -470,7 +470,8 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       this.webTools.set(jobId, entry);
     }
     if (entry.calls.size >= 50) entry.calls.delete(entry.calls.keys().next().value!);
-    entry.calls.set(event.id, preview);
+    const { stepName: _label, ...text } = preview;
+    entry.calls.set(event.id, text);
   }
 
   private withToolPreviews(job: ProcessJobProjection): ProcessJobProjection {

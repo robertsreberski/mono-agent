@@ -221,7 +221,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(result.content[0]!.text).toContain("different conversation than the one it started");
     expect(result.content[0]!.text).not.toContain("Fictional answer.");
     expect(f.events.filter((event) => event.phase === "agent_completed").at(-1).subagent).not.toHaveProperty("usage");
-    expect(f.events.some((event) => event.type === "subagent_activity" && event.name === "builder▸read")).toBe(false);
+    expect(f.events.some((event) => event.type === "subagent_activity" && event.name === "builder▸Read")).toBe(false);
     expect((await f.instances.get("fence-1"))?.recovery).toMatchObject({ continuity: "unknown" });
     // A result naming another conversation keeps the fenced steps' spend as a floor but none of its prose.
     await f.scenario({ resultConversationId: "conv-9999-other" });
@@ -598,6 +598,30 @@ describe("Antigravity CLI subagents through the real host", () => {
       id: "agent:parent-call:agy-1", arguments: "evening-map.md", content: "evening excerpt" }));
   });
 
+  it("keeps ambiguous operations neutral and internal ACP chatter out of chat and detached steps", async () => {
+    const steps = [
+      { id: "mode", kind: "switch_mode" }, { id: "thought", kind: "think" },
+      { id: "fetch", kind: "fetch", start: { rawInput: { url: "https://example.test/" } } },
+      { id: "uncertain", kind: "execute", finish: { rawOutput: "complete" } },
+      { id: "opaque", kind: "execute", start: { title: "mcp__fiction", rawInput: { command: "example" } } },
+      { id: "change", kind: "move" }, { id: "remove", kind: "delete" },
+      { id: "patch", kind: "edit", finish: { content: [{ type: "diff", path: "map.md", oldText: "north", newText: "west" }] } },
+    ];
+    const f = await setup({ scenario: { steps } });
+    const { agent } = f.tools();
+    const result = await agent.execute("mixed", { name: "builder", prompt: "Check." });
+    expect(result.details.subagent.toolCalls).toBe(6);
+    const names = ["WebFetch", "Activity", "Activity", "Activity", "Activity", "Edit"];
+    const web = await operatorStream(f.events);
+    expect(web.filter((e) => e.type === "tool_call_completed").map((e) => e.name)).toEqual(names.map((name) => `builder▸${name}`));
+    const launched = await agent.execute("job", { name: "builder", prompt: "Check.", persist: true, background: true, id: "mixed" });
+    const job = await delivered(f.service, launched.details.jobId);
+    if (job.kind !== "internal") throw new Error("Expected a detached subagent.");
+    expect(job.subagentProgress?.recent.map((call) => call.toolName)).toEqual(names);
+    expect(job.subagentProgress?.recent.at(-1)).toMatchObject({ argsSummary: "map.md", resultPreview: "- north\n+ west" });
+    expect(JSON.stringify([result, launched, f.wake.mock.calls, await f.store.get(launched.details.jobId)])).not.toMatch(/map\.md|north|west|mcp__fiction/u);
+  });
+
   it("delivers late real input and output on one web completion without capturing previews in runtime events", async () => {
     const f = await setup({ scenario: { steps: [
       { id: "edit", kind: "edit", updates: [{ locations: [{ path: "map.md", line: 12 }] }],
@@ -610,10 +634,10 @@ describe("Antigravity CLI subagents through the real host", () => {
     const result = await f.tools().agent.execute("f1", { name: "builder", prompt: "Check." });
     const web = await operatorStream(f.events);
     expect(web.filter((event) => event.type === "tool_call_completed")).toMatchObject([
-      { id: "agent:f1:agy-1", arguments: "map.md:12", content: "- north\n+ west" },
-      { id: "agent:f1:agy-2", arguments: "echo comet", content: "comet" },
-      { id: "agent:f1:agy-3" },
-      { id: "agent:f1:agy-4", arguments: "orbit", content: "one result" },
+      { id: "agent:f1:agy-1", name: "builder▸Edit", arguments: "map.md:12", content: "- north\n+ west" },
+      { id: "agent:f1:agy-2", name: "builder▸Bash", arguments: "echo comet", content: "comet" },
+      { id: "agent:f1:agy-3", name: "builder▸Read" },
+      { id: "agent:f1:agy-4", name: "builder▸Grep", arguments: "orbit", content: "one result" },
     ]);
     expect(web).toHaveLength(8);
     expect(web[4]).not.toHaveProperty("arguments");
@@ -697,9 +721,9 @@ describe("Antigravity CLI subagents through the real host", () => {
     const id = started.details.jobId;
     const job = await delivered(f.service, id);
     expect(job).toMatchObject({ state: "succeeded", subagentProgress: { toolCalls: 3, failedCalls: 0, recent: [
-      { toolName: "read", status: "complete", argsSummary: "docs/orbit.md", resultPreview: "orbit report" },
-      { status: "complete", argsSummary: "echo sunrise", resultPreview: "sunrise" },
-      { toolName: "read", status: "complete", argsSummary: "docs/constellation.md" },
+      { toolName: "Read", status: "complete", argsSummary: "docs/orbit.md", resultPreview: "orbit report" },
+      { toolName: "Bash", status: "complete", argsSummary: "echo sunrise", resultPreview: "sunrise" },
+      { toolName: "Read", status: "complete", argsSummary: "docs/constellation.md" },
     ] } });
     expect(JSON.stringify(f.surfaceUpdate.mock.calls)).toContain("orbit report");
     expect(JSON.stringify(job)).not.toMatch(/never-|secret-path|private-tool/u);
@@ -731,7 +755,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(job.subagentProgress).toMatchObject({ profile: "builder", runner: "antigravity-cli", pricedAs: "google:gemini-2.5-flash", toolCalls: 1,
       usage: { input: 1000, output: 300, cacheRead: 400, cacheWrite: 0, reasoning: 200 }, route: { requested: { model: "gemini-2.5-flash", effort: "high" } } });
     expect(job.subagentProgress?.costUsd).toBeGreaterThan(0);
-    expect(job.subagentProgress?.recent[0]).toEqual(expect.objectContaining({ toolName: "edit", status: "complete" }));
+    expect(job.subagentProgress?.recent[0]).toEqual(expect.objectContaining({ toolName: "Edit", status: "complete" }));
     expect(job.subagentProgress?.recent[0]).not.toHaveProperty("argsSummary");
     expect((await f.calls())[0].envKeys).not.toContain("GEMINI_API_KEY");
   }, 30_000);
@@ -747,9 +771,9 @@ describe("Antigravity CLI subagents through the real host", () => {
     abort.abort();
     await expect(pending).rejects.toThrow("tool execution aborted");
     expect(f.events.filter((event) => event.phase === "completed")).toMatchObject([
-      { name: "builder▸read", isError: false },
-      { name: "builder▸edit", isError: true, content: "Tool progress cancelled; effects unknown." },
-      { name: "builder▸execute", isError: true, content: "Tool progress cancelled; effects unknown." },
+      { name: "builder▸Read", isError: false },
+      { name: "builder▸Edit", isError: true, content: "Tool progress cancelled; effects unknown." },
+      { name: "builder▸Activity", isError: true, content: "Tool progress cancelled; effects unknown." },
     ]);
     expect(f.events.filter((event) => event.phase === "agent_completed")).toMatchObject([
       { content: "cancelled · 3 tool calls", subagent: { usage: { input: 1000, output: 300, cacheRead: 400 } } },
@@ -1033,7 +1057,7 @@ describe("Antigravity CLI handshake", () => {
       metering: { tokens: { input: 1000, output: 300, reasoning: 200, cacheRead: 400 } } });
     expect(result.metering?.cost.kind === "exact" ? result.metering.cost.usd : null).toBeCloseTo((1000 * 0.3 + 300 * 2.5 + 400 * 0.03) / 1_000_000, 12);
     expect(result.delivery).not.toBe("not_delivered");
-    expect(atCancel).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+    expect(atCancel).toEqual([startedTool("agy-1", "Activity"), cancelledTool("agy-1")]);
     expect(events).toEqual(atCancel);
     expect(frames.slice(-2).map((frame) => frame.method)).toEqual(["session/cancel", "session/close"]);
     expect(JSON.parse(await readFile(resolve(bin, "eof.jsonl"), "utf8"))).toEqual({ call: 1 });
@@ -1052,9 +1076,9 @@ describe("Antigravity CLI handshake", () => {
       ]);
       expect(frames.filter((frame) => frame.method === "session/cancel")).toHaveLength(1);
       expect(events).toEqual([
-        startedTool("agy-1", "execute"), cancelledTool("agy-1"),
-        startedTool("agy-2", "edit"), cancelledTool("agy-2"),
-        startedTool("agy-3", "tool"), cancelledTool("agy-3"),
+        startedTool("agy-1", "Activity"), cancelledTool("agy-1"),
+        startedTool("agy-2", "Edit"), cancelledTool("agy-2"),
+        startedTool("agy-3", "Activity"), cancelledTool("agy-3"),
       ]);
       expect(result.failure?.message).toContain("prompt was cancelled");
       expect(result).toMatchObject({ text: "", cancelled: true, delivery: "unknown" });
@@ -1077,7 +1101,7 @@ describe("Antigravity CLI handshake", () => {
     expect(raced.result.failure?.message).toContain("did not confirm cancellation");
     for (const { result, events } of [unresolved, raced]) {
       expect(result).toMatchObject({ text: "", cancelled: true, metering: { tokens: { input: 1000 } }, delivery: "unknown" });
-      expect(events).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+      expect(events).toEqual([startedTool("agy-1", "Activity"), cancelledTool("agy-1")]);
     }
   });
 
@@ -1096,7 +1120,7 @@ describe("Antigravity CLI handshake", () => {
     for (const { result, events } of [silent, foreign, unclosed]) {
       expect(result).toMatchObject({ text: "", cancelled: true, delivery: "unknown" });
       expect(result.delivery).not.toBe("not_delivered");
-      expect(events).toEqual([startedTool("agy-1", "execute"), cancelledTool("agy-1")]);
+      expect(events).toEqual([startedTool("agy-1", "Activity"), cancelledTool("agy-1")]);
     }
   });
 
@@ -1481,7 +1505,7 @@ describe("Antigravity CLI model choices, per-call route and modes", () => {
     expect(calls.map((item) => item.mode)).toEqual(["default", "accept-edits", "auto", "default"]);
     expect(calls.map((item) => item.argv)).toEqual([acpArgs, acpArgs, acpArgs, [...acpArgs, "--dangerously-skip-permissions"]]);
     const tools = f.events.filter((event) => event.type === "subagent_activity" && event.phase === "completed" && event.subagent.id === "mode-read-only");
-    expect(tools.map((event) => [event.name, event.isError])).toEqual([["builder▸read", false], ["builder▸edit", true]]);
+    expect(tools.map((event) => [event.name, event.isError])).toEqual([["builder▸Read", false], ["builder▸Edit", true]]);
     expect(JSON.stringify(f.events)).not.toContain("secret-path");
   });
 });

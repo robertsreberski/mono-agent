@@ -1,3 +1,4 @@
+import { SUBAGENT_STEP_NAMES } from "@mono-agent/contracts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
@@ -259,6 +260,7 @@ export class SubagentJobProgress {
         this.value = { ...previous, failedCalls: Math.min(previous.toolCalls, previous.failedCalls + (event.failed ? 1 : 0)),
           recent: previous.recent.map((call, i) => i !== index ? call : { ...call,
             status: event.failed ? "failed" : "complete",
+            ...(!event.failed && event.stepName && SUBAGENT_STEP_NAMES.includes(event.stepName) ? { toolName: event.stepName } : {}),
             ...(Number.isFinite(event.executionMs) && event.executionMs! >= 0
               ? { executionMs: Math.min(Number.MAX_SAFE_INTEGER, Math.floor(event.executionMs!)) } : {}) }) };
       }

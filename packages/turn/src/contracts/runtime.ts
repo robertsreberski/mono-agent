@@ -572,7 +572,8 @@ export type RuntimeSubagentProgressEvent =
   | { readonly type: "pricing"; readonly pricedAs?: string; readonly reasoning?: number }
   | { readonly type: "route"; readonly requested?: unknown; readonly executed?: unknown; readonly disposition?: unknown }
   | { readonly type: "tool_started"; readonly id: string; readonly toolName: string; readonly argsSummary?: string; readonly workdir?: string }
-  | { readonly type: "tool_completed"; readonly id: string; readonly failed: boolean; readonly executionMs?: number };
+  | { readonly type: "tool_completed"; readonly id: string; readonly failed: boolean; readonly executionMs?: number;
+      readonly stepName?: import("@mono-agent/contracts").SubagentStepName };
 
 export interface RuntimeSubagentOutcome {
   status: string;
