@@ -1065,7 +1065,8 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     mailbox.close("closed");
   }
 
-  private managedExecution(jobId: string, deadlineAt: number): ManagedSubagentExecution {
+  private managedExecution(record: DurableProcessJobRecord, deadlineAt: number): ManagedSubagentExecution {
+    const { jobId } = record;
     const commands = createSubagentOwnedCommands({ deadlineAt, maxOutputBytes: this.settings.maxOutputBytes, now: () => this.now().getTime(),
       readIncarnation: this.readIncarnation,
       mutate: async (operation) => await this.withManagedLock(async () => await this.storeMutate("subagent.command", (records) => {
@@ -1080,9 +1081,10 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     this.managedCommands.set(jobId, commands);
     // Keyed on the job id, which is the managed detached turn's token, so an
     // offer aimed at a superseded turn cannot land in this one.
-    const liveInput = createLiveInputMailbox(jobId);
-    this.subagentLiveInput.set(jobId, liveInput);
-    return { ownedForegroundProcesses: commands.processes, liveInput,
+    const supportsSteering = SUBAGENT_CAPABILITIES[record.subagentProgress?.runner ?? "native"].steering;
+    const liveInput = supportsSteering ? createLiveInputMailbox(jobId) : undefined;
+    if (liveInput) this.subagentLiveInput.set(jobId, liveInput);
+    return { ownedForegroundProcesses: commands.processes, ...(liveInput ? { liveInput } : {}),
       withRegistry: (operation) => this.withManagedRegistry(() => operation()),
       started: async () => {
         this.managedExecutionFlights.add(jobId); this.activityChanged();
@@ -1692,7 +1694,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       };
       const handle = launchInternalProcessJob(executionRequest, current.maxRuntimeMs, current.maxOutputBytes, undefined,
         (chunk) => outputTail.writeStdout(chunk), (event) => this.reportSubagentProgress(jobId, event), Date.parse(startedAt) + current.maxRuntimeMs,
-        pending.request.managed ? this.managedExecution(jobId, Date.parse(startedAt) + current.maxRuntimeMs) : undefined);
+        pending.request.managed ? this.managedExecution(current, Date.parse(startedAt) + current.maxRuntimeMs) : undefined);
       this.active.set(jobId, { ...pending, handle, outputTail, ...(progress ? { progress } : {}) });
       this.activityChanged();
       const settlement = handle.completion

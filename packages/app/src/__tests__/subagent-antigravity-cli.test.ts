@@ -2,6 +2,7 @@
 // registry, process jobs with owned processes, and the Agent/AgentManage tools,
 // against a deterministic fake `agy` executable. Fictional data only.
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1953,14 +1954,27 @@ describe("one explicit role through native Pi and official ACP", () => {
     await f.agent.execute("native", { name: "reviewer", persist: true, id, prompt: "Start native." });
     const before = (await f.instances.get(id))!;
     await f.scenario({ delayMs: 2000 });
-    const holding = await f.agent.execute("hold", { name: "reviewer", model: "external", persist: true, background: true, id: "holder", prompt: "Brief pause." });
+    const options = f.build();
+    const run = options.run as import("@mono-agent/turn/host/types").RuntimeSubagentRun;
+    const hold = f.tools({ ...options, run: (request: Parameters<typeof run>[0]) => {
+      expect(request.liveInput).toBeUndefined();
+      return run(request);
+    } });
+    const holding = await hold.agent.execute("hold", { name: "reviewer", model: "external", persist: true, background: true, id: "holder", prompt: "Brief pause." });
     const started = await f.manage.execute("queued", { id, model: "external", message: "Do not forward.", handoff: handoff(before.switchStamp!), background: true, description: "Native spoof" });
     expect(started.details).toMatchObject({ state: "queued", selected: { harness: "antigravity-cli", alias: "external" } });
     expect(await f.service.get(started.details.jobId)).toMatchObject({ state: "queued", subagentProgress: { runner: "antigravity-cli", roleTurn: { alias: "external", source: "antigravity-cli", fresh: true },
       route: { requested: { model: "gemini-4-hydrogen", effort: "low" } } } });
     expect((await f.manage.execute("steer", { id, steer: "unreachable" })).content[0]!.text).toContain("unsupported");
+    // Exercise the private host path independently of AgentManage's own capability check.
+    const controller = f.service.internalController(origin as never, 0);
+    const onOffered = vi.fn();
+    const identity = { instanceId: id, instanceIncarnation: before.incarnation!, turnToken: started.details.jobId };
+    expect(await controller.steer!(identity, "No offer.", { offerId: randomUUID(), deadlineAt: Date.now() + 6_000, onOffered }))
+      .toMatchObject({ delivery: "unsupported", reason: "unsupported" });
+    expect(onOffered).not.toHaveBeenCalled();
     await f.manage.execute("stop", { id, stop: true });
-    await delivered(f.service, holding.details.jobId);
+    expect((await delivered(f.service, holding.details.jobId)).state).toBe("succeeded");
     await vi.waitFor(async () => expect(await f.instances.get(id)).toMatchObject({ turns: 1, sessionId: before.sessionId, status: "idle", switchStamp: before.switchStamp }), { timeout: 10_000 });
     expect(await f.starts()).toHaveLength(1);
     expect(await f.service.get(started.details.jobId)).toMatchObject({ state: "cancelled", subagentProgress: { roleTurn: { alias: "external", source: "antigravity-cli", fresh: true } } });

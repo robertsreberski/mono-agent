@@ -149,7 +149,7 @@ export function classifyOutcome({ result, thrown, timedOut, abandoned = false }:
     return { status: "failed", answer: typeof result.text === "string" ? result.text : "", reason: `${kind}${String(result.failure.message)}`.trim() };
   }
   if (result?.question) return { status: "awaiting_reply", question: result.question,
-    answer: `Awaiting parent reply: ${result.question.question}${result.question.options ? `\nOptions: ${result.question.options.map((option: any) => JSON.stringify(option)).join(", ")}` : ""}` };
+    answer: `Awaiting parent reply: ${result.question.question}${result.question.options ? `\nOptions: ${result.question.options.map((option) => JSON.stringify(option)).join(", ")}` : ""}` };
   const answer = typeof result?.text === "string" ? result.text.trim() : "";
   if (answer.length === 0) {
     return { status: "empty", answer: "", reason: "the subagent produced no final answer" };
