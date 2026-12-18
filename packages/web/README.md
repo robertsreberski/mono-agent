@@ -169,15 +169,17 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   background job cards use one step card (`components/subagent-step.tsx`):
   Read, Grep, Edit, Bash, WebFetch and neutral Activity steps, an Edit's
   change as plain `- before` / `+ after` diff lines (a native Edit's old and
-  new text, or the excerpt an Antigravity step shares), and shared text
+  new text, or a transcript call's canonical `diffExcerpt`, each line read by
+  its own mark; an output is never read as a diff), and shared text
   previews only when present. One plain-text formatter serves every
   harness: a step's primary argument (path, pattern, command or URL) as
   text with other arguments as `key: value` lines, and string outputs and
-  the report as written. The same profile, model and effort badge (the
+  the report as written; an expanded command reads exactly as given. A
+  payload the server cut short keeps its notice and Load full output. The same profile, model and effort badge (the
   model's resolved name with its effort scale, from the transcript's
   catalog or verified Antigravity metadata), tool count and cost appear on
   every card, with no provider named. Job steps render from the shared
-  step fields only, with no harness branch. A route
+  step fields only, input only, with no harness branch. A route
   that was only requested is marked as not a confirmed run. A measured zero
   cost is shown, a known part of an unknown total reads as a minimum
   (`$0.04+`), an unknown total says so, and no amount shows no figure.

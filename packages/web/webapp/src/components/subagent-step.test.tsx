@@ -11,14 +11,17 @@ describe("one step shape for every harness", () => {
       .toEqual({ id: "a", toolName: "Read", status: "complete", input: "notes/a.md", output: "# A", workdir: "/w", executionMs: 4 });
     expect(jobStep({ id: "b", toolName: "Bash", argsSummary: "pnpm test", resultPreview: "ok", status: "running" })).toEqual({ id: "b", toolName: "Bash", status: "running", input: "pnpm test" });
     expect(jobStep({ id: "c", toolName: "Activity", argsSummary: " ", status: "failed" })).toEqual({ id: "c", toolName: "Activity", status: "failed" });
-    expect(jobStep({ id: "d", toolName: "Edit", argsSummary: "a.ts", diffExcerpt: "- x\n+ y", status: "complete" })).toEqual({ id: "d", toolName: "Edit", status: "complete", input: "a.ts", diffExcerpt: "- x\n+ y" });
   });
 
   it("reads an Edit's change from a native Edit's old and new text or the host's explicit excerpt, never from an output", () => {
     expect(stepDiff(edit({ input: { file_path: "a.ts", old_string: "one\ntwo", new_string: "three" } }))).toEqual({ removed: "one\ntwo", added: "three" });
     expect(stepDiff(edit({ input: { file_path: "a.ts", old_string: "", new_string: "new" } }))).toEqual({ added: "new" });
     expect(stepDiff(edit({ input: "a.ts", diffExcerpt: "- before\n+ after" }))).toEqual({ removed: "before", added: "after" });
-    expect(stepDiff(edit({ input: "a.ts", diffExcerpt: "- first\nsecond\n+ third" }))).toEqual({ removed: "first\nsecond", added: "third" });
+    expect(stepDiff(edit({ input: "a.ts", diffExcerpt: "- first\n- second\n+ third" }))).toEqual({ removed: "first\nsecond", added: "third" });
+    // Each line by its own mark: removed text that itself starts with "+ " stays removed.
+    expect(stepDiff(edit({ diffExcerpt: "- intro\n- + item\n+ intro\n+ + item2" }))).toEqual({ removed: "intro\n+ item", added: "intro\n+ item2" });
+    // A line with no mark is not a canonical excerpt.
+    expect(stepDiff(edit({ diffExcerpt: "- first\nsecond\n+ third" }))).toBeUndefined();
     expect(stepDiff(edit({ diffExcerpt: "+ only added" }))).toEqual({ added: "only added" });
     expect(stepDiff(edit({ diffExcerpt: "- only removed" }))).toEqual({ removed: "only removed" });
     // Not a diff: an output (even one that starts like an excerpt), a failed edit, another tool, or an unchanged edit.
@@ -63,6 +66,12 @@ describe("one step shape for every harness", () => {
     expect([...view.container.querySelectorAll(".activity-diff-line")].map((line) => [line.className, line.textContent]))
       .toEqual([["activity-diff-line is-removed", "- <b>old</b>\n"], ["activity-diff-line is-removed", "- kept\n"], ["activity-diff-line is-added", "+ new\n"]]);
     expect(view.container.querySelector("b")).toBeNull();
+  });
+
+  it("renders an excerpt whose removed text has a line starting with \"+ \" as two removed and two added lines", () => {
+    const view = render(<StepPreview step={edit({ input: "list.md", diffExcerpt: "- intro\n- + item\n+ intro\n+ + item2" })} />);
+    expect([...view.container.querySelectorAll(".activity-diff-line")].map((line) => [line.className.replace("activity-diff-line is-", ""), line.textContent]))
+      .toEqual([["removed", "- intro\n"], ["removed", "- + item\n"], ["added", "+ intro\n"], ["added", "+ + item2\n"]]);
   });
 
   it("shows an Edit whose output is bullet prose as Output, not as a diff", () => {

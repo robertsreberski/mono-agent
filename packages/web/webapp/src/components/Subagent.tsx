@@ -2,7 +2,7 @@ import { isDelegationTool, operatorDelegationArguments, operatorDelegationValue 
 import { costAmount, knownCostAmount } from "../../../src/cost-wire.js";
 import type { DataMessagePartProps } from "@assistant-ui/react";
 import { Fragment, type ReactNode } from "react";
-import type { RunAttribution as RunAttributionValue } from "../types";
+import type { RunAttribution as RunAttributionValue, ToolCall } from "../types";
 
 import type { CostText } from "../usage";
 import { CostFigure } from "./CostFigure";
@@ -34,8 +34,8 @@ interface SubagentCallView {
   readonly toolName: string;
   readonly args?: unknown;
   readonly result?: unknown;
-  /** The host's explicit Edit change excerpt (`- before` / `+ after`), when it shares one. */
-  readonly diffExcerpt?: string;
+  /** The host's canonical Edit change excerpt (`- before` / `+ after`), when it shares one; never inferred from prose. */
+  readonly diffExcerpt?: ToolCall["diffExcerpt"];
   readonly executionMs?: number;
   readonly history?: Record<string, unknown>;
   readonly status: ToolCallStatus;

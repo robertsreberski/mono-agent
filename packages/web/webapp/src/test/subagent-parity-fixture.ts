@@ -1,4 +1,4 @@
-import type { CatalogModel, ProcessJobProjection } from "../types";
+import type { CatalogModel, ProcessJobProjection, ToolCall } from "../types";
 import { backgroundSubagentJob } from "./background-subagent-fixtures";
 
 // Simulated state "watering-fix": the same fictional task given to two subagents of the agent Atlas, one on a native
@@ -21,8 +21,11 @@ const nativeCalls = (bash: Status) => [
   { toolCallId: "n-edit", toolName: "Edit", args: { file_path: "schedule/frost.ts", old_string: BEFORE, new_string: AFTER }, result: "The file schedule/frost.ts has been updated.", status: "complete", executionMs: 22 },
   { toolCallId: "n-bash", toolName: "Bash", args: { command: "pnpm test -- frost" }, ...(bash === "complete" ? { result: TEST_OUTPUT, executionMs: 6_400 } : {}), status: bash },
 ];
-/** An Antigravity child's transcript calls: the host's bounded text previews, an Edit's change as its explicit `- / +` excerpt. */
-const agyCalls = (bash: Status) => [
+/**
+ * An Antigravity child's transcript calls as the console store records them: the host's bounded text previews, and an
+ * Edit's change as its canonical `diffExcerpt` (no prose result alongside).
+ */
+const agyCalls = (bash: Status): readonly ToolCall[] => [
   { toolCallId: "a-read", toolName: "Read", args: "schedule/frost.ts", result: "export function lastFrost(zone: Zone): Date {", status: "complete", executionMs: 21 },
   { toolCallId: "a-grep", toolName: "Grep", args: "roundToDay", result: "schedule/frost.ts:14:  return roundToDay(raw, \"floor\");", status: "complete", executionMs: 70 },
   { toolCallId: "a-edit", toolName: "Edit", args: "schedule/frost.ts", diffExcerpt: `- ${BEFORE}\n+ ${AFTER}`, status: "complete", executionMs: 25 },

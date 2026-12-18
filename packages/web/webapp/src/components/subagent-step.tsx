@@ -15,22 +15,18 @@ export interface StepView {
   readonly status: SubagentStep["status"];
   readonly input?: unknown;
   readonly output?: unknown;
-  /** The host's explicit `- before` / `+ after` change excerpt for an Edit; never inferred from an output. */
-  readonly diffExcerpt?: string;
+  /** A transcript Edit's canonical `- before` / `+ after` excerpt from the host; never inferred from an output. */
+  readonly diffExcerpt?: SubagentStep["diffExcerpt"];
   readonly workdir?: string;
   readonly executionMs?: number;
 }
 
-/** A shared step with the change excerpt core is adding to the contract (`diffExcerpt`, optional). */
-export type SharedStep = SubagentStep & { readonly diffExcerpt?: string };
-
 /**
- * A job's step, the same for every harness: its input summary. Current job steps carry no output; a result preview
- * an older retained card still has is shown once that step completed.
+ * A job's step, the same for every harness: its input summary. Current job steps carry no output or change excerpt
+ * (the job wire rejects one); a result preview an older retained card still has is shown once that step completed.
  */
-export const jobStep = (step: SharedStep): StepView => ({ id: step.id, toolName: step.toolName, status: step.status,
+export const jobStep = (step: SubagentStep): StepView => ({ id: step.id, toolName: step.toolName, status: step.status,
   ...(previewText(step.argsSummary) === undefined ? {} : { input: step.argsSummary }),
-  ...(previewText(step.diffExcerpt) === undefined ? {} : { diffExcerpt: step.diffExcerpt }),
   ...(step.status !== "complete" || previewText(step.resultPreview) === undefined ? {} : { output: step.resultPreview }),
   ...(step.workdir === undefined ? {} : { workdir: step.workdir }), ...(step.executionMs === undefined ? {} : { executionMs: step.executionMs }) });
 
@@ -41,8 +37,8 @@ export const previewText = (value: unknown): string | undefined => typeof value 
 export interface StepDiff { readonly removed?: string; readonly added?: string }
 
 /**
- * An Edit's change, for every harness: a native Edit's old and new text, or the host's explicit `diffExcerpt` (plain
- * `- before` / `+ after` text, not a patch). An output is never read as a change, whatever its first character.
+ * An Edit's change, for every harness: a native Edit's old and new text, or the host's canonical `diffExcerpt` (plain
+ * text, every line marked `- ` removed or `+ ` added, not a patch). An output is never read as a change, whatever its first character.
  * A failed edit, or one that shared no change, has none.
  */
 export function stepDiff(step: StepView): StepDiff | undefined {
@@ -54,11 +50,15 @@ export function stepDiff(step: StepView): StepDiff | undefined {
   }
   const text = previewText(step.diffExcerpt);
   if (text === undefined) return undefined;
-  // The excerpt is "- removed" then "+ added", each optional; the added part starts at the first line marked "+ ".
-  if (text.startsWith("+ ")) return { added: text.slice(2) };
-  if (!text.startsWith("- ")) return undefined;
-  const split = text.indexOf("\n+ ");
-  return split < 0 ? { removed: text.slice(2) } : { removed: text.slice(2, split), added: text.slice(split + 3) };
+  // Every line carries its own mark: "- " removed, "+ " added. A line with neither is not an excerpt this reads.
+  const removed: string[] = [], added: string[] = [];
+  for (const line of text.split("\n")) {
+    const mark = line.slice(0, 2);
+    if (mark === "- " || line === "-") removed.push(line.slice(2));
+    else if (mark === "+ " || line === "+") added.push(line.slice(2));
+    else return undefined;
+  }
+  return { ...(removed.length ? { removed: removed.join("\n") } : {}), ...(added.length ? { added: added.join("\n") } : {}) };
 }
 
 /** The diff as lines, each marked, so it reads the same as text and to assistive technology. */

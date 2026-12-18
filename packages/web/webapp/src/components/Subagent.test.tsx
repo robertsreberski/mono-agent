@@ -305,6 +305,27 @@ describe("SubagentPart", () => {
     await waitFor(() => expect(repair).toHaveBeenCalledWith("e1"));
   });
 
+  it("draws an Antigravity Edit's diff only from its canonical excerpt, and keeps bullet prose as output", () => {
+    // The shapes the console store records: an excerpt with no prose result, and prose with no excerpt.
+    const { container } = render(part({
+      ...delegation,
+      runner: "antigravity-cli",
+      calls: [
+        { toolCallId: "edit", toolName: "Edit", args: "notes/map.md", diffExcerpt: "- north\n+ west", status: "complete" },
+        { toolCallId: "read", toolName: "Read", args: "notes/map.md", status: "complete" },
+        { toolCallId: "prose", toolName: "Edit", args: "notes/map.md", result: "- Revised the lunar map\n+ Added a legend", status: "complete" },
+      ],
+    }));
+    const steps = [...container.querySelectorAll(".activity-step")].filter((step) => step.querySelector(".activity-step-tool")?.textContent === "Edit");
+    const labels = (step: Element) => [...step.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
+    expect(labels(steps[0]!)).toEqual(["Diff"]);
+    expect([...steps[0]!.querySelectorAll(".activity-diff-line")].map((line) => [line.className, line.textContent]))
+      .toEqual([["activity-diff-line is-removed", "- north\n"], ["activity-diff-line is-added", "+ west\n"]]);
+    expect(labels(steps[1]!)).toEqual(["Input", "Output"]);
+    expect(steps[1]!.querySelector(".activity-diff")).toBeNull();
+    expect(steps[1]!.querySelectorAll("pre")[1]!.textContent).toBe("- Revised the lunar map\n+ Added a legend");
+  });
+
   it("marks a truncated report even when the server sent no size for it", async () => {
     // The flags and the byte count are independent: `resultBytes` is optional on
     // the wire, and a note that only marked the sized ones rendered the head of
