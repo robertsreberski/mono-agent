@@ -35,7 +35,7 @@ function config(input: {
     },
     ...(input.child === undefined
       ? {}
-      : { subagents: { enabled: true, definitions: [{ name: "child", model: input.child }] } }),
+      : { subagents: { enabled: true, profiles: [], denyTools: [], models: [{ name: "child", harness: "native", model: input.child }] } }),
     ...(input.memory === undefined
       ? {}
       : { memory: { llm: { provider: "agent-host", model: `${input.memory.provider}:${input.memory.model}` } } }),

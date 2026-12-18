@@ -197,7 +197,7 @@ function repoRoot(): string {
 
 describe("config reference", () => {
   it("accepts subagents.commandTimeoutMs in mono-agent.config.json", () => {
-    const json = { subagents: { enabled: true, commandTimeoutMs: 600_000 } };
+    const json = { subagents: { enabled: true, definitions: { version: 2, profiles: [] }, commandTimeoutMs: 600_000 } };
     expect(findUnknownAppConfigPaths(json)).toEqual([]);
     expect(() => assertKnownAppConfigKeys(json)).not.toThrow();
     const schema = buildMonoAgentConfigSchema() as SchemaNode;
@@ -870,7 +870,7 @@ it("keeps the subagent maxTurns loader ceilings aligned with the generated schem
     throw new Error("missing schema maximum for subagents.maxTurns");
   }
   if (typeof definitionMaximum !== "number") {
-    throw new Error("missing schema maximum for subagents.definitions[].maxTurns");
+    throw new Error("missing schema maximum for subagents.definitions.profiles[].native.maxTurns");
   }
   if (typeof instancesMaximum !== "number") {
     throw new Error("missing schema maximum for subagents.instances.maxTurns");

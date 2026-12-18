@@ -21,21 +21,19 @@ const html = existsSync(join(MARKETING, "dist/index.html")) ? readFileSync(join(
 const read = (path) => readFileSync(join(ROOT, path), "utf8");
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-// The approved example's bytes. The only edit since design review is the
-// config's `$schema`, which now names the hosted schema.
-const APPROVED = {
+// Pin the shipped bytes, including the hosted schema URL and the v2 reviewer profile.
+const EXPECTED = {
   ".env.example": "9a4112555664077c11bc8c1569c1c357ccf28f62e5d5bd73f6649fd2d2da2057",
   ".gitignore": "16d02547b98ce549fda55612ae0aa077e9184dd6d72aff38388bfb8057528dea",
   "IDENTITY.md": "cad45af423eb5c8c8012e45a875f2438a3dbfadf381d3041a43e93f71e6053b5",
   "cron/morning-check.md": "032e91c6d2bc5ba19a063180116739fb561c2ce987973863b47c49fb77595ec7",
   "mcp.json": "3d1e71b74eacf7fec0895d9c76b04066836afd7d89e0f4d9994bb43ae0a442d7",
-  "mono-agent.config.json": "d95379d2915c82458a10aad1113296159d5fddcc8d57eb8f3d40b7cbf5f2ef27",
+  "mono-agent.config.json": "7741c4be241da7eb744dfb5146db9ec950f30cd759fbbe7fc4de80faeac66e45",
   "scratch/README.md": "48459008b895c994aa40b927bb64ec822f53c282a83e9449a041071aed22ee4f",
   "skills/flaky-tests/SKILL.md": "505b2930a87875f5a7080799ec6c2a1261d211fa4f7d5592f63a1a3520cf2c28",
   "skills/triage/SKILL.md": "7d0ba19c14e193cc6ec2696b666e83baeebd0e7b5e0595d5bbc53d1e497ffc9e",
   "webhook/ci-failed.md": "e517c78a43c518bb6003aee11084ac62c859ddc4f42e19ac1f99f6095fc85084",
 };
-const FORMER_SCHEMA_URL = "https://raw.githubusercontent.com/robertsreberski/mono-agent/main/packages/app/schema/mono-agent.config.schema.json";
 
 function listFiles(dir) {
   const out = [];
@@ -69,13 +67,9 @@ describe("example agent folder", () => {
     }
   });
 
-  it("keeps the approved bytes; only the config schema URL changed", () => {
+  it("keeps the example files byte-for-byte", () => {
     for (const path of files) {
-      const text = read(path);
-      const approvedText = path === "mono-agent.config.json"
-        ? text.replace('"$schema": "https://mono-agent.dev/schema.json"', `"$schema": "${FORMER_SCHEMA_URL}"`)
-        : text;
-      assert.equal(sha256(approvedText), APPROVED[path], `${path} matches the approved example`);
+      assert.equal(sha256(read(path)), EXPECTED[path], `${path} matches the pinned example`);
     }
     assert.equal(JSON.parse(read("mono-agent.config.json")).$schema, "https://mono-agent.dev/schema.json");
   });

@@ -833,7 +833,7 @@ the detached job deadline, including for commands started later in the turn.
 Raising the command ceiling does not extend
 `subagents.timeoutMs`, profile timeouts, or `processJobs.maxRuntimeMs`.
 Native child turns default to a four-hour budget, including continuations.
-`definitions[].timeoutMs` overrides `subagents.timeoutMs`; both accept
+`subagents.definitions.profiles[].timeoutMs` overrides `subagents.timeoutMs`; both accept
 1,000–14,400,000 ms. Without an explicit `processJobs.maxRuntimeMs`, the job
 budget defaults to the requested turn budget plus 15 seconds for settlement.
 The detached child timer uses the smaller of the configured turn budget and the

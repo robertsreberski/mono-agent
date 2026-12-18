@@ -134,11 +134,6 @@
   how many and for how long: only the needed changes are drafted, anything
   that stops them is named, and Review lists every shared effect first.
   Capabilities now links here.
-- Share a model, effort, tools, blocked tools and MCP servers across saved
-  subagent profiles with the opt-in `subagents.definitions: { defaults,
-  profiles }` form. A profile's own values replace shared ones and blocked
-  tools add up. Name a `subagents.models` choice, such as `"fable"`, as a
-  profile's model. Existing profile lists keep working unchanged.
 - Change whether background work is on, and its per-conversation and
   agent-wide limits, from the web console. Review says when job storage
   starts needing native protection. The trusted-host setting stays in the

@@ -55,7 +55,10 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
   // Subagents the Agent tool can deploy. Allow AgentManage too for persistent continuations.
   "subagents": {
     "enabled": true,
-    "models": [{ "name": "fable", "model": "anthropic:claude-fable-5-1" }, "openai-codex:gpt-6-astra"],
+    "models": [
+      { "name": "fable", "harness": "native", "model": "anthropic:claude-fable-5-1" },
+      { "name": "astra", "harness": "native", "model": "openai-codex:gpt-6-astra" }
+    ],
     "instances": {
       "enabled": true,                     // false keeps stateless Agent
       "root": "./.mono-agent/subagents",    // default is beside artifacts.dir
@@ -65,17 +68,20 @@ See [Folder layout](/config/folder-layout/) for the full directory contract.
     },
     "maxConcurrent": 5,                    // simultaneous subagents per turn
     "maxPerTurn": 20,                      // total Agent calls per turn (runaway guard)
-    "definitions": [
-      {
+    "definitions": {
+      "version": 2,
+      "profiles": [{
         "name": "researcher",              // lowercase kebab-case, unique
         "description": "Reads code and docs to answer a factual question. Read-only.",
         "prompt": "You are a codebase researcher. Answer with file:line citations.",
-        "allowedTools": ["Read", "Glob", "Grep"]  // omitted = read-only default set; "*" rejected
-      }
-    ],
+        "models": ["fable", "astra"],      // optional alternatives; default follows the parent
+        "access": "read-only",
+        "native": { "allowedTools": ["Read", "Glob", "Grep"] }
+      }]
+    },
     // Subagents the agent builds at call time with its own systemPrompt.
     "inline": {
-      "enabled": true,                     // omitted = on; false allows only the profiles above
+      "enabled": true,                     // omitted = on; false disables call-time authoring
       "allowedTools": ["Read", "Grep", "Edit"] // ceiling on what it may grant; omitted = this agent's own built-ins
     }
   },

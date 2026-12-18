@@ -158,9 +158,9 @@ it. Omitting `inline.allowedTools` caps authored subagents and general-purpose a
 the parent agent's own built-ins (its `tools.allowedTools` minus
 `tools.disallowedTools`), so a helper never reaches further than the agent that
 built it. Omitting `tools` on the call gives a read-only helper. Set
-`inline.enabled` to `false` to allow only pre-declared profiles; the `Agent`
-tool then takes exactly `{prompt, name?, description?}` with `name` restricted
-to the configured profiles.
+`inline.enabled` to `false` to remove `systemPrompt` and `tools` from `Agent`.
+Configured profiles still accept their approved model aliases, and omitting
+`name` still selects the built-in general-purpose helper.
 
 **What comes back.** The main agent receives the subagent's final answer plus a
 compact log — one line per tool call with a short argument summary, ok/error,
@@ -243,7 +243,9 @@ routing. A refused selection never silently changes to another harness.
 **Skills.** A native subagent inherits the parent's skill index and the `ReadSkill` tool
 whenever the agent runs with `context.skillDisclosure: "index"` and a
 `context.skillsRoot` — the index is appended to the profile prompt, and the child
-pulls any body it needs on demand. It never receives inlined skill bodies:
+pulls any body it needs on demand. Do not list `ReadSkill` in
+`native.allowedTools`: skill disclosure supplies it separately. The child
+never receives inlined skill bodies:
 `selectedSkills` and `skillMaxBytes` are full-disclosure concepts and do not carry
 over. Under full disclosure a child gets no index, matching its parent. Opt a
 profile out with `native.disallowedTools: ["ReadSkill"]`, which withholds both the tool

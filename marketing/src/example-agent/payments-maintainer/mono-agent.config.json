@@ -15,15 +15,21 @@
     "enabled": true,
     "instances": { "enabled": false },
     "inline": { "enabled": false },
-    "definitions": [
-      {
+    "models": [
+      { "name": "sol", "harness": "native", "model": "openai-codex:gpt-6.1-sol", "visibility": "explicit" }
+    ],
+    "definitions": {
+      "version": 2,
+      "profiles": [{
         "name": "reviewer",
-        "model": "openai-codex:gpt-6.1-sol",
         "description": "Double-checks a diagnosis before anyone edits code.",
         "prompt": "Find the weakest step and one check that could disprove it.",
-        "allowedTools": ["Read", "Grep", "ReadSkill"]
-      }
-    ]
+        "models": ["sol"],
+        "default": "sol",
+        "access": "read-only",
+        "native": { "allowedTools": ["Read", "Grep"] }
+      }]
+    }
   },
   "context": {
     "identityPath": "./IDENTITY.md",
