@@ -10,7 +10,7 @@ import { configuredRuntimeModels } from "../composition/runtime-routes.js";
 import { inspectEffectiveSandboxBoundary } from "../service/sandbox/effective-sandbox.js";
 import { loadProcessJobsSettings } from "../process-jobs/process-jobs-config.js";
 import { createAgentSettingsService } from "../setup/agent-settings.js";
-import { helpersInverseRefused, type LoadedBackground } from "../setup/settings-helpers.js";
+import { helpersInverseRefused, subagentEditRefused, type LoadedBackground } from "../setup/settings-helpers.js";
 import { loadedBackground } from "../host/app-controller-channels.js";
 
 const roots: string[] = [];
@@ -97,6 +97,20 @@ it("binds Save and Undo receipts to the reviewed subagent grammar", async () => 
   expect((await f.file()).subagents.maxTurns).toBe(50);
   await f.save(undo);
   expect(await f.text()).toBe(f.original);
+});
+
+it("allows an older client to edit shared settings without activating disabled delegation", async () => {
+  const subagents = { ...objectForm, enabled: false };
+  const f = await fixture({ subagents });
+  const review = await f.edit([{ kind: "set", field: "tools.allowedTools", value: ["Read", "Grep"] }], HELPERS, false);
+  if (review.kind !== "ready") throw new Error("Review missing");
+  await f.service.v2.save({ version: 2, process: review.process, receipt: review.receipt, confirmed: true });
+  expect(await f.file()).toMatchObject({ subagents, tools: { allowedTools: ["Read", "Grep"] } });
+  for (const change of [{ sandbox: { enabled: true } }, { runtime: { workspace: "project" } }, { tools: { disallowedTools: ["Read"] } }]) {
+    expect(subagentEditRefused({ subagents }, { subagents, ...change }, false)).toBe(false);
+    expect(subagentEditRefused({ subagents: objectForm }, { subagents: objectForm, ...change }, false)).toBe(true);
+  }
+  expect(subagentEditRefused({ subagents }, { subagents: objectForm }, false)).toBe(true);
 });
 
 it("refuses activation without subagent negotiation", async () => {

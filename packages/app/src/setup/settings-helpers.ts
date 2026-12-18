@@ -13,7 +13,11 @@ export type LoadedBackground = SettingsV2BackgroundProjection["loaded"];
 /** Do not let an unnegotiated editor change or activate profiles it cannot see. */
 export function subagentEditRefused(active: SettingsJson, next: SettingsJson, negotiated: boolean): boolean {
   if (negotiated || (!active.subagents && !next.subagents)) return false;
-  return ["subagents", "tools.allowedTools", "tools.disallowedTools", "tools.mcpConfigPath", "tools.filesystem", "tools.computerUse",
+  if (!equal(active.subagents, next.subagents)) return true;
+  // Disabled delegation exposes neither a configured role nor a general-purpose or inline helper.
+  const enabled = lookup(active, "subagents.enabled");
+  if (enabled === false || enabled === undefined) return false;
+  return ["tools.allowedTools", "tools.disallowedTools", "tools.mcpConfigPath", "tools.filesystem", "tools.computerUse",
     "sandbox", "providers.local", "runtime.workspace", "runtime.model", "runtime.fallbacks"].some((key) => !equal(lookup(active, key), lookup(next, key)));
 }
 
