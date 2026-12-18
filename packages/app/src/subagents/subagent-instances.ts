@@ -1,5 +1,5 @@
 import {
-  archiveLegacy, legacySessionId, publishRetired, retirementFromLegacy, sweepLegacy, validateRetirement, UPGRADE_NOTICE, type Retirement,
+  archiveLegacy, legacySessionId, publishRetired, retirementFromLegacy, validateRetirement, UPGRADE_NOTICE, type Retirement,
 } from "./subagent-retirement.js";
 import { armChoice, choiceSessionId, deferRetire, noteChoice, replaceChoiceUsage, settleChoice, stageChoice, switchStamp, validChoiceSession, type ChoiceSession } from "./subagent-choice-session.js";
 import { isInstanceUsage } from "./usage.js";
@@ -12,6 +12,7 @@ import { boundSubagentSalvage } from "./subagent-salvage.js";
 import type { DurableSessionSalvage } from "@mono-agent/turn/host/types";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { opendir } from "node:fs/promises";
 
 import type { MonoAgentConfig } from "@mono-agent/config";
 
@@ -126,6 +127,51 @@ export function subagentInstancesRoot(config: Pick<MonoAgentConfig, "subagents" 
   return config.subagents?.instances?.root ?? resolve(config.artifacts.dir, "..", "subagents");
 }
 
+/** Discover upgrade work without mutating registries. Only open() can retire under the registry lock. */
+export async function sweepLegacy(root: string, open?: (conversationId: string) => Promise<unknown>) {
+  const states = new Set<"legacy" | "pending" | "closed" | "unavailable">();
+  const directory = await opendir(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw new SubagentRecoveryError("subagent_owner_unavailable");
+  });
+  if (!directory) return states;
+  for await (const entry of directory) {
+    if (!entry.isDirectory() || !/^[a-f0-9]{64}$/u.test(entry.name)) continue;
+    try {
+      const folder = resolve(root, entry.name);
+      const read = (file: string) => readBoundedOwnerOnlyFile(resolve(folder, file), SUBAGENT_REGISTRY_MAX_BYTES, "Subagent registry")
+        .catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+      const contents = await read("instances.json");
+      if (contents === undefined) continue;
+      const raw: unknown = JSON.parse(contents);
+      const first = Array.isArray(raw) ? raw[0] : object(raw) ? raw.retiring : undefined;
+      if (first === undefined) continue;
+      if (!object(first) || !text(first.conversationId) || hash(first.conversationId) !== entry.name || findDuplicateJsonKeyPaths(contents).length) {
+        throw new SubagentRecoveryError("subagent_owner_unavailable");
+      }
+      const id = first.conversationId;
+      if (Array.isArray(raw)) {
+        if (!open) {
+          // Doctor checks the same private locators and archive collision without driving recovery.
+          retirementFromLegacy(raw, id, (row) => validRecord(row, id, resolve(folder, "sessions"), true));
+          const archive = await read("instances.v1.archive.json");
+          if (contents.includes("\ufffd") || archive !== undefined && archive !== contents) throw new SubagentRecoveryError("subagent_owner_unavailable");
+        }
+        states.add("legacy");
+      } else {
+        const { instances } = validateRetirement(first, id);
+        if (instances.some((row) => !row.debt)) states.add("closed");
+        if (!instances.some((row) => row.debt)) continue;
+        states.add("pending");
+      }
+      await open?.(id);
+    } catch {
+      // A bad snapshot or failed conversion fences that conversation on direct open, not the entire host.
+      states.add("unavailable");
+    }
+  }
+  return states;
+}
+
 const jobProofKey = (id: SubagentOwnerIdentity) => hash(JSON.stringify([id.storeRoot, id.jobId, id.conversationId, id.instanceId, id.instanceIncarnation, id.turnToken]));
 
 /** Passive join against an atomic, bounded snapshot, without opening a drive,
@@ -195,7 +241,7 @@ export function createSubagentInstanceRegistry(options: {
   const now = options.now ?? Date.now;
   return {
     async retireLegacy() {
-      await sweepLegacy(options.root, SUBAGENT_REGISTRY_MAX_BYTES, (id) => this.open(id, { existingOnly: true }));
+      await sweepLegacy(options.root, (id) => this.open(id, { existingOnly: true }));
     },
     roleTurns: (ids) => readRoleTurns(options.root, ids),
     async open(conversationId, access) {
@@ -682,7 +728,6 @@ export function createSubagentInstanceRegistry(options: {
         create: async (spec, access) => {
           let acquired: { path: string; release(): Promise<void> } | undefined;
           try { return await transaction(async (records) => {
-          if (retiring?.instances.some((row) => row.debt)) throw new SubagentRecoveryError("subagent_owner_unavailable");
           const { verification, claim, ...retainedSpec } = spec;
           if (!spec.definition.grant || !claim) throw new SubagentRecoveryError("subagent_stale_turn");
           if (verification && !options.registerVerification) throw new SubagentRecoveryError("subagent_recovery_policy_unavailable");
@@ -698,10 +743,11 @@ export function createSubagentInstanceRegistry(options: {
           if (id === undefined) {
             const prefix = spec.name.toLowerCase().replace(/[^a-z0-9-]/gu, "-").replace(/^-+/u, "").slice(0, 30) || "agent";
             let index = 1;
-            while (records.some((record) => record.id === `${prefix}-${index}`)) index++;
+            while (records.some((record) => record.id === `${prefix}-${index}`) || retired(`${prefix}-${index}`)?.debt) index++;
             id = `${prefix}-${index}`;
           }
           if (!ID.test(id)) throw new Error("Instance id must be lowercase kebab-case, 1–40 characters.");
+          if (retired(id)?.debt) throw new SubagentRecoveryError("subagent_owner_unavailable");
           if (retiring) retiring.instances = retiring.instances.filter((row) => row.id !== id);
           const previous = records.find((record) => record.id === id);
           if (previous && previous.status !== "closed") throw new Error(`Duplicate subagent instance "${id}".${suffix}`);

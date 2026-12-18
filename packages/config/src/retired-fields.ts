@@ -310,6 +310,9 @@ function retiredSubagentFields(config: object): MigrationDiagnostic[] {
     if (typeof value === "string") retired.add(path);
     const row = jsonContainer(value);
     if (!row) return;
+    if (envelope?.version === undefined && (row.name === "parent" || row.name === "agent" || row.name === "all")) {
+      refuse(`${path}.name`, `rename the reserved alias \`${row.name}\` and its references in v1 before migrating`);
+    }
     if (!Object.hasOwn(row, "name")) retired.add(`${path}.name`);
     if (!Object.hasOwn(row, "harness")) retired.add(`${path}.harness`);
     if (Object.hasOwn(row, "default")) refuse(`${path}.default`, "remove the inventory default and choose a default per profile");

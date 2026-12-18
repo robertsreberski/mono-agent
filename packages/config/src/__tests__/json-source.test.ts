@@ -73,6 +73,15 @@ describe("readMonoAgentConfigJson", () => {
     },
   );
 
+  it.each(["parent", "agent", "all"])("gives direct v1 rename guidance for reserved alias %s", async (name) => {
+    const path = join(dir, "settings.json");
+    await writeFile(path, JSON.stringify({ subagents: { models: [{ name, model: "fictional:private" }] } }));
+    const error = await readMonoAgentConfigJson(path).catch((error: unknown) => error);
+    expect(error).toMatchObject({ details: { path: "subagents.models[0].name" },
+      message: expect.stringContaining(`rename the reserved alias \`${name}\` and its references in v1 before migrating`) });
+    expect(JSON.stringify(error)).not.toContain("fictional:private");
+  });
+
   it("reports manual repairs before migration suggestions and never includes arbitrary authored values", async () => {
     const path = join(dir, "settings.json");
     await writeFile(path, JSON.stringify({ subagents: { definitions: [{ antigravityMode: "plan", antigravityRates: "fictional-private" }],

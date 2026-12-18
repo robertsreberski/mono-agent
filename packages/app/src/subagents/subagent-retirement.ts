@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { open, opendir } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { ANTIGRAVITY_MODEL_ID, type SubagentHarness } from "@mono-agent/contracts";
 import { readBoundedOwnerOnlyFile, syncDirectory } from "../durable-state/private-files.js";
@@ -161,25 +161,4 @@ export async function archiveLegacy(directory: string, contents: string, limit: 
     if ((error as NodeJS.ErrnoException).code !== "EEXIST" || await readBoundedOwnerOnlyFile(archive, limit, "Legacy archive") !== contents) invalid();
   }
   await syncDirectory(directory);
-}
-
-/** Only discover conversation keys here. Reread, validate and commit under that registry's lock. */
-export async function sweepLegacy(root: string, limit: number,
-  visit: (conversationId: string, status: "legacy" | "pending" | "closed") => Promise<unknown>): Promise<void> {
-  const directory = await opendir(root).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") invalid(); });
-  if (!directory) return;
-  for await (const entry of directory) {
-    if (!entry.isDirectory() || !/^[a-f0-9]{64}$/u.test(entry.name)) continue;
-    const file = resolve(root, entry.name, "instances.json");
-    const text = await readBoundedOwnerOnlyFile(file, limit, "Subagent registry").catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") invalid(); });
-    if (text === undefined) continue;
-    let raw: unknown;
-    try { raw = JSON.parse(text); } catch { invalid(); }
-    const first = Array.isArray(raw) ? raw[0] : object(raw) ? raw.retiring : undefined;
-    if (first === undefined) continue;
-    if (!object(first) || typeof first.conversationId !== "string" || digest(first.conversationId) !== entry.name) invalid();
-    const status = Array.isArray(raw) ? "legacy"
-      : validateRetirement(first, first.conversationId).instances.some((row) => row.debt) ? "pending" : "closed";
-    await visit(first.conversationId, status);
-  }
 }

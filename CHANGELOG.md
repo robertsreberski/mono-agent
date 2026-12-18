@@ -11,8 +11,10 @@
   For automation, `--check` exits 1 if conversion is needed, 0 if current,
   or 2 if refused. Rename reserved aliases before migrating.
   Drain jobs, stop and back up the agent, migrate with `--yes`, then validate
-  and start. Native and Antigravity instances close on upgrade; start new
-  ones. Do not retry the old updater against migrated config. See the
+  and start. Native and Antigravity instances close on upgrade. Use a new
+  instance id if the old one is fenced, or another conversation if Doctor
+  reports an ambiguous registry. The rest of the agent can still start.
+  Do not retry the old updater against migrated config. See the
   [upgrade and rollback steps](docs/config/index.md#upgrading-subagents).
 - **Breaking:** Remove `ANTIGRAVITY_MODES`, `AntigravityMode` and
   `ANTIGRAVITY_EFFORT_LEVELS` from `@mono-agent/config`. Use

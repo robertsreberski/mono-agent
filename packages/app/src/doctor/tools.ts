@@ -1,6 +1,6 @@
 import { assertComputerUseServerNameAvailable, COMPUTER_USE_SERVER_NAME } from "../host/computer-use.js";
-import { sweepLegacy, UPGRADE_NOTICE } from "../subagents/subagent-retirement.js";
-import { persistentSubagentsEnabled, subagentInstancesRoot, SUBAGENT_REGISTRY_MAX_BYTES } from "../subagents/subagent-instances.js";
+import { UPGRADE_NOTICE } from "../subagents/subagent-retirement.js";
+import { persistentSubagentsEnabled, subagentInstancesRoot, sweepLegacy } from "../subagents/subagent-instances.js";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -187,13 +187,16 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
   // Subagents: the Agent tool is registered only when BOTH the capability is
   // enabled and the tool is allowed, so surface either half being missing.
   const subagents = config.subagents;
-  const upgrades = new Set<string>();
   try {
-    await sweepLegacy(subagentInstancesRoot(config), SUBAGENT_REGISTRY_MAX_BYTES, async (_, state) => { upgrades.add(state); });
+    const upgrades = await sweepLegacy(subagentInstancesRoot(config));
     if (upgrades.has("legacy")) details.push("Prior subagent instances will close on upgrade. Drain jobs before switching versions.");
-    if (upgrades.has("closed")) details.push(UPGRADE_NOTICE);
+    if (upgrades.has("unavailable")) {
+      details.push("Subagent upgrade fenced for an unreadable or ambiguous conversation. Preserve its private registry and archive; use another conversation.");
+      if (status !== "error") status = "waiting";
+    }
     if (upgrades.has("pending")) {
-      details.push("Subagent upgrade fenced: verify the original job store, parent wake and command cleanup. Do not remove the registry or replay work.");
+      if (upgrades.has("closed")) details.push(UPGRADE_NOTICE);
+      details.push("Subagent upgrade fenced: use a different instance id. Verify the original job store, parent wake and command cleanup. Do not remove the registry or replay work.");
       if (status !== "error") status = "waiting";
     }
   } catch {

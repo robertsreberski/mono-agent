@@ -160,8 +160,10 @@ candidate and restore the old config bytes and matching controller and service
 definitions before restarting the incumbent. Use only a matched, quiescent
 state backup or fresh roots. Never resurrect jobs or reuse retired sessions.
 If Doctor reports a fenced upgrade, keep the original job store and registry.
-Verify owner release, command cleanup and parent wake before retrying; missing
-state does not prove a job ended. There is no force reset.
+Check owner release, command cleanup and parent wake. Missing state does not
+prove a job ended. Do not retry the old turn. An unconfirmed foreground turn
+keeps its instance id fenced indefinitely. Use a different id for new work,
+or another conversation if the registry is ambiguous. There is no force reset.
 
 ## Related pages
 

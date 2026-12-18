@@ -2,16 +2,21 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { resolveJsonMonoAgentConfig } from "@mono-agent/config";
+import { createConfiguredConversationHarness } from "../composition/configured-agent.js";
+import { toolsSection } from "../doctor/tools.js";
 import { createAgentManageTool } from "../../../turn/dist/tools/delegation/agent-manage-tool.js";
 import { acquireSqliteLease } from "../durable-state/sqlite-lease.js";
 import { writeJsonAtomic } from "../durable-state/private-files.js";
 import { createSubagentInstanceRegistry, subagentConversationRoot, subagentInstanceSessionId } from "../subagents/subagent-instances.js";
-import { nativeSpec, start } from "./fixtures/native-child.js";
+import { nativeSpec, settled, start } from "./fixtures/native-child.js";
 
 const conversation = "web:fiction";
 async function fixture() {
-  const root = await mkdtemp(resolve(process.cwd(), ".retirement-"));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const cwd = await mkdtemp(resolve(process.cwd(), ".retirement-"));
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  const root = resolve(cwd, "children");
+  await mkdir(root, { mode: 0o700 });
   const directory = subagentConversationRoot(root, conversation);
   await mkdir(directory, { mode: 0o700 });
   const file = resolve(directory, "instances.json");
@@ -28,7 +33,7 @@ async function fixture() {
   await writeFile(file, bytes, { mode: 0o600 });
   const retireSession = vi.fn(async () => undefined);
   const registry = createSubagentInstanceRegistry({ root, retireSession });
-  return { root, directory, file, rows, archive, bytes, sessionsRoot, retireSession, registry };
+  return { cwd, root, directory, file, rows, archive, bytes, sessionsRoot, retireSession, registry };
 }
 
 it("archives exact bytes before closing native and CLI instances; AgentManage explains the upgrade without executing", async () => {
@@ -52,7 +57,8 @@ it("archives exact bytes before closing native and CLI instances; AgentManage ex
 it("preserves every byte and cannot clean up before the envelope commits; retries interrupted cleanup", async () => {
   const f = await fixture();
   const refused = createSubagentInstanceRegistry({ ...f, writeRegistry: async () => { throw new Error("interrupted"); } });
-  await expect(refused.retireLegacy()).rejects.toThrow("subagent_owner_unavailable");
+  await refused.retireLegacy();
+  await expect(refused.open(conversation)).rejects.toThrow("subagent_owner_unavailable");
   expect(await readFile(f.file, "utf8")).toBe(f.bytes);
   expect(await readFile(f.archive, "utf8")).toBe(f.bytes);
   expect(f.retireSession).not.toHaveBeenCalled();
@@ -71,7 +77,8 @@ it.each(["wrong path", "duplicate", "bad receipt", "archive collision"])("blocks
   if (kind === "archive collision") await writeFile(f.archive, "another snapshot", { mode: 0o600 });
   await writeJsonAtomic(f.file, f.rows);
   const before = await readFile(f.file);
-  await expect(f.registry.retireLegacy()).rejects.toThrow("subagent_owner_unavailable");
+  await f.registry.retireLegacy();
+  await expect(f.registry.open(conversation)).rejects.toThrow("subagent_owner_unavailable");
   expect(await readFile(f.file)).toEqual(before);
   expect(f.retireSession).not.toHaveBeenCalled();
 });
@@ -88,5 +95,51 @@ it("fences an old foreground command without guessing quiescence from a free tur
   await expect(instances.get("local")).rejects.toThrow("fenced on upgrade");
   await expect(instances.get("outside")).rejects.toThrow("closed on upgrade");
   await expect(start(instances, nativeSpec("reviewer", "local"))).rejects.toThrow("subagent_owner_unavailable");
+  expect((await settled(instances, nativeSpec("reviewer", "another"))).status).toBe("idle");
+  await expect((await f.registry.open(conversation)).get("local")).rejects.toThrow("fenced on upgrade");
   expect(f.retireSession).toHaveBeenCalledTimes(1);
+});
+
+it("skips a fenced id for automatic allocation", async () => {
+  const f = await fixture();
+  const id = "reviewer-1";
+  await writeJsonAtomic(f.file, [{ ...f.rows[0], id, sessionId: subagentInstanceSessionId(conversation, id), status: "running" }]);
+  const instances = await f.registry.open(conversation);
+  expect((await settled(instances, nativeSpec("reviewer"))).id).toBe("reviewer-2");
+  await expect(instances.get(id)).rejects.toThrow("fenced on upgrade");
+});
+
+it("starts the harness and retires other conversations while Doctor reports an ambiguous registry", async () => {
+  const f = await fixture();
+  const clean = "web:other";
+  const folder = subagentConversationRoot(f.root, clean);
+  await mkdir(folder, { mode: 0o700 });
+  const file = resolve(folder, "instances.json");
+  await writeJsonAtomic(file, [{ ...f.rows[0], conversationId: clean, sessionsRoot: resolve(folder, "sessions"), sessionId: subagentInstanceSessionId(clean, "local") }]);
+  await writeFile(f.archive, "conflicting snapshot", { mode: 0o600 });
+  await writeFile(resolve(f.cwd, "IDENTITY.md"), "Example agent.");
+  const config = resolveJsonMonoAgentConfig({ cwd: f.cwd, json: {
+    runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" },
+    subagents: { enabled: true, instances: { root: f.root }, definitions: { version: 2, profiles: [] } },
+  } });
+  const harness = await createConfiguredConversationHarness({ config, cwd: f.cwd, env: {}, runtime: { run: vi.fn(), retireDurableSession: f.retireSession } });
+  try {
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 2, records: [], retiring: { conversationId: clean, instances: [{ id: "local" }] } });
+    expect(await readFile(f.file, "utf8")).toBe(f.bytes);
+    await expect(f.registry.open(conversation)).rejects.toThrow("subagent_owner_unavailable");
+    const report = await toolsSection(config, { cwd: f.cwd, configPath: resolve(f.cwd, "mono-agent.config.json"), env: {} });
+    expect(report.status).toBe("waiting");
+    expect(report.details.join(" ")).toContain("ambiguous conversation");
+    expect(report.details.join(" ")).not.toContain("closed on upgrade");
+    expect(report.details.join(" ")).not.toContain(conversation);
+  } finally { await harness.dispose?.(); }
+});
+
+it("does not reopen a registry containing only closed upgrade notices", async () => {
+  const f = await fixture();
+  await f.registry.retireLegacy();
+  const writeRegistry = vi.fn(writeJsonAtomic);
+  await createSubagentInstanceRegistry({ ...f, writeRegistry }).retireLegacy();
+  expect(writeRegistry).not.toHaveBeenCalled();
+  await expect((await f.registry.open(conversation)).get("local")).rejects.toThrow("closed on upgrade");
 });
