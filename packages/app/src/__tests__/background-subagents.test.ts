@@ -75,7 +75,7 @@ function tools(f: Awaited<ReturnType<typeof fixture>>, run: (request: any) => Pr
     await request.armChoice?.();
     const raw = await run(request);
     return { ...nativeSubagentResult(raw), ...(raw?.subagentQuestion ? { question: raw.subagentQuestion } : {}),
-      ...(raw?.subagentContinuity ? { continuity: raw.subagentContinuity } : {}) };
+      ...(raw?.continuity ? { continuity: raw.continuity } : {}) };
   };
   const options = { instances: f.instances, definitions: [spec.definition], run: host, pinChoice: async () => pin,
     backgroundSubagentController: f.service.internalController(origin, 0), ...extra };
@@ -282,7 +282,7 @@ describe("parent stop", () => {
     const run = vi.fn(async (request: any) => {
       sessions.push(request.instance.sessionId);
       if (sessions.length === 1) { entered.resolve(); await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true })); }
-      return { text: "retained", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } };
+      return { text: "retained", continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     });
     const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
@@ -298,6 +298,14 @@ describe("parent stop", () => {
     await done(f.service, first.details.jobId);
     expect((await send.execute("idle", { id: "helper", stop: true })).details.stop.status).toBe("already_idle");
     const next = await send.execute("resume", { id: "helper", background: true, message: "next" }); await done(f.service, next.details.jobId);
+    for (const [job, fresh] of [[first, true], [next, false]] as const) {
+      const jobId = job.details.jobId;
+      const roleTurn = { alias: "parent", source: "native", fresh };
+      expect(await f.service.get(jobId)).toMatchObject({ subagentProgress: { roleTurn } });
+      const proofs = await f.registry.roleTurns([{ jobId, turnToken: jobId, instanceId: "helper", instanceIncarnation: (await f.instances.get("helper"))!.incarnation!,
+        conversationId: origin.conversationId, storeRoot: f.service.settings.stateDir }]);
+      expect([...proofs.values()]).toEqual([roleTurn]);
+    }
     expect(sessions).toEqual([sessions[0], sessions[0]]);
     await send.execute("close", { id: "helper", close: true });
     expect(f.wake).toHaveBeenCalledTimes(2);
@@ -315,7 +323,7 @@ describe("parent stop", () => {
       await expect(send.execute("busy", { id: "helper", message: "next" })).rejects.toThrow("busy");
       await expect(send.execute("close", { id: "helper", close: true })).rejects.toThrow("busy");
       await expect(agent.execute("capacity", { id: "other", persist: true, background: true, prompt: "no" })).rejects.toThrow();
-      gate.resolve({ text: "late", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } });
+      gate.resolve({ text: "late", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
       await vi.waitFor(async () => { const record = await f.instances.get("helper"); expect(record).toMatchObject({ status: "idle", turns: 1 }); expect(record?.recoveryBlocked).not.toBe(true); }, { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
       const successorGate = deferred<any>(); const successorTools = tools(f, async () => successorGate.promise);
       const successor = await successorTools.send.execute("resume", { id: "helper", background: true, message: "next" });
@@ -379,7 +387,7 @@ describe("parent stop", () => {
         });
         provisionalSequence = ownership!.publication.sequence;
       }, { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
-      gate.resolve({ text: "late", subagentContinuity: { turnToken: retained ? request.instance.turnToken : "wrong", state: "retained" } });
+      gate.resolve({ text: "late", continuity: { turnToken: retained ? request.instance.turnToken : "wrong", state: "retained" } });
       const [settled, sequence] = await withinDurableDelivery(
         Promise.all([trueSettlement.promise, confirmationEntered.promise]), "True settlement and registry confirmation",
       );
@@ -455,7 +463,7 @@ describe("parent stop", () => {
       { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     expect(f.wake).toHaveBeenCalledOnce();
     expect(f.wake.mock.calls[0]![0]).toMatchObject({ projection: { state: "cancelled", childStillBusy: true } });
-    gate.resolve({ text: "late", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } });
+    gate.resolve({ text: "late", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
     await vi.waitFor(() => expect(stranded).toBe(true), { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
     await f.service.stop();
     // The older binary had also committed the retained certificate one sequence
@@ -546,7 +554,7 @@ describe("parent stop", () => {
       await unknownConfirmHeld.promise;
       vi.useRealTimers();
 
-      providerGate.resolve({ text: "late", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } });
+      providerGate.resolve({ text: "late", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
       // Order the late true settlement before the held grace publication resumes.
       await vi.waitFor(async () => expect((await f.store.get(first.details.jobId))?.subagentOwnership?.owner.settlement).toBe("settled"),
         { timeout: DURABLE_DELIVERY_TIMEOUT_MS });
@@ -660,7 +668,7 @@ describe("parent stop", () => {
     const { agent, send } = tools(f, async (request) => {
       entered.resolve();
       await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true }));
-      return { text: "partial", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } };
+      return { text: "partial", continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     });
     const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
     expect((await send.execute("stop", { id: "helper", stop: true })).details.stop).toMatchObject({ status: "stop_requested", resumable: false, childStillBusy: true });
@@ -689,7 +697,7 @@ describe("parent stop", () => {
     await f.service.cancel(started.details.jobId);
     const receipt = await stopObservingDurableSettlement(f.store, started.details.jobId, () => {
       const stopping = send.execute("stop", { id: "helper", stop: true });
-      gate.resolve({ text: "partial", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } });
+      gate.resolve({ text: "partial", continuity: { turnToken: request.instance.turnToken, state: "retained" } });
       return stopping;
     });
     expect(receipt.details.stop).toMatchObject({ code: "subagent_stop_recovery_required", stopRequested: false });
@@ -709,7 +717,11 @@ describe("parent stop", () => {
   }, 30_000);
   it.each([undefined, { turnToken: "wrong", state: "retained" }])("missing/mismatched recovery evidence never authorizes resume: %j", async (continuity) => {
     const f = await managedFixture(); const entered = deferred<void>();
-    const { agent, send } = tools(f, async (request: any) => { entered.resolve(); await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true })); return { cancelled: true, subagentContinuity: continuity }; });
+    const { agent, send } = tools(f, async (request: RuntimeSubagentRunRequest) => {
+      entered.resolve();
+      await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true }));
+      return { cancelled: true, continuity };
+    });
     const started = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
     const receipt = await stopObservingDurableSettlement(f.store, started.details.jobId, () => send.execute("stop", { id: "helper", stop: true }));
     expect(receipt.details.stop).toMatchObject({ code: "subagent_stop_recovery_required", stopRequested: true });
@@ -865,7 +877,7 @@ describe("parent steer", () => {
       const next = await iterator.next();
       steered.push(next.value.body);
       expect(next.value.acknowledge()).toBe("recorded");
-      return { text: `acted on: ${next.value.body}`, subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } };
+      return { text: `acted on: ${next.value.body}`, continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     });
     const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" }); await entered.promise;
@@ -898,7 +910,7 @@ describe("parent steer", () => {
       expect(next.value.acknowledge()).toBe("recorded");
       read.resolve(next.value.id);
       await finish.promise;
-      return { text: "done", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } };
+      return { text: "done", continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     });
     const { agent, send } = tools(f, run);
     const first = await agent.execute("start", { id: "helper", persist: true, background: true, prompt: "first" });
@@ -2424,7 +2436,7 @@ describe("detached persistent subagents", () => {
     const { agent, send } = tools(f, async (request: any) => {
       await new Promise<void>((resolve) => request.abortSignal.addEventListener("abort", () => resolve(), { once: true }));
       return { cancelled: true, failureKind: "session_continuity_lost",
-        subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } };
+        continuity: { turnToken: request.instance.turnToken, state: "retained" } };
     }, { timeoutMs: 1_500 });
     const first = await agent.execute("loss", { persist: true, background: true, id: "helper", prompt: "work" });
     await done(f.service, first.details.jobId);
@@ -3274,7 +3286,7 @@ it.each([
     await writeFile(configPath, JSON.stringify({ processJobs: { enabled: true, stateDir: "jobs", maxRuntimeMs: cap } }));
     return await loadProcessJobsSettings({ cwd, configPath });
   }));
-  const run = vi.fn(async (request: any) => ({ text: "done", subagentContinuity: { turnToken: request.instance.turnToken, state: "retained" } }));
+  const run = vi.fn(async (request: any) => ({ text: "done", continuity: { turnToken: request.instance.turnToken, state: "retained" } }));
   const { agent, send } = tools(f, run);
 
   const first = await agent.execute("start", { persist: true, background: true, id: "helper", prompt: "Start work" });

@@ -168,6 +168,19 @@ const inventory: ModelRow[] = [
 ];
 
 describe("configured subagents", () => {
+  it.each([true, false])("redacts a thrown runtime error after dispatch and preserves cancellation (%s)", async (cancelled) => {
+    const { runtime, subagents } = await buildSubagents(monoConfig({ enabled: true, profiles: [RESEARCHER] }));
+    const controller = new AbortController();
+    runtime.run.mockImplementationOnce(async () => {
+      if (cancelled) controller.abort();
+      throw new TypeError("fictional-private-diagnostic");
+    });
+    const result = await dispatch(subagents!, { abortSignal: controller.signal });
+    expect(result).toMatchObject({ delivery: "unknown", failure: { message: expect.stringContaining(cancelled ? "cancelled" : "runtime type error") } });
+    expect(result.cancelled === true).toBe(cancelled);
+    expect(JSON.stringify(result)).not.toContain("fictional-private");
+  });
+
   it.each([0, 4])("forwards only provider retry/transport policy to child runs (retries %s)", async (piMaxRetries) => {
     const config: MonoAgentConfig = { ...monoConfig({ enabled: true }),
       providers: { piNative: { piMaxRetries, maxRetryDelayMs: 0, transport: "sse" } } };

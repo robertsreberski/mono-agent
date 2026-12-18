@@ -1551,7 +1551,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
           throw error;
         }
         if (notAdmitted) { rejectedManagedJob = jobId; throw notAdmitted; }
-        if (launch?.route.alias) this.cacheRoleTurn(this.managedIdentity(record), { alias: launch.route.alias, source: launch.route.harness, fresh: launch.fresh });
+        if (launch) this.cacheRoleTurn(this.managedIdentity(record), { alias: launch.route.alias ?? "parent", source: launch.route.harness, fresh: launch.fresh });
         this.pending.set(jobId, pending);
         this.activityChanged();
         handedOff = true;

@@ -275,7 +275,11 @@ export function buildSubagentsOptions(
       }
     } catch (error) {
       if (!committed) return refusal(error instanceof AntigravityRefusal ? error.message : "This model, effort, working folder or grant could not be verified; nothing ran.");
-      return { text: "", delivery: "unknown", failure: { kind: "failed", message: "The selected turn could not be certified after dispatch. Inspect before continuing." } };
+      const cancelled = request.abortSignal.aborted;
+      const reason = cancelled ? "cancelled" : error instanceof TypeError ? "runtime type error"
+        : error instanceof RangeError ? "runtime range error" : "runtime failure";
+      return { text: "", delivery: "unknown", ...(cancelled ? { cancelled: true } : {}),
+        failure: { kind: "failed", message: `Subagent ${reason} after dispatch. Inspect before continuing.` } };
     }
   };
 
@@ -463,7 +467,6 @@ export function buildSubagentsOptions(
           sessionTurn: sessionTurn!, sessionRecovery: sessionRecovery!, instanceSessionMode: request.instance.fresh ? "create" : "resume" } : {});
       } finally { await lease.close(); }
     };
-    await verifyChoice();
     if (!exact) commit();
     const result = exact ? await runPrimary() : await runtime.run(system, options);
     // Only the selected runtime can certify its durable tail. A matching id alone

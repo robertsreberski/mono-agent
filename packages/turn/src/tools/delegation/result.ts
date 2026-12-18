@@ -17,7 +17,7 @@ export function toWrapUpRecord(wrapResult: RuntimeSubagentRunResult, { turnsUsed
     budget: "maxTurns",
     turnsUsed,
     turnsAllowed,
-    wrapUpTurnsUsed: isMaxTurnsExhaustion(wrapResult) ? WRAP_UP_MAX_TURNS : null,
+    wrapUpTurnsUsed: wrapResult.numTurns ?? (isMaxTurnsExhaustion(wrapResult) ? WRAP_UP_MAX_TURNS : null),
     wrapUpTurnsAllowed: WRAP_UP_MAX_TURNS,
   };
   const wrapOutcome = classifyOutcome({ result: wrapResult, thrown: undefined, timedOut: false });
@@ -210,9 +210,12 @@ export function formatSubagentResult({ alwaysPersist = false, profileName, insta
     : `full result saved to: ${savedPath}`;
   const truncated = lossy || Buffer.byteLength(`${retained}\n[${referenceLabel}]`, "utf8") > cap;
   const reference = `[${truncated ? "result truncated; " : ""}${referenceLabel}]`;
-  const [retainedHeader, ...retainedRest] = retained.split("\n");
+  // A long label or model name must not push the status and artifact out of a reserved receipt.
+  const retainedHeader = Buffer.byteLength(`${header}\n${reference}`) + 32 <= cap
+    ? header : `<subagent${instance ? ` · instance ${instance.id}` : ""} · ${outcome.status}>`;
+  const retainedRest = retained.slice(header.length + 1);
   return {
-    text: capBytes([retainedHeader, reference, ...retainedRest].join("\n"), cap),
+    text: capBytes([retainedHeader, reference, retainedRest].filter(Boolean).join("\n"), cap),
     savedPath,
     truncated,
     reference,

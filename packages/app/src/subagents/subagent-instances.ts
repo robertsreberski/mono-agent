@@ -562,11 +562,11 @@ export function createSubagentInstanceRegistry(options: {
           })) throw new SubagentRecoveryError("subagent_stale_turn");
           const state = record.choice;
           const launch = state?.pending && { profile: record.name, route: state.pending.route, fresh: !record.turns || state.pending.id !== state.generation.id };
-          if (state && launch && launch.route.alias) {
+          if (state && launch) {
             const jobs = state.jobs ??= [];
             const key = jobProofKey(identity);
             if (!jobs.some((job) => job.key === key)) {
-              jobs.push({ key, turn: { alias: launch.route.alias, source: launch.route.harness, fresh: launch.fresh } });
+              jobs.push({ key, turn: { alias: launch.route.alias ?? "parent", source: launch.route.harness, fresh: launch.fresh } });
               if (jobs.length > 512) jobs.shift();
             }
           }

@@ -27,6 +27,7 @@ function metering(usage: Record<string, unknown>, cost: unknown): RuntimeSubagen
 /** Drop provider objects, receipts and diagnostics. Only positive evidence can describe an executed route. */
 export function nativeSubagentResult(raw: unknown): RuntimeSubagentRunResult {
   const result = record(raw);
+  const numTurns = result.numTurns ?? record(result.diagnostics).turn_count;
   const limited = record(result.diagnostics).max_turns_hit === true || result.failureKind === "usage_limit" && /max turns?/iu.test(String(result.error));
   const failure = limited ? { kind: "usage_limit", message: typeof result.error === "string" && /max turns?/iu.test(result.error) ? result.error : "max turns reached" }
     : result.failureKind || result.error ? { kind: field(result.failureKind) ? result.failureKind : "failed",
@@ -37,6 +38,7 @@ export function nativeSubagentResult(raw: unknown): RuntimeSubagentRunResult {
   };
   const measured = metering(record(result.usage), result.cost);
   return {
+    ...(count(numTurns) ? { numTurns } : {}),
     text: typeof result.text === "string" ? result.text : "", delivery: failure || result.cancelled ? "unknown" : "delivered",
     ...(failure ? { failure } : {}), ...(result.cancelled === true ? { cancelled: true } : {}),
     ...(measured ? { metering: measured } : {}), ...(Object.keys(executed).length ? { executed } : {}),

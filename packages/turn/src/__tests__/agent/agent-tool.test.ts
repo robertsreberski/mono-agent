@@ -361,7 +361,7 @@ describe("detached child deadline admission", () => {
       const deadlineAt = Date.now() + 60_000;
       let abortedAt: any;
       const run = vi.fn((request: any) => new Promise((resolve: any) => {
-        request.abortSignal.addEventListener("abort", () => { abortedAt = Date.now(); resolve({ cancelled: true, subagentContinuity: { turnToken: "turn", state: "retained" } }); }, { once: true });
+        request.abortSignal.addEventListener("abort", () => { abortedAt = Date.now(); resolve({ cancelled: true, continuity: { turnToken: "turn", state: "retained" } }); }, { once: true });
       }));
       const background = { startInternal: async (options: any) => {
         expect(options.timeoutMs).toBe(75_000); // Host may clamp this to its configured 60s job limit.
@@ -461,14 +461,16 @@ describe("Agent tool result budget", () => {
     expect(foreground(result).tool_payload_saved_paths).toEqual(["/artifacts/tool-output/run-1/Agent__call_with_odd_chars__full.txt"]);
   });
 
-  it("keeps the file reference in details without overspending an exhausted byte budget", async () => {
-    const persistArtifact = vi.fn(({ filename }: any) => `/artifacts/${filename}`);
-    const options = subagentOptions({ run: okRun("z".repeat(20_000)) });
+  it("keeps the file reference at the reserved floor even when other calls fill the budget", async () => {
+    const persistArtifact = vi.fn(({ filename }: { filename: string }) => `/artifacts/${filename}`);
+    const options = subagentOptions({ run: okRun("☀".repeat(20_000)) });
     const tool = createAgentTool(options, { persistArtifact, parentRunId: "run-floor" });
-    for (let i = 0; i < 10; i += 1) await tool.execute(`c${i}`, { prompt: "x" });
-    const result = await tool.execute("c-last", { prompt: "x" });
-    expect(result.content[0]!.text).toBe("");
-    expect(result.details).toMatchObject({ tool_payload_truncated: true, tool_payload_saved_paths: ["/artifacts/Agent__c-last__full.txt"] });
+    const results = await Promise.all(Array.from({ length: 10 }, (_, i) => tool.execute(`c${i}`, { prompt: "x", description: "🌿".repeat(100) })));
+    for (const [i, result] of results.entries()) {
+      const text = result.content[0]!.text;
+      expect(text).toContain("· ok");
+      expect(text).toContain(`/artifacts/Agent__c${i}__full.txt`);
+    }
   });
 
   it("persists nothing and adds no reference when the result fits", async () => {
@@ -498,7 +500,7 @@ describe("Agent tool activity forwarding", () => {
   }
 
   it("brackets the subagent with its own lifecycle events", async () => {
-    const { events, done } = capture(okRun("answer"), { name: "researcher", prompt: "x", description: "find the thing" });
+    const { events, done } = capture(okRun("answer"), { name: "researcher", prompt: "x", description: "find the thing" }, { pinChoice: async () => pin });
     await done;
 
     const lifecycle = events.filter((e: any) => e.phase?.startsWith("agent_"));
@@ -509,6 +511,7 @@ describe("Agent tool activity forwarding", () => {
       name: "Agent(researcher)",
       subagent: { id: "call-1", name: "researcher", callIndex: 1, label: "find the thing" },
     });
+    for (const event of lifecycle) expect(event.subagent.roleTurn).toEqual({ alias: "parent", source: "native", fresh: true });
     expect(lifecycle[1]).toMatchObject({ isError: false, content: "ok · 0 tool calls" });
     expect(lifecycle[0].subagent.attribution).toMatchObject({ requested: { model: parentModel.reference }, disposition: "unknown" });
   });
@@ -1029,23 +1032,18 @@ describe("Agent tool bounds", () => {
     const run = vi.fn(async () => ({ text: "z".repeat(200_000), events: [] }));
     const tool = createAgentTool(subagentOptions({ run, maxPerTurn: 20 }));
 
-    let total = 0;
-    for (let i = 0; i < 20; i += 1) {
-      const result = await tool.execute(`c${i}`, { prompt: "x" });
-      total += Buffer.byteLength(result.content[0]!.text, "utf8");
-    }
-    // Twenty individually-capped 24KB results would be ~480KB of parent context.
+    const results = await Promise.all(Array.from({ length: 20 }, (_, i) => tool.execute(`c${i}`, { prompt: "x" })));
+    const total = results.reduce((sum, result) => sum + Buffer.byteLength(result.content[0]!.text), 0);
     expect(total).toBeLessThanOrEqual(120_000);
+    expect(results.every((result) => result.content[0]!.text.length > 0)).toBe(true);
   });
 
-  it("still reports the outcome after the turn byte budget is spent", async () => {
-    const run = vi.fn(async () => ({ text: "z".repeat(200_000), events: [] }));
+  it("refuses before dispatch when another result cannot fit in the turn budget", async () => {
+    const run = vi.fn(async () => ({ text: "☀".repeat(200_000), events: [] }));
     const tool = createAgentTool(subagentOptions({ run, maxPerTurn: 20 }));
-    for (let i = 0; i < 12; i += 1) await tool.execute(`c${i}`, { prompt: "x" });
-
-    const last = await tool.execute("last", { name: "researcher", prompt: "x" });
-    expect(last.content[0]!.text).toBe("");
-    expect(last.details).toMatchObject({ subagent: { status: "ok" } });
+    for (let i = 0; i < 5; i += 1) await tool.execute(`c${i}`, { prompt: "x" });
+    await expect(tool.execute("last", { prompt: "x" })).rejects.toThrow("result byte budget exhausted");
+    expect(run).toHaveBeenCalledTimes(5);
   });
 
   it("keeps one call budget across router attempts that rebuild the tool", async () => {
@@ -1475,7 +1473,7 @@ describe("Agent tool max-turns wrap-up", () => {
       turnsUsed: 100,
       turnsAllowed: 100,
       status: "ok",
-      wrapUpTurnsUsed: null,
+      wrapUpTurnsUsed: 2,
       wrapUpTurnsAllowed: 3,
     });
   });
@@ -1509,7 +1507,7 @@ describe("Agent tool max-turns wrap-up", () => {
 
   it("keeps usage_limit and falls back to partial text when the wrap-up fails", async () => {
     const run = scripted(
-      async () => maxTurnsResult({ text: "partial progress notes" }),
+      async () => maxTurnsResult({ text: "partial progress notes", numTurns: 98 }),
       async () => ({ text: null, error: "boom", failureKind: "provider_unavailable", events: [] }),
     );
     const tool = createAgentTool(subagentOptions({ run }));
@@ -1521,7 +1519,7 @@ describe("Agent tool max-turns wrap-up", () => {
     expect(text).toContain(`usage_limit: ${MAX_TURNS_ERROR}`);
     expect(text).toContain("partial progress notes");
     expect(text).toMatch(/wrap-up failed/u);
-    expect(foreground(result).subagent.wrapUp).toMatchObject({ status: "failed", turnsUsed: 100, turnsAllowed: 100 });
+    expect(foreground(result).subagent.wrapUp).toMatchObject({ status: "failed", turnsUsed: 98, turnsAllowed: 100 });
   });
 
   it("never recurses when the wrap-up exhausts its own budget", async () => {
@@ -1591,12 +1589,12 @@ describe("Agent tool max-turns wrap-up", () => {
     // lost session.
     const finished: any[] = [];
     const run = scripted(
-      async () => ({ ...maxTurnsResult(), subagentContinuity: { turnToken: "tok", state: "retained" } }),
+      async () => ({ ...maxTurnsResult(), continuity: { turnToken: "tok", state: "retained" } }),
       async () => ({
         text: null,
         error: "The child answered outside its persistent session.",
         failureKind: "session_continuity_lost",
-        subagentContinuity: { turnToken: "tok", state: "lost" },
+        continuity: { turnToken: "tok", state: "lost" },
         events: [],
       }),
     );
@@ -1617,12 +1615,12 @@ describe("Agent tool max-turns wrap-up", () => {
   it("reports a wrap-up continuity loss at detached settlement", async () => {
     const settledCalls: any[] = [];
     const run = scripted(
-      async () => ({ ...maxTurnsResult(), subagentContinuity: { turnToken: "tok", state: "retained" } }),
+      async () => ({ ...maxTurnsResult(), continuity: { turnToken: "tok", state: "retained" } }),
       async () => ({
         text: null,
         error: "The child answered outside its persistent session.",
         failureKind: "session_continuity_lost",
-        subagentContinuity: { turnToken: "tok", state: "lost" },
+        continuity: { turnToken: "tok", state: "lost" },
         events: [],
       }),
     );

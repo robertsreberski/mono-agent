@@ -161,6 +161,7 @@ export function createRuntime(host: TurnHostOptions = {}): AgentRuntimeInstance 
       throw new Error("Persistent or external subagents require the mono-agent app host.");
     }
     const native = request.definition.grant.native;
+    if (native.mcpServers.length) throw new Error("Resolving subagent MCP servers requires the mono-agent app host.");
     return nativeSubagentResult(await self.run(request.definition.systemPrompt, {
       model: request.route.model,
       // A child must never be less confined than its parent. The policy is a

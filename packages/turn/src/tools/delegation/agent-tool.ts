@@ -47,6 +47,7 @@ const JOB_SETTLEMENT_MARGIN_MS = 15_000;
 
 /** Aggregate ceiling for every Agent result in one logical turn. */
 const TURN_RESULT_MAX_BYTES = 120_000;
+const RESULT_RESERVATION = 512;
 
 const DESCRIPTION_BASE = `Delegate a self-contained task to a subagent that works independently and reports back.
 
@@ -256,6 +257,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           `Error: subagent budget for this turn is exhausted (${maxPerTurn} of ${maxPerTurn} used). Do the remaining work yourself.`,
         );
       }
+      // Reserve before queuing so parallel completions cannot consume another call's receipt.
+      if (!detached && TURN_RESULT_MAX_BYTES - budget.bytes < RESULT_RESERVATION) {
+        throw new Error("Error: subagent result byte budget exhausted for this turn. No child was started.");
+      }
       budget.total += 1;
       const callIndex = budget.total;
 
@@ -333,7 +338,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           throw Object.assign(new Error(failure.message), { code: failure.code });
         }
       }
-      return await runTurn(signal);
+      let reservedBytes = RESULT_RESERVATION;
+      budget.bytes += reservedBytes;
+      try { return await runTurn(signal); }
+      finally { budget.bytes -= reservedBytes; }
 
       async function runTurn(signal?: AbortSignal, reportProgress?: (event: RuntimeSubagentProgressEvent) => void, execution?: RuntimeSubagentExecution) {
         if (!detached && slots.inFlight() >= maxConcurrent && !budget.warnedQueued) {
@@ -436,8 +444,8 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           callId: toolCallId,
           profileName: profile.name,
           callIndex,
-          ...(choice?.selected.alias ? { roleTurn: { alias: choice.selected.alias, source: choice.selected.harness, fresh: !continuation || !!choice.handoff } }
-            : params.description === undefined ? {} : { label: params.description }),
+          ...(choice ? { roleTurn: { alias: choice.selected.alias ?? "parent", source: choice.selected.harness, fresh: !continuation || !!choice.handoff } } : {}),
+          ...(choice?.selected.alias || params.description === undefined ? {} : { label: params.description }),
           ...(detached
             ? { emit: (event) => reportDetachedProgress(event, reportProgress, launch) }
             : context.onEvent === undefined ? {} : { emit: context.onEvent }),
@@ -531,7 +539,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           // explicit stop.
           if (timedOut || controller.signal.aborted || first?.cancelled === true) return null;
           wrapUpAttempted = true;
-          const turnsUsed = maxTurns;
+          const turnsUsed = first.numTurns ?? maxTurns;
           try {
             const prompt = buildWrapUpPrompt({
               // A source transfer is a single delivery, not a second handoff
@@ -704,7 +712,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         // SUM. The description encourages parallel calls, so twenty valid results
         // would otherwise land ~480KB in one batch. Later calls get whatever
         // budget remains.
-        const remaining = detached ? RESULT_MAX_BYTES : Math.max(0, TURN_RESULT_MAX_BYTES - budget.bytes);
+        const remaining = detached ? RESULT_MAX_BYTES : TURN_RESULT_MAX_BYTES - budget.bytes + RESULT_RESERVATION;
         const stamp = !detached && instance?.switchStamp && outcome.status === "ok" ? `switchStamp: ${instance.switchStamp}\n` : "";
         const prefix = Buffer.byteLength(stamp) <= remaining ? stamp : "";
         const { text, savedPath, truncated, reference } = formatSubagentResult({
@@ -729,7 +737,10 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
             return detached && path !== null ? resolve(path) : path;
           },
         });
-        if (!detached) budget.bytes += Buffer.byteLength(prefix + text, "utf8");
+        if (!detached) {
+          budget.bytes += Buffer.byteLength(prefix + text, "utf8") - reservedBytes;
+          reservedBytes = 0;
+        }
         // `details.subagent.status` is the load-bearing signal: pi hardcodes
         // isError:false for every resolved execute(), so the pi-native
         // `tool_result` hook reads this to restore the error flag. A top-level

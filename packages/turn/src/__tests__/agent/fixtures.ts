@@ -18,7 +18,7 @@ export function nativeHost(run: (request: RuntimeSubagentRunRequest) => Promise<
     if (!result || typeof result !== "object") return projected;
     return { ...projected,
       ...("subagentQuestion" in result ? { question: result.subagentQuestion } : {}),
-      ...("subagentContinuity" in result ? { continuity: result.subagentContinuity } : {}),
+      ...("continuity" in result ? { continuity: result.continuity } : {}),
     };
   };
 }

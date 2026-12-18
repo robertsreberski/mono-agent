@@ -467,6 +467,16 @@ describe("createRuntime subagent seam", () => {
     expect(executeMock.mock.calls[0]![1]).toMatchObject({ model: modelRef("faux", expectedModel), effort: expectedEffort });
   });
 
+  it("refuses named MCP grants rather than silently dropping the servers in kernel self-run", async () => {
+    executeMock.mockResolvedValue({ text: "ok", events: [] });
+    const runtime = createRuntime();
+    await runtime.run("parent", { model, subagents });
+    const childRun = executeMock.mock.calls[0]![1].subagents.run;
+    await expect(childRun({ route, definition: { ...definition, grant: { ...grant, native: { ...grant.native!, mcpServers: ["example"] } } } }))
+      .rejects.toThrow("Resolving subagent MCP servers");
+    expect(executeMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not overwrite a host-supplied run callback", async () => {
     executeMock.mockResolvedValue({ text: "ok", events: [] });
     const hostRun = vi.fn();

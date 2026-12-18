@@ -94,7 +94,8 @@ export function validChoiceSession(record: RecordWithSession): boolean {
       || !Array.isArray(state.retire) || state.retire.length > 3 || !state.retire.every((g) => generation(g) && (g.id !== state.generation.id || ["closed", "expired"].includes(record.status)))) return false;
     if (state.jobs !== undefined && (!Array.isArray(state.jobs) || state.jobs.length > 512
       || !state.jobs.every((job) => exact(job, ["key", "turn"]) && token(job.key) && isSubagentRoleTurn(job.turn)
-        && policy.models.some((choice) => choice.name === job.turn.alias && choice.harness === job.turn.source))
+        && (job.turn.alias === "parent" ? job.turn.source === "native" && policy.default.origin === "parent"
+          : policy.models.some((choice) => choice.name === job.turn.alias && choice.harness === job.turn.source)))
       || new Set(state.jobs.map((job) => job.key)).size !== state.jobs.length)) return false;
     if ((record.turns > 0) !== !!state.last || state.last !== undefined && (!exact(state.last, ["token", "nonce", "usage", "prior"]) || !token(state.last.nonce) || !isInstanceUsage(state.last.prior) || !isSubagentUuid(state.last.token) || !isInstanceUsage(state.last.usage))) return false;
     const aggregate: InstanceUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 };

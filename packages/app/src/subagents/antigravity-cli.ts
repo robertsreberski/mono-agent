@@ -149,7 +149,6 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   };
   try {
     if (!["darwin", "linux"].includes(deps.platform ?? process.platform)) throw new Refusal(`${ANTIGRAVITY_LABEL} subagents are supported on macOS and Linux only.`);
-    await request.verifyChoice();
     if (instance !== undefined) {
       if (instance.incarnation === undefined) throw new Refusal(`${ANTIGRAVITY_LABEL} instance identity is unavailable; close it and start another.`);
       try { binding = await readBinding(instance); } catch {
@@ -424,11 +423,12 @@ function sample(client: AntigravityAcp, value: unknown, final: boolean): Meterin
   const cacheWrite = raw.cachedWriteTokens === undefined ? 0 : raw.cachedWriteTokens;
   if (!count(cacheRead) || !count(cacheWrite) || thought !== undefined && (!count(thought) || thought > output)) return;
   const cached = cacheRead + cacheWrite;
-  if (!count(input + output + cached) || !count(total) || total !== input + output && total !== input + output + cached) return;
+  if (!count(input + output + cached)) return;
+  const consistent = total === input + output || total === input + output + cached;
   const separate = total === input + output + cached || (total === input + output && cacheRead > input && cacheWrite === 0);
   const tokens = { input: separate ? input : Math.max(0, input - cached), output, cacheRead, cacheWrite,
     ...(thought === undefined ? {} : { reasoning: thought }) };
-  if (client.invalidRoute) return { tokens, cost: { kind: "unknown" } };
+  if (!consistent || client.invalidRoute) return { tokens, cost: { kind: "unknown" } };
   const reference = antigravityRatesReference(client.selectedModel);
   const price = aggregateBilling({ ...tokens, cacheWriteReported: count(raw.cachedWriteTokens), granularity: "run" }, { reference });
   const known = price.cost ?? price.knownCostUsd;

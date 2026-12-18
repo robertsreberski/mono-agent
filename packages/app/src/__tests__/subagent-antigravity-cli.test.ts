@@ -1689,6 +1689,18 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect((await f.instances.get(id))!.turns).toBe(1);
   }, 30_000);
 
+  it.each([{}, { totalTokens: 321 }])("retains conservative token counts without pricing an inconsistent total: %j", async (total) => {
+    const usage = { inputTokens: 100, outputTokens: 20, cachedReadTokens: 30, cachedWriteTokens: 5, ...total };
+    const f = await setup({ scenario: { usage } });
+    const { agent, budget } = f.tools();
+    const tokens = { input: 65, output: 20, cacheRead: 30, cacheWrite: 5 };
+    await agent.execute("foreground", { name: "builder", persist: true, id: "fg", prompt: "Report." });
+    expect(budget()).toMatchObject({ ...tokens, costUsd: null });
+    expect((await f.instances.get("fg"))!.usage).toMatchObject({ ...tokens, costUsd: null });
+    const detached = await agent.execute("detached", { name: "builder", persist: true, background: true, id: "bg", prompt: "Report." });
+    expect(await delivered(f.service, detached.details.jobId)).toMatchObject({ subagentProgress: { costUsd: null, usage: tokens } });
+  }, 30_000);
+
   it.each([{ resultUsage: null }, { omitResultUsage: true }, { resultUsage: { inputTokens: -1 } }])(
     "null_final_usage_is_lower_bound_not_exact %j", async (scenario) => {
       const f = await setup({ scenario }); const { agent, budget } = f.tools();
@@ -1733,7 +1745,7 @@ describe("one explicit role through native Pi and official ACP", () => {
     const results = await Promise.all(Array.from({ length: 6 }, (_, index) => agent.execute(`big-${index}`,
       { id: `big-${index}`, name: role.name, persist: true, prompt: "Summarize." })));
     const texts = results.map((result) => result.content[0]!.text);
-    expect(texts.filter((text) => text.startsWith("switchStamp: "))).toHaveLength(5);
+    expect(texts.filter((text) => text.startsWith("switchStamp: "))).toHaveLength(6);
     for (const text of texts) {
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(24_000);
       expect(text).not.toContain("�");

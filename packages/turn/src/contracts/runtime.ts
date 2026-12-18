@@ -439,6 +439,7 @@ export interface RuntimeSubagentRunRequest extends RuntimeChildBoundary,
 }
 
 export interface RuntimeSubagentRunResult {
+  readonly numTurns?: number;
   readonly text: string;
   readonly delivery: "not_delivered" | "delivered" | "unknown";
   readonly failure?: { kind: string; message: string };
@@ -733,13 +734,6 @@ export type RuntimeResult = {
    * Absence/malformed evidence never certifies no progress.
    */
   dispatchProgress?: RuntimeDispatchProgress;
-  /**
-   * App-owned detached settlement evidence.
-   */
-  subagentContinuity?: {
-    turnToken: string;
-    state: "retained" | "unknown" | "lost";
-  };
   subagentQuestion?: {
     question: string;
     options?: string[];
