@@ -2653,7 +2653,7 @@ it.each(["cooperative", "late"])("certified %s detached child timeout resumes re
     const config = resolveJsonMonoAgentConfig({ cwd: f.root, json: {
       runtime: { model: "openai-codex:gpt-5.5" }, context: { identityPath: resolve(f.root, "IDENTITY.md") },
       tools: { allowedTools: ["Agent", "AgentManage"] },
-      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, timeoutMs: 1_500, instances: { root: resolve(f.root, "children") } },
+      subagents: { enabled: true, definitions: { version: 2, profiles: [] }, instances: { root: resolve(f.root, "children") } },
     } });
     const piPath = fileURLToPath(new URL("../../../turn/node_modules/@earendil-works/pi-ai/dist/index.js", import.meta.url));
     const { createModels, fauxProvider, fauxAssistantMessage, fauxText } = await import(piPath);
@@ -2680,7 +2680,9 @@ it.each(["cooperative", "late"])("certified %s detached child timeout resumes re
       },
     });
     const access = { ...accessFor(f.root), sandboxPolicy: createSandboxPolicy({ root: f.root }) };
-    const agent = createAgentTool(subagents, { model: config.runtime.model, recoveryAccess: access })!;
+    // Only the first turn must time out. Resume with the normal budget so
+    // session recovery and durable writes need not race the injected deadline.
+    const agent = createAgentTool({ ...subagents, timeoutMs: 1_500 }, { model: config.runtime.model, recoveryAccess: access })!;
     const send = presentTool(createAgentManageTool(subagents, { model: config.runtime.model, recoveryAccess: access }));
     faux.setResponses([async (_context: any, options: any) => {
       await new Promise<void>((resolve) => options.signal.addEventListener("abort", () => resolve(), { once: true }));
