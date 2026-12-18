@@ -8,7 +8,7 @@ import { toolsSection } from "../doctor/tools.js";
 import { createAgentManageTool } from "../../../turn/dist/tools/delegation/agent-manage-tool.js";
 import { acquireSqliteLease } from "../durable-state/sqlite-lease.js";
 import { writeJsonAtomic } from "../durable-state/private-files.js";
-import { createSubagentInstanceRegistry, subagentConversationRoot, subagentInstanceSessionId } from "../subagents/subagent-instances.js";
+import { createSubagentInstanceRegistry, subagentConversationRoot, subagentInstanceSessionId, sweepLegacy } from "../subagents/subagent-instances.js";
 import { nativeSpec, settled, start } from "./fixtures/native-child.js";
 
 const conversation = "web:fiction";
@@ -56,8 +56,13 @@ it("archives exact bytes before closing native and CLI instances; AgentManage ex
 
 it("preserves every byte and cannot clean up before the envelope commits; retries interrupted cleanup", async () => {
   const f = await fixture();
-  const refused = createSubagentInstanceRegistry({ ...f, writeRegistry: async () => { throw new Error("interrupted"); } });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => { warn.mockRestore(); });
+  const refused = createSubagentInstanceRegistry({ ...f, writeRegistry: async () => { throw new Error(`interrupted: ${f.file}`); } });
+  expect(await sweepLegacy(f.root)).toEqual(new Set(["legacy"]));
   await refused.retireLegacy();
+  expect(await sweepLegacy(f.root)).toEqual(new Set(["unavailable"]));
+  expect(warn.mock.calls).toEqual([[`Subagent upgrade failed for conversation "${conversation}"; preserve the registry and check Doctor.`]]);
   await expect(refused.open(conversation)).rejects.toThrow("subagent_owner_unavailable");
   expect(await readFile(f.file, "utf8")).toBe(f.bytes);
   expect(await readFile(f.archive, "utf8")).toBe(f.bytes);
@@ -67,6 +72,7 @@ it("preserves every byte and cannot clean up before the envelope commits; retrie
   expect(JSON.parse(await readFile(f.file, "utf8")).retiring.instances[0].debt).toBeDefined();
   await f.registry.retireLegacy();
   expect(f.retireSession).toHaveBeenCalledTimes(3);
+  expect(await sweepLegacy(f.root)).toEqual(new Set(["closed"]));
 });
 
 it.each(["wrong path", "duplicate", "bad receipt", "archive collision"])("blocks ambiguous retirement: %s", async (kind) => {

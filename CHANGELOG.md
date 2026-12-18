@@ -11,9 +11,11 @@
   For automation, `--check` exits 1 if conversion is needed, 0 if current,
   or 2 if refused. Rename reserved aliases before migrating.
   Drain jobs, stop and back up the agent, migrate with `--yes`, then validate
-  and start. Native and Antigravity instances close on upgrade. Use a new
-  instance id if the old one is fenced, or another conversation if Doctor
-  reports an ambiguous registry. The rest of the agent can still start.
+  and start. Native and Antigravity instances close on upgrade. Wait for old
+  jobs to finish publishing before using new instance ids. If release cannot
+  be verified or Doctor reports an ambiguous registry, use a new conversation.
+  If a conversation fails to upgrade, the agent logs a warning and continues
+  upgrading the others.
   Do not retry the old updater against migrated config. See the
   [upgrade and rollback steps](docs/config/index.md#upgrading-subagents).
 - **Breaking:** Remove `ANTIGRAVITY_MODES`, `AntigravityMode` and
@@ -50,7 +52,8 @@
 - Show only tool inputs on native and Antigravity background job steps.
   Keep short, redacted results and edit excerpts in the web transcript
   when available. The host now distinguishes Antigravity edit excerpts
-  from ordinary bullet lists. Excerpts can contain workspace content.
+  from ordinary bullet lists and marks each removed or added line separately.
+  Excerpts can contain workspace content.
 - Fix stopping an Antigravity CLI subagent during a tool call. A confirmed
   cancellation can now close the session without a final tool update. Check
   for partial changes before repeating work.

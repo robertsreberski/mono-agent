@@ -191,12 +191,13 @@ export async function toolsSection(config: MonoAgentConfig, input: ValidateMonoA
     const upgrades = await sweepLegacy(subagentInstancesRoot(config));
     if (upgrades.has("legacy")) details.push("Prior subagent instances will close on upgrade. Drain jobs before switching versions.");
     if (upgrades.has("unavailable")) {
-      details.push("Subagent upgrade fenced for an unreadable or ambiguous conversation. Preserve its private registry and archive; use another conversation.");
+      details.push("Subagent upgrade unavailable: interrupted conversion, unreadable registry or ambiguous conversation. Preserve the registry and archive; use another conversation.");
       if (status !== "error") status = "waiting";
     }
     if (upgrades.has("pending")) {
       if (upgrades.has("closed")) details.push(UPGRADE_NOTICE);
-      details.push("Subagent upgrade fenced: use a different instance id. Verify the original job store, parent wake and command cleanup. Do not remove the registry or replay work.");
+      details.push("Subagent upgrade fenced: verify the original job store, parent wake and command cleanup. Do not remove the registry or replay work.");
+      details.push("Wait for old jobs to finish publishing before using a new instance id. If release cannot be verified, use another conversation.");
       if (status !== "error") status = "waiting";
     }
   } catch {

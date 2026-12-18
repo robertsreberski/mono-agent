@@ -136,6 +136,7 @@ export async function sweepLegacy(root: string, open?: (conversationId: string) 
   if (!directory) return states;
   for await (const entry of directory) {
     if (!entry.isDirectory() || !/^[a-f0-9]{64}$/u.test(entry.name)) continue;
+    let label = "(unavailable)";
     try {
       const folder = resolve(root, entry.name);
       const read = (file: string) => readBoundedOwnerOnlyFile(resolve(folder, file), SUBAGENT_REGISTRY_MAX_BYTES, "Subagent registry")
@@ -149,12 +150,13 @@ export async function sweepLegacy(root: string, open?: (conversationId: string) 
         throw new SubagentRecoveryError("subagent_owner_unavailable");
       }
       const id = first.conversationId;
+      if (id.length <= 512 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(id)) label = JSON.stringify(id);
       if (Array.isArray(raw)) {
         if (!open) {
-          // Doctor checks the same private locators and archive collision without driving recovery.
+          // Even an identical archive alongside v1 means the conversion has
+          // not committed. Only a locked open can resume it, never Doctor.
           retirementFromLegacy(raw, id, (row) => validRecord(row, id, resolve(folder, "sessions"), true));
-          const archive = await read("instances.v1.archive.json");
-          if (contents.includes("\ufffd") || archive !== undefined && archive !== contents) throw new SubagentRecoveryError("subagent_owner_unavailable");
+          if (contents.includes("\ufffd") || await read("instances.v1.archive.json") !== undefined) throw new SubagentRecoveryError("subagent_owner_unavailable");
         }
         states.add("legacy");
       } else {
@@ -167,6 +169,10 @@ export async function sweepLegacy(root: string, open?: (conversationId: string) 
     } catch {
       // A bad snapshot or failed conversion fences that conversation on direct open, not the entire host.
       states.add("unavailable");
+      if (open) {
+        // Never log a private path, registry bytes or exception text.
+        console.warn(`Subagent upgrade failed for conversation ${label}; preserve the registry and check Doctor.`);
+      }
     }
   }
   return states;

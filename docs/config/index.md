@@ -162,8 +162,13 @@ state backup or fresh roots. Never resurrect jobs or reuse retired sessions.
 If Doctor reports a fenced upgrade, keep the original job store and registry.
 Check owner release, command cleanup and parent wake. Missing state does not
 prove a job ended. Do not retry the old turn. An unconfirmed foreground turn
-keeps its instance id fenced indefinitely. Use a different id for new work,
-or another conversation if the registry is ambiguous. There is no force reset.
+keeps its instance id fenced indefinitely. Use a different id for new work.
+
+While an old background job is running or its result publication or owner
+release is still pending, you cannot start a new persistent or background
+subagent in that conversation, even with a different id. Wait for the job to
+finish publishing and confirm release. If release cannot be verified or the
+registry is ambiguous, use a new conversation. There is no force reset.
 
 ## Related pages
 

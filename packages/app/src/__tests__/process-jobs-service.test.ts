@@ -1,5 +1,6 @@
 import type { ProcessJobWakeInput } from "../process-jobs/types.js";
 import { createSubagentInstanceRegistry, subagentConversationRoot, subagentInstanceSessionId } from "../subagents/subagent-instances.js";
+import { nativeSpec, settled } from "./fixtures/native-child.js";
 import { WorkerActivityTracker } from "../durable-state/worker-activity.js";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -207,10 +208,14 @@ describe("held subagent obligations", () => {
     const wake = vi.fn(async () => ({ delivered: true as const }));
     const service = await startService(fixture, { wake });
     try {
-      const registry = createSubagentInstanceRegistry({ root, retireSession: vi.fn(), resolveOwner: (id) => service.resolveSubagentOwner!(id) });
+      const registry = createSubagentInstanceRegistry({ root, retireSession: vi.fn(), resolveOwner: (id) => service.resolveSubagentOwner!(id),
+        checkOwnerIndex: (id, known) => service.checkSubagentOwnerIndex!(id, known) });
       await registry.retireLegacy();
       const owner = async () => JSON.parse(await readFile(file, "utf8")).retiring.instances[0].debt.owner;
       expect(await owner()).toMatchObject({ phase: "pending", sequence: 0 });
+      const handle = await registry.open(conversationId);
+      const other = nativeSpec("reviewer", "another");
+      await expect(handle.create(other)).rejects.toMatchObject({ code: "subagent_ownership_held" });
       const phases: string[] = [];
       service.bindManagedSubagents!({ root, verify: vi.fn(), publish: async (phase, publication) => {
         phases.push(phase);
@@ -222,6 +227,7 @@ describe("held subagent obligations", () => {
       // Rejected records are discarded after acknowledgement. Absence isn't a release proof on the next open.
       const { identity } = await owner();
       await vi.waitFor(async () => expect(await service.resolveSubagentOwner!(identity)).toMatchObject({ state: "orphaned" }));
+      expect((await settled(handle, other)).status).toBe("idle");
       await expect((await registry.open(conversationId)).get("child")).rejects.toThrow("fenced on upgrade");
       expect(wake).not.toHaveBeenCalled();
     } finally { await service.stop(); }

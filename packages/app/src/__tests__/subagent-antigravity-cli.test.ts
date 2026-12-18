@@ -624,6 +624,22 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(JSON.stringify([result, launched, f.wake.mock.calls, await f.store.get(launched.details.jobId)])).not.toMatch(/map\.md|north|west|mcp__fiction/u);
   });
 
+  it("keeps signed lines on the correct side of an Edit and ordinary MCP activity visible", async () => {
+    const finish = { content: [{ type: "diff", path: "map.md", oldText: "map\n+ moon", newText: "map\n+ moons" }] };
+    const f = await setup({ scenario: { steps: [
+      { id: "local", kind: "edit", finish },
+      { id: "external", kind: "edit", start: { title: "mcp__orbit" }, finish },
+    ] } });
+    await f.tools().agent.execute("lines", { name: "builder", prompt: "Check." });
+    const completed = (await operatorStream(f.events)).filter((event) => event.type === "tool_call_completed");
+    const excerpt = "- map\n- + moon\n+ map\n+ + moons";
+    expect(completed).toMatchObject([
+      { name: "builder▸Edit", arguments: "map.md", diffExcerpt: excerpt },
+      { name: "builder▸Activity", arguments: "map.md", content: excerpt },
+    ]);
+    expect(completed[1]).not.toHaveProperty("diffExcerpt");
+  });
+
   it("keeps successful Edit bullet prose as web output, not diff evidence", async () => {
     const text = "- Revised the lunar map";
     const f = await setup({ scenario: { steps: [
