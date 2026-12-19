@@ -12,6 +12,9 @@
   history is kept, and no telemetry flag is passed or required.
   **Upgrade the console and agent together:** an older console rejects usage
   snapshots that contain Antigravity.
+- Fix typing right after choosing **Commands** from the web composer's
+  **Add files and tools** menu going to the closing menu instead of the
+  command filter. Enter could insert a second slash.
 - Let Antigravity CLI helpers handle larger edits and longer output streams.
   If a safety limit stops a task, the error now names the resource and limit.
   Check for partial changes before retrying.
