@@ -203,7 +203,7 @@ function status(value: unknown): DisplayUpdateStatus | undefined {
         unknown: isCount(restart.unknown) ? restart.unknown : 0,
       },
     },
-    inventory: pick(["launchd", "unsupported"], value.inventory, "unsupported"),
+    inventory: pick(["launchd", "systemd", "unsupported"], value.inventory, "unsupported"),
     services: services as HostUpdateService[],
     lastCheckedAt: nullableString(value.lastCheckedAt),
     lastAttemptAt: nullableString(value.lastAttemptAt),

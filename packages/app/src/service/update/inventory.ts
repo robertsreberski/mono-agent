@@ -3,7 +3,6 @@ import { accountHomeDirectory } from "../../host/account-home.js";
 import { launchdWorkerInfo } from "../launchd/launchd-worker.js";
 import type { ProbeLaunchdLauncher } from "../launchd/launcher-process.js";
 import { decodeLaunchdWebWorker } from "../web/web-service-definition.js";
-import { createHash } from "node:crypto";
 import { parseBuildIdentity } from "@mono-agent/contracts";
 import type { BuildIdentity } from "@mono-agent/contracts";
 import { lstat, readdir, realpath } from "node:fs/promises";
@@ -32,7 +31,15 @@ import type {
   UpdateServiceEntry,
   UpdateServiceOwnership,
 } from "./types.js";
-import { sanitizeUntrustedText } from "./untrusted-text.js";
+import {
+  classifyController, controllerMissing, displayText, knownBuild, ORPHANED_CONTROLLER, serviceId, StrictInventoryRefusal,
+} from "./inventory-common.js";
+import type { RunningSource } from "./inventory-common.js";
+import { collectSystemdUpdateInventory } from "./inventory-systemd.js";
+import type { SystemctlReader } from "./inventory-systemd.js";
+
+export { ORPHANED_CONTROLLER, serviceId, StrictInventoryRefusal } from "./inventory-common.js";
+export type { RunningSource, StrictInventoryRefusalCode } from "./inventory-common.js";
 
 /**
  * Read-only launchd roster for the update view.
@@ -86,21 +93,12 @@ export interface UpdateInventoryDeps {
    * missing from the cohort.
    */
   readonly listLoadedLabels?: () => Promise<readonly string[]>;
+  /** Linux: the show/list-only systemctl reader; without it a Linux host has no roster. */
+  readonly systemctl?: SystemctlReader;
+  /** Linux: the XDG config root holding `systemd/user` (default: `$homeDir/.config`). */
+  readonly systemdConfigDir?: string;
 }
 
-export type StrictInventoryRefusalCode = "listing-failed" | "listing-truncated" | "unknown-ownership" | "loaded-without-definition";
-
-export class StrictInventoryRefusal extends Error {
-  constructor(
-    readonly code: StrictInventoryRefusalCode,
-    message: string,
-    /** Display names and reasons of the services whose ownership is unknown. */
-    readonly services: readonly { readonly label: string; readonly reason: string }[] = [],
-  ) {
-    super(message);
-    this.name = "StrictInventoryRefusal";
-  }
-}
 
 export interface WebRecordBinding {
   readonly host?: string;
@@ -122,13 +120,6 @@ export interface ManagedWebArguments {
   readonly name?: string;
 }
 
-/** The fields of a trace-source list item the binding needs. */
-export interface RunningSource {
-  readonly pid?: number;
-  readonly configPath?: string;
-  readonly health: string;
-  readonly metadata?: Readonly<Record<string, unknown>>;
-}
 
 const AGENT_LABEL = /^com\.mono-agent\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/u;
 const HELPER_LABEL = /^com\.mono-agent-maintenance\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/u;
@@ -176,6 +167,22 @@ export function createLaunchctlPrinter(timeoutMs = PRINT_TIMEOUT_MS, ownerSignal
 }
 
 export async function collectUpdateInventory(installCliPath: string, input: UpdateInventoryDeps): Promise<UpdateInventory> {
+  if (input.platform === "linux" && input.systemctl !== undefined) {
+    return await collectSystemdUpdateInventory(installCliPath, {
+      homeDir: input.homeDir,
+      systemctl: input.systemctl,
+      maxRoster: APPLY_MAX_ROSTER,
+      ...(input.systemdConfigDir === undefined ? {} : { configDir: input.systemdConfigDir }),
+      ...(input.listDirectory === undefined ? {} : { listDirectory: input.listDirectory }),
+      ...(input.canonicalPath === undefined ? {} : { canonicalPath: input.canonicalPath }),
+      ...(input.traceSources === undefined ? {} : { traceSources: input.traceSources }),
+      ...(input.consoleProcess === undefined ? {} : { consoleProcess: input.consoleProcess }),
+      ...(input.budgetMs === undefined ? {} : { budgetMs: input.budgetMs }),
+      ...(input.clock === undefined ? {} : { clock: input.clock }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+      ...(input.strict === undefined ? {} : { strict: input.strict }),
+    });
+  }
   if (input.platform !== "darwin") return { platform: "unsupported", services: [], details: [] };
   const clock = input.clock ?? (() => performance.now());
   const deadline = clock() + (input.budgetMs ?? INVENTORY_BUDGET_MS);
@@ -810,56 +817,8 @@ function noLaunchdPid(state: PrintState): boolean {
   return state.state === "loaded" && state.output !== undefined && !/^\tpid = /mu.test(state.output);
 }
 
-function knownBuild(build: BuildIdentity | undefined): UpdateRunningBuild {
-  if (build === undefined) return { state: "unknown", reason: "build_identity_unavailable" };
-  return {
-    state: "known",
-    version: build.version,
-    ...(build.commit === undefined ? {} : { commit: build.commit }),
-    ...(build.sourceState === undefined ? {} : { sourceState: build.sourceState }),
-    matchesInstall: null,
-    matchesTarget: null,
-  };
-}
 
-/** Stable, path-free id for HTTP consumers. */
-export function serviceId(label: string): string {
-  return `svc_${createHash("sha256").update(`mono-agent.update-service.v1\0${label}`).digest("hex").slice(0, 16)}`;
-}
 
-function displayText(value: string): string {
-  return sanitizeUntrustedText(value, { maxBytes: 80, multiline: false }).text;
-}
-
-/** Fixed ownership reason of a service whose recorded controller CLI no longer exists. */
-export const ORPHANED_CONTROLLER = "orphaned controller: the controller CLI it records no longer exists (its install or checkout was removed)";
-
-async function controllerMissing(controllerCliPath: string, canonicalPath: (path: string) => Promise<string>): Promise<boolean> {
-  if (!isAbsolute(controllerCliPath)) return false;
-  try {
-    await canonicalPath(controllerCliPath);
-    return false;
-  } catch (error) {
-    return (error as { code?: unknown }).code === "ENOENT";
-  }
-}
-
-async function classifyController(
-  controllerCliPath: string,
-  ownCli: string,
-  canonicalPath: (path: string) => Promise<string>,
-): Promise<{ readonly ownership: UpdateServiceOwnership; readonly reason: string }> {
-  if (!isAbsolute(controllerCliPath)) return { ownership: "unknown", reason: "the recorded controller CLI is not absolute" };
-  let canonical: string;
-  try {
-    canonical = await canonicalPath(controllerCliPath);
-  } catch {
-    return { ownership: "unknown", reason: ORPHANED_CONTROLLER };
-  }
-  return canonical === ownCli
-    ? { ownership: "owned", reason: "controlled by this install's CLI" }
-    : { ownership: "managed-elsewhere", reason: "controlled by a different mono-agent install" };
-}
 
 async function printState(deps: Pick<UpdateInventoryDeps, "launchctl" | "uid">, label: string): Promise<PrintState> {
   try {

@@ -25,6 +25,7 @@ import { changeUpdatePolicy, isFreshApplyCheck, readHostUpdateStatus } from "./h
 import type { HostUpdateEnvironment } from "./host-update.js";
 import { isSourceCheckoutKind, runnerSourceRefusal } from "./install.js";
 import { serviceId } from "./inventory.js";
+import { SYSTEMD_APPLY_UNSUPPORTED_MESSAGE, SYSTEMD_APPLY_UNSUPPORTED_REMEDY } from "./inventory-systemd.js";
 import { readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import { publicErrorMessage } from "./public-messages.js";
 import type { UpdateApplyReason } from "./types.js";
@@ -32,6 +33,8 @@ import type { UpdateApplyReason } from "./types.js";
 const refused = (code: Extract<WebHostUpdateApplyDecision, { result: "refused" }>["code"], message: string): WebHostUpdateApplyDecision =>
   ({ result: "refused", code, message });
 export const CONSOLE_APPLY_UNSUPPORTED = refused("console_apply_unsupported", "This console is not managed by an updateable install.");
+/** A verified Linux console: Apply is refused before any policy, lock or preflight (see inventory-systemd.ts). */
+export const SYSTEMD_APPLY_UNSUPPORTED = refused("console_apply_unsupported", `${SYSTEMD_APPLY_UNSUPPORTED_MESSAGE} ${SYSTEMD_APPLY_UNSUPPORTED_REMEDY}`);
 export const APPLY_IN_PROGRESS = refused("update_in_progress", "Another update is active or its state could not be verified. Check progress before applying again.");
 export const UPDATE_NOT_READY = refused("update_not_started", "The update did not start. The console is still verifying the host. Try again shortly.");
 const POLICY_BUSY = refused("update_in_progress", "The host update policy is busy. Try again shortly.");
@@ -78,6 +81,7 @@ export async function applyFromConsole(
   seams: ConsoleApplyEngine = {},
 ): Promise<WebHostUpdateApplyDecision> {
   const env = await reverify();
+  if (env?.platform === "linux") return SYSTEMD_APPLY_UNSUPPORTED;
   if (env === undefined || env.platform !== "darwin") return CONSOLE_APPLY_UNSUPPORTED;
   const paths = updatePaths(env.homeDir);
   let policy = await readUpdatePolicy(paths);

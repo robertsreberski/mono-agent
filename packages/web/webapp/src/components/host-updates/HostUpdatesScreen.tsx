@@ -164,7 +164,7 @@ function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "r
       case "controller_unverified":
         return <>This console could not verify which install controls it. Run {restart} on the host once, then reopen this view.</>;
       case "not_managed":
-        return <>Updates are reported by the managed console on macOS. Run {status} on the host instead.</>;
+        return <>Updates are reported by a console running as a managed background service (launchd on macOS, a systemd user service on Linux). Run {status} on the host instead.</>;
       default:
         break;
     }

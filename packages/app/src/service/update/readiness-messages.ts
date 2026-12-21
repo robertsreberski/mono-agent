@@ -2,6 +2,7 @@ import { WEB_LAUNCHD_LABEL, WEB_MAINTENANCE_LAUNCHD_LABEL } from "../launchd/lau
 import type { ApplyJournal } from "./apply-journal.js";
 import type { ApplyRefusal, ApplyRefusalCode } from "./apply-preflight.js";
 import { serviceId } from "./inventory.js";
+import { SYSTEMD_APPLY_UNSUPPORTED_MESSAGE, SYSTEMD_APPLY_UNSUPPORTED_REMEDY } from "./inventory-systemd.js";
 import { publicErrorMessage } from "./public-messages.js";
 import type { UpdateApplyReason, UpdateBlockerService } from "./types.js";
 import { sanitizeUntrustedText } from "./untrusted-text.js";
@@ -14,6 +15,7 @@ import { sanitizeUntrustedText } from "./untrusted-text.js";
  */
 export const PUBLIC_BLOCKERS: Readonly<Record<ApplyRefusalCode, { readonly message: string; readonly remedy: string }>> = {
   "unsupported-platform": { message: "Applying updates is supported only for macOS launchd installs.", remedy: "Update this host with its package manager instead." },
+  "systemd-apply-unsupported": { message: SYSTEMD_APPLY_UNSUPPORTED_MESSAGE, remedy: SYSTEMD_APPLY_UNSUPPORTED_REMEDY },
   "no-gui-domain": { message: "The host's logged-in macOS session is not available to the updater.", remedy: "Log in to the host's macOS desktop session, then check again." },
   "not-a-source-checkout": { message: "This install cannot be updated in place.", remedy: "Run mono-agent update status on the host for details." },
   "policy-not-enrolled": { message: "This install is not enrolled for updates.", remedy: "Choose a channel on the host with mono-agent update status --channel <stable|nightly>." },

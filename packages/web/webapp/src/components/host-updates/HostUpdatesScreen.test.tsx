@@ -129,8 +129,23 @@ describe("console Updates screen", () => {
 
   it("explains an unsupported host and an unrecorded controller", async () => {
     await renderWith({ update: { state: "unsupported", reason: "not_managed" }, checking: false });
-    expect(await screen.findByText(/reported by the managed console on macOS/u)).toBeVisible();
+    expect(await screen.findByText(/reported by a console running as a managed background service/u)).toBeVisible();
     expect(screen.queryByRole("button", { name: /Check now/u })).toBeNull();
+  });
+
+  it("shows a systemd host's roster and its refusal reason without offering Apply", async () => {
+    const message = "Applying updates is not supported on Linux systemd hosts yet: these services run straight from this install's build output.";
+    await renderWith(view({
+      ...availableNightly, inventory: "systemd", allowConsoleApply: true,
+      apply: { available: false, reasons: [{ code: "apply_unsupported", message, remedy: "Update on the host instead." }] },
+    }));
+    const services = await screen.findByRole("region", { name: "Agents" });
+    expect(within(services).getByText("atlas")).toBeVisible();
+    expect(screen.queryByText(/service roster is available for launchd/u)).toBeNull();
+    expect(screen.getByRole("region", { name: "Web console" })).toBeVisible();
+    expect(screen.getAllByText(/not supported on Linux systemd hosts yet/u).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
+    expect(apiMock.applyHostUpdate).not.toHaveBeenCalled();
   });
 
   it("disables Check now while a check is in flight and reports the outcome", async () => {
@@ -540,7 +555,7 @@ describe("apply from Console Updates", () => {
     expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
     apiMock.hostUpdate.mockResolvedValue({ update: { state: "unsupported", reason: "not_managed" }, checking: false });
     act(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    expect(await screen.findByText(/managed console on macOS only|reported by the managed console/u)).toBeVisible();
+    expect(await screen.findByText(/reported by a console running as a managed background service/u)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
     expect(apiMock.applyHostUpdate).not.toHaveBeenCalled();
   });

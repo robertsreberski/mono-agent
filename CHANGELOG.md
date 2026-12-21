@@ -12,6 +12,16 @@
   and other older catalog entries. Choose a listed replacement; missing
   routes are not redirected.
 
+- Show Settings → Console → Updates and `mono-agent update status` on Linux
+  systemd hosts: the channel check, and the Mono systemd user units listed
+  with their proven ownership and running build. A unit counts as owned only
+  when its ownership record, its `ExecStart=` line and the loaded unit all
+  name this install's CLI; a hand-edited unit shows as unknown until
+  `mono-agent restart` (or `mono-agent web restart`) republishes it. The view
+  appears only in a console running as `mono-agent-web.service`.
+  `mono-agent update`, **Update** and **Update all** still refuse on Linux,
+  now with a `systemd-apply-unsupported` reason and the manual update steps,
+  before anything changes.
 - Add Antigravity quota to Settings → Providers and the `ProviderUsage` tool
   while enabled subagents approve an Antigravity CLI model. The agent reads
   `agy usage --json` on demand and shows the Gemini and Claude & GPT 5-hour

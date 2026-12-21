@@ -240,7 +240,7 @@ function Agents({ services, inventory, retries, canConfirm, applyEnabled, onConf
       <h2 id="host-update-agents-title" className="settings-section-title">Agents</h2>
       {inventory !== "unsupported" && owned.length > 0 && <span className="host-update-section-meta">{plural(stats.total, "agent")} on this install</span>}
     </div>
-    {inventory === "unsupported" ? <p className="host-update-detail">The service roster is available on macOS launchd only.</p>
+    {inventory === "unsupported" ? <p className="host-update-detail">The service roster is available for launchd (macOS) and systemd user services (Linux) only.</p>
       : services.length === 0 ? <p className="host-update-detail">No agents are installed.</p>
         : <>
           {owned.length > 0 && <ul className="host-update-services">

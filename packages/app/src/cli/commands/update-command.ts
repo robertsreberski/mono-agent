@@ -548,8 +548,8 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   lines.push(`Last checked: ${status.lastCheckedAt ?? "never"}${staleLine(status.staleReason, status.error)}`);
 
   lines.push(status.inventory === "unsupported"
-    ? "Services: service inventory is supported on macOS launchd only."
-    : status.services.length === 0 ? "Services: none installed" : "Services:");
+    ? "Services: service inventory is supported for launchd (macOS) and systemd user services (Linux) only."
+    : status.services.length === 0 ? "Services: none installed" : `Services${status.inventory === "systemd" ? " (systemd user units)" : ""}:`);
   for (const service of status.services) {
     const serviceDetail = detail.services.find((entry) => entry.id === service.id);
     const loaded = service.loaded === null ? "load state unknown" : service.loaded ? "loaded" : "not loaded";
@@ -561,7 +561,9 @@ export function renderUpdateReport(report: HostUpdateReport): string {
   lines.push(...readinessLines(status, detail));
   lines.push(`Console-started updates: ${consoleApplySummary(status.apply)}`);
   lines.push(`Background checks: ${status.autoCheck ? "enabled (managed console, about every 6 hours)" : "disabled"}`);
-  lines.push("Update: run `mono-agent update` to build the target and restart every owned running service (`--agent <name>`, `--console` select).");
+  lines.push(status.inventory === "systemd"
+    ? "Update: `mono-agent update` is not supported on systemd hosts yet; pull and build the checkout, then run `mono-agent restart` in each agent's folder and `mono-agent web restart`."
+    : "Update: run `mono-agent update` to build the target and restart every owned running service (`--agent <name>`, `--console` select).");
   return terminalSafe(`${lines.join("\n")}\n`);
 }
 

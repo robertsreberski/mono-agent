@@ -2308,7 +2308,8 @@ export interface WebHostUpdateStatus {
       readonly ownedRunning: number; readonly onTarget: number; readonly needsRestart: number; readonly unknown: number;
     };
   };
-  readonly inventory: "launchd" | "unsupported";
+  /** `systemd`: Linux systemd user services (roster and status; Apply is refused there). */
+  readonly inventory: "launchd" | "systemd" | "unsupported";
   readonly services: readonly WebHostUpdateService[];
   readonly lastCheckedAt: string | null;
   readonly lastAttemptAt: string | null;

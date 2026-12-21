@@ -26,6 +26,7 @@ import {
 import type { HostUpdateCheckTrigger, HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall } from "./install.js";
 import { servingConsoleMatchesRecord } from "./inventory.js";
+import { servingSystemdConsole } from "./inventory-systemd.js";
 import type { ReadinessRequest, ReadinessSnapshot } from "./readiness.js";
 import type {
   HostUpdateStatus,
@@ -152,6 +153,7 @@ export async function consoleHostUpdateEnvironment(
 ): Promise<ConsoleHostUpdateEnvironment> {
   const base = await defaultHostUpdateEnvironment(signal);
   const home = homeDir ?? base.homeDir;
+  if (base.platform === "linux") return await systemdConsoleEnvironment(base, home, consoleProcess);
   const record = await readWebRecordBinding(home);
   if (record?.controllerCli === undefined || record.runtimeCli === undefined || record.runtimeNode === undefined) {
     return { kind: "unsupported", reason: "controller_unrecorded" };
@@ -181,6 +183,36 @@ export async function consoleHostUpdateEnvironment(
       packageRoot: dirname(dirname(cli)),
       inventory: { ...base.inventory, consoleProcess },
     },
+  };
+}
+
+/**
+ * Linux: the owned systemd web unit is the record. Its main process must be
+ * this process, running exactly the node and CLI the unit records; that CLI
+ * (run straight from its install) is the controller this console reports on.
+ */
+export async function systemdConsoleEnvironment(
+  base: HostUpdateEnvironment,
+  home: string,
+  consoleProcess: ConsoleHostUpdateOptions["consoleProcess"],
+  serving: typeof servingSystemdConsole = servingSystemdConsole,
+): Promise<ConsoleHostUpdateEnvironment> {
+  const systemctl = base.inventory?.systemctl;
+  if (systemctl === undefined) return { kind: "unsupported", reason: "not_managed" };
+  const verified = await serving({
+    homeDir: home,
+    ...(base.inventory?.systemdConfigDir === undefined ? {} : { configDir: base.inventory.systemdConfigDir }),
+    systemctl,
+    self: { pid: consoleProcess.pid, node: process.execPath, cli: process.argv[1] },
+  });
+  if (verified.kind === "unavailable") return { kind: "retry" };
+  if (verified.kind === "unrecorded") return { kind: "unsupported", reason: "controller_unrecorded" };
+  if (verified.kind !== "match" || basename(verified.cli) !== "cli.js" || basename(dirname(verified.cli)) !== "dist") {
+    return { kind: "unsupported", reason: "controller_unverified" };
+  }
+  return {
+    kind: "ready",
+    env: { ...base, homeDir: home, packageRoot: dirname(dirname(verified.cli)), inventory: { ...base.inventory, consoleProcess } },
   };
 }
 

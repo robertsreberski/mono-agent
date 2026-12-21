@@ -148,7 +148,11 @@ describe("apply preflight — nightly", () => {
 
   it("refuses a non-macOS host and an unavailable GUI domain", async () => {
     const f = setup();
-    expect(codes(await runApplyPreflight({ env: f.env(), operationId: "op-0123456789" }))).toEqual(["unsupported-platform"]);
+    // Linux (systemd) refuses honestly with its own reason and next step; other platforms are unsupported.
+    const linux = await runApplyPreflight({ env: f.env(), operationId: "op-0123456789" });
+    expect(codes(linux)).toEqual(["systemd-apply-unsupported"]);
+    expect(linux.kind === "refused" ? linux.refusals[0]!.message : "").toMatch(/not supported on Linux systemd hosts yet/u);
+    expect(codes(await runApplyPreflight({ env: f.env({ platform: "win32" }), operationId: "op-0123456789" }))).toEqual(["unsupported-platform"]);
     expect(codes(await preflight(f, { guiDomain: async () => false }))).toContain("no-gui-domain");
   });
 

@@ -85,6 +85,38 @@ Mono preserves external routes during start, restart, stop, and reset; use
 `tailscale serve status` to inspect them. The console has no application login:
 keep access restricted to trusted devices. See [Web console](./web-console.md).
 
+## Updates
+
+`mono-agent update status` and the console's **Settings → Console → Updates**
+view work on Linux: they check the channel target and list the Mono systemd
+user units with their ownership and running build. A unit counts as owned by
+an install only when every piece of evidence agrees: the unit file is safe and
+carries Mono's ownership record, its `ExecStart=` line is exactly what the
+lifecycle renders from that record, and the loaded unit is that same file, needs
+no `daemon-reload`, and runs exactly that command with that install's CLI. A
+unit edited by hand (for example its CLI path rewritten after a checkout moved)
+is listed as unknown ownership until `mono-agent restart` in its folder (or
+`mono-agent web restart` for the console) republishes it. Running builds come
+from the agent's live trace bound to the unit's main PID. The read-only roster
+runs only `systemctl --user show` and `list-units`.
+
+The console shows the Updates view only when it runs as
+`mono-agent-web.service` (verified by its cgroup, its unit's main PID, and the
+Node and CLI that unit records). A foreground `mono-agent web run` answers
+that updates are unavailable.
+
+Applying an update (`mono-agent update`, **Update** or **Update all**) is not
+supported on Linux yet, and refuses before anything changes. These units run
+straight from the install's build output, so an in-place build would change
+code under running workers, and the background updater cannot yet run,
+journal and verify its restarts through systemd. Update by hand instead:
+
+```bash
+cd /path/to/mono-agent && git pull --ff-only && pnpm install --frozen-lockfile && pnpm run build
+cd /path/to/agent && mono-agent restart   # for each agent
+mono-agent web restart
+```
+
 ## Scope and migration
 
 The runtime is reported as **dev (unmanaged)**. Systemd supervision does not

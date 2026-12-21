@@ -52,6 +52,11 @@ mono-agent update                           # build the target, restart every ru
 mono-agent update --agent personal --console  # build the target, restart only these services
 ```
 
+- **Linux.** `mono-agent update status` checks the target and lists the Mono
+  systemd user units with their proven ownership and running build.
+  `mono-agent update` refuses on Linux with `systemd-apply-unsupported` before
+  anything changes: pull and build the checkout by hand, then restart each
+  service. See [Linux background services](./linux-services.md#updates).
 - **Update.** On a macOS source checkout, `mono-agent update` checks out the
   channel target in place (nightly fast-forwards local `main`; stable checks
   out the release commit detached), installs exactly the lockfile, runs the
