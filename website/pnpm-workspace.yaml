@@ -21,8 +21,10 @@ overrides:
   undici: 8.12.2
   zod: 4.6.6
   devalue: 5.9.3
+  http-cache-semantics: 4.3.0
   js-yaml: 4.3.2
   nanoid: 3.3.18
+  parse5: 8.1.1
   sharp: 0.35.5
   smol-toml: 1.7.1
   source-map-js: 1.2.2
