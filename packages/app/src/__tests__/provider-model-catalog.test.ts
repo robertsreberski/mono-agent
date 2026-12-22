@@ -14,6 +14,8 @@ describe("provider-model-catalog", () => {
     ["openai-codex", "gpt-6.2-astra", ["minimal", "low", "medium", "high", "xhigh", "max"], 272_000],
     ["openai", "gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max"], 272_000],
     ["openai-codex", "gpt-6.3-astra", ["minimal", "low", "medium", "high", "xhigh", "max"], 272_000],
+    ["anthropic", "claude-opus-5-6", ["low", "medium", "high", "xhigh", "max"], 1_000_000],
+    ["anthropic", "claude-sonnet-5-6", ["low", "medium", "high", "xhigh", "max"], 1_000_000],
     ["google", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
     ["github-copilot", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
     ["anthropic", "claude-fable-5-2", ["minimal", "low", "medium", "high", "xhigh", "max"], 1_000_000],
@@ -177,7 +179,7 @@ describe("provider-model-catalog", () => {
     const effort = resolveAdvertisedModelEffortForBuiltin(snapshot);
     expect(advertised).toMatchObject({
       id: "deepseek-v4.1-flash",
-      name: "DeepSeek V4.1 Flash 1017",
+      name: "DeepSeek V4.1 Flash 1214",
       provider: "opencode-go",
       contextWindow: 1000000,
       reasoning: effort.reasoning,

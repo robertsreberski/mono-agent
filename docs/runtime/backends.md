@@ -78,6 +78,14 @@ Four surfaces share names with the deleted runtime bridges and are unaffected by
 
 `<provider>:<model>` resolves through the Pi SDK provider gateway, which fronts 15+ providers including `openai`, `openai-codex`, `anthropic`, `github-copilot`, `google`, `opencode-go`, `openrouter`, `ollama`, and `lmstudio`. Subscription/account-backed providers are reachable here, including OpenAI-Codex, Anthropic, GitHub Copilot, and OpenCode-Go.
 
+Pi 1.11.0 lists `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6`
+in guided setup and the web picker. Both accept text and images, with a
+1,000,000-token window and up to 128,000 output tokens. Select `low`,
+`medium`, `high`, `xhigh`, or `max` effort, or leave it to the provider.
+Neither supports `none` or `minimal`. Base input/output rates per million
+are $4/$20 for Opus and $2/$10 for Sonnet. Catalog availability does not
+establish account access or change your default route.
+
 Pi includes GPT models under both first-party OpenAI providers:
 `openai:gpt-6-astra` uses either ChatGPT sign-in or an OpenAI API key, while
 `openai-codex:gpt-6-astra` retains its separate legacy Codex subscription sign-in.
@@ -93,12 +101,14 @@ pricing and `context1M` eligibility. Sol costs $2/$10 and Astra $8/$40 per milli
 input/output tokens; above 272K prompt tokens, input/cache rates double and
 output is 1.5x for the whole request.
 
-Pi 1.10.0 supplies `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`
+Pi supplies `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`
 natively, with the same effort levels as GPT-6.2 Astra on each provider (no
 `none`), a 272K window with `context1M` eligibility, $8/$40 pricing with the
 same long-prompt tier, and the same sign-in. The routes appear in the web
 picker and guided setup and pass `doctor`/`validate`. Pi also lists
-`azure:gpt-6.3-astra`; GitHub Copilot has no GPT-6.3 Astra row.
+`azure:gpt-6.3-astra` and `github-copilot:gpt-6.3-astra`. Copilot offers
+`low` through `max` and uses its native 1,050,000-token context without
+`context1M`.
 
 OpenCode Go offers these routes with text and image input through Pi:
 

@@ -28,10 +28,13 @@ describe("aggregateBilling: one external CLI run priced like a request", () => {
   });
 
   it("keeps the priced part known but the total unknown when unreported cache writes are charged", () => {
-    const priced = aggregateBilling(sample, { reference: "cloudflare-ai-gateway:claude-sonnet-4-5" });
+    // Pi 1.11 retired the gateway's Sonnet 4.5 row; never substitute a sibling's rates.
+    expect(aggregateBilling(sample, { reference: "cloudflare-ai-gateway:claude-sonnet-4-5" })).toEqual({ cost: null });
+    const reference = "cloudflare-ai-gateway:claude-sonnet-4-6";
+    const priced = aggregateBilling(sample, { reference });
     expect(priced.cost).toBeNull();
-    expect(priced.knownCostUsd).toBeGreaterThan(0);
-    expect(priced.pricedAs).toBe("cloudflare-ai-gateway:claude-sonnet-4-5");
+    expect(priced.knownCostUsd).toBeCloseTo((600 * 3 + 300 * 15 + 400 * 0.3) / 1_000_000, 10);
+    expect(priced.pricedAs).toBe(reference);
   });
 
   it("matches only exact, unambiguous catalog IDs", () => {

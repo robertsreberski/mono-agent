@@ -93,9 +93,22 @@ for (const provider of providers) {
   });
 }
 
-it("keeps unknown refs and the Copilot route out of the catalog", () => {
-  expect(() => resolvePiRuntimeModel({ provider: "openai-codex", model: "gpt-6.3-sol" }, {})).toThrow("pi model not found");
-  expect(() => resolvePiRuntimeModel({ provider: "github-copilot", model: id }, {})).toThrow("pi model not found");
-  expect(getPiBuiltinModel("github-copilot", id)).toBeUndefined();
-  expect(listPiBuiltinModels("github-copilot").some((row) => row.id === id)).toBe(false);
+it("uses Copilot's own native Astra route and window, not the OpenAI opt-in policy", () => {
+  const provider = "github-copilot";
+  const native = getBuiltinModel(provider, id);
+  expect(native).toMatchObject({ provider, id, api: "openai-responses", contextWindow: 1_050_000, maxTokens: 128_000 });
+  expect(getPiBuiltinModel(provider, id)).toEqual(native);
+  expect(listPiBuiltinModels(provider).filter((row) => row.id === id)).toEqual([native]);
+  const reference = `${provider}:${id}`;
+  expect(supportsPiContext1M(reference)).toBe(false);
+  const resolved = resolvePiRuntimeModel({ provider, model: id }, { context1MModels: { [reference]: true } });
+  expect(resolved.model).toEqual(native);
+  expect(resolved.capabilities.reasoning_levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+});
+
+it.each(["openai-codex", "github-copilot"])("keeps unknown %s refs out of the catalog", (provider) => {
+  const model = "gpt-6.3-sol";
+  expect(() => resolvePiRuntimeModel({ provider, model }, {})).toThrow("pi model not found");
+  expect(getPiBuiltinModel(provider, model)).toBeUndefined();
+  expect(listPiBuiltinModels(provider).some((row) => row.id === model)).toBe(false);
 });

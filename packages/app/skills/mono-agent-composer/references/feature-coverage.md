@@ -13,10 +13,15 @@ Detect `contextFork` v1 separately. This operator-only capability runs one
 tools-disabled summary request over committed history and seeds an empty child
 without changing the parent. It has no config toggle and transfers no authority.
 
+Pi lists `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6`
+natively with a 1M context window and `low`, `medium`, `high`, `xhigh`, or
+`max` effort (no `none` or `minimal`).
+
 Pi lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
 GitHub Copilot. Pi also lists `openai:gpt-6.3-astra` and
 `openai-codex:gpt-6.3-astra` natively with GPT-6.2 Astra's efforts, window,
-pricing and `context1M` eligibility. Gemini 4 Neon is available as `google:gemini-4-neon` (Google
+pricing and `context1M` eligibility. `github-copilot:gpt-6.3-astra` has a
+native 1,050,000-token window without that opt-in. Gemini 4 Neon is available as `google:gemini-4-neon` (Google
 AI Studio key via `GEMINI_API_KEY` or the Pi auth store) and
 `github-copilot:gemini-4-neon` (Copilot account access). Both routes offer
 `low`, `medium`, `high`, and `xhigh` effort.

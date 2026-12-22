@@ -21,12 +21,12 @@ async function capturedRequest(model: Model<string> | undefined, apiKey: string)
   return captured!;
 }
 
-describe("Pi 1.10.0 Anthropic OAuth transport", () => {
-  it("sends the upstream Claude Code 2.1.322 identity for native Opus 5.5", async () => {
-    const model = builtinModels().getModel("anthropic", "claude-opus-5-5");
+describe("Pi 1.11.0 Anthropic OAuth transport", () => {
+  it.each(["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"])("sends the upstream Claude Code 2.1.322 identity for native %s", async (id) => {
+    const model = builtinModels().getModel("anthropic", id);
     expect(model).toBeDefined();
     const sent = await capturedRequest(model, "sk-ant-oat-synthetic-test-only");
-    expect(sent.body.model).toBe("claude-opus-5-5");
+    expect(sent.body.model).toBe(id);
     expect(sent.headers.get("user-agent")).toBe("claude-cli/2.1.322");
     expect(sent.headers.get("x-app")).toBe("cli");
   });

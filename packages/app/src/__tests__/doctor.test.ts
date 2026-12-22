@@ -34,6 +34,15 @@ beforeEach(async () => {
 });
 
 describe("doctor Pi provider catalog", () => {
+  it("validates native Anthropic 5.6 primary and fallback routes with advertised effort", async () => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
+    const configPath = await writeConfig({
+      runtime: { model: "anthropic:claude-opus-5-6", effort: "max", fallbacks: [{ model: "anthropic:claude-sonnet-5-6", effort: "xhigh" }] },
+      context: { identityPath: "IDENTITY.md" },
+    });
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
+    expect(sectionById(report, "runtime").status).toBe("ok");
+  });
   it.each(["openai", "openai-codex"])("accepts GPT-6.2 and GPT-6.3 Astra routes on %s without accepting unknown models", (provider) => {
     for (const id of ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"]) {
       const config = resolveJsonMonoAgentConfig({ cwd: dir, json: { runtime: { model: `${provider}:${id}` }, context: { identityPath: "IDENTITY.md" } } });

@@ -238,8 +238,8 @@ describe("packed consumer verification", () => {
     expect(consumer.dependencies).not.toHaveProperty("@earendil-works/pi-ai");
     expect(consumer.dependencies).not.toHaveProperty("@earendil-works/pi-agent-core");
     expect(runtime.dependencies).toMatchObject({
-      "@earendil-works/pi-ai": "1.10.0",
-      "@earendil-works/pi-agent-core": "1.10.0",
+      "@earendil-works/pi-ai": "1.11.0",
+      "@earendil-works/pi-agent-core": "1.11.0",
     });
     expect(runtime.dependencies).not.toHaveProperty("@mono-agent/engine");
     expect(fs.existsSync(new URL("../../../packages/engine", import.meta.url))).toBe(false);
@@ -391,7 +391,7 @@ describe("packed consumer verification", () => {
   });
 
   test("does not resolve development-only Pi from the packed app", () => {
-    const fixture = packedDependencyFixture({ rootPiVersion: "0.80.8", nestedRuntimePiVersion: "1.10.0" });
+    const fixture = packedDependencyFixture({ rootPiVersion: "0.80.8", nestedRuntimePiVersion: "1.11.0" });
     expect(() => assertPackedDependencyResolution(fixture.consumerDir, fixture.packages)).not.toThrow();
   });
 
@@ -399,7 +399,7 @@ describe("packed consumer verification", () => {
     const fixture = packedDependencyFixture({
       rootPiVersion: "0.80.8",
       nestedCorePiVersion: null,
-      nestedRuntimePiVersion: "1.10.0",
+      nestedRuntimePiVersion: "1.11.0",
     });
     const runtimePackages = fixture.packages.filter(
       (pkg) => pkg.name === "@mono-agent/turn",
@@ -409,17 +409,17 @@ describe("packed consumer verification", () => {
     expect(() =>
       assertPackedDependencyResolution(fixture.consumerDir, runtimePackages),
     ).toThrow(
-      "Packed consumer resolved @earendil-works/pi-ai@0.80.8 from @earendil-works/pi-agent-core@1.10.0; expected 1.10.0",
+      "Packed consumer resolved @earendil-works/pi-ai@0.80.8 from @earendil-works/pi-agent-core@1.11.0; expected 1.11.0",
     );
   });
 
   test("rejects a packed manifest that can float to a newer Pi runtime", () => {
-    const fixture = packedDependencyFixture({ runtimePiRange: "^1.10.0" });
+    const fixture = packedDependencyFixture({ runtimePiRange: "^1.11.0" });
 
     expect(() =>
       assertPackedDependencyResolution(fixture.consumerDir, fixture.packages),
     ).toThrow(
-      /Packed @mono-agent\/turn dependencies\.@earendil-works\/pi-ai must remain 1\.10\.0; found \^1\.10\.0/u,
+      /Packed @mono-agent\/turn dependencies\.@earendil-works\/pi-ai must remain 1\.11\.0; found \^1\.11\.0/u,
     );
   });
 
@@ -429,7 +429,7 @@ describe("packed consumer verification", () => {
     expect(() =>
       assertPackedDependencyResolution(fixture.consumerDir, fixture.packages),
     ).toThrow(
-      /resolved @earendil-works\/pi-ai@0\.80\.8 from @earendil-works\/pi-agent-core@1\.10\.0; expected 1\.10\.0/u,
+      /resolved @earendil-works\/pi-ai@0\.80\.8 from @earendil-works\/pi-agent-core@1\.11\.0; expected 1\.11\.0/u,
     );
   });
 
@@ -686,10 +686,10 @@ const APP_PLATFORM_PINS = Object.fromEntries(
 );
 
 function packedDependencyFixture({
-  runtimePiRange = "1.10.0",
-  nestedCorePiVersion = "1.10.0",
+  runtimePiRange = "1.11.0",
+  nestedCorePiVersion = "1.11.0",
   nestedRuntimePiVersion,
-  rootPiVersion = "1.10.0",
+  rootPiVersion = "1.11.0",
   appOptionalDependencies = APP_PLATFORM_PINS,
 } = {}) {
   const consumerDir = fs.mkdtempSync(path.join(os.tmpdir(), "packed-dependency-policy-"));
@@ -701,20 +701,20 @@ function packedDependencyFixture({
     version: "1.2.3",
     dependencies: { "@mono-agent/turn": "1.2.3" },
     optionalDependencies: appOptionalDependencies,
-    devDependencies: { "@earendil-works/pi-ai": "1.10.0" },
+    devDependencies: { "@earendil-works/pi-ai": "1.11.0" },
   });
   const runtimeDir = writePackage(modulesDir, {
     name: "@mono-agent/turn",
     version: "1.2.3",
     dependencies: {
-      "@earendil-works/pi-agent-core": "1.10.0",
+      "@earendil-works/pi-agent-core": "1.11.0",
       "@earendil-works/pi-ai": runtimePiRange,
     },
   });
   const coreDir = writePackage(modulesDir, {
     name: "@earendil-works/pi-agent-core",
-    version: "1.10.0",
-    dependencies: { "@earendil-works/pi-ai": "1.10.0" },
+    version: "1.11.0",
+    dependencies: { "@earendil-works/pi-ai": "1.11.0" },
   });
   writePackage(modulesDir, {
     name: "@earendil-works/pi-ai",
@@ -741,15 +741,15 @@ function packedDependencyFixture({
         packageJson: {
           dependencies: { "@mono-agent/turn": "1.2.3" },
           optionalDependencies: APP_PLATFORM_PINS,
-          devDependencies: { "@earendil-works/pi-ai": "1.10.0" },
+          devDependencies: { "@earendil-works/pi-ai": "1.11.0" },
         },
       },
       {
         name: "@mono-agent/turn",
         packageJson: {
           dependencies: {
-            "@earendil-works/pi-agent-core": "1.10.0",
-            "@earendil-works/pi-ai": "1.10.0",
+            "@earendil-works/pi-agent-core": "1.11.0",
+            "@earendil-works/pi-ai": "1.11.0",
           },
         },
       },
