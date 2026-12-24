@@ -512,6 +512,7 @@ it("writes scoring artifacts privately and refuses outputs in the checkout", asy
   expect(await main(["score", "--answers", answers, "--keys", keys, "--output", output], io)).toBe(1); expect(err.pop()).toBe("EEXIST\n");
 });
 const E2_IMPORT_SHAPES = {
+  "scripts/lib/continuity-codex-wire.mjs": { "node:util/types": "{ isProxy }" },
   "scripts/lib/continuity-e2-ab.mjs": {
     "./continuity-arms.mjs": "{ LEGACY_BENCHMARK_MAX_INPUT_TOKENS }",
     "./continuity-dataset.mjs": "{ digest as canonicalDigest }",
@@ -582,7 +583,7 @@ const E2_IMPORT_SHAPES = {
     "./continuity-dataset.mjs": "{ digest }"
   },
   "scripts/lib/continuity-e2-execution-policy.mjs": {
-    "./continuity-codex-wire.mjs": "{ validCodexOutputLimit, validCodexReasoning }",
+    "./continuity-codex-wire.mjs": "{ validCodexOutputLimit, validCodexReasoning, validPiIdentityOption }",
     "./continuity-dataset.mjs": "{ digest }",
     "./continuity-e2-summary-receipts.mjs": "{ writeE2SummaryResult, verifyE2SummaryResult }"
   },
@@ -976,7 +977,7 @@ function assertE2Capabilities(path, source) {
 }
 
 it("statically confines new scripts and the real estimator closure to registered capabilities", () => {
-  const paths = ["scripts/continuity-e2.mjs", ...readdirSync(join(ROOT, "scripts/lib")).filter(n => /^continuity-e2-.*\.mjs$/.test(n)).map(n => `scripts/lib/${n}`),
+  const paths = ["scripts/continuity-e2.mjs", "scripts/lib/continuity-codex-wire.mjs", ...readdirSync(join(ROOT, "scripts/lib")).filter(n => /^continuity-e2-.*\.mjs$/.test(n)).map(n => `scripts/lib/${n}`),
     "packages/turn/dist/agent/compaction.js", "packages/turn/dist/tools/mcp/timeouts.js"];
   for (const path of paths) assertE2Capabilities(path, readFileSync(join(ROOT, path), "utf8"));
 });

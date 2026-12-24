@@ -473,6 +473,7 @@ it("binds all present pilot artifact files, including guard assumptions, in the 
   expect(new Set(LOOKUP_PILOT_PROTOCOL_FILES).size).toBe(LOOKUP_PILOT_PROTOCOL_FILES.length);
   expect(LOOKUP_PILOT_PROTOCOL_FILES).toEqual([
     "scripts/continuity-e2.mjs",
+    "scripts/lib/continuity-codex-wire.mjs",
     "scripts/lib/continuity-e2-authorization.mjs",
     "scripts/lib/continuity-e2-checks.mjs",
     "scripts/lib/continuity-e2-controller-policy.mjs",

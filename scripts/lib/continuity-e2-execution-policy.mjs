@@ -1,4 +1,4 @@
-import { validCodexOutputLimit, validCodexReasoning } from "./continuity-codex-wire.mjs";
+import { validCodexOutputLimit, validCodexReasoning, validPiIdentityOption } from "./continuity-codex-wire.mjs";
 import { historySurfaceBinding, E2_AB_REPLAY_ARM, e2AbArmOfSlot } from "./continuity-e2-history.mjs";
 // Closed E2 accounting policy. Durable admission/consume/settle remain in the shared core.
 import { join } from "node:path";
@@ -166,7 +166,7 @@ export const e2ExecutionPolicy = Object.freeze({
     need(Object.keys(options).every(k => ["identity", "maxTokens", "reasoning", "transport", "maxRetries", "piMaxRetries", "maxRetryDelayMs", "signal", "telemetry", "sessionId", "apiKey", "onPayload", "onProviderStreamEvent", "onResponse", "cacheRetention", "thinkingBudgets"].includes(k)), "e2_option_forbidden");
     // The frozen proof transport does not enable tracing or forward span data.
     need(options.telemetry === undefined, "e2_option_forbidden");
-    need(options.identity === undefined || JSON.stringify(options.identity) === JSON.stringify({ attribution: { name: "pi", url: "https://pi.dev", categories: ["cli-agent"] } }), "e2_option_forbidden");
+    need(validPiIdentityOption(options), "e2_option_forbidden");
     need(options.maxRetryDelayMs === undefined || Number.isSafeInteger(options.maxRetryDelayMs) && options.maxRetryDelayMs >= 0, "e2_option_forbidden");
     need(options.thinkingBudgets === undefined && [undefined, "none"].includes(options.cacheRetention), "e2_option_forbidden");
   },

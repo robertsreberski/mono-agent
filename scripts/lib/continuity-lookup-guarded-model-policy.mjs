@@ -1,4 +1,4 @@
-import { validCodexOutputLimit, validCodexReasoning } from "./continuity-codex-wire.mjs";
+import { validCodexOutputLimit, validCodexReasoning, validPiIdentityOption } from "./continuity-codex-wire.mjs";
 import { LOOKUP_ASSUMPTIONS } from "./continuity-lookup-guarded-policy.mjs";
 // Lookup-only route, options and payload policy; no authority or transport.
 export function lookupGuardedModelPolicy(codes, LookupGuardError) {
@@ -27,9 +27,7 @@ export function lookupGuardedModelPolicy(codes, LookupGuardError) {
     for (const key of Object.keys(options)) if (!REQUEST_OPTION_KEYS.has(key)) refuse(codes.option_forbidden);
     // Pi 1.4+ names this optional slot telemetry; no span data is permitted.
     if (options.telemetry !== undefined) refuse(codes.option_forbidden);
-    // Pi Agent Core 1.4+ adds only this public attribution by default. Reject
-    // custom identities (including user-agent strings), not just unknown keys.
-    if (options.identity !== undefined && JSON.stringify(options.identity) !== JSON.stringify({ attribution: { name: "pi", url: "https://pi.dev", categories: ["cli-agent"] } })) refuse(codes.option_forbidden);
+    if (!validPiIdentityOption(options)) refuse(codes.option_forbidden);
     if (options.headers != null) {
       let count;
       try { count = [...new Headers(options.headers)].length; } catch { refuse(codes.headers_forbidden); }

@@ -36,6 +36,7 @@ const save = (path, value, flag) => writeFile(path, `${JSON.stringify(value, nul
 
 export const LOOKUP_PILOT_PROTOCOL_FILES = Object.freeze([
   "scripts/continuity-e2.mjs",
+  "scripts/lib/continuity-codex-wire.mjs",
   "scripts/lib/continuity-e2-authorization.mjs",
   "scripts/lib/continuity-e2-checks.mjs",
     "scripts/lib/continuity-e2-controller-policy.mjs",
