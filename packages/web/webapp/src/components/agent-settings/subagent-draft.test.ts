@@ -3,7 +3,7 @@ import { parseSettingsV2PreviewInput, parseSettingsV2Snapshot, SETTINGS_V2_MAX_R
 import { SUBAGENT_ACCESS_LEVELS, SUBAGENT_NATIVE_TOOLS, type SubagentAccess } from "@mono-agent/contracts/subagent-presentation";
 import {
   ACCESS_RANK, aliasProblem, approvedModels, effortChoice, MODELS_FIELD, modelUsage, profileIssues, profileView, profileViews, PROFILES_FIELD, subagentsReducer, table, tableEdit,
-  type ApprovedModel, type SubagentsAction, type SubagentsDraft,
+  type ApprovedModel, type ProfileView, type SubagentsAction, type SubagentsDraft,
 } from "./subagent-draft";
 import type { SettingsCatalog } from "./AgentSettingsField";
 import { catalogEfforts } from "./model-source";
@@ -27,16 +27,23 @@ function draftOf(mix: Mix, profiles: readonly SettingsV2Row[]): SubagentsDraft {
 }
 const run = (draft: SubagentsDraft, ...actions: readonly SubagentsAction[]) => actions.reduce(subagentsReducer, draft);
 /** What a profile may run: concrete targets, the "all" promise and its access. */
-function grant(draft: SubagentsDraft, index: number) {
-  const view = profileView(draft, index);
-  return { targets: new Set(view.allowed.map((model) => `${model.harness}:${model.model}`)), all: view.all, access: ACCESS_RANK[view.access] };
+function grant(view: ProfileView) {
+  return {
+    targets: new Set(view.allowed.map((model) => `${model.harness}:${model.model}`)),
+    all: view.all,
+    access: ACCESS_RANK[view.access],
+  };
 }
-const subset = <T>(a: ReadonlySet<T>, b: ReadonlySet<T>) => [...a].every((item) => b.has(item));
-function noWider(before: SubagentsDraft, after: SubagentsDraft, index: number) {
-  const was = grant(before, index), now = grant(after, index);
-  expect(subset(now.targets, was.targets), `targets ${[...now.targets]} ⊄ ${[...was.targets]}`).toBe(true);
-  expect(now.access).toBeLessThanOrEqual(was.access);
-  if (now.all) expect(was.all).toBe(true);
+type Grant = ReturnType<typeof grant>;
+
+/** Check the same three grant bounds without formatting any diagnostics on success. */
+function widening(was: Grant, now: Grant): string | undefined {
+  for (const target of now.targets) {
+    if (!was.targets.has(target)) return `targets [${[...now.targets]}] ⊄ [${[...was.targets]}]`;
+  }
+  if (!(now.access <= was.access)) return `access rank ${now.access} is not ≤ ${was.access}`;
+  if (now.all && was.all !== true) return 'the "all models" grant was enabled';
+  return undefined;
 }
 /** Every saved-cell combination the sheet must read: source mix × selection × default × effort × access. */
 function* combinations() {
@@ -118,9 +125,7 @@ describe("profile views", () => {
 
 describe("the reducer never widens implicitly", () => {
   /** Every action that must not widen any profile. */
-  const narrowing = (draft: SubagentsDraft): readonly SubagentsAction[] => {
-    const view = profileView(draft, 0);
-    const inventory = approvedModels(draft.models);
+  const narrowing = (view: ProfileView, inventory: readonly ApprovedModel[]): readonly SubagentsAction[] => {
     return [
       ...view.listed.map((name): SubagentsAction => ({ type: "profile-model", index: 0, name, on: false })),
       ...inventory.map((model): SubagentsAction => ({ type: "model-remove", index: model.index })),
@@ -136,16 +141,49 @@ describe("the reducer never widens implicitly", () => {
     ];
   };
 
-  it("keeps every non-widening edit within the profile's grant, in every combination, including twice in a row", () => {
-    for (const { mix, cells } of combinations()) {
-      const draft = draftOf(mix, [profile(1, cells), profile(2, { models: "all" })]);
-      for (const first of narrowing(draft)) {
-        const once = subagentsReducer(draft, first);
-        noWider(draft, once, 0);
-        for (const second of narrowing(once)) noWider(once, subagentsReducer(once, second), 0);
-      }
-    }
+  function grantAndActions(draft: SubagentsDraft) {
+    const inventory = approvedModels(draft.models);
+    const view = profileView(draft, 0, inventory);
+    return { grant: grant(view), actions: narrowing(view, inventory) };
+  }
+
+  // Partition the full matrix so a single test timeout does not cover every transition.
+  const matrix = [...combinations()];
+  const groups = new Map<string, typeof matrix>();
+  for (const combination of matrix) {
+    const key = `${combination.mix}/${combination.selection}`;
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [combination]);
+    else group.push(combination);
+  }
+
+  it("covers more than 300 saved combinations in the non-widening matrix", () => {
+    const count = [...groups.values()].reduce((total, group) => total + group.length, 0);
+    expect(count).toBeGreaterThan(300);
   });
+
+  it.each([...groups])(
+    "keeps every non-widening edit within the profile's grant, in every combination, including twice in a row (%s)",
+    (_key, group) => {
+      for (const { mix, cells } of group) {
+        const check = (was: Grant, now: Grant, first: SubagentsAction, second?: SubagentsAction) => {
+          const reason = widening(was, now);
+          if (reason !== undefined) throw new Error(`${reason}\n${JSON.stringify({ mix, cells, first, second })}`);
+        };
+        const draft = draftOf(mix, [profile(1, cells), profile(2, { models: "all" })]);
+        const initial = grantAndActions(draft);
+        for (const first of initial.actions) {
+          const once = subagentsReducer(draft, first);
+          const next = grantAndActions(once);
+          check(initial.grant, next.grant, first);
+          for (const second of next.actions) {
+            const twice = subagentsReducer(once, second);
+            check(next.grant, grant(profileView(twice, 0)), first, second);
+          }
+        }
+      }
+    },
+  );
 
   it("reverts a profile to exactly what is saved, and nothing else", () => {
     for (const { mix, cells } of combinations()) {
@@ -293,7 +331,7 @@ describe("invalid drafts stay actionable", () => {
           if (issue.fix === undefined) continue;
           flagged += 1;
           const fixed = subagentsReducer(draft, issue.fix);
-          noWider(draft, fixed, 0);
+          expect(widening(grant(profileView(draft, 0)), grant(profileView(fixed, 0)))).toBeUndefined();
           expect(profileIssues(fixed, profileView(fixed, 0), nativeEfforts).some((after) => after.cell === issue.cell && after.text === issue.text)).toBe(false);
         }
       }
