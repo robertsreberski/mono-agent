@@ -25,13 +25,15 @@ pmOnFail: warn
 minimumReleaseAge: 0
 
 # Security floors for production transitive ranges. Keep these exact so the
-# advisory gate and every packed consumer resolve the reviewed fixed versions.
+# advisory gate tests the reviewed versions. External npm consumers do not
+# inherit workspace overrides.
 overrides:
   undici: 8.12.2
   body-parser: 2.4.0
   zod: 4.6.6
   '@xmldom/xmldom': 0.9.12
   '@modelcontextprotocol/sdk': 1.32.1
+  domutils: 4.1.2
   fast-uri: 3.1.7
   ip-address: 10.3.1
   protobufjs: 7.6.5
