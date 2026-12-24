@@ -98,10 +98,10 @@ it("does not repeat an unknown-outcome single-shot connection failure", async ()
 });
 
 // Exercise the real Anthropic transport, not a copied rejection predicate.
-async function anthropic(fetch: typeof globalThis.fetch) {
+async function anthropic(fetch: typeof globalThis.fetch, id: "claude-haiku-5-5" | "claude-opus-5-6" = "claude-haiku-5-5") {
   const { streamSimple } = await import("@earendil-works/pi-ai/api/anthropic-messages");
   const { getBuiltinModel } = await import("@earendil-works/pi-ai/providers/all");
-  return streamSimple({ ...getBuiltinModel("anthropic", "claude-haiku-5-5"), baseUrl: "https://fictional.invalid" }, normalizeContext({
+  return streamSimple({ ...getBuiltinModel("anthropic", id), baseUrl: "https://fictional.invalid" }, normalizeContext({
     systemPrompt: "Fictional rules", messages: [{ role: "user", content: "Fictional request", timestamp: 1 }],
     tools: (["prefer", "require"] as const).map((strict) => ({ name: `Fictional_${strict}`, description: "Fictional tool",
       parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false },
@@ -110,10 +110,16 @@ async function anthropic(fetch: typeof globalThis.fetch) {
 }
 const grammarRejection = (status = 400, type = "invalid_request_error", message = "The compiled grammar is too large") => Response.json({ type: "error",
   error: { type, message } }, { status });
-it.each(["The compiled grammar is too large", "Too many strict tools (fictional)", "Schemas contains too many parameters with union types (fictional)"])("downgrades preferred strict tools only after definite 400 rejection (%s), even with maxRetries=0", async (message) => {
+const unsupportedKeyword = "Fictional property is not supported, because it is not a JSON Schema keyword";
+it.each([
+  ["The compiled grammar is too large", "claude-haiku-5-5"],
+  ["Too many strict tools (fictional)", "claude-haiku-5-5"],
+  ["Schemas contains too many parameters with union types (fictional)", "claude-haiku-5-5"],
+  [unsupportedKeyword, "claude-opus-5-6"],
+] as const)("downgrades preferred strict tools only after definite 400 rejection (%s), even with maxRetries=0", async (message, id) => {
   const payloads: Array<{ tools: Array<{ name: string; strict?: boolean }> }> = [];
   const fetch = vi.fn(async (_url, init) => { payloads.push(JSON.parse(init.body)); return grammarRejection(400, "invalid_request_error", message); });
-  const result = await anthropic(fetch);
+  const result = await anthropic(fetch, id);
   expect(result.stopReason).toBe("error");
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(payloads[0]!.tools.filter((tool) => tool.name.startsWith("Fictional_")).map((tool) => tool.strict)).toEqual([true, true]);
@@ -134,4 +140,22 @@ it("does not strict-downgrade an Anthropic stream that already started", async (
   ].join(""), { headers: { "content-type": "text/event-stream" } }));
   const result = await anthropic(fetch);
   expect(result.stopReason).toBe("error"); expect(fetch).toHaveBeenCalledOnce();
+});
+it("does not downgrade preferred tools after an unknown-outcome schema error", async () => {
+  const fetch = vi.fn(async () => { throw new Error(unsupportedKeyword); });
+  expect((await anthropic(fetch, "claude-opus-5-6")).stopReason).toBe("error");
+  expect(fetch).toHaveBeenCalledOnce();
+});
+it("records Claude's strict-schema stream rejection without resending the request", async () => {
+  const fetch = vi.fn(async () => new Response([
+    'event: message_start\ndata: {"type":"message_start","message":{"id":"fictional","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"output_tokens":1}}\n\n',
+    'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+  ].join(""), { headers: { "content-type": "text/event-stream" } }));
+  const result = await anthropic(fetch, "claude-opus-5-6");
+  expect(result).toMatchObject({ stopReason: "error", rawStopReason: "schema_enforcement_failed" });
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({
+    type: "anthropic_strict_tools_fallback", details: { reason: "schema_enforcement_failed" },
+  }));
+  expect(fetch).toHaveBeenCalledOnce();
 });

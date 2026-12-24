@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` to
+  guided setup, the web picker and runtime through Pi 1.11.0. Both offer
+  1M context and `low`, `medium`, `high`, `xhigh` or `max` effort. GitHub
+  Copilot also lists `github-copilot:gpt-6.3-astra`. Defaults are unchanged.
+- Check existing model routes with `doctor`: Pi 1.11.0 retires `gpt-5`,
+  `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`, `o3` and `o3-pro` on OpenAI and
+  Azure, `github-copilot:mai-code-1.1-flash`, `cloudflare-ai-gateway:claude-sonnet-4-5`
+  and other older catalog entries. Choose a listed replacement; missing
+  routes are not redirected.
+
 - Add Antigravity quota to Settings → Providers and the `ProviderUsage` tool
   while enabled subagents approve an Antigravity CLI model. The agent reads
   `agy usage --json` on demand and shows the Gemini and Claude & GPT 5-hour

@@ -45,7 +45,21 @@ describe("supported wizard model catalog", () => {
       expect(row).toMatchObject({ source: "pi", authState: "auth_required" });
       expect(row?.supportedEfforts).toEqual(sibling?.supportedEfforts);
     }
-    expect(result.candidates.some((candidate) => candidate.value === "github-copilot:gpt-6.3-astra")).toBe(false);
+    expect(result.candidates.find((row) => row.value === "github-copilot:gpt-6.3-astra")).toMatchObject({
+      source: "pi", authState: "auth_required", supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+    });
+  });
+  it("offers both native Anthropic 5.6 models with only their supported efforts", async () => {
+    const result = await discoverWizardModelCandidates({
+      inspectPiAuthStore: missingAuthStore,
+      execFile: async () => { throw new Error("fictional unavailable CLI"); },
+      fetch: unavailableFetch as never,
+    });
+    for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+      expect(result.candidates.filter((row) => row.value === `anthropic:${id}`)).toMatchObject([{
+        source: "pi", authState: "auth_required", supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      }]);
+    }
   });
   it("lists Gemini 4 Neon from Google and Copilot with route-specific effort and auth", async () => {
     const result = await discoverWizardModelCandidates({

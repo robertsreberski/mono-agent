@@ -4,12 +4,47 @@ import { guardedModels } from "../lib/continuity-guarded-models.mjs";
 import { guardedProtocol } from "../lib/continuity-guarded-protocols.mjs";
 
 afterEach(() => { vi.doUnmock("node:fs/promises"); vi.resetModules(); });
-function fixture(underlying, permit) {
-  const core = guardedModels("lookup-pilot"), contract = { ...guardedProtocol("lookup-pilot").policy.GUARD_CONTRACT, runId: "fictional-run", slotId: "fictional-slot" };
+it.each(["lookup-pilot", "e2-validation"])("%s accepts only the pinned Pi 1.11 identity or no identity before admission", id => {
+  const streamSimple = vi.fn();
+  const { protocol, contract, model, options, models, permit, send } = fixture({ streamSimple }, undefined, id);
+  const attribution = { name: "pi", url: "https://pi.dev", categories: ["cli-agent"] };
+  const identity = { attribution, client: "pi-agent-core" };
+  for (const valid of [options, { ...options, identity: undefined }, { ...options, identity }]) {
+    expect(() => protocol.hooks.assertRoute(model, valid, contract)).not.toThrow();
+  }
+  const getter = vi.fn(() => "pi-agent-core");
+  const invalid = [
+    { attribution }, { ...identity, client: "pi-ai" }, { ...identity, userAgent: "fictional" },
+    { ...identity, attribution: { ...attribution, url: "https://fictional.invalid" } },
+    { ...identity, attribution: { ...attribution, name: "fictional" } },
+    { ...identity, attribution: { ...attribution, categories: ["cli-agent", "fictional"] } },
+    { ...identity, attribution: { ...attribution, extra: undefined } },
+    { client: "fictional", toJSON: () => identity },
+    Object.defineProperty({ ...identity }, "extra", { value: true }),
+    Object.defineProperty({ ...identity }, "client", { get: getter }),
+    Object.assign(Object.create({ userAgent: "fictional" }), identity),
+    new Proxy(identity, { get: () => "fictional" }),
+  ];
+  for (const extra of [...invalid.map(identity => ({ identity })), { identity, telemetry: {} }]) {
+    expect(() => models.streamSimple(model, {}, { ...options, ...extra })).toThrow(protocol.codes.option_forbidden);
+  }
+  const accessor = Object.defineProperty({ ...options }, "identity", { enumerable: true, get: getter });
+  expect(() => models.streamSimple(model, {}, accessor)).toThrow(protocol.codes.option_forbidden);
+  expect(getter).not.toHaveBeenCalled();
+  expect(permit.events).toEqual([]); expect(streamSimple).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
+});
+
+function fixture(underlying, permit, id = "lookup-pilot") {
+  const protocol = guardedProtocol(id), core = guardedModels(id);
+  const contract = { ...protocol.policy.GUARD_CONTRACT, runId: "fictional-run", slotId: "fictional-slot" };
+  if (id === "e2-validation") {
+    contract.model = "gpt-6.1-sol"; contract.effort = "high";
+    contract.e2 = { model: `${contract.provider}:${contract.model}`, round: 1 };
+  }
   permit ??= core.createTestOnlyLookupPermitSource();
   const send = vi.fn(() => { throw Error("network_forbidden"); });
   const models = core.guardedLookupModels(underlying, { contract, permit, send });
-  return { models, permit, send, model: { provider: contract.provider, id: contract.model, api: contract.api, baseUrl: contract.baseUrl },
+  return { protocol, contract, models, permit, send, model: { provider: contract.provider, id: contract.model, api: contract.api, baseUrl: contract.baseUrl },
     options: { reasoning: contract.effort, transport: "sse", maxRetries: 0 } };
 }
 it("finalizes a synchronous source.result throw and clears the active request", async () => {

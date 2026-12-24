@@ -1331,10 +1331,15 @@ reasoning vocabulary, including `none` rather than Pi's `off`.
 Pi supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
 `openai-codex` and `github-copilot`. The existing OpenAI and Codex references
 retain their pricing, effort ladders and `context1M` eligibility.
-Pi 1.10.0 also supplies native `gpt-6.3-astra` rows on `openai`,
-`openai-codex` and `azure` (not `github-copilot`). Listings, resolution,
-dispatch, `context1M` and pricing use those rows directly; mono-agent adds no
-catalog row of its own.
+Pi 1.11.0 supplies native `gpt-6.3-astra` rows on `openai`, `openai-codex`,
+`azure` and `github-copilot`. Copilot uses its native 1,050,000-token window,
+not the OpenAI `context1M` opt-in. Listings, resolution, dispatch and pricing
+use Pi's catalog directly.
+
+`anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` accept text and
+images, with 1M context, up to 128K output and adaptive `low`, `medium`,
+`high`, `xhigh` or `max` effort. Neither advertises `none` or `minimal`.
+
 `google:gemini-4-neon` uses Google AI Studio's Gemini API (`GEMINI_API_KEY` or a
 stored key); `github-copilot:gemini-4-neon` uses Copilot's account or token access.
 Both routes accept `low`, `medium`, `high`, and `xhigh` and use Pi's
