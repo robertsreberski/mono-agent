@@ -71,7 +71,7 @@
     "@agent-browser/cli-linux-x64-gnu": "0.45.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-ai": "1.12.0",
     "@mono-agent/channel-a2a": "workspace:0.31.0",
     "@mono-agent/channel-whatsapp": "workspace:0.31.0",
     "@types/ws": "^8.18.1",
