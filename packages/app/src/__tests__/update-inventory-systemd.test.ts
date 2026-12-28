@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { applyFromConsole, SYSTEMD_APPLY_UNSUPPORTED } from "../service/update/c
 import { systemdConsoleEnvironment } from "../service/update/console-adapter.js";
 import type { HostUpdateEnvironment } from "../service/update/host-update.js";
 import { readHostUpdateStatus } from "../service/update/host-update.js";
+import { updatePaths } from "../service/update/policy.js";
 import { collectUpdateInventory, ORPHANED_CONTROLLER, serviceId, StrictInventoryRefusal } from "../service/update/inventory.js";
 import {
   collectSystemdUpdateInventory, createSystemctlReader, parseSystemdShow, parseSystemdWorkerArgv, servingSystemdConsole,
@@ -32,6 +33,7 @@ interface Loaded {
   activeState?: string;
   pid?: number;
   fragmentPath?: string;
+  dropInPaths?: string;
   needDaemonReload?: string;
   execArgv?: string;
 }
@@ -68,7 +70,7 @@ function host(ownCli?: string) {
       code: 0,
       stdout: [
         "LoadState=loaded", `ActiveState=${state.activeState ?? "active"}`, "SubState=running", `MainPID=${String(state.pid ?? 4242)}`,
-        `FragmentPath=${state.fragmentPath ?? join(unitDir, unit)}`, `NeedDaemonReload=${state.needDaemonReload ?? "no"}`,
+        `FragmentPath=${state.fragmentPath ?? join(unitDir, unit)}`, `DropInPaths=${state.dropInPaths ?? ""}`, `NeedDaemonReload=${state.needDaemonReload ?? "no"}`,
         `ExecStart={ path=/usr/bin/env ; argv[]=${execArgv} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`,
       ].join("\n"),
       stderr: "",
@@ -135,8 +137,10 @@ describe("systemd update inventory", () => {
       }),
     ]);
     expect(inventory.details[0]).toMatchObject({ label: atlas.unit, plistPath: join(h.unitDir, atlas.unit), controllerCliPath: h.cli, configPath: atlas.config });
-    // Read-only: show and nothing else.
-    expect(h.calls.every((call) => call[0] === "--user" && call[1] === "show" && call[3] === `--property=${SYSTEMD_SHOW_PROPERTIES}`)).toBe(true);
+    // Read-only: the bounded roster list plus one show per unit, and nothing else.
+    expect(h.calls).toContainEqual([...SYSTEMD_LIST_ARGS]);
+    expect(h.calls.every((call) => call[0] === "--user" && (call[1] === "list-units"
+      || (call[1] === "show" && call[3] === `--property=${SYSTEMD_SHOW_PROPERTIES}`)))).toBe(true);
   });
 
   it("classifies another install, an orphaned controller and a stopped unit", async () => {
@@ -158,6 +162,7 @@ describe("systemd update inventory", () => {
 
   it.each([
     ["the loaded command differs", { execArgv: "/usr/bin/env -i /usr/bin/node -- /elsewhere/cli.js start" }, /loaded command differs/u],
+    ["a drop-in overrides the unit", { dropInPaths: "/home/example/.config/systemd/user/mono-agent.service.d/override.conf" }, /drop-in overrides/u],
     ["a daemon-reload is pending", { needDaemonReload: "yes" }, /needs a daemon-reload/u],
     ["systemd loaded a different file", { fragmentPath: "/etc/systemd/user/mono-agent-web.service" }, /different file/u],
   ] as const)("never classifies a unit when %s", async (_name, state, reason) => {
@@ -188,6 +193,20 @@ describe("systemd update inventory", () => {
     // Unrelated user units are not part of the roster.
     writeFileSync(join(h.unitDir, "syncthing.service"), "[Service]\n", { mode: 0o600 });
     expect((await collectSystemdUpdateInventory(h.cli, { homeDir: h.home, configDir: h.configDir, systemctl: h.systemctl })).services).toHaveLength(3);
+  });
+
+  it("keeps a loaded unit whose file disappeared in the ordinary status roster as unknown", async () => {
+    const h = host();
+    const orphan = "mono-agent-ffffffffffffffffffffffff.service";
+    h.loaded.set(orphan, { pid: 808 });
+    const inventory = await collectSystemdUpdateInventory(h.cli, { homeDir: h.home, configDir: h.configDir, systemctl: h.systemctl });
+    expect(inventory.services).toEqual([
+      expect.objectContaining({
+        id: serviceId(orphan), ownership: "unknown", ownershipEvidence: "none", loaded: true,
+        ownershipReason: "the unit file is missing",
+      }),
+    ]);
+    expect(inventory.details[0]).toMatchObject({ label: orphan, plistPath: join(h.unitDir, orphan) });
   });
 
   it("strict mode refuses unknown ownership and units loaded without their file", async () => {
@@ -300,6 +319,24 @@ describe("systemd host update status", () => {
     expect(text).toContain("atlas [owned, live] loaded");
     expect(text).toContain("Console-started updates: Applying updates is not supported on Linux systemd hosts yet");
     expect(text).toContain("`mono-agent update` is not supported on systemd hosts yet");
+    expect(text).not.toContain("If you run `mono-agent update` now");
+  });
+
+  it("refuses CLI Apply on Linux before changing the channel, reading a journal or calling apply seams", async () => {
+    const f = fixture();
+    const called = vi.fn();
+    const output: string[] = [];
+    const env = f.env({ platform: "linux" }) as HostUpdateEnvironment;
+    expect(await runUpdateCommand(["--channel", "nightly", "--json"], env, (text) => { output.push(text); }, {
+      reconcile: called, preflight: called, submit: called, submitMove: called, follow: called,
+    })).toBe(1);
+    expect(JSON.parse(output.join(""))).toMatchObject({
+      ok: false, operation: "update",
+      refusals: [{ code: "systemd-apply-unsupported", message: expect.stringMatching(/not supported on Linux systemd hosts yet/u) }],
+    });
+    expect(called).not.toHaveBeenCalled();
+    expect(existsSync(updatePaths(f.home).policyPath)).toBe(false);
+    expect(existsSync(updatePaths(f.home).directory)).toBe(false);
   });
 
   it("refuses a console Apply on Linux before reading any policy or starting anything", async () => {

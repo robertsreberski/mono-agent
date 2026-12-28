@@ -50,7 +50,7 @@ export interface SystemdInventoryDeps {
   readonly maxRoster?: number;
 }
 
-export const SYSTEMD_SHOW_PROPERTIES = "LoadState,ActiveState,SubState,MainPID,FragmentPath,NeedDaemonReload,ExecStart";
+export const SYSTEMD_SHOW_PROPERTIES = "LoadState,ActiveState,SubState,MainPID,FragmentPath,DropInPaths,NeedDaemonReload,ExecStart";
 export const SYSTEMD_LIST_ARGS = ["--user", "list-units", "--all", "--plain", "--no-legend", "--no-pager", "mono-agent-*.service"] as const;
 const AGENT_UNIT = /^mono-agent-[0-9a-f]{24}\.service$/u;
 // Literal, not derived: the systemd owners load only when Linux code runs (service-platform isolation);
@@ -136,6 +136,7 @@ export type SystemdUnitState =
     readonly activeState: string;
     readonly pid: number;
     readonly fragmentPath: string;
+    readonly hasDropIns: boolean;
     readonly needDaemonReload: boolean;
     /** The loaded `argv[]=` of its single ExecStart, space-joined as systemctl prints it. */
     readonly execArgv: string | undefined;
@@ -161,6 +162,7 @@ export function parseSystemdShow(stdout: string): SystemdUnitState {
   const execArgv = commands === 1 ? /; argv\[\]=(.*?) ; ignore_errors=/u.exec(exec)?.[1] : undefined;
   return {
     state: "loaded", activeState, pid, fragmentPath: properties.get("FragmentPath") ?? "",
+    hasDropIns: (properties.get("DropInPaths") ?? "").trim() !== "",
     needDaemonReload: properties.get("NeedDaemonReload") !== "no", execArgv,
   };
 }
@@ -224,6 +226,7 @@ export async function assessSystemdUnit(input: {
       }
     }
     if (!sameFragment) return unknown("systemd loaded this unit from a different file", { definition });
+    if (loaded.hasDropIns) return unknown("systemd applies one or more drop-in overrides to this unit; remove them and restart it once with this CLI to reconcile", { definition });
     if (loaded.needDaemonReload) return unknown("the loaded unit differs from its file on disk (systemd needs a daemon-reload); restart it once with this CLI to reconcile", { definition });
     if (loaded.execArgv !== definition.argv.join(" ")) {
       return unknown("the loaded command differs from the unit's ownership record; restart it once with this CLI to reconcile", { definition });
@@ -265,13 +268,15 @@ export async function collectSystemdUpdateInventory(installCliPath: string, inpu
     }
     names = [];
   }
-  const units = names.filter((name) => AGENT_UNIT.test(name) || name === WEB_UNIT).sort();
+  const onDisk = names.filter((name) => AGENT_UNIT.test(name) || name === WEB_UNIT).sort();
+  const loaded = await listLoadedUnits(systemctl, input.strict === true);
+  const units = [...new Set([...onDisk, ...loaded])].sort();
   if (input.strict === true) {
     const cap = input.maxRoster ?? MAX_UNITS;
     if (units.length > cap) {
-      throw new StrictInventoryRefusal("listing-truncated", `The systemd user unit directory lists more than ${String(cap)} mono-agent units; the roster would be incomplete.`);
+      throw new StrictInventoryRefusal("listing-truncated", `The systemd user manager knows more than ${String(cap)} mono-agent units; the roster would be incomplete.`);
     }
-    await reconcileLoadedUnits(systemctl, units);
+    reconcileLoadedUnits(onDisk, loaded);
   }
   let ownCli: string;
   try {
@@ -322,19 +327,27 @@ export async function collectSystemdUpdateInventory(installCliPath: string, inpu
   return { platform: "systemd", services: rows.map((row) => row.service), details: rows.map((row) => row.detail) };
 }
 
-/** Strict: every mono-agent unit systemd knows must have its file in the listing. */
-async function reconcileLoadedUnits(systemctl: SystemctlReader, onDisk: readonly string[]): Promise<void> {
+/** List every loaded Mono unit. Status degrades to the on-disk roster if the manager is unavailable; strict apply admission refuses. */
+async function listLoadedUnits(systemctl: SystemctlReader, strict: boolean): Promise<readonly string[]> {
   let listed: { readonly code: number; readonly stdout: string };
   try {
     listed = await systemctl(SYSTEMD_LIST_ARGS);
   } catch {
-    throw new StrictInventoryRefusal("listing-failed", "The loaded systemd user units could not be listed.");
+    if (strict) throw new StrictInventoryRefusal("listing-failed", "The loaded systemd user units could not be listed.");
+    return [];
   }
-  if (listed.code !== 0) throw new StrictInventoryRefusal("listing-failed", "The loaded systemd user units could not be listed.");
+  if (listed.code !== 0) {
+    if (strict) throw new StrictInventoryRefusal("listing-failed", "The loaded systemd user units could not be listed.");
+    return [];
+  }
+  return [...new Set(listed.stdout.split("\n").map((line) => line.trim().split(/\s+/u)[0] ?? "")
+    .filter((unit) => AGENT_UNIT.test(unit) || unit === WEB_UNIT))].sort();
+}
+
+/** Strict: every Mono unit systemd knows must still have its file in the listing. */
+function reconcileLoadedUnits(onDisk: readonly string[], loaded: readonly string[]): void {
   const present = new Set(onDisk);
-  const loaded = listed.stdout.split("\n").map((line) => line.trim().split(/\s+/u)[0] ?? "")
-    .filter((unit) => AGENT_UNIT.test(unit) || unit === WEB_UNIT);
-  const orphans = [...new Set(loaded.filter((unit) => !present.has(unit)))].sort();
+  const orphans = loaded.filter((unit) => !present.has(unit));
   if (orphans.length > 0) {
     throw new StrictInventoryRefusal("loaded-without-definition",
       "Some mono-agent units are loaded in systemd but their unit file is missing; stop them (or restore their unit files) first.",
@@ -398,4 +411,3 @@ export async function servingSystemdConsole(input: {
   }
   return paths[0] === paths[2] && paths[1] === paths[3] ? { kind: "match", cli: paths[1]! } : { kind: "mismatch" };
 }
-

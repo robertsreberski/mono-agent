@@ -26,6 +26,7 @@ import { MANAGED_CLONE_COMMAND } from "../../service/update/managed-clone.js";
 import type { AdmissionResult } from "../../service/update/apply-updater.js";
 import { terminateActiveProcessGroups } from "../../service/update/bounded-process.js";
 import { runnerSourceRefusal } from "../../service/update/install.js";
+import { SYSTEMD_APPLY_UNSUPPORTED_MESSAGE } from "../../service/update/inventory-systemd.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "../../service/update/policy.js";
 import { UPDATE_CHANNELS } from "../../service/update/types.js";
 import type { HostUpdateReport, UpdateChannel, UpdateCheckError, UpdateReadinessBlocker } from "../../service/update/types.js";
@@ -187,7 +188,7 @@ const FORECAST_TEXT: Readonly<Record<ServiceForecast["forecast"], string>> = {
 /** The read-only plan view: what `mono-agent update` would do to each service for the checked target. */
 async function statusForecast(report: HostUpdateReport, env: HostUpdateEnvironment, probes: ReturnType<typeof defaultLiveBuildProbes>): Promise<readonly ServiceForecast[] | undefined> {
   const targetCommit = report.status.target?.commit;
-  if (targetCommit === undefined || report.status.inventory === "unsupported") return undefined;
+  if (targetCommit === undefined || report.status.inventory !== "launchd") return undefined;
   const services: ForecastInput[] = report.status.services.flatMap((service) => {
     const label = report.detail.services.find((entry) => entry.id === service.id)?.label;
     return label === undefined ? [] : [{ label, kind: service.kind, ownership: service.ownership, loaded: service.loaded, runningBuild: service.runningBuild }];
@@ -244,6 +245,15 @@ async function executeApply(
   seams: UpdateApplySeams,
 ): Promise<number> {
   const say = (text: string): void => { if (!invocation.json) write(terminalSafe(text)); };
+  if (env.platform === "linux") {
+    const refusal: ApplyRefusal = {
+      code: "systemd-apply-unsupported",
+      message: SYSTEMD_APPLY_UNSUPPORTED_MESSAGE,
+    };
+    if (invocation.json) write(`${JSON.stringify({ ok: false, operation: "update", refusals: [jsonRefusal(refusal)] })}\n`);
+    else say(`Nothing was changed. The update cannot start:\n${renderBlockers([cliBlocker(refusal)])}`);
+    return 1;
+  }
   // `--channel` selects and remembers the channel; an install that was never
   // enrolled is enrolled with its default channel. A policy for another
   // install is never silently re-enrolled (the preflight refuses it).

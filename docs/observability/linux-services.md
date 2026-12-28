@@ -92,8 +92,9 @@ view work on Linux: they check the channel target and list the Mono systemd
 user units with their ownership and running build. A unit counts as owned by
 an install only when every piece of evidence agrees: the unit file is safe and
 carries Mono's ownership record, its `ExecStart=` line is exactly what the
-lifecycle renders from that record, and the loaded unit is that same file, needs
-no `daemon-reload`, and runs exactly that command with that install's CLI. A
+lifecycle renders from that record, and the loaded unit is that same file, has
+no drop-in overrides, needs no `daemon-reload`, and runs exactly that command
+with that install's CLI. A
 unit edited by hand (for example its CLI path rewritten after a checkout moved)
 is listed as unknown ownership until `mono-agent restart` in its folder (or
 `mono-agent web restart` for the console) republishes it. Running builds come
