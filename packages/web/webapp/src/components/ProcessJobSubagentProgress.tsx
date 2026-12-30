@@ -133,7 +133,7 @@ export function ProcessJobSubagentProgress({ progress, open, settled = false }: 
                   title={currentPreview.location ?? currentPreview.full}>{mobileSummary}</span>}
               </span>} failed={failedLabel(failed, calls.length > 1)}
               duration={running ? "running" : duration ?? (failed ? "failed" : "complete")}>
-              {steps.length === 1 ? <StepPreview step={steps[0]!} /> : <StepMembers steps={steps} />}
+              {steps.length === 1 ? <StepPreview step={steps[0]!} {...(summary === undefined ? {} : { summary })} /> : <StepMembers steps={steps} />}
             </ActivityStep>;
           })}
           {progress.answerHead !== undefined && (

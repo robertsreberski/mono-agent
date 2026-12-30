@@ -256,10 +256,11 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
   const plain = plainStep(call);
   const preview = call.args === undefined ? undefined : formatToolPreview(call.toolName, call.args, undefined,
     call.toolName === "Bash" || call.toolName === "Exec" ? 48 : 72);
+  const summary = preview?.preview ?? stepSummary(step);
   return (
     <ActivityStep
       toolName={call.toolName}
-      summary={<CommandSummary preview={preview} summary={preview?.preview ?? stepSummary(step)} />}
+      summary={<CommandSummary preview={preview} summary={summary} />}
       failed={failedLabel(call.status === "failed" ? 1 : 0, false)}
       duration={stepDuration(call)}
     >
@@ -270,7 +271,7 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
           error={historyFailure}
           {...truncationProps(call, call.toolCallId, repairToolCall)}
         />
-        : <><StepPreview step={step} />
+        : <><StepPreview step={step} {...(summary === undefined ? {} : { summary })} />
           {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</>}
     </ActivityStep>
   );

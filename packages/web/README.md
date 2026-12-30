@@ -170,7 +170,8 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   ordered thought snapshots interleaved with tools, without counting thoughts
   as calls. A thought uses the transcript's own thinking row: open while it
   streams, folded to a one-line preview once settled unless the reader opened
-  it, and one quiet note when earlier thoughts were not kept. A thought
+  it while it was shown (collapsing the outer Activity resets that choice), and
+  one quiet note when earlier thoughts were not kept. A thought
   separates two runs of the same tool. Show the input, result and explicit `- before` / `+ after` Edit
   excerpt separately as plain text. Never infer a diff from output. Missing
   or withheld detail is not an empty result. The same profile, model, effort,

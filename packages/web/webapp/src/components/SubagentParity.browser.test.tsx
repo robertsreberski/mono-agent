@@ -514,6 +514,21 @@ describe("a child's thoughts between its steps, on every harness", () => {
     expect(body.scrollTop).toBe(0);
   });
 
+  it("shows a live thought's newest text when its folded card is opened, with no further update", async () => {
+    await page.viewport(1_440, 1_000);
+    const text = Array.from({ length: 40 }, (_, index) => `Line ${String(index + 1)} of the synthetic working-out.`).join("\n");
+    const view = render(<div data-testid="pane" style={{ display: "none" }}>
+      {subagent({ ...thoughtfulChat("native", true), thoughts: [{ id: "long", afterTools: 6, revision: 2, text, status: "running" }] })}</div>);
+    const body = view.container.querySelector<HTMLElement>(".activity-thought.is-bounded")!;
+    const atNewest = () => body.scrollHeight > body.clientHeight && body.scrollHeight - body.scrollTop - body.clientHeight <= 2;
+    // Folded, and in a pane that is not laid out at all (a hidden panel), so nothing could be measured on arrival.
+    const card = view.container.querySelector<HTMLDetailsElement>("details.activity-row.is-subagent")!;
+    expect(card.open).toBe(false);
+    screen.getByTestId("pane").style.display = "block";
+    card.open = true;
+    await expect.poll(atNewest).toBe(true);
+  });
+
   it("follows a job's live thought as its text grows, and leaves a reader who scrolled up where they are", async () => {
     await page.viewport(1_440, 1_000);
     const job = thoughtfulJob("native", true);
@@ -553,11 +568,11 @@ describe("a step's detail in every state, on every harness and both cards", () =
     return { ...base, jobId: `states-${harness}`, subagentProgress: { ...base.subagentProgress!, toolCalls: 2, failedCalls: 1, recent, thoughts: [] } };
   };
 
-  it("shows a running step's command at once and a failed step's input and error, the same on both harnesses", () => {
-    const view = render(<RouteCapabilitiesProvider agent={null} catalogByProvider={PARITY_CATALOG}>
-      <section aria-label="Native model">{subagent(chat("native"))}{dock(job("native"))}</section>
-      <section aria-label="Antigravity model">{subagent(chat("antigravity"))}{dock(job("antigravity"))}</section>
-    </RouteCapabilitiesProvider>);
+  it.each([{ name: "1440", width: 1_440 }, { name: "390", width: 390 }])
+  ("shows a running step's command at once and a failed step's input and error, the same on both harnesses at $name px", async ({ name, width }) => {
+    if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(width, width >= 900 ? 1_000 : 2_000);
+    const view = render(sideBySide(width, <>{subagent(chat("native"))}{dock(job("native"))}</>, <>{subagent(chat("antigravity"))}{dock(job("antigravity"))}</>));
     for (const card of screen.getAllByRole("group", { name: /background job/u })) card.setAttribute("open", "");
     openAll(view.container);
     const [native, agy] = [screen.getByRole("region", { name: "Native model" }), screen.getByRole("region", { name: "Antigravity model" })];
@@ -575,5 +590,91 @@ describe("a step's detail in every state, on every harness and both cards", () =
       }
     }
     expect([...agy.querySelectorAll(".activity-step")].map(structure)).toEqual([...native.querySelectorAll(".activity-step")].map(structure));
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    // Evidence frame only: unclip each rail so every expanded step is in one picture (on screen it scrolls).
+    if (shotDirectory) for (const progress of view.container.querySelectorAll<HTMLElement>(".process-job-subagent-progress")) {
+      for (let clipped: HTMLElement | null = progress; clipped && clipped !== view.container; clipped = clipped.parentElement) {
+        clipped.style.maxHeight = "none"; clipped.style.height = "auto"; clipped.style.overflow = "visible";
+      }
+    }
+    if (width >= 900) await capture(`${name}-step-states`, view.container.firstElementChild!);
+    else for (const [card, harness] of [[native, "native"], [agy, "antigravity"]] as const) await capture(`${name}-step-states-${harness}`, card);
+  });
+});
+
+describe("a rich job card through base refreshes and a pruned activity window, on every harness", () => {
+  const ERROR = "ENOENT: no such file or directory, open 'schedule/missing.ts'";
+  type Step = NonNullable<Extract<ProcessJobProjection, { kind: "internal" }>["subagentProgress"]>["recent"][number];
+  // One admission per harness: every snapshot is the same job, so the card merges them.
+  const admitted = { native: parityJob("native", false), antigravity: parityJob("antigravity", false) };
+  const snapshot = (harness: "native" | "antigravity", revision: number, recent: Step[], extra: Record<string, unknown> = {}) => {
+    const base = admitted[harness];
+    return { ...base, jobId: `refresh-${harness}`, subagentProgress: { ...base.subagentProgress!, revision, toolCalls: recent.length,
+      failedCalls: recent.filter((step) => step.status === "failed").length, recent, ...extra } };
+  };
+  const rich = (harness: "native" | "antigravity") => snapshot(harness, 10, [
+    { id: "missing", toolName: "Read", status: "failed", argsSummary: "schedule/missing.ts", resultPreview: ERROR, executionMs: 3 },
+    { id: "listing", toolName: "Bash", status: "complete", argsSummary: "ls schedule", resultPreview: "frost.ts\ncalendar.ts", executionMs: 9 },
+    { id: "edit", toolName: "Edit", status: "complete", argsSummary: "schedule/frost.ts", resultPreview: "Updated", diffExcerpt: "- floor\n+ nearest", executionMs: 20 },
+    { id: "tests", toolName: "Bash", status: "running", argsSummary: "pnpm test -- frost", workdir: "/synthetic/garden" },
+  ], { thoughts: [{ id: "live", afterTools: 4, revision: 1, text: "Waiting for the frost tests.", status: "running" }] });
+  // The base poll: the same rows with no operator detail, the command step under its generic name, and one more step.
+  const base = (harness: "native" | "antigravity") => snapshot(harness, 11, [
+    { id: "missing", toolName: "Read", status: "failed", executionMs: 3 },
+    { id: "listing", toolName: "Activity", status: "complete", executionMs: 9 },
+    { id: "edit", toolName: "Edit", status: "complete", executionMs: 20 },
+    { id: "tests", toolName: "Bash", status: "running" },
+    { id: "grep", toolName: "Grep", status: "running" },
+  ]);
+  // A later activity read that pruned the Edit's detail to fit: authoritative, so the card shows what it holds.
+  const pruned = (harness: "native" | "antigravity") => snapshot(harness, 12, [
+    { id: "missing", toolName: "Read", status: "failed", argsSummary: "schedule/missing.ts", resultPreview: ERROR, executionMs: 3 },
+    { id: "listing", toolName: "Bash", status: "complete", argsSummary: "ls schedule", resultPreview: "frost.ts\ncalendar.ts", executionMs: 9 },
+    { id: "edit", toolName: "Edit", status: "complete", executionMs: 20 },
+    { id: "tests", toolName: "Bash", status: "running", argsSummary: "pnpm test -- frost", workdir: "/synthetic/garden" },
+    { id: "grep", toolName: "Grep", status: "running", argsSummary: "roundToDay" },
+  ], { thoughts: [{ id: "live", afterTools: 4, revision: 2, text: "Waiting for the frost tests.", status: "complete" }] });
+  const frame = (make: (harness: "native" | "antigravity") => ProcessJobProjection) => <RouteCapabilitiesProvider agent={null} catalogByProvider={PARITY_CATALOG}>
+    <section aria-label="Native model">{dock(make("native"))}</section><section aria-label="Antigravity model">{dock(make("antigravity"))}</section>
+  </RouteCapabilitiesProvider>;
+  const cards = () => [screen.getByRole("region", { name: "Native model" }), screen.getByRole("region", { name: "Antigravity model" })];
+  const tools = (card: Element) => rail(jobRail(card));
+  const steps = (card: Element) => [...jobRail(card).querySelectorAll<HTMLElement>(".activity-step")];
+  const open = (root: Element) => { for (const group of root.querySelectorAll("[role=group]")) group.setAttribute("open", ""); for (const step of root.querySelectorAll<HTMLDetailsElement>("details.activity-step")) step.open = true; };
+
+  it("keeps each step's name, command, error, output and diff through a base poll, seals the live thought, and then takes the pruned window as it is", () => {
+    const view = render(frame(rich));
+    open(view.container);
+    for (const card of cards()) expect(tools(card)).toEqual(["Read", "Bash", "Edit", "Bash", "thought: Waiting for the frost te"]);
+
+    view.rerender(frame(base));
+    open(view.container);
+    for (const card of cards()) {
+      // The generic name never replaces the operator's, so the two Bash steps do not regroup or change.
+      expect(tools(card)).toEqual(["Read", "Bash", "Edit", "Bash", "thought: Waiting for the frost te", "Grep"]);
+      const [missing, listing, edit, tests] = steps(card);
+      expect(labels(missing!)).toEqual(["Input", "Error"]);
+      expect([...missing!.querySelectorAll("pre")].map((pre) => pre.textContent)).toEqual(["schedule/missing.ts", ERROR]);
+      expect([...listing!.querySelectorAll("pre")].map((pre) => pre.textContent)).toEqual(["ls schedule", "frost.ts\ncalendar.ts"]);
+      expect(labels(edit!)).toEqual(["Diff", "Output"]);
+      expect(tests!.querySelector(".activity-step-summary")!.textContent).toContain("pnpm test -- frost");
+      expect(labels(tests!)).toEqual(["Input"]);
+      // The child started another tool: the thought it was in has ended.
+      const thought = card.querySelector<HTMLDetailsElement>("details.activity-row.is-thinking")!;
+      expect(thought.open).toBe(false);
+      expect(thought).not.toHaveClass("is-running");
+    }
+
+    view.rerender(frame(pruned));
+    open(view.container);
+    for (const card of cards()) {
+      const edit = steps(card)[2]!;
+      expect(labels(edit)).toEqual([]);
+      expect(edit).toHaveTextContent("No input or output was shared.");
+      expect(edit.querySelector(".activity-diff")).toBeNull();
+      expect(labels(steps(card)[0]!)).toEqual(["Input", "Error"]);
+    }
+    const [native, agy] = cards();
+    expect(structure(jobRail(agy!))).toBe(structure(jobRail(native!)));
   });
 });

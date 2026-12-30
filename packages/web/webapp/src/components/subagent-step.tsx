@@ -184,15 +184,25 @@ export function stepOutputText(value: unknown): string | undefined {
   return safeJson(value);
 }
 
+/** An Edit's input without the old and new text its diff already shows: its file and any other argument. */
+const editInputText = (step: StepView): string | undefined => {
+  const record = asRecord(step.input);
+  if (record === undefined) return stepInputText(step);
+  const { old_string: _removed, new_string: _added, ...rest } = record;
+  return stepInputText({ ...step, input: rest });
+};
+
 /**
  * Shared text previews for one step, each part only when present and in this order: its input, an Edit's change, then
- * its output (a failed step's error). An Edit's change stands in for its input, which is the file the row already
- * names plus the text the diff shows. `inputShown`: a member head already shows the input.
+ * its output (a failed step's error). Beside a diff, the input is shown only for what the row cannot: a file the
+ * row's `summary` shortens, or another argument; the diff's old and new text are never repeated.
+ * `inputShown`: a member head already shows the input. `summary`: what the step's row shows of it.
  */
-export function StepPreview({ step, inputShown = false }: { readonly step: StepView; readonly inputShown?: boolean }) {
+export function StepPreview({ step, inputShown = false, summary }: { readonly step: StepView; readonly inputShown?: boolean; readonly summary?: string }) {
   const diff = stepDiff(step);
-  const input = stepInputText(step), output = step.status === "running" ? undefined : stepOutputText(step.output);
-  const showInput = diff === undefined && !inputShown && input !== undefined;
+  const input = diff === undefined ? stepInputText(step) : editInputText(step);
+  const output = step.status === "running" ? undefined : stepOutputText(step.output);
+  const showInput = !inputShown && input !== undefined && (diff === undefined || input !== (summary ?? stepSummary(step)));
   const body = diff !== undefined || output !== undefined || showInput;
   if (!body && inputShown && input !== undefined) return null;
   return <div className="activity-payload">
@@ -214,7 +224,7 @@ export function StepMembers({ steps }: { readonly steps: readonly StepView[] }) 
       return <li key={step.id} data-status={step.status} title={preview?.location}>
         <p className="subagent-step-member-head"><span className="subagent-step-member-input">{preview?.full ?? stepSummary(step, 96) ?? step.toolName}</span>
           <span className="subagent-step-member-status">{step.status}</span></p>
-        <StepPreview step={step} inputShown={preview !== undefined && preview.full === stepInputText(step)} />
+        <StepPreview step={step} inputShown={preview !== undefined && preview.full === stepInputText(step)} {...(preview === undefined ? {} : { summary: preview.full })} />
       </li>;
     })}</ol>
   </div>;

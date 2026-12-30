@@ -190,3 +190,27 @@ describe("a child's thoughts between its steps", () => {
     }
   });
 });
+
+describe("an Edit's arguments beside its diff", () => {
+  const labelsOf = (container: Element) => [...container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
+  const LONG = "garden/schedules/regional/northern-hemisphere/zone-seven-b/frost-dates/rounding.ts";
+
+  it("shows the full path when the row shortens it, and other arguments the diff cannot show, never the old or new text", () => {
+    const long = render(<StepPreview step={edit({ input: LONG, output: "Updated", diffExcerpt: "- a\n+ b" })} />);
+    expect(labelsOf(long.container)).toEqual(["Input", "Diff", "Output"]);
+    expect(long.container.querySelector("pre")!.textContent).toBe(LONG);
+    long.unmount();
+    const native = render(<StepPreview step={edit({ input: { file_path: "notes/a.md", old_string: "dusk", new_string: "dawn", replace_all: true } })} />);
+    expect(labelsOf(native.container)).toEqual(["Input", "Diff"]);
+    expect(native.container.querySelector("pre")!.textContent).toBe("notes/a.md\nreplace_all: true");
+    expect(native.container.querySelector("pre")!.textContent).not.toMatch(/dusk|dawn/u);
+    native.unmount();
+    // The row already names a short path in full: the diff stands alone, as before.
+    const short = render(<StepPreview step={edit({ input: { file_path: "notes/a.md", old_string: "dusk", new_string: "dawn" }, output: "Updated" })} />);
+    expect(labelsOf(short.container)).toEqual(["Diff", "Output"]);
+    short.unmount();
+    // A row that shows less (a job row's narrower summary) passes what it shows.
+    const narrow = render(<StepPreview step={edit({ input: "garden/schedules/regional/zone-seven-b/frost-rounding.ts", diffExcerpt: "- a\n+ b" })} summary="…/zone-seven-b/frost-rounding.ts" />);
+    expect(labelsOf(narrow.container)).toEqual(["Input", "Diff"]);
+  });
+});
