@@ -161,22 +161,26 @@ export const mergeProcessJobProjection = (
     // showed. The same for every harness; never across runners.
     if (progress !== prior && prior.runner === progress.runner && progress.thoughts === undefined) {
       const previous = new Map(prior.recent.map((call) => [call.id, call]));
-      // A card that has had an activity window keeps, per step id, its operator name, input, output or error and
-      // diff. Input carries from running to settled; output and error never cross a change of status. A card that
-      // never had one keeps only a completed step's previews, under the same tool name.
+      // A card that has had an activity window keeps, per step id, what the console store keeps: the base owns status
+      // and timing, the shown operator fields win. Its name, input and workdir stand even over the base's own shorter
+      // values, through any change of status; output, error and diff only describe their own status. A card that
+      // never had one keeps only a completed step's missing previews, under the same tool name.
       const rich = prior.thoughts !== undefined;
       const recent = progress.recent.map((call) => {
         const kept = previous.get(call.id);
         if (kept === undefined) return call;
         if (!rich && (call.status !== "complete" || kept.status !== "complete" || kept.toolName !== call.toolName)) return call;
         const sameStatus = kept.status === call.status;
-        const input = sameStatus || kept.status === "running";
-        const inherited = {
-          ...(rich && kept.toolName !== call.toolName ? { toolName: kept.toolName } : {}),
-          ...(input && !call.argsSummary && kept.argsSummary ? { argsSummary: kept.argsSummary } : {}),
-          ...(rich && input && !call.workdir && kept.workdir ? { workdir: kept.workdir } : {}),
-          ...(sameStatus && call.status !== "running" && !call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}),
-          ...(sameStatus && call.status === "complete" && !call.diffExcerpt && kept.diffExcerpt ? { diffExcerpt: kept.diffExcerpt } : {}),
+        const inherited = rich ? {
+          ...(kept.toolName !== call.toolName ? { toolName: kept.toolName } : {}),
+          ...(kept.argsSummary && kept.argsSummary !== call.argsSummary ? { argsSummary: kept.argsSummary } : {}),
+          ...(kept.workdir && kept.workdir !== call.workdir ? { workdir: kept.workdir } : {}),
+          ...(sameStatus && !call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}),
+          ...(sameStatus && !call.diffExcerpt && kept.diffExcerpt ? { diffExcerpt: kept.diffExcerpt } : {}),
+        } : {
+          ...(!call.argsSummary && kept.argsSummary ? { argsSummary: kept.argsSummary } : {}),
+          ...(!call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}),
+          ...(!call.diffExcerpt && kept.diffExcerpt ? { diffExcerpt: kept.diffExcerpt } : {}),
         };
         return Object.keys(inherited).length === 0 ? call : { ...call, ...inherited };
       });

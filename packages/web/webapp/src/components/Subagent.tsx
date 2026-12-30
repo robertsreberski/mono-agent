@@ -17,7 +17,7 @@ import {
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
 import { safeJson } from "./json";
-import { orderedEntries, StepMembers, StepPreview, stepOutputText, stepSummary, stepThoughts, subagentCostText, type StepThought, type StepView } from "./subagent-step";
+import { DiffExcerpt, orderedEntries, StepMembers, StepPreview, stepDiff, stepOutputText, stepPreview, stepSummary, stepThoughts, subagentCostText, type StepThought, type StepView } from "./subagent-step";
 import { ThoughtRow } from "./assistant-ui/Reasoning";
 import { mayHaveToolImage } from "./tool-result-images";
 import { roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
@@ -254,7 +254,7 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
   const historyFailure = toolHistoryFailure(call.history);
   const step = stepOf(call);
   const plain = plainStep(call);
-  const preview = call.args === undefined ? undefined : formatToolPreview(call.toolName, call.args, undefined,
+  const preview = call.args === undefined ? undefined : stepPreview(call.toolName, call.args, undefined,
     call.toolName === "Bash" || call.toolName === "Exec" ? 48 : 72);
   const summary = preview?.preview ?? stepSummary(step);
   return (
@@ -264,17 +264,34 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
       failed={failedLabel(call.status === "failed" ? 1 : 0, false)}
       duration={stepDuration(call)}
     >
-      {!plain ? <ActivityPayload
+      {!plain ? <><ActivityPayload
           args={call.args}
           result={call.result}
           resultIsError={call.status === "failed"}
           error={historyFailure}
           {...truncationProps(call, call.toolCallId, repairToolCall)}
-        />
-        : <><StepPreview step={step} {...(summary === undefined ? {} : { summary })} />
+        /><ExplicitDiffs calls={[call]} /></>
+        : <><StepPreview step={step} />
           {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</>}
     </ActivityStep>
   );
+}
+
+/**
+ * An Edit's change beside the full payload view, which has no place for one: whatever that view shows of the output
+ * (an image, or text that only looked like one), the change still shows. Only a change the host stated is shown here:
+ * a native Edit whose arguments arrived cut short would draw a clipped diff, so its change waits for the full load.
+ */
+function ExplicitDiffs({ calls, labelled = false }: { readonly calls: readonly SubagentCallView[]; readonly labelled?: boolean }) {
+  const diffs = calls.flatMap((call) => {
+    const step = stepOf(call);
+    const diff = stepDiff(call.argsTruncated === true ? { ...step, input: undefined } : step);
+    return diff === undefined ? [] : [{ id: call.toolCallId, diff, label: stepSummary(step) }];
+  });
+  if (diffs.length === 0) return null;
+  return <div className="activity-payload">{diffs.map(({ id, diff, label }) => <Fragment key={id}>
+    <span>{labelled && label !== undefined ? `Diff · ${label}` : "Diff"}</span><DiffExcerpt diff={diff} />
+  </Fragment>)}</div>;
 }
 
 /** Every member of a joined panel that is showing a preview, and what it cost. */
@@ -339,7 +356,7 @@ function SubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluste
     const failure = toolHistoryFailure(call.history);
     return failure === undefined ? [] : [failure];
   });
-  const previews = cluster.calls.map((call) => formatToolPreview(call.toolName, call.args, undefined,
+  const previews = cluster.calls.map((call) => stepPreview(call.toolName, call.args, undefined,
     call.toolName === "Bash" || call.toolName === "Exec" ? 48 : 72));
   const first = previews[0];
   const location = first?.location !== undefined && previews.every((preview) => preview?.location === first.location)
@@ -362,6 +379,7 @@ function SubagentClusterStep({ cluster }: { readonly cluster: SubagentCallCluste
         error={failures.length === 0 ? undefined : [...new Set(failures)].join("\n")}
         {...clusterTruncation(cluster.calls, repairToolCall)}
       />}
+      {!members && <ExplicitDiffs calls={cluster.calls} labelled={cluster.calls.length > 1} />}
     </ActivityStep>
   );
 }

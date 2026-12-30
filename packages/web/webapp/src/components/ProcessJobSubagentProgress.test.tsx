@@ -69,3 +69,18 @@ describe("background agent thoughts", () => {
     expect(view.container.textContent).toContain("No tool calls yet.");
   });
 });
+
+describe("background agent host input", () => {
+  it("summarizes rows and clusters by the primary value and keeps the original text expanded", () => {
+    const shared: Progress = { revision: 1, profile: "implementer", toolCalls: 3, failedCalls: 0, recent: [
+      { id: "g1", toolName: "Grep", argsSummary: "export class\npath=lib", status: "complete" },
+      { id: "g2", toolName: "Grep", argsSummary: "import type\npath=src", status: "complete" },
+      { id: "b", toolName: "Bash", argsSummary: "pnpm test\ntimeout=30000", status: "running" },
+    ] };
+    const view = render(<ProcessJobSubagentProgress progress={shared} open />);
+    const [grep, bash] = [...view.container.querySelectorAll(".activity-step")];
+    expect(grep!.querySelector(".activity-step-summary")!.textContent).toBe("export class, import type");
+    expect(bash!.querySelector(".process-job-command-preview")!.textContent).toBe("pnpm test");
+    expect(bash!.querySelector(".activity-payload pre")!.textContent).toBe("pnpm test\ntimeout=30000");
+  });
+});

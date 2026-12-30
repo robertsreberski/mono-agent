@@ -6,7 +6,7 @@ import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
 import { formatToolPreview } from "./tool-preview";
-import { jobStep, orderedEntries, StepMembers, StepPreview, stepSummary, stepThoughts } from "./subagent-step";
+import { jobStep, orderedEntries, StepMembers, StepPreview, stepPreview, stepSummary, stepThoughts } from "./subagent-step";
 import { roleTurn, withTurnTitle } from "./subagent-turn";
 import { ThoughtRow } from "./assistant-ui/Reasoning";
 
@@ -14,7 +14,7 @@ import { ThoughtRow } from "./assistant-ui/Reasoning";
 function jobDirectory(progress: Progress | undefined): ReturnType<typeof formatToolPreview> {
   const withDirectory = progress?.recent.flatMap((call) => {
     if (call.toolName !== "Bash" && call.toolName !== "Exec") return [];
-    const preview = formatToolPreview(call.toolName, call.argsSummary, call.workdir);
+    const preview = stepPreview(call.toolName, call.argsSummary, call.workdir);
     return preview?.location === undefined ? [] : [{ call, preview }];
   }) ?? [];
   return (withDirectory.filter(({ call }) => call.status === "running").at(-1) ?? withDirectory.at(-1))?.preview;
@@ -85,7 +85,7 @@ export function ProcessJobSubagentProgress({ progress, open, settled = false }: 
   const thoughts = stepThoughts(progress?.thoughts, settled);
   // Follow what the child did, not what the reader does: a new step, a settled one, or a thought's text growing (a
   // thought can stream between revisions). Opening a step by hand changes none of these, so it never scrolls away.
-  const activity = [progress?.revision, progress?.recent.length, ...thoughts.map((thought) => `${thought.id}:${String(thought.text.length)}:${String(thought.running)}`)].join("|");
+  const activity = [progress?.revision, progress?.recent.length, ...thoughts.map((thought) => `${thought.id}:${String(thought.revision)}:${String(thought.text.length)}:${String(thought.running)}`)].join("|");
   useLayoutEffect(() => {
     if (open && follow.current && region.current) region.current.scrollTop = region.current.scrollHeight;
   }, [open, activity]);
@@ -114,7 +114,7 @@ export function ProcessJobSubagentProgress({ progress, open, settled = false }: 
             const running = calls.some((call) => call.status === "running");
             const durations = calls.flatMap((call) => call.executionMs === undefined ? [] : [call.executionMs]);
             const duration = durations.length ? formatToolDuration(durations.reduce((a, b) => a + b, 0)) : undefined;
-            const formatted = calls.map((call) => formatToolPreview(call.toolName, call.argsSummary, call.workdir, 48));
+            const formatted = calls.map((call) => stepPreview(call.toolName, call.argsSummary, call.workdir, 48));
             const previews = formatted.flatMap((preview) => preview === undefined ? [] : [preview.preview]);
             // A cluster is progress: describe its most recent running call, or its
             // last completed call, not the oldest operation in the run.
@@ -125,7 +125,7 @@ export function ProcessJobSubagentProgress({ progress, open, settled = false }: 
             // Every harness's steps read the same: each step's shared input, output or diff, only when present.
             const steps = calls.map(jobStep);
             const summary = currentPreview?.command ? currentPreview.preview : calls.length > 1 ? clusterSummary(previews) ?? stepSummary(steps[currentIndex]!, 48) : stepSummary(steps[currentIndex]!, 48);
-            const mobileSummary = currentPreview?.command ? formatToolPreview(current.toolName, current.argsSummary, current.workdir, 34)?.preview : summary;
+            const mobileSummary = currentPreview?.command ? stepPreview(current.toolName, current.argsSummary, current.workdir, 34)?.preview : summary;
             return <ActivityStep key={`step:${first.id}`} running={running} toolName={calls.length > 1 ? `${first.toolName} ×${calls.length}` : first.toolName}
               summary={summary === undefined ? undefined : <span className="process-job-command-summary" title={currentPreview?.location}>
                 <span className="process-job-command-preview" title={currentPreview?.location ?? currentPreview?.full}>{summary}</span>
@@ -133,7 +133,7 @@ export function ProcessJobSubagentProgress({ progress, open, settled = false }: 
                   title={currentPreview.location ?? currentPreview.full}>{mobileSummary}</span>}
               </span>} failed={failedLabel(failed, calls.length > 1)}
               duration={running ? "running" : duration ?? (failed ? "failed" : "complete")}>
-              {steps.length === 1 ? <StepPreview step={steps[0]!} {...(summary === undefined ? {} : { summary })} /> : <StepMembers steps={steps} />}
+              {steps.length === 1 ? <StepPreview step={steps[0]!} /> : <StepMembers steps={steps} />}
             </ActivityStep>;
           })}
           {progress.answerHead !== undefined && (

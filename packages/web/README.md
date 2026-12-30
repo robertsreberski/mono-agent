@@ -174,7 +174,10 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   it while it was shown (collapsing the outer Activity resets that choice), and
   one quiet note when earlier thoughts were not kept. A thought
   separates two runs of the same tool. Show the input, result and explicit `- before` / `+ after` Edit
-  excerpt separately as plain text. Never infer a diff from output. Missing
+  excerpt separately as plain text; an explicit excerpt also shows beside
+  image or fallback output. Row summaries use an input's primary value; its
+  `key=value` argument lines appear only in the expanded input. Never infer a
+  diff from output. Missing
   or withheld detail is not an empty result. The same profile, model, effort,
   tool count and cost apply to both cards. A route
   that was only requested is marked as not a confirmed run. A measured zero

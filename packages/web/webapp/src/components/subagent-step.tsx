@@ -40,6 +40,8 @@ export interface StepThought {
   readonly id: string;
   /** Absolute count of the child's tool starts before it: it sits before that tool. */
   readonly afterTools: number;
+  /** The snapshot's own revision: a newer one can replace the text without changing its length. */
+  readonly revision: number;
   readonly text: string;
   readonly running: boolean;
 }
@@ -51,7 +53,7 @@ export interface StepThought {
  */
 export function stepThoughts(value: unknown, settled = false): readonly StepThought[] {
   if (!Array.isArray(value)) return [];
-  const byId = new Map<string, StepThought & { readonly revision: number }>();
+  const byId = new Map<string, StepThought>();
   for (const entry of value) {
     const thought = asRecord(entry);
     if (thought === undefined || typeof thought.id !== "string" || thought.id === "" || typeof thought.text !== "string"
@@ -62,7 +64,7 @@ export function stepThoughts(value: unknown, settled = false): readonly StepThou
     byId.set(thought.id, { id: thought.id, afterTools: known?.afterTools ?? thought.afterTools as number, text: thought.text, revision,
       running: !settled && thought.status === "running" });
   }
-  return [...byId.values()].map(({ revision: _revision, ...thought }) => thought);
+  return [...byId.values()];
 }
 
 /** One entry of a card's ordered list: a run of the same tool (one step, or a cluster), or a thought between them. */
@@ -135,9 +137,29 @@ export function DiffExcerpt({ diff }: { readonly diff: StepDiff }) {
     <span key={index} className={`activity-diff-line is-${kind}`}>{kind === "removed" ? "- " : "+ "}{line}{"\n"}</span>)}</pre>;
 }
 
+/**
+ * A host's preview of an input is its primary value (a path, pattern, URL or command, which may itself span lines),
+ * then one `key=value` line per further argument, from the host's own short list of argument names. Only those trailing
+ * lines are set aside: a command that merely contains `=` is all primary value.
+ */
+const HOST_ARGUMENT_LINE = /^(?:path|SearchPath|offset|limit|glob|include|exclude|replace_all|timeout|head_limit|output_mode)=/u;
+
+/** The primary value of a step's input, for one-line summaries and heads; the expanded input keeps the original. */
+export function primaryInput(input: unknown): unknown {
+  if (typeof input !== "string" || !input.includes("\n")) return input;
+  const lines = input.split("\n");
+  let end = lines.length;
+  while (end > 1 && HOST_ARGUMENT_LINE.test(lines[end - 1]!)) end -= 1;
+  return lines.slice(0, end).join("\n");
+}
+
+/** The compact preview every subagent row, cluster and member head uses: of the input's primary value only. */
+export const stepPreview = (toolName: string, input: unknown, workdir?: string, max?: number) =>
+  formatToolPreview(toolName, primaryInput(input), workdir, max);
+
 /** A one-line summary: the step's input when shared, else the first line of its output. */
 export function stepSummary(step: StepView, max = 72): string | undefined {
-  if (step.input !== undefined) return formatToolPreview(step.toolName, step.input, step.workdir, max)?.preview;
+  if (step.input !== undefined) return stepPreview(step.toolName, step.input, step.workdir, max)?.preview;
   const line = previewText(step.output)?.split("\n").map((entry) => entry.trim()).find(Boolean);
   return line === undefined ? undefined : formatToolPreview("", line, undefined, max)?.preview;
 }
@@ -192,17 +214,20 @@ const editInputText = (step: StepView): string | undefined => {
   return stepInputText({ ...step, input: rest });
 };
 
+/** The input a step's expanded body shows: beside a diff, an Edit's file and other arguments, never its old or new text. */
+export const stepShownInput = (step: StepView): string | undefined => stepDiff(step) === undefined ? stepInputText(step) : editInputText(step);
+
 /**
  * Shared text previews for one step, each part only when present and in this order: its input, an Edit's change, then
- * its output (a failed step's error). Beside a diff, the input is shown only for what the row cannot: a file the
- * row's `summary` shortens, or another argument; the diff's old and new text are never repeated.
- * `inputShown`: a member head already shows the input. `summary`: what the step's row shows of it.
+ * its output (a failed step's error). Beside a diff the input is still shown (the file, whole, and any other argument),
+ * so nothing a row clips is out of reach; the diff's old and new text are never repeated.
+ * `inputShown`: a member head already shows the input.
  */
-export function StepPreview({ step, inputShown = false, summary }: { readonly step: StepView; readonly inputShown?: boolean; readonly summary?: string }) {
+export function StepPreview({ step, inputShown = false }: { readonly step: StepView; readonly inputShown?: boolean }) {
   const diff = stepDiff(step);
-  const input = diff === undefined ? stepInputText(step) : editInputText(step);
+  const input = stepShownInput(step);
   const output = step.status === "running" ? undefined : stepOutputText(step.output);
-  const showInput = !inputShown && input !== undefined && (diff === undefined || input !== (summary ?? stepSummary(step)));
+  const showInput = !inputShown && input !== undefined;
   const body = diff !== undefined || output !== undefined || showInput;
   if (!body && inputShown && input !== undefined) return null;
   return <div className="activity-payload">
@@ -220,11 +245,11 @@ export function StepPreview({ step, inputShown = false, summary }: { readonly st
 export function StepMembers({ steps }: { readonly steps: readonly StepView[] }) {
   return <div className="activity-payload">
     <ol className="subagent-step-members">{steps.map((step) => {
-      const preview = step.input === undefined ? undefined : formatToolPreview(step.toolName, step.input, step.workdir);
+      const preview = step.input === undefined ? undefined : stepPreview(step.toolName, step.input, step.workdir);
       return <li key={step.id} data-status={step.status} title={preview?.location}>
         <p className="subagent-step-member-head"><span className="subagent-step-member-input">{preview?.full ?? stepSummary(step, 96) ?? step.toolName}</span>
           <span className="subagent-step-member-status">{step.status}</span></p>
-        <StepPreview step={step} inputShown={preview !== undefined && preview.full === stepInputText(step)} {...(preview === undefined ? {} : { summary: preview.full })} />
+        <StepPreview step={step} inputShown={preview !== undefined && preview.full === stepShownInput(step)} />
       </li>;
     })}</ol>
   </div>;

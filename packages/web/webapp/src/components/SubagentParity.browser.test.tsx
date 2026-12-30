@@ -78,7 +78,7 @@ describe("one subagent card for every harness", () => {
       // The Edit's change as the same diff, from a native Edit's old and new text or an Antigravity excerpt, and its
       // own result beside it: one never stands in for the other.
       const edit = stepByTool(card, "Edit");
-      expect(labels(edit)).toEqual(["Diff", "Output"]);
+      expect(labels(edit)).toEqual(["Input", "Diff", "Output"]);
       expect(diffLines(edit)).toEqual([["removed", "-   return roundToDay(raw, \"floor\");\n"], ["added", "+   return roundToDay(raw, \"nearest\");\n"]]);
       expect(edit.querySelector(".activity-step-summary")).toHaveTextContent("schedule/frost.ts");
       // Bash: input then output, as text.
@@ -210,7 +210,7 @@ describe("producer-shaped cards", () => {
     // Every step, transcript and job, has the same structure on both harnesses.
     const steps = (card: Element) => [...card.querySelectorAll(".activity-step")].map(structure);
     expect(steps(agy)).toEqual(steps(native));
-    expect(labels(stepByTool(agy.querySelector(".activity-row")!, "Edit"))).toEqual(["Diff", "Output"]);
+    expect(labels(stepByTool(agy.querySelector(".activity-row")!, "Edit"))).toEqual(["Input", "Diff", "Output"]);
     // The requested route is never shown as one that ran; native reports its executed route.
     const [nativeBadge, agyBadge] = [native, agy].map((card) => card.querySelector<HTMLElement>(".activity-row .route-badge")!);
     expect(agyBadge!.getAttribute("aria-label")).toMatch(/requested, not a confirmed run/u);
@@ -392,7 +392,7 @@ describe("a child's thoughts between its steps, on every harness", () => {
     }
     for (const card of [native, agy]) {
       const edit = stepByTool(card, "Edit");
-      expect(labels(edit)).toEqual(["Diff", "Output"]);
+      expect(labels(edit)).toEqual(["Input", "Diff", "Output"]);
       expect(diffLines(edit)).toEqual([["removed", "-   return roundToDay(raw, \"floor\");\n"], ["added", "+   return roundToDay(raw, \"nearest\");\n"]]);
       // Output keeps its line breaks and indentation, and wraps inside the card instead of widening it.
       const reads = [...stepByTool(card, "Read ×2").querySelectorAll(".subagent-step-members pre")];
@@ -440,7 +440,7 @@ describe("a child's thoughts between its steps, on every harness", () => {
     }
     for (const card of [native, agy]) {
       const edit = stepByTool(card, "Edit");
-      expect(labels(edit)).toEqual(["Diff", "Output"]);
+      expect(labels(edit)).toEqual(["Input", "Diff", "Output"]);
       expect(diffLines(edit)).toHaveLength(2);
       expect(stepByTool(card, "Bash").querySelectorAll("pre")[1]!.textContent).toContain("\n      Tests  7 passed (7)");
       expect(thoughtRows(card)[0]!.open).toBe(true);
@@ -527,6 +527,25 @@ describe("a child's thoughts between its steps, on every harness", () => {
     screen.getByTestId("pane").style.display = "block";
     card.open = true;
     await expect.poll(atNewest).toBe(true);
+  });
+
+  it("follows a job's live thought when a newer revision replaces it with text of the same length", async () => {
+    await page.viewport(1_440, 1_000);
+    const job = thoughtfulJob("native", true);
+    const progress = (revision: number, text: string) => ({ ...job.subagentProgress!, revision: 11, thoughts: [job.subagentProgress!.thoughts![0]!,
+      { id: "thought-report", afterTools: 6, revision, text, status: "running" as const }] });
+    const card = (revision: number, text: string) => <div className="process-job-stack-item"><ProcessJobSubagentProgress progress={progress(revision, text)} open /></div>;
+    // A base poll advanced the job to revision 11 with the earlier snapshot; the activity read for 11 brings a newer one.
+    const flat = "Checking the tide module and its rounding. ".repeat(8);
+    const view = render(card(3, flat));
+    const region = screen.getByRole("region", { name: "Subagent progress" });
+    const atBottom = () => region.scrollHeight - region.scrollTop - region.clientHeight <= 2;
+    expect(atBottom()).toBe(true);
+    const taller = flat.slice(0, -40).replaceAll(". ", ".\n\n").padEnd(flat.length, ".");
+    expect(taller.length).toBe(flat.length);
+    view.rerender(card(4, taller));
+    expect(region.scrollHeight).toBeGreaterThan(region.clientHeight);
+    expect(atBottom()).toBe(true);
   });
 
   it("follows a job's live thought as its text grows, and leaves a reader who scrolled up where they are", async () => {
@@ -656,7 +675,7 @@ describe("a rich job card through base refreshes and a pruned activity window, o
       expect(labels(missing!)).toEqual(["Input", "Error"]);
       expect([...missing!.querySelectorAll("pre")].map((pre) => pre.textContent)).toEqual(["schedule/missing.ts", ERROR]);
       expect([...listing!.querySelectorAll("pre")].map((pre) => pre.textContent)).toEqual(["ls schedule", "frost.ts\ncalendar.ts"]);
-      expect(labels(edit!)).toEqual(["Diff", "Output"]);
+      expect(labels(edit!)).toEqual(["Input", "Diff", "Output"]);
       expect(tests!.querySelector(".activity-step-summary")!.textContent).toContain("pnpm test -- frost");
       expect(labels(tests!)).toEqual(["Input"]);
       // The child started another tool: the thought it was in has ended.
@@ -676,5 +695,58 @@ describe("a rich job card through base refreshes and a pruned activity window, o
     }
     const [native, agy] = cards();
     expect(structure(jobRail(agy!))).toBe(structure(jobRail(native!)));
+  });
+});
+
+describe("host-shaped input on a phone-width card", () => {
+  const PATH = "garden/schedules/northern-region/zone-seven-b/frost-dates/rounding.ts";
+  const ERROR = "EACCES: permission check failed for garden/locked.ts";
+  const calls = [
+    { toolCallId: "h-edit", toolName: "Edit", args: `${PATH}\nreplace_all=true`, result: "Updated 2 occurrences", diffExcerpt: "- floor\n+ nearest", status: "complete", executionMs: 20 },
+    { toolCallId: "h-grep", toolName: "Grep", args: "export class\npath=lib", result: "lib/frost.ts:3:export class FrostTable {", status: "complete", executionMs: 30 },
+    { toolCallId: "h-read", toolName: "Read", args: "garden/locked.ts", result: ERROR, status: "failed", executionMs: 2 },
+    { toolCallId: "h-bash", toolName: "Bash", args: "pnpm test\ntimeout=30000", status: "running" },
+  ];
+  const job = () => {
+    const base = parityJob("antigravity", false);
+    return { ...base, jobId: "host-shaped", subagentProgress: { ...base.subagentProgress!, toolCalls: 4, failedCalls: 1, thoughts: [], recent: [
+      { id: "j-edit", toolName: "Edit", argsSummary: `${PATH}\nreplace_all=true`, resultPreview: "Updated 2 occurrences", diffExcerpt: "- floor\n+ nearest", status: "complete" as const, executionMs: 20 },
+      { id: "j-grep", toolName: "Grep", argsSummary: "export class\npath=lib", resultPreview: "lib/frost.ts:3:export class FrostTable {", status: "complete" as const, executionMs: 30 },
+      { id: "j-read", toolName: "Read", argsSummary: "garden/locked.ts", resultPreview: ERROR, status: "failed" as const, executionMs: 2 },
+      { id: "j-bash", toolName: "Bash", argsSummary: "pnpm test\ntimeout=30000", workdir: "/synthetic/garden", status: "running" as const },
+    ] } };
+  };
+
+  it("summarizes by the primary value, keeps the original input below, and reaches the whole Edit path beside its diff", async () => {
+    if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(390, 2_000);
+    const view = render(sideBySide(390, subagent({ ...chatSubagent("antigravity", "running"), calls }), dock(job())));
+    for (const card of screen.getAllByRole("group", { name: /background job/u })) card.setAttribute("open", "");
+    openAll(view.container);
+    for (const steps of [transcriptRail(view.container), jobRail(view.container)]) {
+      const step = (tool: string) => stepByTool(steps, tool);
+      expect(step("Grep").querySelector(".activity-step-summary")!.textContent).toBe("export class");
+      expect(step("Bash").querySelector(".activity-step-summary")!.textContent).toContain("pnpm test");
+      expect(step("Bash").querySelector(".activity-step-summary")!.textContent).not.toContain("timeout");
+      expect(step("Grep").querySelector("pre")!.textContent).toBe("export class\npath=lib");
+      expect(step("Bash").querySelector("pre")!.textContent).toBe("pnpm test\ntimeout=30000");
+      expect(labels(step("Read"))).toEqual(["Input", "Error"]);
+      // The row clips the path at this width; the expanded body has all of it, wrapped, and the change beside it.
+      const edit = step("Edit");
+      const summary = edit.querySelector<HTMLElement>(".activity-step-summary")!;
+      // Clipped by the column (transcript) or shortened to fit (job row): either way the row cannot show it all.
+      expect(summary.scrollWidth > summary.clientWidth || summary.textContent !== PATH).toBe(true);
+      expect(labels(edit)).toEqual(["Input", "Diff", "Output"]);
+      const input = edit.querySelector<HTMLElement>("pre")!;
+      expect(input.textContent).toBe(`${PATH}\nreplace_all=true`);
+      expect(input.scrollWidth).toBeLessThanOrEqual(input.clientWidth + 1);
+    }
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+    if (shotDirectory) for (const progress of view.container.querySelectorAll<HTMLElement>(".process-job-subagent-progress")) {
+      for (let clipped: HTMLElement | null = progress; clipped && clipped !== view.container; clipped = clipped.parentElement) {
+        clipped.style.maxHeight = "none"; clipped.style.height = "auto"; clipped.style.overflow = "visible";
+      }
+    }
+    await capture("390-host-inputs", view.container.firstElementChild!);
   });
 });
