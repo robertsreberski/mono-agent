@@ -473,3 +473,28 @@ it("scrubs file-prefixed hits even when the ACP search kind arrives later", () =
   previews.update(tool, { kind: "search", rawInput: { query: "orbit" } });
   expect(previews.finish(tool)).toEqual({ argsSummary: "orbit", resultPreview: "docs/guide.md:6:visible" });
 });
+
+it.each(["kill -HUP 1234", "grep -H TODO src", "find -H . -name orbit", "sudo -H make orbit", "docker -H tcp://orbit.test:2375 ps", "ls -lH src"])(
+  "keeps an ordinary -H flag readable: %s", command => {
+    expect(new ChildPreviews([]).tool("Bash", { command }, {})?.argsSummary).toBe(command);
+  });
+
+it.each(["-sSH 'X-Key: hidden value'", "-H $'X-Key: hidden value'", `-H "X-Key"': hidden value'`, "-HX-Key:hidden"])(
+  "still masks a header value behind %s", header => {
+    const shown = new ChildPreviews([]).tool("Bash", { command: `curl ${header} https://example.test` }, {})?.argsSummary;
+    expect(shown).toMatch(/^curl .*\[REDACTED\].* https:\/\/example\.test$/u);
+    expect(shown).not.toMatch(/hidden|value/u);
+  });
+
+it("masks short-form password, pin and key variables but not the working folder", () => {
+  const values = { SMTP_PASS: "bluemoon42", MYSQL_PWD: "tidewater", LICENSE_KEY: "orbit-seven", ADMIN_PIN: "83920" };
+  try {
+    for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
+    vi.stubEnv("PWD", "/synthetic/garden"); vi.stubEnv("OLDPWD", "/synthetic/orchard");
+    const display = displaySecrets();
+    expect(display).toEqual(expect.arrayContaining(Object.values(values)));
+    expect(display).not.toContain("/synthetic/garden");
+    expect(display).not.toContain("/synthetic/orchard");
+  } finally { vi.unstubAllEnvs(); }
+  expect(scrubDisplayText("SMTP_PASS=bluemoon42 pass: 12", [], false)).toBe("SMTP_PASS=[REDACTED] pass: 12");
+});

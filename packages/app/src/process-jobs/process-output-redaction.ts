@@ -8,7 +8,7 @@ const PROCESS_LABEL = /\b([A-Za-z0-9_.-]*(?:api[ _-]?key|secret[ _-]?access[ _-]
 // A long dashed identifier has thousands of word boundaries. On the display
 // path start once per identifier and inspect the captured label only once.
 const DISPLAY_LABEL = /(?<![\w.-])([\w.-]+(?:[ ]+[\w.-]+){0,3})(["']?\s*[=:]\s*)/giu;
-const SENSITIVE_LABEL = /api[ _-]?key|(?:^|[ _.-])auth$|authorization|credential|private[ _-]?key|passphrase|password|passwd|secret|token|cookie|session[ _-]?id|access[ _-]?key[ _-]?id/iu;
+const SENSITIVE_LABEL = /api[ _-]?key|(?:^|[ _.-])auth$|authorization|credential|private[ _-]?key|passphrase|password|passwd|secret|token|cookie|session[ _-]?id|access[ _-]?key[ _-]?id|[_.-](?:pass|pwd)$/iu;
 
 export function isSensitiveDisplayLabel(label: string): boolean {
   return SENSITIVE_LABEL.test(label);
@@ -373,6 +373,7 @@ export function processOutputSecrets(
 export function displaySecrets(env: Readonly<Record<string, string | undefined>> = process.env): readonly string[] {
   const overrides = Object.fromEntries(Object.entries(env).filter(([name, value]) => value !== process.env[name]));
   return environmentSecrets(overrides, (name, value) => isSensitiveEnvironmentName(name) || isSensitiveDisplayLabel(name)
+    || value.length >= 4 && !/^(?:OLD)?PWD$/iu.test(name) && /(?:^|_)(?:PASS|PWD|PIN|KEY|PAT|DSN)(?:_|$)/iu.test(name)
     || COMMON_SHAPES.some(([pattern]) => value.search(pattern) >= 0)
     || redactDisplayShapes(value) !== value);
 }

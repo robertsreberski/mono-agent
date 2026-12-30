@@ -3211,7 +3211,14 @@ export class WebStore {
         const facts = isTerminalJobState(projection.state) && incoming?.profile === prior.profile
           && incoming.runner === prior.runner && (!incoming.roleTurn || isDeepStrictEqual(prior.roleTurn, incoming.roleTurn))
           ? incoming : undefined;
+        // Nothing can still run under a settled job: the ledger counts an
+        // unfinished step as failed, and the retained window must agree.
+        const open = isTerminalJobState(projection.state) ? prior.recent.filter((call) => call.status === "running").length : 0;
         projection = { ...projection, subagentProgress: { ...prior,
+          ...(open === 0 ? {} : { failedCalls: Math.max(prior.failedCalls + open, facts?.failedCalls ?? 0),
+            recent: prior.recent.map((call) => call.status === "running" ? { ...call, status: "failed" as const } : call) }),
+          ...(prior.answerHead === undefined && facts?.answerHead !== undefined
+            ? { answerHead: facts.answerHead, ...(facts.answerTruncated === undefined ? {} : { answerTruncated: facts.answerTruncated }) } : {}),
           ...(prior.usage === undefined && facts?.usage ? { usage: facts.usage } : {}),
           ...(prior.costUsd === undefined && prior.knownCostUsd === undefined && facts?.costUsd !== undefined
             ? { costUsd: facts.costUsd, ...(facts.knownCostUsd === undefined ? {} : { knownCostUsd: facts.knownCostUsd }) } : {}),

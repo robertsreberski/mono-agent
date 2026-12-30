@@ -128,9 +128,12 @@ function redactPreviewCredentials(text: string): string {
   return redactPreviewTokens(text)
     // Match one shell word, including adjacent quoted spans. Header names
     // are extensible: the flag marks the value, not a list of known names.
-    .replace(/((?:^|[\s;&|])(?:-H(?:=|\s*)|--header(?:=|\s+)))((?:[^\s'"\\;&|]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$))+)/gu,
-      (_match, flag: string, word: string) => {
-        const name = /^(["']?)([\w.-]+):/u.exec(word);
+    // Other tools use -H too (grep, kill, docker), so the word must itself
+    // read as `Name: value`, wherever its quotes fall.
+    .replace(/((?:^|[\s;&|])(?:-[A-Za-z]{0,8}H(?:=|\s*)|--header(?:=|\s+)))((?:[^\s'"\\;&|]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$))+)/gu,
+      (match, flag: string, word: string) => {
+        if (!/^\$?[\w.-]+\s*:(?!\/\/)/u.test(word.replace(/["'\\]/gu, ""))) return match;
+        const name = /^\$?(["']?)([\w.-]+):/u.exec(word);
         if (!name) return `${flag}[REDACTED]`;
         return `${flag}${name[0]} [REDACTED]${name[1]}`;
       })

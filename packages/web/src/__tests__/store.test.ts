@@ -8872,3 +8872,29 @@ it.each([[5, 0], [13, 0], [13, 1]])("fills missing terminal usage at ledger revi
     expect(write({ ...ledger, revision, costUsd: 1 }, "interrupted")).toEqual(expected);
   } finally { store.close(); }
 });
+
+it("settles a live card's unfinished step when an older ledger record ends the job", async () => {
+  const root = await temporaryRoot(); cleanup.push(root);
+  const store = await WebStore.open({ stateDir: join(root, "state") });
+  try {
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const write = (subagentProgress: import("@mono-agent/contracts").ProcessJobSubagentProgress, state: "running" | "interrupted") => {
+      const job = fakeProcessJob({ conversationId: `web:${thread.id}`, state });
+      const { messageId } = store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey,
+        processJob: { ...job, kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: state === "running", subagentProgress } });
+      const part = store.getMessage(messageId)?.parts[0];
+      if (part?.type !== "process-job" || part.job.kind !== "internal") throw new Error("Missing card");
+      return part.job.subagentProgress;
+    };
+    const base = { profile: "helper", toolCalls: 2, failedCalls: 0 };
+    const done = { id: "one", toolName: "Read", status: "complete" as const, argsSummary: "orbit.txt" };
+    const open = { id: "two", toolName: "Bash", status: "running" as const, argsSummary: "make orbit" };
+    write({ ...base, revision: 240, recent: [done, open],
+      thoughts: [{ id: "note", revision: 9, afterTools: 2, text: "Building", status: "running" }] }, "running");
+    const settled = write({ ...base, revision: 12, failedCalls: 1, answerHead: "Stopped early",
+      recent: [{ id: "one", toolName: "Read", status: "complete" }, { id: "two", toolName: "Bash", status: "failed" }] }, "interrupted");
+    expect(settled).toMatchObject({ revision: 240, failedCalls: 1, answerHead: "Stopped early",
+      recent: [done, { ...open, status: "failed" }], thoughts: [{ id: "note", status: "complete" }] });
+  } finally { store.close(); }
+});
