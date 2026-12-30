@@ -339,16 +339,16 @@ it("scans a full blank-line prefix for private headers in bounded time", () => {
 });
 
 it("excludes ambient directories and account names only from the display inventory", () => {
-  vi.stubEnv("USER", "fixture-user");
-  vi.stubEnv("PWD", "/home/fixture-user/project");
-  vi.stubEnv("OLDPWD", "/home/fixture-user/previous");
+  vi.stubEnv("USER", "example");
+  vi.stubEnv("PWD", "/home/example/project");
+  vi.stubEnv("OLDPWD", "/home/example/previous");
   vi.stubEnv("FEATURE_ENABLED", "true");
-  vi.stubEnv("APP_PASSWORD", "/home/fixture-user/project/restricted");
+  vi.stubEnv("APP_PASSWORD", "/home/example/project/restricted");
   try {
-    const text = "/home/fixture-user/project/test.ts true fixture-user /home/fixture-user/project/restricted";
+    const text = "/home/example/project/test.ts true example /home/example/project/restricted";
     const display = displaySecrets({ ...process.env });
-    expect(scrubDisplayText(text, display, false, "/home/fixture-user")).toBe("~/project/test.ts true fixture-user [REDACTED]");
-    expect(processOutputSecrets(undefined).includes("/home/fixture-user/project")).toBe(true);
+    expect(scrubDisplayText(text, display, false, "/home/example")).toBe("~/project/test.ts true example [REDACTED]");
+    expect(processOutputSecrets(undefined).includes("/home/example/project")).toBe(true);
     expect(displaySecrets({ CUSTOM: "explicit-literal" }).includes("explicit-literal")).toBe(true);
   } finally { vi.unstubAllEnvs(); }
 });
