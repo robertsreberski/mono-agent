@@ -168,7 +168,10 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
 - Render a subagent the same way whichever harness ran it. Transcript and
   background job cards use one step card (`components/subagent-step.tsx`):
   ordered thought snapshots interleaved with tools, without counting thoughts
-  as calls. Show the input, result and explicit `- before` / `+ after` Edit
+  as calls. A thought uses the transcript's own thinking row: open while it
+  streams, folded to a one-line preview once settled unless the reader opened
+  it, and one quiet note when earlier thoughts were not kept. A thought
+  separates two runs of the same tool. Show the input, result and explicit `- before` / `+ after` Edit
   excerpt separately as plain text. Never infer a diff from output. Missing
   or withheld detail is not an empty result. The same profile, model, effort,
   tool count and cost apply to both cards. A route
