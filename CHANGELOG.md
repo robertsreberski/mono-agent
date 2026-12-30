@@ -19,6 +19,8 @@
   name this install's CLI; a hand-edited unit shows as unknown until
   `mono-agent restart` (or `mono-agent web restart`) republishes it. The view
   appears only in a console running as `mono-agent-web.service`.
+  A verified console checks for updates in the background by default; set
+  `"autoCheck": false` in `~/.mono-agent/updates/policy.json` to turn it off.
   `mono-agent update`, **Update** and **Update all** still refuse on Linux,
   now with a `systemd-apply-unsupported` reason and the manual update steps,
   before anything changes.

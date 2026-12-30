@@ -107,6 +107,8 @@ function host(ownCli?: string) {
 }
 
 const build = { version: "0.40.0", commit: "a".repeat(40), sourceState: "clean" as const };
+const vendorDropIn = "/usr/lib/systemd/user/service.d/10-timeout-abort.conf";
+const libDropIn = "/lib/systemd/user/service.d/20-defaults.conf";
 
 describe("systemd update inventory", () => {
   it("proves owned agents and the console against the loaded units and binds running builds to MainPID", async () => {
@@ -161,8 +163,7 @@ describe("systemd update inventory", () => {
   });
 
   it.each([
-    ["the loaded command differs", { execArgv: "/usr/bin/env -i /usr/bin/node -- /elsewhere/cli.js start" }, /loaded command differs/u],
-    ["a drop-in overrides the unit", { dropInPaths: "/home/example/.config/systemd/user/mono-agent.service.d/override.conf" }, /drop-in overrides/u],
+    ["the loaded command differs despite a vendor-wide drop-in", { dropInPaths: vendorDropIn, execArgv: "/usr/bin/env -i /usr/bin/node -- /elsewhere/cli.js start" }, /loaded command differs/u],
     ["a daemon-reload is pending", { needDaemonReload: "yes" }, /needs a daemon-reload/u],
     ["systemd loaded a different file", { fragmentPath: "/etc/systemd/user/mono-agent-web.service" }, /different file/u],
   ] as const)("never classifies a unit when %s", async (_name, state, reason) => {
@@ -278,6 +279,44 @@ describe("systemd console verification", () => {
     expect(await servingSystemdConsole(input)).toEqual({ kind: "unavailable" });
     rmSync(join(h.unitDir, unit));
     expect(await servingSystemdConsole(input)).toEqual({ kind: "unrecorded" });
+  });
+
+  it.each([vendorDropIn, libDropIn, `${vendorDropIn} ${libDropIn}`])(
+    "accepts vendor-wide type drop-ins (%s)", async (dropInPaths) => {
+      const h = host();
+      const unit = h.web().unit;
+      h.loaded.set(unit, { pid: 202, dropInPaths });
+      const inputs = { homeDir: h.home, configDir: h.configDir, systemctl: h.systemctl };
+      expect((await collectSystemdUpdateInventory(h.cli, inputs)).services).toEqual([
+        expect.objectContaining({ kind: "web-console", ownership: "owned", ownershipEvidence: "loaded" }),
+      ]);
+      expect(await servingSystemdConsole({ ...inputs, self: { pid: 202, node: h.node, cli: h.cli } }))
+        .toEqual({ kind: "match", cli: h.cli });
+    },
+  );
+
+  it.each([
+    ["unit-specific", "/usr/lib/systemd/user/mono-agent-web.service.d/override.conf"],
+    ["unit-prefix", "/usr/lib/systemd/user/mono-agent-.service.d/override.conf"],
+    ["administrator type", "/etc/systemd/user/service.d/override.conf"],
+    ["runtime type", "/run/systemd/user/service.d/override.conf"],
+    ["user type", "/home/example/.config/systemd/user/service.d/override.conf"],
+    ["local vendor-like type", "/usr/local/lib/systemd/user/service.d/override.conf"],
+    ["nested", "/usr/lib/systemd/user/service.d/subdir/override.conf"],
+    ["traversal", "/usr/lib/systemd/user/service.d/../service.d/override.conf"],
+    ["quoted", `"${vendorDropIn}"`],
+    ["escaped", String.raw`/usr/lib/systemd/user/service.d/10\x20defaults.conf`],
+    ["unprintable", "[unprintable]"],
+    ["invalid separator", `${vendorDropIn}\t${libDropIn}`],
+    ["mixed", `${vendorDropIn} /etc/systemd/user/service.d/override.conf`],
+  ])("rejects %s drop-ins", async (_name, dropInPaths) => {
+    const h = host();
+    const unit = h.web().unit;
+    h.loaded.set(unit, { pid: 202, dropInPaths });
+    const inputs = { homeDir: h.home, configDir: h.configDir, systemctl: h.systemctl };
+    const [service] = (await collectSystemdUpdateInventory(h.cli, inputs)).services;
+    expect(service).toMatchObject({ ownership: "unknown", ownershipReason: expect.stringMatching(/drop-in overrides/u) });
+    expect(await servingSystemdConsole({ ...inputs, self: { pid: 202, node: h.node, cli: h.cli } })).toEqual({ kind: "mismatch" });
   });
 
   it("derives the console's install from the verified unit, or a fixed unsupported reason", async () => {

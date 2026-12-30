@@ -62,6 +62,7 @@ const MAX_SHOW_BYTES = 256 * 1024;
 const SHOW_TIMEOUT_MS = 10_000;
 const INVENTORY_BUDGET_MS = 20_000;
 const RUNNING_STATES = new Set(["active", "activating", "reloading"]);
+const VENDOR_TYPE_DROP_IN = /^(?:\/usr)?\/lib\/systemd\/user\/service\.d\/[A-Za-z0-9._-]+\.conf$/u;
 
 /** Fixed text: why Apply is refused on systemd hosts, and what the owner does instead. */
 export const SYSTEMD_APPLY_UNSUPPORTED_MESSAGE = "Applying updates is not supported on Linux systemd hosts yet: "
@@ -136,7 +137,7 @@ export type SystemdUnitState =
     readonly activeState: string;
     readonly pid: number;
     readonly fragmentPath: string;
-    readonly hasDropIns: boolean;
+    readonly hasNonVendorDropIns: boolean;
     readonly needDaemonReload: boolean;
     /** The loaded `argv[]=` of its single ExecStart, space-joined as systemctl prints it. */
     readonly execArgv: string | undefined;
@@ -160,9 +161,14 @@ export function parseSystemdShow(stdout: string): SystemdUnitState {
   // One command only: `{ path=… ; argv[]=… ; ignore_errors=… }`.
   const commands = exec.match(/\{ path=/gu)?.length ?? 0;
   const execArgv = commands === 1 ? /; argv\[\]=(.*?) ; ignore_errors=/u.exec(exec)?.[1] : undefined;
+  const dropInPaths = properties.get("DropInPaths") ?? "";
+  // systemctl show joins this string array with single spaces and shell-quotes
+  // paths as needed. Accept only simple, literal vendor paths; never unquote,
+  // unescape or normalize them into the allowlist. An empty array may be omitted.
+  const hasNonVendorDropIns = dropInPaths !== "" && !dropInPaths.split(" ").every((path) => VENDOR_TYPE_DROP_IN.test(path));
   return {
     state: "loaded", activeState, pid, fragmentPath: properties.get("FragmentPath") ?? "",
-    hasDropIns: (properties.get("DropInPaths") ?? "").trim() !== "",
+    hasNonVendorDropIns,
     needDaemonReload: properties.get("NeedDaemonReload") !== "no", execArgv,
   };
 }
@@ -226,7 +232,7 @@ export async function assessSystemdUnit(input: {
       }
     }
     if (!sameFragment) return unknown("systemd loaded this unit from a different file", { definition });
-    if (loaded.hasDropIns) return unknown("systemd applies one or more drop-in overrides to this unit; remove them and restart it once with this CLI to reconcile", { definition });
+    if (loaded.hasNonVendorDropIns) return unknown("systemd applies one or more drop-in overrides to this unit; remove them and restart it once with this CLI to reconcile", { definition });
     if (loaded.needDaemonReload) return unknown("the loaded unit differs from its file on disk (systemd needs a daemon-reload); restart it once with this CLI to reconcile", { definition });
     if (loaded.execArgv !== definition.argv.join(" ")) {
       return unknown("the loaded command differs from the unit's ownership record; restart it once with this CLI to reconcile", { definition });

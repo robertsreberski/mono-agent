@@ -129,7 +129,8 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
             ? confirmation.resume.revision !== resume?.revision
             : confirmation?.target.checkedAt !== target?.checkedAt || confirmation?.target.commit !== target?.commit)}
           close={() => setConfirmation(undefined)} apply={(input) => { void apply.apply(input); }} />
-        <p className="host-update-note">On the host, use the enrolled install to run <code>mono-agent update status</code> for details or <code>mono-agent update</code> to apply.</p>
+        <p className="host-update-note">On the host, use the enrolled install to run <code>mono-agent update status</code> for details{update?.state === "ready" && update.status.inventory === "systemd"
+          ? "." : <> or <code>mono-agent update</code> to apply.</>}</p>
   </>;
   if (embedded) return <div className="host-update-pane">{content}</div>;
   return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">

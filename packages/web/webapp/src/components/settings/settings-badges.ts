@@ -26,7 +26,7 @@ export function providerSettingsBadge(agent: AgentSummary | null, snapshot: Prov
 export function updateSettingsBadge({ view, loadError, starting, unavailable }: HostUpdateState): SettingsBadge | undefined {
   if (view?.update.state !== "ready" || loadError || starting || unavailable) return;
   const status = view.update.status;
-  // The panel's and the header's classification: an update admission would refuse is never "available".
+  // The panel's and the header's classification: distinguish host blockers from manual-only offers.
   const offer = updateOfferState(status);
   if (offer === "update-blocked") return settingsWarning("Update blocked");
   if (offer === "update-available") return { text: "Update available", tone: "accent" };

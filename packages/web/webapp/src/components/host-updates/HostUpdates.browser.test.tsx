@@ -9,7 +9,7 @@ import { NotificationsProvider } from "../../notifications";
 import {
   applyAvailable, applyCurrent, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, firstMoveBlocked, firstMoveCandidate,
   fleetNightly, fleetOperation, fleetUpToDate, moveInterrupted, moveSucceeded, npmStable, readinessBlocked, readinessManyServices, resumeMove, stableNotes, stableReleases,
-  upToDate, view,
+  systemdAvailable, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateOperation, HostUpdateStatus } from "../../types";
 import { AgentSettingsScreen } from "../agent-settings/AgentSettingsScreen";
@@ -518,6 +518,21 @@ describe("premium overview and progress", () => {
     const progress = vi.spyOn(api, "hostUpdateOperation").mockResolvedValue({ operation });
     return { hostUpdate, progress };
   };
+
+  it.each([390, 1440])("shows the Linux update offer with manual steps at %ipx", async (width) => {
+    await frame(width);
+    await commands.emulateColorScheme("light");
+    await commands.emulateReducedMotion("reduce");
+    mount(systemdAvailable, null);
+    render(<UpdatesPreview productionSettings layout={layoutFor(width)} />);
+    expect(await screen.findByRole("heading", { name: "Update available" })).toBeVisible();
+    expect(screen.getByText(systemdAvailable.apply.reasons[0]!.remedy!)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Update all" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Before updating" })).toBeNull();
+    checkGeometry(width);
+    await shoot(screenshots, `linux-manual-update-${width}`);
+  });
 
   it.each([
     ["available-nightly", fleetNightly, "Update available"], ["available-stable", stableReleases, "Update available"], ["up-to-date", fleetUpToDate, "Up to date"],

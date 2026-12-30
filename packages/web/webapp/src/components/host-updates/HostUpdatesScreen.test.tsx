@@ -13,11 +13,11 @@ import fixtures from "../../../../schema/console-api.v1.fixtures.json";
 import { ApiError } from "../../api";
 import { resetHostUpdateState } from "../../host-update";
 import type { HostUpdateState } from "../../host-update";
-import { parseHostUpdateOperation, parseHostUpdateView, updateOfferState } from "../../host-update-validate";
+import { parseHostUpdateOperation, parseHostUpdateView, readinessBlockers, updateOfferState } from "../../host-update-validate";
 import { updateSettingsBadge } from "../settings/settings-badges";
 import {
   applyAvailable, applyCurrent, applyDisabled, applyFailed, applyRestarting, applySucceeded, availableNightly, checkFailed, firstMove, firstMoveBlocked, firstMoveCandidate,
-  moveFailedTool, moveInterrupted, moveSucceeded, neverChecked, notOffered, npmStable, readinessBlocked, readinessManyServices, restartPending, resumeMove, stableNotes, upToDate, view,
+  moveFailedTool, moveInterrupted, moveSucceeded, neverChecked, notOffered, npmStable, readinessBlocked, readinessManyServices, restartPending, resumeMove, stableNotes, systemdAvailable, upToDate, view,
 } from "../../test/host-update-fixtures";
 import type { HostUpdateView } from "../../types";
 import { HostUpdateIndicator } from "./HostUpdateIndicator";
@@ -133,18 +133,34 @@ describe("console Updates screen", () => {
     expect(screen.queryByRole("button", { name: /Check now/u })).toBeNull();
   });
 
-  it("shows a systemd host's roster and its refusal reason without offering Apply", async () => {
-    const message = "Applying updates is not supported on Linux systemd hosts yet: these services run straight from this install's build output.";
-    await renderWith(view({
-      ...availableNightly, inventory: "systemd", allowConsoleApply: true,
-      apply: { available: false, reasons: [{ code: "apply_unsupported", message, remedy: "Update on the host instead." }] },
-    }));
-    const services = await screen.findByRole("region", { name: "Agents" });
+  it.each([
+    ["source checkout", systemdAvailable, true],
+    ["npm install with an available update", { ...systemdAvailable, install: firstMove.install }, true],
+    ["npm install on nightly", { ...firstMove, inventory: "systemd", apply: systemdAvailable.apply }, false],
+  ] as const)("shows systemd status and manual steps without a false blocker for a %s", async (_install, status, offered) => {
+    const parsed = parseHostUpdateView(view(status));
+    if (parsed?.update.state !== "ready") throw new Error("Expected a readable update view");
+    expect(readinessBlockers(parsed.update.status)).toEqual([]);
+    expect(updateOfferState(parsed.update.status)).toBe(offered ? "update-available" : "none");
+    expect(updateSettingsBadge({ view: parsed, loading: false, loadError: false, requesting: false,
+      checkFeedback: null, starting: false, unavailable: false }))
+      .toEqual(offered ? { text: "Update available", tone: "accent" } : undefined);
+
+    apiMock.hostUpdate.mockResolvedValue(view(status));
+    render(<><HostUpdateIndicator /><HostUpdatesScreen layout="split" onClose={() => undefined} /></>);
+    expect(await screen.findByRole("heading", { name: offered ? "Update available" : "Cannot compare" })).toBeVisible();
+    if (offered) expect(screen.getByRole("button", { name: "Update available. Open updates" })).toBeVisible();
+    else expect(screen.queryByRole("button", { name: /Open updates/u })).not.toBeInTheDocument();
+    const services = screen.getByRole("region", { name: "Agents" });
     expect(within(services).getByText("atlas")).toBeVisible();
-    expect(screen.queryByText(/service roster is available for launchd/u)).toBeNull();
     expect(screen.getByRole("region", { name: "Web console" })).toBeVisible();
-    expect(screen.getAllByText(/not supported on Linux systemd hosts yet/u).length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: "Update all" })).not.toBeInTheDocument();
+    expect(screen.getByText(systemdAvailable.apply.reasons[0]!.message)).toBeVisible();
+    expect(screen.getByText(systemdAvailable.apply.reasons[0]!.remedy!)).toBeVisible();
+    expect(screen.queryByText(/Resolve it, then check again/u)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Before updating|Move blocked/u })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(?:Update (?:all|atlas|Web console)|Move to managed clone|Resume move)$/u })).not.toBeInTheDocument();
+    expect(screen.getByText("mono-agent update status", { selector: "code" })).toBeVisible();
+    expect(screen.queryByText("mono-agent update", { selector: "code" })).not.toBeInTheDocument();
     expect(apiMock.applyHostUpdate).not.toHaveBeenCalled();
   });
 
@@ -789,10 +805,13 @@ describe("console Updates screen — moving an npm host to the managed clone", (
     });
   });
 
-  it("shows npm stable as check-only with the npm command", async () => {
-    await renderWith(view(npmStable));
+  it.each(["launchd", "systemd"] as const)("shows npm stable as check-only with the npm command on %s", async (inventory) => {
+    await renderWith(view({ ...npmStable, inventory }));
     expect(await screen.findByText("Use npm to install stable updates for this installation.")).toBeVisible();
     expect(screen.getByText("npm install -g @mono-agent/app@latest")).toBeVisible();
+    const moveCommand = screen.queryByText("mono-agent update status --channel nightly");
+    if (inventory === "launchd") expect(moveCommand).toBeVisible();
+    else expect(moveCommand).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Move to managed clone|Update all/u })).toBeNull();
   });
 
