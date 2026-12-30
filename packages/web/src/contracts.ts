@@ -20,6 +20,7 @@ import {
   type SessionToolHistoryEventMetadata,
   type ProcessJobProjection,
   type SubagentRoleTurn,
+  type SubagentThought,
 } from "@mono-agent/contracts";
 
 /** Machine-readable discovery contract consumed by local ACP clients such as Worklab. */
@@ -835,6 +836,8 @@ export type WebMessagePart =
    */
   | {
       readonly type: "subagent";
+      readonly thoughts?: readonly SubagentThought[];
+      readonly thoughtsTruncated?: true;
       /** The parent `Agent` tool call id, which every child event carries. */
       readonly toolCallId: string;
       /** The subagent profile that ran. */

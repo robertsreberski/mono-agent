@@ -60,6 +60,7 @@ export {
   MAX_PROCESS_JOB_OUTSTANDING_LIFECYCLES,
   normalizeProcessJobSubagentUsage,
   operatorSubagentJob,
+  boundSubagentActivity,
   parseProcessJobProjection,
   parseProcessJobProjections,
   peerQuestionStateLabel,
@@ -387,5 +388,5 @@ export {
   type AntigravityChoiceShape, type AntigravityEffort, type AntigravityListedModel,
 } from "./antigravity.js";
 
-export { SUBAGENT_STEP_NAMES, type SubagentStepName, type SubagentStep,
+export { isSubagentThought, type SubagentThought, SUBAGENT_STEP_NAMES, type SubagentStepName, type SubagentStep,
   isSubagentRoleTurn, type SubagentRoleTurn, isDelegationTool, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue } from "./subagent-presentation.js";
