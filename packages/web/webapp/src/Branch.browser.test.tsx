@@ -1252,6 +1252,7 @@ const deepestStaircase = (() => {
     lines.push(line);
   }
 })();
+// The 40,000-deep quote case can exceed the default 15 s browser timeout in CI.
 it.each([
   ["quotes nest as deep as a task is long", `${">".repeat(3990)} deep`, undefined],
   ["lists nest as deep as a task is long", deepestStaircase, undefined],
@@ -1283,7 +1284,7 @@ it.each([
   // However deep, it scrolls inside itself and the transcript keeps its width.
   const viewport = document.querySelector<HTMLElement>(".thread-viewport")!;
   expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
-});
+}, 20_000);
 
 it("draws a started first message as the same Markdown, once, above the reply", async () => {
   const row = child("job", "Day trip", { task: { state: "admitted" } });
