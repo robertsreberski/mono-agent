@@ -3383,6 +3383,48 @@ describe("WebService", () => {
     await service.stop();
   });
 
+  it("uses owner GET only for activity, coalesces revisions and refuses wrong-bucket enrichment", async () => {
+    let job: ReturnType<typeof fakeProcessJob> | undefined;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const requests: string[] = [];
+    const fetch = operatorFetch({ supportsJobs: true, jobForRequest: () => job });
+    const service = await createService({
+      discoverImpl: async () => [fakeDiscoveredAgent({ processJobsBearer: "owner-token" })],
+      fetchImpl: async (url, init) => {
+        if (String(url).includes("/v1/jobs/")) {
+          requests.push(String(url));
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer owner-token");
+          await gate;
+        }
+        return fetch(url, init);
+      },
+    });
+    const thread = service.createThread("agent-one");
+    const child = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }), kind: "internal", instanceId: "helper", tool: "Agent", childStillBusy: true } as const;
+    const base = (revision: number) => ({ ...child, subagentProgress: { profile: "helper", revision, toolCalls: 0, failedCalls: 0, recent: [] } });
+    const send = async (revision: number) => service.deliverNotification({ sourceId: "agent-one", triggerKind: "job",
+      threadId: thread.id, deliveryKey: child.wake.deliveryKey, processJob: base(revision) });
+    const rich = (revision: number, text: string) => ({ ...child, subagentProgress: { ...base(revision).subagentProgress,
+      thoughts: [{ id: "one", revision, afterTools: 0, text, status: "running" as const }] } });
+    const message = () => JSON.stringify(service.store.getThreadDetail(thread.id)?.messages);
+    try {
+      await send(1); await send(2); await send(3);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toContain("?subagentActivity=1");
+      job = rich(3, "visible thought"); release();
+      await waitFor(() => requests.length === 2 && message().includes("visible thought"));
+      job = { ...rich(4, "wrong bucket"), origin: { ...child.origin, bucket: "other" } };
+      await send(4);
+      await waitFor(() => requests.length === 3);
+      job = base(5); // old host returns a valid base job, even at the opt-in URL
+      await send(5);
+      await waitFor(() => requests.length === 4);
+      expect(message()).not.toContain("wrong bucket");
+      expect(message()).toContain("visible thought");
+    } finally { release(); await service.stop(); }
+  });
+
   it("proxies only one retained job bound to the exact source and thread", async () => {
     const requests: Array<{ jobId: string; authorization: string | null }> = [];
     let jobs: readonly ReturnType<typeof fakeProcessJob>[] = [];

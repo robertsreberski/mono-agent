@@ -1,3 +1,4 @@
+import { formatInboxPreview, formatNotification } from "../notification-format.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, writeFile } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   MAX_AGENT_REPLY_PARTS,
-  manualCompactionReasons,
+  manualCompactionReasons, parseProcessJobProjection,
   type AgentReplyPart,
   type AgentStreamWireFrame,
   type ProcessJobProjection,
@@ -3472,6 +3473,77 @@ describe("WebStore", () => {
     } finally { reopened.close(); }
   });
 
+  it("replaces thought snapshots on their card, rolls the window and seals on interruption", async () => {
+    const root = await temporaryRoot(); cleanup.push(root);
+    const stateDir = join(root, "state");
+    const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "Check", attachmentIds: [] });
+    const subagent = { id: "child", name: "reviewer", callIndex: 1 };
+    const snapshot = (id: string, text: string, revision = 1, status = "complete", afterTools = 0): AgentStreamWireFrame => ({
+      kind: "event", event: { type: "runtime_telemetry", kind: "subagent_thought", data: { subagentId: "child",
+        thought: { id, text, revision, afterTools, status } } },
+    });
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "tool_call_started", id: "agent:child", name: "reviewer",
+      metadata: { synthetic: true, subagent, subagentLifecycle: true } } },
+      ...Array.from({ length: 70 }, (_, id) => snapshot(String(id), "old " + id)),
+      snapshot("latest", "live", 2, "running"), snapshot("latest", "late"), snapshot("latest", "sealed", 3),
+      snapshot("latest", "reopened", 4, "running"), snapshot("wrong", "bad-anchor", 1, "running", 2),
+      snapshot("too-big", "🌊".repeat(2001)), snapshot("tail", "still working", 1, "running")]);
+    const live = store.getMessage(turn.assistantMessageId)!.parts;
+    expect(live).toHaveLength(1);
+    const group = live[0]!;
+    if (group.type !== "subagent") throw new Error("Expected a subagent card");
+    expect(group.calls).toHaveLength(0);
+    expect(group.thoughts).toHaveLength(64);
+    expect(group.thoughtsTruncated).toBe(true);
+    const push = { kind: "response.ready", parts: [...live, { type: "text", text: "Final report" }] } as const;
+    expect(formatNotification(push)?.body).toContain("Final report");
+    expect(JSON.stringify([formatInboxPreview(push), formatNotification(push)])).not.toContain("still working");
+    expect(group.thoughts?.slice(-2)).toMatchObject([{ text: "sealed" }, { text: "still working", status: "running" }]);
+    store.interruptTurn(turn.turnId); store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const text = JSON.stringify(reopened.getMessage(turn.assistantMessageId)?.parts);
+      expect(text).toContain("still working");
+      expect(text).not.toMatch(/subagent_thought|bad-anchor|reopened|🌊|still working","revision":1,"afterTools":0,"status":"running/u);
+    } finally { reopened.close(); }
+  });
+
+  it("reopens opt-in activity outside the strict v1 job and ignores a malformed adjacent marker", async () => {
+    const root = await temporaryRoot(); cleanup.push(root);
+    const stateDir = join(root, "state");
+    const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }), kind: "internal", tool: "Agent", instanceId: "reader", childStillBusy: false } as const;
+    const input = { sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey };
+    const row = { id: "row", toolName: "Edit", status: "complete" } as const;
+    const progress = { revision: 4, profile: "helper", toolCalls: 1, failedCalls: 0, recent: [row] };
+    const rich = { ...progress, roleTurn: { alias: "first", fresh: true, source: "native" as const },
+      thoughts: [{ id: "thinking", revision: 2, afterTools: 1, text: "Checking the map", status: "running" as const }],
+      recent: [{ ...row, resultPreview: "Visible", argsSummary: "map.txt", diffExcerpt: "- old\n+ new" }] };
+    const { messageId } = store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: rich } });
+    store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: { ...progress, revision: 5 } } });
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    const db = new DatabaseSync(reopened.paths.database);
+    try {
+      expect(reopened.listUnsettledProcessJobCards("agent-one", 1)[0]?.job).toMatchObject({ subagentProgress: { ...rich, revision: 5 } });
+      const raw = JSON.parse(String(db.prepare("SELECT parts_json FROM messages WHERE id = ?").get(messageId)!.parts_json));
+      expect(parseProcessJobProjection(raw[0].job)).toEqual(raw[0].job);
+      expect(JSON.stringify(raw[0])).not.toMatch(/Visible|map.txt|Checking/u);
+      expect(raw[2].kind).toBe("subagent-web-activity");
+      const terminal = fakeProcessJob({ state: "succeeded", conversationId: job.origin.conversationId });
+      reopened.upsertProcessJobCard({ ...input, processJob: { ...job, state: terminal.state, timestamps: terminal.timestamps, subagentProgress: progress } });
+      expect(reopened.getMessage(messageId)?.parts).toMatchObject([{ job: { subagentProgress: { revision: 5, recent: rich.recent,
+        thoughts: [{ text: "Checking the map", status: "complete" }] } } }]);
+      raw[2].steps[0].status = "failed";
+      db.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify(raw), messageId);
+      expect(reopened.getMessage(messageId)?.parts).toMatchObject([{ job: { subagentProgress: { recent: [row] } } }]);
+      expect(JSON.stringify(reopened.getMessage(messageId)?.parts)).not.toContain("Visible");
+    } finally { db.close(); reopened.close(); }
+  });
+
   it("keeps completed operator previews on a matching web card across wake refresh and reload, outside its strict job", async () => {
     const base = await temporaryRoot(); cleanup.push(base);
     const stateDir = join(base, "state");
@@ -4435,7 +4507,7 @@ describe("WebStore subagent parts", () => {
       { kind: "event", event: { ...tool, id: "edit", diffExcerpt } },
       { kind: "event", event: { ...tool, id: "prose", content } },
       { kind: "event", event: { ...tool, id: "failed", diffExcerpt, isError: true } },
-      { kind: "event", event: { ...tool, id: "oversize", diffExcerpt: "🌄".repeat(129) } },
+      { kind: "event", event: { ...tool, id: "oversize", diffExcerpt: "🌄".repeat(257) } },
     ]);
     const calls = parts.find((part) => part.type === "subagent")!.calls;
     expect(calls[0]).toMatchObject({ toolName: "Edit", diffExcerpt });

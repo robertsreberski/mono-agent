@@ -45,9 +45,14 @@ const parts = [
   { type: "reply_options", id: "options-example", options: ["Continue", "Stop"] },
   { type: "restart_proposal", id: "restart-example", reason: "Apply example settings.", restartable: { state: "available" } },
   { type: "tool-call", toolCallId: "call-example", toolName: "Read", args: { path: "example.txt" }, result: "Example", status: "complete" },
-  { type: "subagent", toolCallId: "delegate-example", name: "reviewer", status: "complete", calls: [], costUsd: null, knownCostUsd: 0.01 },
+  { type: "subagent", toolCallId: "delegate-example", name: "reviewer", status: "complete",
+    thoughts: [{ id: "thought-1", afterTools: 0, revision: 2, text: "Review the example.", status: "complete" }],
+    calls: [{ toolCallId: "edit-example", toolName: "Edit", args: "example.txt", result: "Updated", diffExcerpt: "- old\n+ new", status: "complete" }], costUsd: null, knownCostUsd: 0.01 },
   { type: "process-job", job: {
-    schema: "mono-agent.process-job-projection.v1", jobId: "job-example", tool: "Exec", state: "succeeded", summary: "Build example",
+    schema: "mono-agent.process-job-projection.v1", jobId: "job-example", tool: "Agent", kind: "internal", instanceId: "reviewer", childStillBusy: false, state: "succeeded", summary: "Build example",
+    subagentProgress: { profile: "reviewer", revision: 4, toolCalls: 1, failedCalls: 0,
+      thoughts: [{ id: "thought-2", afterTools: 1, revision: 1, text: "Compare the result.", status: "complete" }],
+      recent: [{ id: "read-example", toolName: "Read", status: "complete", argsSummary: "example.txt", resultPreview: "Example" }] },
     origin: { conversationId: thread.id, channel: "web", runId: "turn-example", historyBoundary: "message-example", bucket: null },
     timestamps: { admittedAt: at, queueDeadlineAt: at, startedAt: at, runtimeDeadlineAt: at, completedAt: at },
     limits: { maxRuntimeMs: 60000, maxOutputBytes: 4096, previewChars: 200, chainDepth: 0 },
@@ -86,7 +91,7 @@ const messages: readonly W.WebMessage[] = [
     message: "Check the draft.", approved: false }] },
 ];
 const delta = { messageId: message.id, baseSeq: 1, seq: 2, status: "complete", updatedAt: at,
-  ops: [{ op: "append", index: 0, delta: " Welcome." }] } satisfies W.WebMessageDelta;
+  ops: [{ op: "append", index: 0, delta: " Welcome." }, { op: "set", index: 5, part: parts[5]! }] } satisfies W.WebMessageDelta;
 const payloads = {
   ready: { version: 1, iconVersion: "0123456789abcdef" }, "agents.changed": undefined, "cron.changed": { sourceId: thread.sourceId },
   "threads.changed": { thread }, "thread.changed": { thread }, "tags.changed": { tag },

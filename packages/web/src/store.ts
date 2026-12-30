@@ -34,7 +34,7 @@ import {
   type AgentReplyPart,
   isDelegationTool, isSubagentRoleTurn, type SubagentRoleTurn,
   operatorDelegationArguments, operatorDelegationValue, operatorSubagentJob,
-  parseProcessJobProjection, isProcessJobSubagentProgress,
+  parseProcessJobProjection, isProcessJobSubagentProgress, boundSubagentActivity, isSubagentThought, type SubagentThought,
   type AgentStreamEvent,
   type AgentStreamWireFrame,
   type ProcessJobProjection,
@@ -950,6 +950,7 @@ export interface CompleteWebNotificationResult {
  * conversation loses every job that finished behind a page of later messages.
  */
 export interface UpsertWebProcessJobCardResult extends CompleteWebNotificationResult {
+  readonly activityChanged?: boolean;
   readonly messageId: string;
 }
 
@@ -3102,7 +3103,10 @@ export class WebStore {
 
   /** Append or update exactly one retained card for a web-origin process job. */
   upsertProcessJobCard(input: UpsertWebProcessJobCardInput): UpsertWebProcessJobCardResult {
-    let projection = parseProcessJobProjection(input.processJob);
+    let projection = parseProcessJobProjection(input.processJob, { subagentActivity: true });
+    if (projection.kind === "internal" && projection.subagentProgress?.thoughts && isTerminalJobState(projection.state)) {
+      projection = { ...projection, subagentProgress: { ...projection.subagentProgress, thoughts: sealThoughts(projection.subagentProgress.thoughts) } };
+    }
     const thread = this.requireThread(input.threadId);
     if (thread.sourceId !== input.sourceId) {
       throw new WebConsoleError("invalid_notification", "The process job does not belong to this agent thread.", 409);
@@ -3162,7 +3166,8 @@ export class WebStore {
           .run(now, input.threadId);
         this.recordThreadRevision(input.threadId, "process_job_card_created", now);
       });
-      return { thread: this.requireThread(input.threadId), duplicate: false, messageId };
+      return { thread: this.requireThread(input.threadId), duplicate: false, messageId,
+        ...(projection.kind === "internal" && projection.subagentProgress ? { activityChanged: true } : {}) };
     }
 
     if (existing.thread_id !== input.threadId || existing.delivery_key !== input.deliveryKey) {
@@ -3208,18 +3213,24 @@ export class WebStore {
         projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
       }
     }
-    // A wake or cold reconciliation deliberately lacks operator previews.
-    // Keep only completed calls still present on the same attested job.
-    if (priorPart.job.kind === "internal" && projection.kind === "internal"
-      && priorPart.job.subagentProgress?.runner === "antigravity-cli" && projection.subagentProgress?.runner === "antigravity-cli") {
-      const previous = new Map(priorPart.job.subagentProgress.recent.map((call) => [call.id, call]));
-      const recent = projection.subagentProgress.recent.map((call) => {
-        const prior = previous.get(call.id);
-        if (call.status !== "complete" || prior?.status !== "complete" || call.toolName !== prior.toolName) return call;
-        return { ...call, ...(!call.argsSummary && prior.argsSummary ? { argsSummary: prior.argsSummary } : {}),
-          ...(!call.resultPreview && prior.resultPreview ? { resultPreview: prior.resultPreview } : {}) };
+    // A stripped wake or a cold agent cannot erase received detail. The
+    // immutable origin, job and thread have all been checked above.
+    if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.subagentProgress && projection.subagentProgress) {
+      const prior = priorPart.job.subagentProgress;
+      const current = projection.subagentProgress;
+      const previous = new Map(prior.recent.map((call) => [call.id, call]));
+      const recent = current.thoughts ? current.recent : current.recent.map((call) => {
+        const old = previous.get(call.id);
+        if (call.status !== "complete" || old?.status !== "complete") return call;
+        return { ...old, ...call, toolName: prior.thoughts ? old.toolName : call.toolName };
       });
-      projection = { ...projection, subagentProgress: { ...projection.subagentProgress, recent } };
+      const thoughts = current.thoughts ?? prior.thoughts;
+      const progress = thoughts ? boundSubagentActivity({ ...current, recent,
+        thoughts: isTerminalJobState(projection.state) || !current.thoughts && current.toolCalls > prior.toolCalls
+          ? sealThoughts(thoughts) : thoughts,
+        ...(prior.thoughtsTruncated ? { thoughtsTruncated: true } : {}),
+      }, Buffer.byteLength(JSON.stringify({ ...projection, subagentProgress: null }))) : { ...current, recent };
+      projection = { ...projection, subagentProgress: progress };
       projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
     }
     // Surface updates may arrive out of order. Settlements are immutable facts
@@ -3275,7 +3286,11 @@ export class WebStore {
         .run(now, input.threadId);
       this.recordThreadRevision(input.threadId, "process_job_card_updated", now);
     });
-    return { thread: this.requireThread(input.threadId), duplicate: false, messageId: existing.message_id };
+    const activityChanged = projection.kind === "internal" && projection.subagentProgress && priorPart.job.kind === "internal"
+      && (projection.subagentProgress.revision > (priorPart.job.subagentProgress?.revision ?? -1)
+        || isTerminalJobState(projection.state) && !isTerminalJobState(priorPart.job.state));
+    return { thread: this.requireThread(input.threadId), duplicate: false, messageId: existing.message_id,
+      ...(activityChanged ? { activityChanged: true } : {}) };
   }
 
   /** Durably claim one web process-job wake before touching the operator. */
@@ -3648,7 +3663,7 @@ export class WebStore {
       const job = JSON.parse(row.job_json) as unknown;
       if (row.marker_json) restoreJobMarkers({ type: "process-job", job }, JSON.parse(row.marker_json), row.next_marker_json ? JSON.parse(row.next_marker_json) : undefined);
       return { jobId: row.job_id, threadId: row.thread_id, deliveryKey: row.delivery_key,
-        updatedAt: row.updated_at, job: parseProcessJobProjection(job) };
+        updatedAt: row.updated_at, job: parseProcessJobProjection(job, { subagentActivity: true }) };
     });
   }
 
@@ -8375,7 +8390,8 @@ export class WebStore {
     this.streamSnapshots.delete(turnId);
     this.hiddenCompactionSkips.delete(turnId);
     const existing = this.requireMessage(turn.assistant_message_id);
-    let parts = [...existing.parts];
+    let parts = existing.parts.map((part) => part.type === "subagent" && part.thoughts
+      ? { ...part, thoughts: sealThoughts(part.thoughts) } : part);
     if (finalText !== undefined && finalText.length > 0) reconcileFinalText(parts, finalText);
     if (replyParts !== undefined) parts = boundedWebReplyParts(replyParts, parts);
     if (runtime?.upkeepParts) parts.push(...runtime.upkeepParts);
@@ -10219,12 +10235,44 @@ type SteerMarker = {
 };
 type SteerResolver = (inputId: string) => SteerMarker | undefined;
 
+function sealThoughts(items: readonly SubagentThought[]): readonly SubagentThought[] {
+  return items.map((item) => item.status === "running" ? { ...item, status: "complete" } : item);
+}
+
+function applyThought(parts: WebMessagePart[], data?: Record<string, unknown>): void {
+  const id = data?.subagentId, item = data?.thought;
+  if (!validRichId(id) || !isSubagentThought(item) || Object.keys(data!).length !== 2 || hasDetachedSubagentReceipt(parts, id)) return;
+  const group = findSubagentPart(parts, id);
+  if (!group || group.status !== "running" || item.afterTools !== group.calls.length) return;
+  const thoughts = [...(group.thoughts ?? [])];
+  const last = thoughts.at(-1);
+  if (last?.id === item.id) {
+    if (last.status !== "running" || last.revision >= item.revision || item.afterTools !== last.afterTools) return;
+    thoughts.pop();
+  } else {
+    if (thoughts.some((t) => t.id === item.id)) return;
+    if (last?.status === "running") thoughts[thoughts.length - 1] = { ...last, status: "complete" };
+  }
+  thoughts.push(item);
+  let bytes = thoughts.reduce((sum, row) => sum + Buffer.byteLength(row.text), 0);
+  let truncated = group.thoughtsTruncated;
+  while (thoughts.length > 64 || bytes > 128 * 1024) {
+    bytes -= Buffer.byteLength(thoughts.shift()!.text);
+    truncated = true;
+  }
+  replaceSubagentPart(parts, { ...group, thoughts, ...(truncated ? { thoughtsTruncated: true } : {}) });
+}
+
 function applyEvent(
   parts: WebMessagePart[],
   event: AgentStreamEvent,
   resolveProcessJobWake?: ProcessJobWakeResolver,
   resolveSteer?: SteerResolver,
 ): void {
+  if (event.type === "runtime_telemetry" && event.kind === "subagent_thought") {
+    if (Buffer.byteLength(JSON.stringify(event)) <= 24 * 1024) applyThought(parts, event.data);
+    return;
+  }
   if (event.type === "tool_call_started" || event.type === "tool_call_progress" || event.type === "tool_call_completed") {
     const tool = event.name ?? existingToolName(parts, event.id);
     if (tool === undefined || isDelegationTool(tool) || event.metadata?.synthetic === true || findSubagentPart(parts, event.id)) {
@@ -10311,6 +10359,7 @@ function applyEvent(
       if (event.metadata?.subagentLifecycle === true) {
         replaceSubagentPart(parts, withEventHistoryUpdate({
           ...group,
+          ...(group.thoughts ? { thoughts: sealThoughts(group.thoughts) } : {}),
           status,
           ...(executionMs === undefined ? {} : { executionMs }),
           ...(subagent.costUsd === undefined ? {} : { costUsd: subagent.costUsd }),
@@ -10329,7 +10378,7 @@ function applyEvent(
         toolCallId: event.id,
         toolName,
         ...(status === "complete" && toolName === "Edit" && typeof event.diffExcerpt === "string" && event.diffExcerpt.trim()
-          && Buffer.byteLength(event.diffExcerpt) <= 512 ? { diffExcerpt: event.diffExcerpt } : {}),
+          && Buffer.byteLength(event.diffExcerpt) <= 1024 ? { diffExcerpt: event.diffExcerpt } : {}),
         ...(event.arguments === undefined ? {} : { args: event.arguments }),
         ...(event.content === undefined ? {} : { result: event.content }),
         ...(event.structuredContent === undefined ? {} : { structuredResult: event.structuredContent }),
@@ -10709,6 +10758,7 @@ function upsertSubagentCall(
   historyUpdate?: EventHistoryUpdate,
 ): void {
   const index = group.calls.findIndex((call) => call.toolCallId === next.toolCallId);
+  if (index >= 0 && group.calls[index]?.status !== "running") return;
   const merged = index < 0
     ? next
     : { ...group.calls[index]!, ...next };
@@ -11319,7 +11369,16 @@ function serializeParts(parts: readonly WebMessagePart[]): string {
       stored.push(durableMessagePart(part));
       continue;
     }
-    const { roleTurn, ...progress } = part.job.subagentProgress;
+    const { roleTurn, thoughts, thoughtsTruncated, ...progress } = part.job.subagentProgress;
+    if (thoughts) {
+      const steps = progress.recent.map(({ status, executionMs, ...step }) => step);
+      const recent = progress.recent.map(({ argsSummary, resultPreview, diffExcerpt, workdir, ...row }) => row);
+      stored.push({ ...part, job: { ...part.job, subagentProgress: { ...progress, recent } } });
+      if (roleTurn) stored.push({ type: "conversation-marker", kind: "subagent-role-turn", jobId: part.job.jobId, roleTurn });
+      stored.push({ type: "conversation-marker", kind: "subagent-web-activity", jobId: part.job.jobId, thoughts, steps,
+        ...(thoughtsTruncated ? { thoughtsTruncated } : {}) });
+      continue;
+    }
     const results: [string, string][] = [];
     const recent = progress.recent.map(({ resultPreview, ...call }) => {
       if (resultPreview) results.push([call.id, resultPreview]);
@@ -11344,6 +11403,27 @@ function restoreJobMarkers(part: unknown, marker: unknown, afterRole?: unknown):
     && "roleTurn" in marker && isSubagentRoleTurn(marker.roleTurn) && marker.roleTurn.source === (progress.runner ?? "native")) {
     Object.assign(progress, { roleTurn: marker.roleTurn });
     marker = afterRole;
+  }
+  if (marker && typeof marker === "object" && "kind" in marker && marker.kind === "subagent-web-activity") {
+    if (!("type" in marker) || marker.type !== "conversation-marker" || !("jobId" in marker) || marker.jobId !== job.jobId
+      || !("steps" in marker) || !Array.isArray(marker.steps) || marker.steps.length > 50 || !("thoughts" in marker)
+      || !Object.keys(marker).every((key) => ["type", "kind", "jobId", "steps", "thoughts", "thoughtsTruncated"].includes(key))
+      || !isProcessJobSubagentProgress(progress) || Buffer.byteLength(JSON.stringify(marker)) > 128 * 1024) return;
+    const overrides = new Map<string, Record<string, unknown>>();
+    for (const step of marker.steps) {
+      if (!step || typeof step !== "object" || typeof step.id !== "string" || overrides.has(step.id)
+        || !Object.keys(step).every((key) => ["id", "toolName", "argsSummary", "workdir", "resultPreview", "diffExcerpt"].includes(key))
+        || !progress.recent.some((row) => row.id === step.id)) return;
+      overrides.set(step.id, step);
+    }
+    const candidate = { ...progress, thoughts: marker.thoughts,
+      ...("thoughtsTruncated" in marker ? { thoughtsTruncated: marker.thoughtsTruncated } : {}),
+      recent: progress.recent.map((row) => ({ ...row, ...overrides.get(row.id) })) };
+    try {
+      parseProcessJobProjection({ ...job, subagentProgress: candidate }, { subagentActivity: true });
+      Object.assign(progress, candidate);
+    } catch { /* Optional evidence must not invalidate the base job. */ }
+    return;
   }
   if (progress.runner !== "antigravity-cli" || !isProcessJobSubagentProgress(progress)
     || !marker || typeof marker !== "object" || !("type" in marker) || marker.type !== "conversation-marker"
@@ -11813,6 +11893,7 @@ function isWebMessagePart(value: unknown): value is WebMessagePart {
       && (part.history === undefined || isSessionToolHistoryMetadata(part.history))
       && isWebToolCallStatus(part.status)
       && Array.isArray(part.calls)
+      && (part.thoughts === undefined || Array.isArray(part.thoughts) && part.thoughts.length <= 64 && part.thoughts.every(isSubagentThought))
       && part.calls.every(isWebToolCall);
   }
   if (part.type === "process-job") {
@@ -11820,7 +11901,7 @@ function isWebMessagePart(value: unknown): value is WebMessagePart {
       return false;
     }
     try {
-      parseProcessJobProjection(part.job);
+      parseProcessJobProjection(part.job, { subagentActivity: true });
       return Object.keys(part).every((key) => key === "type" || key === "job" || key === "responseText")
         && Object.keys(part).length === (part.responseText === undefined ? 2 : 3);
     } catch {

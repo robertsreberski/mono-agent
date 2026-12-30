@@ -19,6 +19,9 @@ describe("process-job web notification ingress", () => {
       parts: [{ type: "failure", id: "job-failure", code: "artifact_missing", message: "File expired." }],
     };
     expect(parseNotificationRequest(input)).toEqual(input);
+    const rich = { ...processJob, kind: "internal", tool: "Agent", instanceId: "reader", childStillBusy: true,
+      subagentProgress: { revision: 1, profile: "reader", toolCalls: 0, failedCalls: 0, recent: [], thoughts: [] } };
+    expect(() => parseNotificationRequest({ ...input, processJob: rich })).toThrowError(expect.objectContaining({ code: "invalid_notification" }));
     expect(() => parseNotificationRequest({ ...input, processJob: { ...processJob, secret: "leak" } }))
       .toThrowError(expect.objectContaining({ code: "invalid_notification" }));
     expect(() => parseNotificationRequest({ ...input, extra: true }))
