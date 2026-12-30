@@ -1,3 +1,5 @@
+import { ChildPreviews } from "../subagents/antigravity-preview.js";
+import { processOutputSecrets } from "../process-jobs/process-output-redaction.js";
 import { isDeepStrictEqual } from "node:util";
 import { externalAccess, resolveSubagentRoute, selectionForRoute, SUBAGENT_CAPABILITIES, type SubagentRoute } from "@mono-agent/contracts";
 import { sharedNativeSubagentModels, type MonoAgentSubagentConfig } from "@mono-agent/config";
@@ -494,6 +496,7 @@ export function buildSubagentsOptions(
   return {
     toolExposure: { persistentSubagents: persistentSubagentsEnabled(config) },
     subagents: {
+      createOperatorPreviews: () => new ChildPreviews(processOutputSecrets(deps.env === process.env ? undefined : deps.env)),
       ...(scope === undefined || !persistentSubagentsEnabled(config) ? {} : { instances: scope.instances }),
       definitions,
       pinChoice,

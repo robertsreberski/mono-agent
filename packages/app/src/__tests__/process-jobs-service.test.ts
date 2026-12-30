@@ -1,3 +1,4 @@
+import { attachOperatorThought, attachOperatorToolPreview } from "@mono-agent/turn/host";
 import type { ProcessJobWakeInput } from "../process-jobs/types.js";
 import { createSubagentInstanceRegistry, subagentConversationRoot, subagentInstanceSessionId } from "../subagents/subagent-instances.js";
 import { nativeSpec, settled } from "./fixtures/native-child.js";
@@ -3827,6 +3828,55 @@ function emptyStoreWorkCounter(): ProcessJobStoreWorkCounter {
 function resetStoreWorkCounter(counter: ProcessJobStoreWorkCounter): void {
   Object.assign(counter, emptyStoreWorkCounter());
 }
+
+it("rolls operator-only detail, seals it and evicts old activity without touching wake, lifecycle or ledger", async () => {
+  const fixture = await createFixture();
+  const surfaceUpdate = vi.fn(async (projection: ProcessJobProjection) => { parseProcessJobProjection(projection); });
+  const wake = vi.fn(async (_input: ProcessJobWakeInput) => ({ delivered: true as const }));
+  const service = await startService(fixture, { surfaceUpdate, wake });
+  const origin = { ...ORIGIN, channel: "web", conversationId: "web:fixture#2026-08-14", baseConversationId: "web:fixture",
+    replyToConversationId: "web:fixture", normalizedReplyTarget: "web:fixture" };
+  await service.activateWakes();
+  const run = async (count: number, web = true) => {
+    const jobId = randomUUID();
+    await service.internalController(web ? origin : ORIGIN, 0).startInternal({
+      kind: "internal", tool: "Agent", jobId, instanceId: "reviewer", wakeOnCompletion: true,
+      run: async (_signal, _write, report) => {
+        report({ type: "started", profile: "reviewer" });
+        for (let i = 1; i <= count; i++) {
+          const id = `row-${i}`;
+          report({ type: "tool_started", toolName: "Edit", id });
+          const completed = { type: "tool_completed", id, failed: false } as const;
+          attachOperatorToolPreview(completed, { stepName: "Edit", argsSummary: "display-input", resultPreview: "display-output",
+            diffExcerpt: "+ display-diff" });
+          report(completed);
+          const note = { type: "thought", id: `thought-${i}` } as const;
+          attachOperatorThought(note, { id: note.id, afterTools: i, revision: 1, status: i === count ? "running" : "complete",
+            text: `display-thought-${i} ` + '"'.repeat(7900) });
+          report(note);
+        }
+        return { status: "ok", output: "Fictional report", answer: "Fictional report" };
+      }, cleanup: async () => {},
+    });
+    await waitFor(async () => (await service.get(jobId))?.wake.state === "delivered");
+    return jobId;
+  };
+  const first = await run(62);
+  const activity = async (id: string) => service.get(id, { subagentActivity: true });
+  const job = await activity(first);
+  if (job?.kind !== "internal") throw new Error("Missing job");
+  expect(Buffer.byteLength(JSON.stringify(job))).toBeLessThanOrEqual(128 * 1024);
+  expect(parseProcessJobProjection(job, { subagentActivity: true })).toEqual(job);
+  expect(job.subagentProgress?.thoughts?.at(-1)).toMatchObject({ afterTools: 62, status: "complete", text: expect.stringContaining("display-thought-62") });
+  expect(job.subagentProgress?.recent).toHaveLength(50);
+  expect(job.subagentProgress?.recent.at(-1)).toMatchObject({ resultPreview: "display-output", argsSummary: "display-input", diffExcerpt: "+ display-diff" });
+  const store = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir);
+  expect(JSON.stringify([await store.get(first), await service.get(first), await service.list(), wake.mock.calls, surfaceUpdate.mock.calls])).not.toContain("display-");
+  expect(wake.mock.calls[0]?.[0].prompt).toContain("Fictional report");
+  expect(JSON.stringify(await activity(await run(1, false)))).not.toContain("display-");
+  for (let index = 0; index < 32; index++) await run(1);
+  expect(await activity(first)).toEqual(await service.get(first));
+}, 120_000);
 
 it("projects PeerAgent at start, during progress, and at completion without subagent telemetry", async () => {
   const fixture = await createFixture();

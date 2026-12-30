@@ -1,3 +1,4 @@
+import { operatorThought } from "@mono-agent/turn/host";
 import { SUBAGENT_STEP_NAMES } from "@mono-agent/contracts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -92,18 +93,34 @@ function renderPreviewLiterals(
   return rendered + scan.slice(cursor);
 }
 
-function finalizePreviewRedaction(value: string, secrets: readonly string[]): string {
+function finalizePreviewRedaction(value: string, secrets: readonly string[], display = false): string {
   let current = value;
   // Rendering or a recognizer marker can assemble a known literal or credential
   // shape across a removed span. Iterate the real scrubbers to stability, then
   // fail closed rather than retain a pathological rewrite cycle.
   for (let pass = 0; pass < 8; pass += 1) {
-    const recognized = redactProcessOutputLine(current, secrets);
+    const recognized = redactProcessOutputLine(current, secrets, false, display);
     const literalsScrubbed = renderPreviewLiterals(recognized, secrets, undefined, false);
     if (literalsScrubbed === current) return current;
     current = literalsScrubbed;
   }
   return "[redacted]";
+}
+
+/** The operator-only view preserves code layout. Scrub whole admitted
+ * blocks, including the unfinished suffix of a stream or a bounded scan. */
+export function scrubDisplayText(value: string, secrets: readonly string[], truncated: boolean, home = homedir()): string {
+  const root = home.replace(/\/$/u, "");
+  const pattern = root ? new RegExp(`${escapeRegExp(root)}(?=/|$|\\s|["'])`, "gu") : undefined;
+  const text = renderPreviewLiterals(value, secrets, pattern, truncated)
+    .replace(/\r\n?|[\u2028\u2029]/gu, "\n")
+    .replace(/[\p{Cf}\p{Cs}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, "")
+    .replace(/\b((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*/giu, "$1: [REDACTED]")
+    // A cut quoted flag must not degrade to the ordinary one-word rule.
+    .replace(/((?:^|\s)(?:--(?:password|passwd|pass|token|secret|api[-_]?key|auth)|-p)(?:=|\s+))(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$))/giu, "$1[REDACTED]")
+    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@/giu, "$1[REDACTED]@")
+    .replace(/(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|A(?:KIA|SIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/gu, "[REDACTED]");
+  return finalizePreviewRedaction(text, secrets, true);
 }
 
 /**
@@ -230,7 +247,11 @@ export class SubagentJobProgress {
   report(event: SubagentProgressEvent): boolean {
     if (this.sealed) return false;
     const previous = this.value;
-    if (event.type === "started") {
+    if (event.type === "thought") {
+      const thought = operatorThought(event);
+      if (!thought || thought.id !== event.id || thought.afterTools !== previous.toolCalls) return false;
+      // Revision only. The optional web copy never enters a job snapshot.
+    } else if (event.type === "started") {
       this.value = { ...previous, profile: this.safe(event.profile, 128),
         ...(event.label ? { label: this.safe(event.label, 256) } : {}),
         ...(event.runner === "antigravity-cli" ? { runner: "antigravity-cli" as const } : {}) };

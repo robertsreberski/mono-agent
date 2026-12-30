@@ -6,7 +6,7 @@ import type { ProcessJobProcessHandle } from "@mono-agent/turn/host/types";
 
 import { bridgeQuestion, bridgeServer, isBridgeCall } from "./antigravity-ask-parent.js";
 import { AcpOutput, AcpOverflow, checkAcpLimit } from "./antigravity-acp-output.js";
-import { type AntigravityPreviews, ToolPreview } from "./antigravity-preview.js";
+import { type AntigravityPreviews, ToolPreview, visible } from "./antigravity-preview.js";
 import { AntigravityRefusal } from "./antigravity-policy.js";
 import { compareSemver, isExactSemver } from "../service/update/semver.js";
 
@@ -122,6 +122,7 @@ export class AntigravityAcp {
   #cancelled = false;
   #finished = false;
   #question: NonNullable<ReturnType<typeof bridgeQuestion>> | undefined;
+  #thinking = false;
   #answer = "";
   #answerBytes = 0;
   #trailingHighSurrogate = false;
@@ -425,10 +426,22 @@ export class AntigravityAcp {
         checkAcpLimit("final answer", this.#answerBytes, 4 * 1024 * 1024, "UTF-8 bytes", "Request a shorter answer");
         const last = content.text.charCodeAt(content.text.length - 1);
         this.#trailingHighSurrogate = last >= 0xd800 && last <= 0xdbff;
+        if (this.#thinking) {
+          this.#thinking = false;
+          this.#task?.onEvent({ type: "assistant_message_boundary" });
+        }
         this.#answer += content.text;
         return;
       }
-      case "agent_thought_chunk": case "plan": case "token_usage": return;
+      case "agent_thought_chunk": {
+        const text = field(update.content, "text");
+        if (!this.#cancelled && visible(update) && visible(update.content) && field(update.content, "type") === "text" && typeof text === "string" && text) {
+          this.#thinking = true;
+          this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "thinking", text }] } });
+        }
+        return;
+      }
+      case "plan": case "token_usage": return;
       case "tool_call": case "tool_call_update": return this.#tool(update);
       default: return fail(malformed);
     }
@@ -437,7 +450,8 @@ export class AntigravityAcp {
   #tool(update: ObjectValue): void {
     const { toolCallId, status } = update;
     if (typeof toolCallId !== "string" || !toolCallId || toolCallId.length > 256) return fail(malformed);
-    let tool = this.#tools.get(toolCallId);
+    const existing = this.#tools.get(toolCallId);
+    let tool = existing;
     if (!tool) {
       checkAcpLimit("distinct tools", this.#tools.size + 1, 1024, "calls", "Split the task");
       tool = { id: `agy-${this.#tools.size + 1}`, state: "open" };
@@ -446,15 +460,17 @@ export class AntigravityAcp {
       if (name === "think" || name === "switch_mode") tool.hidden = true;
       else {
         tool.preview = new ToolPreview(name);
-        if (typeof update.title === "string") tool.preview.classifyTitle(update.title);
-        this.#task?.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: tool.id, name: tool.preview.stepName() }] } });
+        const block = { type: "tool_use", id: tool.id, name: tool.preview.stepName() };
+        if (!this.#denied.has(toolCallId)) this.#previews?.update(tool.preview, update);
+        attachOperatorToolPreview(block, { toolName: tool.preview.displayName() });
+        this.#task?.onEvent({ type: "assistant", message: { content: [block] } });
       }
     }
     // Updates may still arrive until the prompt reply, including new calls.
     if (this.#cancelled) this.#settleTool(tool, "cancelled");
     if (this.#task?.askParent && tool.ask === undefined) tool.ask = bridgeQuestion(update.rawInput);
     if (this.#denied.has(toolCallId)) delete tool.preview;
-    if (tool.preview) this.#previews?.update(tool.preview, update);
+    if (existing && tool.preview) this.#previews?.update(tool.preview, update);
     if (status === "completed" || status === "failed") this.#settleTool(tool, status);
   }
 
@@ -470,7 +486,7 @@ export class AntigravityAcp {
     // Wait for success before publishing either half: a later denial, failed
     // operation or cancellation must not have already exposed its input.
     const preview = status === "completed" && tool.preview && this.#previews?.finish(tool.preview);
-    if (preview && tool.preview) attachOperatorToolPreview(block, { ...preview, stepName: tool.preview.stepName() });
+    if (status === "completed" && tool.preview && this.#previews) attachOperatorToolPreview(block, { ...preview, toolName: tool.preview.displayName() });
     delete tool.preview;
     this.#task?.onEvent({ type: "user", message: { content: [block] } });
   }

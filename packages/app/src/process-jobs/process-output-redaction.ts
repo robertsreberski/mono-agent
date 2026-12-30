@@ -4,11 +4,33 @@ import { isSensitiveEnvironmentName } from "../diagnostics/redact-secrets.js";
 const AUTH_PARAMETER = String.raw`[A-Za-z][\w-]*[ \t]*=[ \t]*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;{}\[\]"']+)`;
 const DIGEST_CREDENTIAL = new RegExp(String.raw`\bDigest\s+${AUTH_PARAMETER}(?:\s*,\s*${AUTH_PARAMETER})*`, "gu");
 
+const PROCESS_LABEL = /\b([A-Za-z0-9_.-]*(?:api[ _-]?key|secret[ _-]?access[ _-]?key|access[ _-]?key[ _-]?id|(?:access|auth|refresh|session|id|bearer)[ _-]?token|authorization|credential|private[ _-]?key|client[ _-]?secret|passphrase|password|passwd|secret|token|cookie|session[ _-]?id)[A-Za-z0-9_.-]*)(["']?\s*[=:]\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\s,;}\]]+)/giu;
+// A long dashed identifier has thousands of word boundaries. On the display
+// path start once per identifier and inspect the captured label only once.
+const DISPLAY_LABEL = /(?<![\w.-])([\w.-]+(?:[ ]+[\w.-]+){0,3})(["']?\s*[=:]\s*)/giu;
+const SENSITIVE_LABEL = /api[ _-]?key|(?:^|[ _.-])auth$|authorization|credential|private[ _-]?key|passphrase|password|passwd|secret|token|cookie|session[ _-]?id|access[ _-]?key[ _-]?id/iu;
+
+function redactDisplayLabels(text: string): string {
+  const value = /"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;}\]]+/uy;
+  let cursor = 0, output = "";
+  for (const match of text.matchAll(DISPLAY_LABEL)) {
+    if (match.index < cursor || !SENSITIVE_LABEL.test(match[1]!)) continue;
+    const offset = match.index + match[0].length;
+    if (text.startsWith("[REDACTED]", offset)) continue;
+    value.lastIndex = offset;
+    if (!value.test(text)) continue;
+    output += text.slice(cursor, offset) + "[REDACTED]";
+    cursor = value.lastIndex;
+  }
+  return output + text.slice(cursor);
+}
+
 /** Shared output boundary for model-authored background process jobs. */
 export function redactProcessOutput(
   text: string,
   secrets: readonly string[],
   truncatedAtEnd = false,
+  preview = false,
 ): string {
   const orderedSecrets = [...new Set(secrets)]
     .filter((secret) => secret.length > 0)
@@ -37,9 +59,10 @@ export function redactProcessOutput(
     .replace(DIGEST_CREDENTIAL, "Digest [REDACTED]")
     .replace(/\b(Bearer|Basic|Token)\s+[^\s,;]+/gu, "$1 [REDACTED]")
     .replace(/(^|\s)((?:--(?:password|passwd|pass|token|secret|api[-_]?key|auth)|-p)(?:=|\s+))(?!\[REDACTED\])("[^"]*"|'[^']*'|\S+)/giu,
-      (_match, prefix: string, flag: string) => `${prefix}${flag}[REDACTED]`)
-    .replace(/\b([A-Za-z0-9_.-]*(?:api[ _-]?key|secret[ _-]?access[ _-]?key|access[ _-]?key[ _-]?id|(?:access|auth|refresh|session|id|bearer)[ _-]?token|authorization|credential|private[ _-]?key|client[ _-]?secret|passphrase|password|passwd|secret|token|cookie|session[ _-]?id)[A-Za-z0-9_.-]*)(["']?\s*[=:]\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\s,;}\]]+)/giu,
-      (_match, label: string, separator: string) => `${label}${separator}[REDACTED]`)
+      (_match, prefix: string, flag: string) => `${prefix}${flag}[REDACTED]`);
+  redacted = preview ? redactDisplayLabels(redacted) : redacted.replace(PROCESS_LABEL,
+    (_match, label: string, separator: string) => `${label}${separator}[REDACTED]`);
+  redacted = redacted
     .replace(/\b([a-z][a-z0-9+.-]{0,63}:\/\/)([^/\s]+)@/giu, "$1[REDACTED]@");
   if (truncatedAtEnd) {
     for (const secret of orderedSecrets) {
@@ -88,10 +111,10 @@ const CREDENTIAL_SHAPES: readonly (readonly [RegExp, string])[] = [
     /\b(gh[pousr]_[A-Za-z0-9]{16,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|A(?:KIA|SIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/gu,
     "[REDACTED]",
   ],
-  // A long unbroken base64/hex run is credential-shaped whatever precedes it.
-  // Redacting the occasional digest is the cheap side of this trade.
-  [/(^|\s)(?!\[REDACTED\])([A-Za-z0-9+/=_-]{40,})(?=\s|$)/gu, "$1[REDACTED]"],
 ];
+
+// Generic process output continues to redact opaque runs, including digests.
+const OPAQUE = /(^|\s)(?!\[REDACTED\])([A-Za-z0-9+/=_-]{40,})(?=\s|$)/gu;
 
 /** Avoid holding ordinary lines for one-character coincidences with ambient secrets. */
 const MIN_CROSS_LINE_SECRET_PREFIX = 4;
@@ -285,12 +308,16 @@ export function redactProcessOutputLine(
   line: string,
   secrets: readonly string[],
   truncatedAtEnd = false,
+  preview = false,
 ): string {
-  let redacted = redactProcessOutput(line, secrets, truncatedAtEnd);
+  let redacted = redactProcessOutput(line, secrets, truncatedAtEnd, preview);
   for (const [pattern, replacement] of CREDENTIAL_SHAPES) {
     redacted = redacted.replace(pattern, replacement);
   }
-  return redacted;
+  if (!preview) return redacted.replace(OPAQUE, "$1[REDACTED]");
+  // Code identifiers and paths are common in previews; require stronger
+  // evidence than length alone for an unlabelled opaque value.
+  return redacted.replace(/(^|\s)(?:[a-f0-9]{40,}|[A-Za-z0-9+/]{38,}={1,2})(?=\s|$)/giu, "$1[REDACTED]");
 }
 
 function isPrivateKeyBegin(line: string): boolean {

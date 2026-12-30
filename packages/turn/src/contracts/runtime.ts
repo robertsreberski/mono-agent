@@ -568,6 +568,7 @@ export type RuntimeSubagentInstances = {
 
 /** Private transient descriptors, never provider events or tool result bodies. */
 export type RuntimeSubagentProgressEvent =
+  | { readonly type: "thought"; readonly id: string }
   | { readonly type: "started"; readonly profile: string; readonly label?: string; readonly runner?: "antigravity-cli" }
   /** Pricing provenance and reported reasoning tokens of the settled child turn (Antigravity CLI). */
   | { readonly type: "pricing"; readonly pricedAs?: string; readonly reasoning?: number }
@@ -601,6 +602,13 @@ export interface RuntimeSubagentExecution {
 }
 
 export type RuntimeSubagentsOptions = {
+  /** Per-delegation host policy. Raw chunks never belong to the parent event stream. */
+  createOperatorPreviews?: () => {
+    phase(prompt: string, instructions: string): void;
+    append(text: string): void;
+    snapshot(close: boolean): string | undefined;
+    tool(name: string, input: unknown, result: Record<string, unknown>): ReturnType<typeof import("../tools/delegation/operator-preview.js").operatorToolPreview>;
+  };
   /** App-owned validation at admission and again just before delivery. */
   pinChoice?: (input: { definition: RuntimeSubagentDefinition; selected: import("@mono-agent/contracts").SubagentRoute;
     prior?: import("@mono-agent/contracts").SubagentChoicePin; cwd?: string; workdir?: string; requestedFolder?: string; access?: RuntimeChildAccess;

@@ -1,8 +1,8 @@
 import { grant, nativeHost, parent as parentModel, pin } from "./fixtures.js";
 import { describe, expect, it, vi } from "vitest";
 import { homedir } from "node:os";
-import { reportDetachedProgress } from "../../tools/delegation/activity.js";
-import { attachOperatorToolPreview, operatorToolPreview } from "../../tools/delegation/operator-preview.js";
+import { createActivityCollector, reportDetachedProgress } from "../../tools/delegation/activity.js";
+import { attachOperatorToolPreview, operatorToolPreview, operatorThought } from "../../tools/delegation/operator-preview.js";
 
 const {
   createAgentTool: makeAgent,
@@ -299,20 +299,28 @@ describe("detached child deadline admission", () => {
         saved.push(buffer.toString("utf8"));
         return `/artifacts/${filename}`;
       });
+      const reports: object[] = [];
       const background = { startInternal: async (options: any) => {
-        completion = await options.run(new AbortController().signal, () => {}, () => {});
+        completion = await options.run(new AbortController().signal, () => {}, (report: object) => reports.push(report));
         return { jobId: "job", state: "succeeded", startedAt: new Date().toISOString() };
       } };
       const run = vi.fn(async (request: any) => {
-        request.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: "read", name: "Read", input: { file_path: "/repo/example.ts" } }] } });
+        request.onEvent({ type: "assistant", message: { content: [{ type: "thinking", text: "card-only-thought" }, { type: "tool_use", id: "read", name: "Edit", input: { file_path: "/repo/example.ts" } }] } });
         request.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "read", is_error: false }] } });
         return { text: answer, events: [] };
       });
       const record: any = { id: "inst-1", turns: 1, status: "idle", definition: PROFILE, incarnation: "one", choicePin: pin,
         choiceRoute: { harness: "native", model: parentModel, origin: "parent", context1M: false } };
-      const tool = createAgentTool(subagentOptions({ run, instances: instances(), backgroundSubagentController: background }), { persistArtifact },
+      const tool = createAgentTool(subagentOptions({ run, instances: instances(), backgroundSubagentController: background,
+        createOperatorPreviews: () => ({ phase() {}, append() {}, snapshot: () => "card-only-thought",
+          tool: () => ({ stepName: "Edit", argsSummary: "card-only-input", resultPreview: "card-only-output", diffExcerpt: "+ card-only-diff" }) }) }), { persistArtifact },
         toolName === "AgentManage" ? { record, choiceRequest: {} } : undefined);
-      await tool.execute("call", { prompt: "work", persist: true, background: true });
+      const receipt = await tool.execute("call", { prompt: "work", persist: true, background: true });
+      expect(reports.map(operatorThought).filter(Boolean)).toMatchObject([{ text: "card-only-thought" }]);
+      expect(reports.map(operatorToolPreview).filter(Boolean)).toMatchObject([
+        { argsSummary: "card-only-input", resultPreview: "card-only-output", diffExcerpt: "+ card-only-diff" },
+      ]);
+      expect(JSON.stringify([receipt, completion, saved, reports])).not.toContain("card-only-");
       expect(persistArtifact).toHaveBeenCalledOnce();
       expect(saved[0]).toContain(answer);
       expect(saved[0]).toContain("<subagent:");
@@ -501,10 +509,9 @@ describe("Agent tool activity forwarding", () => {
     return { events, done: tool.execute("call-1", params) };
   }
 
-  it("rejects oversized, ambiguous and non-edit diff fields", () => {
+  it("rejects oversized and non-edit diff fields", () => {
     const diffExcerpt = "- north\n+ west";
-    for (const preview of [{ stepName: "Read", diffExcerpt }, { stepName: "Edit", diffExcerpt: "🌌".repeat(129) },
-      { stepName: "Edit", diffExcerpt, resultPreview: "done" }] as const) {
+    for (const preview of [{ stepName: "Read", diffExcerpt }, { stepName: "Edit", diffExcerpt: "🌌".repeat(257) }] as const) {
       const event = {};
       attachOperatorToolPreview(event, preview);
       expect(operatorToolPreview(event)).toBeUndefined();
@@ -518,8 +525,8 @@ describe("Agent tool activity forwarding", () => {
     attachOperatorToolPreview(event, preview);
     const report = vi.fn();
     reportDetachedProgress(event, report);
-    expect(report).toHaveBeenCalledWith({ type: "tool_completed", id: event.id, failed: isError, stepName: "Edit" });
-    expect(operatorToolPreview(report.mock.calls[0]![0])).toEqual(isError ? undefined : { argsSummary: "map.md" });
+    expect(report).toHaveBeenCalledWith({ type: "tool_completed", id: event.id, failed: isError });
+    expect(operatorToolPreview(report.mock.calls[0]![0])).toEqual(isError ? undefined : preview);
     expect(operatorToolPreview(event)).toEqual(preview);
   });
 
@@ -1468,17 +1475,23 @@ describe("Agent tool max-turns wrap-up", () => {
   it("gives an exhausted run one bounded wrap-up and reports its text", async () => {
     const run = scripted(
       async (request: any) => {
+        request.onEvent({ type: "assistant", message: { content: [{ type: "thinking", text: "display-thought" }] } });
         request.onEvent({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/w/a.ts" } }] } });
         request.onEvent({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: false }] } });
         return maxTurnsResult();
       },
       async () => ({ text: "checkpoint: read a.ts; nothing changed; remaining: summary", numTurns: 2, events: [] }),
     );
-    const tool = createAgentTool(subagentOptions({ run }));
+    const events: any[] = [];
+    const tool = createAgentTool(subagentOptions({ run, createOperatorPreviews: () => ({ phase() {}, append() {},
+      snapshot: () => "display-thought", tool: () => ({ argsSummary: "display-input", resultPreview: "display-output" }) }) }),
+      { onEvent: (event: unknown) => events.push(event) });
     const result = await tool.execute("c1", { prompt: "do the thing" });
 
     expect(run).toHaveBeenCalledTimes(2);
     const wrapRequest = (run as any).mock.calls[1][0];
+    expect(events.map(operatorThought).filter(Boolean)).toMatchObject([{ text: "display-thought" }]);
+    expect(JSON.stringify([events, result, wrapRequest.prompt])).not.toContain("display-");
     expect(wrapRequest.maxTurns).toBe(3);
     expect(wrapRequest.prompt).toContain("do the thing");
     expect(wrapRequest.prompt).toContain("Do not start, continue or finish the task");
@@ -2076,4 +2089,43 @@ describe("child turn budget for the model", () => {
       expect(wrap).toMatchObject({ maxTurns: 3, deadlineAt: 1_300_000, turnBudget: { deadlineAt: 1_300_000, limitedBy: "turn_timeout", phase: "wrap_up" } });
     } finally { vi.useRealTimers(); }
   });
+});
+
+it("coalesces open thoughts, keeps anchors across wrap-up and fences retired callbacks", () => {
+  vi.useFakeTimers();
+  try {
+    const events: any[] = [], progress: any[] = [];
+    let raw = "";
+    const collector = createActivityCollector({ callId: "call", callIndex: 1, harness: "native", profileName: "helper",
+      previews: { phase() {}, append(text) { raw += text; }, snapshot(close) { const result = raw; if (close) raw = ""; return result; },
+        tool: () => ({ argsSummary: "display-input", resultPreview: "display-result" }) },
+      emit(event) { events.push(event); reportDetachedProgress(event, (e) => progress.push(e)); } });
+    const main = collector.observer("task", "instructions");
+    const thought = { type: "thinking", text: "display-thought" };
+    const tool = { type: "tool_use", name: "Read", id: "read" };
+    const assistant = (...content: unknown[]) => ({ type: "assistant", message: { content } });
+    const result = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "read" }] } };
+    for (let i = 0; i < 10_000; i++) main(assistant({ type: "thinking", text: "a" }));
+    // Reject an oversized callback, not the next valid segment.
+    vi.advanceTimersByTime(250);
+    main({ type: "assistant_message_boundary" });
+    for (let i = 0; i < 160; i++) {
+      for (let k = 0; k < 20; k++) main(assistant({ type: "thinking", text: "b" }));
+      vi.advanceTimersByTime(250);
+    }
+    main(assistant(tool, thought)); main(result);
+    collector.endPhase(); collector.nextRun();
+    const wrap = collector.observer("summary", "instructions");
+    main(assistant(thought, tool));
+    wrap(assistant(thought, tool)); wrap(result);
+    collector.drain("cancelled"); wrap(assistant(thought));
+    vi.advanceTimersByTime(500);
+    const notes = progress.filter((event) => event.type === "thought").map(operatorThought);
+    expect(notes).toHaveLength(163);
+    expect(notes[159]).toMatchObject({ status: "running", revision: 160, afterTools: 0 });
+    expect(notes.slice(-3)).toMatchObject([{ status: "complete", afterTools: 0 }, { afterTools: 1 }, { afterTools: 1 }]);
+    expect(new Set(progress.filter((e) => e.type === "tool_completed").map((e) => e.id)).size).toBe(2);
+    expect(JSON.stringify([collector.entries(), events, progress])).not.toContain("display-");
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });

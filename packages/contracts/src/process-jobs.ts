@@ -282,7 +282,7 @@ export function isProcessJobSubagentProgress(value: unknown, activity = false): 
       || (Object.hasOwn(call, "diffExcerpt") && (call.toolName !== "Edit" || call.status !== "complete"
         || !boundedNonEmptyString(call.diffExcerpt, 1024)))
       || (call.workdir !== undefined && !boundedString(call.workdir, 256))
-      || !["running", "complete", "failed"].includes(String(call.status))
+      || (call.status !== "running" && call.status !== "complete" && call.status !== "failed")
       || (call.executionMs !== undefined && !nonNegativeInteger(call.executionMs))) return false;
     ids.add(call.id);
     return true;

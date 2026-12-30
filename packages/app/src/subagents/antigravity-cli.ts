@@ -211,7 +211,7 @@ export async function runAntigravityCli(request: AntigravityRunRequest, deps: An
   const mapped = request.definition.grant.models.find((m) => m.name === request.route.alias && m.harness === "antigravity-cli" && m.efforts);
   const client = new AntigravityAcp({ mode, text, onEvent: request.onEvent,
     ...(askParent ? { askParent: true } : {}),
-    previews: new AntigravityPreviews(processOutputSecrets(deps.env === process.env ? undefined : deps.env), [request.prompt, request.definition.systemPrompt]),
+    previews: new AntigravityPreviews(processOutputSecrets(deps.env === process.env ? undefined : deps.env), [request.prompt, request.definition.systemPrompt], request.detached === true),
     ...(request.armChoice ? { arm: async (id: string) => {
       try { await request.armChoice!(id); armed = true; }
       catch { throw new Refusal("the destination session or turn authority could not be confirmed"); }

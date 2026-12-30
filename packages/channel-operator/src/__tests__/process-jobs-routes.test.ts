@@ -47,6 +47,17 @@ describe("process-job operator routes", () => {
     expect(cancelled.status).toBe(200);
     expect(await cancelled.json()).toMatchObject({ jobId: projection.jobId, cancelRequested: true });
 
+    const rich: ProcessJobProjection = { ...projection, tool: "Agent", kind: "internal", instanceId: "helper", childStillBusy: true,
+      origin: { ...projection.origin, channel: "web" }, subagentProgress: { profile: "helper", revision: 1, toolCalls: 0, failedCalls: 0,
+        recent: [], thoughts: [{ id: "one", afterTools: 0, revision: 1, status: "running", text: "Observing" }] } };
+    vi.mocked(processJobs.get).mockImplementation(async (_id, options) => options?.subagentActivity ? rich : projection);
+    const path = `${server.baseUrl}/v1/jobs/${projection.jobId}`;
+    const headers = bearer("owner-jobs-token");
+    expect((await fetch(`${path}?subagentActivity=1`, { headers: bearer("ordinary-tui-key") })).status).toBe(401);
+    expect(await (await fetch(path, { headers })).json()).toEqual(projection);
+    expect(await (await fetch(`${path}?subagentActivity=1`, { headers })).json()).toEqual(rich);
+    expect(await (await fetch(`${path}?subagentActivity=true`, { headers })).json()).toEqual(projection);
+
     vi.mocked(processJobs.list).mockResolvedValue(Array.from(
       { length: 2_200 },
       () => ({ ...projection, summary: "x".repeat(8_000) }),

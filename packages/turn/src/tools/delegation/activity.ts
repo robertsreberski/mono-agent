@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import type { RuntimeSubagentActivityEvent, RuntimeSubagentIdentity } from "../../contracts/events.js";
 import { SUBAGENT_CAPABILITIES, type SubagentHarness } from "@mono-agent/contracts";
-import type { RuntimeSubagentInstance, RuntimeSubagentRunResult, RuntimeSubagentProgressEvent } from "../../contracts/runtime.js";
-import { attachOperatorToolPreview, operatorToolPreview } from "./operator-preview.js";
+import type { RuntimeSubagentsOptions, RuntimeSubagentInstance, RuntimeSubagentRunResult, RuntimeSubagentProgressEvent } from "../../contracts/runtime.js";
+import { attachOperatorThought, operatorThought, attachOperatorToolPreview, operatorToolPreview } from "./operator-preview.js";
 type Activity = RuntimeSubagentActivityEvent & {
   name: string;
   subagent: RuntimeSubagentIdentity & { runner?: SubagentHarness; pricedAs?: string; reasoning?: number };
@@ -69,28 +70,20 @@ export function reportDetachedProgress(event: ChildEvent, report?: (event: Runti
         ...(executedKnown ? { executed: attribution.executed } : {}),
         disposition: attribution.disposition });
     }
-  } else if (event.phase === "started") {
-    const args: unknown = event.arguments;
-    // No prompt/message or unknown-object fallback. Redaction precedes retention in the host.
-    const toolName = event.name.slice(event.name.indexOf("▸") + 1);
-    const summary = isRecord(args)
-      ? toolName === "Exec" && typeof args.executable === "string"
-        ? [args.executable, ...(Array.isArray(args.args) ? args.args.filter((value: unknown): value is string => typeof value === "string") : [])]
-          .map((value: string) => /[^\w@%+=:,./-]/u.test(value) ? `'${value.replaceAll("'", "'\\''")}'` : value).join(" ")
-        : ["file_path", "path", "filePath", "pattern", "command", "query", "url", "description", "name", "executable"]
-          .map((key) => args[key]).find((value): value is string => typeof value === "string" && !!value.trim()) : undefined;
-    report({ type: "tool_started", id: event.id, toolName,
-      ...(summary === undefined ? {} : { argsSummary: summary }),
-      ...((toolName === "Bash" || toolName === "Exec") && isRecord(args) && typeof args.workdir === "string" && args.workdir.trim()
-        ? { workdir: args.workdir } : {}) });
-  } else if (event.phase === "completed" && !event.name.endsWith("▸?")) {
+  } else if (event.phase === "message") {
+    const thought = operatorThought(event);
+    if (!thought) return;
+    const descriptor = { type: "thought" as const, id: thought.id };
+    attachOperatorThought(descriptor, thought);
+    report(descriptor);
+  } else if (event.phase === "started" || event.phase === "completed") {
+    const descriptor: RuntimeSubagentProgressEvent = event.phase === "started"
+      ? { type: "tool_started", id: event.id, toolName: event.name.slice(event.name.indexOf("▸") + 1) }
+      : { type: "tool_completed", id: event.id, failed: event.isError === true,
+          ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
     const preview = operatorToolPreview(event);
-    const completed = { type: "tool_completed" as const, id: event.id, failed: event.isError === true,
-      ...(preview?.stepName ? { stepName: preview.stepName } : {}),
-      ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
-    // Detached cards show input only. Output and diff excerpts stay on the transcript event.
-    if (!completed.failed && preview?.argsSummary) attachOperatorToolPreview(completed, { argsSummary: preview.argsSummary });
-    report(completed);
+    if (preview && !event.isError) attachOperatorToolPreview(descriptor, preview);
+    report(descriptor);
   }
 }
 
@@ -104,12 +97,11 @@ export function reportDetachedProgress(event: ChildEvent, report?: (event: Runti
  * the id — two subagents running Read concurrently would otherwise collapse
  * into a single panel.
  *
- * The child's assistant text and thinking are deliberately dropped: the
- * responder pipes `assistantTextFromRuntimeEvent` straight into the parent's
- * answer body, so forwarding them would splice a subagent's prose into the
- * main agent's reply. Its text reaches the parent through the tool result.
+ * Only content-free descriptors and the legacy tool fields are enumerable.
+ * Display snapshots use sidecars; prose reaches the parent by report only.
  */
-export function createActivityCollector({ callId, profileName, callIndex, harness, requested = {}, launch = {}, roleTurn, label, emit, recordUsage }: {
+export function createActivityCollector({ callId, profileName, callIndex, harness, requested = {}, launch = {}, roleTurn, label, emit, recordUsage, previews }: {
+  previews?: ReturnType<NonNullable<RuntimeSubagentsOptions["createOperatorPreviews"]>> | undefined;
   callId: string; profileName: string; callIndex: number; harness: SubagentHarness;
   requested?: { model?: string; effort?: string }; launch?: { model?: string; effort?: string };
   roleTurn?: import("@mono-agent/contracts").SubagentRoleTurn; label?: string | undefined;
@@ -117,7 +109,7 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
 }) {
   const capabilities = SUBAGENT_CAPABILITIES[harness];
   const runner = capabilities.remoteBinding ? harness : undefined;
-  const open: Map<string, { name: string; args: unknown; startedAt: number; ms?: number | undefined; }> = new Map();
+  const open: Map<string, { id: string; name: string; args: unknown; startedAt: number; ms?: number | undefined; }> = new Map();
   const done: { name: string; args: unknown; ms?: number | undefined; isError: boolean; }[] = [];
   /**
    * What the child reported spending, so the parent run can own it: one main
@@ -140,22 +132,54 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
   const routeState = { requested: { ...requested }, launch: { ...launch },
     attempted: undefined as { model?: string; effort?: string; effectiveEffort?: string } | undefined, transitions: [], retries: [], truncated: false };
 
-  const publish = (event: Omit<Activity, "type" | "subagent"> & { subagent?: Activity["subagent"] }, completedBlock?: object) => {
+  const publish = (event: Omit<Activity, "type" | "subagent"> & { subagent?: Activity["subagent"] }, preview?: ReturnType<typeof operatorToolPreview>) => {
     if (emit === undefined) return;
     try {
       const activity: Activity = { type: "subagent_activity", subagent, ...event };
-      const preview = capabilities.operatorPreviews && completedBlock && operatorToolPreview(completedBlock);
-      if (preview) {
-        if (preview.stepName) activity.name = `${profileName}▸${preview.stepName}`;
-        attachOperatorToolPreview(activity, preview);
-      }
+      if (preview) attachOperatorToolPreview(activity, preview);
       emit(activity);
     } catch {
       // Operator telemetry is additive; never fail a subagent over it.
     }
   };
 
+  let toolStarts = 0, segments = 0, retired = false;
+  const boundedId = (id: string) => Buffer.byteLength(id) <= 256 ? id : `agent:${createHash("sha256").update(id).digest("hex")}`;
+  const seen = new Set<string>();
+  let segment: { id: string; revision: number; last?: string } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function flush(close = true) {
+    clearTimeout(timer);
+    timer = undefined;
+    const current = segment;
+    if (!current || !previews || !emit) return;
+    if (close) segment = undefined;
+    try {
+      const text = previews.snapshot(close) || (close ? current.last : undefined);
+      if (!text || (!close && text === current.last)) return;
+      current.last = text;
+      const activity: Activity = { type: "subagent_activity", subagent, id: current.id, name: profileName,
+        phase: "message", kind: "thinking" };
+      attachOperatorThought(activity, { id: current.id, revision: ++current.revision, afterTools: toolStarts,
+        status: close ? "complete" : "running", text });
+      if (operatorThought(activity)) emit(activity);
+    } catch { /* Never fail a delegation over presentation. */ }
+  }
+  function thinking(text: string) {
+    if (!text || !previews || !emit) return;
+    segment ??= { id: boundedId(`thought:${callId}:${phases.length}:${++segments}`), revision: 0 };
+    try { previews.append(text); } catch { return; }
+    timer ??= setTimeout(() => flush(false), 250);
+  }
+
   return {
+    observer(prompt: string, instructions: string) {
+      const phase = currentPhase();
+      try { previews?.phase(prompt, instructions); } catch { previews = undefined; }
+      return (event: unknown) => {
+        if (!retired && phase === currentPhase() && !phase.settled) this.observe(event);
+      };
+    },
     entries: () => done,
     attribution: () => finalAttribution,
     pricedAs: () => pricedAs,
@@ -163,9 +187,13 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
     usage: () => combineChildPhases(phases),
     /** Settle the running phase from its provider-run result, when it returned one. */
     endPhase(result?: RuntimeSubagentRunResult) {
+      flush();
       settleChildPhase(currentPhase(), result);
     },
     nextRun() {
+      this.drain("phase ended before this tool reported");
+      seen.clear();
+      retired = false;
       settleChildPhase(currentPhase(), undefined);
       phases.push(newChildPhase());
     },
@@ -192,6 +220,8 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
       });
     },
     finished({ status, durationMs, result }: { status: string; durationMs: number; result?: RuntimeSubagentRunResult; }) {
+      flush();
+      retired = true;
       // Before the bookend, so the run's own usage report can already include
       // it, and so an abandoned child still hands over whatever it spent.
       const usage = combineChildPhases(phases);
@@ -245,11 +275,13 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
     },
     /** Close any tool left open when a run ends abnormally, exactly once. */
     drain(reason: string) {
-      for (const [id, entry] of open) {
+      flush();
+      retired = true;
+      for (const entry of open.values()) {
         done.push({ name: entry.name, args: entry.args, ms: Date.now() - entry.startedAt, isError: true });
         publish({
           phase: "completed",
-          id: `agent:${callId}:${id}`,
+          id: entry.id,
           name: `${profileName}▸${entry.name}`,
           isError: true,
           content: reason,
@@ -258,7 +290,8 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
       open.clear();
     },
     observe(event: unknown) {
-      if (!isRecord(event)) return;
+      if (retired || currentPhase().settled || !isRecord(event)) return;
+      if (event.type === "assistant_message_boundary") flush();
       const type = event.type;
       if (type === "provider_execution_config") {
         const model = boundedRouteString(event.model);
@@ -319,18 +352,28 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
       const blocks: unknown[] = isRecord(event.message) && Array.isArray(event.message.content) ? event.message.content : [];
       if (type === "assistant") {
         for (const block of blocks) {
-          if (!isRecord(block) || block.type !== "tool_use" || typeof block.id !== "string") continue;
+          if (!isRecord(block)) continue;
+          if (block.type === "thinking") {
+            if (typeof block.text === "string") thinking(block.text);
+            continue;
+          }
+          if (block.type === "text") flush();
+          if (block.type !== "tool_use" || typeof block.id !== "string" || seen.has(block.id)) continue;
+          flush();
+          seen.add(block.id);
+          toolStarts++;
+          const id = boundedId(`${phases.length === 1 ? "agent" : "wrap"}:${callId}:${block.id}`);
           const name = String(block.name ?? "?");
           // ACP previews belong to the operator alone. The collector's log
           // also feeds the parent reply and its full-result artifact.
           const external = capabilities.operatorPreviews;
-          open.set(block.id, { name, args: external ? undefined : block.input, startedAt: Date.now() });
+          open.set(block.id, { id, name, args: external ? undefined : block.input, startedAt: Date.now() });
           publish({
             phase: "started",
-            id: `agent:${callId}:${block.id}`,
+            id,
             name: `${profileName}▸${name}`,
             ...(external ? {} : { arguments: block.input }),
-          });
+          }, operatorToolPreview(block));
         }
         return;
       }
@@ -343,18 +386,26 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
         for (const block of blocks) {
           if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
           const entry = open.get(block.tool_use_id);
+          if (!entry) continue;
+          flush();
           open.delete(block.tool_use_id);
-          const ms = entry?.ms ?? (entry ? Date.now() - entry.startedAt : undefined);
+          const ms = entry.ms ?? Date.now() - entry.startedAt;
           const isError = block.is_error === true;
-          done.push({ name: entry?.name ?? "?", args: entry?.args, ms, isError });
+          let preview: ReturnType<typeof operatorToolPreview>;
+          if (!isError) {
+            try {
+              preview = capabilities.operatorPreviews ? operatorToolPreview(block) : previews?.tool(entry.name, entry.args, block);
+            } catch { /* No display detail for an unsupported value. */ }
+          }
+          done.push({ name: entry.name, args: entry.args, ms, isError });
           publish({
             phase: "completed",
-            id: `agent:${callId}:${block.tool_use_id}`,
-            name: `${profileName}▸${entry?.name ?? "?"}`,
+            id: entry.id,
+            name: `${profileName}▸${entry.name}`,
             isError,
-            ...(ms === undefined ? {} : { executionMs: ms }),
+            executionMs: ms,
             ...(summarizeForWire(block.content) === undefined ? {} : { content: summarizeForWire(block.content) }),
-          }, block);
+          }, preview);
         }
         return;
       }

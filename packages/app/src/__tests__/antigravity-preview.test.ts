@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AntigravityPreviews, ToolPreview } from "../subagents/antigravity-preview.js";
+import { ChildPreviews, AntigravityPreviews, ToolPreview } from "../subagents/antigravity-preview.js";
 
 const path = "lib/orbits.py";
 const turn = () => new AntigravityPreviews(["hidden value one", "hidden value two"], ["Private fixture instructions"]);
@@ -16,11 +16,11 @@ describe("Antigravity preview filtering", () => {
     const tool = new ToolPreview("read");
     previews.update(tool, { rawInput: { path } });
     previews.update(tool, { rawOutput: "def direction(near):\n    if near:\n        return 1\n    else:\n        return 2" });
-    expect(previews.finish(tool)).toEqual({ argsSummary: path, resultPreview: "def direction(near): if near: return 1 else: return 2" });
+    expect(previews.finish(tool)).toEqual({ argsSummary: path, resultPreview: "def direction(near):\n    if near:\n        return 1\n    else:\n        return 2" });
   });
 
-  it("keeps just the safe input if output is private or oversized, never a stale or alternate result", () => {
-    for (const rawOutput of ["X-Private: withheld", "else: withheld", "Private fixture instructions", "oversized".repeat(2_000)]) {
+  it("keeps just the safe input if output is private, never a stale or alternate result", () => {
+    for (const rawOutput of ["X-Private: withheld", "Private fixture instructions"]) {
       const previews = turn();
       const tool = new ToolPreview("read");
       previews.update(tool, { rawInput: { path }, rawOutput: "earlier excerpt" });
@@ -32,7 +32,7 @@ describe("Antigravity preview filtering", () => {
   it("still withholds both sides for private inputs, sensitive targets, conflicting kinds and denial evidence", () => {
     for (const update of [
       { rawInput: { path: ".env" } }, { locations: [{ path: "test/.ssh/id_rsa" }] }, { kind: "think" },
-      { rawInput: { path: "Private fixture instructions" } }, { rawInput: { path: "oversized".repeat(2_000) } },
+      { rawInput: { path: "Private fixture instructions" } }, { rawInput: { path: "oversized".repeat(8_000) } },
       { rawOutput: "permission denied" }, { rawOutput: "access denied" }, { rawOutput: "unauthorized" },
     ]) {
       const previews = turn();
@@ -53,6 +53,8 @@ describe("Antigravity preview filtering", () => {
   it.each([
     ["secondary location", "read", { locations: [{ path }, { path: privatePath }] }],
     ["location alias", "read", { locations: [{ path, TargetFile: privatePath }] }],
+    ["outer target echo", "read", { path: privatePath, rawOutput: "orbit report" }],
+    ["authenticated secondary fetch", "tool", { rawInput: { parameters: { url: "https://example.test/", headers: { authorization: "private" } } } }],
     ["output target echo", "read", { rawOutput: { path: privatePath, text: "orbit report" } }],
     ["diff alias", "edit", { content: [{ ...diff, absolutePath: privatePath }] }],
     ["secondary file alias", "edit", { rawInput: { path, TargetFile: privatePath } }],
@@ -90,7 +92,7 @@ describe("Antigravity preview filtering", () => {
       const tool = new ToolPreview("edit");
       previews.update(tool, { rawInput: { path }, content: [diff] });
       previews.update(tool, update);
-      expect(previews.finish(tool)).toEqual({ argsSummary: path, resultPreview: text });
+      expect(previews.finish(tool)).toEqual({ argsSummary: path, resultPreview: text, ...(update.rawOutput ? { diffExcerpt: "- north\n+ east" } : {}) });
     }
   });
 
@@ -101,7 +103,7 @@ describe("Antigravity preview filtering", () => {
     expect(previews.finish(search)).toEqual({ argsSummary: "orbit", resultPreview: "two matches" });
     const edit = new ToolPreview("edit");
     previews.update(edit, { locations: [{ path, line: 8 }, { path: "map.md" }], content: [note, diff] });
-    expect(previews.finish(edit)).toEqual({ argsSummary: `${path}:8`, resultPreview: "orbit report" });
+    expect(previews.finish(edit)).toEqual({ argsSummary: `${path}:8`, resultPreview: "orbit report", diffExcerpt: "- north\n+ east" });
     const read = new ToolPreview("read");
     previews.update(read, { rawInput: { TargetFile: "map.md", path }, rawOutput: "X-Private: withheld" });
     expect(previews.finish(read)).toEqual({ argsSummary: path });
@@ -116,7 +118,7 @@ describe("Antigravity preview filtering", () => {
       expect(previews.finish(tool)).toBeUndefined();
     }
     const many = new ToolPreview("read");
-    for (let i = 0; i < 256; i++) previews.update(many, { locations: [{ path }] });
+    for (let i = 0; i < 2049; i++) previews.update(many, { locations: [{ path }] });
     expect(previews.finish(many)).toBeUndefined();
     const later = new ToolPreview("edit");
     previews.update(later, { locations: Array(8).fill({ path }), content: Array(8).fill(diff) });
@@ -138,23 +140,23 @@ describe("Antigravity preview filtering", () => {
   it("still charges in-limit updates against the shared scan ceiling", () => {
     const previews = turn();
     const tool = new ToolPreview("read");
-    for (let index = 0; index < 16; index++) previews.update(tool, { rawOutput: "map ".repeat(4096) });
+    for (let index = 0; index < 256; index++) previews.update(new ToolPreview("read"), { rawOutput: "map ".repeat(16384) });
     const later = new ToolPreview("read");
     previews.update(later, { rawInput: { path }, rawOutput: "north" });
     expect(previews.finish(later)).toBeUndefined();
   });
 
-  it("can spend the remaining output budget on a safe path without a partial result", () => {
+  it("stops at the foreground display ceiling", () => {
     const previews = turn();
-    const rawOutput = "map ".repeat(128).trim(); // 511 bytes per completion, leaving 128 bytes.
-    for (let index = 0; index < 128; index++) {
+    const rawOutput = "map ".repeat(506).trim();
+    for (let index = 0; index < 519; index++) {
       const tool = new ToolPreview("read");
       previews.update(tool, { rawOutput });
-      expect(previews.finish(tool)?.resultPreview).toBe(rawOutput);
+      expect(previews.finish(tool)?.resultPreview).toContain("[truncated]");
     }
     const last = new ToolPreview("read");
     previews.update(last, { rawInput: { path }, rawOutput });
-    expect(previews.finish(last)).toEqual({ argsSummary: path });
+    expect(previews.finish(last)).toBeUndefined();
   });
 
   it("marks every removed and added line, even when the file contains signed list items", () => {
@@ -164,23 +166,23 @@ describe("Antigravity preview filtering", () => {
     expect(edit("sky\n- day", "")?.diffExcerpt).toBe("- sky\n- - day");
   });
 
-  it("counts line markers in the byte budget and never emits a partial line or a partial pair", () => {
+  it("counts line markers in the byte budget and marks clipped sides", () => {
     const old = "🌊".repeat(60), next = "🌙".repeat(60);
     const result = edit(`${old}\nabc\nlonger`, `${next}\nxyz\nlonger`);
-    expect(result?.diffExcerpt).toBe(`- ${old}\n- abc\n+ ${next}\n+ xyz`);
-    expect(Buffer.byteLength(result!.diffExcerpt!)).toBeLessThanOrEqual(512);
-    expect(edit("🌊".repeat(70), "shore")).toEqual({ argsSummary: path });
+    expect(result?.diffExcerpt).toBe(`- ${old}\n- abc\n- longer\n+ ${next}\n+ xyz\n+ longer`);
+    expect(Buffer.byteLength(result!.diffExcerpt!)).toBeLessThanOrEqual(1024);
+    expect(edit("🌊".repeat(170), "shore")?.diffExcerpt).toContain("… [truncated]\n+ shore");
     expect(edit("first\nhidden value\none", "second")).toEqual({ argsSummary: path });
     expect(edit("first\u2028X-Private: withheld", "second")).toEqual({ argsSummary: path });
   });
 
-  it("keeps a late MCP-labelled edit's safe target and output as plain activity", () => {
+  it("does not trust an MCP title to override a positive kind", () => {
     const previews = turn();
     const tool = new ToolPreview("edit");
     previews.update(tool, { content: [diff] });
     previews.update(tool, { title: "mcp__orbit" });
-    expect(tool.stepName()).toBe("Activity");
-    expect(previews.finish(tool)).toEqual({ argsSummary: path, resultPreview: "- north\n+ east" });
+    expect(tool.stepName()).toBe("Edit");
+    expect(previews.finish(tool)).toEqual({ argsSummary: path, diffExcerpt: "- north\n+ east" });
   });
 
   it("shows a real change past a long common prefix only after full filtering", () => {
@@ -192,6 +194,56 @@ describe("Antigravity preview filtering", () => {
     expect(edit(`${prefix}hidden value one`, `${prefix}hidden value two`)).toEqual({ argsSummary: path });
     expect(edit(`${prefix}old`, `${prefix}new\nX-Private: withheld`)).toEqual({ argsSummary: path });
     const unbroken = "🧭".repeat(100);
-    expect(edit(`${unbroken}old`, `${unbroken}new`)).toEqual({ argsSummary: path });
+    expect(edit(`${unbroken}old`, `${unbroken}new`)?.diffExcerpt).toContain("new");
   });
+});
+
+it("keeps ordinary identifiers, JSON and multiline source; scans beyond a multibyte display cut", () => {
+  const previews = turn(), tool = new ToolPreview("unknown-tool");
+  const path = "src/long-descriptive-component-name-for-maps/review.ts";
+  const code = '# Title\n  const value = {"prompt": "permission denied", "headers": {}};\n';
+  previews.update(tool, { name: "vendor.maps:lookup_v2", rawInput: { path }, rawOutput: code.padEnd(1992) + "hidden value one" + "🌙".repeat(40000) });
+  expect(tool.displayName()).toBe("vendor.maps:lookup_v2");
+  const result = previews.finish(tool)!;
+  expect(result.argsSummary).toBe(path);
+  expect(result.resultPreview).toContain(code);
+  expect(result.resultPreview).toMatch(/… \[truncated\]$/u);
+  expect(result.resultPreview).not.toMatch(/hidden|�/u);
+  expect(Buffer.byteLength(result.resultPreview!)).toBeLessThanOrEqual(2000);
+});
+
+it("scrubs all joined blocks before clipping, vetoes hidden replacements and never classifies from a title", () => {
+  const previews = turn(), tool = new ToolPreview("execute");
+  const block = (text: string) => ({ type: "content", content: { type: "text", text } });
+  previews.update(tool, { title: "Run Command", rawInput: { parameters: { count: 4, env: { key: "hidden" } } },
+    content: [block("Visible hidden value "), block("one"), block(" text")] });
+  expect(tool.stepName()).toBe("Activity");
+  expect(previews.finish(tool)).toEqual({ argsSummary: "count=4", resultPreview: "Visible [REDACTED] text" });
+  previews.update(tool, { rawOutput: { annotations: { audience: ["assistant"] }, text: "not public" } });
+  previews.update(tool, { content: [block("not public")] });
+  expect(previews.finish(tool)).toEqual({ argsSummary: "count=4" });
+});
+
+it("keeps the latest live tail and never publishes split literals, tokens, prompt echoes or quoted credentials", () => {
+  const preview = new ChildPreviews(["synthetic violet pass"]);
+  preview.phase("specific task echo", "instructions only");
+  for (const [first, second] of [["Follow this delegated ", "task (JSON): unique"], ["synthetic violet ", "pass"], ["specific task ", "echo"], ["sk-unique", "identifier0123456789"],
+    ['password="ultraviolet ', 'moon"'], ['--password="keep ultraviolet ', 'moon"'], ["-----BEGIN PRIVATE KEY-----\nviolet ", "moon\n-----END PRIVATE KEY-----"],
+    ["Authorization: Bearer violet ", "moon"], ["Cookie: violet ", "moon"], ["request=foo?token=violet", "moon"]] as const) {
+    preview.append(`Thinking ${first}`);
+    expect(preview.snapshot(false) ?? "").not.toMatch(/violet|specific|unique|delegated/u);
+    preview.append(`${second} now `);
+    expect(preview.snapshot(true) ?? "").not.toMatch(/violet|specific|unique|moon/u);
+  }
+  preview.append("first " + "review ".repeat(10_000) + "latest observation ");
+  expect(preview.snapshot(false)).toMatch(/^… \[truncated\].*latest observation /u);
+  expect(Buffer.byteLength(preview.snapshot(true)!)).toBeLessThanOrEqual(8000);
+});
+
+it("uses native structured edits with separately scrubbed output and both command streams", () => {
+  const previews = new ChildPreviews([]);
+  expect(previews.tool("Edit", { file_path: "map.ts", old_string: "north", new_string: "east" }, { content: "Updated" }))
+    .toMatchObject({ argsSummary: "map.ts", resultPreview: "Updated", diffExcerpt: "- north\n+ east" });
+  expect(previews.tool("Exec", { executable: "node", args: ["example.mjs"] }, { content: { stdout: "one", stderr: "two" } }))
+    .toMatchObject({ argsSummary: "node example.mjs", resultPreview: "one\ntwo" });
 });

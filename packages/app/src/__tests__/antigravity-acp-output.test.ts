@@ -174,3 +174,16 @@ describe("Antigravity ACP output budgets", () => {
     expect(send(`[${"0,".repeat(131_073 - envelope)}0]`)).toContain("131073 delimiters observed, maximum 131072 delimiters");
   });
 });
+
+it("relays user-visible thoughts without turning them into the answer or replaying hidden blocks", () => {
+  const events: unknown[] = [];
+  const client = task((event) => events.push(event));
+  const hidden = { annotations: { audience: ["assistant"] } };
+  const content = { type: "text", text: "private" };
+  for (const fields of [{ ...hidden, content }, { content: { ...content, ...hidden } }, { content: { type: "image" } },
+    { content: { type: "text", text: "checking " } }]) client.push(Buffer.from(update("agent_thought_chunk", fields) + "\n"));
+  client.push(Buffer.from(update("agent_message_chunk", { content: { type: "text", text: "Report" } }) + "\n"));
+  expect(client.answer).toBe("Report");
+  expect(events).toEqual([{ type: "assistant", message: { content: [{ type: "thinking", text: "checking " }] } },
+    { type: "assistant_message_boundary" }]);
+});
