@@ -40,6 +40,6 @@ describe("managed SRT identity", () => {
       const pin: typeof MANAGED_SRT_TREE_SHA256 = marker.treeSha256;
       void [wrongPin, incomplete, fixture, pin];
     }
-    expect(MANAGED_SRT_TREE_SHA256).toBe("8dd7983d664c195474d12b431113487ff750a6721af91c6e97cd968692a6a25d");
+    expect(MANAGED_SRT_TREE_SHA256).toBe("a61ed4a4a41759af2d1901e7981508b9aae0bc2704b08ad24cdd8613aaaa11f1");
   });
 });

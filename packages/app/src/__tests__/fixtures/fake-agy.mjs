@@ -1,16 +1,23 @@
 // Deterministic ACP v1 fixture, installed inside a disposable synthetic HOME.
 // No environment controls, network, account or access to a real CLI.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const dir = dirname(process.argv[1]);
 if (process.env.HOME !== dirname(dir)) process.exit(91);
 const argv = process.argv.slice(2);
+// The host may stop the CLI mid-write. Leave the last complete state for its successor.
+function replaceState(path, contents) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, contents, { flag: "wx", mode: 0o600 });
+  renameSync(temporary, path);
+}
 const count = join(dir, "count");
 const call = existsSync(count) ? Number(readFileSync(count, "utf8")) + 1 : 1;
-writeFileSync(count, String(call));
+replaceState(count, String(call));
 const scenarios = JSON.parse(readFileSync(join(dir, "scenario.json"), "utf8"));
 const scenario = Array.isArray(scenarios) ? scenarios[Math.min(call, scenarios.length) - 1] : scenarios;
 const append = (file, value) => appendFileSync(join(dir, file), `${JSON.stringify(value)}\n`);
@@ -76,7 +83,7 @@ function finish() {
   const text = params.prompt[0].text;
   const recalled = /what was/iu.test(text) && memory[sessionId]?.map((message) => /code word (\w+)/iu.exec(message)?.[1]).find(Boolean);
   memory[sessionId] = [...(memory[sessionId] ?? []), text];
-  writeFileSync(memoryPath, JSON.stringify(memory));
+  replaceState(memoryPath, JSON.stringify(memory));
   if (scenario.stderr) process.stderr.write(scenario.stderr);
   if (scenario.raw) {
     for (const raw of scenario.raw) process.stdout.write(`${raw}\n`);
@@ -91,7 +98,7 @@ function finish() {
     setTimeout(() => { process.stdout.write(bytes.subarray(index)); respond(id, { stopReason: "end_turn", usage }); }, 10);
     return;
   }
-  if (scenario.settingsDuringTurn) writeFileSync(settingsPath, JSON.stringify(scenario.settingsDuringTurn));
+  if (scenario.settingsDuringTurn) replaceState(settingsPath, JSON.stringify(scenario.settingsDuringTurn));
   if (scenario.driftDuringTurn) update("current_mode_update", { currentModeId: "plan" });
   update("agent_thought_chunk", { content: { type: "text", text: "fictional hidden thought" } }, scenario.conversationId);
   for (const change of scenario.changes ?? []) update("tool_call_update", change);
@@ -139,7 +146,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (configId === "model") selected.thought_level = "medium";
     selected[configId] = scenario.wrong === configId ? choices[configId].find((item) => item !== value) : value;
     update("config_option_update", { configOptions: options() });
-    if (configId === "mode" && scenario.drift) writeFileSync(settingsPath, JSON.stringify(scenario.drift));
+    if (configId === "mode" && scenario.drift) replaceState(settingsPath, JSON.stringify(scenario.drift));
     respond(id, { configOptions: options() });
     if (configId === "mode") update("current_mode_update", { currentModeId: scenario.lateMode ?? selected.mode });
     update("config_option_update", { configOptions: options() });

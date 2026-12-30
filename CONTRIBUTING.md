@@ -67,6 +67,13 @@ runner; the scripts group reuses that build. `Checks and packaging` runs the
 remaining checks, typecheck, and tarball/packed-consumer validation (including
 `--require-minimum`). A PR's release dry run builds and packs independently,
 and `Required verdict` requires every group alongside the site/browser jobs.
+The macOS job checks reproducible native launcher bytes and the real launchd
+bundle's signing and launch behavior. It runs when inputs to that proof change
+or CI cannot compare the tested tree safely. Main pushes do not cancel another
+commit's CI.
+A skipped launcher job means that change left the proof inputs alone, not that
+an earlier commit's proof passed. The npm release gate requires the actual
+macOS proof on the tagged commit's main run, not a skipped job or a PR run.
 
 The separate installer workflow always runs the Linux fixtures and shellcheck.
 It requests a macOS runner only when installer inputs change or when it cannot
