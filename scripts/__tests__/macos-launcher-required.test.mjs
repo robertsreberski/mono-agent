@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { macosLauncherRequired } from "../macos-launcher-required.mjs";
+import { macosLauncherRequired, trackedLauncherProofPaths } from "../macos-launcher-required.mjs";
 
 const launcher = "packages/app/resources/macos-launcher/launcher";
+const appManifest = "packages/app/package.json";
 const push = (before, after) => ({ ref: "refs/heads/main", before, after, forced: false, created: false, deleted: false });
 const pr = (base, head) => ({ action: "opened", pull_request: { base: { sha: base }, head: { sha: head } } });
 
@@ -28,6 +29,7 @@ beforeEach(() => {
     return git("rev-parse", "HEAD");
   };
   put(launcher, "fixture bytes\n");
+  put(appManifest, '{"version":"1.0.0"}\n');
   chmodSync(join(cwd, launcher), 0o755);
   root = commit();
 });
@@ -47,25 +49,40 @@ it.each([
   "packages/app/src/service/web/web-service-definition.ts",
   "packages/app/src/durable-state/owner-private-lock.ts",
   "packages/conversation/src/process-incarnation.ts",
-  "packages/web/src/console-appearance.ts",
-  "packages/config/src/parse/sandbox.ts",
-  "packages/app/scripts/clear-build-identity.mjs",
-  "packages/web/extension/build.mjs",
-  "packages/web/webapp/pnpm-lock.yaml",
   ".gitattributes",
-  "packages/app/.gitattributes",
-  "packages/conversation/tsconfig.build.json",
-  "extras/channel-a2a/package.json",
   "vitest.config.mjs",
-  "package.json",
-  "pnpm-lock.yaml",
-  "pnpm-workspace.yaml",
   ".github/workflows/ci.yml",
   "scripts/macos-launcher-required.mjs",
   ".nvmrc",
 ])("requires the proof for %s", (path) => {
   put(path);
   expect(forPush(commit())).toBe(true);
+});
+
+it("keeps every non-optional proof input backed by the tracked inventory", () => {
+  const result = spawnSync("git", ["ls-files", "--error-unmatch", "--", ...trackedLauncherProofPaths], {
+    cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
+});
+
+it("runs the proof for an app version bump alone", () => {
+  put(appManifest, '{"version":"1.0.1"}\n');
+  expect(forPush(commit())).toBe(true);
+});
+
+it.each([
+  "packages/web/src/console-appearance.ts",
+  "packages/turn/src/host/index.ts",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "packages/web/webapp/pnpm-lock.yaml",
+  "package.json",
+  "packages/conversation/tsconfig.build.json",
+  "packages/app/scripts/clear-build-identity.mjs",
+])("skips changes only to the portable input %s", (file) => {
+  put(file);
+  expect(forPush(commit())).toBe(false);
 });
 
 it("skips unrelated changes and matches neither neighboring directory names nor similar filenames", () => {
@@ -106,19 +123,50 @@ describe("PR synthetic merge", () => {
     return { base, head, merged: commit() };
   }
 
-  it("ignores launcher changes only on the base side since the branch diverged", () => {
-    const { base, head, merged } = mergeFixture();
-    expect(forPr(merged, pr(base, head))).toBe(false);
-    expect(forPr(merged, { ...pr(base, head), action: "synchronize", before: root, after: head })).toBe(false);
-    expect(forPr(merged, { ...pr(base, head), action: "synchronize", before: base, after: head })).toBe(true);
-    expect(forPr(merged, { ...pr(base, head), action: "synchronize", after: head })).toBe(true);
-    expect(forPr(merged, pr(root, head))).toBe(true);
-    expect(forPr(merged, { ...pr(base, head), action: undefined })).toBe(true);
+  it("uses the tested first parent even if the event's base SHA is stale or absent", () => {
+    const { head, merged } = mergeFixture();
+    expect(forPr(merged, pr(root, head))).toBe(false);
+    expect(forPr(merged, pr(undefined, head))).toBe(false);
   });
 
-  it("detects a PR change relative to the merge base even if the current base made the same change", () => {
-    const { base, head, merged } = mergeFixture({ matchingChange: true });
-    expect(forPr(merged, pr(base, head))).toBe(true);
+  it("skips an input change already present unchanged in the tested base", () => {
+    const { head, merged } = mergeFixture({ matchingChange: true });
+    expect(forPr(merged, pr(root, head))).toBe(false);
+  });
+
+  it.each([
+    ["docs/feature.md", false],
+    ["packages/app/resources/macos-launcher/launcher.c", true],
+  ])("decides a rebased PR changing %s from the actual merge delta", (file, required) => {
+    git("checkout", "-q", "-b", "rebased");
+    put(file);
+    const previousHead = commit();
+    git("checkout", "-q", "main");
+    put(launcher);
+    const base = commit();
+    git("checkout", "-q", "rebased");
+    git("rebase", "--quiet", "main");
+    const head = git("rev-parse", "HEAD");
+    expect(git("merge-base", previousHead, head)).toBe(root);
+    git("checkout", "-q", "main");
+    git("merge", "--quiet", "--no-ff", "--no-commit", "rebased");
+    const merged = commit();
+    expect(forPr(merged, { ...pr(root, head), action: "synchronize", before: previousHead, after: head })).toBe(required);
+    expect(forPr(merged, { ...pr(base, head), action: "synchronize" })).toBe(required);
+  });
+
+  it("fails closed on a different head, unknown actions, single-parent checkouts, and octopus merges", () => {
+    const { base, head, merged } = mergeFixture();
+    expect(forPr(merged, pr(base, root))).toBe(true);
+    expect(forPr(merged, { ...pr(base, head), action: "closed" })).toBe(true);
+    expect(forPr(merged, { ...pr(base, head), action: undefined })).toBe(true);
+    git("checkout", "-q", "--detach", head);
+    expect(forPr(head, pr(base, root))).toBe(true);
+    git("checkout", "-q", "--detach", root);
+    expect(forPr(root, pr(base, head))).toBe(true);
+    const octopus = git("commit-tree", git("rev-parse", `${merged}^{tree}`), "-p", base, "-p", head, "-p", root, "-m", "Unexpected merge shape");
+    git("checkout", "-q", "--detach", octopus);
+    expect(forPr(octopus, pr(base, head))).toBe(true);
   });
 
   it("detects a change introduced only in the synthetic merge tree", () => {

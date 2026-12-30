@@ -2,8 +2,13 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-// Native rebuild, the launchd reader/provisioner, its test and test setup.
-const proofPaths = [
+// Only gate on what the macOS lane uniquely proves: reproducible native bytes
+// and signing/running the real launcher with launchd's bundle, argv and env.
+// Linux lanes already exercise the portable tests, install, build and types;
+// do not add their dependency closures here. The app manifest makes a lockstep
+// version bump request the proof that npm release requires on the tagged SHA.
+const literalPath = (path) => `:(top,literal)${path}`;
+export const trackedLauncherProofPaths = Object.freeze([
   ".github/workflows/ci.yml", "scripts/macos-launcher-required.mjs",
   "packages/app/resources/macos-launcher/", "packages/app/src/service/launchd/",
   "packages/app/src/__tests__/launchd-launcher.test.ts",
@@ -19,23 +24,11 @@ const proofPaths = [
   "packages/app/src/durable-state/owner-private-lock.ts", "packages/app/src/durable-state/owner-lock-mutation-gate.ts",
   "packages/app/src/durable-state/secure-file-replace.ts", "packages/app/src/durable-state/private-files.ts",
   "packages/conversation/src/process-incarnation.ts",
-  // The actual signed web-launch test imports the web package entry point for
-  // appearance startup. Include its server-side module graph, not browser tests.
-  "packages/web/src/", "packages/web/assets/", "packages/web/schema/",
-  "packages/contracts/src/", "packages/channel-operator/src/", "packages/config/src/",
-  "packages/observability/src/", "packages/turn/src/host/", "packages/turn/src/contracts/",
-  "packages/turn/src/providers/pi/", "packages/turn/src/runtime/", "packages/turn/src/runtime-brand.ts",
-  // Toolchain, workspace install, root Vitest and dependency-closure build recipes.
-  ".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs",
-  "vitest.config.mjs", "tsconfig.base.json", "packages/app/scripts/clear-build-identity.mjs",
-  "packages/web/webapp/package.json", "packages/web/webapp/pnpm-lock.yaml", "packages/web/webapp/pnpm-workspace.yaml",
-  "packages/web/webapp/.npmrc", "packages/web/webapp/.pnpmfile.cjs",
-  "packages/web/webapp/vite.config.ts", "packages/web/webapp/shared-sources.ts", "packages/web/extension/build.mjs",
-].map((path) => `:(top,literal)${path}`).concat([
-  ":(top,glob)packages/*/package.json", ":(top,glob)extras/*/package.json",
-  ":(top,glob)packages/*/tsconfig*.json", ":(top,glob)extras/*/tsconfig*.json",
-  ":(top,glob)packages/web/webapp/tsconfig*.json", ":(top,glob)**/.gitattributes",
-]);
+  ".nvmrc", "vitest.config.mjs", "packages/app/package.json",
+].map(literalPath));
+// Not currently tracked: a future root attributes file can alter the checkout
+// representation of any proof input, including the shipped launcher bytes.
+const proofPaths = [...trackedLauncherProofPaths, literalPath(".gitattributes")];
 
 const prActions = new Set(["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft"]);
 const isCommitId = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value) && !/^0+$/u.test(value);
@@ -52,19 +45,14 @@ export function macosLauncherRequired({ eventName, event, sha, cwd }) {
   try {
     if (!isCommitId(sha) || git("rev-parse", "HEAD") !== sha || git("rev-parse", "--is-shallow-repository") !== "false") return true;
     if (eventName === "pull_request") {
-      const base = event?.pull_request?.base?.sha;
       const head = event?.pull_request?.head?.sha;
-      if (!prActions.has(event?.action) || !isCommitId(base) || !isCommitId(head)
-        || git("show", "-s", "--format=%P", sha) !== `${base} ${head}`) return true;
-      // A force-pushed PR can leave its old head unreachable in this checkout.
-      if (event.action === "synchronize") {
-        if (!isCommitId(event.before) || event.after !== head) return true;
-        git("merge-base", "--is-ancestor", event.before, head);
-      }
-      const mergeBase = git("merge-base", "--all", base, head);
-      if (!isCommitId(mergeBase)) return true;
-      assertUnchanged(mergeBase, head);
-      // Also check the exact synthetic merge tree exercised by the macOS job.
+      if (!prActions.has(event?.action) || !isCommitId(head)) return true;
+      // GitHub checks out a synthetic merge. Its recorded first parent is the
+      // tested base, even if the webhook's base SHA is stale or the PR rebased.
+      const parents = git("show", "-s", "--format=%P", sha).split(" ");
+      const [base, mergedHead] = parents;
+      if (parents.length !== 2 || !isCommitId(base) || mergedHead !== head || base === head
+        || parents.some((parent) => git("cat-file", "-t", parent) !== "commit")) return true;
       assertUnchanged(base, sha);
     } else if (eventName === "push") {
       const before = event?.before;
