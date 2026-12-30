@@ -1348,8 +1348,8 @@ Both routes accept `low`, `medium`, `high`, and `xhigh` and use Pi's
 Pi supplies native OpenCode Go routes for `opencode-go:glm-5.4`,
 `opencode-go:kimi-k3.2-flash`, `opencode-go:minimax-m4` (Anthropic Messages),
 `opencode-go:subq-savant-1.4` and `opencode-go:subq-savant-1.5` (Responses).
-MiniMax M4 tops out at `high` effort. Both Savant routes are paid and use
-implicit caching only. Neither `opencode-go` nor `opencode` resolves the
+MiniMax M4 tops out at `high` effort. Both Savant routes are paid, use
+implicit caching only and do not offer zero data retention. Neither `opencode-go` nor `opencode` resolves the
 retired `subq-savant-1.4-free` ID. Select a replacement explicitly.
 For limits and efforts, see the [backend guide](../../docs/runtime/backends.md).
 

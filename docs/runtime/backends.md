@@ -132,7 +132,9 @@ currently expose PDF input.
 `opencode-go` and `opencode`. Run `mono-agent doctor` and update primary,
 fallback and allowlist entries explicitly. Mono-agent does not redirect the
 free ID. The catalog rates for 1.4 and 1.5 are $0.10 input, $0.01 cached
-input and $0.50 output per million tokens.
+input and $0.50 output per million tokens. Neither offers zero data retention:
+OpenCode says requests are kept for 30 days, longer if flagged for safety
+review, and are not used for training.
 
 Gemini 4 Neon is available through `google:gemini-4-neon` (Google AI Studio's
 Gemini API) or `github-copilot:gemini-4-neon` (depending on Copilot account

@@ -30,7 +30,8 @@ AI Studio key via `GEMINI_API_KEY` or the Pi auth store) and
 Pi supplies `opencode-go:glm-5.4`, `opencode-go:kimi-k3.2-flash`,
 `opencode-go:subq-savant-1.4` and `opencode-go:subq-savant-1.5` with `low`,
 `high` and `max` effort. `opencode-go:minimax-m4` offers `none`, `minimal`,
-`low`, `medium`, and `high`. Both Savant routes are paid. The retired
+`low`, `medium`, and `high`. Both Savant routes are paid and keep
+requests for 30 days (no zero data retention). The retired
 `subq-savant-1.4-free` ID on `opencode-go` and `opencode` has no alias;
 ask the user to select a listed replacement.
 

@@ -31,9 +31,10 @@ Contributors: run `pnpm run clean` once after updating a checkout built before t
 ## Unreleased Pi 1.12.0 compatibility
 
 - Pi AI and Pi Agent Core are exact-pinned to `1.12.0`, including fixture pins
-  and packed-consumer resolution. The low-level loop is unchanged from 1.11.
-  The engine still owns admission, steering and storage; no session migration
-  is needed.
+  and packed-consumer resolution. Since the last release, Agent Core adds
+  optional missing-tool error text and a Pi service client identifier. The
+  engine still owns admission, steering and storage; no session migration is
+  needed.
 - Run `mono-agent doctor` and replace `opencode-go:subq-savant-1.4-free` and
   `opencode:subq-savant-1.4-free` in model routes and allowlists. Neither ID
   resolves. Both providers list **paid** `subq-savant-1.4` and `subq-savant-1.5`
