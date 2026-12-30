@@ -129,7 +129,8 @@ export function HostUpdatesScreen({ layout, onClose, embedded = false }: { reado
             ? confirmation.resume.revision !== resume?.revision
             : confirmation?.target.checkedAt !== target?.checkedAt || confirmation?.target.commit !== target?.commit)}
           close={() => setConfirmation(undefined)} apply={(input) => { void apply.apply(input); }} />
-        <p className="host-update-note">On the host, use the enrolled install to run <code>mono-agent update status</code> for details or <code>mono-agent update</code> to apply.</p>
+        <p className="host-update-note">On the host, use the enrolled install to run <code>mono-agent update status</code> for details{update?.state === "ready" && update.status.inventory === "systemd"
+          ? "." : <> or <code>mono-agent update</code> to apply.</>}</p>
   </>;
   if (embedded) return <div className="host-update-pane">{content}</div>;
   return <div className="settings-screen host-updates" data-modal-surface="settings" data-section="updates">
@@ -164,7 +165,7 @@ function unavailableText(update: Exclude<HostUpdateDisplay, { readonly state: "r
       case "controller_unverified":
         return <>This console could not verify which install controls it. Run {restart} on the host once, then reopen this view.</>;
       case "not_managed":
-        return <>Updates are reported by the managed console on macOS. Run {status} on the host instead.</>;
+        return <>Updates are reported by a console running as a managed background service (launchd on macOS, a systemd user service on Linux). Run {status} on the host instead.</>;
       default:
         break;
     }

@@ -425,6 +425,27 @@ describe("runWebCommand", () => {
     expect(startServer.mock.calls[0]?.[0]).toMatchObject({ hostUpdate: adapter });
   });
 
+  it("gives the host update view to the systemd-managed Linux console only", async () => {
+    const home = await testHome();
+    const registryDir = join(home, "registry");
+    await mkdir(registryDir, { mode: 0o700 });
+    const run = async (cgroup: string) => {
+      const createHostUpdate = vi.fn((_input: { managed: boolean }) => undefined);
+      expect(await runWebCommand(
+        { positionals: ["run"], host: "127.0.0.1", env: { MONO_AGENT_GLOBAL_TRACE_REGISTRY_DIR: registryDir } },
+        {
+          platform: "linux", homeDir: home, prepareState, createHostUpdate, readLinuxSelfCgroup: async () => cgroup,
+          startServer: async () => ({ url: "http://127.0.0.1:5050/", host: "127.0.0.1", port: 5050, stop: vi.fn(async () => undefined) }),
+          waitForShutdown: async () => undefined, discoverNetworkAddresses: () => [], stdout: { write: () => undefined },
+        },
+      )).toBe(0);
+      return createHostUpdate.mock.calls[0]?.[0].managed;
+    };
+    expect(await run("0::/user.slice/user-1000.slice/user@1000.service/app.slice/mono-agent-web.service")).toBe(true);
+    // A foreground console (even with matching arguments) is not the unit's process.
+    expect(await run("0::/user.slice/user-1000.slice/session-3.scope")).toBe(false);
+  });
+
   it("hands the stable Chrome folder's host to the managed macOS console only", async () => {
     const home = await testHome();
     const registryDir = join(home, "registry");

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import process from "node:process";
 
 import { resolveGlobalTraceRegistryDir } from "../../composition/app-config.js";
@@ -30,6 +30,7 @@ import { defaultPackageRoot, detectInstall, effectiveInstall, installSummary, is
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, createLaunchctlPrinter } from "./inventory.js";
 import type { LaunchctlPrinter, UpdateInventoryDeps, WebRecordBinding } from "./inventory.js";
+import { createSystemctlReader, SYSTEMD_APPLY_UNSUPPORTED_MESSAGE, SYSTEMD_APPLY_UNSUPPORTED_REMEDY } from "./inventory-systemd.js";
 import { MANAGED_CLONE_COMMAND, managedCloneBinding, managedClonePaths } from "./managed-clone.js";
 import { readTrustedTraceSources } from "./trace-evidence.js";
 import { createHttpsMetadataFetcher } from "./metadata.js";
@@ -133,8 +134,24 @@ export async function defaultHostUpdateEnvironment(signal?: AbortSignal): Promis
     metadata: createHttpsMetadataFetcher(undefined, undefined, signal),
     launchctl: createLaunchctlPrinter(undefined, signal),
     now: () => new Date(),
-    inventory: defaultInventorySources(homeDir, process.env, uid),
+    inventory: {
+      ...defaultInventorySources(homeDir, process.env, uid),
+      ...(process.platform === "linux" ? defaultSystemdInventorySources(process.env, uid, signal) : {}),
+    },
     ...(signal === undefined ? {} : { signal }),
+  };
+}
+
+/** Linux: the show/list-only systemctl reader and the XDG config root the lifecycle publishes units under. */
+export function defaultSystemdInventorySources(
+  env: Readonly<Record<string, string | undefined>>,
+  uid: number,
+  signal?: AbortSignal,
+): Pick<NonNullable<HostUpdateEnvironment["inventory"]>, "systemctl" | "systemdConfigDir"> {
+  const configDir = env.XDG_CONFIG_HOME;
+  return {
+    systemctl: createSystemctlReader(env, uid, signal),
+    ...(configDir !== undefined && isAbsolute(configDir) ? { systemdConfigDir: configDir } : {}),
   };
 }
 
@@ -266,6 +283,14 @@ export const READINESS_PENDING_MESSAGE = "The host is checking what would block 
 export const MOVE_LOCATION_OCCUPIED_MESSAGE = "The managed clone's checkout location on the host is occupied, so a move cannot start. "
   + "Inspect it on the host and move it aside (mono-agent update status there names it), then check again.";
 
+/** Apply is unavailable on this supervisor: systemd hosts get their own honest reason and the manual steps. */
+function applyUnsupported(inventory: HostUpdateStatus["inventory"]): UpdateApplyAvailability {
+  if (inventory === "systemd") {
+    return { available: false, reasons: [{ code: "apply_unsupported", message: SYSTEMD_APPLY_UNSUPPORTED_MESSAGE, remedy: SYSTEMD_APPLY_UNSUPPORTED_REMEDY }] };
+  }
+  return { available: false, reasons: [{ code: "apply_unsupported", message: "Applying from the console requires a managed macOS install." }] };
+}
+
 function applyAvailability(
   status: Omit<HostUpdateStatus, "apply">,
   now: Date,
@@ -287,7 +312,7 @@ function applyAvailability(
         + "a definition write was interrupted while the move had it stopped. Run mono-agent update status on the host for the steps."), mode: "resume" };
     }
     if (!pendingMove.allowConsoleApply) return { ...unavailable("console_apply_disabled", "Console-triggered updates are turned off in the host's update policy."), mode: "resume" };
-    if (status.inventory !== "launchd") return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
+    if (status.inventory !== "launchd") return applyUnsupported(status.inventory);
     return { available: true, reasons: [], mode: "resume", resumeTarget: pendingMove.target };
   }
   // These make Apply inapplicable as a whole; nothing else is worth listing.
@@ -296,9 +321,7 @@ function applyAvailability(
   if (npm && status.channel === "stable") {
     return unavailable("npm_stable_check_only", "Use npm to install stable updates for this installation.");
   }
-  if (status.inventory !== "launchd" || (!isSourceCheckoutKind(status.install.sourceKind) && !npm)) {
-    return unavailable("apply_unsupported", "Applying from the console requires a managed macOS install.");
-  }
+  if (status.inventory !== "launchd" || (!isSourceCheckoutKind(status.install.sourceKind) && !npm)) return applyUnsupported(status.inventory);
   // Every independent reason, not just the first.
   const reasons: UpdateApplyReason[] = [];
   // Its fixed text already says what to do.

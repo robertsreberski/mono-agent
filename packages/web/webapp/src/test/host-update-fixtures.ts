@@ -34,6 +34,15 @@ export const availableNightly: HostUpdateStatus = {
   apply: { available: false, reasons: [{ code: "console_apply_disabled", message: "Console-triggered updates are turned off in the host policy." }] },
 };
 
+export const systemdAvailable: HostUpdateStatus = {
+  ...availableNightly, inventory: "systemd", allowConsoleApply: true,
+  apply: { available: false, reasons: [{
+    code: "apply_unsupported",
+    message: "Applying updates is not supported on Linux systemd hosts yet: these services run straight from this install's build output.",
+    remedy: "Update on the host instead: pull and build a source checkout (git pull, pnpm install, pnpm run build) or update an npm install with npm, then run mono-agent restart in each agent's folder and mono-agent web restart.",
+  }] },
+};
+
 export const upToDate: HostUpdateStatus = {
   ...availableNightly, relation: "equal", availability: { state: "up-to-date" }, changes: { kind: "none" },
   target: { channel: "nightly", ref: "main", commit: A },

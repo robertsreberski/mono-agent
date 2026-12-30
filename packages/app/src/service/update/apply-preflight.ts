@@ -27,6 +27,7 @@ import type { HostUpdateEnvironment } from "./host-update.js";
 import { detectInstall, effectiveInstall, isSourceCheckoutKind, readBuildAttestation } from "./install.js";
 import type { DetectedInstall } from "./install.js";
 import { collectUpdateInventory, StrictInventoryRefusal } from "./inventory.js";
+import { SYSTEMD_APPLY_UNSUPPORTED_MESSAGE } from "./inventory-systemd.js";
 import { managedCloneWorktreeRefusal } from "./managed-clone.js";
 import { ensurePrivateUpdatesDirectory, readUpdatePolicy, updatePaths, UpdateLockBusyError, withUpdateLock } from "./policy.js";
 import type { UpdatePaths, UpdatePolicy } from "./policy.js";
@@ -52,6 +53,7 @@ export const APPLY_RELEASE_REF = `${UPDATE_PRIVATE_REF_PREFIX}apply/release`;
 
 export type ApplyRefusalCode =
   | "unsupported-platform"
+  | "systemd-apply-unsupported"
   | "no-gui-domain"
   | "not-a-source-checkout"
   | "policy-not-enrolled"
@@ -314,6 +316,10 @@ export async function collectApplyHostChecks(
 ): Promise<ApplyHostChecks> {
   const { env } = input;
   const refusals: ApplyRefusal[] = [];
+  if (env.platform === "linux") {
+    // Honest refusal: the systemd units run the checkout's own build output, and the updater cannot yet restart and prove them.
+    return { kind: "early", refusals: [refusal("systemd-apply-unsupported", SYSTEMD_APPLY_UNSUPPORTED_MESSAGE)] };
+  }
   if (env.platform !== "darwin") {
     return { kind: "early", refusals: [refusal("unsupported-platform", "Applying updates is supported only for macOS launchd installs.")] };
   }

@@ -48,7 +48,10 @@ const bool = (value: unknown, fallback: boolean): boolean => typeof value === "b
 
 /** A typed readiness blocker from the host's admission checks (a next step or named services), not a plain status note. */
 export const isReadinessBlocker = (reason: DisplayApplyReason): boolean =>
-  reason.remedy !== undefined || reason.services !== undefined || reason.unlistedServices !== undefined;
+  // Like the CLI, treat platform support as a fact about Apply as a whole; the
+  // remedy tells the operator how to update manually, not how to unblock Apply.
+  reason.code !== "apply_unsupported"
+  && (reason.remedy !== undefined || reason.services !== undefined || reason.unlistedServices !== undefined);
 
 /** What blocks Apply on the host: its readiness blockers, and a leftover at the managed clone's location. */
 export const readinessBlockers = (status: Pick<DisplayUpdateStatus, "apply">): readonly DisplayApplyReason[] =>
@@ -203,7 +206,7 @@ function status(value: unknown): DisplayUpdateStatus | undefined {
         unknown: isCount(restart.unknown) ? restart.unknown : 0,
       },
     },
-    inventory: pick(["launchd", "unsupported"], value.inventory, "unsupported"),
+    inventory: pick(["launchd", "systemd", "unsupported"], value.inventory, "unsupported"),
     services: services as HostUpdateService[],
     lastCheckedAt: nullableString(value.lastCheckedAt),
     lastAttemptAt: nullableString(value.lastAttemptAt),

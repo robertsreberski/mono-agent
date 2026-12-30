@@ -73,6 +73,11 @@ function quote(value: string, exec = false): string {
   return `"${exec ? escaped.replaceAll("$", () => "$$") : escaped}"`;
 }
 
+/** The exact `ExecStart=` value {@link renderSystemdUnit} writes for a worker argv. */
+export function renderSystemdExecStart(argv: readonly string[]): string {
+  return argv.map((arg) => quote(arg, true)).join(" ");
+}
+
 export function renderSystemdUnit(definition: SystemdDefinition): string {
   if (!isAbsolute(definition.cwd) || !isAbsolute(definition.argv[0] ?? "")) {
     throw new Error("Service working directory and executable must be absolute.");
@@ -84,7 +89,7 @@ export function renderSystemdUnit(definition: SystemdDefinition): string {
     MARKER + Buffer.from(JSON.stringify(definition)).toString("base64"),
     "[Unit]", "Description=Mono-agent (dev, unmanaged runtime)", "StartLimitIntervalSec=60", "StartLimitBurst=5", "",
     "[Service]", "Type=exec", `WorkingDirectory=${definition.cwd.replaceAll("%", "%%")}`,
-    `ExecStart=${definition.argv.map((arg) => quote(arg, true)).join(" ")}`,
+    `ExecStart=${renderSystemdExecStart(definition.argv)}`,
     ...Object.entries(definition.environment).sort(([a], [b]) => a.localeCompare(b)).map(([name, value]) => {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) throw new Error("Invalid service environment name.");
       return `Environment=${quote(`${name}=${value}`)}`;
@@ -149,7 +154,7 @@ async function ownedFile(path: string): Promise<string | undefined> {
   }
 }
 
-interface OwnedSystemdUnit {
+export interface OwnedSystemdUnit {
   readonly definition: SystemdDefinition;
   readonly contents: string;
 }
@@ -169,18 +174,41 @@ function parseSystemdDefinition(value: unknown): SystemdDefinition | undefined {
   };
 }
 
+function decodeOwnedSystemdUnit(contents: string): SystemdDefinition | undefined {
+  try {
+    const first = contents.split("\n", 1)[0]!;
+    if (!first.startsWith(MARKER)) return undefined;
+    return parseSystemdDefinition(JSON.parse(Buffer.from(first.slice(MARKER.length), "base64").toString("utf8")));
+  } catch {
+    return undefined;
+  }
+}
+
 async function readOwnedSystemdUnit(identity: string, deps: SystemdDeps): Promise<OwnedSystemdUnit | undefined> {
   const contents = await ownedFile(systemdUnitPath(identity, deps));
   if (contents === undefined) return undefined;
-  try {
-    const first = contents.split("\n", 1)[0]!;
-    if (!first.startsWith(MARKER)) throw new Error("missing ownership marker");
-    const definition = parseSystemdDefinition(JSON.parse(Buffer.from(first.slice(MARKER.length), "base64").toString("utf8")));
-    if (definition?.identity !== identity) throw new Error("invalid unit identity");
-    return { definition, contents };
-  } catch {
+  const definition = decodeOwnedSystemdUnit(contents);
+  if (definition?.identity !== identity) {
     throw new Error(`Refusing to replace or remove an unrecognized service file: ${systemdUnitPath(identity, deps)}.`);
   }
+  return { definition, contents };
+}
+
+/**
+ * Read-only: one unit file by path, with the same file-safety checks as the
+ * lifecycle. `undefined` when absent; `unrecognized` when it is unsafe or
+ * carries no valid ownership marker. Never matched by name alone.
+ */
+export async function readSystemdUnitFile(path: string): Promise<OwnedSystemdUnit | "unrecognized" | undefined> {
+  let contents: string | undefined;
+  try {
+    contents = await ownedFile(path);
+  } catch {
+    return "unrecognized";
+  }
+  if (contents === undefined) return undefined;
+  const definition = decodeOwnedSystemdUnit(contents);
+  return definition === undefined ? "unrecognized" : { definition, contents };
 }
 
 export async function readSystemdDefinition(identity: string, deps: SystemdDeps = {}): Promise<SystemdDefinition | undefined> {

@@ -236,7 +236,8 @@ export interface UpdateServiceDetail {
 }
 
 export interface UpdateInventory {
-  readonly platform: "launchd" | "unsupported";
+  /** `systemd`: Linux systemd user services (roster and status; Apply is refused). */
+  readonly platform: "launchd" | "systemd" | "unsupported";
   readonly services: readonly UpdateServiceEntry[];
   readonly details: readonly UpdateServiceDetail[];
 }

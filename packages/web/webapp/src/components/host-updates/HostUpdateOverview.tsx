@@ -67,7 +67,7 @@ export function HostUpdateOverview({ status, checking, feedback, canConfirm, app
     {progress}
     {!canConfirm && (policyUsable || mode === "resume") && <ApplyReasons status={status} />}
     {npmStable && <p className="host-update-note">Stable updates of an npm installation come from npm: run <code>npm install -g @mono-agent/app@latest</code> on the host.
-      To move this host to the managed clone on nightly, run <code>mono-agent update status --channel nightly</code> with the enrolled install on the host.</p>}
+      {status.inventory !== "systemd" && <> To move this host to the managed clone on nightly, run <code>mono-agent update status --channel nightly</code> with the enrolled install on the host.</>}</p>}
     {mode === "first-move" && canConfirm && <p className="host-update-note">Nightly runs from a managed clone of the trusted source. Moving creates and builds it before anything stops
       (about 4 GB, 10–30 minutes), then restarts every running agent on it, busy ones included, and the console last.</p>}
     {(mode === "first-move" || mode === "update") && status.apply.unverified !== undefined && <Unverified items={status.apply.unverified} move={mode === "first-move"} />}
@@ -240,7 +240,7 @@ function Agents({ services, inventory, retries, canConfirm, applyEnabled, onConf
       <h2 id="host-update-agents-title" className="settings-section-title">Agents</h2>
       {inventory !== "unsupported" && owned.length > 0 && <span className="host-update-section-meta">{plural(stats.total, "agent")} on this install</span>}
     </div>
-    {inventory === "unsupported" ? <p className="host-update-detail">The service roster is available on macOS launchd only.</p>
+    {inventory === "unsupported" ? <p className="host-update-detail">The service roster is available for launchd (macOS) and systemd user services (Linux) only.</p>
       : services.length === 0 ? <p className="host-update-detail">No agents are installed.</p>
         : <>
           {owned.length > 0 && <ul className="host-update-services">
@@ -341,13 +341,17 @@ function InstallDetails({ status }: { readonly status: DisplayUpdateStatus }) {
 
 /**
  * Why Apply is unavailable: every reason the host reports, each with the
- * services it names and the next step. An older host's single reason (no
- * remedy or services) keeps its plain note. All host text renders as text.
+ * services it names and the next step. A single status note stays plain,
+ * including any manual steps it gives. All host text renders as text.
  */
 function ApplyReasons({ status }: { readonly status: DisplayUpdateStatus }) {
   const reasons = status.apply.reasons;
-  if (reasons.length === 0) return null;
-  if (reasons.length === 1 && !isReadinessBlocker(reasons[0]!)) return <p className="host-update-note">{reasons[0]!.message}</p>;
+  const first = reasons[0];
+  if (first === undefined) return null;
+  if (reasons.length === 1 && !isReadinessBlocker(first)) return <>
+    <p className="host-update-note">{first.message}</p>
+    {first.remedy !== undefined && <p className="host-update-note">{first.remedy}</p>}
+  </>;
   const move = status.apply.mode === "first-move";
   return <section className="host-update-section host-update-blockers" aria-labelledby="host-update-blockers-title">
     <h2 id="host-update-blockers-title" className="settings-section-title">{move ? "Before the move can start" : "Before updating"}</h2>

@@ -444,6 +444,13 @@ a refresh, the policy already names this checkout in an older format: choose
 the channel from this checkout on the host. Repair or remove an invalid policy
 on the host before retrying. The console never chooses a channel, path or upstream.
 
+On Linux, a console running as the `mono-agent-web.service` systemd user
+unit shows the same status, check and service roster (agents and the console
+from their systemd units), but **Update all** and **Update** are not offered:
+the host explains that applying is not supported on systemd hosts yet and
+names the manual steps. See
+[Linux background services](./linux-services.md#updates).
+
 On an eligible managed macOS source checkout, use **Update all** or **Update**
 next to an owned agent or the web console in the service list. Confirm the
 shown target and restart scope. The same background updater as

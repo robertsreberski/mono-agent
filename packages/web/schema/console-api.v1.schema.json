@@ -17375,8 +17375,10 @@
           "type": "string",
           "enum": [
             "launchd",
+            "systemd",
             "unsupported"
-          ]
+          ],
+          "description": "`systemd`: Linux systemd user services (roster and status; Apply is refused there)."
         },
         "services": {
           "type": "array",

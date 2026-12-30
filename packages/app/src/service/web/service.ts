@@ -134,11 +134,12 @@ export async function runWebForeground(options: RunWebCommandOptions, deps: RunW
       ? await readForegroundAppearanceSeed(paths, deps).catch(() => undefined)
       : undefined;
     const build = await processBuildIdentity();
-    // Only the managed macOS console reports host updates; foreground and
-    // standalone consoles answer `unsupported`. Construction does no I/O: the
-    // listener binds first and `start()` below does the update work.
+    // Only a managed console (launchd on macOS, the systemd user unit on
+    // Linux) reports host updates; foreground and standalone consoles answer
+    // `unsupported`. Construction does no I/O: the listener binds first and
+    // `start()` below does the update work.
     hostUpdate = (deps.createHostUpdate ?? defaultCreateHostUpdate)({
-      managed: options.env[MANAGED_WEB_WORKER_ENV] === "1" && (deps.platform ?? process.platform) === "darwin",
+      managed: managed && (platform === "darwin" || platform === "linux"),
       // Under the fixture the adapter decides once it knows the install (see console-adapter).
       fixture: activeFixtureAccountScope() !== undefined,
       homeDir: deps.homeDir,
