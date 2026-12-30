@@ -3,8 +3,8 @@ import { isAbsolute, resolve } from "node:path";
 
 export const MANAGED_SRT_PACKAGE = "@anthropic-ai/sandbox-runtime";
 export const MANAGED_SRT_VERSION = "0.0.64";
-export const MANAGED_SRT_LOCK_SHA256 = "2afca4e80a1110eca9473f04a48240ef646e251fcf4bb9dbd228d7c20230c186";
-export const MANAGED_SRT_TREE_SHA256 = "8dd7983d664c195474d12b431113487ff750a6721af91c6e97cd968692a6a25d";
+export const MANAGED_SRT_LOCK_SHA256 = "e1963c69046ef2bc833b85ecad6749c3af68c08eeca2d9232b76ea23f3705ab5";
+export const MANAGED_SRT_TREE_SHA256 = "a61ed4a4a41759af2d1901e7981508b9aae0bc2704b08ad24cdd8613aaaa11f1";
 export const MANAGED_SRT_MARKER = ".mono-agent-srt.json";
 
 export interface ManagedSrtMarker<TreeSha256 extends string = typeof MANAGED_SRT_TREE_SHA256> {

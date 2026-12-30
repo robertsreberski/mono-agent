@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix the vulnerable `node-forge` dependency in the managed sandbox runtime by
+  updating its pinned version to 1.5.0.
+
 - Remove `opencode-go:subq-savant-1.4-free` and `opencode:subq-savant-1.4-free`
   from the bundled catalog. Run `mono-agent doctor` and replace retired routes
   explicitly. Pi 1.12.0 lists **paid** `subq-savant-1.4` and `subq-savant-1.5`
