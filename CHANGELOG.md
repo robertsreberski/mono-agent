@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix the vulnerable `node-forge` dependency in the managed sandbox runtime by
+  updating its pinned version to 1.5.0.
+
 - Add `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` to
   guided setup, the web picker and runtime through Pi 1.11.0. Both offer
   1M context and `low`, `medium`, `high`, `xhigh` or `max` effort. GitHub
@@ -34,6 +37,9 @@
   history is kept, and no telemetry flag is passed or required.
   **Upgrade the console and agent together:** an older console rejects usage
   snapshots that contain Antigravity.
+- Fix typing right after choosing **Commands** from the web composer's
+  **Add files and tools** menu going to the closing menu instead of the
+  command filter. Enter could insert a second slash.
 - Let Antigravity CLI helpers handle larger edits and longer output streams.
   If a safety limit stops a task, the error now names the resource and limit.
   Check for partial changes before retrying.

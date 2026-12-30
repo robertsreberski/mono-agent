@@ -22,12 +22,34 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # Supersede stale PR runs, but do not let an unrelated push cancel a
+  # pending or running main proof for a different commit.
+  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  macos-launcher-inputs:
+    name: Check macOS launcher inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.inputs.outputs.required }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Decide whether to run the macOS launcher proof
+        id: inputs
+        run: node scripts/macos-launcher-required.mjs
+
   macos-launcher:
     name: Rebuild macOS worker launcher
+    needs: macos-launcher-inputs
+    if: needs.macos-launcher-inputs.outputs.required != 'false'
     # GitHub-hosted arm64 Xcode 27 image (actions/runner-images #15397).
     runs-on: xcode-27
     timeout-minutes: 25
@@ -412,6 +434,7 @@ jobs:
     needs:
       - verify
       - checks-and-packaging
+      - macos-launcher-inputs
       - macos-launcher
       - website
       - marketing
@@ -427,6 +450,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           CHECKS_AND_PACKAGING_RESULT: ${{ needs.checks-and-packaging.result }}
+          MACOS_LAUNCHER_INPUTS_RESULT: ${{ needs.macos-launcher-inputs.result }}
+          MACOS_LAUNCHER_REQUIRED: ${{ needs.macos-launcher-inputs.outputs.required }}
           MACOS_LAUNCHER_RESULT: ${{ needs.macos-launcher.result }}
           WEBSITE_RESULT: ${{ needs.website.result }}
           MARKETING_RESULT: ${{ needs.marketing.result }}
@@ -435,12 +460,22 @@ jobs:
           RELEASE_DRY_RUN_RESULT: ${{ needs.release-dry-run.result }}
         run: |
           set -euo pipefail
+          macos_status="$MACOS_LAUNCHER_RESULT"
+          macos_green=false
+          case "$MACOS_LAUNCHER_INPUTS_RESULT:$MACOS_LAUNCHER_REQUIRED:$MACOS_LAUNCHER_RESULT" in
+            success:true:success) macos_green=true ;;
+            success:false:skipped)
+              macos_green=true
+              macos_status="skipped (proof not needed; no launcher inputs changed)"
+              ;;
+          esac
           {
             echo "## Required CI verdict"
             echo
             echo "- Package tests: $VERIFY_RESULT"
             echo "- Checks and packaging: $CHECKS_AND_PACKAGING_RESULT"
-            echo "- macOS launcher: $MACOS_LAUNCHER_RESULT"
+            echo "- macOS launcher input check: $MACOS_LAUNCHER_INPUTS_RESULT"
+            echo "- macOS launcher: $macos_status"
             echo "- Website: $WEBSITE_RESULT"
             echo "- Marketing: $MARKETING_RESULT"
             echo "- Webapp browser: $WEBAPP_BROWSER_RESULT"
@@ -448,12 +483,12 @@ jobs:
             echo "- Release dry run: $RELEASE_DRY_RUN_RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$MACOS_LAUNCHER_RESULT" != "success" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" || "$EXTENSION_BROWSER_RESULT" != "success" ]]; then
+          if [[ "$VERIFY_RESULT" != "success" || "$CHECKS_AND_PACKAGING_RESULT" != "success" || "$macos_green" != "true" || "$WEBSITE_RESULT" != "success" || "$MARKETING_RESULT" != "success" || "$WEBAPP_BROWSER_RESULT" != "success" || "$EXTENSION_BROWSER_RESULT" != "success" ]]; then
             echo "CI VERDICT: FAILED"
             exit 1
           fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$RELEASE_DRY_RUN_RESULT" != "success" ]]; then
-            echo "CI VERDICT: FAILED"
-            exit 1
-          fi
+          case "$EVENT_NAME:$RELEASE_DRY_RUN_RESULT" in
+            pull_request:success|push:skipped) ;;
+            *) echo "CI VERDICT: FAILED"; exit 1 ;;
+          esac
           echo "CI VERDICT: GREEN"

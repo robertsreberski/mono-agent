@@ -613,6 +613,33 @@ it("filters from a tools slash inserted at the caret without replacing the draft
   expect(composerValue(input)).toBe("North bed");
 });
 
+// Typing can arrive before the closing menu's next frame. The editor must own
+// focus, after the slash, by the end of the click itself, not when the menu
+// unmounts and returns focus.
+it("focuses the editor after the tools slash within the Commands click", async () => {
+  const { input, fill, store } = mount();
+  await fill("North bed");
+  composerEditor(input).setSelection({ start: 5, end: 5 });
+  if (touch) await commands.tapComposerTool("trigger");
+  else await userEvent.click(screen.getByRole("button", { name: "Add files and tools" }));
+  const item = await screen.findByRole("menuitem", { name: "Commands" });
+  const settled: { focused: Element | null; caret: unknown }[] = [];
+  // Window bubble listeners run after React's root listener for the same click.
+  const record = () => settled.push({ focused: document.activeElement, caret: composerEditor(input).getSelection() });
+  window.addEventListener("click", record);
+  try {
+    if (touch) await commands.tapComposerTool("commands");
+    else await userEvent.click(item);
+  } finally {
+    window.removeEventListener("click", record);
+  }
+  expect(settled).toEqual([{ focused: input, caret: expect.objectContaining({ start: 6, end: 6 }) }]);
+  await screen.findByRole("listbox", { name: "Commands" });
+  await userEvent.keyboard("effort hi{Enter}");
+  expect(store.setEffort).toHaveBeenCalledWith("high");
+  expect(composerValue(input)).toBe("North bed");
+});
+
 it("opens commands from a slash typed mid-sentence and removes only its token", async () => {
   vi.mocked(api.compactThread).mockResolvedValue({ status: "succeeded", operationId: "summary", trigger: "manual" });
   const { input, fill, store } = mount();
