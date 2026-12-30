@@ -8,6 +8,9 @@
   failure. Hide header values and sensitive search results. Fetch final
   activity even when the wake waits or fails. Keep this display detail out
   of parent reports and wakes.
+- Fix the vulnerable `node-forge` dependency in the managed sandbox runtime by
+  updating its pinned version to 1.5.0.
+
 - Add `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` to
   guided setup, the web picker and runtime through Pi 1.11.0. Both offer
   1M context and `low`, `medium`, `high`, `xhigh` or `max` effort. GitHub
