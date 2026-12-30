@@ -7,8 +7,8 @@ and serves the assistant-ui PWA from one always-on process.
 The Subagents editor requires `X-Mono-Agent-Settings-Subagents: 2` and a
 positive Delegation response. Model listings are process- and connection-bound,
 not approvals. Subagent transcript and job steps share native tool labels;
-successful CLI calls may attach short, redacted excerpts to the original call
-at completion. See [the operator guide](../../docs/observability/web-console.md#subagents).
+native and CLI children can show live thoughts and short, redacted excerpts
+on successful calls. See [the operator guide](../../docs/observability/web-console.md#subagents).
 
 ## Category
 
@@ -167,22 +167,23 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   may drop it on rewrite.
 - Render a subagent the same way whichever harness ran it. Transcript and
   background job cards use one step card (`components/subagent-step.tsx`):
-  Read, Grep, Edit, Bash, WebFetch and neutral Activity steps, an Edit's
-  change as plain `- before` / `+ after` diff lines (a native Edit's old and
-  new text, or a transcript call's canonical `diffExcerpt`, each line read by
-  its own mark; an output is never read as a diff), and shared text
-  previews only when present. One plain-text formatter serves every
-  harness: a step's primary argument (path, pattern, command or URL) as
-  text with other arguments as `key: value` lines, and string outputs and
-  the report as written; an expanded command reads exactly as given. A
-  payload the server cut short keeps its notice and Load full output. The same profile, model and effort badge (the
-  model's resolved name with its effort scale, from the transcript's
-  catalog or verified Antigravity metadata), tool count and cost appear on
-  every card, with no provider named. Job steps render from the shared
-  step fields only, input only, with no harness branch. A route
+  ordered thought snapshots interleaved with tools, without counting thoughts
+  as calls. Show the input, result and explicit `- before` / `+ after` Edit
+  excerpt separately as plain text. Never infer a diff from output. Missing
+  or withheld detail is not an empty result. The same profile, model, effort,
+  tool count and cost apply to both cards. A route
   that was only requested is marked as not a confirmed run. A measured zero
   cost is shown, a known part of an unknown total reads as a minimum
   (`$0.04+`), an unknown total says so, and no amount shows no figure.
+- Retain received subagent activity in the owning console message only.
+  Foreground groups keep the latest 64 thoughts within 128 KiB of thought
+  text. For background jobs a lifecycle change triggers an authenticated,
+  source-bound read of the latest 50 rows and up to 32 thoughts, within
+  128 KiB encoded. Older detail can expire before the tool row. A separate
+  adjacent SQLite marker keeps the bare job readable to older consoles;
+  they can discard the marker on rewrite. Unreceived activity can be lost
+  after agent restart or cache eviction. There is no full-body lookup for
+  scrubbed excerpts. See [subagent activity](../../docs/observability/web-console.md#subagents).
 - Keep an opt-in, console-wide estimate of active console time per local day,
   agent, project and conversation in owner-private state, readable offline by
   `mono-agent web time`; see [console time tracking](#console-time-tracking-opt-in).

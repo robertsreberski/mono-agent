@@ -363,6 +363,9 @@ cron as degraded with reads and actions unavailable.
   process-job projections through an independent owner bearer. An app-hosted
   list keeps every queued, starting, and running projection plus a
   deterministic newest-terminal prefix within the 16 MiB response ceiling.
+  Only the single-job GET with `?subagentActivity=1` requests optional
+  scrubbed activity on web-origin `Agent` and `AgentManage` jobs. The same
+  owner bearer is required; absent detail or an older host yields a base job.
 - `POST {basePath}/v1/jobs/:jobId/cancel` - cancel an owned process job and
   return its resulting projection. This route uses the same independent bearer.
 

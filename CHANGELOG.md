@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show live thoughts and scrubbed tool inputs, outputs and edit excerpts on
+  native and Antigravity subagent cards in the web console, including
+  background jobs. Keep this display detail out of parent reports and wakes.
 - Add `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` to
   guided setup, the web picker and runtime through Pi 1.11.0. Both offer
   1M context and `low`, `medium`, `high`, `xhigh` or `max` effort. GitHub

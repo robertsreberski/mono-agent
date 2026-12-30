@@ -157,6 +157,10 @@ Turn a folder's `mono-agent.config.json` into a running agent host:
   is omitted, Bash/Exec and PeerAgent keep their 30-minute ceiling, while
   detached native Agent/AgentManage jobs use their bounded turn budget plus
   settlement. An explicit ceiling still caps all jobs.
+- Scrub display copies of native and Antigravity child activity before sending
+  them to the owning web console. A 32-job in-memory cache keeps at most
+  128 KiB of activity per web job. These optional copies are separate from
+  the durable job ledger, final report, recovery evidence and wake prompt.
 - Retain each settled detached Agent/AgentManage final result as a private
   tool-output artifact. Completion stdout JSON exposes its absolute path through
   `resultReference` and `artifacts`; the parent wake leads with that reference

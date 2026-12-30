@@ -582,6 +582,7 @@ SubagentRoute
 SubagentSelection
 SubagentStep
 SubagentStepName
+SubagentThought
 USAGE_HISTORY_RETENTION_DAYS
 UsageHistoryRange
 agentAttachmentKindFromMimeType
@@ -597,6 +598,7 @@ assertAgentContinuationOriginContext
 assertMatchingReplyAttachment
 assertSafeBind
 bearerTokensEqual
+boundSubagentActivity
 canonicalizeAgentAttachmentMimeType
 classifyNotifySuppression
 close
@@ -640,6 +642,7 @@ isProviderUsageId
 isSafePrototypeInstance
 isSilentTurnAlreadyVisible
 isSubagentRoleTurn
+isSubagentThought
 isWildcardHost
 layerJsonOntoEnv
 listen
@@ -791,6 +794,7 @@ SubagentRoleTurn
 SubagentRoute
 SubagentStep
 SubagentStepName
+SubagentThought
 antigravityChoiceEfforts
 antigravityDisplayModel
 antigravityModelVariant
@@ -799,6 +803,7 @@ externalAccess
 groupAntigravityModels
 isDelegationTool
 isSubagentRoleTurn
+isSubagentThought
 operatorDelegationArguments
 operatorDelegationText
 operatorDelegationValue
@@ -843,12 +848,17 @@ not execution proof or a routing grant. `operatorDelegationArguments`,
 never rewrite the parent model's tool inputs or receipt with these functions.
 
 `SubagentStep` is the bounded job card DTO. Join by `id` and use the latest
-`toolName`, `status`, optional `executionMs`, `argsSummary` (256 UTF-8 bytes)
-and `workdir` when present. Job steps show input only. Readers still accept
-`resultPreview` (512 bytes) on older web cards. Chat uses `toolCallId`,
-`args` and `result` for transcript calls. `SUBAGENT_STEP_NAMES` supplies
-Read, Grep, Edit, Bash, WebFetch and neutral Activity. Other and legacy labels
-remain readable. Diff excerpts are plain text, never executable patches.
+`toolName`, `status` and optional `executionMs`. Only opt-in web activity can
+extend the v1 view with `thoughts` and longer successful-step fields:
+`argsSummary` (1,024 UTF-8 bytes), `workdir` (256), `resultPreview` (2,000)
+and `diffExcerpt` (1,024; Edit only). Chat uses `toolCallId`, `args`, `result`
+and `diffExcerpt`. Excerpts are plain text, never executable patches.
+`SUBAGENT_STEP_NAMES` supplies common labels; other and legacy labels remain
+readable. `SubagentThought` is a cumulative replacement by `id`, ordered by
+`afterTools` (absolute start count) and then array position. `revision`
+increases within a segment. `thoughtsTruncated` signals earlier omissions.
+Use `parseProcessJobProjection(value, { subagentActivity: true })` only on
+negotiated reads; the ordinary parser remains strict for lifecycle delivery.
 The enclosing chat `attribution` or job `route` carries requested model and
 effort separately from executed evidence. `costUsd: null` can carry a
 `knownCostUsd` minimum; absent usage is not a measured zero.
