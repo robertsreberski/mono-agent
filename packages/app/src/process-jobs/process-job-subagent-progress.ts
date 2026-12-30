@@ -1,10 +1,11 @@
+import { operatorThought } from "@mono-agent/turn/host";
 import { SUBAGENT_STEP_NAMES } from "@mono-agent/contracts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
 import { operatorDelegationText, isProcessJobSubagentRoute, normalizeProcessJobSubagentUsage, type ProcessJobSubagentProgress } from "@mono-agent/contracts";
 import type { InstanceUsage } from "../subagents/types.js";
-import { redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
+import { redactPreviewTokens, redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
 
 export type SubagentProgressEvent = import("@mono-agent/turn/host/types").RuntimeSubagentProgressEvent;
@@ -47,6 +48,7 @@ function renderPreviewLiterals(
   secrets: readonly string[],
   homePattern: RegExp | undefined,
   truncated: boolean,
+  display = false,
 ): string {
   const homeRanges: PreviewRange[] = homePattern === undefined
     ? []
@@ -62,6 +64,9 @@ function renderPreviewLiterals(
       const maximumPrefix = Math.min(secret.length - 1, scan.length);
       for (let length = maximumPrefix; length > 0; length -= 1) {
         if (!scan.endsWith(secret.slice(0, length))) continue;
+        // An incidental short suffix *inside* a word is not a partial
+        // credential (for example the final s in notes vs a shell path).
+        if (display && length < 4 && /\w/u.test(scan[scan.length - length - 1] ?? "")) continue;
         literalRanges.push({ start: scan.length - length, end: scan.length });
         break;
       }
@@ -92,18 +97,54 @@ function renderPreviewLiterals(
   return rendered + scan.slice(cursor);
 }
 
-function finalizePreviewRedaction(value: string, secrets: readonly string[]): string {
+function finalizePreviewRedaction(value: string, secrets: readonly string[], display = false): string {
   let current = value;
   // Rendering or a recognizer marker can assemble a known literal or credential
   // shape across a removed span. Iterate the real scrubbers to stability, then
   // fail closed rather than retain a pathological rewrite cycle.
   for (let pass = 0; pass < 8; pass += 1) {
-    const recognized = redactProcessOutputLine(current, secrets);
+    const recognized = redactProcessOutputLine(current, secrets, false, display);
     const literalsScrubbed = renderPreviewLiterals(recognized, secrets, undefined, false);
     if (literalsScrubbed === current) return current;
     current = literalsScrubbed;
   }
   return "[redacted]";
+}
+
+/** The operator-only view preserves code layout. Scrub whole admitted
+ * blocks, including the unfinished suffix of a stream or a bounded scan. */
+export function scrubDisplayText(value: string, secrets: readonly string[], truncated: boolean, home = homedir()): string {
+  const root = home.replace(/\/$/u, "");
+  const pattern = root ? new RegExp(`${escapeRegExp(root)}(?=/|$|\\s|["'])`, "gu") : undefined;
+  const text = renderPreviewLiterals(value, secrets, pattern, truncated, true)
+    .replace(/\r\n?|[\u2028\u2029]/gu, "\n")
+    .replace(/[\p{Cf}\p{Cs}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, "");
+  return finalizePreviewRedaction(redactPreviewCredentials(text), secrets, true);
+}
+
+// Also apply explicit credential recognizers before the stricter, legacy
+// ledger scrub. Generic process output has a separate, unchanged policy.
+function redactPreviewCredentials(text: string): string {
+  return redactPreviewTokens(text)
+    // Match one shell word, including adjacent quoted spans. Header names
+    // are extensible: the flag marks the value, not a list of known names.
+    // Other tools use -H too (grep, kill, docker), so the word must itself
+    // read as `Name: value`, wherever its quotes fall.
+    .replace(/((?:^|[\s;&|])(?:-[A-Za-z]{0,8}H(?:=|\s*)|--header(?:=|\s+)))((?:[^\s'"\\;&|]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$))+)/gu,
+      (match, flag: string, word: string) => {
+        if (!/^\$?[\w.-]+\s*:(?!\/\/)/u.test(word.replace(/["'\\]/gu, ""))) return match;
+        const name = /^\$?(["']?)([\w.-]+):/u.exec(word);
+        if (!name) return `${flag}[REDACTED]`;
+        return `${flag}${name[0]} [REDACTED]${name[1]}`;
+      })
+    .replace(/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/gu, "[REDACTED]")
+    .replace(/(["'])((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*?\1|\b((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*/giu,
+      (_match, quote, header, plain) => quote ? `${quote}${header}: [REDACTED]${quote}` : `${plain}: [REDACTED]`)
+    .replace(/([?&#][\w.-]+=)[^&#\s"']+/gu, (pair, key) =>
+      /key|token|password|secret|signature|credential|auth|sig|session/iu.test(key) ? `${key}[REDACTED]` : pair)
+    // A cut quoted flag must not degrade to the ordinary one-word rule.
+    .replace(/((?:^|\s)(?:--(?:password|passwd|pass|token|secret|api[-_]?key|auth)|-p)(?:=|\s+))(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$))/giu, "$1[REDACTED]")
+    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@/giu, "$1[REDACTED]@");
 }
 
 /**
@@ -128,7 +169,7 @@ export function redactSubagentArgumentPreview(
   // by a surviving home are then hidden by `~` (with exact-home literals always
   // suppressed so an overlap does not unnecessarily erase the whole root).
   const relativized = renderPreviewLiterals(scan, secrets, homePattern, truncated);
-  const recognized = redactProcessOutputLine(redactProcessOutput(relativized, []), [])
+  const recognized = redactProcessOutputLine(redactProcessOutput(redactPreviewCredentials(relativized), []), [])
     // `redactProcessOutput` intentionally bounds URL schemes; previews retain
     // the older unbounded userinfo backstop because route-like arguments can use
     // custom schemes of arbitrary length.
@@ -230,7 +271,11 @@ export class SubagentJobProgress {
   report(event: SubagentProgressEvent): boolean {
     if (this.sealed) return false;
     const previous = this.value;
-    if (event.type === "started") {
+    if (event.type === "thought") {
+      const thought = operatorThought(event);
+      if (!thought || thought.id !== event.id || thought.afterTools !== previous.toolCalls) return false;
+      // Revision only. The optional web copy never enters a job snapshot.
+    } else if (event.type === "started") {
       this.value = { ...previous, profile: this.safe(event.profile, 128),
         ...(event.label ? { label: this.safe(event.label, 256) } : {}),
         ...(event.runner === "antigravity-cli" ? { runner: "antigravity-cli" as const } : {}) };

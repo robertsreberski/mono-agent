@@ -255,7 +255,7 @@ export function operatorFetch(options: {
       const interactionId = decodeURIComponent(url.slice(url.lastIndexOf("/") + 1));
       return Response.json({ ask: options.exactAsks?.[interactionId] ?? null });
     }
-    const jobMatch = /\/v1\/jobs\/([^/?]+)$/u.exec(url);
+    const jobMatch = /\/v1\/jobs\/([^/?]+)(?:\?subagentActivity=1)?$/u.exec(url);
     if (jobMatch?.[1] !== undefined) {
       const jobId = decodeURIComponent(jobMatch[1]);
       options.onJobRequest?.(jobId, new Headers(init?.headers).get("authorization"));

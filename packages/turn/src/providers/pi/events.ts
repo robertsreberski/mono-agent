@@ -77,6 +77,6 @@ export function eventToolArgs(toolName: any, args: any, { cwd, toolLimits }: {
 
 export function emitCaptured(events: any, onEvent: any, event: any): void {
   if (!event) return;
-  events.push(event);
+  if (event.type !== "subagent_activity" || event.phase !== "message") events.push(event);
   onEvent?.(event);
 }

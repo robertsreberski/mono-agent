@@ -6,6 +6,7 @@ import {
   ACTIVITY_GROUP_BY,
   ActivityGroup,
   Reasoning,
+  ThoughtRow,
 } from "./Reasoning";
 
 afterEach(() => {
@@ -33,6 +34,34 @@ describe("Reasoning", () => {
     rerender(thought("complete"));
     expect(container.querySelector("details.activity-row.is-thinking"))
       .not.toHaveAttribute("open");
+  });
+
+  it("keeps a live thought the reader closed and reopened by hand open after it settles", () => {
+    const thought = (type: string) => <Reasoning type="reasoning" text="Comparing the two schedules." status={{ type } as never} />;
+    const { container, rerender } = render(thought("running"));
+    const summary = container.querySelector("details.activity-row.is-thinking > summary")!;
+    fireEvent.click(summary);
+    expect(container.querySelector("details.activity-row.is-thinking")).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    rerender(thought("complete"));
+    expect(container.querySelector("details.activity-row.is-thinking")).toHaveAttribute("open");
+  });
+
+  it("names a thought that is only a code block by its first readable line, never with an empty row", () => {
+    const { container } = render(<ThoughtRow text={"```ts\n\nconst frost = roundToDay(raw);\n```"} running={false} />);
+    const summary = container.querySelector("details.activity-row.is-thinking > summary")!;
+    expect(summary.querySelector(".activity-row-summary")!.textContent).toBe("const frost = roundToDay(raw);");
+    expect(summary.textContent!.trim()).not.toBe("");
+  });
+
+  it("keeps code punctuation in a code-only thought's title", () => {
+    const { container } = render(<ThoughtRow text={"```ts\nif (a > b) return foo_bar * 2;\n```"} running={false} />);
+    expect(container.querySelector(".activity-row-summary")!.textContent).toBe("if (a > b) return foo_bar * 2;");
+  });
+
+  it("does not re-render an unchanged thought when its card updates", () => {
+    // Memoized on its primitive props: a long retained window re-renders only the thought that changed.
+    expect((ThoughtRow as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
   });
 
   it("reads a thought's preview as prose, not as raw markdown", () => {

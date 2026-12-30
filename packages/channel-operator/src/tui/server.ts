@@ -766,12 +766,13 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
       sendJsonError(res, 400, new TuiAdapterError("invalid_request", "A bounded jobId is required."));
       return;
     }
-    void options.processJobs.get(jobId)
+    const activity = req.query.subagentActivity === "1";
+    void (activity ? options.processJobs.get(jobId, { subagentActivity: true }) : options.processJobs.get(jobId))
       .then((job) => {
         if (job === undefined) {
           res.status(404).json({ error: { code: "process_job_not_found", message: "Process job was not found." } });
         } else {
-          sendBoundedJob(res, job);
+          sendBoundedJob(res, job, activity);
         }
       })
       .catch(next);
@@ -3296,8 +3297,8 @@ function isActiveProcessJobProjection(projection: ProcessJobProjection): boolean
     || projection.state === "running";
 }
 
-function sendBoundedJob(res: Response, job: unknown): void {
-  const body = JSON.stringify(parseProcessJobProjection(job));
+function sendBoundedJob(res: Response, job: unknown, subagentActivity = false): void {
+  const body = JSON.stringify(parseProcessJobProjection(job, { subagentActivity }));
   if (Buffer.byteLength(body, "utf8") > MAX_PROCESS_JOBS_RESPONSE_BYTES) {
     sendJsonError(
       res,

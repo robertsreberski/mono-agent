@@ -1,5 +1,5 @@
 import { SUBAGENT_CAPABILITIES } from "@mono-agent/contracts";
-import { operatorToolPreview } from "@mono-agent/turn/host";
+import { operatorThought, operatorToolPreview } from "@mono-agent/turn/host";
 import { publishManagedJob } from "./managed-publication.js";
 import { deliverProcessJobWake, MAX_WAKE_ATTEMPTS, type WakeAttempt, type WakeDecision } from "./wake-delivery.js";
 import { ProcessJobServiceError } from "./errors.js";
@@ -30,7 +30,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   AGENT_LIVE_INPUT_MAX_MESSAGES,
-  isSubagentRoleTurn, operatorSubagentJob, type SubagentRoleTurn,
+  boundSubagentActivity, parseProcessJobProjection, type ProcessJobSubagentProgress, isSubagentRoleTurn, operatorSubagentJob, type SubagentRoleTurn,
   processJobPublicError,
   type AgentLiveInputOffer,
   type AgentLiveInputSettlement,
@@ -103,6 +103,7 @@ interface ActiveProcessJob extends PendingProcessJob {
   groupExitConfirmed?: boolean;
   progress?: SubagentJobProgress;
   progressTimer?: ReturnType<typeof setTimeout>;
+  thoughtOnly?: boolean;
 }
 
 interface ProcessJobMutationSnapshot {
@@ -181,7 +182,7 @@ export interface ProcessJobsServiceHandle {
   /** Retire a previously delivered peer question without replaying a terminal wake. */
   settlePeerQuestion?(jobId: string, questionId: string, state: "answered" | "expired" | "interrupted"): Promise<void>;
   list(): Promise<readonly ProcessJobProjection[]>;
-  get(jobId: string): Promise<ProcessJobProjection | undefined>;
+  get(jobId: string, options?: { subagentActivity?: boolean }): Promise<ProcessJobProjection | undefined>;
   cancel(jobId: string): Promise<ProcessJobProjection>;
   /** Synchronous admitted work/wake flights; an AskParent-awaiting child alone is idle. */
   activeExecutionCount(): number;
@@ -441,46 +442,67 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     }
     const visible = boundedNewestRecords(records.filter((record) => !record.rejectedAdmission));
     await this.loadRoleTurns(visible);
-    return visible.map((record) => structuredClone(this.withToolPreviews(this.withRoleTurn(record, this.projectWithOutput(record)))));
+    return visible.map((record) => structuredClone(this.withRoleTurn(record, this.projectWithOutput(record))));
   }
 
-  async get(jobId: string): Promise<ProcessJobProjection | undefined> {
+  async get(jobId: string, options?: { subagentActivity?: boolean }): Promise<ProcessJobProjection | undefined> {
     let record: DurableProcessJobRecord | undefined;
     try { record = await this.storeGet(jobId, "get"); }
     catch { record = this.recordSnapshot.get(jobId); }
     if (!record || record.rejectedAdmission) return undefined;
     await this.loadRoleTurns([record]);
-    return structuredClone(this.withToolPreviews(this.withRoleTurn(record, this.projectWithOutput(record))));
+    const job = this.withRoleTurn(record, this.projectWithOutput(record));
+    const entry = options?.subagentActivity && this.webTools.get(jobId);
+    if (!entry || job.kind !== "internal" || !job.subagentProgress || job.origin.channel !== "web"
+      || (job.tool !== "Agent" && job.tool !== "AgentManage") || entry.owner !== JSON.stringify(job.origin)) return structuredClone(job);
+    const envelope = Buffer.byteLength(JSON.stringify({ ...job, subagentProgress: null }));
+    // Never splice cached rows onto another revision after recovery.
+    if (entry.revision !== job.subagentProgress.revision) return structuredClone(job);
+    const subagentProgress = boundSubagentActivity({ ...job.subagentProgress, ...entry.activity }, envelope);
+    try {
+      return structuredClone(parseProcessJobProjection({ ...job, subagentProgress }, { subagentActivity: true }));
+    } catch { return structuredClone(job); } // Optional evidence cannot break lifecycle reads.
   }
 
   // Never write these into a job, its artifacts, or a wake projection. This
   // small cache is for the owning web card and same-process reconciliation.
-  private readonly webTools = new Map<string, { conversationId: string; runId: string; inputs: Map<string, string> }>();
+  private readonly webTools = new Map<string, { owner: string; revision: number;
+    activity: Pick<ProcessJobSubagentProgress, "recent" | "thoughts" | "thoughtsTruncated"> }>();
 
-  private rememberToolPreview(jobId: string, event: SubagentProgressEvent): void {
-    if (event.type !== "tool_completed" || event.failed) return;
-    const input = operatorToolPreview(event)?.argsSummary;
-    const origin = this.recordSnapshot.get(jobId)?.origin;
-    if (!input || origin?.channel !== "web") return;
-    let entry = this.webTools.get(jobId);
-    if (!entry) {
-      if (this.webTools.size >= 32) this.webTools.delete(this.webTools.keys().next().value!);
-      entry = { conversationId: origin.conversationId, runId: origin.runId, inputs: new Map() };
-      this.webTools.set(jobId, entry);
+  private rememberActivity(jobId: string, progress: ProcessJobSubagentProgress, event?: SubagentProgressEvent): void {
+    const record = this.recordSnapshot.get(jobId);
+    if (record?.origin.channel !== "web") return;
+    const owner = JSON.stringify(projectProcessJob(record).origin);
+    const entry = this.webTools.get(jobId);
+    const prior = entry?.owner === owner ? entry.activity : undefined;
+    const snapshot = event && operatorThought(event);
+    const preview = event && operatorToolPreview(event);
+    if (!prior && !snapshot && !preview) return;
+    const items = [...(prior?.thoughts ?? [])];
+    const last = items.at(-1);
+    if (snapshot && last?.id === snapshot.id) {
+      if (last.status === "complete" || last.revision >= snapshot.revision) return;
+      items.pop();
+    } else if (last?.status === "running" && (!event || snapshot || event.type === "tool_started")) {
+      items[items.length - 1] = { ...last, status: "complete" };
     }
-    if (entry.inputs.size >= 50) entry.inputs.delete(entry.inputs.keys().next().value!);
-    entry.inputs.set(event.id, input);
-  }
-
-  private withToolPreviews(job: ProcessJobProjection): ProcessJobProjection {
-    if (job.kind !== "internal" || job.origin.channel !== "web" || !job.subagentProgress || !SUBAGENT_CAPABILITIES[job.subagentProgress.runner ?? "native"].operatorPreviews) return job;
-    const entry = this.webTools.get(job.jobId);
-    if (!entry || entry.conversationId !== job.origin.conversationId || entry.runId !== job.origin.runId) return job;
-    const recent = job.subagentProgress.recent.map((call) => {
-      const argsSummary = entry.inputs.get(call.id);
-      return call.status === "complete" && argsSummary ? { ...call, argsSummary } : call;
+    if (snapshot && items.some((item) => item.id === snapshot.id)) return;
+    if (snapshot) items.push(snapshot);
+    const previous = new Map(prior?.recent.map((row) => [row.id, row]));
+    const rows = progress.recent.map((call) => {
+      const previousCall = previous.get(call.id);
+      const detail = preview && event && "id" in event && call.id === event.id ? preview : previousCall;
+      if (!detail) return call;
+      const { toolName = call.toolName, argsSummary, resultPreview, diffExcerpt, workdir } = detail;
+      return { ...call, toolName,
+        ...(argsSummary ? { argsSummary } : {}), ...(resultPreview ? { resultPreview } : {}),
+        ...(diffExcerpt ? { diffExcerpt } : {}), ...(workdir ? { workdir } : {}) };
     });
-    return { ...job, subagentProgress: { ...job.subagentProgress, recent } };
+    const { revision, recent, thoughts, thoughtsTruncated } = boundSubagentActivity({ ...progress, recent: rows, thoughts: items,
+      ...(prior?.thoughtsTruncated ? { thoughtsTruncated: true } : {}) }, Buffer.byteLength(JSON.stringify(owner)) + 128);
+    this.webTools.delete(jobId);
+    if (this.webTools.size >= 32) this.webTools.delete(this.webTools.keys().next().value!);
+    this.webTools.set(jobId, { owner, revision, activity: { recent, thoughts: thoughts!, ...(thoughtsTruncated ? { thoughtsTruncated } : {}) } });
   }
 
   // Projection cache only. Never write these fields into a v1 job or infer
@@ -1864,10 +1886,22 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   /** Coalesce only child telemetry; ordinary command lifecycle scheduling stays unchanged. */
   private reportSubagentProgress(jobId: string, event: SubagentProgressEvent): void {
     const active = this.active.get(jobId);
+    const thoughtOnly = event.type === "thought";
+    if (thoughtOnly && this.recordSnapshot.get(jobId)?.origin.channel !== "web") return;
     if (!active?.progress?.report(event)) return;
-    this.rememberToolPreview(jobId, event);
-    if (active.progressTimer !== undefined) return;
+    this.rememberActivity(jobId, active.progress.snapshot(), event);
+    if (active.progressTimer !== undefined) {
+      if (thoughtOnly || !active.thoughtOnly) return;
+      clearTimeout(active.progressTimer); // A tool transition must not wait a full second.
+    }
+    active.thoughtOnly = thoughtOnly;
     active.progressTimer = setTimeout(() => {
+      if (thoughtOnly) {
+        delete active.progressTimer;
+        // Both the notification and owner GET use the live progress overlay.
+        if (this.active.get(jobId) === active) this.scheduleSurfaceUpdate(jobId);
+        return;
+      }
       void this.withLock(async () => {
         if (this.active.get(jobId) !== active || !this.storageOperational) return;
         delete active.progressTimer;
@@ -1881,7 +1915,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       }).catch(() => {
         this.options.logger?.warn?.("Subagent progress could not be persisted.", { jobId });
       });
-    }, 250);
+    }, thoughtOnly ? 1000 : 250);
     active.progressTimer.unref?.();
   }
 
@@ -1899,6 +1933,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       // never label that cumulative total as this job's cost or token count.
       const turnUsage = this.recordSnapshot.get(jobId)?.subagentOwnership?.usage;
       const finalProgress = active.progress?.finish(result.answer, turnUsage);
+      if (finalProgress) this.rememberActivity(jobId, finalProgress);
       const finalTail = active.outputTail.finalize();
       let cleanupError: unknown;
       if (result.groupExitConfirmed === false) {
@@ -2884,7 +2919,6 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   private async updateSurface(projection: ProcessJobProjection, retirementOnly = false): Promise<void> {
     if (this.options.surfaceUpdate === undefined) return;
     try {
-      projection = this.withToolPreviews(projection);
       await (retirementOnly
         ? this.options.surfaceUpdate(projection, { retirementOnly: true })
         : this.options.surfaceUpdate(projection));

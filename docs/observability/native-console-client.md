@@ -46,6 +46,19 @@ errors, runtime limits, revision checks and capability availability. Timestamps
 are ISO strings; IDs are strings, not necessarily UUIDs. Native decoders should
 ignore unknown object fields so additive v1 responses remain consumable.
 
+Subagent activity is additive in v1 message snapshots and `set` delta ops.
+A transcript `subagent` or a job's `subagentProgress` may contain `thoughts`
+and `thoughtsTruncated`. Each thought has `id`, absolute tool-start count
+`afterTools`, increasing `revision`, cumulative `text`, and `status` (`running`
+or `complete`). Keep array order at equal anchors; for job cards subtract
+`toolCalls - recent.length` from the anchor. Steps may have input while
+running, `resultPreview` on success or failure and a separate `diffExcerpt`
+on successful edits. Treat a job window with `thoughts` (even `[]`) as
+authoritative. On base updates retain matching input and labels, but never
+carry output across a status change. Ignore absent detail on older messages.
+There is no new part type, SSE event or delta opcode. Clients that ignore
+unknown fields can keep rendering their existing tool and job views.
+
 ## Base URL and network boundary
 
 Store a console base URL such as `https://console.example.ts.net` (or

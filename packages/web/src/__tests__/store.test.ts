@@ -1,6 +1,7 @@
+import { formatInboxPreview, formatNotification } from "../notification-format.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, writeFile } from "node:fs/promises";
+import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   MAX_AGENT_REPLY_PARTS,
-  manualCompactionReasons,
+  manualCompactionReasons, parseProcessJobProjection,
   type AgentReplyPart,
   type AgentStreamWireFrame,
   type ProcessJobProjection,
@@ -3472,6 +3473,77 @@ describe("WebStore", () => {
     } finally { reopened.close(); }
   });
 
+  it("replaces thought snapshots on their card, rolls the window and seals on interruption", async () => {
+    const root = await temporaryRoot(); cleanup.push(root);
+    const stateDir = join(root, "state");
+    const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const turn = store.beginTurn({ threadId: thread.id, text: "Check", attachmentIds: [] });
+    const subagent = { id: "child", name: "reviewer", callIndex: 1 };
+    const snapshot = (id: string, text: string, revision = 1, status = "complete", afterTools = 0): AgentStreamWireFrame => ({
+      kind: "event", event: { type: "runtime_telemetry", kind: "subagent_thought", data: { subagentId: "child",
+        thought: { id, text, revision, afterTools, status } } },
+    });
+    store.applyStreamFrames(turn.turnId, [{ kind: "event", event: { type: "tool_call_started", id: "agent:child", name: "reviewer",
+      metadata: { synthetic: true, subagent, subagentLifecycle: true } } },
+      ...Array.from({ length: 70 }, (_, id) => snapshot(String(id), "old " + id)),
+      snapshot("latest", "live", 2, "running"), snapshot("latest", "late"), snapshot("latest", "sealed", 3),
+      snapshot("latest", "reopened", 4, "running"), snapshot("wrong", "bad-anchor", 1, "running", 2),
+      snapshot("too-big", "🌊".repeat(2001)), snapshot("tail", "still working", 1, "running")]);
+    const live = store.getMessage(turn.assistantMessageId)!.parts;
+    expect(live).toHaveLength(1);
+    const group = live[0]!;
+    if (group.type !== "subagent") throw new Error("Expected a subagent card");
+    expect(group.calls).toHaveLength(0);
+    expect(group.thoughts).toHaveLength(64);
+    expect(group.thoughtsTruncated).toBe(true);
+    const push = { kind: "response.ready", parts: [...live, { type: "text", text: "Final report" }] } as const;
+    expect(formatNotification(push)?.body).toContain("Final report");
+    expect(JSON.stringify([formatInboxPreview(push), formatNotification(push)])).not.toContain("still working");
+    expect(group.thoughts?.slice(-2)).toMatchObject([{ text: "sealed" }, { text: "still working", status: "running" }]);
+    store.interruptTurn(turn.turnId); store.close();
+    const reopened = await WebStore.open({ stateDir });
+    try {
+      const text = JSON.stringify(reopened.getMessage(turn.assistantMessageId)?.parts);
+      expect(text).toContain("still working");
+      expect(text).not.toMatch(/subagent_thought|bad-anchor|reopened|🌊|still working","revision":1,"afterTools":0,"status":"running/u);
+    } finally { reopened.close(); }
+  });
+
+  it("reopens opt-in activity outside the strict v1 job and ignores a malformed adjacent marker", async () => {
+    const root = await temporaryRoot(); cleanup.push(root);
+    const stateDir = join(root, "state");
+    const store = await WebStore.open({ stateDir }); store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }), kind: "internal", tool: "Agent", instanceId: "reader", childStillBusy: false } as const;
+    const input = { sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey };
+    const row = { id: "row", toolName: "Edit", status: "complete" } as const;
+    const progress = { revision: 4, profile: "helper", toolCalls: 1, failedCalls: 0, recent: [row] };
+    const rich = { ...progress, roleTurn: { alias: "first", fresh: true, source: "native" as const },
+      thoughts: [{ id: "thinking", revision: 2, afterTools: 1, text: "Checking the map", status: "running" as const }],
+      recent: [{ ...row, resultPreview: "Visible", argsSummary: "map.txt", diffExcerpt: "- old\n+ new" }] };
+    const { messageId } = store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: rich } });
+    store.upsertProcessJobCard({ ...input, processJob: { ...job, subagentProgress: { ...progress, revision: 5 } } });
+    store.close();
+    const reopened = await WebStore.open({ stateDir });
+    const db = new DatabaseSync(reopened.paths.database);
+    try {
+      expect(reopened.listUnsettledProcessJobCards("agent-one", 1)[0]?.job).toMatchObject({ subagentProgress: { ...rich, revision: 5 } });
+      const raw = JSON.parse(String(db.prepare("SELECT parts_json FROM messages WHERE id = ?").get(messageId)!.parts_json));
+      expect(parseProcessJobProjection(raw[0].job)).toEqual(raw[0].job);
+      expect(JSON.stringify(raw[0])).not.toMatch(/Visible|map.txt|Checking/u);
+      expect(raw[2].kind).toBe("subagent-web-activity");
+      const terminal = fakeProcessJob({ state: "succeeded", conversationId: job.origin.conversationId });
+      reopened.upsertProcessJobCard({ ...input, processJob: { ...job, state: terminal.state, timestamps: terminal.timestamps, subagentProgress: progress } });
+      expect(reopened.getMessage(messageId)?.parts).toMatchObject([{ job: { subagentProgress: { revision: 5, recent: rich.recent,
+        thoughts: [{ text: "Checking the map", status: "complete" }] } } }]);
+      raw[2].steps[0].status = "failed";
+      db.prepare("UPDATE messages SET parts_json = ? WHERE id = ?").run(JSON.stringify(raw), messageId);
+      expect(reopened.getMessage(messageId)?.parts).toMatchObject([{ job: { subagentProgress: { recent: [row] } } }]);
+      expect(JSON.stringify(reopened.getMessage(messageId)?.parts)).not.toContain("Visible");
+    } finally { db.close(); reopened.close(); }
+  });
+
   it("keeps completed operator previews on a matching web card across wake refresh and reload, outside its strict job", async () => {
     const base = await temporaryRoot(); cleanup.push(base);
     const stateDir = join(base, "state");
@@ -4435,7 +4507,7 @@ describe("WebStore subagent parts", () => {
       { kind: "event", event: { ...tool, id: "edit", diffExcerpt } },
       { kind: "event", event: { ...tool, id: "prose", content } },
       { kind: "event", event: { ...tool, id: "failed", diffExcerpt, isError: true } },
-      { kind: "event", event: { ...tool, id: "oversize", diffExcerpt: "🌄".repeat(129) } },
+      { kind: "event", event: { ...tool, id: "oversize", diffExcerpt: "🌄".repeat(257) } },
     ]);
     const calls = parts.find((part) => part.type === "subagent")!.calls;
     expect(calls[0]).toMatchObject({ toolName: "Edit", diffExcerpt });
@@ -8733,4 +8805,96 @@ describe("ReadConversation scoped prose", () => {
       expect(JSON.stringify(read({ conversationId: thread.id, limit: 8 }))).not.toContain("OVERSIZE_SENTINEL");
     } finally { raw.close(); store.close(); }
   });
+});
+
+it("merges stripped steps by id and status but treats an activity window as authoritative", async () => {
+  const root = await temporaryRoot(); cleanup.push(root);
+  const store = await WebStore.open({ stateDir: join(root, "state") });
+  try {
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }), kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: true } as const;
+    const write = (subagentProgress: import("@mono-agent/contracts").ProcessJobSubagentProgress) => {
+      const { messageId } = store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey,
+        processJob: { ...job, subagentProgress } });
+      const part = store.getMessage(messageId)?.parts[0];
+      if (part?.type !== "process-job" || part.job.kind !== "internal") throw new Error("Missing card");
+      return part.job.subagentProgress;
+    };
+    const step = JSON.parse(await readFile(new URL("./fixtures/subagent-step-merge.json", import.meta.url), "utf8"));
+    const base = { profile: "helper", toolCalls: 3, failedCalls: 1, recent: [
+      { id: "one", toolName: "Read", status: "failed" }, { id: step.base.id, toolName: "Activity", status: "running" },
+      { id: "three", toolName: "Edit", status: "complete" },
+    ] } as const;
+    const rich = [{ ...base.recent[0], argsSummary: "orbit.txt", resultPreview: "absent file" },
+      step.activity,
+      { ...base.recent[2], resultPreview: "updated", diffExcerpt: "+ orbit" }];
+    write({ ...base, revision: 1, recent: rich, thoughtsTruncated: true,
+      thoughts: [{ id: "t", text: "Observing", status: "running", revision: 1, afterTools: 3 }] });
+    expect(write({ ...base, revision: 2 })?.recent).toEqual(rich);
+    const next = { ...base, revision: 3, toolCalls: 4, failedCalls: 2, recent: [
+      { ...base.recent[0], status: "complete" }, step.base,
+      { ...base.recent[2], status: "failed" }, { id: "four", toolName: "Read", status: "running" },
+    ] } as const;
+    const retained = write(next);
+    expect(retained?.thoughts?.[0]?.status).toBe("complete");
+    expect(retained?.recent).toEqual([{ ...next.recent[0], argsSummary: "orbit.txt" },
+      step.expected, next.recent[2], next.recent[3]]);
+    expect(write({ ...next, revision: 4, thoughts: [] })).toEqual({ ...next, revision: 4, thoughts: [] });
+  } finally { store.close(); }
+});
+
+it.each([[5, 0], [13, 0], [13, 1]])("fills missing terminal usage at ledger revision %i and %i calls without rolling back live activity", async (revision, toolCalls) => {
+  const root = await temporaryRoot(); cleanup.push(root);
+  const store = await WebStore.open({ stateDir: join(root, "state") });
+  try {
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const write = (subagentProgress: import("@mono-agent/contracts").ProcessJobSubagentProgress, state: "running" | "interrupted") => {
+      const job = fakeProcessJob({ conversationId: `web:${thread.id}`, state });
+      const { messageId } = store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey,
+        processJob: { ...job, kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: state === "running", subagentProgress } });
+      const part = store.getMessage(messageId)?.parts[0];
+      if (part?.type !== "process-job" || part.job.kind !== "internal") throw new Error("Missing card");
+      return part.job.subagentProgress;
+    };
+    const recent = [{ id: "one", toolName: "Read", status: "complete" as const }];
+    const ledger = { profile: "helper", revision: 4, toolCalls, failedCalls: 0, recent: recent.slice(0, toolCalls) };
+    const live = { ...ledger, revision: 12, toolCalls: 1, recent,
+      thoughts: [{ id: "note", revision: 1, afterTools: 1, text: "Reviewing", status: "running" as const }] };
+    write({ ...live, costUsd: null }, "running");
+    expect(store.listUnsettledProcessJobCards("agent-one", 1)[0]?.job).toMatchObject({ subagentProgress: { ...live, costUsd: null } });
+    write({ ...live, revision: 13 }, "running");
+    write(ledger, "interrupted");
+    const facts = { usage: { input: 24, output: 16, cacheRead: 0, cacheWrite: 0 }, costUsd: null, knownCostUsd: 0.02 };
+    const expected = { ...live, revision: 13, thoughts: [{ ...live.thoughts[0], status: "complete" }], ...facts };
+    expect(write({ ...ledger, revision, ...facts }, "interrupted")).toEqual(expected);
+    expect(write({ ...ledger, revision, costUsd: 1 }, "interrupted")).toEqual(expected);
+  } finally { store.close(); }
+});
+
+it("settles a live card's unfinished step when an older ledger record ends the job", async () => {
+  const root = await temporaryRoot(); cleanup.push(root);
+  const store = await WebStore.open({ stateDir: join(root, "state") });
+  try {
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const write = (subagentProgress: import("@mono-agent/contracts").ProcessJobSubagentProgress, state: "running" | "interrupted") => {
+      const job = fakeProcessJob({ conversationId: `web:${thread.id}`, state });
+      const { messageId } = store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey,
+        processJob: { ...job, kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: state === "running", subagentProgress } });
+      const part = store.getMessage(messageId)?.parts[0];
+      if (part?.type !== "process-job" || part.job.kind !== "internal") throw new Error("Missing card");
+      return part.job.subagentProgress;
+    };
+    const base = { profile: "helper", toolCalls: 2, failedCalls: 0 };
+    const done = { id: "one", toolName: "Read", status: "complete" as const, argsSummary: "orbit.txt" };
+    const open = { id: "two", toolName: "Bash", status: "running" as const, argsSummary: "make orbit" };
+    write({ ...base, revision: 240, recent: [done, open],
+      thoughts: [{ id: "note", revision: 9, afterTools: 2, text: "Building", status: "running" }] }, "running");
+    const settled = write({ ...base, revision: 12, failedCalls: 1, answerHead: "Stopped early",
+      recent: [{ id: "one", toolName: "Read", status: "complete" }, { id: "two", toolName: "Bash", status: "failed" }] }, "interrupted");
+    expect(settled).toMatchObject({ revision: 240, failedCalls: 1, answerHead: "Stopped early",
+      recent: [done, { ...open, status: "failed" }], thoughts: [{ id: "note", status: "complete" }] });
+  } finally { store.close(); }
 });

@@ -1,4 +1,4 @@
-import { isDelegationTool, isSubagentRoleTurn, operatorDelegationText, type SubagentRoleTurn, type SubagentStep } from "./subagent-presentation.js";
+import { isSubagentThought, type SubagentThought, isDelegationTool, isSubagentRoleTurn, operatorDelegationText, type SubagentRoleTurn, type SubagentStep } from "./subagent-presentation.js";
 import { AGENT_LIVE_INPUT_MAX_MESSAGES } from "./request.js";
 
 /** Durable lifecycle states shared by process-job hosts and operator clients. */
@@ -164,6 +164,9 @@ export interface ProcessJobSubagentProgress {
     /** Reported reasoning tokens, already included in `output`; informational, never added to totals. */
     readonly reasoning?: number };
   readonly recent: readonly SubagentStep[];
+  /** Opt-in display only. Presence (including []) identifies an authoritative activity window. */
+  readonly thoughts?: readonly SubagentThought[];
+  readonly thoughtsTruncated?: true;
   readonly answerHead?: string;
   readonly answerTruncated?: boolean;
 }
@@ -201,10 +204,49 @@ export function normalizeProcessJobSubagentUsage(value: unknown): ProcessJobSuba
     ...(subset ? { reasoning: reasoning as number } : {}) };
 }
 
+const ACTIVITY_BYTES = 128 * 1024;
+
+/** Keep row identity and counts even when older detail no longer fits. Reserve
+ * space for the adjacent marker wrapper; GET can also budget its envelope. */
+export function boundSubagentActivity(progress: ProcessJobSubagentProgress, envelopeBytes = 0): ProcessJobSubagentProgress {
+  const recent = [...progress.recent];
+  const offset = progress.toolCalls - recent.length;
+  const thoughts = (progress.thoughts ?? []).filter((item) => item.afterTools >= offset).slice(-32);
+  let truncated = progress.thoughtsTruncated || thoughts.length !== (progress.thoughts?.length ?? 0);
+  let bytes = utf8Bytes(JSON.stringify({ ...progress, recent, thoughts, thoughtsTruncated: true })) + Math.max(2048, envelopeBytes);
+  let index = 0;
+  while (bytes > ACTIVITY_BYTES && (thoughts.length || index < recent.length)) {
+    if (thoughts.length && (index === recent.length || thoughts[0]!.afterTools <= offset + index)) {
+      bytes -= utf8Bytes(JSON.stringify(thoughts.shift()));
+      truncated = true;
+    } else {
+      const call = recent[index]!;
+      const { argsSummary, workdir, resultPreview, diffExcerpt, ...row } = call;
+      recent[index++] = row;
+      bytes -= utf8Bytes(JSON.stringify(call)) - utf8Bytes(JSON.stringify(row));
+    }
+  }
+  return { ...progress, recent, thoughts, ...(truncated ? { thoughtsTruncated: true } : {}) };
+}
+
+function validThoughtWindow(items: unknown, count: number, retained: number): boolean {
+  if (!Array.isArray(items) || items.length > 32) return false;
+  const ids = new Set<string>();
+  let anchor = count - retained;
+  return items.every((item, index) => {
+    if (!isSubagentThought(item) || ids.has(item.id) || item.afterTools < anchor || item.afterTools > count
+      || (item.status === "running" && (index !== items.length - 1 || item.afterTools !== count))) return false;
+    anchor = item.afterTools;
+    ids.add(item.id);
+    return true;
+  });
+}
+
 /** Shared strict validator for both durable records and operator projections. */
-export function isProcessJobSubagentProgress(value: unknown): value is ProcessJobSubagentProgress {
+export function isProcessJobSubagentProgress(value: unknown, activity = false): value is ProcessJobSubagentProgress {
   if (!isRecord(value)
     || !hasExactlyKeys(value, ["revision", "profile", "toolCalls", "failedCalls", "recent",
+      ...(activity ? ["thoughts", ...(Object.hasOwn(value, "thoughtsTruncated") ? ["thoughtsTruncated"] : [])] : []),
       ...["label", "roleTurn", "runner", "pricedAs", "route", "costUsd", "knownCostUsd", "usage", "answerHead", "answerTruncated"].filter((key) => Object.hasOwn(value, key))])
     || !nonNegativeInteger(value.revision) || !boundedNonEmptyString(value.profile, 128)
     || (value.label !== undefined && !boundedString(value.label, 256))
@@ -223,18 +265,23 @@ export function isProcessJobSubagentProgress(value: unknown): value is ProcessJo
     || (value.answerHead !== undefined && !boundedString(value.answerHead, 8_000))
     || (value.answerTruncated !== undefined && typeof value.answerTruncated !== "boolean")
     || !Array.isArray(value.recent) || value.recent.length > 50 || value.recent.length > value.toolCalls) return false;
+  if (activity && (!validThoughtWindow(value.thoughts, value.toolCalls, value.recent.length)
+    || (Object.hasOwn(value, "thoughtsTruncated") && value.thoughtsTruncated !== true)
+    || utf8Bytes(JSON.stringify(value)) > ACTIVITY_BYTES)) return false;
   const ids = new Set<string>();
   return value.recent.every((call: unknown) => {
     if (!isRecord(call)
       || !hasExactlyKeys(call, ["id", "toolName", "status",
-        ...["argsSummary", "resultPreview", "workdir", "executionMs"].filter((key) => Object.hasOwn(call, key))])
+        ...[...(activity ? ["diffExcerpt"] : []), "argsSummary", "resultPreview", "workdir", "executionMs"].filter((key) => Object.hasOwn(call, key))])
       || !boundedNonEmptyString(call.id, 256) || ids.has(call.id)
       || !boundedNonEmptyString(call.toolName, 128)
-      || (call.argsSummary !== undefined && !boundedString(call.argsSummary, 256))
-      || (Object.hasOwn(call, "resultPreview") && (value.runner !== "antigravity-cli" || call.status !== "complete"
-        || !boundedNonEmptyString(call.resultPreview, 512)))
+      || (call.argsSummary !== undefined && !boundedString(call.argsSummary, activity ? 1024 : 256))
+      || (Object.hasOwn(call, "resultPreview") && ((activity ? call.status === "running" : value.runner !== "antigravity-cli" || call.status !== "complete")
+        || !boundedNonEmptyString(call.resultPreview, activity ? 2000 : 512)))
+      || (Object.hasOwn(call, "diffExcerpt") && (call.toolName !== "Edit" || call.status !== "complete"
+        || !boundedNonEmptyString(call.diffExcerpt, 1024)))
       || (call.workdir !== undefined && !boundedString(call.workdir, 256))
-      || !["running", "complete", "failed"].includes(String(call.status))
+      || (call.status !== "running" && call.status !== "complete" && call.status !== "failed")
       || (call.executionMs !== undefined && !nonNegativeInteger(call.executionMs))) return false;
     ids.add(call.id);
     return true;
@@ -422,7 +469,7 @@ export interface ProcessJobOperator {
   /** Owner-only bearer used by local operator routes. Never expose to a model. */
   readonly operatorToken: string;
   list(): Promise<readonly ProcessJobProjection[]>;
-  get(jobId: string): Promise<ProcessJobProjection | undefined>;
+  get(jobId: string, options?: { subagentActivity?: boolean }): Promise<ProcessJobProjection | undefined>;
   cancel(jobId: string): Promise<ProcessJobProjection>;
 }
 
@@ -467,10 +514,13 @@ export function operatorSubagentJob(job: ProcessJobProjection): ProcessJobProjec
 }
 
 /** Strictly parse one projection, rejecting unknown keys at every depth. */
-export function parseProcessJobProjection(value: unknown): ProcessJobProjection {
+export function parseProcessJobProjection(value: unknown, options?: { subagentActivity?: boolean }): ProcessJobProjection {
   if (!isRecord(value) || !hasExactlyKeys(value, [...PROJECTION_KEYS, ...["kind", "instanceId", "childStillBusy", "subagentQuestion", "subagentProgress", "peerQuestion", "steerSettlements"].filter((key) => Object.prototype.hasOwnProperty.call(value, key))])) {
     throw invalid("envelope");
   }
+  const activity = options?.subagentActivity === true && isRecord(value.subagentProgress) && Object.hasOwn(value.subagentProgress, "thoughts");
+  if (activity && (!isRecord(value.origin) || value.origin.channel !== "web" || (value.tool !== "Agent" && value.tool !== "AgentManage")
+    || utf8Bytes(JSON.stringify(value)) > ACTIVITY_BYTES)) throw invalid("operator activity");
   if (value.schema !== "mono-agent.process-job-projection.v1"
     || !boundedNonEmptyString(value.jobId, 256)
     || (value.kind === "internal" ? !INTERNAL_PROCESS_JOB_TOOLS.includes(String(value.tool) as InternalProcessJobTool)
@@ -478,7 +528,7 @@ export function parseProcessJobProjection(value: unknown): ProcessJobProjection 
       || (value.tool === "PeerAgent" && (value.subagentProgress !== undefined || value.subagentQuestion !== undefined))
       || (value.steerSettlements !== undefined && (value.tool === "PeerAgent" || !validSteerSettlements(value.steerSettlements)))
       || (value.peerQuestion !== undefined && (value.tool !== "PeerAgent" || !isPeerProcessJobQuestion(value.peerQuestion)))
-      || (value.subagentProgress !== undefined && !isProcessJobSubagentProgress(value.subagentProgress))
+      || (value.subagentProgress !== undefined && !isProcessJobSubagentProgress(value.subagentProgress, activity))
       || typeof value.childStillBusy !== "boolean" || (value.subagentQuestion !== undefined && !validSubagentJobQuestion(value.subagentQuestion))
       : value.kind !== undefined || value.instanceId !== undefined || value.childStillBusy !== undefined || value.subagentQuestion !== undefined || value.subagentProgress !== undefined || value.peerQuestion !== undefined || value.steerSettlements !== undefined
         || (value.tool !== "Exec" && value.tool !== "Bash"))

@@ -318,7 +318,7 @@ describe("SubagentPart", () => {
     }));
     const steps = [...container.querySelectorAll(".activity-step")].filter((step) => step.querySelector(".activity-step-tool")?.textContent === "Edit");
     const labels = (step: Element) => [...step.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
-    expect(labels(steps[0]!)).toEqual(["Diff"]);
+    expect(labels(steps[0]!)).toEqual(["Input", "Diff"]);
     expect([...steps[0]!.querySelectorAll(".activity-diff-line")].map((line) => [line.className, line.textContent]))
       .toEqual([["activity-diff-line is-removed", "- north\n"], ["activity-diff-line is-added", "+ west\n"]]);
     expect(labels(steps[1]!)).toEqual(["Input", "Output"]);
@@ -608,5 +608,71 @@ describe("toolArgumentPreview", () => {
     expect(preview).toHaveLength(72);
     expect(preview?.startsWith("aaa")).toBe(true);
     expect(preview?.endsWith("…")).toBe(true);
+  });
+});
+
+describe("a subagent's thoughts", () => {
+  const thought = (id: string, afterTools: number, status = "complete", text = `Considering ${id}.`) => ({ id, afterTools, revision: 1, text, status });
+  const rows = (container: Element) => [...container.querySelector(".activity-row.is-subagent > .activity-steps")!.children].map((row) =>
+    row.matches(".activity-row.is-thinking") ? `thought ${row.querySelector(".activity-row-summary")!.textContent}` : row.querySelector(".activity-step-tool")?.textContent ?? row.textContent);
+
+  it("puts each thought between the calls it came between, without counting it as a tool", () => {
+    const view = render(part({ ...delegation, status: "running", result: undefined, calls: [
+      { toolCallId: "r1", toolName: "Read", args: { file_path: "/repo/a.ts" }, status: "complete" },
+      { toolCallId: "r2", toolName: "Read", args: { file_path: "/repo/b.ts" }, status: "running" },
+    ], thoughts: [thought("first", 1), thought("live", 2, "running")] }));
+    expect(rows(view.container)).toEqual(["Task", "Read", "thought Considering first.", "Read", "thought Considering live."]);
+    expect(view.container.querySelector(".activity-row.is-subagent > summary")!.textContent).toContain("2 tools");
+    const [settled, live] = view.container.querySelectorAll<HTMLDetailsElement>("details.activity-row.is-thinking");
+    expect([settled!.open, live!.open]).toEqual([false, true]);
+    // The second Read completes late: it updates in place, and nothing moves or remounts.
+    view.rerender(part({ ...delegation, status: "running", result: undefined, calls: [
+      { toolCallId: "r1", toolName: "Read", args: { file_path: "/repo/a.ts" }, status: "complete" },
+      { toolCallId: "r2", toolName: "Read", args: { file_path: "/repo/b.ts" }, result: "b", status: "complete" },
+    ], thoughts: [thought("first", 1), { ...thought("live", 2, "running", "Considering live, then more."), revision: 2 }] }));
+    const after = view.container.querySelectorAll<HTMLDetailsElement>("details.activity-row.is-thinking");
+    expect(after[0]).toBe(settled);
+    expect(after[1]).toBe(live);
+    expect(after[1]!.querySelector(".activity-thought")!.textContent).toBe("Considering live, then more.");
+  });
+
+  it("does not call a child that only thought empty, notes thoughts the host did not keep once, and shows nothing for an unreadable one", () => {
+    const view = render(part({ ...delegation, calls: [], thoughts: [thought("only", 0), thought("blank", 0, "complete", " … ")], thoughtsTruncated: true }));
+    expect(view.container.textContent).not.toMatch(/No tool calls/u);
+    expect(screen.getAllByText("Earlier thoughts were not kept.")).toHaveLength(1);
+    expect(view.container.querySelectorAll(".activity-row.is-thinking")).toHaveLength(1);
+    expect(view.container.querySelector(".activity-row.is-subagent > summary")!.textContent).toContain("0 tools");
+  });
+
+  it("folds a thought still marked running once the delegation settled, and renders an old record with no thoughts as before", () => {
+    const view = render(part({ ...delegation, thoughts: [thought("late", 2, "running")] }));
+    expect(view.container.querySelector<HTMLDetailsElement>("details.activity-row.is-thinking")!.open).toBe(false);
+    expect(view.container.querySelector(".activity-row.is-thinking")).not.toHaveClass("is-running");
+    view.unmount();
+    const old = render(part(delegation));
+    expect(old.container.querySelector(".activity-row.is-thinking, .subagent-thoughts-note")).toBeNull();
+  });
+});
+
+describe("an Edit's explicit diff beside any output", () => {
+  const editCall = (id: string, result: unknown) => ({ toolCallId: id, toolName: "Edit", args: "notes/orbit.md", result, diffExcerpt: "- dusk\n+ dawn", status: "complete" });
+  const diffs = (container: Element) => [...container.querySelectorAll(".activity-diff")].map((diff) => diff.textContent);
+
+  it("keeps the diff when the output may hold an image and takes the fallback view", () => {
+    const view = render(part({ ...delegation, calls: [editCall("e1", "Updated record {\"type\":\"image\"}")] }));
+    expect(diffs(view.container)).toEqual(["- dusk\n+ dawn\n"]);
+    expect(view.container.textContent).toContain("Updated record");
+  });
+
+  it("keeps every member's diff in a cluster that takes the fallback view", () => {
+    const view = render(part({ ...delegation, calls: [editCall("e1", "Updated record {\"type\":\"image\"}"), { ...editCall("e2", "Updated"), diffExcerpt: "- noon\n+ night" }] }));
+    expect(diffs(view.container)).toEqual(["- dusk\n+ dawn\n", "- noon\n+ night\n"]);
+  });
+
+  it("summarizes a host's multi-line input by its primary value", () => {
+    const view = render(part({ ...delegation, calls: [{ toolCallId: "b", toolName: "Bash", args: "pnpm test\ntimeout=30000", status: "running" }] }));
+    const step = [...view.container.querySelectorAll(".activity-step")].find((row) => row.querySelector(".activity-step-tool")!.textContent === "Bash")!;
+    expect(step.querySelector(".activity-step-summary")!.textContent).toBe("pnpm test");
+    expect(step.querySelector(".activity-payload pre")!.textContent).toBe("pnpm test\ntimeout=30000");
   });
 });

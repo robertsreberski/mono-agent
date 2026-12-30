@@ -1,5 +1,5 @@
-import { operatorToolPreview } from "@mono-agent/turn/host";
-import { SUBAGENT_CAPABILITIES, operatorDelegationArguments, operatorDelegationText, operatorDelegationValue, isDelegationTool,
+import { operatorThought, operatorToolPreview } from "@mono-agent/turn/host";
+import { operatorDelegationArguments, operatorDelegationText, operatorDelegationValue, isDelegationTool,
   isAgentContextForkRequest, parseCompactionProgress, parseForwardedUpkeepAccounting } from "@mono-agent/contracts";
 import { forwardedUpkeepAccounting } from "./harness/external-summary.js";
 import { stripDailyBucketSuffix, hasDailyBucketSuffix } from "./history/conversation-id.js";
@@ -624,11 +624,13 @@ export function streamEventFromRuntimeEvent(
   // no metadata, so `metadata.subagent` has no other way through.
   if (event.type === "subagent_activity") {
     const phase = stringField(event, "phase");
-    // Child prose/thinking is optional operator telemetry. It is neither a
-    // tool completion nor parent answer text, so the shared tool-call stream
-    // deliberately ignores it until a dedicated UI contract is justified.
     if (phase === "message") {
-      return undefined;
+      const thought = context?.web && event.kind === "thinking" ? operatorThought(event) : undefined;
+      const subagentId = isRecord(event.subagent) ? stringField(event.subagent, "id") : undefined;
+      if (!thought || event.id !== thought.id || !subagentId || Buffer.byteLength(subagentId) > 256) return undefined;
+      const data = { subagentId, thought };
+      return Buffer.byteLength(JSON.stringify(data)) <= 24 * 1024 - 128
+        ? { type: "runtime_telemetry", kind: "subagent_thought", data } : undefined;
     }
     if (
       phase !== "agent_started"
@@ -655,27 +657,29 @@ export function streamEventFromRuntimeEvent(
       synthetic: true,
       ...(lifecycle ? { subagentLifecycle: true } : {}),
     };
+    // Never use a raw child invocation/result as fallback when withheld. The
+    // existing interactive AskUser row has its own structured protocol.
+    const display = context?.web && !lifecycle && !name.endsWith("▸AskUser");
+    const preview = display ? operatorToolPreview(event) : undefined;
+    const label = preview?.toolName ?? preview?.stepName;
+    const displayName = label ? `${name.slice(0, name.indexOf("▸") + 1)}${label}` : name;
     if (phase === "started" || phase === "agent_started") {
       return {
         type: "tool_call_started",
         id,
-        name,
-        ...(hasOwn(event, "arguments") ? { arguments: operatorDelegationArguments(event.arguments) } : {}),
+        name: displayName,
+        ...(preview?.argsSummary ? { arguments: preview.argsSummary } : {}),
+        ...(!display && hasOwn(event, "arguments") ? { arguments: operatorDelegationArguments(event.arguments) } : {}),
         metadata,
       };
     }
-    // ACP arguments can first arrive on the final update. The web store
-    // merges them into the original call by id, without a second start.
-    const harness = event.subagent.runner === "antigravity-cli" ? event.subagent.runner : "native";
-    const external = context?.web && !lifecycle && SUBAGENT_CAPABILITIES[harness].operatorPreviews;
-    const preview = external && !event.isError ? operatorToolPreview(event) : undefined;
     return {
       type: "tool_call_completed",
       id,
-      name,
-      ...(preview?.argsSummary ? { arguments: operatorDelegationArguments(preview.argsSummary) } : {}),
-      ...(preview?.diffExcerpt ? { diffExcerpt: operatorDelegationText(preview.diffExcerpt) } : {}),
-      ...(external ? (preview?.resultPreview ? { content: operatorDelegationValue(preview.resultPreview) } : {})
+      name: displayName,
+      ...(preview?.argsSummary ? { arguments: preview.argsSummary } : {}),
+      ...(!event.isError && preview?.diffExcerpt ? { diffExcerpt: preview.diffExcerpt } : {}),
+      ...(display ? (preview?.resultPreview ? { content: preview.resultPreview } : {})
         : hasOwn(event, "content") ? { content: operatorDelegationValue(event.content) } : {}),
       ...(typeof event.isError === "boolean" ? { isError: event.isError } : {}),
       ...(typeof event.executionMs === "number" ? { executionMs: event.executionMs } : {}),

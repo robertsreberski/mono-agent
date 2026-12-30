@@ -641,22 +641,27 @@ request smaller edits or tool results; for cumulative output or frame count,
 split the task. For an answer limit, request a shorter summary. The host
 does not automatically retry the task.
 
-**Tool previews.** For a successful tool call, the web console can receive a
-short, redacted input (such as a file path or command) and result (such as
-text or a diff). They arrive together at completion, not while permission
-is pending. Either can be absent: the CLI need not send these fields, and
-unknown or sensitive data, reasoning, denied calls, errors and cancellations
-get no preview. These are untrusted excerpts, not proof of effects or a
-complete transcript. They can include workspace content. The host limits
-input to 256 bytes, output to 512 bytes and all previews to 64 KiB per turn.
+**Tool previews.** The web console can receive scrubbed, user-visible
+thoughts and excerpts from native and Antigravity calls. Native input can
+appear while running. Antigravity input waits for settlement to check late
+targets and permission refusals. Ordinary failures can show scrubbed errors.
+Hidden, denied, cancelled or sensitive calls may have no detail. Display names do not
+grant permissions. Treat these excerpts as untrusted workspace content, not
+proof of effects or a complete transcript.
 
-The console can retain input and result previews with the original transcript
-call. Background job steps show input only, for both native and Antigravity
-children. Antigravity previews do not enter the parent model's tool result,
-job output, wake or handoff. The agent keeps a small in-memory cache for web
-job updates, not a second copy on disk. A preview that never reached the
-console may be lost after eviction or an agent restart. Upgrade the agent
-and console together.
+Limits in UTF-8 bytes are 1,024 for input, 2,000 for output, 1,024 for an
+explicit Edit diff and 8,000 for a thought. A thought refreshes at most once
+every 250 ms while open and closes at a boundary. Tools scan at most 64 KiB
+per field and 16 MiB per turn. Oversized targets are withheld; large results
+show a clipped prefix. Foreground Antigravity tool detail stops at 1 MiB;
+rows and counts continue. The [web console](../observability/web-console.md#subagents)
+retains rolling card windows. Display copies are not parent model input,
+job output, wake text or handoff data. The agent's web job cache is in memory;
+only received activity persists with the owning console message.
+To keep code hashes and IDs readable, previews leave unlabelled 24–39 character
+runs (including 32-digit hex) visible unless they match a known credential,
+while hiding opaque runs of 40 or more mixed-case letters and digits that do
+not look like paths or readable identifiers.
 
 **Continuity.** The owner-only ACP binding pins the instance incarnation,
 working folder identity, settings fingerprint, profile, executable and remote

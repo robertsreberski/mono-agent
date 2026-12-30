@@ -1,3 +1,6 @@
+import { attachOperatorThought, attachOperatorToolPreview } from "@mono-agent/turn/host";
+import { UncommittedTurnCollector, cancelledTurnReason } from "../harness/turn-continuity.js";
+import { persistSuccessfulMemory } from "../harness/memory-persistence.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -2093,4 +2096,45 @@ it("projects bounded synthetic role evidence without replaying transfer payloads
   expect(end).toMatchObject({ content: "Report text." });
   expect(JSON.stringify([start, end])).not.toMatch(/f1f1f1f1|switchStamp|private task/u);
   expect(event.subagent.switchStamp).toBe(stamp);
+});
+
+it.each(["web", "slack", "telegram", "tui"])("isolates display sidecars from %s answers, cancellation history and capture", async (source) => {
+  const subagent = { id: "child", name: "reviewer", callIndex: 1 };
+  const thinking = { type: "subagent_activity", subagent, phase: "message", kind: "thinking", id: "note" };
+  const edit = { type: "subagent_activity", subagent, phase: "completed", id: "step", name: "reviewer▸Edit" };
+  attachOperatorThought(thinking, { id: "note", afterTools: 0, revision: 1, status: "complete", text: "night-thought" });
+  attachOperatorToolPreview(edit, { stepName: "Edit", argsSummary: "night-input", resultPreview: "night-output", diffExcerpt: "+ night-diff" });
+  const history = new UncommittedTurnCollector(true);
+  const frames: AgentStreamEvent[] = [], answer: string[] = [];
+  const responder = createConversationResponder({ harness: { async run(request) {
+    for (const event of [thinking, edit, { type: "assistant", message: { content: [{ type: "text", text: "Public report" }] } }]) {
+      history.observeRuntimeEvent(event);
+      request.onEvent?.(event);
+    }
+    return { ...okResponse(request.conversationId), text: "Public report" };
+  } } });
+  const response = await responder.respond({ ...baseRequest(`${source}:thread`), metadata: { source } }, {
+    append: async (text) => { answer.push(text); }, event: async (event) => { frames.push(event); },
+  });
+  history.seal("cancelled");
+  const messages = history.buildMessages({ outcome: "cancelled", reason: cancelledTurnReason(null, "cancelled"),
+    runId: "parent", settledAt: new Date().toISOString(), userMessage: "Check", liveInputs: [] });
+  const persistCompletedTurn = vi.fn();
+  await persistSuccessfulMemory({ memory: { persistCompletedTurn }, memoryWriteMode: "capture" } as unknown as Parameters<typeof persistSuccessfulMemory>[0],
+    `${source}:thread`, "Check", response.text!, { runId: "parent", source, toolOutcomes: history.captureToolOutcomes() });
+  expect(persistCompletedTurn).toHaveBeenCalled();
+  expect(answer).toEqual(["Public report"]);
+  expect(JSON.stringify([answer, response, messages, persistCompletedTurn.mock.calls, thinking, edit])).not.toContain("night-");
+  for (const detail of ["thought", "input", "output", "diff"]) expect(JSON.stringify(frames).includes(`night-${detail}`)).toBe(source === "web");
+});
+
+it("uses only scrubbed web inputs on native start and includes scrubbed errors on failure", () => {
+  const tool = { type: "subagent_activity", subagent: { id: "child", name: "reader", callIndex: 1 }, id: "step", name: "reader▸Bash" };
+  const start = { ...tool, phase: "started", arguments: { command: "raw command" } };
+  const end = { ...tool, phase: "completed", isError: true, content: "raw error" };
+  attachOperatorToolPreview(start, { argsSummary: "safe command" });
+  attachOperatorToolPreview(end, { argsSummary: "safe command", resultPreview: "safe error" });
+  expect(streamEventFromRuntimeEvent(start, { web: true })).toMatchObject({ type: "tool_call_started", arguments: "safe command" });
+  expect(streamEventFromRuntimeEvent(end, { web: true })).toMatchObject({ type: "tool_call_completed", arguments: "safe command", content: "safe error", isError: true });
+  expect(streamEventFromRuntimeEvent({ ...end }, { web: true })).not.toHaveProperty("content");
 });

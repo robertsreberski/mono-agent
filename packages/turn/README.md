@@ -3,6 +3,12 @@
 Use this package when you need direct, capability-aware access to mono-agent's
 Pi runtime and the ~39 providers it reaches.
 
+Host-configured subagent collectors keep scrubbed thought snapshots and tool
+excerpts on transient sidecars. The main and wrap-up phases share one card;
+a resumed turn starts a new one. Serialization discards sidecars by design.
+Thought revisions reach the live event sink, not the captured event log or
+native observers.
+
 ## Category
 
 <!-- package-metadata:start -->
@@ -939,6 +945,7 @@ ContinuityUpkeepResult
 LazyMcpActivation
 LazyMcpBinding
 aggregateBilling
+attachOperatorThought
 attachOperatorToolPreview
 completeContinuityUpkeep
 createLazyMcpBinding
@@ -953,6 +960,7 @@ monoRuntimeSupportsSessionResume
 nativePiModelIdentity
 nativeSubagentResult
 observeMonoToolRosterDuring
+operatorThought
 operatorToolPreview
 prepareContinuityUpkeep
 ```

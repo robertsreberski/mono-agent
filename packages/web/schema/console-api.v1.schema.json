@@ -7513,7 +7513,7 @@
             "result": {},
             "diffExcerpt": {
               "type": "string",
-              "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+              "description": "Redacted before/after excerpt from a transcript edit, at most 1,024 UTF-8 bytes. Never inferred from prose."
             },
             "structuredResult": {
               "description": "A bounded machine-readable tool result, from MCP or a canonical host tool outcome. `result` is model-facing and lossy; consumers validate the schema here."
@@ -7571,6 +7571,16 @@
             "type": {
               "type": "string",
               "const": "subagent"
+            },
+            "thoughts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SubagentThought"
+              }
+            },
+            "thoughtsTruncated": {
+              "type": "boolean",
+              "const": true
             },
             "toolCallId": {
               "type": "string",
@@ -8803,6 +8813,17 @@
           "items": {
             "$ref": "#/definitions/SubagentStep"
           }
+        },
+        "thoughts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SubagentThought"
+          },
+          "description": "Opt-in display only. Presence (including []) identifies an authoritative activity window."
+        },
+        "thoughtsTruncated": {
+          "type": "boolean",
+          "const": true
         },
         "answerHead": {
           "type": "string"
@@ -12877,15 +12898,15 @@
         },
         "argsSummary": {
           "type": "string",
-          "description": "Redacted, at most 256 UTF-8 bytes."
+          "description": "Redacted, at most 1,024 UTF-8 bytes."
         },
         "resultPreview": {
           "type": "string",
-          "description": "Older web cards only, at most 512 UTF-8 bytes. Never a durable job field."
+          "description": "Web presentation only, at most 2,000 UTF-8 bytes. Never a durable job field."
         },
         "diffExcerpt": {
           "type": "string",
-          "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+          "description": "Redacted before/after excerpt from an edit, at most 1,024 UTF-8 bytes. Never inferred from prose."
         },
         "workdir": {
           "type": "string"
@@ -12909,6 +12930,39 @@
       ],
       "additionalProperties": false,
       "description": "A bounded operator step; merge completion by id."
+    },
+    "SubagentThought": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "afterTools": {
+          "type": "number"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "complete"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "afterTools",
+        "revision",
+        "text",
+        "status"
+      ],
+      "additionalProperties": false,
+      "description": "Cumulative display snapshot. The anchor counts starts, not completions."
     },
     "WebActiveThreads": {
       "type": "object",
@@ -18132,7 +18186,7 @@
             "result": {},
             "diffExcerpt": {
               "type": "string",
-              "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+              "description": "Redacted before/after excerpt from a transcript edit, at most 1,024 UTF-8 bytes. Never inferred from prose."
             },
             "structuredResult": {
               "description": "A bounded machine-readable tool result, from MCP or a canonical host tool outcome. `result` is model-facing and lossy; consumers validate the schema here."
@@ -18190,6 +18244,16 @@
             "type": {
               "type": "string",
               "const": "subagent"
+            },
+            "thoughts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/SubagentThought"
+              }
+            },
+            "thoughtsTruncated": {
+              "type": "boolean",
+              "const": true
             },
             "toolCallId": {
               "type": "string",
@@ -20221,7 +20285,7 @@
         "result": {},
         "diffExcerpt": {
           "type": "string",
-          "description": "Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose."
+          "description": "Redacted before/after excerpt from a transcript edit, at most 1,024 UTF-8 bytes. Never inferred from prose."
         },
         "structuredResult": {
           "description": "A bounded machine-readable tool result, from MCP or a canonical host tool outcome. `result` is model-facing and lossy; consumers validate the schema here."

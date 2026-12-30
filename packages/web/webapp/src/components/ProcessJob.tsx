@@ -156,17 +156,45 @@ export const mergeProcessJobProjection = (
         || prior.roleTurn.fresh !== incoming.fresh || prior.roleTurn.source !== incoming.source)) return current;
       progress = { ...progress, roleTurn: prior.roleTurn };
     }
-    // A refresh can lack the operator-only previews the card already showed: a completed step keeps its own, matched
-    // by id and tool, never another step's (as the console's store does). The same for every harness.
-    if (progress !== prior && prior.runner === progress.runner) {
+    // An update WITH a thoughts field is an authoritative activity window: its rows are taken as they are, even where
+    // it pruned older detail. One WITHOUT is a base refresh, which can lack the operator-only detail the card already
+    // showed. The same for every harness; never across runners.
+    if (progress !== prior && prior.runner === progress.runner && progress.thoughts === undefined) {
       const previous = new Map(prior.recent.map((call) => [call.id, call]));
+      // A card that has had an activity window keeps, per step id, what the console store keeps: the base owns status
+      // and timing, the shown operator fields win. Its name, input and workdir stand even over the base's own shorter
+      // values, through any change of status; output, error and diff only describe their own status. A card that
+      // never had one keeps only a completed step's missing previews, under the same tool name.
+      const rich = prior.thoughts !== undefined;
       const recent = progress.recent.map((call) => {
         const kept = previous.get(call.id);
-        if (call.status !== "complete" || kept?.status !== "complete" || kept.toolName !== call.toolName) return call;
-        return { ...call, ...(!call.argsSummary && kept.argsSummary ? { argsSummary: kept.argsSummary } : {}),
-          ...(!call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}) };
+        if (kept === undefined) return call;
+        if (!rich && (call.status !== "complete" || kept.status !== "complete" || kept.toolName !== call.toolName)) return call;
+        const sameStatus = kept.status === call.status;
+        const inherited = rich ? {
+          ...(kept.toolName !== call.toolName ? { toolName: kept.toolName } : {}),
+          ...(kept.argsSummary && kept.argsSummary !== call.argsSummary ? { argsSummary: kept.argsSummary } : {}),
+          ...(kept.workdir && kept.workdir !== call.workdir ? { workdir: kept.workdir } : {}),
+          ...(sameStatus && !call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}),
+          ...(sameStatus && !call.diffExcerpt && kept.diffExcerpt ? { diffExcerpt: kept.diffExcerpt } : {}),
+        } : {
+          ...(!call.argsSummary && kept.argsSummary ? { argsSummary: kept.argsSummary } : {}),
+          ...(!call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}),
+          ...(!call.diffExcerpt && kept.diffExcerpt ? { diffExcerpt: kept.diffExcerpt } : {}),
+        };
+        return Object.keys(inherited).length === 0 ? call : { ...call, ...inherited };
       });
       if (recent.some((call, index) => call !== progress!.recent[index])) progress = { ...progress, recent };
+      // It keeps the thoughts the card showed while their steps are in its window. A thought still arriving ended when
+      // the child started another tool, or when the job settled.
+      if (rich) {
+        const offset = progress.toolCalls - progress.recent.length;
+        const seal = progress.toolCalls > prior.toolCalls || TERMINAL_PROCESS_JOB_STATES.has(next.state);
+        const thoughts = prior.thoughts!.filter((thought) => thought.afterTools >= offset)
+          .map((thought) => seal && thought.status === "running" ? { ...thought, status: "complete" as const } : thought);
+        progress = { ...progress, thoughts,
+          ...(prior.thoughtsTruncated === true || thoughts.length < prior.thoughts!.length ? { thoughtsTruncated: true as const } : {}) };
+      }
     }
   }
   const merged: ProcessJobProjection = {
@@ -783,7 +811,7 @@ export function ProcessJobCard({
             >{live.output.preview}</pre>
           </>
         )) : isSubagentProcessJobTool(live.tool)
-          ? <ProcessJobSubagentProgress key={live.jobId} progress={progress} open={visibleOpen} />
+          ? <ProcessJobSubagentProgress key={live.jobId} progress={progress} open={visibleOpen} settled={terminal} />
           : null}
         {responseText !== undefined && (
           <>

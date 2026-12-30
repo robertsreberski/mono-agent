@@ -3155,15 +3155,19 @@ export class WebService {
     if (input.triggerKind === "job") {
       // Destructured off: the card's message id is how this service addresses
       // the invalidation, and it is not part of the delivery result on the wire.
-      const { messageId, ...completed } = this.store.upsertProcessJobCard({
+      const { messageId, activityChanged, ...completed } = this.store.upsertProcessJobCard({
         sourceId: input.sourceId,
         threadId: input.threadId,
         deliveryKey: input.deliveryKey,
         processJob: input.processJob,
+        deferActivityRevision: input.wakePrompt === undefined,
         ...(input.text === undefined ? {} : { responseText: input.text }),
         ...(input.parts === undefined ? {} : { replyParts: input.parts }),
       });
-      this.emitProcessJobCardChange(input.threadId, messageId, completed.duplicate);
+      if (!completed.duplicate || !activityChanged) this.emitProcessJobCardChange(input.threadId, messageId, completed.duplicate);
+      // Admission can wait behind a parent turn or fail altogether. A retry
+      // at this same revision won't trigger another activity change.
+      if (activityChanged) this.requestJobActivity(input, messageId);
       if (input.wakePrompt === undefined) return completed;
       if (this.connections.get(input.sourceId) === undefined) await this.refreshAgents();
       if (this.stopped) {
@@ -3204,8 +3208,60 @@ export class WebService {
     this.emitStoredThread(threadId, ["threads.changed", "thread.changed"]);
   }
 
+  // Lifecycle delivery never waits for optional, owner-only activity. At
+  // most one read and one pending refresh per card, never a polling loop.
+  private readonly activityReads = new Map<string, { pending?: () => void }>();
+  private readonly activityRetries = new Map<string, { sourceId: string; retry: () => Promise<void> }>();
+
+  private async readOnce(key: string, read: () => Promise<void>): Promise<void> {
+    const state: { pending?: () => void } = {};
+    this.activityReads.set(key, state);
+    try { await read(); }
+    finally {
+      this.activityReads.delete(key);
+      if (!this.stopped) state.pending?.();
+    }
+  }
+
+  private requestJobActivity(input: DeliverWebProcessJobNotificationInput, messageId: string): void {
+    const { sourceId, threadId, processJob: job } = input;
+    if (job.kind !== "internal" || !job.subagentProgress) return;
+    void this.fetchJobActivity(sourceId, threadId, job.jobId, messageId, job.subagentProgress.revision, isTerminalProcessJobState(job.state));
+  }
+
+  private async fetchJobActivity(sourceId: string, threadId: string, jobId: string, messageId: string, revision: number, retry: boolean): Promise<void> {
+    const key = `${sourceId}\0${jobId}`;
+    const reading = this.activityReads.get(key);
+    if (reading) {
+      reading.pending = () => void this.fetchJobActivity(sourceId, threadId, jobId, messageId, revision, retry);
+      return;
+    }
+    this.activityRetries.delete(key);
+    await this.readOnce(key, async () => {
+      const projection = await this.threadJob(threadId, jobId, true);
+      if (this.stopped || projection.kind !== "internal" || !projection.subagentProgress?.thoughts) return;
+      const message = this.store.getMessage(messageId);
+      const job = message?.parts.find((part) => part.type === "process-job")?.job;
+      if (!message || !job || job.kind !== "internal" || job.jobId !== jobId || !job.subagentProgress
+        || job.instanceId !== projection.instanceId || job.tool !== projection.tool
+        || job.timestamps.admittedAt !== projection.timestamps.admittedAt
+        || job.origin.conversationId !== projection.origin.conversationId || job.origin.bucket !== projection.origin.bucket
+        || job.origin.runId !== projection.origin.runId || job.origin.historyBoundary !== projection.origin.historyBoundary
+        || projection.subagentProgress.revision < Math.max(revision, job.subagentProgress.revision)) return;
+      // Do not race a wake or advance lifecycle from a display read.
+      this.applyReconciledProcessJob(sourceId, { job, threadId, jobId, deliveryKey: job.wake.deliveryKey,
+        updatedAt: message.updatedAt }, { ...job, subagentProgress: projection.subagentProgress });
+    }).catch(() => {
+      // A settled card is no longer in the active sweep. Keep only its
+      // address for one retry inside the existing fleet-wide read budget.
+      if (retry && !this.stopped && !this.activityReads.has(key) && this.activityRetries.size < PROCESS_JOB_RECONCILE_LIMIT) {
+        this.activityRetries.set(key, { sourceId, retry: () => this.fetchJobActivity(sourceId, threadId, jobId, messageId, revision, false) });
+      }
+    });
+  }
+
   /** Proxy one authenticated retained card to its exact agent/thread owner. */
-  async threadJob(threadId: string, jobId: string): Promise<ProcessJobProjection> {
+  async threadJob(threadId: string, jobId: string, activity = false): Promise<ProcessJobProjection> {
     const thread = this.store.getThread(threadId);
     if (thread === undefined) throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
     if (!this.store.processJobCardBelongsToThread(thread.sourceId, threadId, jobId)) {
@@ -3215,7 +3271,7 @@ export class WebService {
     if (connection === undefined || connection.info.supportsJobs !== true) {
       throw new WebConsoleError("process_jobs_unavailable", "Process jobs are unavailable for this agent.", 409);
     }
-    const job = await connection.client.getJob(jobId, AbortSignal.timeout(INFO_TIMEOUT_MS));
+    const job = await connection.client.getJob(jobId, AbortSignal.timeout(INFO_TIMEOUT_MS), activity);
     if (job.jobId !== jobId
       || job.origin.channel !== "web"
       || job.origin.conversationId.split("#", 1)[0] !== `web:${threadId}`) {
@@ -4904,6 +4960,9 @@ export class WebService {
     next: ReadonlyMap<string, AgentConnection>,
     signal: AbortSignal,
   ): Promise<void> {
+    for (const [key, { sourceId }] of this.activityRetries) {
+      if (!next.has(sourceId)) this.activityRetries.delete(key);
+    }
     if (this.sweepingJobCards) return;
     const now = this.currentDate().getTime();
     // Sorted, so the rotation below is over a stable order rather than over
@@ -4945,19 +5004,25 @@ export class WebService {
     const share = Math.max(1, Math.floor(PROCESS_JOB_RECONCILE_LIMIT / due.length));
     const start = Math.max(0, due.findIndex(([sourceId]) => sourceId === this.jobCardAgentCursor) + 1);
     const ordered = [...due.slice(start), ...due.slice(0, start)];
-    const work: Array<{
-      readonly sourceId: string;
-      readonly connection: AgentConnection;
-      readonly card: WebProcessJobCardRef;
-    }> = [];
+    const work: Array<() => Promise<void>> = [];
     let reached: string | undefined;
     for (const [sourceId, connection] of ordered) {
       if (work.length >= PROCESS_JOB_RECONCILE_LIMIT) break;
       reached = sourceId;
       this.jobCardSweepAt.set(sourceId, now);
-      const take = Math.min(share, PROCESS_JOB_RECONCILE_LIMIT - work.length);
+      let take = Math.min(share, PROCESS_JOB_RECONCILE_LIMIT - work.length);
+      for (const [key, read] of this.activityRetries) {
+        if (!take) break;
+        if (read.sourceId === sourceId) {
+          work.push(async () => {
+            // A newer notice can supersede this retry while other probes run.
+            if (this.activityRetries.get(key) === read) await read.retry();
+          });
+          take--;
+        }
+      }
       for (const card of this.nextProcessJobCardPage(sourceId, take)) {
-        work.push({ sourceId, connection, card });
+        work.push(() => this.reconcileProcessJobCard(sourceId, connection, card, signal));
       }
     }
     this.jobCardAgentCursor = reached;
@@ -4965,8 +5030,7 @@ export class WebService {
     const probe = async (): Promise<void> => {
       for (let index = cursor++; index < work.length; index = cursor++) {
         if (this.stopped || signal.aborted) return;
-        const { sourceId, connection, card } = work[index]!;
-        await this.reconcileProcessJobCard(sourceId, connection, card, signal);
+        await work[index]!();
       }
     };
     await Promise.all(Array.from(
@@ -5006,11 +5070,23 @@ export class WebService {
     card: WebProcessJobCardRef,
     signal: AbortSignal,
   ): Promise<void> {
+    const key = `${sourceId}\0${card.jobId}`;
+    if (this.activityReads.has(key)) return;
+    await this.readOnce(key, () => this.readReconciledCard(sourceId, connection, card, signal));
+  }
+
+  private async readReconciledCard(
+    sourceId: string,
+    connection: AgentConnection,
+    card: WebProcessJobCardRef,
+    signal: AbortSignal,
+  ): Promise<void> {
     let projection: ProcessJobProjection;
     try {
       projection = await connection.client.getJob(
         card.jobId,
         AbortSignal.any([signal, AbortSignal.timeout(INFO_TIMEOUT_MS)]),
+        card.job.kind === "internal" && card.job.tool !== "PeerAgent",
       );
     } catch (error) {
       if (errorCode(error) !== "process_job_not_found") {
@@ -5035,8 +5111,8 @@ export class WebService {
       });
       return;
     }
-    // A job the agent still has in flight is left to announce its own end.
-    if (!isTerminalProcessJobState(projection.state)) return;
+    if (projection.jobId !== card.jobId || !this.store.processJobCardBelongsToThread(sourceId, card.threadId, card.jobId)) return;
+    if (!isTerminalProcessJobState(projection.state) && !(projection.kind === "internal" && projection.subagentProgress)) return;
     this.applyReconciledProcessJob(sourceId, card, projection);
   }
 

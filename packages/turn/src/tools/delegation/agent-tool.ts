@@ -438,6 +438,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
         const deadline = new Promise<typeof DEADLINE>((resolve) => { fireDeadline = () => resolve(DEADLINE); });
 
         const collector = createActivityCollector({
+          previews: subagents!.createOperatorPreviews?.(),
           harness: selected.harness,
           requested,
           launch,
@@ -519,7 +520,7 @@ export function createAgentTool(subagents: RuntimeSubagentsOptions | null | unde
           callId: toolCallId,
           callIndex,
           depth: positiveInt(subagents!.depth, 0) + 1,
-          onEvent: collector.observe,
+          onEvent: collector.observer(childPrompt, profile.systemPrompt),
         });
         /**
          * The issue-#994 wrap-up: when the main turn exhausted its per-run

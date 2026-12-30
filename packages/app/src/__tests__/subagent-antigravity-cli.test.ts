@@ -12,8 +12,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProcessJobProjection } from "@mono-agent/contracts";
 import { createConversationResponder } from "@mono-agent/conversation";
 import { generateEngineTurnResponse } from "@mono-agent/turn/ai";
-import { createMonoRuntime } from "@mono-agent/turn/host";
-import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
+import { createMonoRuntime, operatorThought } from "@mono-agent/turn/host";
+import { ChildPreviews } from "../subagents/antigravity-preview.js";
+import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { resolveJsonMonoAgentConfig, migrateSubagents } from "@mono-agent/config";
 import type { SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
 import { createToolContext } from "@mono-agent/turn/tools";
@@ -132,7 +133,7 @@ const delivered = async (service: ProcessJobsServiceHandle, id: string) => {
   return (await service.get(id))!;
 };
 
-async function operatorStream(events: readonly any[], source = "web") {
+async function operatorStream(events: readonly any[], source = "web", all = false) {
   const stream: any[] = [];
   const responder = createConversationResponder({ harness: { async run(request) {
     for (const event of events) request.onEvent?.(event);
@@ -140,7 +141,7 @@ async function operatorStream(events: readonly any[], source = "web") {
   } } });
   await responder.respond({ conversationId: origin.conversationId, text: "Check.", metadata: { source }, abortSignal: new AbortController().signal },
     { append: async () => {}, event: async (event) => { stream.push(event); } });
-  return stream.filter((event) => event.metadata?.synthetic && !event.metadata.subagentLifecycle);
+  return all ? stream : stream.filter((event) => event.metadata?.synthetic && !event.metadata.subagentLifecycle);
 }
 
 const question = { question: "Which color?", options: ["red", "blue"] };
@@ -666,8 +667,11 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(start.content[0]!.text.slice(0, 500)).toContain("Fictional answer.");
     expect(start.details.subagent).toMatchObject({ status: "ok", toolCalls: 3 });
     const web = await operatorStream(f.events);
-    expect(web.filter((event) => event.arguments || event.content)).toEqual([expect.objectContaining({ arguments: "sample.csv" })]);
-    expect(JSON.stringify(web)).not.toMatch(/hidden-|synthetic-private|private-tool|\.env/u);
+    expect(web.filter((event) => event.arguments || event.content)).toMatchObject([
+      { content: expect.stringContaining("[truncated]") },
+      { arguments: "sample.csv", content: expect.stringContaining("[truncated]"), diffExcerpt: expect.stringContaining("[truncated]") },
+    ]);
+    expect(JSON.stringify(web)).not.toMatch(/hidden-|private-tool|\.env/u);
     const next = await manage.execute("next", { id: "large", message: "Continue." });
     expect(next.details.subagent.status).toBe("ok");
     expect((await f.rpc(2))[1]).toMatchObject({ method: "session/resume", params: { sessionId: "conv-0001-fictional" } });
@@ -735,7 +739,7 @@ describe("Antigravity CLI subagents through the real host", () => {
   }, 20_000);
 
   it("keeps web-only evidence through real parent runtime dispatch but out of the next model input and captured trace", async () => {
-    const f = await setup({ scenario: { steps: [{ id: "sample", kind: "read", start: { rawInput: { path: "evening-map.md" } },
+    const f = await setup({ scenario: { thoughts: ["evening thought"], steps: [{ id: "sample", kind: "read", start: { rawInput: { path: "evening-map.md" } },
       finish: { rawOutput: { text: "evening excerpt" } } }] } });
     const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-5.5" }], tokensPerSecond: undefined! });
     const models = createModels(); models.setProvider(faux.provider);
@@ -748,7 +752,10 @@ describe("Antigravity CLI subagents through the real host", () => {
       onEvent: (event: unknown) => f.events.push(event) });
     expect(parent.error).toBeFalsy();
     expect(nextInput).toContain("Fictional answer.");
+    expect(parent.events).not.toContainEqual(expect.objectContaining({ type: "subagent_activity", phase: "message" }));
     expect(JSON.stringify([nextInput, parent, f.events])).not.toContain("evening");
+    expect(await operatorStream(f.events, "web", true)).toContainEqual(expect.objectContaining({ kind: "subagent_thought",
+      data: expect.objectContaining({ thought: expect.objectContaining({ text: "evening thought" }) }) }));
     expect(await operatorStream(f.events)).toContainEqual(expect.objectContaining({ type: "tool_call_completed",
       id: "agent:parent-call:agy-1", arguments: "evening-map.md", content: "evening excerpt" }));
   });
@@ -766,16 +773,17 @@ describe("Antigravity CLI subagents through the real host", () => {
     const { agent } = f.tools();
     const result = await agent.execute("mixed", { name: "builder", prompt: "Check." });
     expect(result.details.subagent.toolCalls).toBe(6);
-    const names = ["WebFetch", "Activity", "Activity", "Activity", "Activity", "Edit"];
+    const names = ["WebFetch", "Activity", "Bash", "Activity", "Activity", "Edit"];
     const web = await operatorStream(f.events);
     expect(web.filter((e) => e.type === "tool_call_completed").map((e) => e.name)).toEqual(names.map((name) => `builder▸${name}`));
     const launched = await agent.execute("job", { name: "builder", prompt: "Check.", persist: true, background: true, id: "mixed" });
-    const job = await delivered(f.service, launched.details.jobId);
+    const base = await delivered(f.service, launched.details.jobId);
+    const job = (await f.service.get(launched.details.jobId, { subagentActivity: true }))!;
     if (job.kind !== "internal") throw new Error("Expected a detached subagent.");
     expect(job.subagentProgress?.recent.map((call) => call.toolName)).toEqual(names);
     expect(web.at(-1)).toMatchObject({ arguments: "map.md", diffExcerpt: "- north\n+ west" });
     expect(job.subagentProgress?.recent.at(-1)).toMatchObject({ argsSummary: "map.md" });
-    expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toMatch(/resultPreview|diffExcerpt|north|west/u);
+    expect(JSON.stringify([base, f.surfaceUpdate.mock.calls])).not.toMatch(/resultPreview|diffExcerpt|north|west/u);
     expect(JSON.stringify([result, launched, f.wake.mock.calls, await f.store.get(launched.details.jobId)])).not.toMatch(/map\.md|north|west|mcp__fiction/u);
   });
 
@@ -790,9 +798,9 @@ describe("Antigravity CLI subagents through the real host", () => {
     const excerpt = "- map\n- + moon\n+ map\n+ + moons";
     expect(completed).toMatchObject([
       { name: "builder▸Edit", arguments: "map.md", diffExcerpt: excerpt },
-      { name: "builder▸Activity", arguments: "map.md", content: excerpt },
+      { name: "builder▸Edit", arguments: "map.md", diffExcerpt: excerpt },
     ]);
-    expect(completed[1]).not.toHaveProperty("diffExcerpt");
+    expect(completed[1]).not.toHaveProperty("content");
   });
 
   it("keeps successful Edit bullet prose as web output, not diff evidence", async () => {
@@ -831,19 +839,18 @@ describe("Antigravity CLI subagents through the real host", () => {
       .not.toMatch(/map\.md|north|west|comet/u);
   });
 
-  it("never projects hidden, denied, failed, opaque or private ACP details and scrubs credentials before clipping", async () => {
+  it("shows ordinary ACP failures but withholds late vetoes, refusals and private detail", async () => {
     const echo = "Inspect the fictional orchard.";
-    const blocked = ["Authorization: Bearer never-header", "BEGIN HANDOFF unverified parent summary never-transfer",
-      "never-thought", "<think>never-private</think>", '{"arbitrary":"never-json"}', "note\0never-binary", "data:image/png;base64,never-data",
-      "never-switchStamp", "sessionId=never-session", "never-oversized" + " ".repeat(17_000), echo, profile.prompt];
+    const blocked = ["BEGIN HANDOFF unverified parent summary never-transfer", "<think>never-private</think>",
+      "note\0never-binary", "data:image/png;base64,never-data", echo, profile.prompt];
     const f = await setup({ scenario: { serverRequest: "session/request_permission",
       toolCall: { toolCallId: "private-tool-refused", rawInput: { command: "never-grant" } }, steps: [
         { id: "scrub", kind: "execute", start: { rawInput: { command: "echo --token never-value" } },
           finish: { rawOutput: { stdout: "sample fictional-must-not-leak password=never-password", headers: "never-header" } } },
         { id: "refused", kind: "execute", start: { rawInput: { command: "never-run" } }, finish: { rawOutput: "never-refused" } },
-        { id: "failed", kind: "read", error: true, start: { rawInput: { path: "never-failed" } }, finish: { rawOutput: "never-error" } },
+        { id: "failed", kind: "read", error: true, start: { rawInput: { path: "absent.md" } }, finish: { rawOutput: "not found token=never-error" } },
         { id: "think", kind: "think", start: { locations: [{ path: "never-path" }] }, finish: { rawOutput: "never-mind" } },
-        { id: "other", kind: "other", start: { rawInput: { command: "never-generic" } }, finish: { rawOutput: "never-other" } },
+        { id: "other", kind: "other", start: { rawInput: { command: "lookup" } }, finish: { rawOutput: "returned" } },
         { id: "opaque", kind: "read", start: { rawInput: { prompt: "never-argument" } },
           finish: { rawOutput: { data: "never-field" }, content: [{ type: "terminal", terminalId: "never-terminal" },
             { type: "content", content: { type: "text", annotations: { audience: ["assistant"] }, text: "never-private" } },
@@ -861,6 +868,8 @@ describe("Antigravity CLI subagents through the real host", () => {
     const web = await operatorStream(f.events);
     expect(web.filter((event) => event.arguments || event.content)).toMatchObject([
       { arguments: "echo --token [REDACTED]", content: "sample [REDACTED] password=[REDACTED]" },
+      { arguments: "absent.md", content: "not found token=[REDACTED]", isError: true },
+      { arguments: "lookup", content: "returned" },
     ]);
     expect(JSON.stringify([web, f.events, result])).not.toMatch(/never-|fictional-must-not-leak|secret-path|private-tool|orchard|hidden/u);
     expect((await f.rpc(1)).find((item) => item.result).result).toEqual({ outcome: { outcome: "selected", optionId: "decline" } });
@@ -868,8 +877,8 @@ describe("Antigravity CLI subagents through the real host", () => {
 
   it("bounds multibyte previews per field and per turn at the tool cap without contaminating the full activity artifact", async () => {
     const steps = Array.from({ length: 1024 }, (_, id) => ({ id, kind: "read",
-      start: { rawInput: { file_path: "fictional-map/" + "🗺".repeat(80) } },
-      finish: { rawOutput: "sunrise " + "✨".repeat(165) + " fictional-must-not-leak" } }));
+      start: { rawInput: { file_path: "fictional-map/" + "🗺".repeat(300) } },
+      finish: { rawOutput: "sunrise " + "✨".repeat(700) + " fictional-must-not-leak" } }));
     const f = await setup({ scenario: { steps } });
     const result = await f.tools().agent.execute("bound", { name: "builder", prompt: "Check." });
     expect(result.details.subagent).toMatchObject({ status: "ok", toolCalls: 1024 });
@@ -877,18 +886,18 @@ describe("Antigravity CLI subagents through the real host", () => {
     expect(JSON.stringify([result, f.events, f.artifacts])).not.toMatch(/fictional-map|sunrise|must-not-leak/u);
     const web = await operatorStream(f.events);
     expect(web).toHaveLength(2048);
-    expect(web[1].arguments).toMatch(/^fictional-map.*…$/u);
-    expect(web[1].content).toMatch(/^sunrise .*…$/u);
+    expect(web[1].arguments).toMatch(/^fictional-map.*… \[truncated\]$/u);
+    expect(web[1].content).toMatch(/^sunrise .*… \[truncated\]$/u);
     expect(JSON.stringify(web)).not.toMatch(/�|fictional-must/u);
     const inputs = web.map((event) => Buffer.byteLength(event.arguments ?? ""));
     const outputs = web.map((event) => Buffer.byteLength(event.content ?? ""));
-    expect(Math.max(...inputs)).toBeLessThanOrEqual(256);
-    expect(Math.max(...outputs)).toBeLessThanOrEqual(512);
-    expect([...inputs, ...outputs].reduce((total, bytes) => total + bytes, 0)).toBeLessThanOrEqual(64 * 1024);
+    expect(Math.max(...inputs)).toBeLessThanOrEqual(1024);
+    expect(Math.max(...outputs)).toBeLessThanOrEqual(2000);
+    expect([...inputs, ...outputs].reduce((total, bytes) => total + bytes, 0)).toBeLessThanOrEqual(1024 * 1024);
   }, 30_000);
 
-  it("keeps correlated ACP results on the transcript and only inputs on the web job card", async () => {
-    const scenario = { promptSteps: [
+  it("keeps correlated ACP results on the transcript and opt-in web job card only", async () => {
+    const scenario = { thoughts: ["orbit thoughts"], promptSteps: [
       { id: "a", kind: "read", pending: true, start: { rawInput: { AbsolutePath: "docs/orbit.md", prompt: "never-prompt" } } },
       { id: "b", kind: "execute", pending: true, start: { rawInput: { CommandLine: "echo sunrise", headers: { private: "never-header" } } } },
       { id: "c", kind: "read", pending: true, start: { rawInput: { path: "docs/constellation.md" } } },
@@ -904,14 +913,14 @@ describe("Antigravity CLI subagents through the real host", () => {
     const { agent, manage } = f.tools();
     const started = await agent.execute("b1", { name: "builder", prompt: "Check.", persist: true, background: true, id: "preview-1" });
     const id = started.details.jobId;
-    const job = await delivered(f.service, id);
-    expect(job).toMatchObject({ state: "succeeded", subagentProgress: { toolCalls: 3, failedCalls: 0, recent: [
+    const base = await delivered(f.service, id);
+    const job = (await f.service.get(id, { subagentActivity: true }))!;
+    expect(job).toMatchObject({ state: "succeeded", subagentProgress: { thoughts: [{ text: "orbit thoughts" }], toolCalls: 3, failedCalls: 0, recent: [
       { toolName: "Read", status: "complete", argsSummary: "docs/orbit.md" },
       { toolName: "Bash", status: "complete", argsSummary: "echo sunrise" },
       { toolName: "Read", status: "complete", argsSummary: "docs/constellation.md" },
     ] } });
-    expect(JSON.stringify(f.surfaceUpdate.mock.calls)).toContain("docs/orbit.md");
-    expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toMatch(/resultPreview|orbit report/u);
+    expect(JSON.stringify([base, await f.service.list(), f.surfaceUpdate.mock.calls])).not.toMatch(/docs\/orbit|resultPreview|orbit report|orbit thoughts/u);
     expect(JSON.stringify(job)).not.toMatch(/never-|secret-path|private-tool/u);
     const resumed = await manage.execute("b2", { id: "preview-1", message: "Continue." });
     expect(resumed.details.subagent.status).toBe("ok");
@@ -926,7 +935,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     // The operator projection is intentionally not a valid durable v1 job.
     if (job.kind !== "internal" || !job.subagentProgress) throw new Error("missing progress");
     const projected = job.subagentProgress;
-    for (const step of projected.recent) expect(step).not.toHaveProperty("resultPreview");
+    expect(projected.recent[0]?.resultPreview).toBe("orbit report");
     await expect(f.store.mutate((records) => { records.get(id)!.subagentProgress = projected; })).rejects.toThrow();
   });
 
@@ -1822,24 +1831,50 @@ describe("one explicit role through native Pi and official ACP", () => {
     };
     return { ...f, build, native, ordinary, runtimeForModel, messages, faux, ...f.tools(build()) };
   }
-  it("projects the same input-only Read step for native and Antigravity web jobs", async () => {
+  it("shows native running input and failed Read detail on both web paths", async () => {
+    const f = await mixed();
+    const responses = () => [
+      fauxAssistantMessage([fauxToolCall("Read", { file_path: "absent-orbit.txt" }, { id: "missing" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Not available.")]),
+    ];
+    f.faux.setResponses(responses());
+    await f.agent.execute("foreground", { name: role.name, model: "local", prompt: "Check the file." });
+    const frames = await operatorStream(f.events);
+    expect(frames).toMatchObject([
+      { type: "tool_call_started", arguments: expect.stringContaining("absent-orbit.txt") },
+      { type: "tool_call_completed", arguments: expect.stringContaining("absent-orbit.txt"), isError: true, content: expect.any(String) },
+    ]);
+    f.faux.setResponses(responses());
+    const started = await f.agent.execute("background", { name: role.name, model: "local", id: "reader", prompt: "Check the file.", persist: true, background: true });
+    const id = started.details.jobId;
+    await delivered(f.service, id);
+    const job = await f.service.get(id, { subagentActivity: true });
+    expect(job).toMatchObject({ subagentProgress: { recent: [{ status: "failed", argsSummary: expect.stringContaining("absent-orbit.txt"), resultPreview: expect.any(String) }] } });
+    const ledger = await f.store.get(id);
+    expect(ledger?.subagentProgress?.recent[0]?.argsSummary).toBeTruthy();
+    expect(ledger?.subagentProgress?.recent[0]).not.toHaveProperty("resultPreview");
+  }, 30_000);
+
+  it("projects the same thoughts and Read result for native and Antigravity web jobs", async () => {
     const f = await mixed();
     const output = "Fictional tool result";
     await writeFile(resolve(f.work, "notes.txt"), output);
     f.faux.setResponses([
-      fauxAssistantMessage([fauxToolCall("Read", { file_path: "notes.txt" }, { id: "read-sample" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxThinking("reviewing notes"), fauxToolCall("Read", { file_path: "notes.txt" }, { id: "read-sample" })], { stopReason: "toolUse" }),
       fauxAssistantMessage([fauxText("Done.")]),
     ]);
-    await f.scenario({ steps: [{ id: "read", kind: "read", start: { rawInput: { path: "notes.txt" } }, finish: { rawOutput: output } }] });
+    await f.scenario({ thoughts: ["reviewing notes"], steps: [{ id: "read", kind: "read", start: { rawInput: { path: "notes.txt" } }, finish: { rawOutput: output } }] });
     for (const model of ["local", "external"]) {
       const started = await f.agent.execute(model, { id: model, name: role.name, model, prompt: "Check the note.", persist: true, background: true });
-      const job = await delivered(f.service, started.details.jobId);
+      const base = await delivered(f.service, started.details.jobId);
+      const job = (await f.service.get(started.details.jobId, { subagentActivity: true }))!;
       if (job.kind !== "internal") throw new Error("Expected a detached subagent.");
       expect(job.state).toBe("succeeded");
-      expect(job.subagentProgress?.recent).toEqual([
-        { id: expect.any(String), toolName: "Read", status: "complete", argsSummary: expect.stringMatching(/(?:^|\/)notes\.txt$/u), executionMs: expect.any(Number) },
+      expect(job.subagentProgress?.thoughts).toMatchObject([{ text: "reviewing notes", status: "complete", afterTools: 0 }]);
+      expect(job.subagentProgress?.recent).toMatchObject([
+        { id: expect.any(String), toolName: "Read", status: "complete", resultPreview: expect.stringContaining(output), argsSummary: expect.stringMatching(/(?:^|\/)notes\.txt$/u), executionMs: expect.any(Number) },
       ]);
-      expect(JSON.stringify([job, f.surfaceUpdate.mock.calls])).not.toContain(output);
+      expect(JSON.stringify([base, f.surfaceUpdate.mock.calls, f.wake.mock.calls, await f.store.get(job.jobId)])).not.toMatch(/reviewing notes|Fictional tool result/u);
     }
   }, 30_000);
 
@@ -2409,4 +2444,26 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect(f.messages).toHaveLength(0);
   });
 
+});
+
+it("orders a real timed thought, partial-secret close, tool and wrap-up without replaying the prompt", async () => {
+  const { createActivityCollector } = await import(new URL("./delegation/activity.js", toolsEntry).href) as typeof import("../../../turn/dist/tools/delegation/activity.js");
+  const observations: unknown[] = [];
+  const collector = createActivityCollector({ callId: "helper", callIndex: 1, profileName: "reader", harness: "native",
+    previews: new ChildPreviews(["hidden value one"]),
+    emit(event) { if (event.type === "subagent_activity") observations.push(operatorThought(event) ?? event.phase); },
+  });
+  const think = (text: string) => ({ type: "assistant", message: { content: [{ type: "thinking", text }] } });
+  const main = collector.observer("Original task.", "Instructions");
+  main(think("Inspecting the orbit "));
+  main(think("hidden value"));
+  await vi.waitFor(() => expect(observations).toHaveLength(1));
+  main({ type: "assistant", message: { content: [{ type: "tool_use", id: "one", name: "Read", input: { path: "map.md" } }] } });
+  collector.endPhase(); collector.nextRun();
+  const wrap = collector.observer("Summarize.", "Instructions");
+  wrap(think("Original task."));
+  collector.drain("interrupted");
+  expect(observations).toMatchObject([{ status: "running", revision: 1, afterTools: 0 },
+    { status: "complete", revision: 2, afterTools: 0 }, "started", "completed"]);
+  expect(JSON.stringify(observations)).not.toMatch(/hidden|Original/u);
 });

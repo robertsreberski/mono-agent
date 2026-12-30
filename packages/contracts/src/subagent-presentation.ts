@@ -11,17 +11,35 @@ export {
 export const SUBAGENT_STEP_NAMES = ["Read", "Grep", "Edit", "Bash", "WebFetch", "Activity"] as const;
 export type SubagentStepName = typeof SUBAGENT_STEP_NAMES[number];
 
+/** Cumulative display snapshot. The anchor counts starts, not completions. */
+export interface SubagentThought {
+  readonly id: string;
+  readonly afterTools: number;
+  readonly revision: number;
+  readonly text: string;
+  readonly status: "running" | "complete";
+}
+
+export function isSubagentThought(value: unknown): value is SubagentThought {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 5) return false;
+  const { id, afterTools, revision, text, status } = value as Partial<SubagentThought>;
+  const encoder = new TextEncoder();
+  return ["id", "afterTools", "revision", "text", "status"].every((key) => Object.hasOwn(value, key))
+    && typeof id === "string" && !!id.trim() && encoder.encode(id).length <= 256
+    && Number.isSafeInteger(afterTools) && afterTools! >= 0 && Number.isSafeInteger(revision) && revision! > 0
+    && (status === "running" || status === "complete")
+    && typeof text === "string" && !!text.trim() && encoder.encode(text).length <= 8_000;
+}
+
 /** A bounded operator step; merge completion by id. */
-// Running steps can acquire a name and input on completion. New job steps
-// carry input only; tool results and diff excerpts stay on transcript calls.
 export interface SubagentStep {
   readonly id: string;
   readonly toolName: string;
-  /** Redacted, at most 256 UTF-8 bytes. */
+  /** Redacted, at most 1,024 UTF-8 bytes. */
   readonly argsSummary?: string;
-  /** Older web cards only, at most 512 UTF-8 bytes. Never a durable job field. */
+  /** Web presentation only, at most 2,000 UTF-8 bytes. Never a durable job field. */
   readonly resultPreview?: string;
-  /** Redacted before/after excerpt from a transcript edit, at most 512 UTF-8 bytes. Never inferred from prose. */
+  /** Redacted before/after excerpt from an edit, at most 1,024 UTF-8 bytes. Never inferred from prose. */
   readonly diffExcerpt?: string;
   readonly workdir?: string;
   readonly status: "running" | "complete" | "failed";

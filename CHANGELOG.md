@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Show live thoughts and scrubbed tool inputs, outputs and edit excerpts on
+  native and Antigravity subagent cards in the web console, including
+  background jobs. Show native inputs while running and available errors on
+  failure. Hide header values and sensitive search results. Fetch final
+  activity even when the wake waits or fails. Keep this display detail out
+  of parent reports and wakes.
 - Fix the vulnerable `node-forge` dependency in the managed sandbox runtime by
   updating its pinned version to 1.5.0.
 

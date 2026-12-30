@@ -1,0 +1,5 @@
+{
+  "activity": { "id": "build", "toolName": "Bash", "status": "running", "argsSummary": "make check", "workdir": "src/orbits" },
+  "base": { "id": "build", "toolName": "Activity", "status": "failed", "argsSummary": "short", "workdir": "src", "executionMs": 42 },
+  "expected": { "id": "build", "toolName": "Bash", "status": "failed", "argsSummary": "make check", "workdir": "src/orbits", "executionMs": 42 }
+}

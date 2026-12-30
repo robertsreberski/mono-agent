@@ -1062,9 +1062,9 @@ export class OperatorClient {
     return body.status;
   }
 
-  async getJob(jobId: string, signal?: AbortSignal): Promise<ProcessJobProjection> {
+  async getJob(jobId: string, signal?: AbortSignal, subagentActivity = false): Promise<ProcessJobProjection> {
     const response = await this.request(
-      `${this.baseUrl}/v1/jobs/${encodeURIComponent(boundedJobId(jobId))}`,
+      `${this.baseUrl}/v1/jobs/${encodeURIComponent(boundedJobId(jobId))}${subagentActivity ? "?subagentActivity=1" : ""}`,
       {
         headers: this.processJobHeaders(),
         ...(signal === undefined ? {} : { signal }),
@@ -1073,6 +1073,7 @@ export class OperatorClient {
     );
     return parseProcessJobProjection(
       JSON.parse(await readBoundedBody(response, MAX_PROCESS_JOBS_BODY_BYTES, "operator_job_too_large")),
+      { subagentActivity },
     );
   }
 

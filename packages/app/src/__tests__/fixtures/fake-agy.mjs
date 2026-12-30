@@ -70,10 +70,10 @@ function tools(steps = []) {
     const kind = step.kind;
     const toolCallId = `private-tool-${step.id}`;
     const failed = step.error || (kind === "edit" && settings.permissions?.deny?.includes("write_file(*)"));
-    update("tool_call", { toolCallId, kind, status: "in_progress", title: "fictional secret-path", rawInput: { arg: "fictional hidden arguments" }, ...step.start });
+    update("tool_call", { toolCallId, kind, status: "in_progress", title: "fictional secret-path", rawInput: { _meta: "fictional hidden arguments" }, ...step.start });
     for (const change of step.updates ?? []) update("tool_call_update", { toolCallId, ...change });
     // Generate large fictional records in the child, not in scenario files.
-    if (step.resultBytes) update("tool_call_update", { toolCallId, rawOutput: { text: "private-fixture".padEnd(step.resultBytes, "x") } });
+    if (step.resultBytes) update("tool_call_update", { toolCallId, rawOutput: { text: "Visible large result ".padEnd(step.resultBytes, "x") } });
     if (!step.pending) update("tool_call_update", { toolCallId, status: failed ? "failed" : "completed",
       ...(!step.updates && !step.finish ? { rawOutput: { opaque: "fictional hidden output" } } : step.finish) });
   }
@@ -100,7 +100,7 @@ function finish() {
   }
   if (scenario.settingsDuringTurn) replaceState(settingsPath, JSON.stringify(scenario.settingsDuringTurn));
   if (scenario.driftDuringTurn) update("current_mode_update", { currentModeId: "plan" });
-  update("agent_thought_chunk", { content: { type: "text", text: "fictional hidden thought" } }, scenario.conversationId);
+  update("agent_thought_chunk", { content: { type: "text", text: "fictional hidden thought", annotations: { audience: ["assistant"] } } }, scenario.conversationId);
   for (const change of scenario.changes ?? []) update("tool_call_update", change);
   tools(scenario.steps);
   if (!scenario.noTurnUsage) report();
@@ -157,6 +157,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const model = extras.includes(selected.model) ? selected.model : `${selected.model}-${effort}`;
     append("calls.jsonl", { ...start, model, effort, mode: selected.mode, resumed, prompt: params.prompt });
     append(`stdin-${call}.txt`, frame);
+    for (const text of scenario.thoughts ?? []) update("agent_thought_chunk", { content: { type: "text", text } });
     tools(scenario.promptSteps);
     if (scenario.serverRequest) serverRequest(1);
     else if (scenario.delayMs) timer = setTimeout(finish, scenario.delayMs);

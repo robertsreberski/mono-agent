@@ -81,3 +81,13 @@ it("keeps trusted artifact locations resolvable without exempting answer text or
   const credentialPath = { artifacts: ["/artifacts/fictional-private-token/full.txt"] };
   expect(redactStructuredProcessOutput(JSON.stringify(credentialPath), ["fictional-private-token"], false, ["fictional-private-token"])).not.toContain("fictional-private-token");
 });
+
+it("redacts opaque runs across queued lines while retaining ordinary single-line context", () => {
+  const half = "Ab1C".repeat(5);
+  const stream = new StreamingProcessOutputRedactor<number>([half + "potential"], 1);
+  expect(stream.push(half, 1)).toEqual([]);
+  expect([...stream.push(half + " account", 2), ...stream.finalize()]).toEqual([
+    { text: "[REDACTED]", value: 1 }, { text: "[REDACTED]", value: 2 },
+  ]);
+  expect(stream.push(half + half + " account", 3)).toEqual([{ text: "[REDACTED] account", value: 3 }]);
+});

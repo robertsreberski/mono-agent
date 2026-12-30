@@ -81,7 +81,7 @@ async function until(check, ms = 300_000) {
 }
 
 const root = await mkdtemp(resolve(process.cwd(), "node_modules/.antigravity-smoke-"));
-let service, ownership;
+let service, ownership, webStore, adapter;
 const evidence = { scenario: real ? "real-agy" : "fake-agy" };
 async function run() {
   const work = real ? resolve(value("--workdir")) : resolve(root, "work");
@@ -118,6 +118,41 @@ async function run() {
   service = await openProcessJobsService({ cwd: real ? root : work, workspace: real ? root : work, store, settings,
     ...(real ? { registration: {}, attestRegistration: async () => ({}) } : { registration }), wake: async (input) => { lastWake = input; return { delivered: true }; } });
   await service.activateWakes();
+  // No console server. Use the real owning SQLite store, authenticated
+  // loopback operator and NDJSON client only in the scripted lane.
+  const displayState = resolve(root, "display");
+  let threadId, client;
+  const replay = [];
+  if (!real) {
+    const { WebStore } = await import("../../web/dist/store.js");
+    webStore = await WebStore.open({ stateDir: displayState });
+    webStore.replaceAgents([{ sourceId: "fixture", label: "Fixture", status: "online", health: "running",
+      supportsAttachments: false, models: [], efforts: [], updatedAt: new Date().toISOString() }]);
+    threadId = webStore.createThread("fixture").id;
+    for (const key of ["conversationId", "baseConversationId", "replyToConversationId", "normalizedReplyTarget"]) origin[key] = `web:${threadId}`;
+    const { startTuiAdapter } = await import("@mono-agent/channel-operator");
+    const { createConversationResponder } = await import("@mono-agent/conversation");
+    const { OperatorClient } = await import("../../web/dist/operator-client.js");
+    adapter = await startTuiAdapter({ host: "127.0.0.1", port: 0, apiKey: "fixture-turn", processJobs: service,
+      processJobsBearer: service.operatorToken, responder: createConversationResponder({ harness: { async run(request) {
+        for (const event of replay.splice(0)) request.onEvent(event);
+        return { text: "Report", metadata: { runId: "parent", conversationId: request.conversationId, contextSources: [], contextSectionIds: [] } };
+      } } }) });
+    client = new OperatorClient({ baseUrl: adapter.baseUrl, apiKey: "fixture-turn", processJobsBearer: service.operatorToken });
+  }
+  async function transcript(events) {
+    const turn = webStore.beginTurn({ threadId, text: "Check.", attachmentIds: [] });
+    replay.push(...events);
+    const stream = [];
+    const response = await client.turn({ conversationId: origin.conversationId, text: "Check.", metadata: { source: "web" },
+      attachments: [], signal: AbortSignal.timeout(10000), onFrame(frame) {
+        if (frame.kind === "event") stream.push(frame.event);
+        webStore.applyStreamFrames(turn.turnId, [frame]);
+      } });
+    webStore.completeTurn(turn.turnId, response.finalText);
+    assert.equal(response.finalText, "Report");
+    return { stream, message: webStore.getMessage(turn.assistantMessageId) };
+  }
   const registryRoot = resolve(root, "children");
   const registry = createSubagentInstanceRegistry({ root: registryRoot, retireSession: (id, sessionsRoot) => retireAntigravityBinding(id, sessionsRoot),
     ...createSubagentRecoveryAccess({ service, privateRoots: async () => [stateDir, registryRoot], hostAccess: () => ({ workspace: work, readableRoots: [], sandboxPolicy: createSandboxPolicy({ root: work }) }) }),
@@ -147,8 +182,8 @@ async function run() {
   if (!real) {
     const steps = [{ id: "1", kind: "read", start: { rawInput: { AbsolutePath: "orbit.md", systemPrompt: "private-fixture" } },
       updates: [{ rawOutput: { text: "sunrise", opaque: "private-fixture" } }], finish: { rawOutput: null } }];
-    const bigRead = { id: "large", kind: "read", resultBytes: 9 * 1024 * 1024 };
-    await scenario([{ ...compatible, steps: [...steps, bigRead] }, compatible, compatible, { ...compatible, steps, delayMs: 300 }]);
+    const bigRead = { id: "large", kind: "read", resultBytes: 9 * 1024 * 1024, finish: { rawOutput: null } };
+    await scenario([{ ...compatible, thoughts: ["Reviewing the orbit."], steps: [...steps, bigRead] }, compatible, compatible, { ...compatible, steps, thoughts: ["Comparing the orbit now "], delayMs: 1400 }]);
   }
   function delegate(config, runtime, onEvent, runtimeForModel, sandboxEngine, parent = { model: config.runtime.model }) {
     const registry = registration?.snapshot;
@@ -279,6 +314,12 @@ async function run() {
   assert.ok(evidence.persistent.conversationBound, "the first turn bound its conversation");
   assert.ok(evidence.persistent.secondAnswerMentionsCodeWord, "the follow-up recalled the first turn's code word over the bound conversation");
   const bg = await manage.execute("persist-3", { id: "smoke", message: "Reply with DONE.", background: true });
+  if (!real) {
+    await until(async () => (await client.getJob(bg.details.jobId, undefined, true)).subagentProgress?.thoughts?.[0]?.status === "running", 5000);
+    const live = await client.getJob(bg.details.jobId, undefined, true);
+    assert.equal(live.state, "running");
+    webStore.upsertProcessJobCard({ sourceId: "fixture", threadId, deliveryKey: live.wake.deliveryKey, processJob: live });
+  }
   await until(async () => (await service.get(bg.details.jobId))?.wake.state === "delivered");
   const job = await service.get(bg.details.jobId);
   evidence.background = { state: job.state, runner: job.subagentProgress?.runner, requested: job.subagentProgress?.route?.requested ?? null, usage: job.subagentProgress?.usage ?? null, costUsd: job.subagentProgress?.costUsd ?? null, priced };
@@ -295,22 +336,31 @@ async function run() {
   assert.ok(evidence.closedBindingRetired, "closing retired the conversation binding");
 
   if (!real) {
-    const { createConversationResponder } = await import("@mono-agent/conversation");
-    const stream = [];
-    await createConversationResponder({ harness: { async run(request) {
-      for (const event of activity) request.onEvent(event);
-      return { text: "ok", metadata: { runId: "parent", conversationId: request.conversationId, contextSources: [], contextSectionIds: [] } };
-    } } }).respond({ conversationId: origin.conversationId, text: "Check.", metadata: { source: "web" }, abortSignal: new AbortController().signal },
-      { append: async () => {}, event: async (event) => { stream.push(event); } });
+    const { stream, message } = await transcript(activity);
+    assert.match(JSON.stringify(message.parts), /Reviewing the orbit/u);
     const completed = stream.find((event) => event.type === "tool_call_completed" && event.id === "agent:one-shot:agy-1");
     assert.equal(completed.arguments, "orbit.md");
     assert.equal(completed.content, "sunrise");
-    assert.equal(job.subagentProgress.recent[0].argsSummary, "orbit.md");
+    const large = stream.find((event) => event.type === "tool_call_completed" && event.id === "agent:one-shot:agy-2");
+    assert.match(large.content, /^Visible large result .*… \[truncated\]$/u);
+    assert.ok(Buffer.byteLength(large.content) <= 2000);
+    const enriched = await client.getJob(bg.details.jobId, undefined, true);
+    assert.equal(enriched.subagentProgress.recent[0].argsSummary, "orbit.md");
+    assert.equal(enriched.subagentProgress.recent[0].resultPreview, "sunrise");
+    const card = webStore.upsertProcessJobCard({ sourceId: "fixture", threadId, deliveryKey: job.wake.deliveryKey, processJob: enriched });
+    webStore.upsertProcessJobCard({ sourceId: "fixture", threadId, deliveryKey: job.wake.deliveryKey, processJob: job });
+    webStore.close();
+    const { WebStore } = await import("../../web/dist/store.js");
+    webStore = await WebStore.open({ stateDir: displayState });
+    const reopened = webStore.getMessage(card.messageId).parts[0].job.subagentProgress;
+    assert.equal(reopened.thoughts[0].status, "complete");
+    assert.equal(reopened.recent[0].resultPreview, "sunrise");
+    assert.doesNotMatch(JSON.stringify([job, lastWake, await store.get(job.jobId)]), /Comparing the orbit|sunrise|orbit\.md/u);
     assert.doesNotMatch(JSON.stringify(job.subagentProgress.recent), /resultPreview|sunrise/u);
     assert.doesNotMatch(JSON.stringify([activity, oneShot, first, second, bg]), /orbit\.md|sunrise|private-fixture/u);
     assert.doesNotMatch(JSON.stringify([stream, job]), /private-fixture/u);
     assert.equal(oneShot.details.subagent.toolCalls, 2);
-    evidence.operatorPreviews = { foreground: true, detachedInputOnly: true, absentFromParent: true, largeResultMiB: 9 };
+    evidence.operatorPreviews = { foreground: true, liveJob: true, reopenedResult: true, absentFromParent: true, largeResultMiB: 9 };
     const expected = (1000 * 1.5 + 300 * 7.5 + 400 * 0.075) / 1_000_000;
     assert.equal(await received(), 4, "discovery must not prompt");
     assert.equal(evidence.persistent.instanceUsage.input, 2000);
@@ -319,7 +369,7 @@ async function run() {
     // Exercise both crossings only on synthetic transports. Never choose a
     // native provider or create an additional real prompt in --real mode.
     const { createMonoRuntime } = await import("@mono-agent/turn/host");
-    const { createModels, fauxProvider, fauxText, fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+    const { createModels, fauxProvider, fauxText, fauxThinking, fauxAssistantMessage } = await import("@earendil-works/pi-ai");
     const faux = fauxProvider({ provider: "openai-codex", models: [{ id: "gpt-5.5" }, { id: "gpt-5.4" }, { id: "gpt-5.3-codex" }], tokensPerSecond: undefined });
     const catalogue = createModels(); catalogue.setProvider(faux.provider);
     const native = createMonoRuntime({ workspace: work });
@@ -327,7 +377,7 @@ async function run() {
     try {
       faux.setResponses([0, 1, 2, 3, 4].map((turn) => (input) => {
         nativeInputs.push(JSON.stringify(input));
-        return fauxAssistantMessage([fauxText(`Fictional checkpoint ${turn}.`)]);
+        return fauxAssistantMessage([fauxThinking("Native display check"), fauxText(`Fictional checkpoint ${turn}.`)]);
       }));
       const prepare = native.prepareNativeDispatch.bind(native);
       const runtimeForModel = (target) => {
@@ -339,8 +389,9 @@ async function run() {
       const configFor = (models, mode = "read-only") => resolveJsonMonoAgentConfig({ cwd: root, json: { ...base, subagents: { enabled: true, antigravity: { command, roots: [work] }, models,
         definitions: { version: 2, profiles: [{ name: "reviewer", description: "Synthetic role.", prompt: "Check the example.",
           models: "all", default: "local", ...(mode === null ? {} : { access: mode }) }] } } } });
+      const nativeEvents = [];
       const toolsFor = (models, mode) => {
-        const { agent, manage } = delegate(configFor(models, mode), native, undefined, runtimeForModel);
+        const { agent, manage } = delegate(configFor(models, mode), native, event => nativeEvents.push(event), runtimeForModel);
         return { start: agent, follow: manage };
       };
       const { start, follow } = toolsFor(initialModels);
@@ -348,6 +399,10 @@ async function run() {
       const id = "mixed-smoke";
       const n = await start.execute("first", { name: "reviewer", persist: true, id, prompt: "native-canary" });
       assert.equal(n.details.subagent.status, "ok");
+      const proof = await transcript(nativeEvents);
+      assert.match(JSON.stringify(proof.message.parts), /Native display check/u);
+      assert.doesNotMatch(JSON.stringify([n, nativeEvents]), /Native display check/u);
+      evidence.operatorPreviews.nativeThought = true;
       const a = await follow.execute("outside", { id, message: "external-canary", model: "external", handoff: handoff(n) });
       assert.equal(a.details.subagent.status, "ok");
       const b = await follow.execute("return", { id, message: "Return to the first model.", model: "local", handoff: handoff(a) });
@@ -553,6 +608,8 @@ try {
   console.error(JSON.stringify(evidence, null, 2));
   console.error(error instanceof Error ? error.message : String(error));
 } finally {
+  await adapter?.stop();
+  webStore?.close();
   await service?.stop().catch(() => undefined);
   if (ownership) await releaseAgentRootOwnershipWhenIdle(ownership);
   if (process.env.MONO_AGENT_KEEP_VERIFICATION_SCRATCH !== "1") await rm(root, { recursive: true, force: true });

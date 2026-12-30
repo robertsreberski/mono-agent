@@ -82,12 +82,22 @@ service account. Listing is not approval. Review the model, profile access and
 effective changes before saving. New profiles start read-only. See the
 [access levels and saved permissions](../runtime/tools-and-guards.md#antigravity-cli-profiles).
 
-Transcript and job steps share names for reads, searches, edits, commands and
-fetches. Ambiguous operations stay generic. Background job steps show input
-only. Successful transcript calls can also show short redacted result excerpts,
-including plain-text diffs. Antigravity Edit results are plain text unless
-the CLI supplies an explicit before/after change. These excerpts can contain
-workspace content and are not proof of effects. Missing evidence is not an empty result.
+Transcript and background job cards show live thoughts between tool steps for
+native and Antigravity children when available. They do not count as calls or
+become part of the parent answer. Native calls can show scrubbed input while
+running. Antigravity input waits for settlement because later permission or
+target updates can veto it. Steps may include scrubbed output or error text
+and successful edits can show a separate plain-text diff backed by before/after text.
+These excerpts can contain workspace content and are not proof of effects.
+Missing detail is not an empty result.
+
+The console stores received excerpts with their message. Long thoughts show
+the latest tail. Foreground cards keep up to 64 thoughts and 128 KiB of
+thought text. Background cards keep up to 50 tool rows and 32 thoughts within
+128 KiB encoded, dropping older detail first. Reconnecting can recover missed
+activity while the agent still has it in its 32-job cache. Unseen detail may
+be lost on eviction or agent restart. See [tool preview limits](../runtime/tools-and-guards.md#antigravity-cli-profiles).
+
 Model, effort and cost use the same fields as native activity; requested routes
 are not proof of execution. A price is an estimate, a known minimum is not a
 total, and unknown usage is not zero. Antigravity steering is `unsupported`;

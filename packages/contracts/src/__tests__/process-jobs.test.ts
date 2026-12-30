@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  boundSubagentActivity,
   describePeerQuestionForm,
   peerQuestionStateLabel,
   isProcessJobErrorCode,
@@ -403,4 +404,41 @@ it("withholds retained job previews without changing job identity or other from 
   expect(safe).toMatchObject({ jobId: job.jobId, subagentProgress: { answerHead: 'Report text: {"from":"Lisbon"}' } });
   expect(parseProcessJobProjection(safe)).toEqual(safe);
   expect(job.subagentProgress.answerHead).toContain(stamp);
+});
+
+it("keeps opt-in activity out of v1, list, peer and non-web projections", () => {
+  const options = { subagentActivity: true };
+  const child = { ...projection(), kind: "internal", instanceId: "helper", tool: "Agent", childStillBusy: true };
+  const thought = { id: "t1", revision: 1, status: "running", afterTools: 2, text: "Inspecting" };
+  const step = { id: "s", toolName: "Edit", status: "complete", argsSummary: "λ".repeat(512), resultPreview: "ok", diffExcerpt: "+ text" };
+  const progress = { revision: 3, profile: "helper", toolCalls: 2, failedCalls: 0, recent: [step], thoughts: [thought] };
+  const job = { ...child, subagentProgress: progress };
+  expect(parseProcessJobProjection(child, options)).toEqual(child);
+  expect(parseProcessJobProjection(job, options)).toEqual(job);
+  const { diffExcerpt, resultPreview, ...input } = step;
+  for (const row of [{ ...input, status: "running", workdir: "lib" }, { ...input, status: "failed", resultPreview: "Not found" }]) {
+    const candidate = { ...job, subagentProgress: { ...progress, recent: [row] } };
+    expect(parseProcessJobProjection(candidate, options)).toEqual(candidate);
+    expect(() => parseProcessJobProjection(candidate)).toThrow();
+  }
+  expect(() => parseProcessJobProjection({ ...job, subagentProgress: { ...progress, recent: [{ ...input, status: "running", resultPreview }] } }, options)).toThrow();
+  expect(() => parseProcessJobProjection(job)).toThrow();
+  expect(() => parseProcessJobProjections([job])).toThrow();
+  for (const bad of [{ ...job, tool: "PeerAgent" }, { ...job, origin: { ...child.origin, channel: "slack" } },
+    ...[{ status: "failed" }, { toolName: "Read" }, { resultPreview: "λ".repeat(1001) }].map((fields) =>
+      ({ ...job, subagentProgress: { ...progress, recent: [{ ...step, ...fields }] } })),
+    ...[[thought, thought], [{ ...thought, afterTools: 0 }], [{ ...thought, revision: 0 }], [{ ...thought, extra: true }]].map((thoughts) =>
+      ({ ...job, subagentProgress: { ...progress, thoughts } }))]) expect(() => parseProcessJobProjection(bad, options)).toThrow();
+});
+
+it("evicts oldest serialized detail, never rows or the latest snapshot", () => {
+  const progress = boundSubagentActivity({ profile: "helper", revision: 51, toolCalls: 50, failedCalls: 0,
+    recent: Array.from({ length: 50 }, (_, index) => ({ id: String(index), toolName: "Read", status: "complete", resultPreview: '\u0003'.repeat(2000) })),
+    thoughts: Array.from({ length: 50 }, (_, index) => ({ id: `t${index}`, status: "complete", afterTools: index + 1, text: '"'.repeat(8000), revision: 1 })) });
+  expect(Buffer.byteLength(JSON.stringify(progress))).toBeLessThan(128 * 1024);
+  expect(progress.recent).toHaveLength(50);
+  expect(progress.recent[0]?.resultPreview).toBeUndefined();
+  expect(progress.recent.at(-1)?.resultPreview).toBeTruthy();
+  expect(progress.thoughtsTruncated).toBe(true);
+  expect(progress.thoughts?.at(-1)?.id).toBe("t49");
 });
