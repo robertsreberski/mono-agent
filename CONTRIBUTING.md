@@ -71,8 +71,9 @@ The macOS job checks reproducible native launcher bytes and the real launchd
 bundle's signing and launch behavior. It runs when inputs to that proof change
 or CI cannot compare the tested tree safely. Main pushes do not cancel another
 commit's CI.
-The npm release gate requires the actual macOS proof on the tagged commit's
-main run, not a skipped job or a PR run.
+A skipped launcher job means that change left the proof inputs alone, not that
+an earlier commit's proof passed. The npm release gate requires the actual
+macOS proof on the tagged commit's main run, not a skipped job or a PR run.
 
 The separate installer workflow always runs the Linux fixtures and shellcheck.
 It requests a macOS runner only when installer inputs change or when it cannot

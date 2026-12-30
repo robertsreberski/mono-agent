@@ -35,7 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(cwd, { force: true, recursive: true }));
 
-const forPush = (sha, event = push(root, sha)) => macosLauncherRequired({ cwd, eventName: "push", event, sha });
+const forPush = (sha, event = push(root, sha), runAttempt = "1") => macosLauncherRequired({ cwd, eventName: "push", event, sha, runAttempt });
 const forPr = (sha, event) => macosLauncherRequired({ cwd, eventName: "pull_request", event, sha });
 
 it.each([
@@ -50,6 +50,7 @@ it.each([
   "packages/app/src/durable-state/owner-private-lock.ts",
   "packages/conversation/src/process-incarnation.ts",
   ".gitattributes",
+  "packages/app/.gitattributes",
   "vitest.config.mjs",
   ".github/workflows/ci.yml",
   "scripts/macos-launcher-required.mjs",
@@ -64,6 +65,13 @@ it("keeps every non-optional proof input backed by the tracked inventory", () =>
     cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8",
   });
   expect(result.status, result.stderr).toBe(0);
+});
+
+it("runs the proof when a main run that skipped it is rerun, or its attempt is unknown", () => {
+  put("docs/after-release.md");
+  const head = commit();
+  expect(forPush(head)).toBe(false);
+  for (const attempt of ["2", "", null]) expect(forPush(head, push(root, head), attempt)).toBe(true);
 });
 
 it("runs the proof for an app version bump alone", () => {
@@ -190,7 +198,7 @@ it("requires the proof when the push, checkout, event or history cannot prove eq
   git("checkout", "-q", "--detach", root);
   expect(forPush(root, push(head, root))).toBe(true); // existing but non-ancestor before SHA
   git("clone", "--quiet", "--depth=1", `file://${cwd}`, "shallow");
-  expect(macosLauncherRequired({ cwd: join(cwd, "shallow"), eventName: "push", event: push(root, root), sha: root })).toBe(true);
+  expect(macosLauncherRequired({ cwd: join(cwd, "shallow"), eventName: "push", event: push(root, root), sha: root, runAttempt: "1" })).toBe(true);
 });
 
 it("publishes a positive required output when the event file is unreadable", () => {

@@ -83,8 +83,11 @@ push CI, which the tag workflow also enforces.
 ## 4. Merge, tag, and watch once
 
 Merge the version PR and confirm the clean current `main` is at the intended
-release commit. Before tagging, wait for the **Required verdict** job and its
-`ci.yml` run to succeed on the exact `main` push SHA. A green release PR is
+release commit. Before tagging, wait for the **Required verdict** and
+**Rebuild macOS worker launcher** jobs and their `ci.yml` run to succeed on the
+exact `main` push SHA. The version bump runs the macOS job. If a later commit
+skipped it and you must tag that commit, choose **Re-run all jobs** on its
+`main` run; a skipped macOS job blocks the release. A green release PR is
 not a substitute (it can have tested a different commit). Identify the run
 with `gh run list --workflow ci.yml --branch main --event push --commit "$(git rev-parse HEAD)"`
 and check that run's jobs. Reconfirm `main` is still at the release commit,
@@ -98,7 +101,8 @@ gh run watch <run-id>
 ```
 
 The tag workflow refuses to publish unless the latest `ci.yml` push run on
-`main` for the tag SHA and its **Required verdict** are both green. If the tag
+`main` for the tag SHA, its **Required verdict** and its macOS launcher job are
+all green. If the tag
 arrived too early, rerun the tag workflow only after that exact push CI is
 successful and the tag still points at current `main`. Keep `main` on the
 release commit through verification: before staging, the publish job rechecks

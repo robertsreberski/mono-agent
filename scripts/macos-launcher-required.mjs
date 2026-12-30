@@ -26,14 +26,14 @@ export const trackedLauncherProofPaths = Object.freeze([
   "packages/conversation/src/process-incarnation.ts",
   ".nvmrc", "vitest.config.mjs", "packages/app/package.json",
 ].map(literalPath));
-// Not currently tracked: a future root attributes file can alter the checkout
-// representation of any proof input, including the shipped launcher bytes.
-const proofPaths = [...trackedLauncherProofPaths, literalPath(".gitattributes")];
+// Not currently tracked: a future attributes file in any directory can alter the
+// checkout representation of a proof input, including the shipped launcher bytes.
+const proofPaths = [...trackedLauncherProofPaths, ":(top,glob)**/.gitattributes"];
 
 const prActions = new Set(["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft"]);
 const isCommitId = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value) && !/^0+$/u.test(value);
 
-export function macosLauncherRequired({ eventName, event, sha, cwd }) {
+export function macosLauncherRequired({ eventName, event, sha, runAttempt, cwd }) {
   const git = (...args) => execFileSync("git", ["--no-replace-objects", ...args], {
     cwd, encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"],
   }).trim();
@@ -55,6 +55,9 @@ export function macosLauncherRequired({ eventName, event, sha, cwd }) {
         || parents.some((parent) => git("cat-file", "-t", parent) !== "commit")) return true;
       assertUnchanged(base, sha);
     } else if (eventName === "push") {
+      // "Re-run all jobs" on a main run always requests the proof. A release
+      // needs it on the tagged commit even if that push changed no input.
+      if (runAttempt !== "1") return true;
       const before = event?.before;
       if (event?.ref !== "refs/heads/main" || event.after !== sha || event.forced !== false
         || event.created !== false || event.deleted !== false || !isCommitId(before)) return true;
@@ -73,7 +76,8 @@ export function macosLauncherRequired({ eventName, event, sha, cwd }) {
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   let event;
   try { event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")); } catch { /* Missing evidence requires proof. */ }
-  const required = macosLauncherRequired({ eventName: process.env.GITHUB_EVENT_NAME, event, sha: process.env.GITHUB_SHA });
+  const required = macosLauncherRequired({ eventName: process.env.GITHUB_EVENT_NAME, event, sha: process.env.GITHUB_SHA,
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT });
   appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
   console.log(`macOS launcher proof required: ${required}`);
 }
