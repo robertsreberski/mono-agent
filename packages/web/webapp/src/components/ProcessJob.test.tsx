@@ -1,4 +1,6 @@
 import "@testing-library/jest-dom/vitest";
+// The same case the console store test reads, so the browser and store merges cannot drift apart.
+import storeMergeFixture from "../../../src/__tests__/fixtures/subagent-step-merge.json";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1287,6 +1289,13 @@ describe("background native subagent cards", () => {
         // Input survives any change of status (as the console store keeps it); output or error only its own.
         { id: "flip", toolName: "Read", status: "complete", argsSummary: "notes/tide.md" },
       ]);
+    });
+
+    it("merges a rich step with a base refresh exactly as the console store does (shared fixture)", () => {
+      const step = storeMergeFixture as { activity: Step; base: Step; expected: Step };
+      const shown = card([step.activity], { thoughts: [] });
+      const base = card([step.base]);
+      expect(merged(shown, { ...base, subagentProgress: { ...base.subagentProgress, revision: 6 } }).recent).toEqual([step.expected]);
     });
 
     it("prefers the shown operator input and workdir over a base refresh's own shorter values, taking status and timing from the base", () => {
