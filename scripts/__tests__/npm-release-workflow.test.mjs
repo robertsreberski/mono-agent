@@ -32,9 +32,15 @@ const verdict = {
   conclusion: "success",
   steps: [{ name: "Publish one required verdict", status: "completed", conclusion: "success" }],
 };
+const launcher = {
+  ...verdict,
+  name: "Rebuild macOS worker launcher",
+  steps: ["Check launcher slices, executable mode, digest and reproducibility", "Sign and exercise the real launcher"]
+    .map((name) => ({ name, status: "completed", conclusion: "success" })),
+};
 const runsPage = (...runs) => ({ total_count: runs.length, workflow_runs: runs });
 const jobsPage = (...jobs) => ({ total_count: jobs.length, jobs });
-function client(runs = [ciRun], jobs = [verdict]) {
+function client(runs = [ciRun], jobs = [verdict, launcher]) {
   return vi.fn((endpoint) => endpoint.endsWith("/ci.yml/runs") ? runsPage(...runs) : jobsPage(...jobs));
 }
 
@@ -91,19 +97,35 @@ describe("exact main CI release gate", () => {
       .toThrow(/Missing successful Required verdict/u);
   });
 
+  it.each([
+    ["missing", []],
+    ["duplicated", [launcher, launcher]],
+    ["skipped", [{ ...launcher, conclusion: "skipped" }]],
+    ["cancelled", [{ ...launcher, conclusion: "cancelled" }]],
+    ["from another run", [{ ...launcher, run_id: 60 }]],
+    ["from another attempt", [{ ...launcher, run_attempt: 1 }]],
+    ["from another commit", [{ ...launcher, head_sha: "b".repeat(40) }]],
+    ["missing the rebuild step", [{ ...launcher, steps: launcher.steps.slice(1) }]],
+    ["missing the sign-and-run step", [{ ...launcher, steps: launcher.steps.slice(0, 1) }]],
+    ["with its real proof skipped", [{ ...launcher, steps: [launcher.steps[0], { ...launcher.steps[1], conclusion: "skipped" }] }]],
+  ])("rejects a green verdict with a macOS launcher proof that is %s", (_label, jobs) => {
+    expect(() => requireMainCi({ repository, sha, get: client([ciRun], [verdict, ...jobs]) }))
+      .toThrow(/Missing successful Rebuild macOS worker launcher/u);
+  });
+
   it("fails closed on absent, incomplete, or unavailable GitHub evidence", () => {
     expect(() => requireMainCi({ repository, sha, get: client([]) })).toThrow(/no run/u);
     expect(() => requireMainCi({ repository, sha, get: () => ({ ...runsPage(ciRun), total_count: 2 }) }))
       .toThrow(/Incomplete/u);
     const incompleteJobs = vi.fn().mockReturnValueOnce(runsPage(ciRun))
-      .mockReturnValueOnce({ ...jobsPage(verdict), total_count: 2 });
+      .mockReturnValueOnce({ ...jobsPage(verdict, launcher), total_count: 3 });
     expect(() => requireMainCi({ repository, sha, get: incompleteJobs })).toThrow(/Incomplete/u);
     expect(() => requireMainCi({ repository, sha, get: () => { throw new Error("API unavailable"); } }))
       .toThrow(/API unavailable/u);
   });
 
   it("rejects a failed latest attempt on a publish-only retry of a previously green SHA", () => {
-    const get = vi.fn().mockReturnValueOnce(runsPage(ciRun)).mockReturnValueOnce(jobsPage(verdict))
+    const get = vi.fn().mockReturnValueOnce(runsPage(ciRun)).mockReturnValueOnce(jobsPage(verdict, launcher))
       .mockReturnValueOnce(runsPage(ciRun))
       .mockReturnValueOnce(runsPage({ ...ciRun, run_attempt: 3, conclusion: "failure" }));
     expect(requireMainCi({ repository, sha, get })).toEqual(ciRun);
@@ -112,7 +134,7 @@ describe("exact main CI release gate", () => {
   });
 
   it("fails closed if a newer attempt begins during the check", () => {
-    const get = vi.fn().mockReturnValueOnce(runsPage(ciRun)).mockReturnValueOnce(jobsPage(verdict))
+    const get = vi.fn().mockReturnValueOnce(runsPage(ciRun)).mockReturnValueOnce(jobsPage(verdict, launcher))
       .mockReturnValueOnce(runsPage({ ...ciRun, run_attempt: 3, status: "in_progress", conclusion: null }));
     expect(() => requireMainCi({ repository, sha, get })).toThrow(/CI changed/u);
   });

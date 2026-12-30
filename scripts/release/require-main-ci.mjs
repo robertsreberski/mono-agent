@@ -5,6 +5,11 @@ import { pathToFileURL } from "node:url";
 const CI_PATH = ".github/workflows/ci.yml";
 const VERDICT_JOB = "Required verdict";
 const VERDICT_STEP = "Publish one required verdict";
+const MACOS_LAUNCHER_JOB = "Rebuild macOS worker launcher";
+const MACOS_LAUNCHER_STEPS = [
+  "Check launcher slices, executable mode, digest and reproducibility",
+  "Sign and exercise the real launcher",
+];
 
 function isPositiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
@@ -65,13 +70,21 @@ export function requireMainCi({ repository, sha, get = ghGet }) {
     throw new Error(`Latest ci.yml push to main for ${sha} has not succeeded (${run?.conclusion || run?.status || "no run"})`);
   }
   const jobs = completePage(get(`${actions}/runs/${run.id}/jobs`, { filter: "latest", per_page: 100 }), "jobs");
-  const verdicts = jobs.filter((job) => job?.name === VERDICT_JOB);
-  const [verdict] = verdicts;
-  const steps = verdict?.steps?.filter((step) => step?.name === VERDICT_STEP);
-  if (verdicts.length !== 1 || verdict.run_id !== run.id || verdict.run_attempt !== run.run_attempt
-    || verdict.head_sha !== sha || !isGreen(verdict) || steps?.length !== 1 || !isGreen(steps[0])) {
-    throw new Error(`Missing successful ${VERDICT_JOB} in main CI run ${run.id} attempt ${run.run_attempt}`);
-  }
+  const requireJob = (name, requiredSteps) => {
+    const matching = jobs.filter((job) => job?.name === name);
+    const [job] = matching;
+    if (matching.length !== 1 || job.run_id !== run.id || job.run_attempt !== run.run_attempt
+      || job.head_sha !== sha || !isGreen(job) || !Array.isArray(job.steps) || !requiredSteps.every((stepName) => {
+        const steps = job.steps.filter((step) => step?.name === stepName);
+        return steps.length === 1 && isGreen(steps[0]);
+      })) {
+      throw new Error(`Missing successful ${name} in main CI run ${run.id} attempt ${run.run_attempt}`);
+    }
+  };
+  requireJob(VERDICT_JOB, [VERDICT_STEP]);
+  // Ordinary pushes may legitimately skip the launcher. A release must have
+  // the actual proof on its own tree: the version bump changes build inputs.
+  requireJob(MACOS_LAUNCHER_JOB, MACOS_LAUNCHER_STEPS);
   // Detect a fresh run or rerun that became current during the jobs lookup.
   const current = latestRun();
   if (!current || current.id !== run.id || current.run_attempt !== run.run_attempt || !isGreen(current)) {
@@ -84,7 +97,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     const run = requireMainCi({ repository: process.env.GITHUB_REPOSITORY, sha });
-    console.log(`Required verdict is green for ${sha}: main CI run ${run.id}, attempt ${run.run_attempt}.`);
+    console.log(`Required verdict and macOS launcher proof are green for ${sha}: main CI run ${run.id}, attempt ${run.run_attempt}.`);
   } catch (error) {
     console.error(`Refusing npm release: ${error.message}`);
     process.exitCode = 1;
