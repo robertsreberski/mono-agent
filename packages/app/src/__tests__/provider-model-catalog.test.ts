@@ -17,6 +17,8 @@ describe("provider-model-catalog", () => {
     ["anthropic", "claude-opus-5-6", ["low", "medium", "high", "xhigh", "max"], 1_000_000],
     ["anthropic", "claude-sonnet-5-6", ["low", "medium", "high", "xhigh", "max"], 1_000_000],
     ["google", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
+    ["github-copilot", "claude-opus-5.6", ["minimal", "low", "medium", "high", "xhigh", "max"], 1_000_000],
+    ["github-copilot", "claude-sonnet-5.6", ["minimal", "low", "medium", "high", "xhigh", "max"], 1_000_000],
     ["github-copilot", "gemini-4-neon", ["low", "medium", "high", "xhigh"], 1_048_576],
     ["anthropic", "claude-fable-5-2", ["minimal", "low", "medium", "high", "xhigh", "max"], 1_000_000],
     ["anthropic", "claude-haiku-5-5", ["none", "low", "medium", "high", "xhigh", "max"], 1_000_000],
@@ -193,7 +195,9 @@ describe("provider-model-catalog", () => {
   it.each([
     ["glm-5.4", 1_000_000, ["low", "high", "max"]],
     ["minimax-m4", 1_000_000, ["none", "minimal", "low", "medium", "high"]],
-    ["subq-savant-1.4-free", 4_194_304, ["low", "high", "max"]],
+    ["kimi-k3.2-flash", 1_048_576, ["low", "high", "max"]],
+    ["subq-savant-1.4", 4_194_304, ["low", "high", "max"]],
+    ["subq-savant-1.5", 4_194_304, ["low", "high", "max"]],
   ] as const)("advertises OpenCode Go %s in the picker and describes its route", (id, contextWindow, effortLevels) => {
     const provider = "opencode-go";
     const catalog = buildProviderModelCatalog({ providers: [{ id: provider }] });
@@ -201,6 +205,13 @@ describe("provider-model-catalog", () => {
     const ref = parseMonoRuntimeModelReference(`${provider}:${id}`);
     expect(catalog.listModels(provider).models.filter((model) => model.id === id)).toMatchObject([row]);
     expect(catalog.describe([ref])[ref.reference]).toMatchObject({ contextWindow, effortLevels });
+  });
+
+  it.each(["opencode-go", "opencode"])("omits the retired free SubQ route from the %s picker", (provider) => {
+    const catalog = buildProviderModelCatalog({ providers: [{ id: provider }] });
+    const ids = catalog.listModels(provider).models.map((row) => row.id);
+    expect(ids).not.toContain("subq-savant-1.4-free");
+    expect(ids).toEqual(expect.arrayContaining(["subq-savant-1.4", "subq-savant-1.5"]));
   });
 
   it("caps openrouter at 100 and reports totalModelCount when not narrowed", () => {

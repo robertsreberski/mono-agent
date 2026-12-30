@@ -16,7 +16,7 @@ import { estimateCost } from "../../telemetry/cost.js";
 
 // Exercise the real pinned chat catalog, not a mock or a copied row:
 // pricing, dispatch, advertised effort and listing must agree.
-describe("Pi 1.11.0 native model integration", () => {
+describe("Pi 1.12.0 native model integration", () => {
   const rows = [
     ["anthropic", "claude-haiku-5-5", 1_000_000, ["none", "low", "medium", "high", "xhigh", "max"], 0.1, 0.5],
     ["anthropic", "claude-opus-5-6", 1_000_000, ["low", "medium", "high", "xhigh", "max"], 4, 20],
@@ -33,6 +33,11 @@ describe("Pi 1.11.0 native model integration", () => {
     ["anthropic", "claude-fable-5-2", 1_000_000, ["minimal", "low", "medium", "high", "xhigh", "max"], 8, 40],
     ["openai", "gpt-6.1-terra", 272_000, ["none", "low", "medium", "high", "xhigh", "max"], 1, 5],
     ["openai-codex", "gpt-6.1-terra", 500_000, ["none", "minimal", "low", "medium", "high", "xhigh", "max"], 1, 5],
+    ["github-copilot", "claude-opus-5.6", 1_000_000, ["minimal", "low", "medium", "high", "xhigh", "max"], 4, 20],
+    ["github-copilot", "claude-sonnet-5.6", 1_000_000, ["minimal", "low", "medium", "high", "xhigh", "max"], 2, 10],
+    ["opencode", "subq-savant-1.4", 4_194_304, ["low", "high", "max"], 0.1, 0.5],
+    ["opencode", "subq-savant-1.5", 4_194_304, ["low", "high", "max"], 0.1, 0.5],
+    ["opencode-go", "kimi-k3.2-flash", 1_048_576, ["low", "high", "max"], 0.3, 1.2],
     ["opencode-go", "kimi-k3.1-pro", 1_048_576, ["low", "high", "max"], 2, 10],
     ["opencode-go", "hy4", 1_048_576, ["none", "high"], 0.834, 2.501],
     ["opencode-go", "minimax-m3.1-flash", 1_000_000, ["low", "medium", "high", "xhigh", "max"], 0.15, 0.6],

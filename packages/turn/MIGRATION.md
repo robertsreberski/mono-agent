@@ -28,12 +28,25 @@ their original context.
 
 Contributors: run `pnpm run clean` once after updating a checkout built before this change.
 
-## Unreleased Pi 1.11.0 compatibility
+## Unreleased Pi 1.12.0 compatibility
 
-- Pi AI and Pi Agent Core are exact-pinned to `1.11.0`, including fixture pins
-  and packed-consumer resolution. Agent Core adds optional missing-tool error
-  text and a Pi service client identifier. The mono-agent engine still owns
-  admission, steering, and storage; no session migration is needed.
+- Pi AI and Pi Agent Core are exact-pinned to `1.12.0`, including fixture pins
+  and packed-consumer resolution. The low-level loop is unchanged from 1.11.
+  The engine still owns admission, steering and storage; no session migration
+  is needed.
+- Run `mono-agent doctor` and replace `opencode-go:subq-savant-1.4-free` and
+  `opencode:subq-savant-1.4-free` in model routes and allowlists. Neither ID
+  resolves. Both providers list **paid** `subq-savant-1.4` and `subq-savant-1.5`
+  at $0.10 input, $0.01 cached input and $0.50 output per million tokens.
+  On OpenCode Go, these routes use implicit caching only. Mono-agent does not
+  redirect the retired ID.
+- Check older Bedrock IDs including unprefixed Claude Fable 5.1/5.2 and Claude
+  4.5, OpenRouter's `scaledown/toolcall-fast:free`, `thinkingmachines/inkling-small`
+  and other retired rows on OpenRouter, Hugging Face and Vercel AI Gateway.
+  Cloudflare AI Gateway GPT-5.4 and GPT-5.5 (including Pro) now have cache-write
+  rates and a higher whole-request price above 272,000 input tokens.
+- OpenCode Go adds `kimi-k3.2-flash`. GitHub Copilot adds `claude-opus-5.6`
+  and `claude-sonnet-5.6`, with `minimal` through `max` effort.
 - `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` are native
   1M-context routes. Choose `low`, `medium`, `high`, `xhigh`, or `max` effort;
   neither model offers `none` or `minimal`. No default route changes.
@@ -344,7 +357,7 @@ The canonical adapter API is `resolveEngineTurnAdapter`,
 the optional resolver shares the same malformed-reference validation. Config,
 wire identifiers and the `"pi"` adapter id are unchanged.
 
-The runtime exact-pins Pi AI and Pi Agent Core at `1.11.0` (the terminal TUI
+The runtime exact-pins Pi AI and Pi Agent Core at `1.12.0` (the terminal TUI
 renderer is retired, so no Pi TUI pin remains). Pi Core removed its high-level
 harness. The Pi provider glue uses the runtime-owned engine for model-run admission,
 steering, journal/storage and compaction over upstream `runAgentLoop`; provider
@@ -1143,7 +1156,7 @@ falls back to its own env vars, exactly as returning `undefined` from the old ho
 did). **No host action needed** — `resolvePiApiKey` behaves as before.
 
 Current dependency pins: **`@earendil-works/pi-ai` and
-`@earendil-works/pi-agent-core` are both `1.11.0`** (the initial Pi 0.80
+`@earendil-works/pi-agent-core` are both `1.12.0`** (the initial Pi 0.80
 migration landed at `0.80.5`, from `^0.79.1`). Pi 0.85's durable lane harness is
 adapted behind the runtime's existing public API. Pi 0.86 folds request prompts
 and tool declarations into the transcript's leading system message (providers
@@ -1153,8 +1166,8 @@ backfill), and adds static `meta` and `radius` provider catalogs. Compaction
 remains owned by mono-agent policy, and model-native `max` reasoning plus Pi's
 request-wide pricing tiers are preserved.
 
-Packed npm consumers resolve Pi AI `1.11.0` from both the runtime and
-Agent Core's exact `1.11.0` dependency. The release guard verifies
+Packed npm consumers resolve Pi AI `1.12.0` from both the runtime and
+Agent Core's exact `1.12.0` dependency. The release guard verifies
 both resolution paths independently.
 
 Pi 0.87.0 removes `shouldStopAfterTurn` from the low-level loop config,
@@ -1230,7 +1243,7 @@ Worklab's runtime fork:
    `@earendil-works/pi-ai`, its separate Pi version constraint, and local copies
    of provider bridge code. Move tests off Pi's faux-provider helpers too; until
    that is complete, isolate the fixture or pin its development-only dependencies
-  to the exact Pi AI `1.11.0` and Pi Agent Core `1.11.0` compatibility pins
+  to the exact Pi AI `1.12.0` and Pi Agent Core `1.12.0` compatibility pins
    rather than floating ranges. Do not restore the
    removed `pi-sdk.js` subpath.
 3. **Use the public Pi surfaces.** Run models through
@@ -1238,7 +1251,7 @@ Worklab's runtime fork:
    `listPiBuiltinModels`, `getPiBuiltinModel`,
    `reasoningLevelsForPiModel`, `resolvePiOAuthApiKey`, and `loginPiOAuth` for
    catalog and OAuth integration. Those façades keep Pi provider objects and the
-   exact Pi AI `1.11.0` and Pi Agent Core `1.11.0` compatibility pins inside the
+   exact Pi AI `1.12.0` and Pi Agent Core `1.12.0` compatibility pins inside the
    runtime and its engine dependency. OAuth login adapters
    must supply `onAuth`, `onDeviceCode`, `onPrompt`, and `onSelect`; the façade
    rejects an incomplete callback contract before starting provider login.

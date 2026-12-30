@@ -50,6 +50,15 @@ describe("per-request own cost", () => {
     expect(billingCost(billingFromMessages([request(usage)], tiered)).cost).toBeCloseTo(expected, 10);
   });
 
+  it("charges Cloudflare GPT-5.4 cache writes and applies the higher tier only above 272K", () => {
+    const model = { reference: "cloudflare-ai-gateway:gpt-5.4" };
+    const usage = { input: 270_000, cacheRead: 1_000, cacheWrite: 1_000, output: 1_000 };
+    expect(billingCost(billingFromMessages([request(usage)], model)).cost)
+      .toBeCloseTo((270 * 2.5 + 0.25 + 2.5 + 15) / 1_000, 10);
+    expect(billingCost(billingFromMessages([request({ ...usage, input: 270_001 })], model)).cost)
+      .toBeCloseTo((270_001 * 5 + 1_000 * (0.5 + 5 + 22.5)) / 1_000_000, 10);
+  });
+
   it("treats an all-zero failure stub as no observation, not a measured $0", () => {
     for (const stopReason of ["error", "aborted"]) {
       expect(requestBilling(request({}, stopReason), tiered)).toBeNull();
@@ -77,10 +86,18 @@ describe("per-request own cost", () => {
 
   it("keeps a successful zero-token response and a free model as true zeros", () => {
     expect(billingCost(billingFromMessages([request({})], unpricedModel))).toEqual({ cost: 0 });
-    expect(billingCost(billingFromMessages([request({ input: 50_000, output: 2_000 })], { reference: "opencode-go:subq-savant-1.4-free" })))
+    expect(billingCost(billingFromMessages([request({ input: 50_000, output: 2_000 })], { reference: "opencode:hy4-flash-free" })))
       .toEqual({ cost: 0 });
     const local = { reference: "local:synthetic", resolveCustomPricing: () => zeroPricing("local") };
     expect(billingCost(billingFromMessages([request({ input: 50_000, output: 2_000 })], local))).toEqual({ cost: 0 });
+  });
+
+  it.each(["opencode-go", "opencode"])("keeps retired %s SubQ usage unknown and prices the paid routes separately", (provider) => {
+    const usage = [request({ input: 50_000, output: 2_000, cacheRead: 10_000 })];
+    expect(billingCost(billingFromMessages(usage, { reference: `${provider}:subq-savant-1.4-free` }))).toEqual({ cost: null });
+    for (const id of ["subq-savant-1.4", "subq-savant-1.5"]) {
+      expect(billingCost(billingFromMessages(usage, { reference: `${provider}:${id}` })).cost).toBeCloseTo(0.0061, 10);
+    }
   });
 
   it("keeps a measured request without a tariff explicit unknown and retains the priced part", () => {

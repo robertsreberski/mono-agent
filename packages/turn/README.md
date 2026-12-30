@@ -1331,7 +1331,7 @@ reasoning vocabulary, including `none` rather than Pi's `off`.
 Pi supplies native `gpt-6.2-sol` and `gpt-6.2-astra` rows on `openai`,
 `openai-codex` and `github-copilot`. The existing OpenAI and Codex references
 retain their pricing, effort ladders and `context1M` eligibility.
-Pi 1.11.0 supplies native `gpt-6.3-astra` rows on `openai`, `openai-codex`,
+Pi 1.12.0 supplies native `gpt-6.3-astra` rows on `openai`, `openai-codex`,
 `azure` and `github-copilot`. Copilot uses its native 1,050,000-token window,
 not the OpenAI `context1M` opt-in. Listings, resolution, dispatch and pricing
 use Pi's catalog directly.
@@ -1346,9 +1346,11 @@ Both routes accept `low`, `medium`, `high`, and `xhigh` and use Pi's
 1,048,576-token context and 65,536-token output cap.
 
 Pi supplies native OpenCode Go routes for `opencode-go:glm-5.4`,
-`opencode-go:minimax-m4` (Anthropic Messages), and
-`opencode-go:subq-savant-1.4-free` (Responses). MiniMax M4 tops out at `high`
-effort. SubQ Savant is free, in beta, and not a zero-data-retention route.
+`opencode-go:kimi-k3.2-flash`, `opencode-go:minimax-m4` (Anthropic Messages),
+`opencode-go:subq-savant-1.4` and `opencode-go:subq-savant-1.5` (Responses).
+MiniMax M4 tops out at `high` effort. Both Savant routes are paid and use
+implicit caching only. Neither `opencode-go` nor `opencode` resolves the
+retired `subq-savant-1.4-free` ID. Select a replacement explicitly.
 For limits and efforts, see the [backend guide](../../docs/runtime/backends.md).
 
 Pi 0.87.0 exposes GPT-6 Astra on `openai` and `openai-codex`, and

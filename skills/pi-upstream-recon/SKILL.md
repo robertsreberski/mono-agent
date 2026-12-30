@@ -42,7 +42,7 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
 ## Version pins (keep them exact)
 
 - `packages/turn`: `@earendil-works/pi-ai` and `@earendil-works/pi-agent-core`
-  at `1.11.0`.
+  at `1.12.0`.
   Pi 1.x removed the experimental upstream harness and session repository.
   The mono-agent engine owns admission, steering and storage over the installed
   `runAgentLoop`; the runtime adapter owns provider and tool integration.
@@ -139,6 +139,13 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   the rejection for later preferred tools and its assistant retry classifier
   matches it. Keep the runtime's own retry predicate and single-shot limits;
   never use the classifier to replay checks, compaction or handoffs.
+- Pi 1.12.0 removes `subq-savant-1.4-free` on `opencode-go` and `opencode`.
+  Never alias it to paid `subq-savant-1.4` or `subq-savant-1.5`. Keep the
+  OpenCode Go cache policy scoped to those two native Responses rows. Copilot
+  Claude 5.6 uses dotted versions and admits `minimal` unlike Anthropic.
+  The loop and request identity are unchanged. Keep provider order independent
+  of Pi's optional preferred list and use the plain device verification URI
+  and user code, not Radius's optional prefilled URL.
 - Pi's standalone OAuth registry remains unavailable at runtime.
   `packages/turn/src/providers/pi/oauth-compat.ts` owns the compatibility
   surface over `provider.auth.oauth`; do not bypass it with private upstream
@@ -150,7 +157,7 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   `resolvePiOAuthApiKey`, and `loginPiOAuth`. The model APIs return cloned
   snapshots, and the OAuth APIs do not expose Pi provider instances.
   A consumer test that still imports Pi's faux helpers must use an isolated
-  fixture or the runtime/harness exact Pi AI `1.11.0` and Pi Agent Core `1.11.0`
+  fixture or the runtime/harness exact Pi AI `1.12.0` and Pi Agent Core `1.12.0`
   compatibility pins as development-only pins; a floating
   host range can otherwise resolve a different Pi copy for its fixture.
 - Pi Core 1.0 removes AgentHarness and SessionRepo. The Pi-native adapter now
@@ -160,8 +167,8 @@ npm view @earendil-works/pi-ai@latest version exports --registry https://registr
   idle legacy v3/v4 main context with source-bound restartable staging, fsync the
   new transcript/publication before archiving the source, and cold-replay legacy files
   with open operations. Never test migration against real session directories.
-- A packed consumer should resolve Pi AI `1.11.0` from the runtime and from
-  Pi Agent Core itself. Core 1.11.0 also declares an exact Pi AI pin; the
+- A packed consumer should resolve Pi AI `1.12.0` from the runtime and from
+  Pi Agent Core itself. Core 1.12.0 also declares an exact Pi AI pin; the
   release guard still checks both actual resolution paths.
 
 Pi AI's transitive provider SDK versions are upstream-owned. Do not force

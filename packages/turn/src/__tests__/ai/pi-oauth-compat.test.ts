@@ -223,6 +223,19 @@ describe("toAuthInteraction", () => {
     expect(cb.onProgress).toHaveBeenNthCalledWith(2, "working");
   });
 
+  it("keeps the optional prefilled device URL out of the login callbacks", () => {
+    const cb = callbacks();
+    toAuthInteraction(cb).notify({
+      type: "device_code", userCode: "ABCD", verificationUri: "https://example.invalid/device",
+      verificationUriComplete: "https://example.invalid/device?code=ABCD", intervalSeconds: 5, expiresInSeconds: 600,
+    });
+    expect(cb.onDeviceCode).toHaveBeenCalledWith({
+      userCode: "ABCD", verificationUri: "https://example.invalid/device", intervalSeconds: 5, expiresInSeconds: 600,
+    });
+    expect(cb.onAuth).not.toHaveBeenCalled();
+    expect(cb.onProgress).not.toHaveBeenCalled();
+  });
+
   it("tolerates the optional progress callback being absent", () => {
     const { onProgress: _omitted, ...withoutProgress } = callbacks();
     expect(() => toAuthInteraction(withoutProgress).notify({ type: "info", message: "hi" }))
