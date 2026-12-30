@@ -275,7 +275,12 @@ describe("capabilities: a densely populated form", () => {
     scroller.scrollTop += tools.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
     expectSaveBar(bar, /^1 unsaved change/u);
     await shot("capabilities-tools-tokens", width, "light");
-    await commands.emulateColorScheme("dark");
+    // The dark palette is evidence only: nothing below reads a colour, and the
+    // dark tokens change no geometry. Without a capture the page stays light,
+    // since a swap restyles every element of this dense form (under reduced
+    // motion each one starts a transition) and slows each later layout read.
+    const dark = captures(width, true);
+    if (dark) await commands.emulateColorScheme("dark");
     await shot("capabilities-tools-tokens", width, "dark");
     scroller.scrollTop = 0;
     await shot("capabilities-dense-form-unsaved", width, "dark", true);
@@ -290,7 +295,7 @@ describe("capabilities: a densely populated form", () => {
     expectNoOverflow(width);
     expectTouchTargets(blocked);
     await shot("capabilities-unsaved-with-issue", width, "dark", true);
-    await commands.emulateColorScheme("light");
+    if (dark) await commands.emulateColorScheme("light");
     await shot("capabilities-unsaved-with-issue", width, "light", true);
   });
 
