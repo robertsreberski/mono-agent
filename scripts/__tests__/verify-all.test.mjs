@@ -326,7 +326,7 @@ describe("verify-all", () => {
 
     expect(verdict.name).toBe("Required verdict");
     expect(verdict.if).toBe("always()");
-    expect(verdict.needs).toEqual(["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "extension-browser", "release-dry-run"]);
+    expect(verdict.needs).toEqual(["verify", "checks-and-packaging", "macos-launcher-inputs", "macos-launcher", "website", "marketing", "webapp-browser", "extension-browser", "release-dry-run"]);
     expect(verdict).not.toHaveProperty("continue-on-error");
     expect(verdict.steps).toHaveLength(1);
     expect(Object.keys(verdict.steps[0]).sort()).toEqual(["env", "name", "run"]);
@@ -335,9 +335,36 @@ describe("verify-all", () => {
     expect(Object.values(workflow.jobs).filter((job) => job.name === "Required verdict")).toHaveLength(1);
   });
 
+  it("uses a bounded Linux decision before requesting the macOS runner and isolates main pushes", () => {
+    const workflow = parseDocument(readCiWorkflow()).toJS();
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(workflow.on).toEqual({
+      pull_request: { types: ["opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft"] },
+      push: { branches: ["main"] },
+    });
+    expect(workflow.concurrency).toEqual({
+      group: "ci-${{ github.event_name == 'push' && github.sha || github.ref }}",
+      "cancel-in-progress": true,
+    });
+    expect(workflow.jobs["macos-launcher-inputs"]).toEqual({
+      name: "Check macOS launcher inputs",
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 5,
+      outputs: { required: "${{ steps.inputs.outputs.required }}" },
+      steps: [
+        { uses: "actions/checkout@v4", with: { "fetch-depth": 0, "persist-credentials": false } },
+        { uses: "actions/setup-node@v4", with: { "node-version-file": ".nvmrc" } },
+        { name: "Decide whether to run the macOS launcher proof", id: "inputs", run: "node scripts/macos-launcher-required.mjs" },
+      ],
+    });
+  });
+
   it("requires a pinned native launcher rebuild and compares the distributable bytes", () => {
     const launcher = parseDocument(readCiWorkflow()).toJS().jobs["macos-launcher"];
-    expect(Object.keys(launcher).sort()).toEqual(["env", "name", "runs-on", "steps", "timeout-minutes"]);
+    expect(Object.keys(launcher).sort()).toEqual(["env", "if", "name", "needs", "runs-on", "steps", "timeout-minutes"]);
+    expect(launcher.name).toBe("Rebuild macOS worker launcher");
+    expect(launcher.needs).toBe("macos-launcher-inputs");
+    expect(launcher.if).toBe("needs.macos-launcher-inputs.outputs.required != 'false'");
     expect(launcher["runs-on"]).toBe("xcode-27");
     expect(launcher.env).toEqual({ DEVELOPER_DIR: "/Applications/Xcode_27.2.app/Contents/Developer" });
     expect(launcher.steps).toHaveLength(7);
@@ -468,6 +495,8 @@ describe("verify-all", () => {
       EVENT_NAME: "${{ github.event_name }}",
       VERIFY_RESULT: "${{ needs.verify.result }}",
       CHECKS_AND_PACKAGING_RESULT: "${{ needs.checks-and-packaging.result }}",
+      MACOS_LAUNCHER_INPUTS_RESULT: "${{ needs.macos-launcher-inputs.result }}",
+      MACOS_LAUNCHER_REQUIRED: "${{ needs.macos-launcher-inputs.outputs.required }}",
       MACOS_LAUNCHER_RESULT: "${{ needs.macos-launcher.result }}",
       WEBSITE_RESULT: "${{ needs.website.result }}",
       MARKETING_RESULT: "${{ needs.marketing.result }}",
@@ -484,7 +513,7 @@ describe("verify-all", () => {
       const summary = join(summaryDir, `summary-${runs++}.md`);
       const result = spawnSync("bash", ["-c", step.run], {
         encoding: "utf8",
-        env: { ...process.env, ...green, EVENT_NAME: "pull_request", ...overrides, GITHUB_STEP_SUMMARY: summary },
+        env: { ...process.env, ...green, EVENT_NAME: "pull_request", MACOS_LAUNCHER_REQUIRED: "true", ...overrides, GITHUB_STEP_SUMMARY: summary },
       });
       let written = "";
       try { written = readFileSync(summary, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -497,14 +526,31 @@ describe("verify-all", () => {
       expect(passed.stdout).toContain("- Checks and packaging: success");
       expect(passed.stdout).toContain("- macOS launcher: success");
       expect(passed.stdout).toContain("CI VERDICT: GREEN");
-      for (const key of Object.keys(green).filter((key) => key !== "EVENT_NAME")) {
+      for (const key of Object.keys(green).filter((key) => key !== "EVENT_NAME" && !key.startsWith("MACOS_LAUNCHER_"))) {
         for (const result of ["failure", "cancelled", "skipped"]) {
           const failed = runVerdict({ [key]: result });
           expect(failed.status, `${key}: ${result}`).toBe(1);
           expect(failed.stdout).toContain("CI VERDICT: FAILED");
         }
       }
+      for (const inputs of ["success", "failure", "cancelled", "skipped", ""]) {
+        for (const required of ["true", "false", "", "unexpected"]) {
+          for (const launcher of ["success", "failure", "cancelled", "skipped", ""]) {
+            const verdict = runVerdict({
+              MACOS_LAUNCHER_INPUTS_RESULT: inputs, MACOS_LAUNCHER_REQUIRED: required, MACOS_LAUNCHER_RESULT: launcher,
+            });
+            const skip = inputs === "success" && required === "false" && launcher === "skipped";
+            const proof = inputs === "success" && required === "true" && launcher === "success";
+            expect(verdict.status, `${inputs}:${required}:${launcher}`).toBe(skip || proof ? 0 : 1);
+            expect(verdict.stdout.includes("proof not needed")).toBe(skip);
+          }
+        }
+      }
       expect(runVerdict({ EVENT_NAME: "push", RELEASE_DRY_RUN_RESULT: "skipped" }).status).toBe(0);
+      expect(runVerdict({ EVENT_NAME: "push", RELEASE_DRY_RUN_RESULT: "skipped",
+        MACOS_LAUNCHER_REQUIRED: "false", MACOS_LAUNCHER_RESULT: "skipped" }).status).toBe(0);
+      expect(runVerdict({ EVENT_NAME: "push", RELEASE_DRY_RUN_RESULT: "failure" }).status).toBe(1);
+      expect(runVerdict({ EVENT_NAME: "unknown", RELEASE_DRY_RUN_RESULT: "skipped" }).status).toBe(1);
     } finally {
       rmSync(summaryDir, { recursive: true, force: true });
     }
@@ -1209,10 +1255,11 @@ function parseCiVerifyJob(source) {
   const jobFields = readYamlMap(jobs, "ci.yml jobs");
   assertExactMapFields(
     jobFields,
-    ["verify", "checks-and-packaging", "macos-launcher", "website", "marketing", "webapp-browser", "extension-browser", "release-dry-run", "verdict"],
+    ["verify", "checks-and-packaging", "macos-launcher-inputs", "macos-launcher", "website", "marketing", "webapp-browser", "extension-browser", "release-dry-run", "verdict"],
     "CI workflow jobs",
   );
 
+  requireYamlMap(jobFields.get("macos-launcher-inputs"), "ci.yml macOS launcher inputs job");
   requireYamlMap(jobFields.get("macos-launcher"), "ci.yml macOS launcher job");
   requireYamlMap(jobFields.get("website"), "ci.yml website job");
   requireYamlMap(jobFields.get("marketing"), "ci.yml marketing job");
