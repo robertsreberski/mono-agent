@@ -2,6 +2,7 @@ import type { SubagentStep } from "@mono-agent/contracts/subagent-presentation";
 import { costText, type CostText } from "../usage";
 import { safeJson } from "./json";
 import { formatToolPreview, PREVIEW_KEYS } from "./tool-preview";
+import { hasReadableThoughtContent } from "./assistant-ui/Reasoning";
 
 /**
  * One subagent step, whichever harness ran it, in the shape every card renders. A transcript call carries its
@@ -22,16 +23,82 @@ export interface StepView {
 }
 
 /**
- * A job's step, the same for every harness: its input summary. Current job steps carry no output or change excerpt
- * (the job wire rejects one); a result preview an older retained card still has is shown once that step completed.
+ * A job's step, the same for every harness: the input, output (a failed step's error) and Edit change excerpt the
+ * host shared for it, each only when present. A running step has no output yet, whatever a record carries.
  */
 export const jobStep = (step: SubagentStep): StepView => ({ id: step.id, toolName: step.toolName, status: step.status,
   ...(previewText(step.argsSummary) === undefined ? {} : { input: step.argsSummary }),
-  ...(step.status !== "complete" || previewText(step.resultPreview) === undefined ? {} : { output: step.resultPreview }),
+  ...(step.status === "running" || previewText(step.resultPreview) === undefined ? {} : { output: step.resultPreview }),
+  ...(previewText(step.diffExcerpt) === undefined ? {} : { diffExcerpt: step.diffExcerpt }),
   ...(step.workdir === undefined ? {} : { workdir: step.workdir }), ...(step.executionMs === undefined ? {} : { executionMs: step.executionMs }) });
 
 /** Only non-empty text counts; anything else (an older record's shape, an empty string) is "not shared". */
 export const previewText = (value: unknown): string | undefined => typeof value === "string" && value.trim() !== "" ? value : undefined;
+
+/** A child's thought as a card shows it: its latest text, and whether it is still arriving. */
+export interface StepThought {
+  readonly id: string;
+  /** Absolute count of the child's tool starts before it: it sits before that tool. */
+  readonly afterTools: number;
+  readonly text: string;
+  readonly running: boolean;
+}
+
+/**
+ * The thoughts a card shows, read defensively off a part or job (a JSON round-trip, or a newer producer): each needs
+ * an id, a whole non-negative anchor and readable text; anything else is skipped, not the card. A repeated id keeps
+ * its first place and its newest revision. `settled`: the child is done, so nothing of it is still arriving.
+ */
+export function stepThoughts(value: unknown, settled = false): readonly StepThought[] {
+  if (!Array.isArray(value)) return [];
+  const byId = new Map<string, StepThought & { readonly revision: number }>();
+  for (const entry of value) {
+    const thought = asRecord(entry);
+    if (thought === undefined || typeof thought.id !== "string" || thought.id === "" || typeof thought.text !== "string"
+      || !Number.isSafeInteger(thought.afterTools) || (thought.afterTools as number) < 0 || !hasReadableThoughtContent(thought.text)) continue;
+    const revision = Number.isSafeInteger(thought.revision) ? thought.revision as number : 0;
+    const known = byId.get(thought.id);
+    if (known !== undefined && known.revision >= revision) continue;
+    byId.set(thought.id, { id: thought.id, afterTools: known?.afterTools ?? thought.afterTools as number, text: thought.text, revision,
+      running: !settled && thought.status === "running" });
+  }
+  return [...byId.values()].map(({ revision: _revision, ...thought }) => thought);
+}
+
+/** One entry of a card's ordered list: a run of the same tool (one step, or a cluster), or a thought between them. */
+export type StepEntry<T> = { readonly kind: "run"; readonly steps: readonly T[] } | { readonly kind: "thought"; readonly thought: StepThought };
+
+/**
+ * A child's steps and thoughts in the order they happened, then folded: each thought goes before the step at
+ * `afterTools - offset` (array order among equal anchors; past the end means after the last step), and a run of the
+ * same tool clusters only while no thought sits inside it. `offset` is how many earlier steps the card no longer
+ * holds (a job keeps only its latest); a thought anchored before the first one held is out of the window and dropped.
+ * Thoughts are entries, never steps: they count toward no tool total. `alone`: a step that never clusters.
+ */
+export function orderedEntries<T>(steps: readonly T[], thoughts: readonly StepThought[], name: (step: T) => string,
+  { offset = 0, alone = () => false }: { readonly offset?: number; readonly alone?: (step: T) => boolean } = {}): StepEntry<T>[] {
+  const before = new Map<number, StepThought[]>();
+  for (const thought of thoughts) {
+    const index = thought.afterTools - offset;
+    if (index < 0) continue;
+    const at = Math.min(index, steps.length);
+    before.set(at, [...before.get(at) ?? [], thought]);
+  }
+  const entries: StepEntry<T>[] = [];
+  let run: T[] | undefined;
+  for (let index = 0; index <= steps.length; index += 1) {
+    const thoughtsHere = before.get(index);
+    if (thoughtsHere !== undefined) {
+      run = undefined;
+      for (const thought of thoughtsHere) entries.push({ kind: "thought", thought });
+    }
+    if (index === steps.length) break;
+    const step = steps[index]!;
+    if (run !== undefined && !alone(step) && !alone(run[0]!) && name(run[0]!) === name(step)) run.push(step);
+    else { run = [step]; entries.push({ kind: "run", steps: run }); }
+  }
+  return entries;
+}
 
 /** What an edit changed, as the lines it removed and the lines it added. */
 export interface StepDiff { readonly removed?: string; readonly added?: string }
@@ -75,8 +142,9 @@ export function stepSummary(step: StepView, max = 72): string | undefined {
   return line === undefined ? undefined : formatToolPreview("", line, undefined, max)?.preview;
 }
 
-const absent = (status: StepView["status"]) => status === "running" ? "A preview is shared once the step completes."
-  : status === "failed" ? "No preview is shared for a failed step." : "No input or output was shared for this step.";
+/** What a step with nothing to show says: only what is known, never that its output was empty. */
+const absent = (status: StepView["status"]) => status === "running" ? "Nothing shared yet."
+  : status === "failed" ? "No input or error was shared." : "No input or output was shared.";
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -116,15 +184,31 @@ export function stepOutputText(value: unknown): string | undefined {
   return safeJson(value);
 }
 
-/** Shared text previews (or a diff) for one step; each part only when present. `inputShown`: a member head already shows the input. */
-export function StepPreview({ step, inputShown = false }: { readonly step: StepView; readonly inputShown?: boolean }) {
+/** An Edit's input without the old and new text its diff already shows: its file and any other argument. */
+const editInputText = (step: StepView): string | undefined => {
+  const record = asRecord(step.input);
+  if (record === undefined) return stepInputText(step);
+  const { old_string: _removed, new_string: _added, ...rest } = record;
+  return stepInputText({ ...step, input: rest });
+};
+
+/**
+ * Shared text previews for one step, each part only when present and in this order: its input, an Edit's change, then
+ * its output (a failed step's error). Beside a diff, the input is shown only for what the row cannot: a file the
+ * row's `summary` shortens, or another argument; the diff's old and new text are never repeated.
+ * `inputShown`: a member head already shows the input. `summary`: what the step's row shows of it.
+ */
+export function StepPreview({ step, inputShown = false, summary }: { readonly step: StepView; readonly inputShown?: boolean; readonly summary?: string }) {
   const diff = stepDiff(step);
-  const input = stepInputText(step), output = step.status === "running" ? undefined : stepOutputText(step.output);
-  const body = diff !== undefined || output !== undefined || (!inputShown && input !== undefined);
+  const input = diff === undefined ? stepInputText(step) : editInputText(step);
+  const output = step.status === "running" ? undefined : stepOutputText(step.output);
+  const showInput = !inputShown && input !== undefined && (diff === undefined || input !== (summary ?? stepSummary(step)));
+  const body = diff !== undefined || output !== undefined || showInput;
   if (!body && inputShown && input !== undefined) return null;
   return <div className="activity-payload">
-    {diff === undefined && !inputShown && input !== undefined && <><span>Input</span><pre>{input}</pre></>}
-    {diff !== undefined ? <><span>Diff</span><DiffExcerpt diff={diff} /></> : output !== undefined && <><span>{step.status === "failed" ? "Error" : "Output"}</span><pre>{output}</pre></>}
+    {showInput && <><span>Input</span><pre>{input}</pre></>}
+    {diff !== undefined && <><span>Diff</span><DiffExcerpt diff={diff} /></>}
+    {output !== undefined && <><span>{step.status === "failed" ? "Error" : "Output"}</span><pre>{output}</pre></>}
     {!body && <p className="activity-payload-note">{absent(step.status)}</p>}
   </div>;
 }
@@ -140,7 +224,7 @@ export function StepMembers({ steps }: { readonly steps: readonly StepView[] }) 
       return <li key={step.id} data-status={step.status} title={preview?.location}>
         <p className="subagent-step-member-head"><span className="subagent-step-member-input">{preview?.full ?? stepSummary(step, 96) ?? step.toolName}</span>
           <span className="subagent-step-member-status">{step.status}</span></p>
-        <StepPreview step={step} inputShown={preview !== undefined && preview.full === stepInputText(step)} />
+        <StepPreview step={step} inputShown={preview !== undefined && preview.full === stepInputText(step)} {...(preview === undefined ? {} : { summary: preview.full })} />
       </li>;
     })}</ol>
   </div>;

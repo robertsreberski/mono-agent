@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { DiffExcerpt, jobStep, stepDiff, stepInputText, StepMembers, stepOutputText, stepSummary, StepPreview, subagentCostText, type StepView } from "./subagent-step";
+import { DiffExcerpt, jobStep, orderedEntries, stepDiff, stepInputText, StepMembers, stepOutputText, stepSummary, StepPreview, stepThoughts, subagentCostText, type StepView } from "./subagent-step";
 
 // Fictional steps; the same shapes the transcript and the job card receive from either harness.
 const edit = (step: Partial<StepView>): StepView => ({ id: "e", toolName: "Edit", status: "complete", ...step });
@@ -103,7 +103,7 @@ describe("one step shape for every harness", () => {
     expect(stepSummary({ id: "s", toolName: "Bash", status: "complete", input: "cd '/w' && pnpm test" })).toBe("pnpm test");
     expect(stepSummary({ id: "s", toolName: "Grep", status: "complete", output: "\n a.ts:1: x\nmore" })).toBe("a.ts:1: x");
     const view = render(<StepPreview step={{ id: "s", toolName: "Activity", status: "failed" }} />);
-    expect(view.container.textContent).toBe("No preview is shared for a failed step.");
+    expect(view.container.textContent).toBe("No input or error was shared.");
   });
 });
 
@@ -133,5 +133,84 @@ describe("no Antigravity-only step renderer remains", () => {
       expect(sources[card], card).not.toMatch(/Antigravity|runner === "antigravity-cli" \?\s*</u);
     }
     expect(sources["/src/components/subagent-step.tsx"]).not.toMatch(/runner|antigravity/iu);
+  });
+});
+
+describe("a child's thoughts between its steps", () => {
+  const thought = (id: string, afterTools: number, extra: Record<string, unknown> = {}) => ({ id, afterTools, revision: 1, text: `Thinking about ${id}`, status: "complete", ...extra });
+  const step = (id: string, toolName = "Read") => ({ id, toolName });
+  const order = (entries: ReturnType<typeof orderedEntries<{ id: string; toolName: string }>>) =>
+    entries.map((entry) => entry.kind === "thought" ? `(${entry.thought.id})` : entry.steps.map((member) => member.id).join("+"));
+
+  it("reads thoughts defensively: skips unreadable or malformed ones, keeps a repeated id's place and newest revision, and seals a settled child's", () => {
+    const read = stepThoughts([thought("a", 0, { status: "running", revision: 1 }), thought("b", 1, { text: " . " }), thought("c", -1), { id: "d", text: "x" }, null,
+      thought("e", 2, { text: "" }), thought("a", 0, { status: "running", revision: 3, text: "Thinking further" }), thought("a", 0, { revision: 2, text: "stale" })]);
+    expect(read).toEqual([{ id: "a", afterTools: 0, text: "Thinking further", running: true }]);
+    expect(stepThoughts([thought("a", 0, { status: "running" })], true)[0]!.running).toBe(false);
+    expect(stepThoughts(undefined)).toEqual([]);
+    expect(stepThoughts({ id: "a" })).toEqual([]);
+  });
+
+  it("places each thought before the step at its anchor, keeps equal anchors in order, and lets a thought break a run", () => {
+    const thoughts = stepThoughts([thought("t1", 2), thought("t2", 2), thought("t3", 3), thought("end", 9)]);
+    // Read, Read cluster; the thoughts keep the third Read apart; past the end means after the last step.
+    expect(order(orderedEntries([step("r1"), step("r2"), step("r3"), step("g", "Grep")], thoughts, (entry) => entry.toolName)))
+      .toEqual(["r1+r2", "(t1)", "(t2)", "r3", "(t3)", "g", "(end)"]);
+    // Adjacent Reads with no thought between them still cluster; an AskUser never does.
+    expect(order(orderedEntries([step("r1"), step("r2"), step("q1", "AskUser"), step("q2", "AskUser")], [], (entry) => entry.toolName,
+      { alone: (entry) => entry.toolName === "AskUser" }))).toEqual(["r1+r2", "q1", "q2"]);
+    // A thought-only child is all thoughts.
+    expect(order(orderedEntries([], stepThoughts([thought("only", 0)]), (entry: { id: string; toolName: string }) => entry.toolName))).toEqual(["(only)"]);
+  });
+
+  it("anchors a job's thoughts against the window it keeps, and drops one from before it", () => {
+    // 10 calls, the latest 3 kept: a thought after the 8th call goes before the first kept step.
+    const thoughts = stepThoughts([thought("old", 6), thought("edge", 7), thought("mid", 8), thought("last", 10)]);
+    expect(order(orderedEntries([step("c8", "Grep"), step("c9"), step("c10", "Bash")], thoughts, (entry) => entry.toolName, { offset: 7 })))
+      .toEqual(["(edge)", "c8", "(mid)", "c9", "c10", "(last)"]);
+  });
+
+  it("maps a job step's input in every state, a failed step's error, and an Edit's excerpt", () => {
+    expect(jobStep({ id: "f", toolName: "Read", argsSummary: "notes/gone.md", resultPreview: "ENOENT", status: "failed" }))
+      .toEqual({ id: "f", toolName: "Read", status: "failed", input: "notes/gone.md", output: "ENOENT" });
+    expect(jobStep({ id: "e", toolName: "Edit", argsSummary: "notes/a.md", resultPreview: "Updated", diffExcerpt: "- a\n+ b", status: "complete" }))
+      .toEqual({ id: "e", toolName: "Edit", status: "complete", input: "notes/a.md", output: "Updated", diffExcerpt: "- a\n+ b" });
+    const failed = render(<StepPreview step={jobStep({ id: "f", toolName: "Read", argsSummary: "notes/gone.md", resultPreview: "ENOENT", status: "failed" })} />);
+    expect([...failed.container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent)).toEqual(["Input", "Error"]);
+  });
+
+  it("shows an Edit's diff and its own output together, and says only what is known when nothing was shared", () => {
+    const both = render(<StepPreview step={edit({ input: "notes/a.md", output: "Updated notes/a.md", diffExcerpt: "- a\n+ b" })} />);
+    expect([...both.container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent)).toEqual(["Diff", "Output"]);
+    both.unmount();
+    for (const [status, text] of [["running", "Nothing shared yet."], ["complete", "No input or output was shared."], ["failed", "No input or error was shared."]] as const) {
+      const view = render(<StepPreview step={{ id: "s", toolName: "Activity", status }} />);
+      expect(view.container.textContent).toBe(text);
+      view.unmount();
+    }
+  });
+});
+
+describe("an Edit's arguments beside its diff", () => {
+  const labelsOf = (container: Element) => [...container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
+  const LONG = "garden/schedules/regional/northern-hemisphere/zone-seven-b/frost-dates/rounding.ts";
+
+  it("shows the full path when the row shortens it, and other arguments the diff cannot show, never the old or new text", () => {
+    const long = render(<StepPreview step={edit({ input: LONG, output: "Updated", diffExcerpt: "- a\n+ b" })} />);
+    expect(labelsOf(long.container)).toEqual(["Input", "Diff", "Output"]);
+    expect(long.container.querySelector("pre")!.textContent).toBe(LONG);
+    long.unmount();
+    const native = render(<StepPreview step={edit({ input: { file_path: "notes/a.md", old_string: "dusk", new_string: "dawn", replace_all: true } })} />);
+    expect(labelsOf(native.container)).toEqual(["Input", "Diff"]);
+    expect(native.container.querySelector("pre")!.textContent).toBe("notes/a.md\nreplace_all: true");
+    expect(native.container.querySelector("pre")!.textContent).not.toMatch(/dusk|dawn/u);
+    native.unmount();
+    // The row already names a short path in full: the diff stands alone, as before.
+    const short = render(<StepPreview step={edit({ input: { file_path: "notes/a.md", old_string: "dusk", new_string: "dawn" }, output: "Updated" })} />);
+    expect(labelsOf(short.container)).toEqual(["Diff", "Output"]);
+    short.unmount();
+    // A row that shows less (a job row's narrower summary) passes what it shows.
+    const narrow = render(<StepPreview step={edit({ input: "garden/schedules/regional/zone-seven-b/frost-rounding.ts", diffExcerpt: "- a\n+ b" })} summary="…/zone-seven-b/frost-rounding.ts" />);
+    expect(labelsOf(narrow.container)).toEqual(["Input", "Diff"]);
   });
 });

@@ -610,3 +610,46 @@ describe("toolArgumentPreview", () => {
     expect(preview?.endsWith("…")).toBe(true);
   });
 });
+
+describe("a subagent's thoughts", () => {
+  const thought = (id: string, afterTools: number, status = "complete", text = `Considering ${id}.`) => ({ id, afterTools, revision: 1, text, status });
+  const rows = (container: Element) => [...container.querySelector(".activity-row.is-subagent > .activity-steps")!.children].map((row) =>
+    row.matches(".activity-row.is-thinking") ? `thought ${row.querySelector(".activity-row-summary")!.textContent}` : row.querySelector(".activity-step-tool")?.textContent ?? row.textContent);
+
+  it("puts each thought between the calls it came between, without counting it as a tool", () => {
+    const view = render(part({ ...delegation, status: "running", result: undefined, calls: [
+      { toolCallId: "r1", toolName: "Read", args: { file_path: "/repo/a.ts" }, status: "complete" },
+      { toolCallId: "r2", toolName: "Read", args: { file_path: "/repo/b.ts" }, status: "running" },
+    ], thoughts: [thought("first", 1), thought("live", 2, "running")] }));
+    expect(rows(view.container)).toEqual(["Task", "Read", "thought Considering first.", "Read", "thought Considering live."]);
+    expect(view.container.querySelector(".activity-row.is-subagent > summary")!.textContent).toContain("2 tools");
+    const [settled, live] = view.container.querySelectorAll<HTMLDetailsElement>("details.activity-row.is-thinking");
+    expect([settled!.open, live!.open]).toEqual([false, true]);
+    // The second Read completes late: it updates in place, and nothing moves or remounts.
+    view.rerender(part({ ...delegation, status: "running", result: undefined, calls: [
+      { toolCallId: "r1", toolName: "Read", args: { file_path: "/repo/a.ts" }, status: "complete" },
+      { toolCallId: "r2", toolName: "Read", args: { file_path: "/repo/b.ts" }, result: "b", status: "complete" },
+    ], thoughts: [thought("first", 1), { ...thought("live", 2, "running", "Considering live, then more."), revision: 2 }] }));
+    const after = view.container.querySelectorAll<HTMLDetailsElement>("details.activity-row.is-thinking");
+    expect(after[0]).toBe(settled);
+    expect(after[1]).toBe(live);
+    expect(after[1]!.querySelector(".activity-thought")!.textContent).toBe("Considering live, then more.");
+  });
+
+  it("does not call a child that only thought empty, notes thoughts the host did not keep once, and shows nothing for an unreadable one", () => {
+    const view = render(part({ ...delegation, calls: [], thoughts: [thought("only", 0), thought("blank", 0, "complete", " … ")], thoughtsTruncated: true }));
+    expect(view.container.textContent).not.toMatch(/No tool calls/u);
+    expect(screen.getAllByText("Earlier thoughts were not kept.")).toHaveLength(1);
+    expect(view.container.querySelectorAll(".activity-row.is-thinking")).toHaveLength(1);
+    expect(view.container.querySelector(".activity-row.is-subagent > summary")!.textContent).toContain("0 tools");
+  });
+
+  it("folds a thought still marked running once the delegation settled, and renders an old record with no thoughts as before", () => {
+    const view = render(part({ ...delegation, thoughts: [thought("late", 2, "running")] }));
+    expect(view.container.querySelector<HTMLDetailsElement>("details.activity-row.is-thinking")!.open).toBe(false);
+    expect(view.container.querySelector(".activity-row.is-thinking")).not.toHaveClass("is-running");
+    view.unmount();
+    const old = render(part(delegation));
+    expect(old.container.querySelector(".activity-row.is-thinking, .subagent-thoughts-note")).toBeNull();
+  });
+});

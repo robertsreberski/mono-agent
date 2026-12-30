@@ -1233,6 +1233,82 @@ describe("background native subagent cards", () => {
     expect((mergeProcessJobProjection(native as never, refreshed as never) as typeof shown).subagentProgress.recent[0]).toEqual(step("a"));
   });
 
+  it("keeps the thoughts a card showed when a base refresh carries none, inside its window, and takes a present list as it is", () => {
+    const job = backgroundSubagentJob(true);
+    const step = (id: string) => ({ id, toolName: "Read", status: "complete" as const });
+    const thought = (id: string, afterTools: number) => ({ id, afterTools, revision: 1, text: `Thinking ${id}`, status: "complete" as const });
+    const shown = { ...job, subagentProgress: { ...job.subagentProgress!, revision: 5, toolCalls: 3, recent: [step("a"), step("b"), step("c")],
+      thoughts: [thought("t0", 0), thought("t2", 2)] } };
+    // A base update without thoughts, with one more step that pushes the first out of a two-row window.
+    const { thoughts: _thoughts, ...base } = { ...shown.subagentProgress, revision: 6, toolCalls: 4, recent: [step("c"), step("d")] };
+    const merged = mergeProcessJobProjection(shown, { ...job, subagentProgress: base }) as typeof shown;
+    expect(merged.subagentProgress.thoughts).toEqual([thought("t2", 2)]);
+    expect(merged.subagentProgress).toMatchObject({ thoughtsTruncated: true });
+    // An activity read is authoritative, even when it is empty.
+    const authoritative = mergeProcessJobProjection(shown, { ...job, subagentProgress: { ...shown.subagentProgress, revision: 6, thoughts: [] } }) as typeof shown;
+    expect(authoritative.subagentProgress.thoughts).toEqual([]);
+  });
+
+  it("keeps a completed Edit's change excerpt when a refresh lacks it", () => {
+    const job = backgroundSubagentJob(true);
+    const edit = { id: "e", toolName: "Edit", status: "complete" as const, argsSummary: "notes/orbit.md", diffExcerpt: "- dusk\n+ dawn" };
+    const shown = { ...job, subagentProgress: { ...job.subagentProgress!, revision: 5, toolCalls: 1, recent: [edit] } };
+    const refreshed = { ...job, subagentProgress: { ...shown.subagentProgress, revision: 6, recent: [{ id: "e", toolName: "Edit", status: "complete" as const }] } };
+    expect((mergeProcessJobProjection(shown, refreshed) as typeof shown).subagentProgress.recent[0]).toEqual(edit);
+  });
+
+  describe("a card that has had an activity window", () => {
+    const ERROR = "ENOENT: no such file, notes/gone.md";
+    type Step = { id: string; toolName: string; status: "running" | "complete" | "failed"; argsSummary?: string; workdir?: string; resultPreview?: string; diffExcerpt?: string };
+    const card = (recent: Step[], extra: Record<string, unknown> = {}, state: "running" | "succeeded" = "running") => {
+      const job = backgroundSubagentJob(state === "succeeded");
+      return { ...job, state, subagentProgress: { ...job.subagentProgress!, revision: 5, toolCalls: recent.length, failedCalls: 0, recent, ...extra } };
+    };
+    const merged = (current: ReturnType<typeof card>, next: ReturnType<typeof card>) =>
+      (mergeProcessJobProjection(current, next) as ReturnType<typeof card>).subagentProgress as ReturnType<typeof card>["subagentProgress"] & { thoughts?: { status: string }[] };
+
+    it("keeps a step's operator name, input, error and output through a base refresh, never moving output across a status change", () => {
+      const shown = card([
+        { id: "gone", toolName: "Read", status: "failed", argsSummary: "notes/gone.md", resultPreview: ERROR },
+        { id: "tests", toolName: "Bash", status: "running", argsSummary: "pnpm test", workdir: "/synthetic/garden" },
+        { id: "exec", toolName: "Bash", status: "complete", argsSummary: "ls notes", resultPreview: "orbit.md" },
+        { id: "flip", toolName: "Read", status: "failed", argsSummary: "notes/tide.md", resultPreview: "EACCES" },
+      ], { thoughts: [] });
+      const base = card([
+        { id: "gone", toolName: "Read", status: "failed" },
+        { id: "tests", toolName: "Bash", status: "complete" },
+        { id: "exec", toolName: "Activity", status: "complete" },
+        { id: "flip", toolName: "Read", status: "complete" },
+      ]);
+      expect(merged(shown, { ...base, subagentProgress: { ...base.subagentProgress, revision: 6 } }).recent).toEqual([
+        { id: "gone", toolName: "Read", status: "failed", argsSummary: "notes/gone.md", resultPreview: ERROR },
+        { id: "tests", toolName: "Bash", status: "complete", argsSummary: "pnpm test", workdir: "/synthetic/garden" },
+        { id: "exec", toolName: "Bash", status: "complete", argsSummary: "ls notes", resultPreview: "orbit.md" },
+        // Only a running step's input carries into its settled state; nothing crosses any other change.
+        { id: "flip", toolName: "Read", status: "complete" },
+      ]);
+    });
+
+    it("takes an authoritative window's rows as they are, and restores the same rows only on a base refresh", () => {
+      const edit = { id: "e", toolName: "Edit", status: "complete" as const, argsSummary: "notes/orbit.md", resultPreview: "Updated", diffExcerpt: "- dusk\n+ dawn" };
+      const shown = card([edit], { thoughts: [] });
+      const bare = { id: "e", toolName: "Edit", status: "complete" as const };
+      const next = (extra: Record<string, unknown>) => { const update = card([bare], extra); return { ...update, subagentProgress: { ...update.subagentProgress, revision: 6 } }; };
+      expect(merged(shown, next({ thoughts: [] })).recent).toEqual([bare]);
+      expect(merged(shown, next({})).recent).toEqual([edit]);
+    });
+
+    it("seals a kept live thought once the child starts another tool or the job settles, and only then", () => {
+      const live = { id: "live", afterTools: 2, revision: 1, text: "Comparing the tide tables.", status: "running" as const };
+      const steps = (count: number): Step[] => Array.from({ length: count }, (_, index) => ({ id: `s${String(index)}`, toolName: "Read", status: "complete" as const }));
+      const shown = card(steps(2), { thoughts: [live] });
+      const base = (count: number, state: "running" | "succeeded" = "running") => { const update = card(steps(count), {}, state); return { ...update, subagentProgress: { ...update.subagentProgress, revision: 6 } }; };
+      expect(merged(shown, base(2)).thoughts!.map((thought) => thought.status)).toEqual(["running"]);
+      expect(merged(shown, base(3)).thoughts!.map((thought) => thought.status)).toEqual(["complete"]);
+      expect(merged(shown, base(2, "succeeded")).thoughts!.map((thought) => thought.status)).toEqual(["complete"]);
+    });
+  });
+
   it("auto-opens on progress and preserves manual collapse and newer revisions", async () => {
     const job = backgroundSubagentJob();
     vi.spyOn(api, "threadJob").mockImplementation(() => new Promise(() => undefined));
