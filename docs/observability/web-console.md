@@ -84,8 +84,10 @@ effective changes before saving. New profiles start read-only. See the
 
 Transcript and background job cards show live thoughts between tool steps for
 native and Antigravity children when available. They do not count as calls or
-become part of the parent answer. Successful steps may include a scrubbed
-input, output and a separate plain-text Edit diff backed by before/after text.
+become part of the parent answer. Native calls can show scrubbed input while
+running. Antigravity input waits for settlement because later permission or
+target updates can veto it. Steps may include scrubbed output or error text
+and successful edits can show a separate plain-text diff backed by before/after text.
 These excerpts can contain workspace content and are not proof of effects.
 Missing detail is not an empty result.
 

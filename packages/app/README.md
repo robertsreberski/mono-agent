@@ -161,6 +161,9 @@ Turn a folder's `mono-agent.config.json` into a running agent host:
   them to the owning web console. A 32-job in-memory cache keeps at most
   128 KiB of activity per web job. These optional copies are separate from
   the durable job ledger, final report, recovery evidence and wake prompt.
+  The ledger still keeps short native input and workdir summaries. Only web
+  jobs announce thought-only changes, at most once per second without an
+  extra ledger write. Tool updates retain their shorter coalescing interval.
 - Retain each settled detached Agent/AgentManage final result as a private
   tool-output artifact. Completion stdout JSON exposes its absolute path through
   `resultReference` and `artifacts`; the parent wake leads with that reference

@@ -51,8 +51,11 @@ A transcript `subagent` or a job's `subagentProgress` may contain `thoughts`
 and `thoughtsTruncated`. Each thought has `id`, absolute tool-start count
 `afterTools`, increasing `revision`, cumulative `text`, and `status` (`running`
 or `complete`). Keep array order at equal anchors; for job cards subtract
-`toolCalls - recent.length` from the anchor. Steps may carry `resultPreview`
-and `diffExcerpt` independently. Ignore absent detail on older messages.
+`toolCalls - recent.length` from the anchor. Steps may have input while
+running, `resultPreview` on success or failure and a separate `diffExcerpt`
+on successful edits. Treat a job window with `thoughts` (even `[]`) as
+authoritative. On base updates retain matching input and labels, but never
+carry output across a status change. Ignore absent detail on older messages.
 There is no new part type, SSE event or delta opcode. Clients that ignore
 unknown fields can keep rendering their existing tool and job views.
 

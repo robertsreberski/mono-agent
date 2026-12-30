@@ -483,10 +483,13 @@ export class AntigravityAcp {
     if (!notify || tool.hidden) return; // A late terminal update is evidence, not a second result.
     const block = { type: "tool_result", tool_use_id: tool.id, is_error: status !== "completed",
       ...(status === "cancelled" ? { content: "Tool progress cancelled; effects unknown." } : {}) };
-    // Wait for success before publishing either half: a later denial, failed
-    // operation or cancellation must not have already exposed its input.
-    const preview = status === "completed" && tool.preview && this.#previews?.finish(tool.preview);
-    if (status === "completed" && tool.preview && this.#previews) attachOperatorToolPreview(block, { ...preview, toolName: tool.preview.displayName() });
+    // ACP may supply a hidden replacement, secondary target or permission
+    // refusal *after* start. Only settlement can safely release the input.
+    if (status !== "cancelled" && tool.preview && this.#previews) {
+      const { diffExcerpt, ...detail } = this.#previews.finish(tool.preview) ?? {};
+      attachOperatorToolPreview(block, { ...detail, toolName: tool.preview.displayName(),
+        ...(status === "completed" && diffExcerpt ? { diffExcerpt } : {}) });
+    }
     delete tool.preview;
     this.#task?.onEvent({ type: "user", message: { content: [block] } });
   }

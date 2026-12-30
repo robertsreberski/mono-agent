@@ -983,6 +983,8 @@ export interface UpsertWebProcessJobCardInput {
   readonly threadId: string;
   readonly deliveryKey: string;
   readonly processJob: ProcessJobProjection;
+  /** A non-wake notification will fetch the actual display revision. */
+  readonly deferActivityRevision?: boolean;
   readonly responseText?: string;
   readonly replyParts?: readonly AgentReplyPart[];
 }
@@ -3221,15 +3223,27 @@ export class WebStore {
       const previous = new Map(prior.recent.map((call) => [call.id, call]));
       const recent = current.thoughts ? current.recent : current.recent.map((call) => {
         const old = previous.get(call.id);
-        if (call.status !== "complete" || old?.status !== "complete") return call;
-        return { ...old, ...call, toolName: prior.thoughts ? old.toolName : call.toolName };
+        if (!old) return call;
+        // A base update owns status and timing, not the operator fields.
+        // Input survives settlement; output only describes its own status.
+        const { argsSummary, workdir, resultPreview, diffExcerpt } = old;
+        return { ...call, toolName: prior.thoughts ? old.toolName : call.toolName,
+          ...(argsSummary ? { argsSummary } : {}), ...(workdir ? { workdir } : {}),
+          ...(old.status === call.status && resultPreview ? { resultPreview } : {}),
+          ...(old.status === call.status && diffExcerpt ? { diffExcerpt } : {}),
+        };
       });
       const thoughts = current.thoughts ?? prior.thoughts;
       const progress = thoughts ? boundSubagentActivity({ ...current, recent,
         thoughts: isTerminalJobState(projection.state) || !current.thoughts && current.toolCalls > prior.toolCalls
           ? sealThoughts(thoughts) : thoughts,
-        ...(prior.thoughtsTruncated ? { thoughtsTruncated: true } : {}),
+        ...(!current.thoughts && prior.thoughtsTruncated ? { thoughtsTruncated: true } : {}),
       }, Buffer.byteLength(JSON.stringify({ ...projection, subagentProgress: null }))) : { ...current, recent };
+      if (input.deferActivityRevision && !current.thoughts && current.revision > prior.revision
+        && input.responseText === undefined && input.replyParts === undefined
+        && isDeepStrictEqual(priorPart.job, { ...projection, subagentProgress: { ...progress, revision: prior.revision } })) {
+        return { thread, duplicate: true, messageId: existing.message_id, activityChanged: true };
+      }
       projection = { ...projection, subagentProgress: progress };
       projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
     }

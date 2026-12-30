@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { displaySecrets, processOutputSecrets } from "../process-jobs/process-output-redaction.js";
+import { scrubDisplayText } from "../process-jobs/process-job-subagent-progress.js";
+import { describe, expect, it, vi } from "vitest";
 import { ChildPreviews, AntigravityPreviews, ToolPreview } from "../subagents/antigravity-preview.js";
 
 const path = "lib/orbits.py";
@@ -33,7 +35,7 @@ describe("Antigravity preview filtering", () => {
     for (const update of [
       { rawInput: { path: ".env" } }, { locations: [{ path: "test/.ssh/id_rsa" }] }, { kind: "think" },
       { rawInput: { path: "Private fixture instructions" } }, { rawInput: { path: "oversized".repeat(8_000) } },
-      { rawOutput: "permission denied" }, { rawOutput: "access denied" }, { rawOutput: "unauthorized" },
+      { rawOutput: "permission denied" }, { rawOutput: "access denied" }, { rawOutput: "unauthorized" }, { status: "cancelled" },
     ]) {
       const previews = turn();
       const tool = new ToolPreview("read");
@@ -54,7 +56,7 @@ describe("Antigravity preview filtering", () => {
     ["secondary location", "read", { locations: [{ path }, { path: privatePath }] }],
     ["location alias", "read", { locations: [{ path, TargetFile: privatePath }] }],
     ["outer target echo", "read", { path: privatePath, rawOutput: "orbit report" }],
-    ["authenticated secondary fetch", "tool", { rawInput: { parameters: { url: "https://example.test/", headers: { authorization: "private" } } } }],
+    ["sensitive secondary fetch", "tool", { rawInput: { parameters: { url: "https://example.test/.env" } } }],
     ["output target echo", "read", { rawOutput: { path: privatePath, text: "orbit report" } }],
     ["diff alias", "edit", { content: [{ ...diff, absolutePath: privatePath }] }],
     ["secondary file alias", "edit", { rawInput: { path, TargetFile: privatePath } }],
@@ -63,7 +65,7 @@ describe("Antigravity preview filtering", () => {
     ["search path", "search", { rawInput: { query: "orbit", SearchPath: privatePath } }],
     ["search file alias", "search", { rawInput: { Query: "orbit", file_path: privatePath } }],
     ["secondary command", "execute", { rawInput: { command: "echo orbit", CommandLine: "cat fixtures/.env" } }],
-    ["secondary URL", "fetch", { rawInput: { url: "https://example.test/", URL: "https://example.test/orbit?private" } }],
+    ["secondary URL", "fetch", { rawInput: { url: "https://example.test/", URL: "https://example.test/.ssh/id_rsa" } }],
     ["diff after text", "edit", { content: [note, { ...diff, path: privatePath }] }],
     ["diff after diff", "edit", { content: [diff, { ...diff, path: privatePath }] }],
     ["diff on another kind", "read", { content: [{ ...diff, path: privatePath }] }],
@@ -100,7 +102,7 @@ describe("Antigravity preview filtering", () => {
     const previews = turn();
     const search = new ToolPreview("search");
     previews.update(search, { rawInput: { SearchPath: "docs", query: "orbit", path }, rawOutput: "two matches" });
-    expect(previews.finish(search)).toEqual({ argsSummary: "orbit", resultPreview: "two matches" });
+    expect(previews.finish(search)).toEqual({ argsSummary: `orbit\nSearchPath=docs\npath=${path}`, resultPreview: "two matches" });
     const edit = new ToolPreview("edit");
     previews.update(edit, { locations: [{ path, line: 8 }, { path: "map.md" }], content: [note, diff] });
     expect(previews.finish(edit)).toEqual({ argsSummary: `${path}:8`, resultPreview: "orbit report", diffExcerpt: "- north\n+ east" });
@@ -246,4 +248,107 @@ it("uses native structured edits with separately scrubbed output and both comman
     .toMatchObject({ argsSummary: "map.ts", resultPreview: "Updated", diffExcerpt: "- north\n+ east" });
   expect(previews.tool("Exec", { executable: "node", args: ["example.mjs"] }, { content: { stdout: "one", stderr: "two" } }))
     .toMatchObject({ argsSummary: "node example.mjs", resultPreview: "one\ntwo" });
+});
+
+it.each([
+  ["Bash", { command: "set -u; npm run check" }, "set -u; npm run check"],
+  ["Bash", { command: "for item in *.js; do cat $item; done" }, "cat $item"],
+  ["Bash", { command: "curl 'https://example.test/sky?limit=3'" }, "sky?limit=3"],
+  ["Bash", { command: "env MODE=slow make" }, "MODE=slow make"],
+  ["Grep", { pattern: "export class", path: "lib" }, "export class\npath=lib"],
+  ["Grep", { pattern: "config.key" }, "config.key"],
+  ["Glob", { path: "lib", pattern: "**/*.js" }, "**/*.js\npath=lib"],
+  ["Read", { path: "env" }, "env"],
+  ["Read", { file_path: "orbit.ts", offset: 7, limit: 3 }, "orbit.ts\noffset=7\nlimit=3"],
+  ["Edit", { file_path: "orbit.ts", old_string: "blue", new_string: "gold" }, "orbit.ts"],
+  ["Write", { file_path: "orbit.ts", content: "body" }, "orbit.ts"],
+  ["WebFetch", { url: "https://example.test/guide?page=4" }, "guide?page=4"],
+] as const)("keeps ordinary %s calls readable: %j", (name, input, expected) => {
+  const detail = new ChildPreviews([]).tool(name, input, { content: "visible" });
+  expect(detail?.argsSummary).toContain(expected);
+  expect(detail?.resultPreview).toBe("visible");
+});
+
+it.each([
+  ["Bash", { command: "pwd && env | sort" }], ["Bash", { command: "set" }],
+  ["Bash", { command: "env -0" }], ["Bash", { command: "export -p" }], ["Bash", { command: "/usr/bin/printenv HOME" }],
+  ["Bash", { command: "cat <.env.local" }], ["Read", { path: ".ssh/config" }],
+  ["Write", { file_path: "cert.key" }], ["Edit", { file_path: "user/.npmrc" }],
+  ["Grep", { pattern: "port", path: ".env" }], ["Glob", { pattern: "*.ini", path: ".aws" }],
+  ["WebFetch", { url: "https://example.test/server.pem?version=5" }],
+] as const)("withholds both halves for sensitive %s calls: %j", (name, input) => {
+  expect(new ChildPreviews([]).tool(name, input, { content: "private" })).toBeUndefined();
+});
+
+it("scrubs auth and query credentials in place while preserving ordinary URL parameters", () => {
+  const url = "https://guest:opaque@example.test/map?key=hidden&limit=5&token=hidden";
+  for (const [name, input] of [["WebFetch", { url, headers: { authorization: "hidden" } }],
+    ["Bash", { command: `curl -H 'Authorization: Bearer hidden' '${url}'` }]] as const) {
+    const detail = new ChildPreviews([]).tool(name, input, { content: "ok" });
+    expect(detail?.argsSummary).toContain("example.test/map?key=[REDACTED]&limit=5&token=[REDACTED]");
+    expect(JSON.stringify(detail)).not.toMatch(/hidden|guest|opaque/u);
+  }
+});
+
+it("does not reveal unfinished secrets or prompts on close, including across phases", () => {
+  const previews = new ChildPreviews(["hidden value one", "private prefix ghp_abcde"]);
+  previews.phase("original task instructions", "initial policy");
+  previews.phase("wrap summary", "final policy");
+  for (const suffix of ["hidden value", "original task", "original task instructions", "initial policy", "-----BEGIN RSA PRIVATE", "ghp_abcd1234", "private prefix ghp_abcd", "https://guest:opaque"]) {
+    previews.append(`Reviewing ${suffix}`);
+    for (const close of [false, true]) expect(previews.snapshot(close) ?? "").not.toMatch(/hidden|original|initial|BEGIN|abcd|private|guest|opaque/u);
+  }
+  expect(previews.tool("Read", { path }, { content: "original task instructions" })).toEqual({ argsSummary: path });
+});
+
+it("redacts distinctive unlabeled keys and opaque credentials without removing identifiers or paths", () => {
+  const previews = new ChildPreviews([]);
+  const mix = "A1xY".repeat(5);
+  const samples = ["AIza", "npm_", "glpat-", "sk_live_", "github_pat_"].map(prefix => prefix + mix + mix);
+  for (const secret of [...samples, `${mix}/${mix}`, `${mix}+${mix}`, "-----BEGIN PGP PRIVATE KEY BLOCK-----\nopaque body\n-----END PGP PRIVATE KEY BLOCK-----"]) {
+    const text = `start "${secret}" end `;
+    previews.append(text);
+    expect(previews.snapshot(true)).toBe('start "[REDACTED]" end ');
+    expect(previews.tool("Read", { path }, { content: text })?.resultPreview).toBe('start "[REDACTED]" end ');
+  }
+  const code = "lib/regularFolderWithLotsOfText123AndMore123/test.ts anotherIdentifierWithLongDescriptiveName12345";
+  expect(previews.tool("Read", { path }, { content: code })?.resultPreview).toBe(code);
+});
+
+it("keeps secrets hidden when rolling inside a key header or immediately before its value", () => {
+  const previews = new ChildPreviews([]);
+  for (const [head, body] of [["-----BEG", "IN RSA PRIVATE KEY-----\n" + "private body\n".repeat(510) + "-----END RSA PRIVATE KEY-----"],
+    ["-----BEGIN PGP ", "PRIVATE KEY BLOCK-----\n" + "private body\n".repeat(510) + "-----END PGP PRIVATE KEY BLOCK-----"],
+    ["pass", "word: private" + "x".repeat(5600)], ["password:", " private" + "x".repeat(5600)]] as const) {
+    previews.append("checking ".repeat(600) + head);
+    previews.append(body.padEnd(12280) + " latest ");
+    for (const close of [false, true]) {
+      const note = previews.snapshot(close);
+      expect(note).toContain("latest");
+      expect(note).not.toMatch(/private|xxxx/u);
+    }
+  }
+});
+
+it("scans a full blank-line prefix for private headers in bounded time", () => {
+  const previews = new ChildPreviews([]);
+  const started = performance.now();
+  expect(previews.tool("Read", { path }, { content: "\n".repeat(65000) + "visible" })?.resultPreview).toContain("[truncated]");
+  expect(performance.now() - started).toBeLessThan(1000);
+  expect(previews.tool("Read", { path }, { content: "\n  X-Private: hidden" })?.resultPreview).toBeUndefined();
+});
+
+it("excludes ambient directories and account names only from the display inventory", () => {
+  vi.stubEnv("USER", "fixture-user");
+  vi.stubEnv("PWD", "/home/fixture-user/project");
+  vi.stubEnv("OLDPWD", "/home/fixture-user/previous");
+  vi.stubEnv("FEATURE_ENABLED", "true");
+  vi.stubEnv("APP_PASSWORD", "/home/fixture-user/project/restricted");
+  try {
+    const text = "/home/fixture-user/project/test.ts true fixture-user /home/fixture-user/project/restricted";
+    const display = displaySecrets({ ...process.env });
+    expect(scrubDisplayText(text, display, false, "/home/fixture-user")).toBe("~/project/test.ts true fixture-user [REDACTED]");
+    expect(processOutputSecrets(undefined).includes("/home/fixture-user/project")).toBe(true);
+    expect(displaySecrets({ CUSTOM: "explicit-literal" }).includes("explicit-literal")).toBe(true);
+  } finally { vi.unstubAllEnvs(); }
 });

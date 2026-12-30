@@ -26,7 +26,11 @@ export function createToolLifecycleEventGate({ sink, onObserve, onLifecycleAdmit
 
   const emit = (event: Parameters<typeof stripProviderLifecycleMetadata>[0]) => {
     stripProviderLifecycleMetadata(event);
-    try { onObserve?.(event); } catch { /* observer callback semantics remain best-effort */ }
+    // Keep display-only revisions ordered with tool deliveries, but out
+    // of native observers (including continuity and trace collectors).
+    if (event?.type !== "subagent_activity" || event.phase !== "message") {
+      try { onObserve?.(event); } catch { /* observer callback semantics remain best-effort */ }
+    }
     observeClassification(event, timing, approvals);
     const requiresPersistence = typeof sink === "function" && eventNeedsPersistence(event);
     // Admission/classification follows native emission, not delayed storage.

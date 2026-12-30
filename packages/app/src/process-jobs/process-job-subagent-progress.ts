@@ -48,6 +48,7 @@ function renderPreviewLiterals(
   secrets: readonly string[],
   homePattern: RegExp | undefined,
   truncated: boolean,
+  display = false,
 ): string {
   const homeRanges: PreviewRange[] = homePattern === undefined
     ? []
@@ -63,6 +64,9 @@ function renderPreviewLiterals(
       const maximumPrefix = Math.min(secret.length - 1, scan.length);
       for (let length = maximumPrefix; length > 0; length -= 1) {
         if (!scan.endsWith(secret.slice(0, length))) continue;
+        // An incidental short suffix *inside* a word is not a partial
+        // credential (for example the final s in notes vs a shell path).
+        if (display && length < 4 && /\w/u.test(scan[scan.length - length - 1] ?? "")) continue;
         literalRanges.push({ start: scan.length - length, end: scan.length });
         break;
       }
@@ -112,15 +116,26 @@ function finalizePreviewRedaction(value: string, secrets: readonly string[], dis
 export function scrubDisplayText(value: string, secrets: readonly string[], truncated: boolean, home = homedir()): string {
   const root = home.replace(/\/$/u, "");
   const pattern = root ? new RegExp(`${escapeRegExp(root)}(?=/|$|\\s|["'])`, "gu") : undefined;
-  const text = renderPreviewLiterals(value, secrets, pattern, truncated)
+  const text = renderPreviewLiterals(value, secrets, pattern, truncated, true)
     .replace(/\r\n?|[\u2028\u2029]/gu, "\n")
-    .replace(/[\p{Cf}\p{Cs}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, "")
-    .replace(/\b((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*/giu, "$1: [REDACTED]")
+    .replace(/[\p{Cf}\p{Cs}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, "");
+  return finalizePreviewRedaction(redactPreviewCredentials(text), secrets, true);
+}
+
+// Also apply explicit credential recognizers before the stricter, legacy
+// ledger scrub. Generic process output has a separate, unchanged policy.
+function redactPreviewCredentials(text: string): string {
+  return text
+    .replace(/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/gu, "[REDACTED]")
+    .replace(/(["'])((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*?\1|\b((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*/giu,
+      (_match, quote, header, plain) => quote ? `${quote}${header}: [REDACTED]${quote}` : `${plain}: [REDACTED]`)
+    .replace(/([?&#][\w.-]+=)[^&#\s"']+/gu, (pair, key) =>
+      /key|token|password|secret|signature|credential|auth|sig|session/iu.test(key) ? `${key}[REDACTED]` : pair)
     // A cut quoted flag must not degrade to the ordinary one-word rule.
     .replace(/((?:^|\s)(?:--(?:password|passwd|pass|token|secret|api[-_]?key|auth)|-p)(?:=|\s+))(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$))/giu, "$1[REDACTED]")
     .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@/giu, "$1[REDACTED]@")
+    .replace(/(?:AIza|npm_|glpat-|github_pat_|[sr]k_(?:live|test)_|whsec_|ya29\.)[\w-]{12,}/gu, "[REDACTED]")
     .replace(/(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|A(?:KIA|SIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/gu, "[REDACTED]");
-  return finalizePreviewRedaction(text, secrets, true);
 }
 
 /**
@@ -145,7 +160,7 @@ export function redactSubagentArgumentPreview(
   // by a surviving home are then hidden by `~` (with exact-home literals always
   // suppressed so an overlap does not unnecessarily erase the whole root).
   const relativized = renderPreviewLiterals(scan, secrets, homePattern, truncated);
-  const recognized = redactProcessOutputLine(redactProcessOutput(relativized, []), [])
+  const recognized = redactProcessOutputLine(redactProcessOutput(redactPreviewCredentials(relativized), []), [])
     // `redactProcessOutput` intentionally bounds URL schemes; previews retain
     // the older unbounded userinfo backstop because route-like arguments can use
     // custom schemes of arbitrary length.

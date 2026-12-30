@@ -199,7 +199,9 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
   const hostOnEvent = request.onEvent;
   const emitRuntimeEvent = (event: RuntimeEventLike): void => {
     if (!["continuity_upkeep", "continuity_upkeep_dispatch", "upkeep_output_overrun"].includes(String(event.type)) && !turnContinuityCollector.observeRuntimeEvent(event)) return;
-    recorder.onEvent(event);
+    // Child snapshots are replacement UI state, not a parent trace. Keep
+    // the continuity seal above, but never retain successive revisions.
+    if (event.type !== "subagent_activity" || event.phase !== "message") recorder.onEvent(event);
     hostOnEvent?.(event);
   };
     let requestExtension: ConversationHarnessRuntimeOptionsExtension | undefined;

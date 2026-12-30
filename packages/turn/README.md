@@ -6,6 +6,8 @@ Pi runtime and the ~39 providers it reaches.
 Host-configured subagent collectors keep scrubbed thought snapshots and tool
 excerpts on transient sidecars. The main and wrap-up phases share one card;
 a resumed turn starts a new one. Serialization discards sidecars by design.
+Thought revisions reach the live event sink, not the captured event log or
+native observers.
 
 ## Category
 

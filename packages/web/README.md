@@ -8,7 +8,8 @@ The Subagents editor requires `X-Mono-Agent-Settings-Subagents: 2` and a
 positive Delegation response. Model listings are process- and connection-bound,
 not approvals. Subagent transcript and job steps share native tool labels;
 native and CLI children can show live thoughts and short, redacted excerpts
-on successful calls. See [the operator guide](../../docs/observability/web-console.md#subagents).
+including native inputs while running and errors on failed calls.
+See [the operator guide](../../docs/observability/web-console.md#subagents).
 
 ## Category
 
@@ -177,9 +178,11 @@ User Stop also marks a running `AskUser` question as interrupted; answer in a ne
   (`$0.04+`), an unknown total says so, and no amount shows no figure.
 - Retain received subagent activity in the owning console message only.
   Foreground groups keep the latest 64 thoughts within 128 KiB of thought
-  text. For background jobs a lifecycle change triggers an authenticated,
-  source-bound read of the latest 50 rows and up to 32 thoughts, within
-  128 KiB encoded. Older detail can expire before the tool row. A separate
+  text. For background jobs a lifecycle change (including a terminal wake)
+  triggers a nonblocking, authenticated, source-bound read of the latest
+  50 rows and up to 32 thoughts, within 128 KiB encoded. Failed terminal
+  reads can retry once in the bounded reconciliation sweep.
+  Older detail can expire before the tool row. A separate
   adjacent SQLite marker keeps the bare job readable to older consoles;
   they can discard the marker on rewrite. Unreceived activity can be lost
   after agent restart or cache eviction. There is no full-body lookup for

@@ -8,7 +8,8 @@ This is the host conversation/history orchestration package. The separate
 and compaction kit; provider glue lives in `@mono-agent/turn`.
 
 For subagent steps, only the web responder streams `subagent_thought`
-telemetry and merges scrubbed step excerpts by call ID on successful completion.
+telemetry and merges scrubbed step excerpts by call ID, including native
+inputs at start and available errors on failure.
 Child thoughts never become parent reasoning, answer text or memory evidence. The native and CLI paths
 share model, effort and cost fields; only positive evidence can supply an
 executed model. The display copies do not enter parent history or wakes.

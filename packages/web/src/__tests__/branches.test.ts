@@ -1,3 +1,5 @@
+import { pdfConversation } from "../pdf-model.js";
+import { wakeReplyText } from "../wake-reply.js";
 import { startTuiAdapter } from "@mono-agent/channel-operator";
 import { createHash, randomUUID } from "node:crypto";
 import { access, rm, writeFile } from "node:fs/promises";
@@ -941,4 +943,38 @@ it("escapes and byte-bounds branch headers and includes at most five updates", (
   expect(header).toContain("&lt;done&gt;");
   expect(header.match(/<branch /gu)).toHaveLength(5);
   expect(Buffer.byteLength(header)).toBeLessThanOrEqual(1024);
+});
+
+it("excludes persisted child thoughts from transcript imports, summary forks, wake prose and exports", async () => {
+  const imports: unknown[] = [], forks: unknown[] = [];
+  const { service, store } = await setup({ fetchImpl: operatorFetch({ supportsContextImport: true,
+    onContextImport(id, body) { imports.push(body); return { imported: true, status: "appended", conversationId: id }; },
+    onContextFork(_parent, body) {
+      forks.push(body);
+      return Response.json({ status: "duplicate", bytes: 42, sha256: "b".repeat(64), accounting: null });
+    },
+  }) });
+  const parent = service.createThread(sourceId).id;
+  const turn = store.beginTurn({ threadId: parent, text: "Inspect the orbit", attachmentIds: [] });
+  const subagent = { id: "child", name: "reviewer", callIndex: 1 };
+  const canary = "hidden-orbital-thought";
+  store.applyStreamFrames(turn.turnId, [
+    { kind: "event", event: { type: "tool_call_started", id: "agent:child", name: "reviewer", metadata: { synthetic: true, subagent, subagentLifecycle: true } } },
+    { kind: "event", event: { type: "runtime_telemetry", kind: "subagent_thought", data: { subagentId: "child",
+      thought: { id: "note", afterTools: 0, revision: 1, text: canary, status: "complete" } } } },
+  ]);
+  store.completeTurn(turn.turnId, "Settled orbit report");
+  const message = store.getMessage(turn.assistantMessageId)!;
+  expect(JSON.stringify(message.parts)).toContain(canary);
+  for (const mode of ["transcript", "summary"] as const) {
+    const child = service.createBranch(parent, { mode });
+    await vi.waitFor(() => expect(watch(service, child.id).branch?.state).toBe("ready"));
+    expect(JSON.stringify(service.branchContext(child.id))).not.toContain(canary);
+  }
+  expect(imports).toHaveLength(1);
+  expect(forks).toHaveLength(1);
+  const exported = pdfConversation("Review", new Date().toISOString(), [message]);
+  expect(wakeReplyText(message.parts)).toBe("Settled orbit report");
+  expect(JSON.stringify(imports)).toContain("Settled orbit report");
+  expect(JSON.stringify([imports, forks, exported])).not.toContain(canary);
 });

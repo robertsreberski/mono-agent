@@ -9030,3 +9030,77 @@ it("binds a one-use ordered pull to the exact live owner and releases capacity b
     expect(service.store.getThread(thread.id)?.runState.status).toBe("failed");
   } finally { await ingress.stop(); await service.stop(); }
 });
+
+it("performs one owner GET and one message rewrite per thought-only notification", async () => {
+  let job: ReturnType<typeof fakeProcessJob> | undefined;
+  const onJobRequest = vi.fn();
+  const service = await createService({
+    discoverImpl: async () => [fakeDiscoveredAgent({ processJobsBearer: "owner-token" })],
+    fetchImpl: operatorFetch({ supportsJobs: true, jobForRequest: () => job, onJobRequest }),
+  });
+  const thread = service.createThread("agent-one");
+  const child = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }), kind: "internal", instanceId: "helper", tool: "Agent", childStillBusy: true } as const;
+  const send = async (revision: number) => {
+    const subagentProgress = { profile: "helper", revision, toolCalls: 0, failedCalls: 0, recent: [] };
+    job = { ...child, subagentProgress: { ...subagentProgress, thoughts: [{ id: "note", revision, afterTools: 0, text: `Note ${revision}`, status: "running" }] } };
+    await service.deliverNotification({ sourceId: "agent-one", triggerKind: "job", threadId: thread.id,
+      deliveryKey: child.wake.deliveryKey, processJob: { ...child, subagentProgress } });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const message = () => service.thread(thread.id).messages.at(-1)!;
+  try {
+    await send(1);
+    const seq = message().seq;
+    onJobRequest.mockClear();
+    for (let i = 2; i <= 61; i++) await send(i);
+    expect(JSON.stringify(message())).toContain("Note 61");
+    expect({ reads: onJobRequest.mock.calls.length, writes: message().seq - seq }).toEqual({ reads: 60, writes: 60 });
+  } finally { await service.stop(); }
+});
+
+it("accepts a terminal wake first without waiting for activity and retries one failed read on the bounded sweep", async () => {
+  let now = Date.now();
+  let job: ReturnType<typeof fakeProcessJob> | undefined;
+  let reads = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const turns: unknown[] = [];
+  const fetch = operatorFetch({ supportsJobs: true, jobForRequest: () => job, onTurn: body => { turns.push(body); } });
+  const service = await createService({
+    clock: () => new Date(now), discoverImpl: async () => [fakeDiscoveredAgent({ processJobsBearer: "owner-token" })],
+    fetchImpl: async (url, init) => {
+      if (String(url).includes("/v1/jobs/") && ++reads === 1) {
+        await gate;
+        throw new Error("transient owner read failure");
+      }
+      return fetch(url, init);
+    },
+  });
+  const thread = service.createThread("agent-one");
+  const progress = { profile: "helper", revision: 3, toolCalls: 1, failedCalls: 1,
+    recent: [{ id: "step", toolName: "Read", status: "failed" as const }] };
+  const terminal = { ...fakeProcessJob({ conversationId: `web:${thread.id}`, state: "succeeded" }),
+    kind: "internal", instanceId: "helper", tool: "Agent", childStillBusy: false, subagentProgress: progress } as const;
+  job = { ...terminal, subagentProgress: { ...progress,
+    recent: [{ ...progress.recent[0]!, argsSummary: "orbit.txt", resultPreview: "absent file" }],
+    thoughts: [{ id: "one", revision: 1, afterTools: 0, text: "terminal thought", status: "complete" }] } };
+  const send = { sourceId: "agent-one", threadId: thread.id, triggerKind: "job" as const, processJob: terminal, deliveryKey: terminal.wake.deliveryKey };
+  try {
+    await expect(service.deliverNotification({ ...send, wakePrompt: "Review the completed job" })).resolves.toMatchObject({ delivery: { delivered: true } });
+    expect(reads).toBe(1);
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    await service.deliverNotification(send);
+    expect(reads).toBe(1);
+    now += 16 * 60_000;
+    await service.refreshAgents();
+    await waitFor(() => reads === 2);
+    const stored = JSON.stringify(service.thread(thread.id).messages);
+    expect(stored).toContain("terminal thought");
+    expect(stored).toContain("absent file");
+    expect(JSON.stringify(turns)).not.toMatch(/terminal thought|absent file/u);
+    now += 16 * 60_000;
+    await service.refreshAgents();
+    expect(reads).toBe(2);
+  } finally { release(); await service.stop(); }
+});

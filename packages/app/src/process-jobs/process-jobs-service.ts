@@ -30,7 +30,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   AGENT_LIVE_INPUT_MAX_MESSAGES,
-  boundSubagentActivity, type ProcessJobSubagentProgress, isSubagentRoleTurn, operatorSubagentJob, type SubagentRoleTurn,
+  boundSubagentActivity, parseProcessJobProjection, type ProcessJobSubagentProgress, isSubagentRoleTurn, operatorSubagentJob, type SubagentRoleTurn,
   processJobPublicError,
   type AgentLiveInputOffer,
   type AgentLiveInputSettlement,
@@ -103,6 +103,7 @@ interface ActiveProcessJob extends PendingProcessJob {
   groupExitConfirmed?: boolean;
   progress?: SubagentJobProgress;
   progressTimer?: ReturnType<typeof setTimeout>;
+  thoughtOnly?: boolean;
 }
 
 interface ProcessJobMutationSnapshot {
@@ -458,8 +459,9 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
     // Never splice cached rows onto another revision after recovery.
     if (entry.revision !== job.subagentProgress.revision) return structuredClone(job);
     const subagentProgress = boundSubagentActivity({ ...job.subagentProgress, ...entry.activity }, envelope);
-    if (envelope + Buffer.byteLength(JSON.stringify(subagentProgress)) > 128 * 1024) return structuredClone(job);
-    return structuredClone({ ...job, subagentProgress });
+    try {
+      return structuredClone(parseProcessJobProjection({ ...job, subagentProgress }, { subagentActivity: true }));
+    } catch { return structuredClone(job); } // Optional evidence cannot break lifecycle reads.
   }
 
   // Never write these into a job, its artifacts, or a wake projection. This
@@ -492,10 +494,9 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       const detail = preview && event && "id" in event && call.id === event.id ? preview : previousCall;
       if (!detail) return call;
       const { toolName = call.toolName, argsSummary, resultPreview, diffExcerpt, workdir } = detail;
-      return { ...call, toolName, ...(call.status !== "complete" ? {} : {
+      return { ...call, toolName,
         ...(argsSummary ? { argsSummary } : {}), ...(resultPreview ? { resultPreview } : {}),
-        ...(diffExcerpt ? { diffExcerpt } : {}), ...(workdir ? { workdir } : {}),
-      }) };
+        ...(diffExcerpt ? { diffExcerpt } : {}), ...(workdir ? { workdir } : {}) };
     });
     const { revision, recent, thoughts, thoughtsTruncated } = boundSubagentActivity({ ...progress, recent: rows, thoughts: items,
       ...(prior?.thoughtsTruncated ? { thoughtsTruncated: true } : {}) }, Buffer.byteLength(JSON.stringify(owner)) + 128);
@@ -1885,10 +1886,22 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
   /** Coalesce only child telemetry; ordinary command lifecycle scheduling stays unchanged. */
   private reportSubagentProgress(jobId: string, event: SubagentProgressEvent): void {
     const active = this.active.get(jobId);
+    const thoughtOnly = event.type === "thought";
+    if (thoughtOnly && this.recordSnapshot.get(jobId)?.origin.channel !== "web") return;
     if (!active?.progress?.report(event)) return;
     this.rememberActivity(jobId, active.progress.snapshot(), event);
-    if (active.progressTimer !== undefined) return;
+    if (active.progressTimer !== undefined) {
+      if (thoughtOnly || !active.thoughtOnly) return;
+      clearTimeout(active.progressTimer); // A tool transition must not wait a full second.
+    }
+    active.thoughtOnly = thoughtOnly;
     active.progressTimer = setTimeout(() => {
+      if (thoughtOnly) {
+        delete active.progressTimer;
+        // Both the notification and owner GET use the live progress overlay.
+        if (this.active.get(jobId) === active) this.scheduleSurfaceUpdate(jobId);
+        return;
+      }
       void this.withLock(async () => {
         if (this.active.get(jobId) !== active || !this.storageOperational) return;
         delete active.progressTimer;
@@ -1902,7 +1915,7 @@ class ProcessJobsService implements ProcessJobsServiceHandle {
       }).catch(() => {
         this.options.logger?.warn?.("Subagent progress could not be persisted.", { jobId });
       });
-    }, 250);
+    }, thoughtOnly ? 1000 : 250);
     active.progressTimer.unref?.();
   }
 

@@ -276,9 +276,8 @@ export function isProcessJobSubagentProgress(value: unknown, activity = false): 
       || !boundedNonEmptyString(call.id, 256) || ids.has(call.id)
       || !boundedNonEmptyString(call.toolName, 128)
       || (call.argsSummary !== undefined && !boundedString(call.argsSummary, activity ? 1024 : 256))
-      || (Object.hasOwn(call, "resultPreview") && ((!activity && value.runner !== "antigravity-cli") || call.status !== "complete"
+      || (Object.hasOwn(call, "resultPreview") && ((activity ? call.status === "running" : value.runner !== "antigravity-cli" || call.status !== "complete")
         || !boundedNonEmptyString(call.resultPreview, activity ? 2000 : 512)))
-      || (activity && call.status !== "complete" && (call.argsSummary !== undefined || call.workdir !== undefined))
       || (Object.hasOwn(call, "diffExcerpt") && (call.toolName !== "Edit" || call.status !== "complete"
         || !boundedNonEmptyString(call.diffExcerpt, 1024)))
       || (call.workdir !== undefined && !boundedString(call.workdir, 256))

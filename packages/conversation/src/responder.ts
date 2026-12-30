@@ -660,7 +660,7 @@ export function streamEventFromRuntimeEvent(
     // Never use a raw child invocation/result as fallback when withheld. The
     // existing interactive AskUser row has its own structured protocol.
     const display = context?.web && !lifecycle && !name.endsWith("▸AskUser");
-    const preview = display && !event.isError ? operatorToolPreview(event) : undefined;
+    const preview = display ? operatorToolPreview(event) : undefined;
     const label = preview?.toolName ?? preview?.stepName;
     const displayName = label ? `${name.slice(0, name.indexOf("▸") + 1)}${label}` : name;
     if (phase === "started" || phase === "agent_started") {
@@ -668,6 +668,7 @@ export function streamEventFromRuntimeEvent(
         type: "tool_call_started",
         id,
         name: displayName,
+        ...(preview?.argsSummary ? { arguments: preview.argsSummary } : {}),
         ...(!display && hasOwn(event, "arguments") ? { arguments: operatorDelegationArguments(event.arguments) } : {}),
         metadata,
       };
@@ -677,7 +678,7 @@ export function streamEventFromRuntimeEvent(
       id,
       name: displayName,
       ...(preview?.argsSummary ? { arguments: preview.argsSummary } : {}),
-      ...(preview?.diffExcerpt ? { diffExcerpt: preview.diffExcerpt } : {}),
+      ...(!event.isError && preview?.diffExcerpt ? { diffExcerpt: preview.diffExcerpt } : {}),
       ...(display ? (preview?.resultPreview ? { content: preview.resultPreview } : {})
         : hasOwn(event, "content") ? { content: operatorDelegationValue(event.content) } : {}),
       ...(typeof event.isError === "boolean" ? { isError: event.isError } : {}),

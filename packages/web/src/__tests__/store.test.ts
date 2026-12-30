@@ -8806,3 +8806,39 @@ describe("ReadConversation scoped prose", () => {
     } finally { raw.close(); store.close(); }
   });
 });
+
+it("merges stripped steps by id and status but treats an activity window as authoritative", async () => {
+  const root = await temporaryRoot(); cleanup.push(root);
+  const store = await WebStore.open({ stateDir: join(root, "state") });
+  try {
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const job = { ...fakeProcessJob({ conversationId: `web:${thread.id}` }), kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: true } as const;
+    const write = (subagentProgress: import("@mono-agent/contracts").ProcessJobSubagentProgress) => {
+      const { messageId } = store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey,
+        processJob: { ...job, subagentProgress } });
+      const part = store.getMessage(messageId)?.parts[0];
+      if (part?.type !== "process-job" || part.job.kind !== "internal") throw new Error("Missing card");
+      return part.job.subagentProgress;
+    };
+    const base = { profile: "helper", toolCalls: 3, failedCalls: 1, recent: [
+      { id: "one", toolName: "Read", status: "failed" }, { id: "two", toolName: "Activity", status: "running" },
+      { id: "three", toolName: "Edit", status: "complete" },
+    ] } as const;
+    const rich = [{ ...base.recent[0], argsSummary: "orbit.txt", resultPreview: "absent file" },
+      { ...base.recent[1], toolName: "Bash", argsSummary: "make check", workdir: "lib" },
+      { ...base.recent[2], resultPreview: "updated", diffExcerpt: "+ orbit" }];
+    write({ ...base, revision: 1, recent: rich, thoughtsTruncated: true,
+      thoughts: [{ id: "t", text: "Observing", status: "running", revision: 1, afterTools: 3 }] });
+    expect(write({ ...base, revision: 2 })?.recent).toEqual(rich);
+    const next = { ...base, revision: 3, toolCalls: 4, failedCalls: 2, recent: [
+      { ...base.recent[0], status: "complete" }, { ...base.recent[1], status: "failed", argsSummary: "short", executionMs: 42 },
+      { ...base.recent[2], status: "failed" }, { id: "four", toolName: "Read", status: "running" },
+    ] } as const;
+    const retained = write(next);
+    expect(retained?.thoughts?.[0]?.status).toBe("complete");
+    expect(retained?.recent).toEqual([{ ...next.recent[0], argsSummary: "orbit.txt" },
+      { ...rich[1], status: "failed", executionMs: 42 }, next.recent[2], next.recent[3]]);
+    expect(write({ ...next, revision: 4, thoughts: [] })).toEqual({ ...next, revision: 4, thoughts: [] });
+  } finally { store.close(); }
+});

@@ -4451,3 +4451,65 @@ it.each([1, 300])("delivers detached result paths with a %s-character preview an
   expect(artifact.answer).not.toMatch(/morgan|fictional-/u);
   expect(artifact.artifacts).toEqual(["/artifacts/child-full.txt"]);
 });
+
+it.each([true, false])("coalesces a minute of live child thoughts without durable writes (web=%s)", async (web) => {
+  const fixture = await createFixture();
+  const workCounter = emptyStoreWorkCounter();
+  const store = await openProcessJobStore(fixture.cwd, fixture.settings.stateDir, { workCounter });
+  const surfaceUpdate = vi.fn(async (_job: ProcessJobProjection) => {});
+  const service = await startService(fixture, { store, surfaceUpdate, now: () => new Date() });
+  const origin = web ? { ...ORIGIN, channel: "web", conversationId: "web:fixture#2026-08-14", baseConversationId: "web:fixture",
+    replyToConversationId: "web:fixture", normalizedReplyTarget: "web:fixture" } : ORIGIN;
+  const gate = deferred<void>();
+  const jobId = randomUUID();
+  const ready = deferred<(event: import("../process-jobs/process-job-subagent-progress.js").SubagentProgressEvent) => void>();
+  await service.internalController(origin, 0).startInternal({
+    kind: "internal", tool: "Agent", jobId, instanceId: "reader", wakeOnCompletion: true,
+    run: async (_signal, _write, report) => {
+      ready.resolve(report);
+      await gate.promise;
+      return { status: "ok", output: "Done" };
+    }, cleanup: async () => {},
+  });
+  const report = await ready.promise;
+  const read = () => service.get(jobId, { subagentActivity: true });
+  const barrier = service as unknown as { withLock(operation: () => Promise<void>): Promise<void> };
+  await waitFor(() => surfaceUpdate.mock.calls.some(([job]) => job.state === "running"));
+  surfaceUpdate.mockClear();
+  resetStoreWorkCounter(workCounter);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    for (let revision = 1; revision <= 240; revision++) {
+      const note = { type: "thought", id: "live" } as const;
+      attachOperatorThought(note, { id: "live", afterTools: 0, revision, text: `Observation ${revision}`, status: "running" });
+      report(note);
+      await vi.advanceTimersByTimeAsync(250);
+      await barrier.withLock(async () => {});
+      await store.get(jobId);
+    }
+    const live = await read();
+    expect({ writes: workCounter.mutationEntriesPersisted, surfaces: surfaceUpdate.mock.calls.length })
+      .toEqual({ writes: 0, surfaces: web ? 60 : 0 });
+    if (!web) {
+      expect(JSON.stringify(live)).not.toContain("Observation");
+      return;
+    }
+    expect(live).toMatchObject({ state: "running", subagentProgress: { thoughts: [{ text: "Observation 240" }] } });
+    const started = { type: "tool_started", toolName: "Bash", id: "step", argsSummary: "make", workdir: "lib" } as const;
+    attachOperatorToolPreview(started, { argsSummary: "make check", workdir: "lib" });
+    report(started);
+    expect(await read()).toMatchObject({ subagentProgress: { recent: [{ status: "running", argsSummary: "make check" }] } });
+    await vi.advanceTimersByTimeAsync(250);
+    await barrier.withLock(async () => {});
+    expect(await store.get(jobId)).toMatchObject({ subagentProgress: { recent: [{ argsSummary: "make", workdir: "lib" }] } });
+    const failed = { type: "tool_completed", id: "step", failed: true } as const;
+    attachOperatorToolPreview(failed, { argsSummary: "make check", resultPreview: "target not found" });
+    report(failed);
+    expect(await read()).toMatchObject({ subagentProgress: { recent: [{ status: "failed", argsSummary: "make check", resultPreview: "target not found" }] } });
+    // Invalid optional evidence must not break the strict lifecycle GET.
+    const invalid = { type: "tool_started", toolName: "Read", id: "bad" } as const;
+    attachOperatorToolPreview(invalid, { resultPreview: "impossible running result" });
+    report(invalid);
+    expect(await read()).toEqual(await service.get(jobId));
+  } finally { vi.useRealTimers(); gate.resolve(); }
+}, 30_000);

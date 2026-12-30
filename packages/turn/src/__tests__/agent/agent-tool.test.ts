@@ -1,3 +1,5 @@
+import { emitCaptured } from "../../providers/pi/events.js";
+import { createToolLifecycleEventGate } from "../../runtime/tool-lifecycle.js";
 import { grant, nativeHost, parent as parentModel, pin } from "./fixtures.js";
 import { describe, expect, it, vi } from "vitest";
 import { homedir } from "node:os";
@@ -317,7 +319,9 @@ describe("detached child deadline admission", () => {
         toolName === "AgentManage" ? { record, choiceRequest: {} } : undefined);
       const receipt = await tool.execute("call", { prompt: "work", persist: true, background: true });
       expect(reports.map(operatorThought).filter(Boolean)).toMatchObject([{ text: "card-only-thought" }]);
+      expect(reports.find((event: any) => event.type === "tool_started")).toMatchObject({ argsSummary: "/repo/example.ts" });
       expect(reports.map(operatorToolPreview).filter(Boolean)).toMatchObject([
+        { argsSummary: "card-only-input" },
         { argsSummary: "card-only-input", resultPreview: "card-only-output", diffExcerpt: "+ card-only-diff" },
       ]);
       expect(JSON.stringify([receipt, completion, saved, reports])).not.toContain("card-only-");
@@ -526,7 +530,7 @@ describe("Agent tool activity forwarding", () => {
     const report = vi.fn();
     reportDetachedProgress(event, report);
     expect(report).toHaveBeenCalledWith({ type: "tool_completed", id: event.id, failed: isError });
-    expect(operatorToolPreview(report.mock.calls[0]![0])).toEqual(isError ? undefined : preview);
+    expect(operatorToolPreview(report.mock.calls[0]![0])).toEqual(preview);
     expect(operatorToolPreview(event)).toEqual(preview);
   });
 
@@ -2128,4 +2132,33 @@ it("coalesces open thoughts, keeps anchors across wrap-up and fences retired cal
     expect(JSON.stringify([collector.entries(), events, progress])).not.toContain("display-");
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
+});
+
+it("streams child revisions without accumulating them in captured events, observers or history", async () => {
+  const events: unknown[] = [];
+  const onEvent = vi.fn(), onObserve = vi.fn(), sink = vi.fn();
+  const gate = createToolLifecycleEventGate({ onEvent, onObserve, sink });
+  for (let i = 0; i < 500; i++) emitCaptured(events, gate.emit, { type: "subagent_activity", phase: "message", kind: "thinking", id: "live" });
+  emitCaptured(events, gate.emit, { type: "subagent_activity", phase: "agent_completed" });
+  await gate.flush();
+  expect(onEvent).toHaveBeenCalledTimes(501);
+  expect(events).toEqual([{ type: "subagent_activity", phase: "agent_completed" }]);
+  expect(onObserve).toHaveBeenCalledOnce();
+  expect(sink).not.toHaveBeenCalled();
+});
+
+it("keeps native ledger summaries and workdirs separate from running and failed display detail", () => {
+  const reports: any[] = [];
+  const collector = createActivityCollector({ callId: "helper", profileName: "reader", callIndex: 1, harness: "native",
+    previews: { phase() {}, append() {}, snapshot: () => undefined, tool: (_name, _args, result) => ({
+      argsSummary: "display input", ...(result.is_error ? { resultPreview: "display error" } : {}),
+    }) }, emit: event => reportDetachedProgress(event, row => reports.push(row)) });
+  const observe = collector.observer("Task", "Instructions");
+  observe({ type: "assistant", message: { content: [{ type: "tool_use", name: "Exec", id: "step",
+    input: { executable: "cat", args: ["absent file"], workdir: "lib" } }] } });
+  expect(reports[0]).toMatchObject({ type: "tool_started", argsSummary: "cat 'absent file'", workdir: "lib" });
+  expect(operatorToolPreview(reports[0])).toEqual({ argsSummary: "display input" });
+  observe({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "step", is_error: true, content: "error" }] } });
+  expect(operatorToolPreview(reports[1])).toEqual({ argsSummary: "display input", resultPreview: "display error" });
+  expect(JSON.stringify(reports)).not.toContain("display");
 });

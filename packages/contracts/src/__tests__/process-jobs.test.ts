@@ -415,6 +415,13 @@ it("keeps opt-in activity out of v1, list, peer and non-web projections", () => 
   const job = { ...child, subagentProgress: progress };
   expect(parseProcessJobProjection(child, options)).toEqual(child);
   expect(parseProcessJobProjection(job, options)).toEqual(job);
+  const { diffExcerpt, resultPreview, ...input } = step;
+  for (const row of [{ ...input, status: "running", workdir: "lib" }, { ...input, status: "failed", resultPreview: "Not found" }]) {
+    const candidate = { ...job, subagentProgress: { ...progress, recent: [row] } };
+    expect(parseProcessJobProjection(candidate, options)).toEqual(candidate);
+    expect(() => parseProcessJobProjection(candidate)).toThrow();
+  }
+  expect(() => parseProcessJobProjection({ ...job, subagentProgress: { ...progress, recent: [{ ...input, status: "running", resultPreview }] } }, options)).toThrow();
   expect(() => parseProcessJobProjection(job)).toThrow();
   expect(() => parseProcessJobProjections([job])).toThrow();
   for (const bad of [{ ...job, tool: "PeerAgent" }, { ...job, origin: { ...child.origin, channel: "slack" } },

@@ -642,9 +642,10 @@ split the task. For an answer limit, request a shorter summary. The host
 does not automatically retry the task.
 
 **Tool previews.** The web console can receive scrubbed, user-visible
-thoughts and excerpts from successful native and Antigravity calls. Input and
-result arrive at completion, not while permission is pending. Hidden, denied,
-cancelled, failed or sensitive calls may have no detail. Display names do not
+thoughts and excerpts from native and Antigravity calls. Native input can
+appear while running. Antigravity input waits for settlement to check late
+targets and permission refusals. Ordinary failures can show scrubbed errors.
+Hidden, denied, cancelled or sensitive calls may have no detail. Display names do not
 grant permissions. Treat these excerpts as untrusted workspace content, not
 proof of effects or a complete transcript.
 

@@ -76,13 +76,30 @@ export function reportDetachedProgress(event: ChildEvent, report?: (event: Runti
     const descriptor = { type: "thought" as const, id: thought.id };
     attachOperatorThought(descriptor, thought);
     report(descriptor);
-  } else if (event.phase === "started" || event.phase === "completed") {
-    const descriptor: RuntimeSubagentProgressEvent = event.phase === "started"
-      ? { type: "tool_started", id: event.id, toolName: event.name.slice(event.name.indexOf("▸") + 1) }
-      : { type: "tool_completed", id: event.id, failed: event.isError === true,
-          ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
+  } else if (event.phase === "started") {
+    // Retain the v1 native argument selection for the legacy ledger. A
+    // configured policy can veto the whole input, and ACP never supplies args.
     const preview = operatorToolPreview(event);
-    if (preview && !event.isError) attachOperatorToolPreview(descriptor, preview);
+    const args: unknown = preview && !preview.argsSummary ? undefined : event.arguments;
+    // No prompt/message or unknown-object fallback. Redaction precedes retention in the host.
+    const toolName = event.name.slice(event.name.indexOf("▸") + 1);
+    const summary = isRecord(args)
+      ? toolName === "Exec" && typeof args.executable === "string"
+        ? [args.executable, ...(Array.isArray(args.args) ? args.args.filter((value: unknown): value is string => typeof value === "string") : [])]
+          .map((value: string) => /[^\w@%+=:,./-]/u.test(value) ? `'${value.replaceAll("'", "'\\''")}'` : value).join(" ")
+        : ["file_path", "path", "filePath", "pattern", "command", "query", "url", "description", "name", "executable"]
+          .map((key) => args[key]).find((value): value is string => typeof value === "string" && !!value.trim()) : undefined;
+    const descriptor = { type: "tool_started" as const, id: event.id, toolName,
+      ...(summary === undefined ? {} : { argsSummary: summary }),
+      ...((toolName === "Bash" || toolName === "Exec") && isRecord(args) && typeof args.workdir === "string" && args.workdir.trim()
+        ? { workdir: args.workdir } : {}) };
+    if (preview) attachOperatorToolPreview(descriptor, preview);
+    report(descriptor);
+  } else if (event.phase === "completed") {
+    const descriptor = { type: "tool_completed" as const, id: event.id, failed: event.isError === true,
+      ...(event.executionMs === undefined ? {} : { executionMs: event.executionMs }) };
+    const preview = operatorToolPreview(event);
+    if (preview) attachOperatorToolPreview(descriptor, preview);
     report(descriptor);
   }
 }
@@ -368,12 +385,20 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
           // also feeds the parent reply and its full-result artifact.
           const external = capabilities.operatorPreviews;
           open.set(block.id, { id, name, args: external ? undefined : block.input, startedAt: Date.now() });
+          let preview = operatorToolPreview(block);
+          if (!external && previews) {
+            preview = {};
+            try {
+              const { argsSummary, workdir } = previews.tool(name, block.input, {}) ?? {};
+              preview = { ...(argsSummary ? { argsSummary } : {}), ...(workdir ? { workdir } : {}) };
+            } catch { /* Fail closed for unsupported input. */ }
+          }
           publish({
             phase: "started",
             id,
             name: `${profileName}▸${name}`,
             ...(external ? {} : { arguments: block.input }),
-          }, operatorToolPreview(block));
+          }, preview);
         }
         return;
       }
@@ -392,11 +417,13 @@ export function createActivityCollector({ callId, profileName, callIndex, harnes
           const ms = entry.ms ?? Date.now() - entry.startedAt;
           const isError = block.is_error === true;
           let preview: ReturnType<typeof operatorToolPreview>;
-          if (!isError) {
-            try {
-              preview = capabilities.operatorPreviews ? operatorToolPreview(block) : previews?.tool(entry.name, entry.args, block);
-            } catch { /* No display detail for an unsupported value. */ }
-          }
+          try {
+            preview = capabilities.operatorPreviews ? operatorToolPreview(block) : previews?.tool(entry.name, entry.args, block);
+            if (isError && preview?.diffExcerpt) {
+              const { diffExcerpt, ...failure } = preview;
+              preview = failure;
+            }
+          } catch { /* No display detail for an unsupported value. */ }
           done.push({ name: entry.name, args: entry.args, ms, isError });
           publish({
             phase: "completed",

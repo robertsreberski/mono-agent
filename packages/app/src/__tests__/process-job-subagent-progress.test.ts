@@ -291,3 +291,12 @@ it("preserves ordinary auth-like prose in progress answer excerpts", () => {
   const answer = "digest verification, token thresholds, basic setup, bearer of bad news";
   expect(progress.finish(answer)?.answerHead).toBe(answer);
 });
+
+it("scrubs auth and URL credentials before retaining a native v1 command summary", () => {
+  const progress = new SubagentJobProgress([]);
+  progress.report({ type: "tool_started", id: "command", toolName: "Bash",
+    argsSummary: "curl -H 'Authorization: Basic hidden' 'https://guest:hidden@example.test/map?key=hidden'" });
+  const recent = progress.snapshot().recent;
+  expect(recent[0]?.argsSummary).toContain("curl");
+  expect(JSON.stringify(recent)).not.toMatch(/hidden|guest/u);
+});

@@ -4530,3 +4530,23 @@ it("rejects the old sessions root nested in runtime options at construction", ()
   expect(() => createConversationHarness({ runtimeOptions: { piSessionsRoot: "/fictional/old" } } as never))
     .toThrow("piSessionsRoot was renamed to sessionsRoot; use sessionsRoot instead");
 });
+
+it("keeps streamed child revisions out of the parent recorder, history, continuity and next dispatch", async () => {
+  const dir = await tempDir();
+  const identityPath = join(dir, "IDENTITY.md");
+  await writeFile(identityPath, "You are Mono.");
+  const recorder = new FakeRecorder("run-child", "web:child");
+  const historyStore = createInMemoryHistoryStore();
+  const fake = createFakeRuntime(async (_prompt, options) => {
+    for (let i = 0; i < 40; i++) options.onEvent?.({ type: "subagent_activity", phase: "message", kind: "thinking",
+      subagent: { id: "child", name: "reader", callIndex: 1 }, id: "thought-canary" });
+    return { text: "Public answer" };
+  });
+  const harness = createConversationHarness({ identityPath, runtime: fake.runtime, model, cwd: dir, historyStore, recorderFactory: () => recorder });
+  const onEvent = vi.fn();
+  try {
+    for (const userMessage of ["Check", "Next"]) await harness.run({ conversationId: "web:child", userMessage, abortSignal: new AbortController().signal, onEvent });
+    expect(onEvent.mock.calls.filter(([event]) => event.id === "thought-canary")).toHaveLength(80);
+    expect(JSON.stringify([recorder.events, await historyStore.load("web:child"), fake.calls[1]?.options.messages])).not.toContain("thought-canary");
+  } finally { await harness.dispose?.(); }
+});

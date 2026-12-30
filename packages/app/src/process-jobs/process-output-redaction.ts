@@ -104,7 +104,7 @@ function replaceSecretLiterals(text: string, secrets: readonly string[], marker:
  * has no single line containing the whole value. These rules do not depend on
  * seeing the value whole.
  */
-const CREDENTIAL_SHAPES: readonly (readonly [RegExp, string])[] = [
+const COMMON_SHAPES: readonly (readonly [RegExp, string])[] = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/gu, "[REDACTED]"],
   [/-----END [A-Z0-9 ]*PRIVATE KEY-----/gu, "[REDACTED]"],
   [
@@ -114,7 +114,10 @@ const CREDENTIAL_SHAPES: readonly (readonly [RegExp, string])[] = [
 ];
 
 // Generic process output continues to redact opaque runs, including digests.
-const OPAQUE = /(^|\s)(?!\[REDACTED\])([A-Za-z0-9+/=_-]{40,})(?=\s|$)/gu;
+const CREDENTIAL_SHAPES: typeof COMMON_SHAPES = [
+  ...COMMON_SHAPES,
+  [/(^|\s)(?!\[REDACTED\])([A-Za-z0-9+/=_-]{40,})(?=\s|$)/gu, "$1[REDACTED]"],
+];
 
 /** Avoid holding ordinary lines for one-character coincidences with ambient secrets. */
 const MIN_CROSS_LINE_SECRET_PREFIX = 4;
@@ -311,13 +314,17 @@ export function redactProcessOutputLine(
   preview = false,
 ): string {
   let redacted = redactProcessOutput(line, secrets, truncatedAtEnd, preview);
-  for (const [pattern, replacement] of CREDENTIAL_SHAPES) {
+  for (const [pattern, replacement] of preview ? COMMON_SHAPES : CREDENTIAL_SHAPES) {
     redacted = redacted.replace(pattern, replacement);
   }
-  if (!preview) return redacted.replace(OPAQUE, "$1[REDACTED]");
+  if (!preview) return redacted;
   // Code identifiers and paths are common in previews; require stronger
   // evidence than length alone for an unlabelled opaque value.
-  return redacted.replace(/(^|\s)(?:[a-f0-9]{40,}|[A-Za-z0-9+/]{38,}={1,2})(?=\s|$)/giu, "$1[REDACTED]");
+  return redacted.replace(/(?<![\w./+-])[a-zA-Z0-9+/]{38,}={0,2}(?![\w./+-])/gu, (run) => {
+    if (/=$/u.test(run) || /^[a-f0-9]{40,}$/iu.test(run)) return "[REDACTED]";
+    if (run.length < 40 || run.startsWith("/") || !/[+/]/u.test(run)) return run;
+    return /[A-Z]/u.test(run) && /[a-z]/u.test(run) && /\d/u.test(run) ? "[REDACTED]" : run;
+  });
 }
 
 function isPrivateKeyBegin(line: string): boolean {
@@ -339,6 +346,15 @@ export function processOutputSecrets(
 ): readonly string[] {
   return environmentSecrets(overrides, (name, value) =>
     value.length >= 4 || isSensitiveEnvironmentName(name));
+}
+
+/** Display only: ambient locations, account names and flags are routine
+ * source text. Explicit overrides and sensitive names still take priority. */
+export function displaySecrets(env: Readonly<Record<string, string | undefined>> = process.env): readonly string[] {
+  const overrides = Object.fromEntries(Object.entries(env).filter(([name, value]) => value !== process.env[name]));
+  return environmentSecrets(overrides, (name, value) => isSensitiveEnvironmentName(name)
+    || value.length >= 4 && !/^(?:HOME|PWD|OLDPWD|INIT_CWD|USER|LOGNAME|SHELL|PATH|TMPDIR|HOMEBREW_(?:CELLAR|PREFIX|REPOSITORY)|npm_(?:execpath|node_execpath|config_local_prefix|config_prefix|package_json))$/iu.test(name)
+      && !/^(?:true|false|null|undefined|test|development|production)$/iu.test(value));
 }
 
 /**

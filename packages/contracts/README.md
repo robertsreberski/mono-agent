@@ -849,9 +849,10 @@ never rewrite the parent model's tool inputs or receipt with these functions.
 
 `SubagentStep` is the bounded job card DTO. Join by `id` and use the latest
 `toolName`, `status` and optional `executionMs`. Only opt-in web activity can
-extend the v1 view with `thoughts` and longer successful-step fields:
-`argsSummary` (1,024 UTF-8 bytes), `workdir` (256), `resultPreview` (2,000)
-and `diffExcerpt` (1,024; Edit only). Chat uses `toolCallId`, `args`, `result`
+extend the v1 view with `thoughts` and longer step fields:
+`argsSummary` (1,024 UTF-8 bytes) and `workdir` (256) even while running,
+`resultPreview` (2,000) on success or failure, and `diffExcerpt` (1,024;
+successful Edit only). Chat uses `toolCallId`, `args`, `result`
 and `diffExcerpt`. Excerpts are plain text, never executable patches.
 `SUBAGENT_STEP_NAMES` supplies common labels; other and legacy labels remain
 readable. `SubagentThought` is a cumulative replacement by `id`, ordered by

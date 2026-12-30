@@ -12,7 +12,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProcessJobProjection } from "@mono-agent/contracts";
 import { createConversationResponder } from "@mono-agent/conversation";
 import { generateEngineTurnResponse } from "@mono-agent/turn/ai";
-import { createMonoRuntime } from "@mono-agent/turn/host";
+import { createMonoRuntime, operatorThought } from "@mono-agent/turn/host";
+import { ChildPreviews } from "../subagents/antigravity-preview.js";
 import { createModels, fauxProvider, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { resolveJsonMonoAgentConfig, migrateSubagents } from "@mono-agent/config";
 import type { SandboxEngine, SandboxPolicy } from "@mono-agent/turn/host/types";
@@ -751,6 +752,7 @@ describe("Antigravity CLI subagents through the real host", () => {
       onEvent: (event: unknown) => f.events.push(event) });
     expect(parent.error).toBeFalsy();
     expect(nextInput).toContain("Fictional answer.");
+    expect(parent.events).not.toContainEqual(expect.objectContaining({ type: "subagent_activity", phase: "message" }));
     expect(JSON.stringify([nextInput, parent, f.events])).not.toContain("evening");
     expect(await operatorStream(f.events, "web", true)).toContainEqual(expect.objectContaining({ kind: "subagent_thought",
       data: expect.objectContaining({ thought: expect.objectContaining({ text: "evening thought" }) }) }));
@@ -837,7 +839,7 @@ describe("Antigravity CLI subagents through the real host", () => {
       .not.toMatch(/map\.md|north|west|comet/u);
   });
 
-  it("never projects hidden, denied, failed, opaque or private ACP details and scrubs credentials before clipping", async () => {
+  it("shows ordinary ACP failures but withholds late vetoes, refusals and private detail", async () => {
     const echo = "Inspect the fictional orchard.";
     const blocked = ["BEGIN HANDOFF unverified parent summary never-transfer", "<think>never-private</think>",
       "note\0never-binary", "data:image/png;base64,never-data", echo, profile.prompt];
@@ -846,7 +848,7 @@ describe("Antigravity CLI subagents through the real host", () => {
         { id: "scrub", kind: "execute", start: { rawInput: { command: "echo --token never-value" } },
           finish: { rawOutput: { stdout: "sample fictional-must-not-leak password=never-password", headers: "never-header" } } },
         { id: "refused", kind: "execute", start: { rawInput: { command: "never-run" } }, finish: { rawOutput: "never-refused" } },
-        { id: "failed", kind: "read", error: true, start: { rawInput: { path: "never-failed" } }, finish: { rawOutput: "never-error" } },
+        { id: "failed", kind: "read", error: true, start: { rawInput: { path: "absent.md" } }, finish: { rawOutput: "not found token=never-error" } },
         { id: "think", kind: "think", start: { locations: [{ path: "never-path" }] }, finish: { rawOutput: "never-mind" } },
         { id: "other", kind: "other", start: { rawInput: { command: "lookup" } }, finish: { rawOutput: "returned" } },
         { id: "opaque", kind: "read", start: { rawInput: { prompt: "never-argument" } },
@@ -866,6 +868,7 @@ describe("Antigravity CLI subagents through the real host", () => {
     const web = await operatorStream(f.events);
     expect(web.filter((event) => event.arguments || event.content)).toMatchObject([
       { arguments: "echo --token [REDACTED]", content: "sample [REDACTED] password=[REDACTED]" },
+      { arguments: "absent.md", content: "not found token=[REDACTED]", isError: true },
       { arguments: "lookup", content: "returned" },
     ]);
     expect(JSON.stringify([web, f.events, result])).not.toMatch(/never-|fictional-must-not-leak|secret-path|private-tool|orchard|hidden/u);
@@ -1828,6 +1831,30 @@ describe("one explicit role through native Pi and official ACP", () => {
     };
     return { ...f, build, native, ordinary, runtimeForModel, messages, faux, ...f.tools(build()) };
   }
+  it("shows native running input and failed Read detail on both web paths", async () => {
+    const f = await mixed();
+    const responses = () => [
+      fauxAssistantMessage([fauxToolCall("Read", { file_path: "absent-orbit.txt" }, { id: "missing" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Not available.")]),
+    ];
+    f.faux.setResponses(responses());
+    await f.agent.execute("foreground", { name: role.name, model: "local", prompt: "Check the file." });
+    const frames = await operatorStream(f.events);
+    expect(frames).toMatchObject([
+      { type: "tool_call_started", arguments: expect.stringContaining("absent-orbit.txt") },
+      { type: "tool_call_completed", arguments: expect.stringContaining("absent-orbit.txt"), isError: true, content: expect.any(String) },
+    ]);
+    f.faux.setResponses(responses());
+    const started = await f.agent.execute("background", { name: role.name, model: "local", id: "reader", prompt: "Check the file.", persist: true, background: true });
+    const id = started.details.jobId;
+    await delivered(f.service, id);
+    const job = await f.service.get(id, { subagentActivity: true });
+    expect(job).toMatchObject({ subagentProgress: { recent: [{ status: "failed", argsSummary: expect.stringContaining("absent-orbit.txt"), resultPreview: expect.any(String) }] } });
+    const ledger = await f.store.get(id);
+    expect(ledger?.subagentProgress?.recent[0]?.argsSummary).toBeTruthy();
+    expect(ledger?.subagentProgress?.recent[0]).not.toHaveProperty("resultPreview");
+  }, 30_000);
+
   it("projects the same thoughts and Read result for native and Antigravity web jobs", async () => {
     const f = await mixed();
     const output = "Fictional tool result";
@@ -2417,4 +2444,26 @@ describe("one explicit role through native Pi and official ACP", () => {
     expect(f.messages).toHaveLength(0);
   });
 
+});
+
+it("orders a real timed thought, partial-secret close, tool and wrap-up without replaying the prompt", async () => {
+  const { createActivityCollector } = await import(new URL("./delegation/activity.js", toolsEntry).href) as typeof import("../../../turn/dist/tools/delegation/activity.js");
+  const observations: unknown[] = [];
+  const collector = createActivityCollector({ callId: "helper", callIndex: 1, profileName: "reader", harness: "native",
+    previews: new ChildPreviews(["hidden value one"]),
+    emit(event) { if (event.type === "subagent_activity") observations.push(operatorThought(event) ?? event.phase); },
+  });
+  const think = (text: string) => ({ type: "assistant", message: { content: [{ type: "thinking", text }] } });
+  const main = collector.observer("Original task.", "Instructions");
+  main(think("Inspecting the orbit "));
+  main(think("hidden value"));
+  await vi.waitFor(() => expect(observations).toHaveLength(1));
+  main({ type: "assistant", message: { content: [{ type: "tool_use", id: "one", name: "Read", input: { path: "map.md" } }] } });
+  collector.endPhase(); collector.nextRun();
+  const wrap = collector.observer("Summarize.", "Instructions");
+  wrap(think("Original task."));
+  collector.drain("interrupted");
+  expect(observations).toMatchObject([{ status: "running", revision: 1, afterTools: 0 },
+    { status: "complete", revision: 2, afterTools: 0 }, "started", "completed"]);
+  expect(JSON.stringify(observations)).not.toMatch(/hidden|Original/u);
 });

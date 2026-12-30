@@ -10,15 +10,18 @@ const inputKeys = new Map([
   ["read", fileKeys], ["edit", fileKeys], ["move", fileKeys], ["delete", fileKeys],
   ["execute", commandKeys], ["search", ["pattern", "query", "Query", "SearchTerm", "SearchPath", "path"]], ["fetch", urlKeys],
 ]);
-const targetKeys = new Set([...inputKeys.values()].flat().concat("workdir", "cwd"));
-const outputKeys = ["stdout", "Stdout", "output", "Output", "CommandOutput", "command_output", "text", "content", "FileContent", "file_content", "result", "stderr", "Stderr"];
+const targetKeys = new Set([...fileKeys, ...commandKeys, ...urlKeys, "SearchPath", "workdir", "cwd"]);
+const secondaryArgs = new Set(["path", "SearchPath", "offset", "limit", "glob", "include", "exclude", "replace_all", "timeout", "head_limit", "output_mode"]);
+const outputKeys = ["stdout", "Stdout", "output", "Output", "CommandOutput", "command_output", "text", "content", "FileContent", "file_content", "result", "stderr", "Stderr", "error"];
 const maxRows = 8;
 const scanLimit = 64 * 1024;
 const marker = "… [truncated]";
 const denial = /^\s*(?:(?:error|failed):\s*)?(?:permission denied|access denied|unauthorized|denied)(?:[.!]|:.*)?\s*$/iu;
-const sensitiveTarget = /(?:^|[\s/\\'"=])(?:\.env|\.ssh\b|\.aws\b|\.gemini\b|\.npmrc\b|\.netrc\b|\.git-credentials\b|auth\.json\b|\.?credentials?(?=$|[/\\.\s])|id_(?:rsa|ed25519|ecdsa)\b)|\.(?:pem|p12|pfx|key)\b/iu;
-const environment = /(?:^|[\s;&|/])(?:printenv|env|set|export)(?:\s|$)|\$[A-Za-z_{]|(?:^|\s)(?:-H|--header)\s|:\/\/[^\s]*[?@]/iu;
-const privateText = /Follow this delegated task \(JSON\):|<operator-instructions>|(?:^|\n)\s*X-Private:|<\/?think>|data:[^\s,]*;base64|BEGIN HANDOFF|"handoff"\s*:\s*\{|\x00/iu;
+const sensitiveTarget = /(?:^|[\s/\\'"=<>;&|])(?:\.env|\.ssh\b|\.aws\b|\.gemini\b|\.npmrc\b|\.netrc\b|\.git-credentials\b|auth\.json\b|\.?credentials?(?=$|[/\\.\s])|id_(?:rsa|ed25519|ecdsa)\b)|\.(?:pem|p12|pfx|key)\b/iu;
+// Match a command at a shell boundary, not a variable reference, search
+// term, header, URL or the `set` in a normal shell preamble.
+const environmentDump = /(?:^|[;&|(`\n])[ \t]*(?:(?:sudo|command|builtin|exec)\s+)?(?:[\w./-]+\/)?(?:printenv\b|(?:env(?:[ \t]+(?:-0|--null))?|set|export(?:[ \t]+-p)?)[ \t]*(?=$|[;&|)<>`\n]))/u;
+const privateText = /Follow this delegated task \(JSON\):|<operator-instructions>|(?:^|\n)[^\S\n]*X-Private:|<\/?think>|data:[^\s,]*;base64|BEGIN HANDOFF|"handoff"\s*:\s*\{|\x00/iu;
 
 export function visible(value: unknown): boolean {
   const fields = record(value);
@@ -84,7 +87,8 @@ export class AntigravityPreviews {
     return safe;
   }
 
-  private clean(value: string, preview: ToolPreview, input: boolean): string | undefined {
+  private clean(value: string, preview: ToolPreview, kind: "command" | "target" | "argument" | "output"): string | undefined {
+    const input = kind !== "output";
     // Bound encoding too: a multi-megabyte response is never copied wholesale.
     if (this.scan <= 0 || preview.scan <= 0) return preview.withhold(input);
     const bytes = Buffer.from(value.slice(0, scanLimit));
@@ -94,7 +98,9 @@ export class AntigravityPreviews {
     if (cost > this.scan || cost > preview.scan) return preview.withhold(input);
     this.scan -= cost;
     preview.scan -= cost;
-    if (denial.test(text) || input && (cut || sensitiveTarget.test(text) || environment.test(text))) return preview.withhold(true);
+    if (denial.test(text) || input && cut
+      || (kind === "target" || kind === "command") && sensitiveTarget.test(text)
+      || kind === "command" && environmentDump.test(text)) return preview.withhold(true);
     const safe = this.scrub(text, cut);
     if (safe === undefined || !safe.trim() || safe === "[redacted]" || safe === "[REDACTED]") return preview.withhold(input);
     return cut ? clip(safe, 2000, false, true) : safe;
@@ -105,8 +111,8 @@ export class AntigravityPreviews {
     for (const key of targetKeys) {
       const candidate = fields[key];
       if (candidate == null) continue;
-      if (typeof candidate !== "string" || candidate.length > scanLimit || urlKeys.includes(key) && (!/^https?:\/\/[^\s?@#]+$/iu.test(candidate) || fields.headers || fields.auth || fields.cookies)) return preview.withhold(true);
-      const safe = this.clean(candidate, preview, true);
+      if (typeof candidate !== "string" || candidate.length > scanLimit || urlKeys.includes(key) && !/^https?:\/\/[^\s]+$/iu.test(candidate)) return preview.withhold(true);
+      const safe = this.clean(candidate, preview, commandKeys.includes(key) ? "command" : "target");
       if (!safe) return undefined;
       if (candidate === selected) input = safe;
     }
@@ -116,8 +122,8 @@ export class AntigravityPreviews {
   private input(preview: ToolPreview, raw: unknown): string | undefined {
     const fields = record(raw);
     if (!fields) {
-      if (!scalar(raw) || typeof raw === "string" && raw.length > scanLimit || preview.kind === "fetch" && !/^https?:\/\/[^\s?@#]+$/iu.test(String(raw))) return preview.withhold(true);
-      return this.clean(String(raw), preview, true);
+      if (!scalar(raw) || typeof raw === "string" && raw.length > scanLimit || preview.kind === "fetch" && !/^https?:\/\/[^\s]+$/iu.test(String(raw))) return preview.withhold(true);
+      return this.clean(String(raw), preview, preview.kind === "search" ? "argument" : preview.kind === "execute" ? "command" : "target");
     }
     if (!visible(fields) || fields.type != null && fields.type !== "text") return preview.withhold(true);
     const parameters = record(fields.parameters);
@@ -126,22 +132,36 @@ export class AntigravityPreviews {
       this.targets(preview, parameters);
     }
     const keys = inputKeys.get(preview.kind) ?? [...targetKeys];
-    const selected = keys.map((key) => fields[key]).find((value) => value != null);
+    const key = keys.find((key) => fields[key] != null);
+    const selected = key && fields[key];
     let input = this.targets(preview, fields, selected);
+    if (key && !targetKeys.has(key)) {
+      if (typeof selected !== "string") return preview.withhold(true);
+      input = this.clean(selected, preview, "argument");
+    }
     if (preview.kind === "fetch" && !input) return preview.withhold(true);
     if (preview.kind === "execute") preview.command = Boolean(input);
     if (preview.kind === "execute" && typeof fields.workdir === "string") {
-      const dir = this.clean(fields.workdir, preview, true);
+      const dir = this.clean(fields.workdir, preview, "target");
       if (dir) preview.workdir = clip(dir, 256);
     }
     const argv = fields.argv ?? fields.args;
     if (Array.isArray(argv)) {
       if (argv.length > 64 || !argv.every(scalar)) return preview.withhold(true);
-      input = this.clean([selected, ...argv].filter((arg) => arg != null).join(" "), preview, true);
+      input = this.clean([selected, ...argv].filter((arg) => arg != null).join(" "), preview, "command");
     }
-    if (input) return input;
+    if (input) {
+      const rows = [input];
+      for (const [other, value] of Object.entries(fields)) {
+        if (other === key || !secondaryArgs.has(other) || !scalar(value) || String(value).length > 256) continue;
+        const arg = this.clean(`${other}=${String(value)}`, preview, "argument");
+        if (arg) rows.push(arg);
+        if (rows.length === maxRows) break;
+      }
+      return rows.join("\n");
+    }
     const flat = flatParameters(record(fields.parameters) ?? fields);
-    return flat ? this.clean(flat, preview, true) : undefined;
+    return flat ? this.clean(flat, preview, "command") : undefined;
   }
 
   private output(preview: ToolPreview, raw: unknown): string | undefined {
@@ -165,13 +185,13 @@ export class AntigravityPreviews {
     if (parts.some((part) => denial.test(part.slice(0, scanLimit)))) return preview.withhold(true);
     const text = typeof raw === "string" ? raw : parts.map((part) => part.slice(0, scanLimit + 1)).join("\n");
     if (!text) return undefined;
-    const safe = this.clean(text, preview, false);
+    const safe = this.clean(text, preview, "output");
     return safe ? clip(safe, 2000) : undefined;
   }
 
   update(preview: ToolPreview, change: Fields): void {
     if (preview.blocked || this.remaining <= 0) return;
-    if (!visible(change) || change.status === "denied") return preview.withhold(true);
+    if (!visible(change) || change.status === "denied" || change.status === "cancelled") return preview.withhold(true);
     if (typeof change.kind === "string" && change.kind !== preview.kind) {
       if (preview.kind !== "tool" || ["think", "switch_mode"].includes(change.kind)) return preview.withhold(true);
       preview.kind = change.kind;
@@ -216,8 +236,8 @@ export class AntigravityPreviews {
         if (preview.kind !== "edit" || preview.diff) continue;
         preview.diffPath = clip(path, 1024);
         if (typeof part.newText !== "string" || part.oldText != null && typeof part.oldText !== "string") continue;
-        const before = part.oldText ? this.clean(part.oldText, preview, false) : "";
-        const after = part.newText ? this.clean(part.newText, preview, false) : "";
+        const before = part.oldText ? this.clean(part.oldText, preview, "output") : "";
+        const after = part.newText ? this.clean(part.newText, preview, "output") : "";
         if (before !== undefined && after !== undefined) preview.diff = diffExcerpt(before, after);
       } else if (part.type === "content") {
         const block = record(part.content);
@@ -279,7 +299,7 @@ export class ToolPreview {
   }
 }
 
-const nativeKinds = new Map(Object.entries({ Read: "read", Edit: "edit", Bash: "execute", Exec: "execute", Grep: "search", WebFetch: "fetch" }));
+const nativeKinds = new Map(Object.entries({ Read: "read", Edit: "edit", Bash: "execute", Exec: "execute", Grep: "search", Glob: "search", Write: "edit", WebFetch: "fetch" }));
 
 /** One per child turn, shared by main and wrap-up. No raw text in a timer,
  * retained event, ledger snapshot or provider-facing result. */
@@ -290,7 +310,7 @@ export class ChildPreviews extends AntigravityPreviews {
   constructor(secrets: readonly string[]) { super(secrets, [], true); }
 
   phase(prompt: string, instructions: string): void {
-    this.prompts = [prompt, instructions];
+    this.prompts = [...new Set([...this.prompts, prompt, instructions])];
   }
   append(text: string): void {
     this.raw += text;
@@ -300,7 +320,8 @@ export class ChildPreviews extends AntigravityPreviews {
     // resume in the middle of a token or a multi-line private key.
     const tail = Buffer.from(this.raw.slice(-12288)).subarray(-12288).toString().replace(/^�+/u, "");
     const past = this.raw.slice(0, -tail.length);
-    const pem = past.lastIndexOf("-----BEGIN ") > past.lastIndexOf("-----END ");
+    const begin = this.raw.lastIndexOf("-----BEGIN ", past.length - 1);
+    const pem = begin > past.lastIndexOf("-----END ");
     // A literal crossing the rolling edge might contain spaces. Discard its
     // entire remainder before dropping the unfinished token at that edge.
     let skip = 0;
@@ -311,7 +332,14 @@ export class ChildPreviews extends AntigravityPreviews {
       const at = this.raw.lastIndexOf(literal.slice(0, 256), past.length - 1);
       if (at >= 0) skip = Math.max(skip, at + literal.length - past.length);
     }
-    this.raw = (pem ? "-----BEGIN PRIVATE KEY-----\n" : "") + tail.slice(skip).replace(/^\S+/u, "");
+    if (pem) {
+      const kind = this.raw.startsWith("-----BEGIN PGP ", begin) ? "PGP PRIVATE KEY BLOCK" : "PRIVATE KEY";
+      this.raw = `-----BEGIN ${kind}-----\n` + tail.slice(skip);
+    } else {
+      // The cut may leave a partial label, whitespace or an opening quote
+      // at the edge. Discard both the broken token and a possible value.
+      this.raw = tail.slice(skip).replace(/^(?:[\w.-]*[ \t]*[=:])?\s*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|\S+)/u, "");
+    }
     this.bytes = Buffer.byteLength(this.raw);
     this.clipped = true;
   }
@@ -319,19 +347,21 @@ export class ChildPreviews extends AntigravityPreviews {
     let raw = this.raw;
     const clipped = this.clipped;
     if (close) { this.raw = ""; this.bytes = 0; this.clipped = false; }
-    if (!close) {
-      if (/"(?:message|handoff|switchStamp|handoffDigest)"\s*:/u.test(raw)) return undefined;
-      // A prompt/transfer prefix may span several words. Withhold it even
-      // when the lexical suffix alone would look complete.
-      for (const prefix of [...this.prompts, "Follow this delegated task (JSON):", "BEGIN HANDOFF", "-----BEGIN "]) {
-        if (!prefix) continue;
-        let at = raw.indexOf(prefix[0]!, Math.max(0, raw.length - prefix.length));
-        while (at !== -1 && !prefix.startsWith(raw.slice(at))) at = raw.indexOf(prefix[0]!, at + 1);
-        if (at !== -1) raw = raw.slice(0, at);
-      }
+    // A close may be an interruption, not the end of the provider's text.
+    // Keep withholding possible echoes and incomplete credentials on close.
+    if (/"(?:message|handoff|switchStamp|handoffDigest)"\s*:/u.test(raw)) return undefined;
+    for (const prefix of [...this.prompts, "Follow this delegated task (JSON):", "BEGIN HANDOFF", "-----BEGIN "]) {
+      if (!prefix) continue;
+      let at = raw.indexOf(prefix[0]!, Math.max(0, raw.length - prefix.length));
+      while (at !== -1 && !prefix.startsWith(raw.slice(at))) at = raw.indexOf(prefix[0]!, at + 1);
+      if (at !== -1) raw = raw.slice(0, at);
     }
-    let safe = this.scrub(raw, !close);
+    // Match whole literals before replacing a token within one of them.
+    let safe = this.scrub(raw, true);
     if (!safe) return undefined;
+    safe = safe.replace(/-----BEGIN [A-Z0-9 ]*-*$/u, "")
+      .replace(/(:\/\/)[^\s/@:]+:[^\s/@]*$/u, "$1[REDACTED]")
+      .replace(/(?:gh[pousr]_|github_pat_|sk-|[sr]k_(?:live|test)_|whsec_|npm_|glpat-|AIza|ya29\.|xox[baprs]-|A(?:KIA|SIA)|eyJ)[\w.+/=-]*$/u, "[REDACTED]");
     if (!close) safe = safe.slice(0, Math.max(safe.lastIndexOf(" "), safe.lastIndexOf("\n"), safe.lastIndexOf("\t")) + 1);
     const display = clip(safe, 8000, true, clipped);
     return display.trim() && !this.secrets.some((secret) => secret && display.includes(secret)) ? display : undefined;
@@ -344,7 +374,7 @@ export class ChildPreviews extends AntigravityPreviews {
     const before = structured ? change.before : args?.old_string, after = structured ? change.after : args?.new_string;
     const path = change?.path ?? args?.file_path ?? args?.path;
     const content: Fields[] = Array.isArray(result.content) ? result.content.map((block) => ({ type: "content", content: block })) : [];
-    if (name === "Edit" && typeof before === "string" && typeof after === "string" && path) {
+    if (!result.is_error && name === "Edit" && typeof before === "string" && typeof after === "string" && path) {
       content.push({ type: "diff", path, oldText: before, newText: after });
     }
     this.update(preview, { rawInput: input, rawOutput: Array.isArray(result.content) ? undefined : result.content, content });

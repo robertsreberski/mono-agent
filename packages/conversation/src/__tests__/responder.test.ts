@@ -2127,3 +2127,14 @@ it.each(["web", "slack", "telegram", "tui"])("isolates display sidecars from %s 
   expect(JSON.stringify([answer, response, messages, persistCompletedTurn.mock.calls, thinking, edit])).not.toContain("night-");
   for (const detail of ["thought", "input", "output", "diff"]) expect(JSON.stringify(frames).includes(`night-${detail}`)).toBe(source === "web");
 });
+
+it("uses only scrubbed web inputs on native start and includes scrubbed errors on failure", () => {
+  const tool = { type: "subagent_activity", subagent: { id: "child", name: "reader", callIndex: 1 }, id: "step", name: "reader▸Bash" };
+  const start = { ...tool, phase: "started", arguments: { command: "raw command" } };
+  const end = { ...tool, phase: "completed", isError: true, content: "raw error" };
+  attachOperatorToolPreview(start, { argsSummary: "safe command" });
+  attachOperatorToolPreview(end, { argsSummary: "safe command", resultPreview: "safe error" });
+  expect(streamEventFromRuntimeEvent(start, { web: true })).toMatchObject({ type: "tool_call_started", arguments: "safe command" });
+  expect(streamEventFromRuntimeEvent(end, { web: true })).toMatchObject({ type: "tool_call_completed", arguments: "safe command", content: "safe error", isError: true });
+  expect(streamEventFromRuntimeEvent({ ...end }, { web: true })).not.toHaveProperty("content");
+});
