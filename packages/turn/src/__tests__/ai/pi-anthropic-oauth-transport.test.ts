@@ -21,7 +21,7 @@ async function capturedRequest(model: Model<string> | undefined, apiKey: string)
   return captured!;
 }
 
-describe("Pi 1.11.0 Anthropic OAuth transport", () => {
+describe("Pi 1.12.0 Anthropic OAuth transport", () => {
   it.each(["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"])("sends the upstream Claude Code 2.1.322 identity for native %s", async (id) => {
     const model = builtinModels().getModel("anthropic", id);
     expect(model).toBeDefined();

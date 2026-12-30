@@ -16,13 +16,13 @@ const cases = [
     cost: { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0 },
     estimated: 0.00395,
   },
-  {
-    id: "subq-savant-1.4-free", api: "openai-responses", path: "openai/v1/responses",
+  ...(["subq-savant-1.4", "subq-savant-1.5"] as const).map((id) => ({
+    id, api: "openai-responses", path: "openai/v1/responses",
     efforts: ["low", "high", "max"], effort: "max",
     contextWindow: 4_194_304, maxTokens: 4_194_304,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    estimated: 0,
-  },
+    cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0 },
+    estimated: 0.00061,
+  } as const)),
 ] as const;
 afterEach(() => vi.unstubAllGlobals());
 
@@ -53,6 +53,14 @@ it("retains Pi's native GLM-5.4 model and all other native chat rows", () => {
   const listed = listPiBuiltinModels(provider);
   expect(listed.filter((row) => row.id === id)).toEqual([native]);
   expect(listed.map((model) => model.id)).toEqual(getBuiltinModels(provider).map((model) => model.id));
+});
+
+it.each(["opencode-go", "opencode"] as const)("does not redirect the retired free %s route to a paid model", (route) => {
+  const id = "subq-savant-1.4-free";
+  expect(getBuiltinModels(route).some((row) => row.id === id)).toBe(false);
+  expect(getPiBuiltinModel(route, id)).toBeUndefined();
+  expect(() => resolvePiRuntimeModel({ provider: route, model: id }, {})).toThrow(`pi model not found: ${route}:${id}`);
+  expect(resolvePricing({ model: `${route}:${id}` })).toMatchObject({ priced: false, source: "unknown" });
 });
 
 it("does not invent unknown ids or other providers", () => {

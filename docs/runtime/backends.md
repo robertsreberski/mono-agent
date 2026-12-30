@@ -78,13 +78,15 @@ Four surfaces share names with the deleted runtime bridges and are unaffected by
 
 `<provider>:<model>` resolves through the Pi SDK provider gateway, which fronts 15+ providers including `openai`, `openai-codex`, `anthropic`, `github-copilot`, `google`, `opencode-go`, `openrouter`, `ollama`, and `lmstudio`. Subscription/account-backed providers are reachable here, including OpenAI-Codex, Anthropic, GitHub Copilot, and OpenCode-Go.
 
-Pi 1.11.0 lists `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6`
+Pi 1.12.0 lists `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6`
 in guided setup and the web picker. Both accept text and images, with a
 1,000,000-token window and up to 128,000 output tokens. Select `low`,
 `medium`, `high`, `xhigh`, or `max` effort, or leave it to the provider.
 Neither supports `none` or `minimal`. Base input/output rates per million
 are $4/$20 for Opus and $2/$10 for Sonnet. Catalog availability does not
-establish account access or change your default route.
+establish account access or change your default route. GitHub Copilot's
+`github-copilot:claude-opus-5.6` and `github-copilot:claude-sonnet-5.6` use
+periods in the version and also offer `minimal` effort.
 
 Pi includes GPT models under both first-party OpenAI providers:
 `openai:gpt-6-astra` uses either ChatGPT sign-in or an OpenAI API key, while
@@ -116,14 +118,23 @@ OpenCode Go offers these routes with text and image input through Pi:
 | --- | --- | --- |
 | `opencode-go:glm-5.4` | `low`, `high`, `max` | 1,000,000 / 131,072 |
 | `opencode-go:minimax-m4` | `none`, `minimal`, `low`, `medium`, `high` | 1,000,000 / 262,144 |
-| `opencode-go:subq-savant-1.4-free` | `low`, `high`, `max` | 4,194,304 / 4,194,304 |
+| `opencode-go:kimi-k3.2-flash` | `low`, `high`, `max` | 1,048,576 / 1,048,576 |
+| `opencode-go:subq-savant-1.4` | `low`, `high`, `max` | 4,194,304 / 4,194,304 |
+| `opencode-go:subq-savant-1.5` | `low`, `high`, `max` | 4,194,304 / 4,194,304 |
 
-All three rows are native to Pi. MiniMax M4 uses Anthropic Messages;
-if an existing route selects `xhigh` or `max`, choose `high` instead. SubQ
-Savant uses OpenAI Responses without explicit prompt-cache keys or extended
-retention. It is free and in beta but does not offer zero data retention:
-requests may be retained and reviewed. Output allowances fit within the
-remaining context, and Pi chat does not currently expose PDF input.
+MiniMax M4 uses Anthropic Messages; if an existing route selects `xhigh` or
+`max`, choose `high` instead. OpenCode Go's SubQ Savant routes use OpenAI
+Responses without explicit prompt-cache keys or extended cache retention.
+Output allowances fit within the remaining context, and Pi chat does not
+currently expose PDF input.
+
+**SubQ Savant is now paid.** Pi removed `subq-savant-1.4-free` from both
+`opencode-go` and `opencode`. Run `mono-agent doctor` and update primary,
+fallback and allowlist entries explicitly. Mono-agent does not redirect the
+free ID. The catalog rates for 1.4 and 1.5 are $0.10 input, $0.01 cached
+input and $0.50 output per million tokens. Neither offers zero data retention:
+OpenCode says requests are kept for 30 days, longer if flagged for safety
+review, and are not used for training.
 
 Gemini 4 Neon is available through `google:gemini-4-neon` (Google AI Studio's
 Gemini API) or `github-copilot:gemini-4-neon` (depending on Copilot account

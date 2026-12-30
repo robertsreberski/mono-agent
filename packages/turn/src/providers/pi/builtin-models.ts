@@ -10,11 +10,12 @@ export function listPiCatalogProviders(): string[] {
   return getBuiltinProviders().filter((id) => id !== unregisteredProvider);
 }
 
-// Keep SubQ Savant's existing implicit-only cache behavior. Pi 1.9's native
-// Responses row otherwise sends our session id as prompt_cache_key (and can
+// Keep OpenCode Go's SubQ Savant routes on implicit caching. Pi's native
+// Responses rows otherwise send our session id as prompt_cache_key (and can
 // send 24h retention). Preserve the native route, auth and session headers.
 function withModelCachePolicy(model: Model<Api>): Model<Api> {
-  if (model.provider !== "opencode-go" || model.id !== "subq-savant-1.4-free" || model.api !== "openai-responses") return model;
+  if (model.provider !== "opencode-go" || model.api !== "openai-responses") return model;
+  if (model.id !== "subq-savant-1.4" && model.id !== "subq-savant-1.5") return model;
   return { ...model, compat: { ...model.compat, promptCacheKeyMode: "disabled", supportsLongCacheRetention: false } };
 }
 

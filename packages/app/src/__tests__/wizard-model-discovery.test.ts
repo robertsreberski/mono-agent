@@ -187,8 +187,11 @@ describe("supported wizard model catalog", () => {
     expect(pi).toEqual(expect.arrayContaining([
       expect.objectContaining({ value: "opencode-go:glm-5.4", supportedEfforts: ["low", "high", "max"] }),
       expect.objectContaining({ value: "opencode-go:minimax-m4", supportedEfforts: ["none", "minimal", "low", "medium", "high"] }),
-      expect.objectContaining({ value: "opencode-go:subq-savant-1.4-free", supportedEfforts: ["low", "high", "max"] }),
+      expect.objectContaining({ value: "opencode-go:kimi-k3.2-flash", supportedEfforts: ["low", "high", "max"] }),
+      expect.objectContaining({ value: "opencode-go:subq-savant-1.4", supportedEfforts: ["low", "high", "max"] }),
+      expect.objectContaining({ value: "opencode-go:subq-savant-1.5", supportedEfforts: ["low", "high", "max"] }),
     ]));
+    expect(pi.some((candidate) => candidate.value === "opencode-go:subq-savant-1.4-free")).toBe(false);
     expect(pi.some((candidate) => candidate.value.startsWith("amazon-bedrock:"))).toBe(false);
     expect(pi.some((candidate) => candidate.value.startsWith("cloudflare-"))).toBe(false);
     expect(pi.some((candidate) => candidate.value.startsWith("openai:"))).toBe(true);

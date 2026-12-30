@@ -11,6 +11,15 @@
 - Fix the vulnerable `node-forge` dependency in the managed sandbox runtime by
   updating its pinned version to 1.5.0.
 
+- Remove `opencode-go:subq-savant-1.4-free` and `opencode:subq-savant-1.4-free`
+  from the bundled catalog. Run `mono-agent doctor` and replace retired routes
+  explicitly. Pi 1.12.0 lists **paid** `subq-savant-1.4` and `subq-savant-1.5`
+  on both providers; neither is an automatic replacement. Check older Bedrock,
+  Hugging Face, OpenRouter and Vercel AI Gateway routes for removals too.
+- Add `opencode-go:kimi-k3.2-flash`, `github-copilot:claude-opus-5.6` and
+  `github-copilot:claude-sonnet-5.6` to guided setup and the model picker.
+  Copilot's Claude 5.6 routes also offer `minimal` effort.
+
 - Add `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` to
   guided setup, the web picker and runtime through Pi 1.11.0. Both offer
   1M context and `low`, `medium`, `high`, `xhigh` or `max` effort. GitHub

@@ -15,7 +15,8 @@ without changing the parent. It has no config toggle and transfers no authority.
 
 Pi lists `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6`
 natively with a 1M context window and `low`, `medium`, `high`, `xhigh`, or
-`max` effort (no `none` or `minimal`).
+`max` effort (no `none` or `minimal`). `github-copilot:claude-opus-5.6` and
+`github-copilot:claude-sonnet-5.6` also offer `minimal`.
 
 Pi lists GPT-6.2 Sol and Astra natively on OpenAI, OpenAI Codex and
 GitHub Copilot. Pi also lists `openai:gpt-6.3-astra` and
@@ -26,11 +27,13 @@ AI Studio key via `GEMINI_API_KEY` or the Pi auth store) and
 `github-copilot:gemini-4-neon` (Copilot account access). Both routes offer
 `low`, `medium`, `high`, and `xhigh` effort.
 
-Pi supplies `opencode-go:glm-5.4`, `opencode-go:minimax-m4`, and
-`opencode-go:subq-savant-1.4-free` natively. MiniMax M4 offers `none`, `minimal`,
-`low`, `medium`, and `high`; the other two offer `low`, `high`, and `max`.
-SubQ Savant is a free beta route that does not offer zero data retention;
-requests may be retained and reviewed.
+Pi supplies `opencode-go:glm-5.4`, `opencode-go:kimi-k3.2-flash`,
+`opencode-go:subq-savant-1.4` and `opencode-go:subq-savant-1.5` with `low`,
+`high` and `max` effort. `opencode-go:minimax-m4` offers `none`, `minimal`,
+`low`, `medium`, and `high`. Both Savant routes are paid and keep
+requests for 30 days (no zero data retention). The retired
+`subq-savant-1.4-free` ID on `opencode-go` and `opencode` has no alias;
+ask the user to select a listed replacement.
 
 ## Runtime
 

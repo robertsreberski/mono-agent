@@ -64,7 +64,12 @@ describe("doctor Pi provider catalog", () => {
     const json = {
       runtime: {
         model: "opencode-go:minimax-m4",
-        fallbacks: [{ model: "opencode-go:subq-savant-1.4-free" }, { model: "opencode-go:glm-5.4" }],
+        fallbacks: [
+          { model: "opencode-go:subq-savant-1.4", effort: "low" },
+          { model: "opencode-go:subq-savant-1.5", effort: "max" },
+          { model: "opencode-go:kimi-k3.2-flash" },
+          { model: "opencode-go:glm-5.4" },
+        ],
       },
       context: { identityPath: "IDENTITY.md" },
     };
@@ -74,6 +79,19 @@ describe("doctor Pi provider catalog", () => {
     const config = resolveJsonMonoAgentConfig({ cwd: dir, json });
     expect(piModelResolutionIssue(config, parseMonoRuntimeModelReference("opencode-go:fictional-missing-model")))
       .toContain("pi model not found");
+  });
+  it("rejects retired free SubQ primary and fallback routes instead of selecting paid models", async () => {
+    await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");
+    const configPath = await writeConfig({
+      runtime: { model: "opencode-go:subq-savant-1.4-free", fallbacks: [{ model: "opencode:subq-savant-1.4-free" }] },
+      context: { identityPath: "IDENTITY.md" },
+    });
+    const report = await validateMonoAgentFolder({ env: {}, cwd: dir, configPath, liveness: false, allowFilesystemWrites: false });
+    const runtime = sectionById(report, "runtime");
+    expect(runtime.status).toBe("error");
+    expect(runtime.details.join("\n")).toContain("pi model not found: opencode-go:subq-savant-1.4-free");
+    expect(runtime.details.join("\n")).toContain("pi model not found: opencode:subq-savant-1.4-free");
+    expect(report.ok).toBe(false);
   });
   it("warns once for an unknown built-in allowlist name without failing validation", async () => {
     await writeFile(join(dir, "IDENTITY.md"), "# Fictional identity\n");

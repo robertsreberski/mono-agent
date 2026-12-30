@@ -567,7 +567,11 @@ Astra is selectable as `openai-codex:gpt-6-astra` for Codex subscriptions;
 between ChatGPT sign-in and an OpenAI API key; credentials are stored under the
 same provider id, one at a time. Neither method changes default routes. GPT-5.6 Sol remains selectable as `openai-codex:gpt-5.6-sol`.
 The Pi picker lists `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6`
-with `low`, `medium`, `high`, `xhigh`, and `max` effort.
+with `low`, `medium`, `high`, `xhigh`, and `max` effort. Copilot's
+`github-copilot:claude-opus-5.6` and `github-copilot:claude-sonnet-5.6` also
+support `minimal`. OpenCode-Go offers `kimi-k3.2-flash` and **paid**
+`subq-savant-1.4` and `subq-savant-1.5`. Run `mono-agent doctor` and replace
+retired `subq-savant-1.4-free` references explicitly.
 Google AI Studio and OpenCode-Go can use keys stored in the Pi auth store or
 provided through `GEMINI_API_KEY` and `OPENCODE_API_KEY`, respectively, and any number of fallback
 models are selected from the same discovered choices one at a time. Each route
