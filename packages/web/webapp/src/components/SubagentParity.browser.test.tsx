@@ -720,7 +720,12 @@ describe("host-shaped input on a phone-width card", () => {
   it("summarizes by the primary value, keeps the original input below, and reaches the whole Edit path beside its diff", async () => {
     if (shotDirectory) await commands.prepareCapabilityScreenshots(true);
     await page.viewport(390, 2_000);
-    const view = render(sideBySide(390, subagent({ ...chatSubagent("antigravity", "running"), calls }), dock(job())));
+    // Both cards are an Antigravity child's, so the frame names the card, not the harness.
+    const view = render(<RouteCapabilitiesProvider agent={null} catalogByProvider={PARITY_CATALOG}><div style={{ display: "grid", gap: 20, padding: 20, width: 390,
+      boxSizing: "border-box", background: "var(--app-bg)", color: "var(--text)" }}>
+      <section aria-label="Transcript card"><p className="settings-row-note">Synthetic fixture · transcript card</p>{subagent({ ...chatSubagent("antigravity", "running"), calls })}</section>
+      <section aria-label="Background card"><p className="settings-row-note">Synthetic fixture · background card</p>{dock(job())}</section>
+    </div></RouteCapabilitiesProvider>);
     for (const card of screen.getAllByRole("group", { name: /background job/u })) card.setAttribute("open", "");
     openAll(view.container);
     for (const steps of [transcriptRail(view.container), jobRail(view.container)]) {
