@@ -157,7 +157,11 @@ export function AttachmentMenu({ canUpload, trigger, children, onCommands }: {
       {canUpload && <Menu.Item nativeButton render={<ComposerPrimitive.AddAttachment multiple />} className="menu-item"><Icon name="file" size={16} />Upload files</Menu.Item>}
       {canUpload && <Menu.Item className="menu-item" aria-disabled={Boolean(blocked)} onClick={() => { if (!blocked) capture?.start(); }}><Icon name="mic" size={16} />Record audio</Menu.Item>}
       {blocked && <p className="attachment-menu-reason">{blocked}</p>}
-      {onCommands && <Menu.Item className="menu-item" onClick={() => {
+      {onCommands && <Menu.Item className="menu-item" onClick={event => {
+        // Base UI’s own item click handlers run after this one: list navigation
+        // would focus the item again, leaving typing on the closing menu until
+        // it unmounts a frame later. This handler closes the menu itself.
+        event.preventBaseUIHandler();
         // Release the menu’s focus trap before focusing within this gesture.
         flushSync(() => setOpen(false));
         returnTarget.current = onCommands();
