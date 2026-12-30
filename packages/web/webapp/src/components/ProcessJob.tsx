@@ -164,9 +164,18 @@ export const mergeProcessJobProjection = (
         const kept = previous.get(call.id);
         if (call.status !== "complete" || kept?.status !== "complete" || kept.toolName !== call.toolName) return call;
         return { ...call, ...(!call.argsSummary && kept.argsSummary ? { argsSummary: kept.argsSummary } : {}),
-          ...(!call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}) };
+          ...(!call.resultPreview && kept.resultPreview ? { resultPreview: kept.resultPreview } : {}),
+          ...(!call.diffExcerpt && kept.diffExcerpt ? { diffExcerpt: kept.diffExcerpt } : {}) };
       });
       if (recent.some((call, index) => call !== progress!.recent[index])) progress = { ...progress, recent };
+      // A refresh without any thoughts field (a base update, not an activity read) keeps the thoughts the card
+      // showed, while their steps are still in its window. A present field, even an empty one, is authoritative.
+      if (progress.thoughts === undefined && prior.thoughts !== undefined) {
+        const offset = progress.toolCalls - progress.recent.length;
+        const thoughts = prior.thoughts.filter((thought) => thought.afterTools >= offset);
+        progress = { ...progress, thoughts,
+          ...(prior.thoughtsTruncated === true || thoughts.length < prior.thoughts.length ? { thoughtsTruncated: true as const } : {}) };
+      }
     }
   }
   const merged: ProcessJobProjection = {
@@ -783,7 +792,7 @@ export function ProcessJobCard({
             >{live.output.preview}</pre>
           </>
         )) : isSubagentProcessJobTool(live.tool)
-          ? <ProcessJobSubagentProgress key={live.jobId} progress={progress} open={visibleOpen} />
+          ? <ProcessJobSubagentProgress key={live.jobId} progress={progress} open={visibleOpen} settled={terminal} />
           : null}
         {responseText !== undefined && (
           <>

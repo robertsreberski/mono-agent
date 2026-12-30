@@ -528,7 +528,7 @@ html[data-embed="sidepanel"] .app-shell { height: 100%; }
 .activity-row-meta .activity-row-badge:not(:empty) ~ .activity-row-time::before { content: "·"; margin-right: 7px; }
 .subagent-profile { min-width: 0; max-width: 90px; overflow: hidden; color: var(--text-muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-profile + .route-badge::before { content: "·"; margin-right: 3px; color: var(--text-muted); }
-.activity-row.is-subagent .activity-row-summary { color: var(--text-soft); font-weight: 500; }
+.activity-row.is-subagent > summary .activity-row-summary { color: var(--text-soft); font-weight: 500; }
 @media (max-width: 380px) {
   .route-badge-model { max-width: 94px; }
   .route-badge.is-compact .route-badge-model { max-width: 94px; }
@@ -1215,6 +1215,8 @@ button.conversation-reference:hover { box-shadow: inset 0 0 0 1px currentColor; 
 .reasoning-text-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .activity-content .reasoning-text { min-width: 0; max-height: none; margin: 0; padding: 0 12px 12px; overflow-y: visible; color: inherit; border-left: 0; font-size: inherit; }
 .reasoning-part p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A thought's paragraphs read as paragraphs, not as one run of lines. */
+.activity-thought p + p { margin-top: 6px; }
 .reasoning-root:not(.activity-root)[data-streaming="true"] .reasoning-text { mask-image: linear-gradient(to bottom, #000 70%, transparent 100%); }
 .activity-root .reasoning-text-content { gap: 2px; }
 .run-attribution { width: fit-content; max-width: 100%; display: grid; gap: 6px; margin: 8px 0 4px; padding: 8px 10px; color: var(--text-soft); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9px; font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -1707,9 +1709,9 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .activity-row.is-failed .activity-dot { background: var(--danger); }
 .activity-row.is-thinking .activity-row-glyph { color: var(--text-muted); }
 /* A delegation's own status colour, so a failed subagent is visible while folded. */
-.activity-row.is-subagent .activity-row-glyph { color: var(--cat-4); }
-.activity-row.is-subagent.is-running .activity-row-glyph { color: var(--warning); }
-.activity-row.is-subagent.is-failed .activity-row-glyph { color: var(--danger); }
+.activity-row.is-subagent > summary .activity-row-glyph { color: var(--cat-4); }
+.activity-row.is-subagent.is-running > summary .activity-row-glyph { color: var(--warning); }
+.activity-row.is-subagent.is-failed > summary .activity-row-glyph { color: var(--danger); }
 /* A job event is an ordinary row with an outline, never a left-edge stripe: a
    single-sided rule reads as a quote bar next to rows that have no border at
    all, so the whole box is drawn at the weight of the panel's own lines and the
@@ -2023,12 +2025,12 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   /* Spend the first line on the task, not on repeated type/profile labels.
      Metadata wraps naturally below, rather than clipping purpose or effort. */
   .activity-row.is-subagent > summary { min-height: 44px; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; column-gap: 7px; row-gap: 1px; padding-block: 5px; }
-  .activity-row.is-subagent .activity-row-glyph { grid-area: 1 / 1; }
-  .activity-row.is-subagent .activity-row-summary { grid-area: 1 / 2; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4; }
-  .activity-row.is-subagent .activity-row-chevron { grid-area: 1 / 3; }
-  .activity-row.is-subagent .activity-row-meta { grid-area: 2 / 2 / 3 / 4; max-width: 100%; flex-wrap: wrap; column-gap: 7px; row-gap: 0; }
-  .activity-row.is-subagent .activity-row-badge { max-width: 100%; }
-  .activity-row.is-subagent .activity-row-time { white-space: nowrap; overflow: visible; font-size: 9px; line-height: 1.3; }
+  .activity-row.is-subagent > summary .activity-row-glyph { grid-area: 1 / 1; }
+  .activity-row.is-subagent > summary .activity-row-summary { grid-area: 1 / 2; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4; }
+  .activity-row.is-subagent > summary .activity-row-chevron { grid-area: 1 / 3; }
+  .activity-row.is-subagent > summary .activity-row-meta { grid-area: 2 / 2 / 3 / 4; max-width: 100%; flex-wrap: wrap; column-gap: 7px; row-gap: 0; }
+  .activity-row.is-subagent > summary .activity-row-badge { max-width: 100%; }
+  .activity-row.is-subagent > summary .activity-row-time { white-space: nowrap; overflow: visible; font-size: 9px; line-height: 1.3; }
 
   /* A phone's row cannot hold the purpose and the meta side by side: the flex
      line first squeezed the purpose to nothing and then clipped the meta, so a
@@ -2117,6 +2119,12 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .activity-truncated button:hover { color: var(--text); background: var(--surface); }
 }
 .activity-thought { padding: 2px 12px 12px 34px; color: var(--text-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+/* A subagent's thought is the parent's thinking row, at its steps' height, so
+   it sits in the rail between them as one more line. Its body is bounded like a
+   step's output, so a long chain of thought never buries the steps after it. */
+.activity-steps > .activity-row.is-thinking > summary { min-height: 34px; }
+.activity-thought.is-bounded { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; }
+.activity-steps > .subagent-thoughts-note { margin: 0; padding: 4px 8px; color: var(--text-muted); font-size: 10px; }
 
 @media (hover: hover) {
   .activity-row > summary:hover, .activity-step > summary:hover { background: var(--surface-subtle); }
@@ -2125,7 +2133,7 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
    target a thumb can hit. Both only apply where the pointer is coarse. */
 @media (hover: none), (pointer: coarse) {
   .activity-row > summary, .activity-row > .activity-row-line { min-height: 44px; }
-  .activity-step > summary { min-height: 40px; }
+  .activity-step > summary, .activity-steps > .activity-row.is-thinking > summary { min-height: 40px; }
 }
 
 /* Image attachments. An image the operator sent or the agent generated is the
@@ -2559,6 +2567,9 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .process-job-subagent-progress > .activity-steps { margin: 0; padding: 0 0 6px; border-left: 0; }
 .process-job-subagent-note { margin: 0; padding: 2px 8px 4px 40px; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
 .process-job-subagent-progress .activity-step > summary { min-height: 28px; padding-left: 40px; }
+/* A thought's glyph sits on the tool-name column; the card's rail scrolls, so its body is not boxed again. */
+.process-job-subagent-progress .activity-row.is-thinking > summary { min-height: 28px; padding-left: 40px; }
+.process-job-subagent-progress .activity-thought { padding: 0 12px 8px 66px; }
 .process-job-subagent-progress .subagent-empty { padding-left: 40px; }
 /* The step still in flight reads a shade louder than the settled ones. */
 .process-job-subagent-progress .activity-step.is-running > summary .activity-step-tool, .process-job-subagent-progress .activity-step.is-running > summary .activity-step-summary { color: var(--text); }
@@ -2584,7 +2595,9 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
 .process-job-subagent-progress .activity-step-summary:has(.process-job-command-summary) { text-overflow: clip; }
 @media (max-width: 560px) {
   .process-job-subagent-progress { margin: 0 -8px 0 -37px; }
-  .process-job-subagent-progress .activity-step > summary, .process-job-subagent-progress .subagent-empty { padding-left: 37px; }
+  .process-job-subagent-progress .activity-step > summary, .process-job-subagent-progress .subagent-empty,
+  .process-job-subagent-progress .activity-row.is-thinking > summary { padding-left: 37px; }
+  .process-job-subagent-progress .activity-thought { padding-left: 37px; }
   .process-job-subagent-note { padding-left: 37px; }
 }
 

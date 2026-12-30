@@ -6,20 +6,9 @@ import { resolveSubagentRoute } from "./route-label";
 import { useRouteCapabilities } from "./route-capabilities";
 import { RouteBadge } from "./RouteBadge";
 import { formatToolPreview } from "./tool-preview";
-import { jobStep, StepMembers, StepPreview, stepSummary } from "./subagent-step";
+import { jobStep, orderedEntries, StepMembers, StepPreview, stepSummary, stepThoughts } from "./subagent-step";
 import { roleTurn, withTurnTitle } from "./subagent-turn";
-
-type Call = Progress["recent"][number];
-
-function clusters(calls: readonly Call[]): Call[][] {
-  const groups: Call[][] = [];
-  for (const call of calls) {
-    const last = groups.at(-1);
-    if (last?.[0]?.toolName === call.toolName) last.push(call);
-    else groups.push([call]);
-  }
-  return groups;
-}
+import { ThoughtRow } from "./assistant-ui/Reasoning";
 
 /** Latest running command's directory wins; otherwise use the latest known command directory. */
 function jobDirectory(progress: Progress | undefined): ReturnType<typeof formatToolPreview> {
@@ -84,16 +73,22 @@ export function ProcessJobMetaLine({ progress, status, supplements = [] }: {
  * payload primitives as a foreground subagent block so the card reads like the
  * transcript. The parent wake continues to read the job's separate output tail.
  */
-export function ProcessJobSubagentProgress({ progress, open }: {
+export function ProcessJobSubagentProgress({ progress, open, settled = false }: {
   readonly progress?: Progress;
   /** Open AND on screen: a rail behind a closed shelf follows again on reveal. */
   readonly open: boolean;
+  /** The job reached a terminal state: none of its thoughts is still arriving. */
+  readonly settled?: boolean;
 }) {
   const region = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const thoughts = stepThoughts(progress?.thoughts, settled);
+  // Follow what the child did, not what the reader does: a new step, a settled one, or a thought's text growing (a
+  // thought can stream between revisions). Opening a step by hand changes none of these, so it never scrolls away.
+  const activity = [progress?.revision, progress?.recent.length, ...thoughts.map((thought) => `${thought.id}:${String(thought.text.length)}:${String(thought.running)}`)].join("|");
   useLayoutEffect(() => {
     if (open && follow.current && region.current) region.current.scrollTop = region.current.scrollHeight;
-  }, [open, progress?.revision]);
+  }, [open, activity]);
   return (
     <div ref={region} className="process-job-subagent-progress" role="region" aria-label="Subagent progress" tabIndex={0}
       onScroll={(event) => {
@@ -105,11 +100,15 @@ export function ProcessJobSubagentProgress({ progress, open }: {
       {progress === undefined
         ? <p className="process-job-subagent-note">Progress is unavailable for this retained job.</p>
         : <div className="activity-steps">
-          {progress.recent.length === 0 && <p className="subagent-empty">No tool calls yet.</p>}
+          {/* A child that has only thought so far has still shown its work. */}
+          {progress.recent.length === 0 && thoughts.length === 0 && <p className="subagent-empty">No tool calls yet.</p>}
           {progress.toolCalls > progress.recent.length && (
             <p className="process-job-subagent-note">Showing the latest {progress.recent.length} of {progress.toolCalls} calls.</p>
           )}
-          {clusters(progress.recent).map((calls) => {
+          {progress.thoughtsTruncated === true && <p className="process-job-subagent-note">Earlier thoughts were not kept.</p>}
+          {orderedEntries(progress.recent, thoughts, (call) => call.toolName, { offset: progress.toolCalls - progress.recent.length }).map((entry) => {
+            if (entry.kind === "thought") return <ThoughtRow key={`thought:${entry.thought.id}`} text={entry.thought.text} running={entry.thought.running} />;
+            const calls = entry.steps;
             const first = calls[0]!;
             const failed = calls.filter((call) => call.status === "failed").length;
             const running = calls.some((call) => call.status === "running");
@@ -127,7 +126,7 @@ export function ProcessJobSubagentProgress({ progress, open }: {
             const steps = calls.map(jobStep);
             const summary = currentPreview?.command ? currentPreview.preview : calls.length > 1 ? clusterSummary(previews) ?? stepSummary(steps[currentIndex]!, 48) : stepSummary(steps[currentIndex]!, 48);
             const mobileSummary = currentPreview?.command ? formatToolPreview(current.toolName, current.argsSummary, current.workdir, 34)?.preview : summary;
-            return <ActivityStep key={first.id} running={running} toolName={calls.length > 1 ? `${first.toolName} ×${calls.length}` : first.toolName}
+            return <ActivityStep key={`step:${first.id}`} running={running} toolName={calls.length > 1 ? `${first.toolName} ×${calls.length}` : first.toolName}
               summary={summary === undefined ? undefined : <span className="process-job-command-summary" title={currentPreview?.location}>
                 <span className="process-job-command-preview" title={currentPreview?.location ?? currentPreview?.full}>{summary}</span>
                 {currentPreview?.command && <span className="process-job-command-preview-mobile"

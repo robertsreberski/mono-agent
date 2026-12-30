@@ -17,7 +17,8 @@ import {
 } from "./ActivityRow";
 import { finiteDuration, formatToolDuration } from "./duration";
 import { safeJson } from "./json";
-import { DiffExcerpt, StepMembers, StepPreview, stepDiff, stepOutputText, stepSummary, subagentCostText, type StepView } from "./subagent-step";
+import { orderedEntries, StepMembers, StepPreview, stepOutputText, stepSummary, stepThoughts, subagentCostText, type StepThought, type StepView } from "./subagent-step";
+import { ThoughtRow } from "./assistant-ui/Reasoning";
 import { mayHaveToolImage } from "./tool-result-images";
 import { roleTurn, withTurnTitle, withoutSwitchStamp } from "./subagent-turn";
 import { resolveSubagentRoute } from "./route-label";
@@ -54,6 +55,11 @@ interface SubagentCallCluster {
   readonly executionMs?: number;
 }
 
+interface SubagentThoughtEntry {
+  readonly kind: "thought";
+  readonly thought: StepThought;
+}
+
 interface SubagentView {
   /** The parent `Agent` call, which is how the full-body route addresses this. */
   readonly toolCallId?: string;
@@ -73,6 +79,10 @@ interface SubagentView {
   readonly history?: Record<string, unknown>;
   readonly status: ToolCallStatus;
   readonly calls: readonly SubagentCallView[];
+  /** The child's thoughts, each anchored before the call it preceded; never counted as calls. */
+  readonly thoughts: readonly StepThought[];
+  /** The host kept only the latest thoughts; earlier ones are gone, not hidden. */
+  readonly thoughtsTruncated: boolean;
   /** The delegation's OWN report/arguments were truncated; see {@link truncation}. */
   readonly resultTruncated?: boolean;
   readonly resultBytes?: number;
@@ -158,6 +168,9 @@ const subagentView = (data: unknown): SubagentView | undefined => {
       ? { history: record.history as Record<string, unknown> }
       : {}),
     status: toolCallStatus(record.status),
+    // A settled delegation has nothing still arriving, whatever its last thought snapshot said.
+    thoughts: stepThoughts(record.thoughts, toolCallStatus(record.status) !== "running"),
+    thoughtsTruncated: record.thoughtsTruncated === true,
     calls: calls.flatMap((entry): SubagentCallView[] => {
       if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return [];
       const call = entry as Record<string, unknown>;
@@ -184,40 +197,23 @@ const subagentView = (data: unknown): SubagentView | undefined => {
 /**
  * A delegation's own calls fold the same way the agent's do, but one level
  * flatter: a repeated tool becomes a single step whose payload holds every
- * member, so a subagent never grows a third tier of disclosure.
+ * member, so a subagent never grows a third tier of disclosure. A thought
+ * between two calls of the same tool keeps them apart, so the order reads true.
  */
-const clusterSubagentCalls = (
-  calls: readonly SubagentCallView[],
-): readonly (SubagentCallView | SubagentCallCluster)[] => {
-  const clustered: Array<SubagentCallView | SubagentCallCluster> = [];
-  for (let index = 0; index < calls.length;) {
-    const call = calls[index]!;
-    if (call.toolName === "AskUser") {
-      clustered.push(call);
-      index += 1;
-      continue;
-    }
-    const run = [call];
-    let cursor = index + 1;
-    while (cursor < calls.length && calls[cursor]!.toolName === call.toolName) {
-      run.push(calls[cursor]!);
-      cursor += 1;
-    }
-    if (run.length === 1) clustered.push(call);
-    else {
-      const durations = run.flatMap((member) => member.executionMs === undefined ? [] : [member.executionMs]);
-      clustered.push({
-        kind: "cluster",
-        toolName: call.toolName,
-        calls: run,
-        failedCount: run.filter((member) => member.status === "failed").length,
-        ...(durations.length === 0 ? {} : { executionMs: durations.reduce((sum, duration) => sum + duration, 0) }),
-      });
-    }
-    index = cursor;
-  }
-  return clustered;
-};
+const subagentEntries = (view: SubagentView) => orderedEntries(view.calls, view.thoughts, (call) => call.toolName,
+  { alone: (call) => call.toolName === "AskUser" }).map((entry): SubagentThoughtEntry | SubagentCallView | SubagentCallCluster => {
+  if (entry.kind === "thought") return entry;
+  const run = entry.steps;
+  if (run.length === 1) return run[0]!;
+  const durations = run.flatMap((member) => member.executionMs === undefined ? [] : [member.executionMs]);
+  return {
+    kind: "cluster",
+    toolName: run[0]!.toolName,
+    calls: run,
+    failedCount: run.filter((member) => member.status === "failed").length,
+    ...(durations.length === 0 ? {} : { executionMs: durations.reduce((sum, duration) => sum + duration, 0) }),
+  };
+});
 
 const joinPayloads = (values: readonly unknown[]): unknown =>
   values.length === 1 ? values[0] : values.map((value) => safeJson(value)).join("\n\n");
@@ -257,7 +253,6 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
   const repairToolCall = useToolCallRepair();
   const historyFailure = toolHistoryFailure(call.history);
   const step = stepOf(call);
-  const diff = stepDiff(step);
   const plain = plainStep(call);
   const preview = call.args === undefined ? undefined : formatToolPreview(call.toolName, call.args, undefined,
     call.toolName === "Bash" || call.toolName === "Exec" ? 48 : 72);
@@ -275,8 +270,6 @@ function SubagentStep({ call }: { readonly call: SubagentCallView }) {
           error={historyFailure}
           {...truncationProps(call, call.toolCallId, repairToolCall)}
         />
-        : diff !== undefined ? <div className="activity-payload"><span>Diff</span><DiffExcerpt diff={diff} />
-          {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</div>
         : <><StepPreview step={step} />
           {historyFailure !== undefined && <p className="activity-error">{historyFailure}</p>}</>}
     </ActivityStep>
@@ -425,7 +418,7 @@ export function SubagentPart({ data }: DataMessagePartProps) {
   const repairDelegation = repairToolCall === undefined || view.toolCallId === undefined
     ? undefined
     : async () => repairToolCall(view.toolCallId as string);
-  const clusteredCalls = clusterSubagentCalls(view.calls);
+  const entries = subagentEntries(view);
   // The summary names *which* delegation this is; the meta slot carries what it
   // cost. A delegation is the one part of a turn that can quietly cost more than
   // the turn itself, and the run total it folds into cannot say which one did.
@@ -499,11 +492,15 @@ export function SubagentPart({ data }: DataMessagePartProps) {
             {...(view.prompt === undefined ? {} : { children: view.prompt })}
           />
         )}
-        {view.calls.length === 0
+        {view.thoughtsTruncated && <p className="subagent-thoughts-note">Earlier thoughts were not kept.</p>}
+        {/* A child that only thought has still shown its work: only a card with nothing at all says so. */}
+        {entries.length === 0
           ? <p className="subagent-empty">No tool calls recorded.</p>
-          : clusteredCalls.map((call) => "kind" in call
-            ? <SubagentClusterStep key={call.calls[0]!.toolCallId} cluster={call} />
-            : <SubagentStep key={call.toolCallId} call={call} />)}
+          : entries.map((entry) => !("kind" in entry)
+            ? <SubagentStep key={`step:${entry.toolCallId}`} call={entry} />
+            : entry.kind === "cluster"
+              ? <SubagentClusterStep key={`step:${entry.calls[0]!.toolCallId}`} cluster={entry} />
+              : <ThoughtRow key={`thought:${entry.thought.id}`} text={entry.thought.text} running={entry.thought.running} tail />)}
         {view.result !== undefined && (
           <SubagentNote
             title="Report"

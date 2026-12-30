@@ -35,6 +35,17 @@ describe("Reasoning", () => {
       .not.toHaveAttribute("open");
   });
 
+  it("keeps a live thought the reader closed and reopened by hand open after it settles", () => {
+    const thought = (type: string) => <Reasoning type="reasoning" text="Comparing the two schedules." status={{ type } as never} />;
+    const { container, rerender } = render(thought("running"));
+    const summary = container.querySelector("details.activity-row.is-thinking > summary")!;
+    fireEvent.click(summary);
+    expect(container.querySelector("details.activity-row.is-thinking")).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    rerender(thought("complete"));
+    expect(container.querySelector("details.activity-row.is-thinking")).toHaveAttribute("open");
+  });
+
   it("reads a thought's preview as prose, not as raw markdown", () => {
     const { container } = render(
       <Reasoning

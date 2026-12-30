@@ -1233,6 +1233,30 @@ describe("background native subagent cards", () => {
     expect((mergeProcessJobProjection(native as never, refreshed as never) as typeof shown).subagentProgress.recent[0]).toEqual(step("a"));
   });
 
+  it("keeps the thoughts a card showed when a base refresh carries none, inside its window, and takes a present list as it is", () => {
+    const job = backgroundSubagentJob(true);
+    const step = (id: string) => ({ id, toolName: "Read", status: "complete" as const });
+    const thought = (id: string, afterTools: number) => ({ id, afterTools, revision: 1, text: `Thinking ${id}`, status: "complete" as const });
+    const shown = { ...job, subagentProgress: { ...job.subagentProgress!, revision: 5, toolCalls: 3, recent: [step("a"), step("b"), step("c")],
+      thoughts: [thought("t0", 0), thought("t2", 2)] } };
+    // A base update without thoughts, with one more step that pushes the first out of a two-row window.
+    const { thoughts: _thoughts, ...base } = { ...shown.subagentProgress, revision: 6, toolCalls: 4, recent: [step("c"), step("d")] };
+    const merged = mergeProcessJobProjection(shown, { ...job, subagentProgress: base }) as typeof shown;
+    expect(merged.subagentProgress.thoughts).toEqual([thought("t2", 2)]);
+    expect(merged.subagentProgress).toMatchObject({ thoughtsTruncated: true });
+    // An activity read is authoritative, even when it is empty.
+    const authoritative = mergeProcessJobProjection(shown, { ...job, subagentProgress: { ...shown.subagentProgress, revision: 6, thoughts: [] } }) as typeof shown;
+    expect(authoritative.subagentProgress.thoughts).toEqual([]);
+  });
+
+  it("keeps a completed Edit's change excerpt when a refresh lacks it", () => {
+    const job = backgroundSubagentJob(true);
+    const edit = { id: "e", toolName: "Edit", status: "complete" as const, argsSummary: "notes/orbit.md", diffExcerpt: "- dusk\n+ dawn" };
+    const shown = { ...job, subagentProgress: { ...job.subagentProgress!, revision: 5, toolCalls: 1, recent: [edit] } };
+    const refreshed = { ...job, subagentProgress: { ...shown.subagentProgress, revision: 6, recent: [{ id: "e", toolName: "Edit", status: "complete" as const }] } };
+    expect((mergeProcessJobProjection(shown, refreshed) as typeof shown).subagentProgress.recent[0]).toEqual(edit);
+  });
+
   it("auto-opens on progress and preserves manual collapse and newer revisions", async () => {
     const job = backgroundSubagentJob();
     vi.spyOn(api, "threadJob").mockImplementation(() => new Promise(() => undefined));

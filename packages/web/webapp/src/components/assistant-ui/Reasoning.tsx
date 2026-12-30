@@ -15,6 +15,7 @@ import {
   type ComponentProps,
   type PropsWithChildren,
   type ReactNode,
+  type UIEvent,
   useCallback,
   useContext,
   useEffect,
@@ -316,31 +317,65 @@ const thinkingPreview = (text: string): string =>
 /**
  * Thinking is working-out, not an answer: it collapses to one row so a long
  * chain of thought cannot bury the tool calls it sits between, and expands in
- * place for anyone who wants to read it.
+ * place for anyone who wants to read it. The same row serves the agent's own
+ * thoughts and a subagent's, in the transcript and on a background job card.
+ *
+ * A thought still arriving stays open — watching the model work is the whole
+ * reason Activity auto-opens — and folds itself away once it has settled. Only
+ * the automatic state follows `running`: once the reader toggles the row by
+ * hand, that choice stands, so settling never shuts a row they opened.
+ *
+ * `tail`: the body is a bounded box (a subagent card's) that keeps the newest
+ * text in view while the thought streams, until the reader scrolls up in it.
+ * Nothing here is a live region: a streaming thought is never announced per
+ * update; a reader reaches it the same way as every other row.
  */
-const ReasoningImpl: ReasoningMessagePartComponent = ({ text, status }) => {
+export function ThoughtRow({ text, running, tail = false }: {
+  readonly text: string;
+  readonly running: boolean;
+  readonly tail?: boolean;
+}) {
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const open = userOpen ?? running;
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!tail || !running || !open || element === null || !following.current) return;
+    element.scrollTop = element.scrollHeight;
+  }, [open, running, tail, text]);
   if (!hasReadableThoughtContent(text)) return null;
   const preview = thinkingPreview(text);
-  // A thought still arriving stays open — watching the model work is the whole
-  // reason Activity auto-opens — and folds itself away once it has settled.
-  // `undefined` rather than `false`, so settling removes the attribute instead
-  // of forcing the row shut under anyone who opened it by hand.
-  const streaming = status?.type === "running";
   return (
     <ActivityRow
       variant="thinking"
-      status={streaming ? "running" : "complete"}
+      status={running ? "running" : "complete"}
       summary={preview.length > THINKING_PREVIEW_CHARACTERS
         ? `${preview.slice(0, THINKING_PREVIEW_CHARACTERS - 1)}\u2026`
         : preview}
-      open={streaming || undefined}
+      open={open}
+      onToggle={setUserOpen}
     >
-      <div data-slot="reasoning-part" className="reasoning-part activity-thought">
+      <div
+        ref={body}
+        data-slot="reasoning-part"
+        className={`reasoning-part activity-thought${tail ? " is-bounded" : ""}`}
+        {...(tail ? {
+          onScroll: (event: UIEvent<HTMLDivElement>) => {
+            const target = event.currentTarget;
+            if (target.clientHeight === 0) return;
+            following.current = target.scrollHeight - target.scrollTop - target.clientHeight <= 24;
+          },
+        } : {})}
+      >
         {text.split(/\n{2,}/u).map(renderParagraph)}
       </div>
     </ActivityRow>
   );
-};
+}
+
+const ReasoningImpl: ReasoningMessagePartComponent = ({ text, status }) =>
+  <ThoughtRow text={text} running={status?.type === "running"} />;
 
 export interface ActivityGroupProps extends PropsWithChildren {
   readonly className?: string;
