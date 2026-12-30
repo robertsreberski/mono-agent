@@ -145,7 +145,7 @@ describe("a child's thoughts between its steps", () => {
   it("reads thoughts defensively: skips unreadable or malformed ones, keeps a repeated id's place and newest revision, and seals a settled child's", () => {
     const read = stepThoughts([thought("a", 0, { status: "running", revision: 1 }), thought("b", 1, { text: " . " }), thought("c", -1), { id: "d", text: "x" }, null,
       thought("e", 2, { text: "" }), thought("a", 0, { status: "running", revision: 3, text: "Thinking further" }), thought("a", 0, { revision: 2, text: "stale" })]);
-    expect(read).toEqual([{ id: "a", afterTools: 0, text: "Thinking further", running: true }]);
+    expect(read).toEqual([{ id: "a", afterTools: 0, revision: 3, text: "Thinking further", running: true }]);
     expect(stepThoughts([thought("a", 0, { status: "running" })], true)[0]!.running).toBe(false);
     expect(stepThoughts(undefined)).toEqual([]);
     expect(stepThoughts({ id: "a" })).toEqual([]);
@@ -181,7 +181,7 @@ describe("a child's thoughts between its steps", () => {
 
   it("shows an Edit's diff and its own output together, and says only what is known when nothing was shared", () => {
     const both = render(<StepPreview step={edit({ input: "notes/a.md", output: "Updated notes/a.md", diffExcerpt: "- a\n+ b" })} />);
-    expect([...both.container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent)).toEqual(["Diff", "Output"]);
+    expect([...both.container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent)).toEqual(["Input", "Diff", "Output"]);
     both.unmount();
     for (const [status, text] of [["running", "Nothing shared yet."], ["complete", "No input or output was shared."], ["failed", "No input or error was shared."]] as const) {
       const view = render(<StepPreview step={{ id: "s", toolName: "Activity", status }} />);
@@ -195,6 +195,12 @@ describe("an Edit's arguments beside its diff", () => {
   const labelsOf = (container: Element) => [...container.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
   const LONG = "garden/schedules/regional/northern-hemisphere/zone-seven-b/frost-dates/rounding.ts";
 
+  it("always shows an Edit's path in the expanded body beside its diff, so nothing the row clips is out of reach", () => {
+    const short = render(<StepPreview step={edit({ input: "notes/a.md", output: "Updated", diffExcerpt: "- a\n+ b" })} />);
+    expect(labelsOf(short.container)).toEqual(["Input", "Diff", "Output"]);
+    expect(short.container.querySelector("pre")!.textContent).toBe("notes/a.md");
+  });
+
   it("shows the full path when the row shortens it, and other arguments the diff cannot show, never the old or new text", () => {
     const long = render(<StepPreview step={edit({ input: LONG, output: "Updated", diffExcerpt: "- a\n+ b" })} />);
     expect(labelsOf(long.container)).toEqual(["Input", "Diff", "Output"]);
@@ -205,12 +211,32 @@ describe("an Edit's arguments beside its diff", () => {
     expect(native.container.querySelector("pre")!.textContent).toBe("notes/a.md\nreplace_all: true");
     expect(native.container.querySelector("pre")!.textContent).not.toMatch(/dusk|dawn/u);
     native.unmount();
-    // The row already names a short path in full: the diff stands alone, as before.
-    const short = render(<StepPreview step={edit({ input: { file_path: "notes/a.md", old_string: "dusk", new_string: "dawn" }, output: "Updated" })} />);
-    expect(labelsOf(short.container)).toEqual(["Diff", "Output"]);
-    short.unmount();
-    // A row that shows less (a job row's narrower summary) passes what it shows.
-    const narrow = render(<StepPreview step={edit({ input: "garden/schedules/regional/zone-seven-b/frost-rounding.ts", diffExcerpt: "- a\n+ b" })} summary="…/zone-seven-b/frost-rounding.ts" />);
-    expect(labelsOf(narrow.container)).toEqual(["Input", "Diff"]);
+    // A host preview's input, its path then its other arguments, as written.
+    const shared = render(<StepPreview step={edit({ input: "notes/a.md\nreplace_all=true", diffExcerpt: "- a\n+ b" })} />);
+    expect(labelsOf(shared.container)).toEqual(["Input", "Diff"]);
+    expect(shared.container.querySelector("pre")!.textContent).toBe("notes/a.md\nreplace_all=true");
+  });
+});
+
+describe("a host's multi-line input: its primary value, then key=value lines", () => {
+  const step = (toolName: string, input: unknown): StepView => ({ id: "s", toolName, status: "complete", input });
+  it("summarizes by the primary value only and keeps the original text for the expanded input", () => {
+    expect(stepSummary(step("Grep", "export class\npath=lib"))).toBe("export class");
+    expect(stepSummary(step("Bash", "pnpm test\ntimeout=30000"))).toBe("pnpm test");
+    expect(stepSummary(step("Read", "notes/a.md\noffset=10\nlimit=5"))).toBe("notes/a.md");
+    // Still a path, so a long one keeps its file name, as a single-line path does.
+    const long = "garden/schedules/regional/northern-hemisphere/zone-seven-b/frost-dates/rounding.ts";
+    expect(stepSummary(step("Edit", `${long}\nreplace_all=true`))).toBe(stepSummary(step("Edit", long)));
+    expect(stepSummary(step("Edit", `${long}\nreplace_all=true`))).toMatch(/rounding\.ts$/u);
+    // A real multi-line command, including an assignment, still reads as the command.
+    expect(stepSummary(step("Bash", "cd /w &&\nFOO=1 pnpm test"))).toBe("FOO=1 pnpm test");
+    expect(stepInputText(step("Grep", "export class\npath=lib"))).toBe("export class\npath=lib");
+  });
+
+  it("heads each clustered member by its primary value and shows its full input below", () => {
+    const view = render(<StepMembers steps={[step("Grep", "export class\npath=lib"), { ...step("Grep", "import type\npath=src"), id: "t" }]} />);
+    const members = [...view.container.querySelectorAll(".subagent-step-members > li")];
+    expect(members.map((member) => member.querySelector(".subagent-step-member-input")!.textContent)).toEqual(["export class", "import type"]);
+    expect(members.map((member) => member.querySelector("pre")?.textContent)).toEqual(["export class\npath=lib", "import type\npath=src"]);
   });
 });

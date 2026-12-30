@@ -54,6 +54,11 @@ describe("Reasoning", () => {
     expect(summary.textContent!.trim()).not.toBe("");
   });
 
+  it("keeps code punctuation in a code-only thought's title", () => {
+    const { container } = render(<ThoughtRow text={"```ts\nif (a > b) return foo_bar * 2;\n```"} running={false} />);
+    expect(container.querySelector(".activity-row-summary")!.textContent).toBe("if (a > b) return foo_bar * 2;");
+  });
+
   it("does not re-render an unchanged thought when its card updates", () => {
     // Memoized on its primitive props: a long retained window re-renders only the thought that changed.
     expect((ThoughtRow as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for("react.memo"));

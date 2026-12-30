@@ -1259,7 +1259,7 @@ describe("background native subagent cards", () => {
 
   describe("a card that has had an activity window", () => {
     const ERROR = "ENOENT: no such file, notes/gone.md";
-    type Step = { id: string; toolName: string; status: "running" | "complete" | "failed"; argsSummary?: string; workdir?: string; resultPreview?: string; diffExcerpt?: string };
+    type Step = { id: string; toolName: string; status: "running" | "complete" | "failed"; argsSummary?: string; workdir?: string; resultPreview?: string; diffExcerpt?: string; executionMs?: number };
     const card = (recent: Step[], extra: Record<string, unknown> = {}, state: "running" | "succeeded" = "running") => {
       const job = backgroundSubagentJob(state === "succeeded");
       return { ...job, state, subagentProgress: { ...job.subagentProgress!, revision: 5, toolCalls: recent.length, failedCalls: 0, recent, ...extra } };
@@ -1284,8 +1284,26 @@ describe("background native subagent cards", () => {
         { id: "gone", toolName: "Read", status: "failed", argsSummary: "notes/gone.md", resultPreview: ERROR },
         { id: "tests", toolName: "Bash", status: "complete", argsSummary: "pnpm test", workdir: "/synthetic/garden" },
         { id: "exec", toolName: "Bash", status: "complete", argsSummary: "ls notes", resultPreview: "orbit.md" },
-        // Only a running step's input carries into its settled state; nothing crosses any other change.
-        { id: "flip", toolName: "Read", status: "complete" },
+        // Input survives any change of status (as the console store keeps it); output or error only its own.
+        { id: "flip", toolName: "Read", status: "complete", argsSummary: "notes/tide.md" },
+      ]);
+    });
+
+    it("prefers the shown operator input and workdir over a base refresh's own shorter values, taking status and timing from the base", () => {
+      const shown = card([
+        { id: "grep", toolName: "Grep", status: "running", argsSummary: "export class\npath=lib" },
+        { id: "tests", toolName: "Bash", status: "running", argsSummary: "pnpm test\ntimeout=30000", workdir: "/synthetic/garden/app" },
+        { id: "edit", toolName: "Edit", status: "complete", argsSummary: "lib/frost.ts\nreplace_all=true", diffExcerpt: "- floor\n+ nearest", resultPreview: "Updated" },
+      ], { thoughts: [] });
+      const base = card([
+        { id: "grep", toolName: "Grep", status: "complete", argsSummary: "lib", executionMs: 40 } as Step,
+        { id: "tests", toolName: "Bash", status: "complete", argsSummary: "pnpm test", workdir: "/synthetic/garden", executionMs: 900 } as Step,
+        { id: "edit", toolName: "Edit", status: "complete", argsSummary: "lib/frost.ts" },
+      ]);
+      expect(merged(shown, { ...base, subagentProgress: { ...base.subagentProgress, revision: 6 } }).recent).toEqual([
+        { id: "grep", toolName: "Grep", status: "complete", argsSummary: "export class\npath=lib", executionMs: 40 },
+        { id: "tests", toolName: "Bash", status: "complete", argsSummary: "pnpm test\ntimeout=30000", workdir: "/synthetic/garden/app", executionMs: 900 },
+        { id: "edit", toolName: "Edit", status: "complete", argsSummary: "lib/frost.ts\nreplace_all=true", diffExcerpt: "- floor\n+ nearest", resultPreview: "Updated" },
       ]);
     });
 

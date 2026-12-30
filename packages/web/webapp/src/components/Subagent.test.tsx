@@ -318,7 +318,7 @@ describe("SubagentPart", () => {
     }));
     const steps = [...container.querySelectorAll(".activity-step")].filter((step) => step.querySelector(".activity-step-tool")?.textContent === "Edit");
     const labels = (step: Element) => [...step.querySelectorAll(".activity-payload > span")].map((label) => label.textContent);
-    expect(labels(steps[0]!)).toEqual(["Diff"]);
+    expect(labels(steps[0]!)).toEqual(["Input", "Diff"]);
     expect([...steps[0]!.querySelectorAll(".activity-diff-line")].map((line) => [line.className, line.textContent]))
       .toEqual([["activity-diff-line is-removed", "- north\n"], ["activity-diff-line is-added", "+ west\n"]]);
     expect(labels(steps[1]!)).toEqual(["Input", "Output"]);
@@ -651,5 +651,28 @@ describe("a subagent's thoughts", () => {
     view.unmount();
     const old = render(part(delegation));
     expect(old.container.querySelector(".activity-row.is-thinking, .subagent-thoughts-note")).toBeNull();
+  });
+});
+
+describe("an Edit's explicit diff beside any output", () => {
+  const editCall = (id: string, result: unknown) => ({ toolCallId: id, toolName: "Edit", args: "notes/orbit.md", result, diffExcerpt: "- dusk\n+ dawn", status: "complete" });
+  const diffs = (container: Element) => [...container.querySelectorAll(".activity-diff")].map((diff) => diff.textContent);
+
+  it("keeps the diff when the output may hold an image and takes the fallback view", () => {
+    const view = render(part({ ...delegation, calls: [editCall("e1", "Updated record {\"type\":\"image\"}")] }));
+    expect(diffs(view.container)).toEqual(["- dusk\n+ dawn\n"]);
+    expect(view.container.textContent).toContain("Updated record");
+  });
+
+  it("keeps every member's diff in a cluster that takes the fallback view", () => {
+    const view = render(part({ ...delegation, calls: [editCall("e1", "Updated record {\"type\":\"image\"}"), { ...editCall("e2", "Updated"), diffExcerpt: "- noon\n+ night" }] }));
+    expect(diffs(view.container)).toEqual(["- dusk\n+ dawn\n", "- noon\n+ night\n"]);
+  });
+
+  it("summarizes a host's multi-line input by its primary value", () => {
+    const view = render(part({ ...delegation, calls: [{ toolCallId: "b", toolName: "Bash", args: "pnpm test\ntimeout=30000", status: "running" }] }));
+    const step = [...view.container.querySelectorAll(".activity-step")].find((row) => row.querySelector(".activity-step-tool")!.textContent === "Bash")!;
+    expect(step.querySelector(".activity-step-summary")!.textContent).toBe("pnpm test");
+    expect(step.querySelector(".activity-payload pre")!.textContent).toBe("pnpm test\ntimeout=30000");
   });
 });

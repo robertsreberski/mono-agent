@@ -314,9 +314,10 @@ const thinkingPreview = (text: string): string => {
     .replace(/\s+/gu, " ")
     .trim();
   if (prose !== "") return prose;
-  // A thought that is only code: its first readable line, so the row is never blank and always has a name.
+  // A thought that is only code: its first readable line as written (code keeps its punctuation), so the row is never
+  // blank and always has a name.
   const line = text.split("\n").filter((entry) => !/^\s*```/u.test(entry))
-    .map((entry) => entry.replace(/[*_`>#]+/gu, "").trim()).find(hasReadableThoughtContent);
+    .map((entry) => entry.trim()).find(hasReadableThoughtContent);
   return line ?? "Thought";
 };
 
