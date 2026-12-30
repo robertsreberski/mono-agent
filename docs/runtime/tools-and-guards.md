@@ -658,6 +658,10 @@ rows and counts continue. The [web console](../observability/web-console.md#suba
 retains rolling card windows. Display copies are not parent model input,
 job output, wake text or handoff data. The agent's web job cache is in memory;
 only received activity persists with the owning console message.
+To keep code hashes and IDs readable, previews leave unlabelled 24–39 character
+runs (including 32-digit hex) visible unless they match a known credential,
+while hiding opaque runs of 40 or more mixed-case letters and digits that do
+not look like paths or readable identifiers.
 
 **Continuity.** The owner-only ACP binding pins the instance incarnation,
 working folder identity, settings fingerprint, profile, executable and remote

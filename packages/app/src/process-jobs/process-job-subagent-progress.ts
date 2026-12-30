@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { operatorDelegationText, isProcessJobSubagentRoute, normalizeProcessJobSubagentUsage, type ProcessJobSubagentProgress } from "@mono-agent/contracts";
 import type { InstanceUsage } from "../subagents/types.js";
-import { redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
+import { redactPreviewTokens, redactProcessOutput, redactProcessOutputLine } from "./process-output-redaction.js";
 import { redactSecrets } from "../diagnostics/redact-secrets.js";
 
 export type SubagentProgressEvent = import("@mono-agent/turn/host/types").RuntimeSubagentProgressEvent;
@@ -125,7 +125,15 @@ export function scrubDisplayText(value: string, secrets: readonly string[], trun
 // Also apply explicit credential recognizers before the stricter, legacy
 // ledger scrub. Generic process output has a separate, unchanged policy.
 function redactPreviewCredentials(text: string): string {
-  return text
+  return redactPreviewTokens(text)
+    // Match one shell word, including adjacent quoted spans. Header names
+    // are extensible: the flag marks the value, not a list of known names.
+    .replace(/((?:^|[\s;&|])(?:-H(?:=|\s*)|--header(?:=|\s+)))((?:[^\s'"\\;&|]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$))+)/gu,
+      (_match, flag: string, word: string) => {
+        const name = /^(["']?)([\w.-]+):/u.exec(word);
+        if (!name) return `${flag}[REDACTED]`;
+        return `${flag}${name[0]} [REDACTED]${name[1]}`;
+      })
     .replace(/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/gu, "[REDACTED]")
     .replace(/(["'])((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*?\1|\b((?:set-)?cookie|(?:proxy-)?authorization|x-api-key)\s*:[^\r\n]*/giu,
       (_match, quote, header, plain) => quote ? `${quote}${header}: [REDACTED]${quote}` : `${plain}: [REDACTED]`)
@@ -133,9 +141,7 @@ function redactPreviewCredentials(text: string): string {
       /key|token|password|secret|signature|credential|auth|sig|session/iu.test(key) ? `${key}[REDACTED]` : pair)
     // A cut quoted flag must not degrade to the ordinary one-word rule.
     .replace(/((?:^|\s)(?:--(?:password|passwd|pass|token|secret|api[-_]?key|auth)|-p)(?:=|\s+))(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$))/giu, "$1[REDACTED]")
-    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@/giu, "$1[REDACTED]@")
-    .replace(/(?:AIza|npm_|glpat-|github_pat_|[sr]k_(?:live|test)_|whsec_|ya29\.)[\w-]{12,}/gu, "[REDACTED]")
-    .replace(/(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|A(?:KIA|SIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/gu, "[REDACTED]");
+    .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@/giu, "$1[REDACTED]@");
 }
 
 /**

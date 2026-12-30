@@ -1,4 +1,5 @@
 import { operatorDelegationText, SUBAGENT_STEP_NAMES, type SubagentStep, type SubagentStepName } from "@mono-agent/contracts";
+import { isSensitiveDisplayLabel } from "../process-jobs/process-output-redaction.js";
 import { scrubDisplayText } from "../process-jobs/process-job-subagent-progress.js";
 
 type Fields = Record<string, unknown>;
@@ -10,7 +11,7 @@ const inputKeys = new Map([
   ["read", fileKeys], ["edit", fileKeys], ["move", fileKeys], ["delete", fileKeys],
   ["execute", commandKeys], ["search", ["pattern", "query", "Query", "SearchTerm", "SearchPath", "path"]], ["fetch", urlKeys],
 ]);
-const targetKeys = new Set([...fileKeys, ...commandKeys, ...urlKeys, "SearchPath", "workdir", "cwd"]);
+const targetKeys = new Set([...fileKeys, ...commandKeys, ...urlKeys, "SearchPath", "workdir", "cwd", "glob", "include", "exclude"]);
 const secondaryArgs = new Set(["path", "SearchPath", "offset", "limit", "glob", "include", "exclude", "replace_all", "timeout", "head_limit", "output_mode"]);
 const outputKeys = ["stdout", "Stdout", "output", "Output", "CommandOutput", "command_output", "text", "content", "FileContent", "file_content", "result", "stderr", "Stderr", "error"];
 const maxRows = 8;
@@ -101,7 +102,15 @@ export class AntigravityPreviews {
     if (denial.test(text) || input && cut
       || (kind === "target" || kind === "command") && sensitiveTarget.test(text)
       || kind === "command" && environmentDump.test(text)) return preview.withhold(true);
-    const safe = this.scrub(text, cut);
+    let safe = this.scrub(text, cut);
+    if (safe && !input && (preview.kind === "search" || preview.kind === "execute" || preview.kind === "tool")) {
+      // grep/rg matches and context lines are path:line:text or path-line-text.
+      // Check only the prefix, never paths mentioned inside an ordinary match.
+      safe = safe.split("\n").filter(line => {
+        const prefix = /^(?:[A-Za-z]:[\\/])?[^:]+(?=:|-\d+-)/u.exec(line);
+        return !prefix || !sensitiveTarget.test(prefix[0]);
+      }).join("\n");
+    }
     if (safe === undefined || !safe.trim() || safe === "[redacted]" || safe === "[REDACTED]") return preview.withhold(input);
     return cut ? clip(safe, 2000, false, true) : safe;
   }
@@ -147,8 +156,15 @@ export class AntigravityPreviews {
     }
     const argv = fields.argv ?? fields.args;
     if (Array.isArray(argv)) {
-      if (argv.length > 64 || !argv.every(scalar)) return preview.withhold(true);
-      input = this.clean([selected, ...argv].filter((arg) => arg != null).join(" "), preview, "command");
+      if (argv.length > 64 || !argv.every(scalar) || argv.some(arg => typeof arg === "string" && arg.length > scanLimit)) return preview.withhold(true);
+      // Preserve argv boundaries for multi-word header values before the
+      // shared command scrubber sees the flattened display string.
+      const args = argv.map((arg, index) => {
+        if (typeof arg !== "string") return arg;
+        if (argv[index - 1] === "-H" || argv[index - 1] === "--header") return JSON.stringify(arg);
+        return arg.replace(/^(-H=?|--header=)(.+)$/su, (_match, flag, value) => flag + JSON.stringify(value));
+      });
+      input = this.clean([selected, ...args].filter((arg) => arg != null).join(" "), preview, "command");
     }
     if (input) {
       const rows = [input];
@@ -321,7 +337,7 @@ export class ChildPreviews extends AntigravityPreviews {
     const tail = Buffer.from(this.raw.slice(-12288)).subarray(-12288).toString().replace(/^�+/u, "");
     const past = this.raw.slice(0, -tail.length);
     const begin = this.raw.lastIndexOf("-----BEGIN ", past.length - 1);
-    const pem = begin > past.lastIndexOf("-----END ");
+    const pem = begin > this.raw.lastIndexOf("-----END ", past.length - 1);
     // A literal crossing the rolling edge might contain spaces. Discard its
     // entire remainder before dropping the unfinished token at that edge.
     let skip = 0;
@@ -338,7 +354,15 @@ export class ChildPreviews extends AntigravityPreviews {
     } else {
       // The cut may leave a partial label, whitespace or an opening quote
       // at the edge. Discard both the broken token and a possible value.
-      this.raw = tail.slice(skip).replace(/^(?:[\w.-]*[ \t]*[=:])?\s*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|\S+)/u, "");
+      const rest = tail.slice(skip);
+      const label = /^(?:[\w.-]*[ \t]*[=:])?\s*/u.exec(rest)![0];
+      const value = rest.slice(label.length);
+      // A stray quote in prose must not swallow the visible tail. Only
+      // discard to end-of-window for an unfinished quoted assignment.
+      const quoted = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/u.exec(value);
+      const assignment = /([\w. -]+)[=:]$/u.exec((past.slice(-256) + label).trimEnd().slice(-256));
+      const unfinished = /^["']/u.test(value) && assignment && isSensitiveDisplayLabel(assignment[1]!.trim());
+      this.raw = quoted ? value.slice(quoted[0].length) : unfinished ? "" : value.replace(/^\S+/u, "");
     }
     this.bytes = Buffer.byteLength(this.raw);
     this.clipped = true;
@@ -361,7 +385,7 @@ export class ChildPreviews extends AntigravityPreviews {
     if (!safe) return undefined;
     safe = safe.replace(/-----BEGIN [A-Z0-9 ]*-*$/u, "")
       .replace(/(:\/\/)[^\s/@:]+:[^\s/@]*$/u, "$1[REDACTED]")
-      .replace(/(?:gh[pousr]_|github_pat_|sk-|[sr]k_(?:live|test)_|whsec_|npm_|glpat-|AIza|ya29\.|xox[baprs]-|A(?:KIA|SIA)|eyJ)[\w.+/=-]*$/u, "[REDACTED]");
+      .replace(/(?:\b(?:bot)?\d{6,12}:|\b[MNO][\w-]{22,27}\.[\w-]{6}\.|gh[pousr]_|github_pat_|sk-|[sr]k_(?:live|test)_|whsec_|npm_|glpat-|AIza|ya29\.|xox[baprs]-|A(?:KIA|SIA)|eyJ)[\w.+/=-]*$/u, "[REDACTED]");
     if (!close) safe = safe.slice(0, Math.max(safe.lastIndexOf(" "), safe.lastIndexOf("\n"), safe.lastIndexOf("\t")) + 1);
     const display = clip(safe, 8000, true, clipped);
     return display.trim() && !this.secrets.some((secret) => secret && display.includes(secret)) ? display : undefined;

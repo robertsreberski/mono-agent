@@ -10,11 +10,15 @@ const PROCESS_LABEL = /\b([A-Za-z0-9_.-]*(?:api[ _-]?key|secret[ _-]?access[ _-]
 const DISPLAY_LABEL = /(?<![\w.-])([\w.-]+(?:[ ]+[\w.-]+){0,3})(["']?\s*[=:]\s*)/giu;
 const SENSITIVE_LABEL = /api[ _-]?key|(?:^|[ _.-])auth$|authorization|credential|private[ _-]?key|passphrase|password|passwd|secret|token|cookie|session[ _-]?id|access[ _-]?key[ _-]?id/iu;
 
+export function isSensitiveDisplayLabel(label: string): boolean {
+  return SENSITIVE_LABEL.test(label);
+}
+
 function redactDisplayLabels(text: string): string {
   const value = /"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;}\]]+/uy;
   let cursor = 0, output = "";
   for (const match of text.matchAll(DISPLAY_LABEL)) {
-    if (match.index < cursor || !SENSITIVE_LABEL.test(match[1]!)) continue;
+    if (match.index < cursor || !isSensitiveDisplayLabel(match[1]!)) continue;
     const offset = match.index + match[0].length;
     if (text.startsWith("[REDACTED]", offset)) continue;
     value.lastIndex = offset;
@@ -318,13 +322,29 @@ export function redactProcessOutputLine(
     redacted = redacted.replace(pattern, replacement);
   }
   if (!preview) return redacted;
-  // Code identifiers and paths are common in previews; require stronger
-  // evidence than length alone for an unlabelled opaque value.
-  return redacted.replace(/(?<![\w./+-])[a-zA-Z0-9+/]{38,}={0,2}(?![\w./+-])/gu, (run) => {
-    if (/=$/u.test(run) || /^[a-f0-9]{40,}$/iu.test(run)) return "[REDACTED]";
-    if (run.length < 40 || run.startsWith("/") || !/[+/]/u.test(run)) return run;
-    return /[A-Z]/u.test(run) && /[a-z]/u.test(run) && /\d/u.test(run) ? "[REDACTED]" : run;
-  });
+  return redactDisplayShapes(redacted);
+}
+
+export function redactPreviewTokens(text: string): string {
+  return text
+    .replace(/https:\/\/hooks\.slack(?:-gov)?\.com\/services\/[\w/-]+/giu, "[REDACTED]")
+    .replace(/(?:\bbot|\b)\d{6,12}:[\w-]{30,}/gu, "[REDACTED]")
+    .replace(/\b[MNO][\w-]{22,27}\.[\w-]{6}\.[\w-]{25,}/gu, "[REDACTED]")
+    .replace(/(?:AIza|npm_|glpat-|github_pat_|[sr]k_(?:live|test)_|whsec_|ya29\.)[\w-]{12,}/gu, "[REDACTED]")
+    .replace(/(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|A(?:KIA|SIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/gu, "[REDACTED]");
+}
+
+function redactDisplayShapes(text: string): string {
+  return redactPreviewTokens(text)
+    .replace(/(?<![\w./+-])[a-zA-Z0-9+/]{38,}={0,2}(?![\w/+-])/gu, (run) => {
+      if (/=$/u.test(run) || /^[a-f0-9]{40,}$/iu.test(run)) return "[REDACTED]";
+      if (run.length < 40 || !/[A-Z]/u.test(run) || !/[a-z]/u.test(run) || !/\d/u.test(run)) return run;
+      // A readable path component or a sequence of camel-case words with
+      // a version number is commonplace in code, unlike mixed opaque data.
+      if (run.includes("/") && run.split("/").some(part => /^[A-Za-z]*$/u.test(part))) return run;
+      if (/[a-z]{4}/u.test(run) && /^[A-Z]?[a-z]+(?:[A-Z][a-z]+){2,}$/u.test(run.replace(/\d+/gu, ""))) return run;
+      return "[REDACTED]";
+    });
 }
 
 function isPrivateKeyBegin(line: string): boolean {
@@ -348,13 +368,13 @@ export function processOutputSecrets(
     value.length >= 4 || isSensitiveEnvironmentName(name));
 }
 
-/** Display only: ambient locations, account names and flags are routine
- * source text. Explicit overrides and sensitive names still take priority. */
+/** Display only: never treat ordinary ambient words as secret literals.
+ * Explicit overrides, sensitive names and credential shapes still win. */
 export function displaySecrets(env: Readonly<Record<string, string | undefined>> = process.env): readonly string[] {
   const overrides = Object.fromEntries(Object.entries(env).filter(([name, value]) => value !== process.env[name]));
-  return environmentSecrets(overrides, (name, value) => isSensitiveEnvironmentName(name)
-    || value.length >= 4 && !/^(?:HOME|PWD|OLDPWD|INIT_CWD|USER|LOGNAME|SHELL|PATH|TMPDIR|HOMEBREW_(?:CELLAR|PREFIX|REPOSITORY)|npm_(?:execpath|node_execpath|config_local_prefix|config_prefix|package_json))$/iu.test(name)
-      && !/^(?:true|false|null|undefined|test|development|production)$/iu.test(value));
+  return environmentSecrets(overrides, (name, value) => isSensitiveEnvironmentName(name) || isSensitiveDisplayLabel(name)
+    || COMMON_SHAPES.some(([pattern]) => value.search(pattern) >= 0)
+    || redactDisplayShapes(value) !== value);
 }
 
 /**

@@ -1,7 +1,7 @@
 import { formatInboxPreview, formatNotification } from "../notification-format.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, writeFile } from "node:fs/promises";
+import { chmod, lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -8821,24 +8821,54 @@ it("merges stripped steps by id and status but treats an activity window as auth
       if (part?.type !== "process-job" || part.job.kind !== "internal") throw new Error("Missing card");
       return part.job.subagentProgress;
     };
+    const step = JSON.parse(await readFile(new URL("./fixtures/subagent-step-merge.json", import.meta.url), "utf8"));
     const base = { profile: "helper", toolCalls: 3, failedCalls: 1, recent: [
-      { id: "one", toolName: "Read", status: "failed" }, { id: "two", toolName: "Activity", status: "running" },
+      { id: "one", toolName: "Read", status: "failed" }, { id: step.base.id, toolName: "Activity", status: "running" },
       { id: "three", toolName: "Edit", status: "complete" },
     ] } as const;
     const rich = [{ ...base.recent[0], argsSummary: "orbit.txt", resultPreview: "absent file" },
-      { ...base.recent[1], toolName: "Bash", argsSummary: "make check", workdir: "lib" },
+      step.activity,
       { ...base.recent[2], resultPreview: "updated", diffExcerpt: "+ orbit" }];
     write({ ...base, revision: 1, recent: rich, thoughtsTruncated: true,
       thoughts: [{ id: "t", text: "Observing", status: "running", revision: 1, afterTools: 3 }] });
     expect(write({ ...base, revision: 2 })?.recent).toEqual(rich);
     const next = { ...base, revision: 3, toolCalls: 4, failedCalls: 2, recent: [
-      { ...base.recent[0], status: "complete" }, { ...base.recent[1], status: "failed", argsSummary: "short", executionMs: 42 },
+      { ...base.recent[0], status: "complete" }, step.base,
       { ...base.recent[2], status: "failed" }, { id: "four", toolName: "Read", status: "running" },
     ] } as const;
     const retained = write(next);
     expect(retained?.thoughts?.[0]?.status).toBe("complete");
     expect(retained?.recent).toEqual([{ ...next.recent[0], argsSummary: "orbit.txt" },
-      { ...rich[1], status: "failed", executionMs: 42 }, next.recent[2], next.recent[3]]);
+      step.expected, next.recent[2], next.recent[3]]);
     expect(write({ ...next, revision: 4, thoughts: [] })).toEqual({ ...next, revision: 4, thoughts: [] });
+  } finally { store.close(); }
+});
+
+it.each([[5, 0], [13, 0], [13, 1]])("fills missing terminal usage at ledger revision %i and %i calls without rolling back live activity", async (revision, toolCalls) => {
+  const root = await temporaryRoot(); cleanup.push(root);
+  const store = await WebStore.open({ stateDir: join(root, "state") });
+  try {
+    store.replaceAgents([agent()]);
+    const thread = store.createThread("agent-one");
+    const write = (subagentProgress: import("@mono-agent/contracts").ProcessJobSubagentProgress, state: "running" | "interrupted") => {
+      const job = fakeProcessJob({ conversationId: `web:${thread.id}`, state });
+      const { messageId } = store.upsertProcessJobCard({ sourceId: "agent-one", threadId: thread.id, deliveryKey: job.wake.deliveryKey,
+        processJob: { ...job, kind: "internal", tool: "Agent", instanceId: "helper", childStillBusy: state === "running", subagentProgress } });
+      const part = store.getMessage(messageId)?.parts[0];
+      if (part?.type !== "process-job" || part.job.kind !== "internal") throw new Error("Missing card");
+      return part.job.subagentProgress;
+    };
+    const recent = [{ id: "one", toolName: "Read", status: "complete" as const }];
+    const ledger = { profile: "helper", revision: 4, toolCalls, failedCalls: 0, recent: recent.slice(0, toolCalls) };
+    const live = { ...ledger, revision: 12, toolCalls: 1, recent,
+      thoughts: [{ id: "note", revision: 1, afterTools: 1, text: "Reviewing", status: "running" as const }] };
+    write({ ...live, costUsd: null }, "running");
+    expect(store.listUnsettledProcessJobCards("agent-one", 1)[0]?.job).toMatchObject({ subagentProgress: { ...live, costUsd: null } });
+    write({ ...live, revision: 13 }, "running");
+    write(ledger, "interrupted");
+    const facts = { usage: { input: 24, output: 16, cacheRead: 0, cacheWrite: 0 }, costUsd: null, knownCostUsd: 0.02 };
+    const expected = { ...live, revision: 13, thoughts: [{ ...live.thoughts[0], status: "complete" }], ...facts };
+    expect(write({ ...ledger, revision, ...facts }, "interrupted")).toEqual(expected);
+    expect(write({ ...ledger, revision, costUsd: 1 }, "interrupted")).toEqual(expected);
   } finally { store.close(); }
 });

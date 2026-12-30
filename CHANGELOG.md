@@ -5,7 +5,9 @@
 - Show live thoughts and scrubbed tool inputs, outputs and edit excerpts on
   native and Antigravity subagent cards in the web console, including
   background jobs. Show native inputs while running and available errors on
-  failure. Keep this display detail out of parent reports and wakes.
+  failure. Hide header values and sensitive search results. Fetch final
+  activity even when the wake waits or fails. Keep this display detail out
+  of parent reports and wakes.
 - Add `anthropic:claude-opus-5-6` and `anthropic:claude-sonnet-5-6` to
   guided setup, the web picker and runtime through Pi 1.11.0. Both offer
   1M context and `low`, `medium`, `high`, `xhigh` or `max` effort. GitHub

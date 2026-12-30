@@ -352,3 +352,124 @@ it("excludes ambient directories and account names only from the display invento
     expect(displaySecrets({ CUSTOM: "explicit-literal" }).includes("explicit-literal")).toBe(true);
   } finally { vi.unstubAllEnvs(); }
 });
+
+it.each([
+  `https://hooks.slack.com/services/T${"1".repeat(8)}/B${"2".repeat(8)}/${"a".repeat(24)}`,
+  `123456789:${"z_-1A".repeat(7)}`,
+  `M${"a".repeat(23)}.b_b-bb.${"c_-".repeat(9)}`,
+  "Az95".repeat(10),
+])("scrubs distinctive bot, webhook and mixed credentials in thoughts and results: %#", (secret) => {
+  const previews = new ChildPreviews([]);
+  const text = `before ${secret} after `;
+  previews.append(text);
+  expect(previews.snapshot(false)).toBe("before [REDACTED] after ");
+  expect(previews.snapshot(true)).toBe("before [REDACTED] after ");
+  expect(previews.tool("Read", { path }, { content: text })?.resultPreview).toBe("before [REDACTED] after ");
+});
+
+it("keeps short opaque ids, hashes, readable identifiers and paths", () => {
+  const text = ["Az95".repeat(6), "Az9".repeat(13), "abcd0123".repeat(4), "listVisiblePageSectionsForProjectVersion2026",
+    "listFilesInProjectAndIncludeTheirOwner2026", "listFilesInVersion2AndIncludeTheirOwnerName",
+    `src/${"Az95".repeat(12)}/test.ts`, "src/VeryLongProjectFolderWithNumber1234567890/tests"].join(" ");
+  expect(scrubDisplayText(text, [], false)).toBe(text);
+});
+
+it("does not treat ordinary inherited environment words as display credentials", () => {
+  const ordinary = { EDITOR: "code", npm_lifecycle_event: "start", TERM_PROGRAM: "vscode", LANG: "en_US.UTF-8",
+    npm_package_name: "orbit", npm_package_version: "1.3.4", PROJECT_DESCRIPTION: "plot stars" };
+  const secret = "Az95".repeat(10);
+  try {
+    for (const [name, value] of Object.entries({ ...ordinary, MY_TOKEN: "restricted-data", OPAQUE: secret })) vi.stubEnv(name, value);
+    const display = displaySecrets({ ...process.env, CUSTOM: "explicit-literal" });
+    const text = Object.values(ordinary).join(" ");
+    expect(scrubDisplayText(text, display, false)).toBe(text);
+    expect(display).toEqual(expect.arrayContaining(["restricted-data", "explicit-literal", secret]));
+    expect(processOutputSecrets(undefined)).toEqual(expect.arrayContaining(Object.values(ordinary)));
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it.each([
+  `-H "Ocp-Apim-Subscription-Key: ${"cafe8910".repeat(4)}"`, "--header='X-Key: hidden value'",
+  "-H'X-Key: hidden value'", "-H=X-Key:hidden", "--header X-Key:hidden", "-H X-Key:'hidden value'",
+])("scrubs arbitrary header values but keeps the curl command: %s", header => {
+  const command = `curl ${header} https://example.test`;
+  const previews = turn();
+  const tool = new ToolPreview("execute");
+  previews.update(tool, { rawInput: { command } });
+  for (const detail of [previews.finish(tool), new ChildPreviews([]).tool("Bash", { command }, {})]) {
+    expect(detail?.argsSummary).toMatch(/^curl .*Key: ?\[REDACTED\].* https:\/\/example\.test$/u);
+    expect(detail?.argsSummary).not.toMatch(/hidden|value|cafe8910/u);
+  }
+});
+
+it("keeps Exec header arguments intact for masking and excludes structured header maps", () => {
+  const previews = new ChildPreviews([]);
+  const args = { executable: "curl", args: ["--header", "Orbit: hidden value", "https://example.test"] };
+  expect(previews.tool("Exec", args, {})?.argsSummary).toMatch(/^curl --header .?Orbit: \[REDACTED\].? https:\/\/example\.test$/u);
+  expect(previews.tool("WebFetch", { url: "https://example.test", headers: { Orbit: "hidden value" } }, {})?.argsSummary).toBe("https://example.test");
+});
+
+it.each(["glob", "include", "exclude"])("treats a sensitive %s selector as a target", key => {
+  const input = { pattern: "orbit", path: ".", [key]: "**/.env*" };
+  expect(new ChildPreviews([]).tool("Grep", input, { content: "hidden" })).toBeUndefined();
+});
+
+it.each(["Grep", "Bash"])("omits just sensitive search result lines from %s", name => {
+  const input = name === "Grep" ? { pattern: "orbit", path: "." } : { command: "grep -rn orbit ." };
+  const content = ["./.env:3:SALT=hidden", "docs/orbit.md:2:visible", "local/.aws/credentials:4:hidden", ".env.test-9-hidden",
+    "./cert.key:hidden", "project-12-beta/.env:3:hidden", "src/main.ts:7:read('.env')"].join("\n");
+  expect(new ChildPreviews([]).tool(name, input, { content })?.resultPreview).toBe("docs/orbit.md:2:visible\nsrc/main.ts:7:read('.env')");
+});
+
+it.each([[" ", "'"], [" ", '"'], [": ", '"']])("keeps latest text on rolling into an unmatched quote %s%s", (separator, quote) => {
+  const previews = new ChildPreviews([]);
+  previews.append("examining ".repeat(500) + "note" + separator);
+  previews.append(quote + "words ".repeat(2046) + " latest now");
+  for (const close of [false, true]) expect(previews.snapshot(close)).toContain("latest");
+});
+
+it.each(["RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])("keeps latest text after a split END for %s", kind => {
+  const previews = new ChildPreviews([]);
+  previews.append(`-----BEGIN ${kind}-----\n` + "private body\n".repeat(410) + "-----EN");
+  previews.append(`D ${kind}-----\n`.padEnd(12280, " ") + " latest ");
+  for (const close of [false, true]) {
+    const note = previews.snapshot(close);
+    expect(note).toContain("latest");
+    expect(note).not.toContain("private body");
+  }
+});
+
+it("does not expose the end of a long quoted credential when rolling at its opening quote", () => {
+  const previews = new ChildPreviews([]);
+  previews.append("examining ".repeat(500) + "password=");
+  previews.append(('"' + "private text ".repeat(440) + '"').padEnd(12280) + " latest ");
+  for (const close of [false, true]) {
+    const note = previews.snapshot(close);
+    expect(note).toContain("latest");
+    expect(note).not.toContain("private");
+  }
+});
+
+it("masks credential-shaped environment values even when embedded in other words", () => {
+  const value = `npm_${"a".repeat(32)}`;
+  try {
+    vi.stubEnv("OUTBOUND", value);
+    expect(displaySecrets()).toContain(value);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it("keeps partial distinctive bot credentials out of an interrupted thought", () => {
+  const previews = new ChildPreviews([]);
+  for (const prefix of [`123456789:${"z_-1A".repeat(3)}`, `O${"a".repeat(23)}.b_b-bb.ccc`]) {
+    previews.append(`checking ${prefix}`);
+    expect(previews.snapshot(true)).toBe("checking [REDACTED]");
+  }
+});
+
+it("scrubs file-prefixed hits even when the ACP search kind arrives later", () => {
+  const previews = turn();
+  const tool = new ToolPreview("tool");
+  previews.update(tool, { rawOutput: "./.env:8:hidden\ndocs/guide.md:6:visible" });
+  previews.update(tool, { kind: "search", rawInput: { query: "orbit" } });
+  expect(previews.finish(tool)).toEqual({ argsSummary: "orbit", resultPreview: "docs/guide.md:6:visible" });
+});

@@ -3199,10 +3199,25 @@ export class WebStore {
       throw new WebConsoleError("storage_corrupt", "A retained process-job projection disagrees with its message.", 500);
     }
     assertProcessJobCardTransition(priorPart.job, projection);
-    if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.subagentProgress
-      && (projection.subagentProgress === undefined || projection.subagentProgress.revision < priorPart.job.subagentProgress.revision)) {
-      projection = { ...projection, subagentProgress: priorPart.job.subagentProgress };
-      projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
+    if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.subagentProgress) {
+      const prior = priorPart.job.subagentProgress;
+      const incoming = projection.subagentProgress;
+      // A recovered ledger can trail a live thought window, even after a
+      // usage backfill bumps its revision. Keep the newer activity and fill
+      // only missing settlement facts for the same child.
+      const settledBase = isTerminalJobState(projection.state) && !incoming?.thoughts;
+      if (!incoming || incoming.revision < prior.revision || (settledBase && incoming.revision === prior.revision
+        && (incoming.toolCalls < prior.toolCalls || isTerminalJobState(priorPart.job.state) && prior.thoughts))) {
+        const facts = isTerminalJobState(projection.state) && incoming?.profile === prior.profile
+          && incoming.runner === prior.runner && (!incoming.roleTurn || isDeepStrictEqual(prior.roleTurn, incoming.roleTurn))
+          ? incoming : undefined;
+        projection = { ...projection, subagentProgress: { ...prior,
+          ...(prior.usage === undefined && facts?.usage ? { usage: facts.usage } : {}),
+          ...(prior.costUsd === undefined && prior.knownCostUsd === undefined && facts?.costUsd !== undefined
+            ? { costUsd: facts.costUsd, ...(facts.knownCostUsd === undefined ? {} : { knownCostUsd: facts.knownCostUsd }) } : {}),
+        } };
+        projectionSha256 = createHash("sha256").update(JSON.stringify(projection)).digest("hex");
+      }
     }
     if (priorPart.job.kind === "internal" && projection.kind === "internal" && priorPart.job.subagentProgress?.roleTurn && projection.subagentProgress) {
       const turn = priorPart.job.subagentProgress.roleTurn;
@@ -3675,7 +3690,8 @@ export class WebStore {
     }>;
     return rows.map((row) => {
       const job = JSON.parse(row.job_json) as unknown;
-      if (row.marker_json) restoreJobMarkers({ type: "process-job", job }, JSON.parse(row.marker_json), row.next_marker_json ? JSON.parse(row.next_marker_json) : undefined);
+      restoreJobMarkers({ type: "process-job", job }, row.marker_json ? JSON.parse(row.marker_json) : undefined,
+        row.next_marker_json ? JSON.parse(row.next_marker_json) : undefined);
       return { jobId: row.job_id, threadId: row.thread_id, deliveryKey: row.delivery_key,
         updatedAt: row.updated_at, job: parseProcessJobProjection(job, { subagentActivity: true }) };
     });
@@ -11412,6 +11428,12 @@ function restoreJobMarkers(part: unknown, marker: unknown, afterRole?: unknown):
   const job = part.job as Partial<ProcessJobProjection> | undefined;
   if (job?.kind !== "internal" || !job.subagentProgress || typeof job.subagentProgress !== "object") return;
   const progress = job.subagentProgress;
+  // SQLite stores the browser's unknown-cost flag. Strict job validation
+  // accepts the original null, not the extra wire key.
+  if ("costUnknown" in progress && progress.costUnknown === true) {
+    delete progress.costUnknown;
+    Object.assign(progress, { costUsd: null });
+  }
   if (marker && typeof marker === "object" && "type" in marker && marker.type === "conversation-marker"
     && "kind" in marker && marker.kind === "subagent-role-turn" && "jobId" in marker && marker.jobId === job.jobId
     && "roleTurn" in marker && isSubagentRoleTurn(marker.roleTurn) && marker.roleTurn.source === (progress.runner ?? "native")) {

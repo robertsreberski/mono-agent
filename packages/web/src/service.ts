@@ -3165,10 +3165,10 @@ export class WebService {
         ...(input.parts === undefined ? {} : { replyParts: input.parts }),
       });
       if (!completed.duplicate || !activityChanged) this.emitProcessJobCardChange(input.threadId, messageId, completed.duplicate);
-      if (input.wakePrompt === undefined) {
-        if (activityChanged) this.requestJobActivity(input, messageId);
-        return completed;
-      }
+      // Admission can wait behind a parent turn or fail altogether. A retry
+      // at this same revision won't trigger another activity change.
+      if (activityChanged) this.requestJobActivity(input, messageId);
+      if (input.wakePrompt === undefined) return completed;
       if (this.connections.get(input.sourceId) === undefined) await this.refreshAgents();
       if (this.stopped) {
         throw new WebConsoleError("web_service_stopping", "The web service is stopping.", 409);
@@ -3176,7 +3176,6 @@ export class WebService {
       const delivery = await this.deliverProcessJobWake(
         input as DeliverWebProcessJobNotificationInput & { readonly wakePrompt: string },
       );
-      if (delivery.delivered && activityChanged) this.requestJobActivity(input, messageId);
       return { ...completed, delivery };
     }
     const reservation = this.store.reserveNotification(input);
@@ -3211,7 +3210,8 @@ export class WebService {
 
   // Lifecycle delivery never waits for optional, owner-only activity. At
   // most one read and one pending refresh per card, never a polling loop.
-  private readonly activityReads = new Map<string, { pending?: () => void } | { sourceId: string; retry: () => Promise<void> }>();
+  private readonly activityReads = new Map<string, { pending?: () => void }>();
+  private readonly activityRetries = new Map<string, { sourceId: string; retry: () => Promise<void> }>();
 
   private async readOnce(key: string, read: () => Promise<void>): Promise<void> {
     const state: { pending?: () => void } = {};
@@ -3232,10 +3232,11 @@ export class WebService {
   private async fetchJobActivity(sourceId: string, threadId: string, jobId: string, messageId: string, revision: number, retry: boolean): Promise<void> {
     const key = `${sourceId}\0${jobId}`;
     const reading = this.activityReads.get(key);
-    if (reading && !("retry" in reading)) {
+    if (reading) {
       reading.pending = () => void this.fetchJobActivity(sourceId, threadId, jobId, messageId, revision, retry);
       return;
     }
+    this.activityRetries.delete(key);
     await this.readOnce(key, async () => {
       const projection = await this.threadJob(threadId, jobId, true);
       if (this.stopped || projection.kind !== "internal" || !projection.subagentProgress?.thoughts) return;
@@ -3253,8 +3254,8 @@ export class WebService {
     }).catch(() => {
       // A settled card is no longer in the active sweep. Keep only its
       // address for one retry inside the existing fleet-wide read budget.
-      if (retry && !this.stopped && !this.activityReads.has(key) && this.activityReads.size < PROCESS_JOB_RECONCILE_LIMIT) {
-        this.activityReads.set(key, { sourceId, retry: () => this.fetchJobActivity(sourceId, threadId, jobId, messageId, revision, false) });
+      if (retry && !this.stopped && !this.activityReads.has(key) && this.activityRetries.size < PROCESS_JOB_RECONCILE_LIMIT) {
+        this.activityRetries.set(key, { sourceId, retry: () => this.fetchJobActivity(sourceId, threadId, jobId, messageId, revision, false) });
       }
     });
   }
@@ -4959,6 +4960,9 @@ export class WebService {
     next: ReadonlyMap<string, AgentConnection>,
     signal: AbortSignal,
   ): Promise<void> {
+    for (const [key, { sourceId }] of this.activityRetries) {
+      if (!next.has(sourceId)) this.activityRetries.delete(key);
+    }
     if (this.sweepingJobCards) return;
     const now = this.currentDate().getTime();
     // Sorted, so the rotation below is over a stable order rather than over
@@ -5007,10 +5011,13 @@ export class WebService {
       reached = sourceId;
       this.jobCardSweepAt.set(sourceId, now);
       let take = Math.min(share, PROCESS_JOB_RECONCILE_LIMIT - work.length);
-      for (const read of this.activityReads.values()) {
+      for (const [key, read] of this.activityRetries) {
         if (!take) break;
-        if ("retry" in read && read.sourceId === sourceId) {
-          work.push(read.retry);
+        if (read.sourceId === sourceId) {
+          work.push(async () => {
+            // A newer notice can supersede this retry while other probes run.
+            if (this.activityRetries.get(key) === read) await read.retry();
+          });
           take--;
         }
       }
