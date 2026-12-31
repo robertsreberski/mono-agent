@@ -1,0 +1,18 @@
+<figure class="chart" style="--h:170px">
+  <figcaption>p95, ms</figcaption>
+  <ol class="y"><li>600</li><li>300</li><li>0</li></ol>
+  <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"
+       aria-label="Latency stays near 215 ms from 0.38 to 0.43, then jumps to 462 ms in 0.44, above the 300 ms budget">
+    <line class="dash dim" x1="0" y1="50" x2="100" y2="50"/>
+    <polyline id="line"/><path id="dots" class="dots"/>
+  </svg>
+  <span class="pin start dim" style="--x:0;--y:50">Budget 300 ms</span>
+  <span class="pin end" style="--x:100;--y:23">462 ms</span>
+  <ol class="x"><li>0.38</li><li>0.39</li><li>0.40</li><li>0.41</li><li>0.42</li><li>0.43</li><li>0.44</li></ol>
+</figure>
+<script>
+  const ms = [204, 209, 215, 212, 220, 228, 462], max = 600;
+  const pts = ms.map((v, i) => [i / (ms.length - 1) * 100, 100 - v / max * 100]);
+  document.getElementById("line").setAttribute("points", pts.map(p => p.join(",")).join(" "));
+  document.getElementById("dots").setAttribute("d", pts.map(p => `M${p.join(",")}h0`).join(" "));
+</script>

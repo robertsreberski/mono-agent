@@ -1,0 +1,346 @@
+/// <reference types="@vitest/browser/providers/playwright" />
+
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Frame, Page, Route } from "playwright";
+import type { BrowserCommand } from "vitest/node";
+import { isWholeDocument, replyVisualHeaders, replyVisualPreamble } from "../../src/reply-visual-kit.ts";
+import type { WebTheme } from "../../src/appearance-contract.ts";
+
+/**
+ * HTML visuals in the console's browser suite. The test page is the Vite
+ * server, so `/visual` requests from its frames are answered here with exactly
+ * what the console server sends: the same headers and the same preamble in
+ * front of the file (`server.ts` builds them from the same module; its own
+ * test checks the two routes byte for byte).
+ */
+export interface ReplyVisualRoutes {
+  /** Page bytes by part id (signed route) or upload id (durable route). */
+  readonly pages: Readonly<Record<string, string>>;
+  readonly theme?: WebTheme;
+  /** Ids whose page is never served: the route answers 404. */
+  readonly unreachable?: readonly string[];
+  /** Tokens the route treats as expired (401, `reply_access_expired`). */
+  readonly expiredTokens?: readonly string[];
+}
+
+const requests: string[] = [];
+let installed: { readonly matcher: (url: URL) => boolean; readonly handler: (route: Route) => Promise<void> } | undefined;
+
+const ROUTE = /\/(?:reply-attachments|uploads)\/([^/]+)\/visual$/u;
+
+/** Answer every `/visual` request from the test page's frames, as the console server would. */
+export const routeReplyVisuals: BrowserCommand<[ReplyVisualRoutes]> = async (context, routes) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  requests.length = 0;
+  if (installed !== undefined) await context.page.unroute(installed.matcher, installed.handler);
+  const matcher = (url: URL) => ROUTE.test(url.pathname);
+  const handler = async (route: Route) => {
+    const url = new URL(route.request().url());
+    requests.push(`${url.pathname}${url.search}`);
+    const id = decodeURIComponent(ROUTE.exec(url.pathname)![1]!);
+    const page = routes.pages[id];
+    if (routes.expiredTokens?.includes(url.searchParams.get("token") ?? "")) {
+      await route.fulfill({ status: 401, json: { error: { code: "reply_access_expired", message: "The reply part access has expired." } } });
+      return;
+    }
+    if (page === undefined || routes.unreachable?.includes(id)) {
+      await route.fulfill({ status: 404, json: { error: { code: "reply_part_not_found", message: "The reply part is unavailable." } } });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: { ...replyVisualHeaders([]) },
+      body: replyVisualPreamble(routes.theme ?? "evergreen", isWholeDocument(page.slice(0, 1024))) + page,
+    });
+  };
+  installed = { matcher, handler };
+  await context.page.route(matcher, handler);
+};
+
+/** Every `/visual` request the frames made since the routes were set. */
+export const replyVisualRequests: BrowserCommand<[]> = async () => [...requests];
+
+export interface VisualFrameReport {
+  readonly url: string;
+  /** Sideways overflow of the page, in px. */
+  readonly overflowX: number;
+  readonly width: number;
+  readonly height: number;
+  readonly kit: boolean;
+  readonly bodyDisplay: string;
+  readonly standards: boolean;
+  readonly lang: string;
+  readonly theme: string | undefined;
+  readonly scheme: string;
+  readonly textColor: string;
+  readonly origin: string;
+  readonly evalWorks: boolean;
+  readonly diagramImages: number;
+  /** Rows the first kit grid of stats takes, and the width of the first chart. */
+  readonly statRows: number;
+  readonly chartWidth: number | undefined;
+  /** Nested frames: whether they got the preamble, and their box against their content. */
+  readonly nested: readonly { readonly preamble: boolean; readonly frameHeight: number; readonly contentHeight: number; readonly textColor: string }[];
+  /** Whether a request to the network was refused. */
+  readonly networkBlocked: boolean;
+}
+
+async function report(frame: Frame): Promise<VisualFrameReport> {
+  const own = await frame.evaluate(`(async () => {
+    const root = document.documentElement;
+    let evalWorks = false;
+    try { evalWorks = eval("1 + 1") === 2; } catch {}
+    let networkBlocked = false;
+    try { await fetch("/api/v1/bootstrap"); } catch { networkBlocked = true; }
+    return {
+      url: location.href,
+      overflowX: Math.max(0, root.scrollWidth - root.clientWidth),
+      width: root.clientWidth,
+      height: Math.ceil(root.getBoundingClientRect().height),
+      kit: document.querySelector("style[data-mono-visual-kit]") !== null,
+      bodyDisplay: getComputedStyle(document.body).display,
+      standards: document.compatMode === "CSS1Compat",
+      lang: root.lang,
+      theme: root.dataset.theme,
+      scheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+      textColor: getComputedStyle(root).color,
+      origin: String(self.origin),
+      evalWorks,
+      diagramImages: document.querySelectorAll('img[src^="data:image/svg+xml"]').length,
+      statRows: new Set([...document.querySelectorAll(".grid > .stat")].map((stat) => Math.round(stat.getBoundingClientRect().top))).size,
+      chartWidth: document.querySelector(".chart")?.getBoundingClientRect().width,
+      networkBlocked,
+    };
+  })()`) as Omit<VisualFrameReport, "nested">;
+  const nested = [];
+  // Measured inside the visual, in its own CSS pixels: the test page may be scaled.
+  const heights = await frame.evaluate(`[...document.querySelectorAll("iframe")].map((element) => Math.round(element.getBoundingClientRect().height))`) as number[];
+  for (const [index, child] of frame.childFrames().entries()) {
+    const frameHeight = heights[index] ?? 0;
+    const inner = await child.evaluate(`({
+      preamble: document.querySelector("style[data-mono-visual]") !== null,
+      contentHeight: Math.ceil(document.documentElement.getBoundingClientRect().height),
+      textColor: getComputedStyle(document.documentElement).color,
+    })`) as { preamble: boolean; contentHeight: number; textColor: string };
+    nested.push({ ...inner, frameHeight });
+  }
+  return { ...own, nested };
+}
+
+/** What each visual frame on the test page looks like from the inside. */
+export const inspectReplyVisuals: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  return await Promise.all(frames.map(report));
+};
+
+/** Tab into the first visual frame that has controls and report its focused element and frame box. */
+export const focusInsideReplyVisual: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frame = context.page.frames().find((candidate) => ROUTE.test(new URL(candidate.url(), "http://x").pathname)
+    && candidate.childFrames().length === 0);
+  if (frame === undefined) throw new Error("No visual frame");
+  return await frame.evaluate(`(() => {
+    const control = document.querySelector("input, button, select");
+    control.focus();
+    const box = control.getBoundingClientRect();
+    const root = document.documentElement;
+    return { tag: control.tagName, left: box.left, right: root.clientWidth - box.right, top: box.top, padding: getComputedStyle(root).paddingLeft };
+  })()`);
+};
+
+export interface VisualEndReport {
+  readonly url: string;
+  /** The frame's own height, as the page sees it. */
+  readonly viewport: number;
+  readonly scrollHeight: number;
+  /** Content past the frame can be scrolled to by the reader. */
+  readonly scrollable: boolean;
+  /** `#end`, the page's last element, is on screen after scrolling to the bottom. */
+  readonly endReachable: boolean;
+  readonly nested: readonly Omit<VisualEndReport, "nested" | "url">[];
+}
+
+const END = `(() => {
+  const root = document.documentElement;
+  const overflow = root.scrollHeight > root.clientHeight + 1;
+  const style = getComputedStyle(root).overflowY;
+  root.scrollTop = root.scrollHeight;
+  const end = document.getElementById("end");
+  const box = end === null ? undefined : end.getBoundingClientRect();
+  return {
+    viewport: innerHeight,
+    scrollHeight: root.scrollHeight,
+    scrollable: !overflow || style === "auto" || style === "scroll",
+    endReachable: box !== undefined && box.bottom <= innerHeight + 1 && box.bottom > 0,
+  };
+})()`;
+
+/** Scroll each visual (and each page nested in it) to its end and say whether its last element shows. */
+export const reachEndOfReplyVisuals: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  return await Promise.all(frames.map(async (frame) => {
+    const own = await frame.evaluate(END) as Omit<VisualEndReport, "nested" | "url">;
+    const nested = await Promise.all(frame.childFrames().map(async (child) => await child.evaluate(END) as Omit<VisualEndReport, "nested" | "url">));
+    return { url: frame.url(), ...own, nested };
+  }));
+};
+
+/** Focus the first button inside the most recently opened visual and press Escape there. */
+export const pressEscapeInReplyVisual: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  const frame = frames.at(-1);
+  if (frame === undefined) throw new Error("No visual frame");
+  await frame.locator("button").first().focus();
+  await context.page.keyboard.press("Escape");
+};
+
+export interface VisualServerCheck {
+  /** The headers the real `/visual` route answered with. */
+  readonly status: number | undefined;
+  readonly csp: string | undefined;
+  readonly connectionAllowlist: string | undefined;
+  readonly ready: boolean;
+  /** A fetch from inside the page was refused. */
+  readonly fetchBlocked: boolean;
+  readonly controlled: boolean;
+  /** Opened again with the service worker answering the shell. */
+  readonly readyControlled: boolean;
+  readonly violations: readonly string[];
+}
+
+/**
+ * A stored HTML attachment through the real built console: its server, its
+ * shell and service worker, and the real `/visual` route. Only the thread data
+ * is synthetic; the page's bytes are the console's own durable copy on disk.
+ */
+export const checkVisualServer: BrowserCommand<[bootstrap: object, detail: object, uploadId: string, html: string]> = async (context, bootstrap, detail, uploadId, html) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const { startWebServer } = await import(/* @vite-ignore */ new URL("../../dist/server.js", import.meta.url).href);
+  const { prepareWebStatePaths } = await import(/* @vite-ignore */ new URL("../../dist/state-paths.js", import.meta.url).href);
+  const { DatabaseSync } = await import("node:sqlite");
+  const cache = new URL("../node_modules/.cache/", import.meta.url);
+  await mkdir(cache, { recursive: true });
+  const root = await mkdtemp(new URL("reply-visual-", cache).pathname);
+  const thread = (detail as { thread: { id: string; title: string } }).thread;
+  let server: { port: number; stop(): Promise<void> } | undefined;
+  const browser = await context.page.context().browser()!.newContext({ serviceWorkers: "allow", viewport: { width: 1280, height: 900 } });
+  try {
+    const stateDir = join(root, "state");
+    server = await startWebServer({
+      port: 0, host: "127.0.0.1", stateDir, staticDir: new URL("../dist/", import.meta.url).pathname,
+      discoveryIntervalMs: 0, purgeIntervalMs: 0, discoverImpl: async () => [],
+    }) as { port: number; stop(): Promise<void> };
+    // The console's durable copy of a reply visual, as the service keeps one.
+    const paths = await prepareWebStatePaths({ stateDir }) as { database: string; uploads: string };
+    const storageName = "reply-visual-fixture.bin";
+    await mkdir(paths.uploads, { recursive: true });
+    await writeFile(join(paths.uploads, storageName), html, { mode: 0o600 });
+    const database = new DatabaseSync(paths.database);
+    const now = new Date().toISOString();
+    database.prepare(`INSERT INTO attachments (id, thread_id, message_id, name, content_type, size_bytes, kind, status, uploaded, origin, storage_name, created_at, updated_at)
+      VALUES (?, NULL, NULL, 'latency.html', 'text/html', ?, 'document', 'committed', 1, 'reply', ?, ?, ?)`)
+      .run(uploadId, Buffer.byteLength(html), storageName, now, now);
+    database.close();
+
+    const tab = await browser.newPage();
+    tab.setDefaultTimeout(30_000);
+    const violations: string[] = [];
+    await tab.exposeFunction("recordViolation", (entry: string) => violations.push(entry));
+    await tab.addInitScript(`
+      if (window === window.top) localStorage.setItem("mono-agent.web.selected-agent", "alpha");
+      document.addEventListener("securitypolicyviolation", event => {
+        void window.recordViolation(event.effectiveDirective + " " + event.blockedURI);
+      });
+    `);
+    const probes: string[] = [];
+    tab.on("request", (request) => { probes.push(new URL(request.url()).pathname); });
+    await serveThread(tab, bootstrap, detail, probes);
+    let visual: { status: number; headers: Record<string, string> } | undefined;
+    tab.on("response", (response) => {
+      if (/\/uploads\/[^/]+\/visual$/u.test(new URL(response.url()).pathname)) {
+        visual = { status: response.status(), headers: response.headers() };
+      }
+    });
+    const open = async (): Promise<boolean> => {
+      await tab.getByRole("button", { name: `Open ${thread.title}`, exact: true }).click();
+      await tab.locator("iframe.reply-visual:not(.is-waiting)").waitFor();
+      return true;
+    };
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    const ready = await open();
+    const frame = tab.frames().find((candidate) => /\/visual$/u.test(new URL(candidate.url()).pathname));
+    // A uniquely named no-cors probe: blocked means it never reached the route.
+    const probe = `/api/v1/visual-network-probe-${Date.now()}`;
+    if (frame !== undefined) {
+      await frame.evaluate(`fetch(${JSON.stringify(probe)}, { mode: "no-cors" }).then(() => undefined, () => undefined)`);
+      await tab.waitForTimeout(300);
+    }
+    const fetchBlocked = frame !== undefined && !probes.includes(probe);
+    await tab.evaluate("navigator.serviceWorker.ready.then(() => undefined)");
+    await tab.reload();
+    const controlled = await tab.evaluate("navigator.serviceWorker.controller !== null") === true;
+    const readyControlled = await open();
+    return {
+      status: visual?.status,
+      csp: visual?.headers["content-security-policy"],
+      connectionAllowlist: visual?.headers["connection-allowlist"],
+      ready, fetchBlocked, controlled, readyControlled,
+      violations: violations.filter((entry) => !entry.startsWith("script-src eval")),
+    };
+  } finally {
+    await browser.close();
+    await server?.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+};
+
+/** The synthetic thread data; the console's own files and `/visual` go to the real server. */
+async function serveThread(page: Page, bootstrap: object, detail: object, seen: string[]): Promise<void> {
+  const thread = (detail as { thread: { id: string } }).thread;
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    seen.push(path);
+    if (path.startsWith("/api/v1/uploads/")) {
+      await route.fallback();
+      return;
+    }
+    const body = path === "/api/v1/bootstrap" ? bootstrap
+      : path === `/api/v1/threads/${thread.id}` ? detail
+      : path === "/api/v1/threads" ? { threads: [thread] }
+      : path === "/api/v1/threads/active" ? { threads: [], total: 0, truncated: false, runningCounts: {} }
+      : path.endsWith("/skills") ? { status: "unsupported", items: [] }
+      : path === "/api/v1/host/update" ? { update: { state: "unsupported", reason: "not_managed" }, checking: false }
+      : path.endsWith("/projects") || path.endsWith("/tags") ? []
+      : path.endsWith("/events") ? null : {};
+    await route.fulfill(body === null
+      ? { contentType: "text/event-stream", body: ": synthetic idle\n\n" }
+      : { json: body });
+  });
+}
+
+export interface VisualTree {
+  readonly hosts: number;
+  readonly text: string;
+  readonly height: number;
+  readonly children: readonly VisualTree[];
+}
+
+async function tree(frame: Frame): Promise<VisualTree> {
+  const own = await frame.evaluate(`({
+    hosts: document.querySelectorAll("script[data-mono-visual]").length,
+    text: document.body ? document.body.innerText.trim() : "",
+    height: Math.round(innerHeight),
+  })`) as Omit<VisualTree, "children">;
+  return { ...own, children: await Promise.all(frame.childFrames().map(tree)) };
+}
+
+/** Each visual frame and the pages nested in it: host scripts, text and height. */
+export const replyVisualTrees: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  return await Promise.all(frames.map(tree));
+};

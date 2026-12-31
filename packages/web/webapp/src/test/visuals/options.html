@@ -1,0 +1,28 @@
+<style>
+  th:first-child { width: 36%; }
+  td .bar { margin-top: 6px; }
+  td small { display: block; }
+</style>
+<table style="--max:8">
+  <thead><tr><th>Option</th><th>Build</th><th>Shows why</th><th>On a phone</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>A · Static figure<small>One number</small></td>
+      <td>1 day<i class="bar dim" style="--v:1"></i></td>
+      <td><span class="tag bad">No</span></td>
+      <td><span class="tag good">Yes</span></td>
+    </tr>
+    <tr>
+      <td><b>B · Slider</b> <span class="tag">Pick</span><small>Drag the rate</small></td>
+      <td><b>3 days</b><i class="bar" style="--v:3"></i></td>
+      <td><span class="tag good">Yes</span></td>
+      <td><span class="tag good">Yes</span></td>
+    </tr>
+    <tr>
+      <td>C · Full chart<small>Rate, time, deposits</small></td>
+      <td>8 days<i class="bar dim" style="--v:8"></i></td>
+      <td><span class="tag good">Yes</span></td>
+      <td><span class="tag warn">Scrolls</span></td>
+    </tr>
+  </tbody>
+</table>

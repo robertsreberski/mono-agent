@@ -5,6 +5,7 @@ import { copyTextWithFallback } from "../clipboard";
 import { useDataMode } from "../data-mode";
 import { diagramErrorLine, diagramLoadFailed, diagramRendererCached, diagramTheme, renderDiagram } from "../diagram-renderer";
 import { Icon } from "./Icon";
+import { figureSize, rememberFigureSize } from "../figure-sizes";
 import { EnsureMessageGallery, useGalleryImage } from "./ImageGallery";
 import { ReplyFigure } from "./ReplyFigure";
 import { startReplyAttachmentDownload } from "./ReplyParts";
@@ -40,6 +41,13 @@ export function diagramTitle(code: string): string {
 
 const fileName = (title: string) =>
   (title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/gu, "").toLowerCase() || "diagram").slice(0, 80);
+
+/** A short key for a diagram's source (FNV-1a), to remember its drawn size by. */
+const sourceKey = (code: string): string => {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < code.length; index += 1) hash = Math.imul(hash ^ code.charCodeAt(index), 0x01000193);
+  return `diagram:${(hash >>> 0).toString(16)}:${code.length}`;
+};
 
 /** Nothing is drawn while the message is still being written. */
 function useMessageRunning(): boolean {
@@ -146,7 +154,9 @@ function Diagram({ code, source }: { readonly code: string; readonly source: Rea
     if (!ready) return undefined;
     let current = true;
     renderDiagram(code, diagramTheme(), fitWidth).then((drawn) => {
-      if (current) setDrawing({ status: "drawn", ...drawn });
+      if (!current) return;
+      rememberFigureSize(sourceKey(code), { width: drawn.width, height: drawn.height });
+      setDrawing({ status: "drawn", ...drawn });
     }, (error: unknown) => {
       if (current) setDrawing(diagramLoadFailed(error) ? { status: "unloaded" } : { status: "failed", reason: diagramErrorLine(error) });
     });
@@ -194,7 +204,18 @@ function Diagram({ code, source }: { readonly code: string; readonly source: Rea
       </div>
     );
   } else if (!drawn) {
-    content = source;
+    // Drawn before: hold the drawing's own box, caption included, so nothing
+    // below it moves when it arrives.
+    const known = wanted && !gantt ? figureSize(sourceKey(code)) : undefined;
+    content = known === undefined ? source : (
+      <div className="reply-figure" aria-busy="true" aria-label={title}>
+        <div
+          className="reply-diagram-reserve"
+          style={{ width: `min(100%, ${known.width}px, ${(DIAGRAM_MAX_HEIGHT * known.width) / known.height}px)`, aspectRatio: `${known.width} / ${known.height}` }}
+        />
+        <div className="reply-caption" />
+      </div>
+    );
   } else {
     const width = `min(100%, ${drawn.width}px, ${(DIAGRAM_MAX_HEIGHT * drawn.width) / drawn.height}px)`;
     content = (

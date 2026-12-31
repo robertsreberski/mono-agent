@@ -350,8 +350,9 @@ jobs:
     # mono-agent for Chrome end to end: the built extension loaded unpacked into
     # headless Chromium, the built console and its relay, and the unchanged
     # agent-browser CLI driving tabs through them. Also PR A's side-panel
-    # embedding regression and the diagram renderer's precache and offline
-    # check, which need the same built server.
+    # embedding regression, the diagram renderer's precache and offline
+    # check, and an HTML visual through its real /visual route, which need the
+    # same built server.
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -388,7 +389,7 @@ jobs:
           VITE_CHROME_EXTENSION_E2E: "1"
           VITE_EXTENSION_EMBED_SERVER: "1"
           VITE_DIAGRAM_SERVER: "1"
-        run: pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx src/components/ReplyDiagram.browser.test.tsx
+        run: pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx src/components/ReplyDiagram.browser.test.tsx src/components/ReplyVisual.browser.test.tsx
 
   release-dry-run:
     name: Release dry run

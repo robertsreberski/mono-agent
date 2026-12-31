@@ -1,6 +1,7 @@
 import { verifyBrowserJson } from "./browser-admission.js";
 import { registerAgentSettingsRoutes } from "./agent-settings-routes.js";
 import { parseConsoleTimeActivity, parseConsoleTimeDeviceRequest } from "./console-time.js";
+import { isVisualMediaType, isWholeDocument, replyVisualHeaders, replyVisualPreamble, VISUAL_SNIFF_BYTES } from "./reply-visual-kit.js";
 import { applyConsoleAppearancePatch, parseConsoleAppearance, resolveWebConsoleName, resolveWebMonogram, resolveWebTheme, selectStartupAppearance, type WebConsoleStartupMode } from "./console-appearance.js";
 import { consoleIconVersion, createConsoleIcons, ICON_TYPES, type ConsoleIcon } from "./console-icons.js";
 import { registerCredentialRoutes } from "./credential-routes.js";
@@ -1539,6 +1540,40 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     },
   );
 
+  // The same file as a live page, for the console's sandboxed frame. The
+  // capability is the one minted for `/content`; only the suffix differs.
+  app.get(
+    "/api/v1/threads/:threadId/messages/:messageId/reply-attachments/:partId/visual",
+    (req, res, next) => {
+      const access = replyAccessQuery(req);
+      const controller = new AbortController();
+      res.once("close", () => {
+        if (!res.writableEnded) controller.abort(new Error("Reply visual client disconnected."));
+      });
+      void trackOperation(service.replyAttachment(
+        pathParam(req.params.threadId),
+        pathParam(req.params.messageId),
+        pathParam(req.params.partId),
+        access.expires,
+        access.token,
+        controller.signal,
+      ).then(async ({ part, response }) => {
+        if (!isVisualMediaType(part.mediaType)) {
+          await response.body?.cancel().catch(() => undefined);
+          throw notAVisual();
+        }
+        if (response.body === null) throw new WebConsoleError("reply_attachment_unavailable", "Attachment stream is unavailable.", 502);
+        await sendReplyVisual(res, Readable.fromWeb(response.body as never), consoleIdentity().theme, extensionOrigins);
+      }), activeOperations).catch((error: unknown) => {
+        if (res.headersSent) {
+          res.destroy(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+        next(error);
+      });
+    },
+  );
+
   app.post("/api/v1/threads/:threadId/messages/:messageId/mcp-apps/:partId/access", (req, res, next) => {
     try {
       exactRequestOrigin(req);
@@ -1955,6 +1990,19 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     void trackOperation(handleDownloadContent(pathParam(req.params.id), res, service), activeOperations).catch(next);
   });
 
+  app.get("/api/v1/uploads/:id/visual", (req, res, next) => {
+    void trackOperation(
+      handleVisualContent(pathParam(req.params.id), res, service, consoleIdentity().theme, extensionOrigins),
+      activeOperations,
+    ).catch((error: unknown) => {
+      if (res.headersSent) {
+        res.destroy(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+      next(error);
+    });
+  });
+
   /**
    * The console's live channel. {@link createWebEventDispatch} decides what each
    * connection is served; this owns the socket, the capacity cap and the
@@ -2284,6 +2332,81 @@ async function handleDownloadContent(id: string, res: Response, service: WebServ
   if (res.req.method === "HEAD") { await handle.close(); res.end(); return; }
   const stream = handle.createReadStream({ autoClose: false });
   await pipeline(stream, res).finally(async () => handle.close());
+}
+
+const notAVisual = (): WebConsoleError =>
+  new WebConsoleError("reply_visual_unsupported", "This file is not an HTML visual.", 415);
+
+/**
+ * The console's durable copy of an HTML visual, as a page. Only this route
+ * serves it as one; `/content` keeps serving the same bytes as a download.
+ */
+async function handleVisualContent(
+  id: string,
+  res: Response,
+  service: WebService,
+  theme: WebTheme,
+  extensionOrigins: readonly string[],
+): Promise<void> {
+  const attachment = service.storedAttachment(id);
+  if (!attachment.uploaded) throw new WebConsoleError("attachment_not_ready", "Attachment upload is incomplete.", 409);
+  if (!isVisualMediaType(attachment.contentType)) throw notAVisual();
+  let handle;
+  try {
+    handle = await open(service.store.attachmentPath(attachment), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch {
+    throw new WebConsoleError("attachment_integrity", "Attachment content is unavailable.", 409);
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.nlink !== 1 || info.size !== attachment.sizeBytes) {
+      throw new WebConsoleError("attachment_integrity", "Attachment content is unavailable.", 409);
+    }
+    await sendReplyVisual(res, handle.createReadStream({ autoClose: false }), theme, extensionOrigins);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Sends a visual: the headers every visual carries, the preamble
+ * picked from the file's first bytes, then the file itself, unparsed.
+ */
+async function sendReplyVisual(
+  res: Response,
+  source: AsyncIterable<Uint8Array>,
+  theme: WebTheme,
+  extensionOrigins: readonly string[],
+): Promise<void> {
+  const iterator = source[Symbol.asyncIterator]();
+  const head: Buffer[] = [];
+  let size = 0;
+  let ended = false;
+  while (size < VISUAL_SNIFF_BYTES) {
+    const next = await iterator.next();
+    if (next.done === true) {
+      ended = true;
+      break;
+    }
+    const chunk = Buffer.from(next.value);
+    head.push(chunk);
+    size += chunk.byteLength;
+  }
+  const start = Buffer.concat(head);
+  const preamble = replyVisualPreamble(theme, isWholeDocument(start.subarray(0, VISUAL_SNIFF_BYTES).toString("utf8")));
+  res.status(200);
+  for (const [name, value] of Object.entries(replyVisualHeaders(extensionOrigins))) res.setHeader(name, value);
+  async function* body(): AsyncGenerator<Buffer> {
+    yield Buffer.from(preamble, "utf8");
+    yield start;
+    if (ended) return;
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done === true) return;
+      yield Buffer.from(next.value);
+    }
+  }
+  await pipeline(Readable.from(body()), res);
 }
 
 function replyAccessQuery(req: Request): { readonly expires: string; readonly token: string } {

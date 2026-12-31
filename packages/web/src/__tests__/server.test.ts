@@ -2035,6 +2035,93 @@ describe("web HTTP server", () => {
     expect(bridgeBodies).toHaveLength(3);
   });
 
+  it("serves an HTML reply as a sandboxed page on both visual routes, and only there", async () => {
+    const page = Buffer.from("<div class=\"grid\"><div class=\"stat\"><b>462 ms</b></div></div>");
+    const csv = Buffer.from("release,p95\n0.44,462\n");
+    const digest = (bytes: Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    const part = (id: string, name: string, mediaType: string, bytes: Buffer) => ({
+      type: "attachment",
+      id,
+      reference: { scheme: "mono-agent-artifact", id: `artifact-${id}` },
+      name,
+      mediaType,
+      sizeBytes: bytes.byteLength,
+      integrityId: digest(bytes),
+      expiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+    });
+    const { baseUrl } = await start({
+      fetchImpl: operatorFetch({
+        supportsReplyAttachments: true,
+        turns: () => `${JSON.stringify({
+          kind: "finish",
+          finalText: "Here it is",
+          parts: [part("chart-part", "latency.html", "text/html", page), part("csv-part", "latency.csv", "text/csv", csv)],
+        })}\n`,
+        onReplyArtifact(url) {
+          const bytes = url.includes("artifact-csv-part") ? csv : page;
+          return new Response(new Uint8Array(bytes), {
+            headers: { "content-length": String(bytes.byteLength), "x-mono-agent-integrity-id": digest(bytes) },
+          });
+        },
+      }),
+    });
+    const threadId = await createThread(baseUrl, "agent-one");
+    await fetch(`${baseUrl}/api/v1/threads/${threadId}/turns`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "chart it" }),
+    });
+    type Part = { id: string; contentUrl?: string; storedUrl?: string };
+    let parts: Part[] = [];
+    await waitFor(async () => {
+      const detail = await json(await fetch(`${baseUrl}/api/v1/threads/${threadId}`)) as { messages: Array<{ parts: Array<Part & { type: string }> }> };
+      parts = detail.messages.at(-1)?.parts.filter((candidate) => candidate.type === "attachment") ?? [];
+      return parts.find((candidate) => candidate.id === "chart-part")?.storedUrl !== undefined;
+    }, 5_000);
+    const chart = parts.find((candidate) => candidate.id === "chart-part")!;
+    const table = parts.find((candidate) => candidate.id === "csv-part")!;
+    const shell = await fetch(`${baseUrl}/`);
+    const ancestors = /frame-ancestors ([^;]+)/u.exec(shell.headers.get("content-security-policy") ?? "")![1]!;
+    const extensionOrigins = ancestors === "'none'" ? "" : ` ${ancestors}`;
+
+    const signed = String(chart.contentUrl).replace(/\/content\?/u, "/visual?");
+    const durable = String(chart.storedUrl).replace(/\/content$/u, "/visual");
+    for (const path of [signed, `${durable}?theme=ocean`]) {
+      const visual = await fetch(`${baseUrl}${path}`);
+      expect(visual.status).toBe(200);
+      expect(visual.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(visual.headers.get("content-security-policy")).toBe(
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; "
+        + "img-src data: blob:; media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; "
+        + `frame-ancestors 'self'${extensionOrigins}`,
+      );
+      expect(visual.headers.get("connection-allowlist")).toBe("()");
+      expect(visual.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(visual.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(visual.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+      expect(visual.headers.get("cache-control")).toBe("private, max-age=300");
+      expect(visual.headers.get("content-disposition")).toBeNull();
+      const body = await visual.text();
+      // The preamble, then the file's own bytes, unparsed. The theme is the
+      // console's own, read when the page is asked for, not the URL's.
+      expect(body.startsWith("<!doctype html><style data-mono-visual>")).toBe(true);
+      expect(body).toContain("<style data-mono-visual-kit>@layer kit {");
+      expect(body).toContain("data-theme=\"evergreen\"");
+      expect(body.endsWith(page.toString("utf8"))).toBe(true);
+    }
+
+    // `/content` keeps serving the same bytes as a download, on both routes.
+    const download = await fetch(`${baseUrl}${String(chart.storedUrl)}`);
+    expect(download.headers.get("content-type")).toBe("application/octet-stream");
+    expect(download.headers.get("content-disposition")).toMatch(/^attachment;/u);
+    expect(Buffer.from(await download.arrayBuffer())).toEqual(page);
+
+    // Anything that is not HTML is refused as a page.
+    const refused = await fetch(`${baseUrl}${String(table.contentUrl).replace(/\/content\?/u, "/visual?")}`);
+    expect(refused.status).toBe(415);
+    await expect(refused.json()).resolves.toMatchObject({ error: { code: "reply_visual_unsupported" } });
+  });
+
   it("cleans a disconnected PUT and allows an exact retry", async () => {
     const { baseUrl, handle } = await start({ host: "127.0.0.1" });
     const created = await fetch(`${baseUrl}/api/v1/uploads`, { method: "POST", headers: { "content-type": "application/json" },

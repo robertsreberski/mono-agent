@@ -9,14 +9,22 @@ import { referenceKind } from "../../../src/reply-reference-text.js";
 import type { MessagePart } from "../types";
 import { Icon } from "./Icon";
 import { ReplyImageRow } from "./ImageGallery";
-import { isReplyImage } from "./reply-image";
+import { isReplyImage, isReplyVisual } from "./reply-image";
+import { ReplyVisual, VisualChip } from "./ReplyVisual";
 import { ReplyAttachment, replyAttachmentFrom } from "./ReplyParts";
 
 type ReplyAttachmentPart = Extract<MessagePart, { readonly type: "attachment" }>;
 
 /** What one in-place reference shows, once this message has been asked. */
 type Resolved =
-  | { readonly kind: "attachment"; readonly title: string; readonly part: ReplyAttachmentPart; readonly picture: boolean }
+  | {
+    readonly kind: "attachment";
+    readonly title: string;
+    readonly part: ReplyAttachmentPart;
+    readonly picture: boolean;
+    /** An HTML file: a live page in place, a chip that opens it in a sentence. */
+    readonly visual: boolean;
+  }
   | { readonly kind: "failure"; readonly title: string; readonly code: ReplyReferenceFailureCode }
   | { readonly kind: "pending"; readonly title: string }
   | { readonly kind: "title"; readonly title: string };
@@ -51,7 +59,7 @@ function useResolveReference(): (reference: InlineReference) => Resolved {
       : replyAttachmentFrom(replyParts[reference.partId]);
     return part === undefined
       ? { kind: "title", title }
-      : { kind: "attachment", title, part, picture: isReplyImage(part.mediaType) };
+      : { kind: "attachment", title, part, picture: isReplyImage(part.mediaType), visual: isReplyVisual(part.mediaType) };
   };
 }
 
@@ -92,7 +100,10 @@ export function InlineReplyBlock({ references }: { readonly references: readonly
       continue;
     }
     blocks.push(
-      item.kind === "attachment" ? <ReplyAttachment key={index} part={item.part} title={item.title} />
+      // Keyed by the file itself: another attachment in this place is a new
+      // page, while a refreshed address for the same file is not.
+      item.kind === "attachment" && item.visual ? <ReplyVisual key={`${index}:${item.part.id}:${item.part.integrityId}`} part={item.part} title={item.title} />
+        : item.kind === "attachment" ? <ReplyAttachment key={index} part={item.part} title={item.title} />
         : item.kind === "failure" ? <FailureLine key={index} title={item.title} code={item.code} />
           : item.kind === "pending" ? (
             <div key={index} className="reply-pending" role="img" aria-busy="true" aria-label={`Preparing ${item.title}`}>
@@ -111,7 +122,9 @@ export function InlineReplyChip({ reference }: { readonly reference: InlineRefer
   const item = useResolveReference()(reference);
   switch (item.kind) {
     case "attachment":
-      return <ReplyAttachment part={item.part} title={item.title} layout="compact" />;
+      return item.visual
+        ? <VisualChip key={`${item.part.id}:${item.part.integrityId}`} part={item.part} title={item.title} />
+        : <ReplyAttachment part={item.part} title={item.title} layout="compact" />;
     case "failure":
       return (
         <span className="reply-chip is-failed" role="note">
