@@ -32,6 +32,8 @@ export interface PdfServerCheck {
   readonly fallbackAlerts: number;
   /** What the real server answers for pdf.js's data, by path under `/assets/pdf/<version>/`. */
   readonly served: Readonly<Record<string, number>>;
+  /** The darkest pixel of each card's page 1, by title, as drawn online (0 black, 255 white). */
+  readonly darkest: Readonly<Record<string, number>>;
 }
 
 /** pdf.js's data a PDF may ask for: a CJK character map, a standard font, the JBIG2 decoder. */
@@ -101,6 +103,7 @@ export const checkPdfServer: BrowserCommand<[bootstrap: object, detail: object, 
       if (url.port === String(port) && url.pathname.startsWith("/assets/pdf/")) files.push(url.pathname);
     });
 
+    const darkest: Record<string, number> = {};
     /** Opens the conversation; true once every card shows page 1 and the reader draws the first PDF. */
     const open = async (): Promise<boolean> => {
       await tab.getByRole("button", { name: conversation, exact: true }).click();
@@ -112,6 +115,18 @@ export const checkPdfServer: BrowserCommand<[bootstrap: object, detail: object, 
           await shown.decode();
           return shown.naturalWidth > 0;
         })) return false;
+        darkest[pdf.title] ??= await image.evaluate((node) => {
+          const shown = node as unknown as { naturalWidth: number; naturalHeight: number; ownerDocument: { createElement(name: string): unknown } };
+          const canvas = shown.ownerDocument.createElement("canvas") as { width: number; height: number; getContext(kind: string): { drawImage(image: unknown, x: number, y: number): void; getImageData(x: number, y: number, w: number, h: number): { data: Uint8ClampedArray } } };
+          canvas.width = shown.naturalWidth;
+          canvas.height = shown.naturalHeight;
+          const context = canvas.getContext("2d");
+          context.drawImage(shown, 0, 0);
+          const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+          let low = 255;
+          for (let index = 0; index < pixels.length; index += 4) low = Math.min(low, pixels[index]!, pixels[index + 1]!, pixels[index + 2]!);
+          return low;
+        });
       }
       await tab.getByRole("button", { name: `Open ${pdfs[0]!.title}`, exact: true }).click();
       const dialog = tab.getByRole("dialog");
@@ -166,7 +181,7 @@ export const checkPdfServer: BrowserCommand<[bootstrap: object, detail: object, 
       csp, controlled, drawnOnline, firstPdfFiles, firstPdfScriptGzipBytes, precached, drawnOffline,
       // The console's schema library probes `new Function` from the app chunk and is refused; that is not pdf.js.
       violations: violations.filter((entry) => !/^script-src eval \S+\/assets\/index-[\w-]+\.js$/u.test(entry)),
-      fallbackCards, fallbackAlerts, served,
+      fallbackCards, fallbackAlerts, served, darkest,
     };
   } finally {
     await failing.close();

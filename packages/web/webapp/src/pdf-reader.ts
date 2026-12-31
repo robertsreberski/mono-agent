@@ -45,7 +45,8 @@ const dataUrl = (version: string): string => new URL(`/assets/pdf/${version}/`, 
 /**
  * Opens a PDF from its bytes. Rejects for a locked or damaged file and when
  * pdf.js or its worker cannot be loaded; the caller shows the plain file then.
- * One worker serves every document, and the caller destroys the document.
+ * A worker that failed to start stays failed until the console reloads. One
+ * worker serves every document, and the caller destroys the document.
  */
 export async function openPdf(bytes: Blob, signal?: AbortSignal): Promise<PdfDocument> {
   const lib = await loadPdfJs();
@@ -71,13 +72,6 @@ export async function openPdf(bytes: Blob, signal?: AbortSignal): Promise<PdfDoc
     return await task.promise;
   } catch (error) {
     void task.destroy();
-    // A worker that never started (its script could not be loaded) is started
-    // afresh next time. One that did serves every other PDF on the page still.
-    const failed = worker;
-    if (failed !== undefined && await failed.promise.then(() => false, () => true)) {
-      failed.destroy();
-      if (worker === failed) worker = undefined;
-    }
     throw error;
   } finally {
     signal?.removeEventListener("abort", abort);
@@ -95,13 +89,20 @@ export function pageSize(page: PdfPage): { readonly width: number; readonly heig
  * the limit that matters: iOS refuses canvases much past 16 million pixels.
  */
 const MAX_CANVAS_PIXELS = 8 * 1024 * 1024;
+/** And the longest side a canvas may have, for a very long or very wide page. */
+const MAX_CANVAS_SIDE = 16384;
 
 /** Draws `page` `cssWidth` CSS pixels wide into `canvas`, sharp on this screen. */
 export function drawPage(page: PdfPage, canvas: HTMLCanvasElement, cssWidth: number) {
   const base = page.getViewport({ scale: 1 });
   const viewport = page.getViewport({ scale: cssWidth / base.width });
   const wanted = Math.min(3, window.devicePixelRatio || 1);
-  const ratio = Math.min(wanted, Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)));
+  const ratio = Math.min(
+    wanted,
+    Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)),
+    MAX_CANVAS_SIDE / viewport.width,
+    MAX_CANVAS_SIDE / viewport.height,
+  );
   canvas.width = Math.max(1, Math.floor(viewport.width * ratio));
   canvas.height = Math.max(1, Math.floor(viewport.height * ratio));
   const task = page.render({

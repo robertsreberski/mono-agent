@@ -10,7 +10,7 @@ import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
 import { figureSize, resetFigureSizes } from "../figure-sizes";
 import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
-import { brokenPagePdf, damagedPdf, landscapePdf, lockedPdf, reportPdf, scanPdf } from "../test/pdf-fixtures";
+import { brokenPagePdf, damagedPdf, landscapePdf, lockedPdf, receiptPdf, reportPdf, rotatedPdf, scanPdf } from "../test/pdf-fixtures";
 import scanUrl from "../test/pdf/scan.j2k?url";
 import type { MessagePart, WebAttachment, WebMessage } from "../types";
 import { clearReplyImageBlobs } from "./reply-image-cache";
@@ -41,6 +41,7 @@ declare module "@vitest/browser/context" {
       readonly fallbackCards: number;
       readonly fallbackAlerts: number;
       readonly served: Readonly<Record<string, number>>;
+      readonly darkest: Readonly<Record<string, number>>;
     }>;
   }
 }
@@ -308,6 +309,8 @@ describe("a PDF in a reply", () => {
     await userEvent.keyboard("{Escape}");
     await firstPage("Appendix");
     expect(requests.filter((path) => path === signedPath(first.id))).toHaveLength(1);
+    // The reader and page 1 shared one read.
+    expect(requests.filter((path) => path === signedPath(second.id))).toHaveLength(1);
   });
 
   it("remembers the page count and proportions, so a second visit holds the right place", async () => {
@@ -326,6 +329,23 @@ describe("a PDF in a reply", () => {
     const box = tap.getBoundingClientRect();
     expect(box.height / box.width).toBeCloseTo(842 / 595, 1);
     expect(requests).toEqual([]);
+  });
+
+  it("starts afresh when another PDF takes the same place: in Lean nothing is fetched", async () => {
+    localStorage.setItem(DATA_MODE_STORAGE_KEY, "lean");
+    resetDataModeSession();
+    const first = pdfPart(idFor(0), reportPdf());
+    const second = pdfPart(idFor(1), reportPdf(3), "appendix.pdf");
+    // Gathered below the answer, where the text does not change with the file.
+    const view = show(question(), reply("The files:", [first]));
+    (await screen.findByRole("button", { name: /^Show page 1 of report\.pdf/u })).click();
+    await firstPage("report.pdf");
+    expect(requests).toEqual([signedPath(first.id)]);
+    messages = [question(), reply("The files:", [second])];
+    view.rerender(<Harness />);
+    await screen.findByRole("button", { name: /^Show page 1 of appendix\.pdf/u });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(requests).toEqual([signedPath(first.id)]);
   });
 
   it.each([
@@ -418,6 +438,29 @@ describe("the card's layout", () => {
   });
 });
 
+describe("a very long page", () => {
+  it("keeps the card's page short and undistorted, and the reader draws it", async () => {
+    if (shots) await commands.prepareCapabilityScreenshots(true);
+    await page.viewport(1440, 1000);
+    const part = pdfPart(idFor(0), receiptPdf(), "receipt.pdf");
+    show(question(), reply(`Your receipt:\n\n![Receipt](reply-part:${part.id})`, [part]));
+    const image = await firstPage("Receipt");
+    const card = image.closest<HTMLElement>(".pdf-card")!;
+    expect(card.getBoundingClientRect().height).toBeLessThanOrEqual(270);
+    expect(getComputedStyle(image).objectFit).toBe("cover");
+    expect(getComputedStyle(image).objectPosition).toMatch(/^50% 0(%|px)$/u);
+    expectCardLaidOut(card);
+    if (shots) {
+      await commands.parkPointer();
+      await page.screenshot({ path: `${shots}/pdf-card-receipt-desktop-light.png`, element: column() });
+    }
+    const dialog = await openReader("Open Receipt");
+    const canvas = pageElements(dialog)[0]!.querySelector("canvas")!;
+    expect(canvas.width).toBeGreaterThan(0);
+    expect(canvas.height).toBeLessThanOrEqual(16384);
+  });
+});
+
 describe("a PDF a person sent", () => {
   it("shows the card once the message is sent, and downloads the console's own copy", async () => {
     if (shots) await commands.prepareCapabilityScreenshots(true);
@@ -500,8 +543,68 @@ describe("the reader", () => {
     scroller.scrollTop = scroller.scrollHeight;
     await waitFor(() => expect(drawn(pages[3]!)).toBe(true), { timeout: 20_000 });
     expect(within(dialog).queryByRole("alert")).toBeNull();
+    // The page that cannot be drawn says so; the others say nothing.
+    await waitFor(() => expect(within(pages[2]!).getByRole("note")).toHaveTextContent("Couldn’t draw this page."), { timeout: 20_000 });
+    expect(dialog.querySelectorAll(".pdf-page-failed")).toHaveLength(1);
     // The card stays a PDF card.
     expect(document.querySelector(".pdf-card")).not.toBeNull();
+  });
+
+  it("turns a rotated page's text with its drawing", async () => {
+    await page.viewport(1280, 860);
+    const part = pdfPart(idFor(0), rotatedPdf(), "turned.pdf");
+    show(question(), reply(`![Turned](reply-part:${part.id})`, [part]));
+    const dialog = await openReader("Open Turned");
+    const first = pageElements(dialog)[0]!;
+    // Turned a quarter, the A4 page lies on its side.
+    expect(first.getBoundingClientRect().width / first.getBoundingClientRect().height).toBeCloseTo(842 / 595, 1);
+    const span = await waitFor(() => {
+      const found = [...first.querySelectorAll<HTMLElement>(".textLayer span")].find((candidate) => candidate.textContent?.startsWith("Findings for page 1"));
+      expect(found).toBeDefined();
+      return found!;
+    }, { timeout: 20_000 });
+    const canvas = first.querySelector("canvas")!;
+    const pageBox = first.getBoundingClientRect();
+    const box = span.getBoundingClientRect();
+    // The line near the page's top now runs down its right edge, as drawn.
+    expect(box.height).toBeGreaterThan(box.width * 4);
+    expect(box.left).toBeGreaterThan(pageBox.left + pageBox.width * 0.8);
+    expect(box.bottom).toBeLessThanOrEqual(pageBox.bottom + 1);
+    const scale = canvas.width / pageBox.width;
+    const pixels = canvas.getContext("2d")!.getImageData(
+      Math.floor((box.left - pageBox.left) * scale), Math.floor((box.top - pageBox.top) * scale),
+      Math.max(1, Math.floor(box.width * scale)), Math.max(1, Math.floor(box.height * scale)),
+    ).data;
+    let dark = 0;
+    for (let index = 0; index < pixels.length; index += 4) if (pixels[index]! < 128) dark += 1;
+    // The drawn text lies under the selectable text.
+    expect(dark).toBeGreaterThan(20);
+    if (shots) {
+      await commands.prepareCapabilityScreenshots(true);
+      await page.viewport(1280, 860);
+      await page.screenshot({ path: `${shots}/pdf-reader-rotated-desktop-light.png` });
+    }
+  });
+
+  it("keeps the anchor at the page at the top of the view when zooming", async () => {
+    await page.viewport(1280, 860);
+    const part = pdfPart(idFor(0), reportPdf());
+    show(question(), reply(`![Quarterly report](reply-part:${part.id})`, [part]));
+    const dialog = await openReader("Open Quarterly report");
+    const pages = pageElements(dialog);
+    const scroller = body(dialog);
+    scroller.scrollTop = pages[1]!.offsetTop - 100;
+    // Page 2 is the one being read: it starts in the upper third.
+    await waitFor(() => expect(within(dialog).getByText("2 / 12")).toBeVisible());
+    const before = pages[1]!.offsetTop - scroller.scrollTop;
+    const width = pages[0]!.offsetWidth;
+    await userEvent.click(within(dialog).getByRole("button", { name: "Zoom in" }));
+    await waitFor(() => expect(pages[0]!.offsetWidth).toBeGreaterThan(width * 1.2));
+    await waitFor(() => {
+      // Page 1's lower part stays at the top, grown with the zoom; the 12px gap does not grow.
+      expect(pages[1]!.offsetTop - scroller.scrollTop).toBeCloseTo((before - 12) * 1.25 + 12, -1);
+    });
+    expect(within(dialog).getByText("2 / 12")).toBeVisible();
   });
 
   it("draws only pages near the view and releases the ones far away", async () => {
@@ -620,6 +723,8 @@ describe("the real console server", () => {
       expect(result.csp).toContain("script-src 'self';");
       expect(result.csp).not.toContain("wasm-unsafe-eval");
       expect({ controlled: result.controlled, drawnOnline: result.drawnOnline }).toEqual({ controlled: true, drawnOnline: true });
+      // Page 1 of the scan has its dark ink, not only a size: the JPEG 2000 image was decoded.
+      expect(result.darkest.Receipt).toBeLessThan(100);
       expect(result.firstPdfFiles.some((path) => /^\/assets\/pdf\/pdf-[\w-]+\.js$/u.test(path))).toBe(true);
       expect(result.firstPdfFiles.some((path) => /^\/assets\/pdf\/pdf\.worker\.min-[\w-]+\.js$/u.test(path))).toBe(true);
       // The JPEG 2000 decoder came from the console itself, as everything pdf.js may ask for does.

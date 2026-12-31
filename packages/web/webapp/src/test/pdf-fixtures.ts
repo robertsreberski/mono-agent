@@ -23,6 +23,8 @@ export interface FixturePage {
   readonly scan?: FixtureImage;
   /** A page tree entry whose one page is an object the file does not have, so this page cannot be read. */
   readonly broken?: boolean;
+  /** `/Rotate`, in degrees. */
+  readonly rotate?: 90 | 180 | 270;
 }
 
 const encoder = new TextEncoder();
@@ -61,7 +63,7 @@ export function pdfFile(pages: readonly FixturePage[], { locked = false }: { rea
     ));
     const content = add(...stream("", encoder.encode(page.content)));
     const resources = `/Font << /F1 ${regular} 0 R /F2 ${bold} 0 R >>${image === undefined ? "" : ` /XObject << /Scan ${image} 0 R >>`}`;
-    kids.push(add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Resources << ${resources} >> /Contents ${content} 0 R >>`));
+    kids.push(add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 ${page.width} ${page.height}]${page.rotate === undefined ? "" : ` /Rotate ${page.rotate}`} /Resources << ${resources} >> /Contents ${content} 0 R >>`));
   }
   objects[catalog - 1] = [`<< /Type /Catalog /Pages ${tree} 0 R >>`];
   objects[tree - 1] = [`<< /Type /Pages /Kids [${kids.map((kid) => `${kid} 0 R`).join(" ")}] /Count ${kids.length} >>`];
@@ -154,6 +156,17 @@ export function landscapePdf(): Uint8Array {
 /** A four-page report whose page 3 cannot be read. */
 export function brokenPagePdf(): Uint8Array {
   return pdfFile([1, 2, 3, 4].map((number) => ({ ...A4, content: reportPage(number), broken: number === 3 })));
+}
+
+/** A report whose first page is turned a quarter, as a scanner may leave it. */
+export function rotatedPdf(): Uint8Array {
+  return pdfFile([{ ...A4, content: reportPage(1), rotate: 90 }, { ...A4, content: reportPage(2) }]);
+}
+
+/** A till receipt: one page 100 points wide and 20000 long. */
+export function receiptPdf(): Uint8Array {
+  const lines = Array.from({ length: 40 }, (_, index) => line(8, 19980 - index * 14, 8, index === 0 ? "Example Market" : `Item ${index}  ${(index * 1.25).toFixed(2)}`, index === 0));
+  return pdfFile([{ width: 100, height: 20000, content: ["0.1 0.1 0.1 rg", ...lines].join("\n") }]);
 }
 
 /** A report nobody can open without its password. */

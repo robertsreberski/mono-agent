@@ -141,6 +141,7 @@ function SentPdf({ id, name, href, fallback }: {
   const sizeBytes = typeof declared === "number" && Number.isSafeInteger(declared) ? declared : undefined;
   return (
     <PdfCard
+      key={id}
       source={{
         key: `upload ${id}`,
         title: name,

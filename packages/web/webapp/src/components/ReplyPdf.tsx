@@ -159,7 +159,10 @@ export function PdfCard({
   readonly status?: ReactNode;
 }) {
   const lean = useDataMode() === "lean";
-  const preview = usePdfPreview(source, lean);
+  // Page 1 and the reader read the bytes once between them.
+  const read = useSharedRead(source.read);
+  const shared = { ...source, read };
+  const preview = usePdfPreview(shared, lean);
   const [reading, setReading] = useState(false);
   const [readerFailed, setReaderFailed] = useState(false);
   const openRef = useRef<HTMLButtonElement>(null);
@@ -238,7 +241,7 @@ export function PdfCard({
       )}
       {reading && (
         <PdfReader
-          source={source}
+          source={shared}
           download={download}
           onClose={close}
           onFailed={() => setReaderFailed(true)}
@@ -247,6 +250,56 @@ export function PdfCard({
       )}
     </div>
   );
+}
+
+interface SharedRead {
+  readonly promise: Promise<Blob>;
+  readonly controller: AbortController;
+  waiters: number;
+}
+
+/**
+ * One read of the bytes at a time for everyone asking: a second caller joins
+ * the read in flight. Each caller's signal only withdraws that caller; the read
+ * is abandoned when the last one leaves.
+ */
+function useSharedRead(read: PdfSource["read"]): PdfSource["read"] {
+  const readRef = useRef(read);
+  readRef.current = read;
+  const flightRef = useRef<SharedRead | undefined>(undefined);
+  const [shared] = useState(() => (signal: AbortSignal): Promise<Blob> => {
+    let flight = flightRef.current;
+    if (flight === undefined) {
+      const controller = new AbortController();
+      const started: SharedRead = { promise: readRef.current(controller.signal), controller, waiters: 0 };
+      const settle = () => { if (flightRef.current === started) flightRef.current = undefined; };
+      started.promise.then(settle, settle);
+      flightRef.current = started;
+      flight = started;
+    }
+    const joined = flight;
+    joined.waiters += 1;
+    return new Promise<Blob>((resolve, reject) => {
+      const leave = () => {
+        joined.waiters -= 1;
+        if (joined.waiters === 0) {
+          if (flightRef.current === joined) flightRef.current = undefined;
+          joined.controller.abort();
+        }
+        reject(signal.reason);
+      };
+      if (signal.aborted) {
+        leave();
+        return;
+      }
+      signal.addEventListener("abort", leave, { once: true });
+      joined.promise.then(
+        (blob) => { signal.removeEventListener("abort", leave); resolve(blob); },
+        (error: unknown) => { signal.removeEventListener("abort", leave); reject(error); },
+      );
+    });
+  });
+  return shared;
 }
 
 /** A PDF inside a sentence or a table cell: a chip that opens the reader. */
@@ -459,9 +512,15 @@ function ReaderPages({ body, pdf, sizes, zoom, onPosition }: {
         if (page.offsetTop > probe) break;
         found = page;
       }
+      // A zoom keeps the page at the very top in place, which is not always the one being read.
+      let top = pages[0]!;
+      for (const page of pages) {
+        if (page.offsetTop > element.scrollTop) break;
+        top = page;
+      }
       anchorRef.current = {
-        page: Number(found.dataset.page),
-        fraction: Math.max(0, (element.scrollTop - found.offsetTop) / Math.max(1, found.offsetHeight)),
+        page: Number(top.dataset.page),
+        fraction: Math.max(0, (element.scrollTop - top.offsetTop) / Math.max(1, top.offsetHeight)),
       };
       const end = element.scrollTop + element.clientHeight >= element.scrollHeight - 2;
       onPositionRef.current(end ? pages.length : Number(found.dataset.page));
@@ -516,9 +575,11 @@ function PdfPageView({ pdf, number, width, height, near }: {
   const pageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!near) return undefined;
+    setFailed(false);
     let cancelled = false;
     let page: PdfPage | undefined;
     let render: RenderTask | undefined;
@@ -539,8 +600,9 @@ function PdfPageView({ pdf, number, width, height, near }: {
         container.replaceChildren();
         text = new TextLayer({ textContentSource: page.streamTextContent(), container, viewport: drawn.viewport });
         await text.render();
-      } catch {
-        // Released before it finished, or a page pdf.js cannot draw: it stays a blank sheet.
+      } catch (error) {
+        // Released before it finished is no failure; a page pdf.js cannot draw says so.
+        if (!cancelled && (error as { name?: unknown } | null)?.name !== "RenderingCancelledException") setFailed(true);
       }
     })();
     return () => {
@@ -561,6 +623,7 @@ function PdfPageView({ pdf, number, width, height, near }: {
     <div ref={pageRef} className="pdf-page" data-page={number} style={{ width, height }} role="group" aria-label={`Page ${number}`}>
       <canvas ref={canvasRef} width={0} height={0} aria-hidden="true" />
       <div ref={textRef} className="textLayer" />
+      {failed && <p className="pdf-page-failed" role="note">Couldn’t draw this page.</p>}
     </div>
   );
 }
@@ -590,9 +653,12 @@ export function ReplyPdf({ part, title, layout }: {
     busy: file.downloadState === "refreshing",
     label: downloadLabel(file.downloadState),
   };
-  if (compact) return <PdfChip source={source} download={download} />;
+  // Another file in this place is a new card or chip, with nothing carried over.
+  const identity = `${part.id} ${part.integrityId}`;
+  if (compact) return <PdfChip key={identity} source={source} download={download} />;
   return (
     <PdfCard
+      key={identity}
       source={source}
       download={download}
       fallback={<FileCard part={part} file={file} {...(title === undefined ? {} : { title })} />}
