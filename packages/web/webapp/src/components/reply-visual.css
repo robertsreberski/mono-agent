@@ -15,7 +15,8 @@
 .reply-visual-pending, .reply-visual-gate { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px 12px; color: var(--text-muted); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 11px; font-size: 12px; line-height: 1.4; text-align: center; }
 .reply-visual-pending { animation: pulse 1.8s ease-in-out infinite; }
 .reply-visual-pending > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reply-visual-pending.is-quiet { animation: none; background: transparent; border-style: dashed; }
+/* Unloaded to make room: a quiet button that brings it back. */
+.reply-visual-gate.is-quiet { color: var(--text-soft); background: transparent; border-style: dashed; border-color: var(--line-strong); font-weight: 400; }
 .reply-visual-gate { width: 100%; color: var(--accent); border-color: var(--line-strong); cursor: pointer; font: inherit; font-size: 12px; font-weight: 650; }
 .reply-visual-gate-title { max-width: 100%; overflow: hidden; color: var(--text-soft); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .reply-visual-gate:hover { background: var(--surface-hover); }
@@ -46,3 +47,4 @@
   .reply-visual-pending, .reply-visual-gate, .visual-dialog { border: 1px solid CanvasText; }
   .reply-visual:focus-visible { outline-color: Highlight; }
 }
+.reply-visual-download { margin: 6px 0 0; }

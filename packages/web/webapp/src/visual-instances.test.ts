@@ -84,6 +84,19 @@ describe("the opening note", () => {
     expect(Object.keys(localStorage)).toEqual([]);
   });
 
+  it("opens without its note when storage refuses the write after the probe fit", () => {
+    const write = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (!key.endsWith(".probe")) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      write.call(this, key, value);
+    });
+    const instance = {};
+    expect(() => noteVisualOpening("sha256:ff", instance)).not.toThrow();
+    setItem.mockRestore();
+    expect(() => noteVisualSettled("sha256:ff", instance)).not.toThrow();
+    expect(Object.keys(localStorage)).toEqual([]);
+  });
+
   it("reports a note left by a tab that died", () => {
     localStorage.setItem("mono-agent.visual-opening.sha256:cc", "1");
     expect(visualFrozeLastTime("sha256:cc")).toBe(true);

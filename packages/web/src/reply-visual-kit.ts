@@ -104,6 +104,11 @@ summary { color: var(--text-soft); font-size: 13px; cursor: pointer; }
 .timeline b, .timeline p { grid-column: 3; }
 .timeline b { font-weight: 600; }
 .timeline p { color: var(--text-soft); font-size: 12px; }
+/* A wide page (the Expand sheet, never the text column): charts take the width and grow taller. */
+@media (min-width: 900px) {
+  .chart, .bars { max-width: none; }
+  .chart .y, .chart svg { height: clamp(var(--h, 200px), 30vw, 360px); }
+}
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { scroll-behavior: auto !important; animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
@@ -127,8 +132,16 @@ html { padding: 4px; overflow-y: hidden; }
 /**
  * The host script, a helper rather than a guard. It reports the page's height
  * and readiness to the console, says "alive" 1.5 seconds after load, gives
- * nested `srcdoc` pages the same preamble and fits them to their content, and
- * hands each `.mermaid` block to the console to draw.
+ * nested `srcdoc` pages the same preamble and fits them to their content,
+ * hands each `.mermaid` block to the console to draw, and passes on an Escape
+ * the page left alone.
+ *
+ * Height: the page as laid out, or its scroll height when its content runs
+ * past the frame or nothing is in flow. A change that comes only from the
+ * frame's own new height, at the same width, is a page following the viewport
+ * (`100vh`, `height: 100%`), not content, and is not reported: the frame would
+ * otherwise grow with every report. Content taller than the frame scrolls
+ * inside it.
  *
  * Messages go to `parent` only; the console matches them to a frame by
  * `event.source`. It reads its own preamble back from the document, so a
@@ -142,13 +155,32 @@ export const VISUAL_FRAME_JS = `(() => {
   const kitCss = kit === null ? "" : kit.content ? kit.content.textContent : kit.textContent;
   if (script && script.dataset.theme) root.dataset.theme = script.dataset.theme;
   const send = (message) => parent.postMessage(Object.assign({ source: "mono-visual" }, message), "*");
-  let last = -1;
-  const report = () => {
-    const height = Math.ceil(root.getBoundingClientRect().height);
-    if (height === last) return;
-    last = height;
+  let lastWidth = innerWidth;
+  let lastViewport = innerHeight;
+  let lastHeight = -1;
+  const measure = () => {
+    const box = Math.ceil(root.getBoundingClientRect().height);
+    const style = getComputedStyle(root);
+    const empty = box - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) < 1;
+    return empty || root.scrollHeight > root.clientHeight ? Math.max(box, root.scrollHeight) : box;
+  };
+  const check = () => {
+    const width = innerWidth;
+    const viewport = innerHeight;
+    const height = measure();
+    root.style.overflowY = root.scrollHeight > root.clientHeight + 1 ? "auto" : "";
+    if (width === lastWidth && viewport !== lastViewport) {
+      lastViewport = viewport;
+      lastHeight = height;
+      return;
+    }
+    lastWidth = width;
+    lastViewport = viewport;
+    if (height === lastHeight) return;
+    lastHeight = height;
     send({ type: "size", height });
   };
+  addEventListener("resize", check);
   const wholeDocument = (text) => {
     let at = 0;
     for (;;) {
@@ -165,21 +197,28 @@ export const VISUAL_FRAME_JS = `(() => {
       ? "<template data-mono-visual-kit><style>" + kitCss + "</style></template>"
       : "<style data-mono-visual-kit>" + kitCss + "</style>")
     + (script ? script.outerHTML : "");
+  const assigned = new WeakMap();
   const adopt = (frame) => {
-    if (!frame.hasAttribute("srcdoc") || frame.hasAttribute("data-mono-visual")) return;
-    frame.setAttribute("data-mono-visual", "");
     const page = frame.getAttribute("srcdoc");
-    frame.srcdoc = preamble(page) + page;
+    if (page === null || assigned.get(frame) === page) return;
+    frame.setAttribute("data-mono-visual", "");
+    const full = preamble(page) + page;
+    assigned.set(frame, full);
+    frame.srcdoc = full;
   };
   new MutationObserver((records) => {
     for (const record of records) {
+      if (record.type === "attributes") {
+        if (record.target.localName === "iframe") adopt(record.target);
+        continue;
+      }
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1) continue;
         if (node.localName === "iframe") adopt(node);
         else for (const frame of node.querySelectorAll("iframe[srcdoc]")) adopt(frame);
       }
     }
-  }).observe(document, { childList: true, subtree: true });
+  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["srcdoc"] });
   const diagrams = new Map();
   addEventListener("message", (event) => {
     const data = event.data;
@@ -196,15 +235,22 @@ export const VISUAL_FRAME_JS = `(() => {
       block.replaceWith(image);
       return;
     }
-    if (data.source !== "mono-visual" || data.type !== "size") return;
+    if (data.source !== "mono-visual") return;
     for (const frame of document.querySelectorAll("iframe[data-mono-visual]")) {
-      if (frame.contentWindow === event.source) frame.style.height = Math.min(4000, Math.max(0, Number(data.height) || 0)) + "px";
+      if (frame.contentWindow !== event.source) continue;
+      if (data.type === "size") frame.style.height = Math.min(4000, Math.max(0, Number(data.height) || 0)) + "px";
+      else if (data.type === "escape") send({ type: "escape" });
     }
+  });
+  // After every listener has run: an Escape the page handled stays the page's.
+  addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    setTimeout(() => { if (!event.defaultPrevented) send({ type: "escape" }); }, 0);
   });
   addEventListener("DOMContentLoaded", () => {
     for (const svg of document.querySelectorAll("svg:not([role])")) svg.setAttribute("role", "img");
-    new ResizeObserver(report).observe(root);
-    report();
+    new ResizeObserver(check).observe(root);
+    check();
     send({ type: "ready", controls: document.querySelector("button, select, input, textarea, summary, a[href], [tabindex]") !== null });
     let next = 0;
     for (const block of document.querySelectorAll(".mermaid")) {
@@ -213,7 +259,10 @@ export const VISUAL_FRAME_JS = `(() => {
       send({ type: "diagram", id, code: block.textContent || "" });
     }
   });
-  addEventListener("load", () => setTimeout(() => send({ type: "alive" }), 1500));
+  addEventListener("load", () => {
+    check();
+    setTimeout(() => send({ type: "alive" }), 1500);
+  });
 })();`;
 
 /** Names a visual reads, as CSS custom properties. */

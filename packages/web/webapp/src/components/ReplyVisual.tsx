@@ -35,8 +35,15 @@ export interface VisualAccess {
 
 /** A visual is as tall as its content, up to this guard. */
 export const VISUAL_MAX_HEIGHT = 4000;
-/** Shown until a visual reports its height, unless one is remembered. */
+/** The space held for a visual until it reports its height, unless one is remembered. */
 const VISUAL_DEFAULT_HEIGHT = 160;
+/**
+ * Every load starts the frame at this height, whatever is remembered, so a
+ * page that follows the viewport settles at the same height on a first visit,
+ * a revisit, Reload and a palette change. The remembered height only holds
+ * the space meanwhile.
+ */
+const VISUAL_START_HEIGHT = 160;
 /** Lean mode opens visuals up to this size on their own. */
 export const LEAN_VISUAL_BYTES = 32 * 1024;
 /** Larger visuals always wait for a tap. */
@@ -100,6 +107,7 @@ export function VisualFrame({
   access,
   explicit = false,
   onReload,
+  onEscape,
 }: {
   readonly part: ReplyAttachmentPart;
   readonly title: string;
@@ -108,6 +116,8 @@ export function VisualFrame({
   readonly explicit?: boolean;
   /** Registers this instance's reload, for a menu. */
   readonly onReload?: (reload: () => void) => void;
+  /** An Escape the page did not handle; only the Expand dialog listens. */
+  readonly onEscape?: () => void;
 }) {
   const hash = part.integrityId;
   const lean = useDataMode() === "lean";
@@ -119,12 +129,15 @@ export function VisualFrame({
   const [retry, setRetry] = useState(false);
   const [run, setRun] = useState(0);
   const [url, setUrl] = useState<string | undefined>(undefined);
-  const [height, setHeight] = useState(() => figureSize(hash)?.height ?? VISUAL_DEFAULT_HEIGHT);
+  /** What this load's page reported; undefined until it does. */
+  const [height, setHeight] = useState<number | undefined>(undefined);
+  const [reserve] = useState(() => figureSize(hash)?.height ?? VISUAL_DEFAULT_HEIGHT);
   const [controls, setControls] = useState(false);
   const slotRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
-  const frozenRef = useRef(false);
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
   const timerRef = useRef<number | undefined>(undefined);
   const leanRef = useRef(lean);
   leanRef.current = lean;
@@ -148,10 +161,8 @@ export function VisualFrame({
           setStatus((current) => current === "loading" ? "ready" : current);
           return;
         case "size": {
-          if (frozenRef.current) return;
-          // A page that keeps growing is frozen at the guard.
+          // Past the guard the page scrolls inside its frame.
           const next = Math.max(0, Math.min(VISUAL_MAX_HEIGHT, Math.ceil(message.height)));
-          if (next >= VISUAL_MAX_HEIGHT) frozenRef.current = true;
           setHeight(next);
           const width = slotRef.current?.clientWidth ?? 0;
           if (next > 0 && width > 0) rememberFigureSize(hash, { width, height: next });
@@ -159,6 +170,9 @@ export function VisualFrame({
         }
         case "alive":
           noteVisualSettled(hash, instanceRef.current!);
+          return;
+        case "escape":
+          onEscapeRef.current?.();
           return;
         case "diagram":
           void (async () => {
@@ -237,6 +251,7 @@ export function VisualFrame({
           return;
         }
         readyRef.current = false;
+        setHeight(undefined);
         setUrl(resolved);
         setStatus("loading");
       },
@@ -307,7 +322,7 @@ export function VisualFrame({
     );
   }
 
-  const box = Math.max(48, height - 8);
+  const box = Math.max(48, (height ?? reserve) - 8);
   let cover: ReactNode = null;
   if (status === "gate") {
     cover = (
@@ -318,16 +333,24 @@ export function VisualFrame({
         </span>
       </button>
     );
+  } else if (status === "evicted") {
+    // Unloaded to make room for a sixth: one tap brings it back.
+    cover = (
+      <button type="button" className="reply-visual-gate is-quiet" onClick={open} aria-label={`Open ${title}`}>
+        <span className="reply-visual-gate-title">{title}</span>
+        <span aria-hidden="true">Tap to open</span>
+      </button>
+    );
   } else if (status !== "ready") {
     cover = (
-      <div className={`reply-visual-pending${status === "evicted" ? " is-quiet" : ""}`} role="img" aria-busy={status !== "evicted"} aria-label={status === "evicted" ? title : `Loading ${title}`}>
+      <div className="reply-visual-pending" role="img" aria-busy="true" aria-label={`Loading ${title}`}>
         <span>{title}</span>
       </div>
     );
   }
 
   return (
-    <div ref={slotRef} className="reply-visual-slot" style={frameShown ? { minHeight: box } : { height: box }}>
+    <div ref={slotRef} className="reply-visual-slot" style={status === "ready" ? undefined : { height: box }}>
       {frameShown && url !== undefined && (
         <iframe
           key={`${url}#${run}`}
@@ -339,11 +362,22 @@ export function VisualFrame({
           tabIndex={status === "ready" && controls ? 0 : -1}
           src={url}
           onLoad={onLoad}
-          style={{ height }}
+          style={{ height: height ?? VISUAL_START_HEIGHT }}
         />
       )}
       {cover}
     </div>
+  );
+}
+
+/** A download that did not start, told to the reader where they asked for it. */
+function DownloadFailure({ state, status }: { readonly state: string; readonly status: string }) {
+  if (state !== "error" && state !== "expired" && state !== "unavailable") return null;
+  return (
+    <p className="reply-diagram-note reply-visual-download" role="alert">
+      <Icon name="alert" size={14} />
+      <span>{status}</span>
+    </p>
   );
 }
 
@@ -354,6 +388,11 @@ function useVisualDialogs(part: ReplyAttachmentPart, title: string, returnFocus:
   const [source, setSource] = useState(false);
   const reloadRef = useRef<(() => void) | undefined>(undefined);
   const registerReload = useCallback((reload: () => void) => { reloadRef.current = reload; }, []);
+  // An Escape inside the page closes this dialog only, and focus goes back.
+  const closeFromPage = useCallback(() => {
+    setExpanded(false);
+    window.setTimeout(() => returnFocus.current?.focus(), 0);
+  }, [returnFocus]);
   const dialogs = (
     <>
       {expanded && (
@@ -367,7 +406,8 @@ function useVisualDialogs(part: ReplyAttachmentPart, title: string, returnFocus:
             { label: "Download file", icon: "download", onSelect: file.visual.download },
           ]}
         >
-          <VisualFrame part={part} title={title} access={file.visual} explicit onReload={registerReload} />
+          <VisualFrame part={part} title={title} access={file.visual} explicit onReload={registerReload} onEscape={closeFromPage} />
+          <DownloadFailure state={file.downloadState} status={file.downloadStatus} />
         </VisualDialog>
       )}
       {source && <VisualSourceDialog title={title} read={file.visual.readSource} onClose={() => setSource(false)} />}
@@ -398,6 +438,7 @@ export function ReplyVisual({ part, title }: { readonly part: ReplyAttachmentPar
     <>
       <ReplyFigure title={title} menu={menu} onExpand={expand} expandRef={expandRef} className="reply-visual-figure">
         {!hidden && <VisualFrame part={part} title={title} access={file.visual} onReload={registerReload} />}
+        <DownloadFailure state={file.downloadState} status={file.downloadStatus} />
       </ReplyFigure>
       {dialogs}
     </>

@@ -147,3 +147,51 @@ export const focusInsideReplyVisual: BrowserCommand<[]> = async (context) => {
     return { tag: control.tagName, left: box.left, right: root.clientWidth - box.right, top: box.top, padding: getComputedStyle(root).paddingLeft };
   })()`);
 };
+
+export interface VisualEndReport {
+  readonly url: string;
+  /** The frame's own height, as the page sees it. */
+  readonly viewport: number;
+  readonly scrollHeight: number;
+  /** Content past the frame can be scrolled to by the reader. */
+  readonly scrollable: boolean;
+  /** `#end`, the page's last element, is on screen after scrolling to the bottom. */
+  readonly endReachable: boolean;
+  readonly nested: readonly Omit<VisualEndReport, "nested" | "url">[];
+}
+
+const END = `(() => {
+  const root = document.documentElement;
+  const overflow = root.scrollHeight > root.clientHeight + 1;
+  const style = getComputedStyle(root).overflowY;
+  root.scrollTop = root.scrollHeight;
+  const end = document.getElementById("end");
+  const box = end === null ? undefined : end.getBoundingClientRect();
+  return {
+    viewport: innerHeight,
+    scrollHeight: root.scrollHeight,
+    scrollable: !overflow || style === "auto" || style === "scroll",
+    endReachable: box !== undefined && box.bottom <= innerHeight + 1 && box.bottom > 0,
+  };
+})()`;
+
+/** Scroll each visual (and each page nested in it) to its end and say whether its last element shows. */
+export const reachEndOfReplyVisuals: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  return await Promise.all(frames.map(async (frame) => {
+    const own = await frame.evaluate(END) as Omit<VisualEndReport, "nested" | "url">;
+    const nested = await Promise.all(frame.childFrames().map(async (child) => await child.evaluate(END) as Omit<VisualEndReport, "nested" | "url">));
+    return { url: frame.url(), ...own, nested };
+  }));
+};
+
+/** Focus the first button inside the most recently opened visual and press Escape there. */
+export const pressEscapeInReplyVisual: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  const frame = frames.at(-1);
+  if (frame === undefined) throw new Error("No visual frame");
+  await frame.locator("button").first().focus();
+  await context.page.keyboard.press("Escape");
+};

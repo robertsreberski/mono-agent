@@ -934,7 +934,10 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
   // A part restored from this device holds no capability and is still perfectly
   // reachable: the console can mint one. "Unavailable" is reserved for a file
   // there is genuinely no way back to.
-  const unavailable = (contentUrl === undefined && !canMintAccess) || downloadState === "unavailable";
+  /** The console's own durable copy, which a download uses before asking the agent. */
+  const storedCopy = part?.storedUrl !== undefined && STORED_REPLY_IMAGE_PATH.test(part.storedUrl) ? part.storedUrl : undefined;
+  const unavailable = (contentUrl === undefined && !canMintAccess && storedCopy === undefined)
+    || downloadState === "unavailable";
   const downloadStatus = unavailable
     ? (downloadFeedback?.identity === identity && downloadFeedback.state === "unavailable"
         ? downloadFeedback.status
@@ -942,7 +945,8 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
     : downloadFeedback?.identity === identity ? downloadFeedback.status : "";
 
 
-  const startDownload = () => {
+  /** The authorized read through the agent, minting access when none is held. */
+  const signedDownload = () => {
     if (part === undefined) return;
     if (activeDownloadRef.current?.identity === identity) return;
     const access = accessRef.current;
@@ -1037,16 +1041,39 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
     return await blobText(await replyImageBytes(url, signal, part.sizeBytes, part.integrityId));
   };
 
-  /** Download, from the durable copy when no capability is left. */
-  const downloadFile = () => {
+  /**
+   * Download: the console's durable copy first, which works while the agent is
+   * stopped, then the authorized read through the agent. A failure is told.
+   */
+  const startDownload = () => {
     if (part === undefined) return;
-    if (!unavailable || storedVisual === undefined) {
-      startDownload();
+    if (storedCopy === undefined) {
+      signedDownload();
       return;
     }
-    void storedReplyBytes(storedVisual, new AbortController().signal, part.sizeBytes)
-      .then((blob) => startReplyAttachmentDownload(blob, part.name))
-      .catch(() => setDownloadFeedback({ identity, state: "error", status: "The download was interrupted. Check your connection and try again." }));
+    if (activeDownloadRef.current?.identity === identity) return;
+    const controller = new AbortController();
+    activeDownloadRef.current = { identity, controller };
+    setDownloadFeedback({ identity, state: "refreshing", status: "Downloading…" });
+    const mine = () => activeDownloadRef.current?.controller === controller;
+    void storedReplyBytes(storedCopy, controller.signal, part.sizeBytes).then((blob) => {
+      if (!mine()) return;
+      activeDownloadRef.current = null;
+      if (!mountedRef.current) return;
+      recordTransferredBody(blob.size);
+      startReplyAttachmentDownload(blob, part.name);
+      setDownloadFeedback({ identity, state: "started", status: "Download started." });
+    }, () => {
+      if (!mine()) return;
+      activeDownloadRef.current = null;
+      if (!mountedRef.current || controller.signal.aborted) return;
+      const access = accessRef.current;
+      if (access?.identity === identity && (access.currentUrl !== undefined || canMintAccess)) {
+        signedDownload();
+        return;
+      }
+      setDownloadFeedback({ identity, state: "unavailable", status: "This file is no longer available." });
+    });
   };
 
   return {
@@ -1059,7 +1086,7 @@ export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
       signed: () => accessRef.current?.identity === identity ? accessRef.current.currentUrl : undefined,
       mint: refreshAccess === undefined || part === undefined ? undefined : mintAccess,
       readSource,
-      download: downloadFile,
+      download: startDownload,
     },
     gatedByTap,
     requestImage,

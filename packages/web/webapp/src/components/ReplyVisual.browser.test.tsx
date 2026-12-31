@@ -61,6 +61,15 @@ declare module "@vitest/browser/context" {
     }): Promise<void>;
     replyVisualRequests(): Promise<string[]>;
     inspectReplyVisuals(): Promise<VisualFrameReport[]>;
+    reachEndOfReplyVisuals(): Promise<{
+      readonly url: string;
+      readonly viewport: number;
+      readonly scrollHeight: number;
+      readonly scrollable: boolean;
+      readonly endReachable: boolean;
+      readonly nested: readonly { readonly viewport: number; readonly scrollHeight: number; readonly scrollable: boolean; readonly endReachable: boolean }[];
+    }[]>;
+    pressEscapeInReplyVisual(): Promise<void>;
     focusInsideReplyVisual(): Promise<{ readonly tag: string; readonly left: number; readonly right: number; readonly top: number; readonly padding: string }>;
   }
 }
@@ -387,10 +396,19 @@ describe("how many visuals run", () => {
     await waitFor(() => {
       expect(liveVisualCount()).toBe(6);
       expect(readyFrames()).toHaveLength(6);
-      expect(document.querySelectorAll(".reply-visual-pending.is-quiet")).toHaveLength(1);
+      expect(document.querySelectorAll(".reply-visual-gate.is-quiet")).toHaveLength(1);
     }, { timeout: 10_000 });
-    const quiet = document.querySelector<HTMLElement>(".reply-visual-pending.is-quiet")!;
+    const quiet = document.querySelector<HTMLButtonElement>(".reply-visual-gate.is-quiet")!;
     expect(quiet.getBoundingClientRect().height).toBeGreaterThan(20);
+    // Still near the view, so only a tap brings it back; then another makes room.
+    expect(quiet.getAttribute("aria-label")).toMatch(/^Open Visual \d$/u);
+    quiet.click();
+    await waitFor(() => {
+      expect(readyFrames()).toHaveLength(6);
+      expect(liveVisualCount()).toBe(6);
+      expect(document.querySelectorAll(".reply-visual-gate.is-quiet")).toHaveLength(1);
+      expect(document.querySelector(".reply-visual-gate.is-quiet")).not.toBe(quiet);
+    }, { timeout: 10_000 });
   });
 
   it("opens visuals up to 32 KiB on their own in Lean mode and asks for larger ones", async () => {
@@ -604,5 +622,208 @@ describe("a whole answer with a visual, a diagram and pictures", () => {
       await commands.parkPointer();
       await page.screenshot({ path: `${shotDirectory}/visual-expand-desktop-light.png` });
     }
+  });
+});
+
+const whole = (style: string, body: string) =>
+  `<!doctype html><html lang="en"><head><style>${style}</style></head><body>${body}</body></html>`;
+const report = Array.from({ length: 160 }, (_, index) =>
+  `<p>Finding ${index + 1}: p95 on /search moved from 220 to 462 ms after the ranking step began running before the cache lookup.</p>`).join("");
+
+/** Small pages written the way agents write them; each ends with `#end`. */
+const SIZING: readonly (readonly [string, string])[] = [
+  ["min-height: 100vh", whole("body{margin:0;min-height:100vh}", "<h1>Release notes</h1><p id=\"end\">Search is fast again.</p>")],
+  ["height: 100vh; padding: 24px", whole("body{height:100vh;padding:24px}", "<p>Summary</p><p id=\"end\">The end.</p>")],
+  ["two sections of 100vh", whole("section{height:100vh;display:flex;align-items:flex-end}", "<section><p>One</p></section><section><p id=\"end\">Two</p></section>")],
+  ["html, body 100% with a 500px child", whole("html,body{height:100%}", "<div style=\"height:500px\">Tall</div><p id=\"end\">End</p>")],
+  ["absolutely placed children only", "<div id=\"end\" style=\"position:absolute;top:24px;left:24px;width:220px;height:300px;background:var(--accent-soft)\">Box</div>"],
+  ["a details opened after load", "<details id=\"more\"><summary>More</summary><div style=\"height:300px\">Data</div><p id=\"end\">End</p></details><script>setTimeout(() => { document.getElementById(\"more\").open = true; }, 600)</script>"],
+  ["a nested min-height: 100vh page", "<p>Outer</p><iframe srcdoc=\"<!doctype html><style>body{margin:0;min-height:100vh}</style><p>Inner</p><p id=end>Inner end</p>\"></iframe><p id=\"end\">Outer end</p>"],
+  ["a long report", `${report}<p id="end">End of report.</p>`],
+];
+
+/** Frame heights once they stop changing for a second, at least 2.5s after the pages said ready. */
+async function settledHeights(count: number): Promise<number[]> {
+  await waitForReady(count);
+  const started = Date.now();
+  let last = "";
+  let steady = 0;
+  for (;;) {
+    await new Promise((settle) => setTimeout(settle, 250));
+    const now = JSON.stringify(readyFrames().map((frame) => Math.round(frame.getBoundingClientRect().height)));
+    steady = now === last ? steady + 1 : 0;
+    last = now;
+    if (steady >= 4 && Date.now() - started > 2_500) return JSON.parse(now) as number[];
+    if (Date.now() - started > 15_000) throw new Error(`Visual heights never settled: ${now}`);
+  }
+}
+
+describe("pages agents really write", () => {
+  it.each(webkit ? [[374]] as const : [[816], [374]] as const)("settle at one height at %ipx, with the end of each page reachable", async (column) => {
+    await page.viewport(column === 816 ? 1440 : column + 24, 1000);
+    const table: string[] = [];
+    // Two replies, so no more than six run at once; the long report is last.
+    for (const batch of [SIZING.slice(0, 4), SIZING.slice(4)]) {
+      const parts = batch.map((entry) => visualPart(idFor(SIZING.indexOf(entry)), entry[1]));
+      await commands.routeReplyVisuals({ pages: Object.fromEntries(parts.map((part, index) => [part.id, batch[index]![1]])) });
+      const message = reply(batch.map(([name], index) => `![${name}](reply-part:${parts[index]!.id})`).join("\n\n"), parts);
+      let view = show(message);
+      const first = await settledHeights(batch.length);
+      // Still the same a second and a half later: nothing grows on its own.
+      await new Promise((settle) => setTimeout(settle, 1_500));
+      expect(readyFrames().map((frame) => Math.round(frame.getBoundingClientRect().height))).toEqual(first);
+      for (const end of await commands.reachEndOfReplyVisuals()) {
+        const name = batch[parts.findIndex((part) => end.url.includes(part.id))]![0];
+        expect([name, end.scrollable, end.endReachable]).toEqual([name, true, true]);
+        for (const inner of end.nested) expect([name, inner.scrollable, inner.endReachable]).toEqual([name, true, true]);
+      }
+      // A revisit, with every height remembered, settles exactly the same.
+      view.unmount();
+      view = show(message);
+      expect(await settledHeights(batch.length)).toEqual(first);
+      batch.forEach(([name], index) => table.push(`${name}: ${first[index]}px`));
+      view.unmount();
+    }
+    console.log(`visual heights at ${column}px\n${table.join("\n")}`);
+  }, 120_000);
+
+  it("settles at the same height after Reload and a palette change", async () => {
+    await page.viewport(1440, 1000);
+    const [name, html] = SIZING[0]!;
+    const part = visualPart(idFor(0), html);
+    await commands.routeReplyVisuals({ pages: { [part.id]: html } });
+    show(reply(`![${name}](reply-part:${part.id})`, [part]));
+    const [first] = await settledHeights(1);
+    screen.getByRole("button", { name: `More actions for ${name}` }).click();
+    (await screen.findByRole("menuitem", { name: "Reload" })).click();
+    await waitFor(() => expect(readyFrames()).toHaveLength(0));
+    expect(await settledHeights(1)).toEqual([first]);
+    document.documentElement.dataset.consoleTheme = "plum";
+    await waitFor(async () => expect((await commands.replyVisualRequests()).at(-1)).toMatch(/theme=plum$/u));
+    expect(await settledHeights(1)).toEqual([first]);
+  }, 60_000);
+});
+
+describe("behaviour around a visual", () => {
+  it("lets a chart use the full width of the Expand sheet, and stays 640px inline", async () => {
+    await page.viewport(1440, 1000);
+    const part = visualPart(idFor(0), trend);
+    await commands.routeReplyVisuals({ pages: { [part.id]: trend } });
+    show(reply(`![Latency by release](reply-part:${part.id})`, [part]));
+    await waitForReady(1);
+    screen.getByRole("button", { name: "Expand Latency by release" }).click();
+    await waitForReady(2);
+    await waitFor(async () => {
+      const charts = (await commands.inspectReplyVisuals()).map((report) => [report.width, report.chartWidth] as const).sort((a, b) => a[0] - b[0]);
+      expect(charts[0]![1]).toBe(640);
+      // In the sheet the chart spans the page, less its y labels' column.
+      expect(charts[1]![1]).toBeGreaterThan(1000);
+    });
+    await waitFor(() => {
+      const [inline, expanded] = readyFrames().map((frame) => frame.getBoundingClientRect().height).sort((a, b) => a - b);
+      expect(expanded! - inline!).toBeGreaterThan(100);
+    });
+  });
+
+  it("starts a new page when another file takes the same place, and keeps it for a refreshed address", async () => {
+    const first = visualPart(idFor(0), headline);
+    const second = visualPart(idFor(1), timeline);
+    await commands.routeReplyVisuals({ pages: { [first.id]: headline, [second.id]: timeline } });
+    const text = (id: string) => `![Latency summary](reply-part:${id})`;
+    const view = show(reply(text(first.id), [first]));
+    const [shown] = await waitForReady(1);
+    const refreshed: Attachment = { ...first, contentUrl: first.contentUrl!.replace(`token=${SIGNED}`, `token=${FRESH}`) };
+    view.rerender(<Harness message={reply(text(first.id), [refreshed])} />);
+    await new Promise((settle) => setTimeout(settle, 300));
+    expect(readyFrames()[0]).toBe(shown);
+    expect(await commands.replyVisualRequests()).toHaveLength(1);
+    view.rerender(<Harness message={reply(text(second.id), [second])} />);
+    await waitFor(async () => expect((await commands.replyVisualRequests()).at(-1)).toContain(second.id));
+    const [replaced] = await waitForReady(1);
+    expect(replaced).not.toBe(shown);
+  });
+
+  it("gives a nested page set or replaced after insertion the preamble too", async () => {
+    const html = [
+      "<iframe id=\"later\"></iframe>",
+      "<script>",
+      "const frame = document.getElementById(\"later\");",
+      "frame.srcdoc = \"<p class='tag good'>first</p>\";",
+      "setTimeout(() => { frame.srcdoc = \"<div class='grid' style='--min:96px'><div class='stat'><b>42</b></div></div>\"; }, 300);",
+      "</script>",
+    ].join("\n");
+    const part = visualPart(idFor(0), html);
+    await commands.routeReplyVisuals({ pages: { [part.id]: html } });
+    show(reply(`![Nested later](reply-part:${part.id})`, [part]));
+    await waitForReady(1);
+    await waitFor(async () => {
+      const [outer] = await commands.inspectReplyVisuals();
+      expect(outer!.nested).toHaveLength(1);
+      expect(outer!.nested[0]!.preamble).toBe(true);
+      // The replaced page: a stat row, sized to fit.
+      expect(Math.abs(outer!.nested[0]!.frameHeight - outer!.nested[0]!.contentHeight)).toBeLessThanOrEqual(1);
+      expect(outer!.nested[0]!.contentHeight).toBeGreaterThan(30);
+    }, { timeout: 5_000 });
+  });
+
+  it("closes the Expand dialog on an Escape the page leaves alone, and not on one it handles", async () => {
+    const plain = "<button type=\"button\">Toggle</button><p>Chart</p>";
+    const handled = "<button type=\"button\">Toggle</button><script>addEventListener(\"keydown\", (event) => { if (event.key === \"Escape\") event.preventDefault(); });</script>";
+    const parts = [visualPart(idFor(0), plain), visualPart(idFor(1), handled)];
+    await commands.routeReplyVisuals({ pages: { [idFor(0)]: plain, [idFor(1)]: handled } });
+    show(reply(`![Plain](reply-part:${idFor(0)})\n\n![Handled](reply-part:${idFor(1)})`, parts));
+    await waitForReady(2);
+    // Inline, an Escape inside the page changes nothing.
+    await commands.pressEscapeInReplyVisual();
+    await new Promise((settle) => setTimeout(settle, 200));
+    expect(readyFrames()).toHaveLength(2);
+
+    const expand = screen.getByRole("button", { name: "Expand Plain" });
+    expand.click();
+    await screen.findByRole("dialog", { name: "Plain" });
+    await waitForReady(3);
+    await commands.pressEscapeInReplyVisual();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(expand));
+
+    screen.getByRole("button", { name: "Expand Handled" }).click();
+    await screen.findByRole("dialog", { name: "Handled" });
+    await waitForReady(3);
+    await commands.pressEscapeInReplyVisual();
+    await new Promise((settle) => setTimeout(settle, 300));
+    expect(screen.getByRole("dialog", { name: "Handled" })).toBeTruthy();
+  });
+
+  it("downloads from the console's copy first, then through the agent, and says when neither works", async () => {
+    const uploadId = "c3f6a7d2-1b2c-4d5e-8f90-0a1b2c3d4e5f";
+    const part: Attachment = { ...visualPart(idFor(0), headline), storedUrl: `/api/v1/uploads/${uploadId}/content` };
+    await commands.routeReplyVisuals({ pages: { [uploadId]: headline } });
+    const realFetch = window.fetch.bind(window);
+    let storedWorks = true;
+    const fetches = vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith(`/uploads/${uploadId}/content`)) {
+        return storedWorks ? new Response(headline, { status: 200 }) : new Response("{}", { status: 404 });
+      }
+      return await realFetch(input, init);
+    });
+    const agent = vi.spyOn(api, "replyAttachmentContent").mockRejectedValue(new Error("The agent is stopped."));
+    const clicks = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    show(reply(`![Headline](reply-part:${part.id})\n\nThe same page as a file is attached.`, [part]));
+    await waitForReady(1);
+    const download = async () => {
+      screen.getByRole("button", { name: "More actions for Headline" }).click();
+      (await screen.findByRole("menuitem", { name: "Download file" })).click();
+    };
+    await download();
+    await waitFor(() => expect(clicks).toHaveBeenCalledTimes(1));
+    expect(fetches.mock.calls.some(([input]) => String(input).endsWith(`/uploads/${uploadId}/content`))).toBe(true);
+    expect(agent).not.toHaveBeenCalled();
+    storedWorks = false;
+    await download();
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("The download was interrupted");
+    expect(agent).toHaveBeenCalledTimes(1);
+    expect(clicks).toHaveBeenCalledTimes(1);
   });
 });

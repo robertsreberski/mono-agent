@@ -13,6 +13,7 @@ export type VisualMessage =
   | { readonly type: "ready"; readonly controls: boolean }
   | { readonly type: "size"; readonly height: number }
   | { readonly type: "alive" }
+  | { readonly type: "escape" }
   | { readonly type: "diagram"; readonly id: string; readonly code: string };
 
 export interface VisualInstance {
@@ -43,6 +44,8 @@ function parse(data: unknown): VisualMessage | undefined {
         : undefined;
     case "alive":
       return { type: "alive" };
+    case "escape":
+      return { type: "escape" };
     case "diagram":
       return typeof message.id === "string" && typeof message.code === "string"
         ? { type: "diagram", id: message.id.slice(0, 64), code: message.code }
@@ -159,7 +162,11 @@ export function noteVisualOpening(hash: string, instance: object): void {
     opening.set(hash, instances);
   }
   instances.add(instance);
-  store.setItem(OPENING_PREFIX + hash, "1");
+  try {
+    store.setItem(OPENING_PREFIX + hash, "1");
+  } catch {
+    // Full or refused storage: the visual opens without its note.
+  }
 }
 
 /** This instance said it is alive, closed, or went away. */

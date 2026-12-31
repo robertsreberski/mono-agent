@@ -100,7 +100,9 @@ export function InlineReplyBlock({ references }: { readonly references: readonly
       continue;
     }
     blocks.push(
-      item.kind === "attachment" && item.visual ? <ReplyVisual key={index} part={item.part} title={item.title} />
+      // Keyed by the file itself: another attachment in this place is a new
+      // page, while a refreshed address for the same file is not.
+      item.kind === "attachment" && item.visual ? <ReplyVisual key={`${index}:${item.part.id}:${item.part.integrityId}`} part={item.part} title={item.title} />
         : item.kind === "attachment" ? <ReplyAttachment key={index} part={item.part} title={item.title} />
         : item.kind === "failure" ? <FailureLine key={index} title={item.title} code={item.code} />
           : item.kind === "pending" ? (
@@ -121,7 +123,7 @@ export function InlineReplyChip({ reference }: { readonly reference: InlineRefer
   switch (item.kind) {
     case "attachment":
       return item.visual
-        ? <VisualChip part={item.part} title={item.title} />
+        ? <VisualChip key={`${item.part.id}:${item.part.integrityId}`} part={item.part} title={item.title} />
         : <ReplyAttachment part={item.part} title={item.title} layout="compact" />;
     case "failure":
       return (
