@@ -581,6 +581,7 @@ function PdfPageView({ pdf, number, width, height, near }: {
     if (!near) return undefined;
     setFailed(false);
     let cancelled = false;
+    let shown = false;
     let page: PdfPage | undefined;
     let render: RenderTask | undefined;
     let text: TextLayer | undefined;
@@ -594,15 +595,17 @@ function PdfPageView({ pdf, number, width, height, near }: {
         render = drawn.task;
         await render.promise;
         if (cancelled) return;
+        shown = true;
         pageRef.current?.style.setProperty("--total-scale-factor", String(drawn.viewport.scale * page.userUnit));
         const { TextLayer } = await loadPdfJs();
         if (cancelled) return;
         container.replaceChildren();
         text = new TextLayer({ textContentSource: page.streamTextContent(), container, viewport: drawn.viewport });
         await text.render();
-      } catch (error) {
-        // Released before it finished is no failure; a page pdf.js cannot draw says so.
-        if (!cancelled && (error as { name?: unknown } | null)?.name !== "RenderingCancelledException") setFailed(true);
+      } catch {
+        // Released before it finished is no failure; a page pdf.js cannot draw
+        // says so. Without its text layer a drawn page is still the page.
+        if (!cancelled && !shown) setFailed(true);
       }
     })();
     return () => {
