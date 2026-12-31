@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a finished web console answer in full at once. The typing animation
+  could stop early and leave the end of an answer missing until a reload.
 - Show an `.html` file an answer places in the web console as a live,
   sandboxed page where it is written, with Expand and a More menu (Reload,
   Hide, View source, Download file); in a sentence it is a chip that opens it.

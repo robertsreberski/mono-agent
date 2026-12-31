@@ -236,6 +236,16 @@ afterEach(async () => {
   await page.viewport(1440, 1000);
 });
 
+it("shows the end of an answer that settles a line break shorter than what was streamed", async () => {
+  const text = `${"One plain sentence. ".repeat(24)}The end.`;
+  const view = render(<Harness messages={[reply("plain", "One plain", "running")]} />);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  view.rerender(<Harness messages={[reply("plain", `${text}\n`, "running")]} />);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  view.rerender(<Harness messages={[reply("plain", text)]} />);
+  await waitFor(() => expect(view.container.querySelector(".markdown")?.textContent).toBe(text));
+});
+
 describe("Mermaid diagrams in replies", () => {
   // First: nothing has loaded the renderer in this tab yet.
   it("waits for a tap in Lean mode until the renderer is cached", async () => {
@@ -291,12 +301,24 @@ describe("Mermaid diagrams in replies", () => {
       });
       observer.observe(view.container, { childList: true, subtree: true, characterData: true });
       view.rerender(<Harness messages={[reply(id, text)]} />);
-      await drawnImage("Search request path in 4.2");
+      // The first picture is already the whole diagram, not a valid part of it.
+      expect(await svgOf(await drawnImage("Search request path in 4.2"))).toContain("Results");
       observer.disconnect();
       expect(notes, `finished ${round * 9} characters into the source`).toEqual([]);
       cleanup();
     }
   }, 30_000);
+
+  it("draws when the settled answer is a line break shorter than what was streamed", async () => {
+    const text = `The request path gained one hop:\n\n${fence(FLOWCHART)}\n\nThe cache step is new.`;
+    const view = render(<Harness messages={[reply("trimmed", "The request", "running")]} />);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    view.rerender(<Harness messages={[reply("trimmed", `${text}\n`, "running")]} />);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    view.rerender(<Harness messages={[reply("trimmed", text)]} />);
+    await drawnImage("Search request path in 4.2");
+    expect(view.container.textContent).toContain("The cache step is new.");
+  });
 
   it("draws the whole diagram when its last part arrives in a single step", async () => {
     const text = `The request path gained one hop:\n\n${fence(FLOWCHART)}`;
