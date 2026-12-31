@@ -5,8 +5,9 @@
 - Draw fenced `mermaid` blocks in finished web console messages as diagrams
   in the console's colours, with Copy source, Show source and Download SVG.
   Invalid source stays as code with a one-line note. Mermaid loads on first
-  use, stays out of the precache and is then cached for offline drawing; Lean
-  mode asks before the first download.
+  use and stays out of the precache; diagram types already drawn on a device
+  then draw offline. Lean mode asks once before the first download, and that
+  tap covers later types and renderer updates.
 - Let Antigravity search, list and read the running agent’s ordinary web chats,
   including archives, through `mono-agent bridge mcp` with the web console
   running. Chat contents go to the model provider Antigravity uses.

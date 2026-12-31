@@ -7,12 +7,13 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import { commands, page, userEvent } from "@vitest/browser/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
-import { diagramTheme, renderDiagram } from "../diagram-renderer";
+import { diagramTheme, paletteFills, renderDiagram } from "../diagram-renderer";
 import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
 import type { WebMessage } from "../types";
 import "../styles.css";
 import { AssistantMessage, SystemMessage, UserMessage } from "./Messages";
+import { diagramTitle } from "./ReplyDiagram";
 
 declare module "@vitest/browser/context" {
   interface BrowserCommands {
@@ -27,6 +28,9 @@ declare module "@vitest/browser/context" {
       readonly drawnOnline: boolean;
       readonly drawnOffline: boolean;
       readonly violations: readonly string[];
+      readonly missingAsset: { readonly status: number; readonly cached: boolean };
+      readonly loadFailureNote: string;
+      readonly retried: "drawn" | "reload";
     }>;
   }
 }
@@ -76,6 +80,113 @@ const SEQUENCE = [
 ].join("\n");
 
 const INVALID = "flowchart TD\n  A[Start] --> ";
+
+const GANTT = [
+  "gantt",
+  "  title Launch plan",
+  "  accTitle: Launch plan for 4.2",
+  "  dateFormat YYYY-MM-DD",
+  "  section Build",
+  "  Search index :done, a1, 2026-01-05, 10d",
+  "  Ranking v2 :active, a2, after a1, 12d",
+  "  section Ship",
+  "  Beta :crit, b1, after a2, 7d",
+  "  Launch :b2, after b1, 3d",
+].join("\n");
+
+const MINDMAP = [
+  "---",
+  "title: Release 4.2 areas",
+  "---",
+  "mindmap",
+  "  root((Release 4.2))",
+  "    Search",
+  "      Ranking",
+  "      Cache",
+  "    Console",
+  "      Diagrams",
+  "    Agents",
+  "    Docs",
+  "    Billing",
+  "    Mobile",
+  "    Ops",
+  "    Support",
+  "    Design",
+  "    Data",
+  "    Infra",
+].join("\n");
+
+// Twelve slices: every slot of the pie palette, on purpose.
+const PIE = [
+  "pie title Time spent in 4.2",
+  "  accTitle: Time spent in 4.2",
+  ...["Search", "Ranking", "Cache", "Docs", "Ops", "Mobile", "Billing", "Support", "Design", "Data", "Infra", "Other"]
+    .map((name, index) => `  "${name}" : ${24 - index * 2}`),
+].join("\n");
+
+const TIMELINE = [
+  "timeline",
+  "  accTitle: Release history",
+  "  title Release history",
+  ...["4.0", "4.1", "4.2", "4.3", "4.4", "4.5", "4.6"].map((release, index) => `  ${release} : Item ${index + 1}`),
+].join("\n");
+
+type Rgb = readonly [number, number, number];
+
+const rgb = (value: string): { readonly color: Rgb; readonly alpha: number } => {
+  const match = /^rgba?\((\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)[, ]+(\d+(?:\.\d+)?)(?:[,/ ]+(\d*\.?\d+))?\)$/u.exec(value.trim());
+  if (!match) throw new Error(`Not an rgb colour: ${value}`);
+  return { color: [Number(match[1]), Number(match[2]), Number(match[3])], alpha: match[4] === undefined ? 1 : Number(match[4]) };
+};
+const over = (top: Rgb, alpha: number, bottom: Rgb): Rgb =>
+  [0, 1, 2].map((index) => top[index]! * alpha + bottom[index]! * (1 - alpha)) as unknown as Rgb;
+const luminance = (color: Rgb) => {
+  const [r, g, b] = color.map((channel) => channel / 255).map((value) => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+};
+const contrast = (a: Rgb, b: Rgb) => {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light! + 0.05) / (dark! + 0.05);
+};
+const opacityOf = (element: Element, root: Element) => {
+  let opacity = Number(getComputedStyle(element).fillOpacity || 1);
+  for (let node: Element | null = element; node !== null && node !== root.parentElement; node = node.parentElement) {
+    opacity *= Number(getComputedStyle(node).opacity || 1);
+  }
+  return opacity;
+};
+
+/**
+ * Every label in a drawing with the colour actually painted under its centre:
+ * each filled shape that contains the point, composited in paint order and at
+ * its own opacity, from the drawing's backdrop up. Measured in a test
+ * document only; the console never puts a drawing in the page.
+ */
+function labelContrasts(svg: string): { readonly text: string; readonly ratio: number }[] {
+  const holder = document.createElement("div");
+  holder.innerHTML = svg;
+  document.body.append(holder);
+  try {
+    const root = holder.querySelector("svg")!;
+    const shapes = [...root.querySelectorAll<SVGGeometryElement>("rect, path, circle, ellipse, polygon")]
+      .filter((shape) => shape.closest("text, marker, defs, clipPath, mask") === null && getComputedStyle(shape).fill.startsWith("rgb"));
+    return [...root.querySelectorAll<SVGTextElement>("text")].filter((text) => (text.textContent ?? "").trim().length > 0).map((text) => {
+      const box = text.getBoundingClientRect();
+      const centre = new DOMPoint(box.left + box.width / 2, box.top + box.height / 2);
+      let painted: Rgb = [0, 0, 0];
+      for (const shape of shapes) {
+        const point = centre.matrixTransform(shape.getScreenCTM()!.inverse());
+        if (!shape.isPointInFill(point)) continue;
+        const fill = rgb(getComputedStyle(shape).fill);
+        painted = over(fill.color, fill.alpha * opacityOf(shape, root), painted);
+      }
+      const ink = rgb(getComputedStyle(text).fill);
+      return { text: text.textContent!.trim(), ratio: contrast(over(ink.color, ink.alpha * opacityOf(text, root), painted), painted) };
+    });
+  } finally {
+    holder.remove();
+  }
+}
 
 const fence = (code: string) => `\`\`\`mermaid\n${code}\n\`\`\``;
 
@@ -199,14 +310,60 @@ describe("Mermaid diagrams in replies", () => {
     }
   });
 
-  it("opens in the message's viewer", async () => {
-    render(<Harness messages={[reply("viewer", fence(FLOWCHART))]} />);
-    const image = await drawnImage("Search request path in 4.2");
-    await userEvent.click(screen.getByRole("button", { name: "View Search request path in 4.2" }));
+  it("opens in the message's viewer on the panel colour, not the dark backdrop", async () => {
+    render(<Harness messages={[reply("viewer", fence(SEQUENCE))]} />);
+    const image = await drawnImage("Opening a conversation");
+    await userEvent.click(screen.getByRole("button", { name: "View Opening a conversation" }));
     const viewer = await screen.findByRole("dialog");
-    expect((viewer.querySelector("img.lightbox-image") as HTMLImageElement).src).toBe(image.src);
+    const shown = viewer.querySelector("img.lightbox-image") as HTMLImageElement;
+    expect(shown.src).toBe(image.src);
+    await shown.decode();
+    // What the reader sees in the viewer: the drawing's own panel behind its
+    // dark labels, wherever the backdrop would otherwise show through.
+    const canvas = document.createElement("canvas");
+    canvas.width = shown.naturalWidth;
+    canvas.height = shown.naturalHeight;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(shown, 0, 0);
+    const corner = [...context.getImageData(2, 2, 1, 1).data.slice(0, 3)];
+    const panel = getComputedStyle(document.documentElement).getPropertyValue("--panel").trim();
+    expect(corner).toEqual([1, 3, 5].map((at) => Number.parseInt(panel.slice(at, at + 2), 16)));
+    if (shots && !webkit) await page.screenshot({ path: `${shots}/diagram-sequence-viewer-light-1440.png` });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("fits a gantt chart to the column, with its bars in the chart colours", async () => {
+    for (const width of [1440, 390]) {
+      await page.viewport(width, 1000);
+      const view = render(<Harness messages={[reply(`gantt-${width}`, fence(GANTT))]} />);
+      const image = await drawnImage("Launch plan for 4.2");
+      const column = image.closest(".reply-diagram-slot")!.clientWidth;
+      expect(image.naturalWidth).toBe(Math.max(column, 360));
+      expect(image.naturalWidth).toBeLessThan(1200);
+      const svg = await svgOf(image);
+      const fills = paletteFills(diagramTheme());
+      expect(svg).toContain(`--mermaid-taskBkgColor,${fills[0]}`);
+      expect(svg).toContain(`--mermaid-critBkgColor,${fills[4]}`);
+      expect(svg).toContain(`--mermaid-doneTaskBkgColor,${fills[8]}`);
+      view.unmount();
+    }
+  });
+
+  it.each(["evergreen", "ocean", "plum", "terracotta"])("keeps every label at 4.5:1 on what is painted under it in %s", async (palette) => {
+    document.documentElement.dataset.consoleTheme = palette;
+    for (const scheme of ["light", "dark"] as const) {
+      await commands.emulateColorScheme(scheme);
+      const theme = diagramTheme();
+      expect(theme.dark).toBe(scheme === "dark");
+      for (const code of [MINDMAP, PIE, GANTT, TIMELINE, FLOWCHART, SEQUENCE]) {
+        const { svg } = await renderDiagram(code, theme, 816);
+        const labels = labelContrasts(svg);
+        expect(labels.length).toBeGreaterThan(3);
+        const low = labels.filter(({ ratio }) => ratio < 4.5).map(({ text, ratio }) => `${text} ${ratio.toFixed(2)}`);
+        expect({ palette, scheme, diagram: diagramTitle(code), low }).toEqual({ palette, scheme, diagram: diagramTitle(code), low: [] });
+      }
+    }
   });
 
   it("reaches every caption action from the keyboard", async () => {
@@ -272,10 +429,17 @@ describe("Mermaid diagrams in replies", () => {
       flowchart: `Release 4.2 doubled search latency. The request path gained one hop:\n\n${fence(FLOWCHART)}\n\nThe score cache is the new step.`,
       sequence: `Opening a conversation now waits for the history:\n\n${fence(SEQUENCE)}`,
       invalid: `One block that does not parse:\n\n${fence(INVALID)}`,
+      gantt: `The launch moves by a week:\n\n${fence(GANTT)}`,
+      mindmap: `Where the work in 4.2 went:\n\n${fence(MINDMAP)}`,
+      pie: `Time spent, by area:\n\n${fence(PIE)}`,
     };
+    const titles = {
+      flowchart: "Search request path in 4.2", sequence: "Opening a conversation", gantt: "Launch plan for 4.2",
+      mindmap: "Release 4.2 areas", pie: "Time spent in 4.2",
+    } as const;
     const captures = [
       ...(["light", "dark"] as const).flatMap((scheme) => ([1440, 390] as const).flatMap((width) =>
-        (["flowchart", "sequence", "invalid"] as const).map((name) => ({ name, palette: "evergreen", scheme, width })))),
+        (["flowchart", "sequence", "invalid", "gantt", "mindmap", "pie"] as const).map((name) => ({ name, palette: "evergreen", scheme, width })))),
       { name: "flowchart", palette: "terracotta", scheme: "light", width: 1440 },
     ] as const;
     for (const { name, palette, scheme, width } of captures) {
@@ -284,7 +448,7 @@ describe("Mermaid diagrams in replies", () => {
       await page.viewport(width, 1000);
       const view = render(<Harness messages={[reply(`shot-${name}-${palette}-${scheme}-${width}`, replies[name])]} />);
       if (name === "invalid") await screen.findByText(/^Couldn't draw this diagram: /u, undefined, { timeout: 15_000 });
-      else await drawnImage(name === "flowchart" ? "Search request path in 4.2" : "Opening a conversation");
+      else await drawnImage(titles[name]);
       await commands.parkPointer();
       const transcript = screen.getByTestId("transcript");
       const box = transcript.getBoundingClientRect();
@@ -299,7 +463,7 @@ describe("Mermaid diagrams in replies", () => {
   // The normal browser lane has no built framework. Opt in after building
   // @mono-agent/web: VITE_DIAGRAM_SERVER=1 pnpm run test:browser -- ReplyDiagram
   it.skipIf(import.meta.env.VITE_DIAGRAM_SERVER !== "1" || webkit)(
-    "keeps the renderer out of the precache and draws offline after one online diagram",
+    "keeps the renderer out of the precache, draws offline and reports a renderer that cannot load",
     async () => {
       const conversation = thread("diagram-thread", "alpha", { title: "Synthetic diagram conversation" });
       const result = await commands.checkDiagramRenderer(
@@ -316,6 +480,11 @@ describe("Mermaid diagrams in replies", () => {
       expect(result.firstDiagramChunks.filter((path) => result.precached.includes(path))).toEqual([]);
       expect(result.drawnOffline).toBe(true);
       expect(result.violations).toEqual([]);
+      // A missing hashed file is a 404, and the renderer cache never keeps it.
+      expect(result.missingAsset).toEqual({ status: 404, cached: false });
+      // No chunk reachable: a load failure, worded for the reader, with no address in it.
+      expect(result.loadFailureNote).toBe("Couldn't load the diagram renderer.Try again");
+      console.info(`Try again after a failed renderer load: ${result.retried}`);
     },
     120_000,
   );

@@ -943,6 +943,18 @@ describe("web HTTP server", () => {
     expect(revalidated.body.byteLength).toBe(0);
   });
 
+  it("answers a missing hashed asset with 404, never the shell", async () => {
+    const { baseUrl } = await start();
+    for (const path of ["/assets/diagram/flowchart-missing.js", "/assets/app-missing.js", "/assets/"]) {
+      const missing = await rawGet(baseUrl, path);
+      expect({ path, status: missing.status, cacheControl: missing.headers["cache-control"] })
+        .toEqual({ path, status: 404, cacheControl: "no-store" });
+      expect(missing.body.toString("utf8")).not.toContain("<!doctype html>");
+    }
+    expect((await rawGet(baseUrl, "/assets/app-abc123.js")).status).toBe(200);
+    expect((await rawGet(baseUrl, "/conversations/example")).status).toBe(200);
+  });
+
   it("leaves the event stream and attachment bytes untransformed", async () => {
     const { baseUrl } = await start({ host: "127.0.0.1" });
 

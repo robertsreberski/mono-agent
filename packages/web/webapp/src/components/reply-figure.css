@@ -49,3 +49,5 @@
 @media (hover: none), (pointer: coarse) {
   .reply-diagram-note button { min-height: 44px; }
 }
+
+.reply-diagram-slot { min-width: 0; }

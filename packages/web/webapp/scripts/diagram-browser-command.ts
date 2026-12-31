@@ -3,6 +3,7 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import type { Page } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 
 export interface DiagramRendererCheck {
@@ -17,12 +18,37 @@ export interface DiagramRendererCheck {
   readonly drawnOffline: boolean;
   /** Content-Security-Policy violations while the reply opened and its diagram drew. */
   readonly violations: readonly string[];
+  /** A hashed file that does not exist, fetched through the service worker. */
+  readonly missingAsset: { readonly status: number; readonly cached: boolean };
+  /** The note shown when no renderer chunk can be fetched. */
+  readonly loadFailureNote: string;
+  /** What Try again did once the network was back: drew, or asked for a reload. */
+  readonly retried: "drawn" | "reload";
 }
+
+/** The synthetic API: one agent and one conversation holding the reply. */
+const apiFor = (bootstrap: object, detail: object) => async (page: Page): Promise<void> => {
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    const thread = (detail as { thread: { id: string } }).thread;
+    const body = path === "/api/v1/bootstrap" ? bootstrap
+      : path === `/api/v1/threads/${thread.id}` ? detail
+      : path === "/api/v1/threads" ? { threads: [thread] }
+      : path === "/api/v1/threads/active" ? { threads: [], total: 0, truncated: false, runningCounts: {} }
+      : path.endsWith("/skills") ? { status: "unsupported", items: [] }
+      : path === "/api/v1/host/update" ? { update: { state: "unsupported", reason: "not_managed" }, checking: false }
+      : path.endsWith("/projects") || path.endsWith("/tags") ? []
+      : path.endsWith("/events") ? null : {};
+    await route.fulfill(body === null
+      ? { contentType: "text/event-stream", body: ": synthetic idle\n\n" }
+      : { json: body });
+  });
+};
 
 /**
  * The built console with its real server, headers and service worker: a reply
  * holding a Mermaid block is opened once online, then again with the network
- * off. Only API data is synthetic.
+ * off, and once with no renderer chunk reachable. Only API data is synthetic.
  */
 export const checkDiagramRenderer: BrowserCommand<[bootstrap: object, detail: object, title: string]> = async (context, bootstrap, detail, title) => {
   if (context.provider.name !== "playwright") throw new Error("Playwright required");
@@ -33,7 +59,10 @@ export const checkDiagramRenderer: BrowserCommand<[bootstrap: object, detail: ob
   await mkdir(cache, { recursive: true });
   const root = await mkdtemp(new URL("diagram-renderer-", cache).pathname);
   let server: { port: number; stop(): Promise<void> } | undefined;
+  const serveApi = apiFor(bootstrap, detail);
+  const conversationButton = `Open ${(detail as { thread: { title: string } }).thread.title}`;
   const browser = await context.page.context().browser()!.newContext({ serviceWorkers: "allow", viewport: { width: 1280, height: 900 } });
+  const failing = await context.page.context().browser()!.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 900 } });
   try {
     const handle: { port: number; stop(): Promise<void> } = await startWebServer({
       port: 0, host: "127.0.0.1", stateDir: join(root, "state"), staticDir: dist,
@@ -50,21 +79,7 @@ export const checkDiagramRenderer: BrowserCommand<[bootstrap: object, detail: ob
         void window.recordViolation(event.effectiveDirective + " " + event.blockedURI + " " + event.sourceFile + ":" + event.lineNumber + ":" + event.columnNumber + " " + event.sample);
       });
     `);
-    await tab.route("**/api/v1/**", async route => {
-      const path = new URL(route.request().url()).pathname;
-      const thread = (detail as { thread: { id: string } }).thread;
-      const body = path === "/api/v1/bootstrap" ? bootstrap
-        : path === `/api/v1/threads/${thread.id}` ? detail
-        : path === "/api/v1/threads" ? { threads: [thread] }
-        : path === "/api/v1/threads/active" ? { threads: [], total: 0, truncated: false, runningCounts: {} }
-        : path.endsWith("/skills") ? { status: "unsupported", items: [] }
-        : path === "/api/v1/host/update" ? { update: { state: "unsupported", reason: "not_managed" }, checking: false }
-        : path.endsWith("/projects") || path.endsWith("/tags") ? []
-        : path.endsWith("/events") ? null : {};
-      await route.fulfill(body === null
-        ? { contentType: "text/event-stream", body: ": synthetic idle\n\n" }
-        : { json: body });
-    });
+    await serveApi(tab);
     const scripts: string[] = [];
     tab.on("request", request => {
       const url = new URL(request.url());
@@ -85,7 +100,7 @@ export const checkDiagramRenderer: BrowserCommand<[bootstrap: object, detail: ob
     const schemaProbe = /^script-src eval \S+\/assets\/index-[\w-]+\.js:/u;
     const open = async (): Promise<boolean> => {
       const from = violations.length;
-      await tab.getByRole("button", { name: `Open ${(detail as { thread: { title: string } }).thread.title}`, exact: true }).click();
+      await tab.getByRole("button", { name: conversationButton, exact: true }).click();
       await image.waitFor();
       const drawn = await image.evaluate(async node => {
         const shown = node as unknown as { decode(): Promise<void>; naturalHeight: number; src: string };
@@ -104,6 +119,12 @@ export const checkDiagramRenderer: BrowserCommand<[bootstrap: object, detail: ob
     let firstDiagramGzipBytes = 0;
     for (const path of firstDiagramChunks) firstDiagramGzipBytes += gzipSync(await readFile(join(dist, path))).byteLength;
 
+    // A hashed file that does not exist is a 404 the renderer cache keeps out.
+    const missingAsset = await tab.evaluate(`fetch("/assets/diagram/missing-0000.js").then(async response => ({
+      status: response.status,
+      cached: await caches.open("diagram-renderer").then(cache => cache.match("/assets/diagram/missing-0000.js")).then(Boolean),
+    }))`) as { status: number; cached: boolean };
+
     // The network is off: the shell comes from the precache, the renderer from
     // its runtime cache, and only the synthetic API answers.
     await browser.setOffline(true);
@@ -112,8 +133,31 @@ export const checkDiagramRenderer: BrowserCommand<[bootstrap: object, detail: ob
     await browser.route("**/assets/diagram/**", route => { fetchedOffline += 1; return route.abort(); });
     await tab.reload();
     const drawnOffline = await open() && fetchedOffline === 0;
-    return { csp, controlled, firstDiagramChunks, firstDiagramGzipBytes, precached, drawnOnline, drawnOffline, violations: diagramViolations };
+
+    // No service worker and no renderer chunk reachable: the reader is told
+    // the renderer did not load, then the network comes back.
+    const fresh = await failing.newPage();
+    fresh.setDefaultTimeout(30_000);
+    await fresh.addInitScript(`localStorage.setItem("mono-agent.web.selected-agent", "alpha");`);
+    await serveApi(fresh);
+    await failing.route("**/assets/diagram/**", route => route.abort());
+    await fresh.goto(`http://127.0.0.1:${handle.port}/`);
+    await fresh.getByRole("button", { name: conversationButton, exact: true }).click();
+    const note = fresh.locator(".reply-diagram-note");
+    await note.getByText("Couldn't load the diagram renderer.", { exact: true }).waitFor();
+    const loadFailureNote = (await note.textContent()) ?? "";
+    await failing.unroute("**/assets/diagram/**");
+    await fresh.getByRole("button", { name: "Try again", exact: true }).click();
+    const drawnAgain = fresh.getByRole("img", { name: title, exact: true });
+    const reload = fresh.getByText("Couldn't load the diagram renderer. Reload the console to try again.", { exact: true });
+    await drawnAgain.or(reload).waitFor();
+    const retried = await drawnAgain.isVisible() ? "drawn" : "reload";
+    return {
+      csp, controlled, firstDiagramChunks, firstDiagramGzipBytes, precached, drawnOnline, drawnOffline,
+      violations: diagramViolations, missingAsset, loadFailureNote, retried,
+    };
   } finally {
+    await failing.close();
     await browser.close();
     await server?.stop();
     await rm(root, { recursive: true, force: true });

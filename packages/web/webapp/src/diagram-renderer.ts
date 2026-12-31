@@ -65,12 +65,29 @@ export function mixColors(top: string, bottom: string, amount: number): string {
 }
 
 /**
+ * Twelve fills for things that carry a label (mindmap branches, pie slices,
+ * timeline sections, gantt bars): the six chart colours, then the same six
+ * fainter. Each is mixed into the panel far enough that the theme's text
+ * reads on it at 4.5:1 or more, light and dark, also where Mermaid brightens a
+ * fill by 20% (timeline events) or draws it translucent (pie slices).
+ */
+export function paletteFills(theme: DiagramTheme): string[] {
+  const panel = theme.colors["--panel"];
+  const [strong, soft] = theme.dark ? [0.65, 0.4] : [0.85, 0.5];
+  return [strong, soft].flatMap((amount) => VISUAL_PALETTE.map((color) => mixColors(color, panel, amount)));
+}
+
+/**
  * Mermaid's theme variables for the console theme. Nodes sit on the surface
  * with a strong line, groups take the accent's soft fill, edges and arrows are
- * muted, and labels on edges are cut out of the panel.
+ * muted, and labels on edges are cut out of the panel. Every label on a
+ * coloured fill is the theme's text, or `--on-accent` on the accent.
  */
 export function diagramThemeVariables(theme: DiagramTheme): Record<string, unknown> {
   const c = theme.colors;
+  const fills = paletteFills(theme);
+  const text = c["--text"];
+  const labels = fills.map(() => text);
   return {
     darkMode: theme.dark,
     fontFamily: theme.fontFamily,
@@ -84,11 +101,11 @@ export function diagramThemeVariables(theme: DiagramTheme): Record<string, unkno
     secondaryBorderColor: c["--line-strong"],
     tertiaryBorderColor: c["--line-strong"],
     nodeBorder: c["--line-strong"],
-    primaryTextColor: c["--text"],
-    secondaryTextColor: c["--text"],
-    tertiaryTextColor: c["--text"],
-    nodeTextColor: c["--text"],
-    textColor: c["--text"],
+    primaryTextColor: text,
+    secondaryTextColor: text,
+    tertiaryTextColor: text,
+    nodeTextColor: text,
+    textColor: text,
     lineColor: c["--text-muted"],
     arrowheadColor: c["--text-muted"],
     defaultLinkColor: c["--text-muted"],
@@ -98,16 +115,54 @@ export function diagramThemeVariables(theme: DiagramTheme): Record<string, unkno
     edgeLabelBackground: c["--panel"],
     noteBkgColor: c["--surface-subtle"],
     noteBorderColor: c["--line-strong"],
-    noteTextColor: c["--text"],
+    noteTextColor: text,
     actorBkg: c["--surface"],
     actorBorder: c["--line-strong"],
     lineTextColor: c["--text-soft"],
     softBorder: c["--line"],
-    cScale: [...VISUAL_PALETTE],
-    seriesColorArray: [...VISUAL_PALETTE],
+    // Mindmap branches, timeline and journey sections; the mindmap root is the
+    // first git slot, drawn in the accent.
+    cScale: fills,
+    cScaleLabel: labels,
+    // The rule under a mindmap branch: the chart colour itself.
+    cScaleInv: [...VISUAL_PALETTE, ...VISUAL_PALETTE],
+    git0: c["--accent"],
+    gitBranchLabel0: c["--on-accent"],
+    // Pie slices: all twelve slots, labelled in the text colour, cut apart by the panel.
+    seriesColorArray: fills,
+    ...Object.fromEntries(fills.map((fill, index) => [`pie${index + 1}`, fill])),
+    pieSectionTextColor: text,
+    pieTitleTextColor: text,
+    pieLegendTextColor: text,
+    pieStrokeColor: c["--panel"],
+    pieOuterStrokeColor: c["--line-strong"],
+    // Lines and points need only stand out from the panel.
     plotColorArray: [...VISUAL_PALETTE],
+    // Gantt: bars in the chart colours, text in the theme's text.
+    taskBkgColor: fills[0],
+    taskBorderColor: VISUAL_PALETTE[0],
+    activeTaskBkgColor: fills[6],
+    activeTaskBorderColor: VISUAL_PALETTE[0],
+    doneTaskBkgColor: fills[8],
+    doneTaskBorderColor: VISUAL_PALETTE[2],
+    critBkgColor: fills[4],
+    critBorderColor: VISUAL_PALETTE[4],
+    taskTextColor: text,
+    taskTextDarkColor: text,
+    taskTextOutsideColor: text,
+    critTextColor: text,
+    sectionBkgColor: c["--line-strong"],
+    sectionBkgColor2: c["--line-strong"],
+    altSectionBkgColor: c["--panel"],
+    excludeBkgColor: c["--surface-subtle"],
+    gridColor: c["--line"],
+    vertLineColor: c["--text-muted"],
+    todayLineColor: VISUAL_PALETTE[4],
   };
 }
+
+/** The narrowest a gantt chart is laid out, so its labels stay readable on a phone. */
+export const GANTT_MIN_WIDTH = 360;
 
 type MermaidModule = typeof import("mermaid");
 let mermaid: Promise<MermaidModule["default"]> | undefined;
@@ -149,10 +204,26 @@ export function diagramErrorLine(error: unknown): string {
 }
 
 /**
+ * Whether drawing failed because the renderer or one of its chunks could not
+ * be loaded, rather than because of the source. Browsers word a failed
+ * dynamic import differently; Vite reports a failed preload as its own error.
+ */
+export function diagramLoadFailed(error: unknown): boolean {
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 5; cause = cause.cause, depth += 1) {
+    if (/dynamically imported module|importing a module script failed|unable to preload|failed to fetch|load failed/iu.test(cause.message)) return true;
+  }
+  return false;
+}
+
+/**
  * Draws `code` in `theme`. Rejects with Mermaid's error for source it cannot
  * read; nothing is left behind in the document either way.
+ *
+ * `width` is the space the drawing will be shown in. Gantt charts, which
+ * otherwise lay out 1200px wide, are fitted to it, down to
+ * {@link GANTT_MIN_WIDTH}; other diagrams keep their natural size.
  */
-export async function renderDiagram(code: string, theme: DiagramTheme): Promise<RenderedDiagram> {
+export async function renderDiagram(code: string, theme: DiagramTheme, width?: number): Promise<RenderedDiagram> {
   const api = await loadMermaid();
   const result = await api.render(`diagram-${crypto.randomUUID()}`, code, {
     config: {
@@ -162,6 +233,9 @@ export async function renderDiagram(code: string, theme: DiagramTheme): Promise<
       // A centred group title sits where an incoming edge enters the group;
       // `auto` moves it to the first place no edge crosses.
       groupTitlePosition: "auto",
+      // A gantt chart fits the space it is shown in; its axis says "5 Jan"
+      // rather than "2026-01-05", so the dates fit beside each other.
+      ...(width === undefined ? {} : { gantt: { useWidth: Math.max(GANTT_MIN_WIDTH, Math.floor(width)), axisFormat: "%-d %b" } }),
     },
   });
   const document = new DOMParser().parseFromString(result.svg, "image/svg+xml");
@@ -170,5 +244,14 @@ export async function renderDiagram(code: string, theme: DiagramTheme): Promise<
   if (size === undefined) throw new Error("Mermaid returned a drawing without a size.");
   root.setAttribute("width", String(size.width));
   root.setAttribute("height", String(size.height));
+  // On the panel, not transparent: the viewer's dark backdrop and a downloaded
+  // copy on any background keep the contrast the drawing was made for.
+  const [x, y] = root.getAttribute("viewBox")!.trim().split(/[\s,]+/u);
+  const backdrop = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  for (const [name, value] of [["x", x!], ["y", y!], ["width", String(size.width)], ["height", String(size.height)], ["fill", theme.colors["--panel"]]]) {
+    backdrop.setAttribute(name!, value!);
+  }
+  // After the title and description, which stay the drawing's first children.
+  root.insertBefore(backdrop, [...root.children].find((child) => child.localName !== "title" && child.localName !== "desc") ?? null);
   return { svg: new XMLSerializer().serializeToString(document), ...size };
 }

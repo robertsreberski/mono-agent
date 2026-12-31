@@ -7,6 +7,7 @@ import {
   diagramErrorLine,
   diagramThemeVariables,
   mixColors,
+  paletteFills,
   viewBoxSize,
   type DiagramTheme,
 } from "./diagram-renderer";
@@ -58,8 +59,24 @@ describe("diagram renderer", () => {
       clusterBkg: "#dcece6",
       titleColor: "#565d58",
       edgeLabelBackground: "#f7f7f4",
-      cScale: [...VISUAL_PALETTE],
+      cScale: paletteFills(theme),
+      cScaleLabel: Array(12).fill("#191d1a"),
+      git0: "#24725f",
+      gitBranchLabel0: "#ffffff",
+      pie12: paletteFills(theme)[11],
+      pieSectionTextColor: "#191d1a",
+      taskBkgColor: paletteFills(theme)[0],
+      taskTextColor: "#191d1a",
+      plotColorArray: [...VISUAL_PALETTE],
     });
+  });
+
+  it("fills twelve distinct slots, each carrying the theme's text at 4.5:1", () => {
+    for (const scheme of [theme, { ...theme, dark: true, colors: { ...theme.colors, "--panel": "#141715", "--text": "#f0f2ed" } }]) {
+      const fills = paletteFills(scheme);
+      expect(new Set(fills).size).toBe(12);
+      for (const fill of fills) expect(contrast(fill, scheme.colors["--text"])).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("mixes like color-mix in sRGB", () => {

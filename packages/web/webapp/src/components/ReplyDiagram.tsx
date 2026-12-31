@@ -1,11 +1,11 @@
 import { useAui, useAuiState } from "@assistant-ui/react";
-import { type ComponentProps, type ReactNode, useEffect, useId, useState, useSyncExternalStore } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { copyTextWithFallback } from "../clipboard";
 import { useDataMode } from "../data-mode";
-import { diagramErrorLine, diagramRendererCached, diagramTheme, renderDiagram } from "../diagram-renderer";
+import { diagramErrorLine, diagramLoadFailed, diagramRendererCached, diagramTheme, renderDiagram } from "../diagram-renderer";
 import { Icon } from "./Icon";
-import { useGalleryImage } from "./ImageGallery";
+import { EnsureMessageGallery, useGalleryImage } from "./ImageGallery";
 import { ReplyFigure } from "./ReplyFigure";
 import { startReplyAttachmentDownload } from "./ReplyParts";
 
@@ -69,8 +69,12 @@ const themeSnapshot = (): string =>
 
 type Drawing =
   | { readonly status: "drawing" }
-  | { readonly status: "drawn"; readonly svg: string; readonly url: string; readonly width: number; readonly height: number }
-  | { readonly status: "failed"; readonly reason: string };
+  | { readonly status: "drawn"; readonly svg: string; readonly width: number; readonly height: number }
+  | { readonly status: "failed"; readonly reason: string }
+  | { readonly status: "unloaded" };
+
+/** A gantt chart is laid out for the width it is shown in, so it is redrawn when that changes. */
+const GANTT = /^\s*gantt\b/mu;
 
 function DiagramNote({ children, action }: { readonly children: ReactNode; readonly action?: ReactNode }) {
   return (
@@ -82,21 +86,49 @@ function DiagramNote({ children, action }: { readonly children: ReactNode; reado
   );
 }
 
+/** The width of the column the diagram is shown in, once it has one. */
+function useSlotWidth(): [(element: HTMLDivElement | null) => void, number | undefined] {
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (slot === null) return undefined;
+    const measure = () => setWidth(slot.clientWidth > 0 ? slot.clientWidth : undefined);
+    measure();
+    if (typeof ResizeObserver !== "function") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(slot);
+    return () => observer.disconnect();
+  }, [slot]);
+  return [setSlot, width];
+}
+
 /**
  * A Mermaid block in a finished reply, drawn as a picture in the console's
  * colours. Until it is drawn, and whenever it cannot be, the source stays on
  * screen as the code block it was written as.
+ *
+ * Outside a message (a carried branch summary, a system message) it brings its
+ * own viewer, as tool images do.
  */
-export function ReplyDiagram({ code, source }: { readonly code: string; readonly source: ReactNode }) {
+export function ReplyDiagram(props: { readonly code: string; readonly source: ReactNode }) {
+  return <EnsureMessageGallery><Diagram {...props} /></EnsureMessageGallery>;
+}
+
+function Diagram({ code, source }: { readonly code: string; readonly source: ReactNode }) {
   const running = useMessageRunning();
   const lean = useDataMode() === "lean";
   const theme = useSyncExternalStore(subscribeToTheme, themeSnapshot, () => "");
+  const [slotRef, slotWidth] = useSlotWidth();
   const [cached, setCached] = useState<boolean | undefined>(undefined);
   const [asked, setAsked] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [drawing, setDrawing] = useState<Drawing>({ status: "drawing" });
+  const [url, setUrl] = useState<string | undefined>(undefined);
   const [showSource, setShowSource] = useState(false);
   const title = diagramTitle(code);
   const key = `diagram:${useId()}`;
+  const gantt = GANTT.test(code);
+  const fitWidth = gantt ? slotWidth : undefined;
 
   useEffect(() => {
     if (!lean || running) return undefined;
@@ -106,30 +138,38 @@ export function ReplyDiagram({ code, source }: { readonly code: string; readonly
   }, [lean, running]);
 
   const wanted = !running && (!lean || cached === true || asked);
+  const ready = wanted && (!gantt || fitWidth !== undefined);
 
-  // A palette or scheme change redraws; the previous drawing stays until then.
+  // A palette, scheme or (for a gantt chart) width change redraws; the
+  // previous drawing stays until then.
   useEffect(() => {
-    if (!wanted) return undefined;
+    if (!ready) return undefined;
     let current = true;
-    renderDiagram(code, diagramTheme()).then((drawn) => {
-      if (current) setDrawing({ status: "drawn", url: URL.createObjectURL(new Blob([drawn.svg], { type: "image/svg+xml" })), ...drawn });
+    renderDiagram(code, diagramTheme(), fitWidth).then((drawn) => {
+      if (current) setDrawing({ status: "drawn", ...drawn });
     }, (error: unknown) => {
-      if (current) setDrawing({ status: "failed", reason: diagramErrorLine(error) });
+      if (current) setDrawing(diagramLoadFailed(error) ? { status: "unloaded" } : { status: "failed", reason: diagramErrorLine(error) });
     });
     return () => { current = false; };
-  }, [code, theme, wanted]);
+  }, [code, theme, ready, fitWidth, attempt]);
 
+  // The image's address lives exactly as long as the drawing it shows.
   useEffect(() => {
     if (drawing.status !== "drawn") return undefined;
-    const { url } = drawing;
-    return () => URL.revokeObjectURL(url);
+    const next = URL.createObjectURL(new Blob([drawing.svg], { type: "image/svg+xml" }));
+    setUrl(next);
+    return () => {
+      URL.revokeObjectURL(next);
+      setUrl((shown) => shown === next ? undefined : shown);
+    };
   }, [drawing]);
 
-  const drawn = wanted && drawing.status === "drawn" ? drawing : undefined;
+  const drawn = wanted && drawing.status === "drawn" && url !== undefined ? { ...drawing, url } : undefined;
   const openViewer = useGalleryImage(drawn ? { key, src: drawn.url, name: title } : undefined);
 
+  let content: ReactNode;
   if (!wanted && lean && cached === false) {
-    return (
+    content = (
       <div className="reply-diagram-failed">
         {source}
         <DiagramNote action={<button type="button" onClick={() => setAsked(true)}>Draw diagram</button>}>
@@ -137,40 +177,50 @@ export function ReplyDiagram({ code, source }: { readonly code: string; readonly
         </DiagramNote>
       </div>
     );
-  }
-  if (wanted && drawing.status === "failed") {
-    return (
+  } else if (wanted && drawing.status === "unloaded") {
+    content = (
+      <div className="reply-diagram-failed">
+        {source}
+        <DiagramNote action={<button type="button" onClick={() => { setDrawing({ status: "drawing" }); setAttempt((count) => count + 1); }}>Try again</button>}>
+          {attempt === 0 ? "Couldn't load the diagram renderer." : "Couldn't load the diagram renderer. Reload the console to try again."}
+        </DiagramNote>
+      </div>
+    );
+  } else if (wanted && drawing.status === "failed") {
+    content = (
       <div className="reply-diagram-failed">
         {source}
         <DiagramNote>Couldn&apos;t draw this diagram: {drawing.reason}</DiagramNote>
       </div>
     );
+  } else if (!drawn) {
+    content = source;
+  } else {
+    const width = `min(100%, ${drawn.width}px, ${(DIAGRAM_MAX_HEIGHT * drawn.width) / drawn.height}px)`;
+    content = (
+      <ReplyFigure
+        title={title}
+        menu={[
+          { label: "Copy source", icon: "copy", onSelect: () => void copyTextWithFallback(code).catch(() => undefined) },
+          showSource
+            ? { label: "Show diagram", icon: "eye", onSelect: () => setShowSource(false) }
+            : { label: "Show source", icon: "terminal", onSelect: () => setShowSource(true) },
+          {
+            label: "Download SVG",
+            icon: "download",
+            onSelect: () => startReplyAttachmentDownload(new Blob([drawn.svg], { type: "image/svg+xml" }), `${fileName(title)}.svg`),
+          },
+        ]}
+      >
+        {showSource ? source : (
+          <button type="button" className="reply-diagram-open" style={{ width }} onClick={openViewer} aria-label={`View ${title}`}>
+            <img className="reply-diagram" src={drawn.url} alt={title} width={drawn.width} height={drawn.height} />
+          </button>
+        )}
+      </ReplyFigure>
+    );
   }
-  if (!drawn) return <>{source}</>;
-
-  const width = `min(100%, ${drawn.width}px, ${(DIAGRAM_MAX_HEIGHT * drawn.width) / drawn.height}px)`;
-  return (
-    <ReplyFigure
-      title={title}
-      menu={[
-        { label: "Copy source", icon: "copy", onSelect: () => void copyTextWithFallback(code).catch(() => undefined) },
-        showSource
-          ? { label: "Show diagram", icon: "eye", onSelect: () => setShowSource(false) }
-          : { label: "Show source", icon: "terminal", onSelect: () => setShowSource(true) },
-        {
-          label: "Download SVG",
-          icon: "download",
-          onSelect: () => startReplyAttachmentDownload(new Blob([drawn.svg], { type: "image/svg+xml" }), `${fileName(title)}.svg`),
-        },
-      ]}
-    >
-      {showSource ? source : (
-        <button type="button" className="reply-diagram-open" style={{ width }} onClick={openViewer} aria-label={`View ${title}`}>
-          <img className="reply-diagram" src={drawn.url} alt={title} width={drawn.width} height={drawn.height} />
-        </button>
-      )}
-    </ReplyFigure>
-  );
+  return <div className="reply-diagram-slot" ref={slotRef}>{content}</div>;
 }
 
 /**
