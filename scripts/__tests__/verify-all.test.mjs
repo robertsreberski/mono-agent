@@ -305,8 +305,8 @@ describe("verify-all", () => {
         {
           name: "Test the extension and the side panel in Chromium",
           "working-directory": "packages/web/webapp",
-          env: { VITE_CHROME_EXTENSION_E2E: "1", VITE_EXTENSION_EMBED_SERVER: "1" },
-          run: "pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx",
+          env: { VITE_CHROME_EXTENSION_E2E: "1", VITE_EXTENSION_EMBED_SERVER: "1", VITE_DIAGRAM_SERVER: "1" },
+          run: "pnpm run test:browser src/ChromeExtension.browser.test.tsx src/ExtensionEmbed.browser.test.tsx src/components/ReplyDiagram.browser.test.tsx",
         },
       ],
     });
