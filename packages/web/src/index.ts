@@ -31,6 +31,7 @@ export {
   confirmWebAgentEntry,
   deliverWebNotification,
   markWebExternalConversationGone,
+  readWebHarnessConversations,
   resolveWebExternalProjectDestination,
   syncWebExternalConversations,
 } from "./notification-client.js";

@@ -101,6 +101,81 @@ const decodeProjectCursor = (value: unknown): readonly [string, string] => {
 const conversationSummary = (tags: ReadonlyMap<string, WebTag>, { id, title, projectId, tagIds, pendingProject, archivedAt, updatedAt, parentThreadId }: WebThread) =>
   ({ id, title, projectId, ...(parentThreadId ? { parentConversationId: parentThreadId } : {}), tags: tagIds.flatMap((tagId) => { const tag = tags.get(tagId); return tag === undefined ? [] : [{ id: tag.id, name: tag.name }]; }), ...(pendingProject === undefined ? {} : { pendingProject }), archived: archivedAt !== null, updatedAt });
 
+const LIST_KEYS = ["tagId", "projectId", "archived", "limit", "cursor"];
+const SEARCH_KEYS = ["query", "limit"];
+const READ_KEYS = ["conversationId", "limit", "anchorMessageId", "cursor"];
+
+function sourceTag(store: WebStore, sourceId: string, value: unknown) {
+  const item = store.getTag(text(value, "tagId", 128));
+  if (item === undefined || item.sourceId !== sourceId) throw new WebConsoleError("tag_not_found", "Tag not found.", 404);
+  return item;
+}
+
+function sourceProject(store: WebStore, sourceId: string, value: unknown) {
+  const item = store.getProject(text(value, "projectId", 128));
+  if (item === undefined || item.sourceId !== sourceId) throw new WebConsoleError("project_not_found", "Project not found.", 404);
+  return item;
+}
+
+function listConversations(store: WebStore, sourceId: string, args: Record<string, unknown>,
+  scope: "chats" | "ordinary", current?: WebExternalConversation) {
+  if (args.archived !== undefined && typeof args.archived !== "boolean") return invalid("archived must be boolean.");
+  const projectId = args.projectId === undefined ? undefined : sourceProject(store, sourceId, args.projectId).id;
+  const tagId = args.tagId === undefined ? undefined : sourceTag(store, sourceId, args.tagId).id;
+  const limit = pageLimit(args.limit);
+  const page = store.listThreadsPage({ sourceId, archived: args.archived === true, scope, limit,
+    ...(tagId === undefined ? {} : { tagId }),
+    ...(projectId === undefined ? {} : { projectId }), ...(args.cursor === undefined ? {} : { before: text(args.cursor, "cursor", 2048) }) });
+  // One source-scoped lookup serves every summary, regardless of tag count.
+  const tagMap = new Map(store.listTags(sourceId).map((tag) => [tag.id, tag]));
+  // Channel conversations carry no tags or archive state and have no
+  // pages of their own: they ride on the first unfiltered page only, and
+  // the key is absent when an agent has none.
+  const external = scope === "ordinary" || args.cursor !== undefined || args.archived === true || tagId !== undefined ? []
+    : store.listExternalConversations(sourceId, { ...(projectId === undefined ? {} : { projectId }), limit });
+  return { conversations: page.threads.map((thread) => conversationSummary(tagMap, thread)),
+    ...(external.length === 0 ? {} : { externalConversations: external.map((item) => externalDescriptor(item, item.id === current?.id)) }),
+    ...(page.nextCursor === undefined ? {} : { cursor: page.nextCursor }) };
+}
+
+function searchQuery(value: unknown): string {
+  const query = text(value, "query", 512).trim();
+  if (query.length < SEARCH_MIN_QUERY) return invalid(`query needs at least ${String(SEARCH_MIN_QUERY)} characters.`);
+  return query;
+}
+
+function searchConversations(store: WebStore, input: Parameters<WebStore["searchThreads"]>[0],
+  readAnchors: boolean, currentThreadId?: string) {
+  const page = store.searchThreads({ ...input, ...(readAnchors ? { includeMessageMatch: true } : {}) });
+  const tagMap = new Map(store.listTags(input.sourceId).map((tag) => [tag.id, tag]));
+  return {
+    conversations: page.hits.map((hit) => ({
+      ...conversationSummary(tagMap, hit.thread), titleMatch: hit.titleMatch, messageMatches: hit.messageMatches,
+      // The console wraps matches in control-character sentinels for highlighting; a model wants plain text.
+      ...(hit.snippet === undefined ? {} : { snippet: hit.snippet.replace(/[\u0002\u0003]/gu, "") }),
+      ...(readAnchors && hit.thread.id !== currentThreadId && hit.messageMatch !== undefined
+        && store.isReadableConsoleAnchor(input.sourceId, hit.thread.id, hit.messageMatch.messageId)
+        ? { readAnchorMessageId: hit.messageMatch.messageId } : {}),
+      ...(input.dated !== undefined ? { match: hit.messageMatch === undefined ? { kind: "title", consoleUrl: `/?thread=${encodeURIComponent(hit.thread.id)}` }
+        : { kind: "message", ...hit.messageMatch, snippet: hit.snippet ?? "", consoleUrl: `/?thread=${encodeURIComponent(hit.thread.id)}` } } : {}),
+    })),
+    truncated: page.truncated,
+  };
+}
+
+/** No turn, capability or operation receipt. Never dispatch into the turn tool switch. */
+export function readHarnessConversations(store: WebStore, sourceId: string, tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  const keys = tool === "ListConversations" ? LIST_KEYS : tool === "SearchConversations" ? SEARCH_KEYS
+    : tool === "ReadConversation" ? READ_KEYS : undefined;
+  if (!keys || Object.keys(args).some(key => !keys.includes(key))) return invalid("Unknown tool or argument.");
+  if (tool === "ListConversations") return listConversations(store, sourceId, args, "ordinary");
+  if (tool === "SearchConversations") {
+    return searchConversations(store, { sourceId, scope: "ordinary", query: searchQuery(args.query), limit: pageLimit(args.limit) }, true);
+  }
+  // Thread IDs are UUIDs. This cursor namespace cannot collide with a real turn.
+  return store.readConsoleConversation({ sourceId, threadId: "harness", turnId: "harness" }, args);
+}
+
 function childPage(store: WebStore, scope: WebConsoleToolScope, args: Record<string, unknown>) {
   const limit = args.limit === undefined ? 10 : pageLimit(args.limit);
   if (limit > 20 || (args.includeArchived !== undefined && typeof args.includeArchived !== "boolean")) return invalid("Invalid child listing options.");
@@ -172,9 +247,9 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
     ClearWakeSchedule: ["expectedRevision"],
     ListProjects: ["channel", "limit", "cursor"], GetProject: ["projectId"], CreateProject: ["name", "context", "color", "attachCurrentConversation"],
     UpdateProject: ["projectId", "name", "context", "color", "archived"], DeleteProject: ["projectId"],
-    ListConversations: ["tagId", "projectId", "archived", "limit", "cursor"], SearchConversations: ["query", "limit", "dated", "after", "before", "role"],
+    ListConversations: LIST_KEYS, SearchConversations: [...SEARCH_KEYS, "dated", "after", "before", "role"],
     CreateChildConversation: ["title", "brief", "initialMessage"], ListChildConversations: ["includeArchived", "limit", "cursor"],
-    ReadConversation: ["conversationId", "limit", "anchorMessageId", "cursor"], CreateConversation: ["title", "projectId"], SetConversationProject: ["conversationId", "projectId"],
+    ReadConversation: READ_KEYS, CreateConversation: ["title", "projectId"], SetConversationProject: ["conversationId", "projectId"],
   };
   if (!CONSOLE_TOOL_NAMES.includes(operation.tool) || !args || Array.isArray(args) || typeof args !== "object"
     || Object.keys(args).some((key) => !keys[operation.tool].includes(key))) return invalid("Unknown tool or argument.");
@@ -183,16 +258,8 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
   }
   const tags: string[] = [], deletedTags: string[] = [];
   const projects: string[] = [], threads: string[] = [], deletedProjects: string[] = [];
-  const tag = (value: unknown) => {
-    const item = store.getTag(text(value, "tagId", 128));
-    if (item === undefined || item.sourceId !== scope.sourceId) throw new WebConsoleError("tag_not_found", "Tag not found.", 404);
-    return item;
-  };
-  const project = (value: unknown) => {
-    const item = store.getProject(text(value, "projectId", 128));
-    if (item === undefined || item.sourceId !== scope.sourceId) throw new WebConsoleError("project_not_found", "Project not found.", 404);
-    return item;
-  };
+  const tag = (value: unknown) => sourceTag(store, scope.sourceId, value);
+  const project = (value: unknown) => sourceProject(store, scope.sourceId, value);
   const conversation = (value: unknown) => {
     if (value === undefined && scope.kind === "external") throw new WebConsoleError("thread_not_found", "Conversation not found.", 404);
     const item = store.getThread(value === undefined ? (scope as WebConsoleToolScope).threadId : text(value, "conversationId", 128));
@@ -357,24 +424,7 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
       result = { projectId: item.id, deleted: true }; break;
     }
     case "ListConversations": {
-      if (args.archived !== undefined && typeof args.archived !== "boolean") return invalid("archived must be boolean.");
-      const projectId = args.projectId === undefined ? undefined : project(args.projectId).id;
-      const tagId = args.tagId === undefined ? undefined : tag(args.tagId).id;
-      const limit = pageLimit(args.limit);
-      const page = store.listThreadsPage({ sourceId: scope.sourceId, archived: args.archived === true, scope: "chats", limit,
-        ...(tagId === undefined ? {} : { tagId }),
-        ...(projectId === undefined ? {} : { projectId }), ...(args.cursor === undefined ? {} : { before: text(args.cursor, "cursor", 2048) }) });
-      // One source-scoped lookup serves every summary, regardless of tag count.
-      const tagMap = new Map(store.listTags(scope.sourceId).map((tag) => [tag.id, tag]));
-      // Channel conversations carry no tags or archive state and have no
-      // pages of their own: they ride on the first unfiltered page only, and
-      // the key is absent when an agent has none.
-      const current = currentExternal();
-      const external = args.cursor !== undefined || args.archived === true || tagId !== undefined ? []
-        : store.listExternalConversations(scope.sourceId, { ...(projectId === undefined ? {} : { projectId }), limit });
-      result = { conversations: page.threads.map((thread) => conversationSummary(tagMap, thread)),
-        ...(external.length === 0 ? {} : { externalConversations: external.map((item) => externalDescriptor(item, item.id === current?.id)) }),
-        ...(page.nextCursor === undefined ? {} : { cursor: page.nextCursor }) };
+      result = listConversations(store, scope.sourceId, args, "chats", currentExternal());
       break;
     }
     case "CreateChildConversation":
@@ -405,8 +455,7 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
     case "SearchConversations": {
       // The search bar's own path: FTS5 over message text plus title substring
       // matches, ranked the same way, over this agent's chats (archived included).
-      const query = text(args.query, "query", 512).trim();
-      if (query.length < SEARCH_MIN_QUERY) return invalid(`query needs at least ${String(SEARCH_MIN_QUERY)} characters.`);
+      const query = searchQuery(args.query);
       const rich = args.dated === true || args.after !== undefined || args.before !== undefined || args.role !== undefined;
       if (rich && (scope.kind === "external" || scope.datedSnippets !== true
         || !store.isOwnerConsoleTurn(scope.threadId, scope.turnId))) {
@@ -431,26 +480,11 @@ function executeOperation(store: WebStore, scope: ConsoleToolScope, operation: C
       }
       const readAnchors = scope.kind !== "external" && scope.readConversation === true
         && store.isOwnerConsoleTurn(scope.threadId, scope.turnId);
-      const page = store.searchThreads({ sourceId: scope.sourceId, query,
-        ...(readAnchors ? { includeMessageMatch: true } : {}),
+      result = searchConversations(store, { sourceId: scope.sourceId, query,
         limit: pageLimit(args.limit ?? (rich ? 10 : undefined)), scope: "chats",
         ...(rich ? { dated: { ...(after === undefined ? {} : { after }), ...(before === undefined ? {} : { before }),
           ...(args.role === undefined ? {} : { role: args.role }) } } : {}),
-      });
-      const tagMap = new Map(store.listTags(scope.sourceId).map((tag) => [tag.id, tag]));
-      result = {
-        conversations: page.hits.map((hit) => ({
-          ...conversationSummary(tagMap, hit.thread), titleMatch: hit.titleMatch, messageMatches: hit.messageMatches,
-          // The console wraps matches in control-character sentinels for highlighting; a model wants plain text.
-          ...(hit.snippet === undefined ? {} : { snippet: hit.snippet.replace(/[\u0002\u0003]/gu, "") }),
-          ...(readAnchors && hit.thread.id !== scope.threadId && hit.messageMatch !== undefined
-            && store.isReadableConsoleAnchor(scope.sourceId, hit.thread.id, hit.messageMatch.messageId)
-            ? { readAnchorMessageId: hit.messageMatch.messageId } : {}),
-          ...(rich ? { match: hit.messageMatch === undefined ? { kind: "title", consoleUrl: `/?thread=${encodeURIComponent(hit.thread.id)}` }
-            : { kind: "message", ...hit.messageMatch, snippet: hit.snippet ?? "", consoleUrl: `/?thread=${encodeURIComponent(hit.thread.id)}` } } : {}),
-        })),
-        truncated: page.truncated,
-      };
+      }, readAnchors, scope.kind === "external" ? undefined : scope.threadId);
       break;
     }
     case "CreateConversation": {

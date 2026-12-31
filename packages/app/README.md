@@ -664,8 +664,11 @@ harness MCP configuration.
 
 To use a configured agent folder in Google's Antigravity harness instead, run
 `mono-agent harness sync --target antigravity`. Its workspace files reference
-the agent's identity and skills and can read recall plus the BuJo owner profile
-from the matching running agent. No permissions or host settings change. See
+the agent's identity and skills. The read-only bridge offers memory recall and
+BuJo session-start context from the matching running agent. With the web console
+running, it can also search, list and read that agent's ordinary web chats,
+including archives. Chat contents go to the model provider Antigravity uses.
+No permissions or host settings change. See
 [Use an agent folder from Antigravity](https://docs.mono-agent.dev/context/antigravity/).
 
 ### Managed background runtime

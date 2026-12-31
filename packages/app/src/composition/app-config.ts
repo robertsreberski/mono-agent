@@ -12,7 +12,7 @@ import {
   readMonoAgentConfigJson,
   resolveConfiguredSessionsRoot,
 } from "@mono-agent/config";
-import type { ConfiguredSessionsRoot, MonoAgentConfig } from "@mono-agent/config";
+import type { ConfiguredSessionsRoot, MonoAgentConfig, MonoAgentConfigJson } from "@mono-agent/config";
 
 import { accountHomeDirectory } from "../host/account-home.js";
 import { assertKnownAppConfigKeys } from "../config-reference/config-reference.js";
@@ -149,9 +149,9 @@ export function configuredSessionsRootFromJson(json: unknown, cwd: string): Conf
   return resolveConfiguredSessionsRoot((runtime as { session?: unknown } | undefined)?.session, cwd);
 }
 
-export async function resolveAppTraceRegistryDir(input: MonoAgentAppConfigInput): Promise<string> {
+export async function resolveAppTraceRegistryDir(input: MonoAgentAppConfigInput, snapshot?: MonoAgentConfigJson): Promise<string> {
   try {
-    const { json } = await readMonoAgentConfigJson(input.configPath);
+    const json = snapshot ?? (await readMonoAgentConfigJson(input.configPath)).json;
     const registryDir = typeof json.traceability?.registryDir === "string" ? json.traceability.registryDir.trim() : "";
     if (registryDir.length > 0) {
       return resolve(input.cwd, registryDir);

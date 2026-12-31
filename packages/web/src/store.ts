@@ -4037,7 +4037,7 @@ export class WebStore {
     readonly archived: boolean;
     readonly limit?: number;
     readonly before?: string;
-    readonly scope?: WebThreadListScope;
+    readonly scope?: StoreThreadScope;
     readonly projectId?: string;
     readonly tagId?: string;
   }): WebThreadPage {
@@ -4046,7 +4046,7 @@ export class WebStore {
     }
     const limit = boundedPageLimit(input.limit, WEB_THREAD_PAGE_MAX);
     const scope = input.scope ?? "all";
-    const cursor = input.before === undefined ? undefined : decodeThreadCursor(input.before, scope, input.projectId, input.tagId);
+    const cursor = input.before === undefined ? undefined : decodeThreadCursor(input.before, scope, input.sourceId, input.projectId, input.tagId);
     const archivedSql = input.archived ? "t.archived_at IS NOT NULL" : "t.archived_at IS NULL";
     const scopeSql = threadListScopeSql(scope);
     const tagSql = input.tagId === undefined ? "" : "AND EXISTS (SELECT 1 FROM thread_tags tt WHERE tt.thread_id = t.id AND tt.tag_id = ?)";
@@ -4076,7 +4076,7 @@ export class WebStore {
         ? { nextCursor: encodeCursor({
             updatedAt: last.updated_at,
             id: last.id,
-            ...(scope === "chats" ? { scope } : {}),
+            ...(scope === "ordinary" ? { scope, sourceId: input.sourceId } : scope === "chats" ? { scope } : {}),
             ...(input.projectId === undefined ? {} : { project: input.projectId }),
             ...(input.tagId === undefined ? {} : { tag: input.tagId }),
           }) }
@@ -4097,7 +4097,7 @@ export class WebStore {
     readonly sourceId: string;
     readonly query: string;
     readonly limit?: number;
-    readonly scope?: WebThreadListScope;
+    readonly scope?: StoreThreadScope;
     /** Internal opt-in to retrieve the chosen FTS row id for a readable chat anchor. */
     readonly includeMessageMatch?: boolean;
     /** Owner-capability model search only; the UI never supplies this block. */
@@ -4202,7 +4202,8 @@ export class WebStore {
         thread: this.mapThread(row),
         messageMatches: hit?.matches ?? 0,
         titleMatch: titleMatches.has(threadId),
-        ...(hit?.snippet === undefined ? {} : { snippet: input.dated === undefined ? hit.snippet : Array.from(hit.snippet.replace(/[\u0002\u0003]/gu, "")).slice(0, 320).join("") }),
+        ...(hit?.snippet === undefined ? {} : { snippet: input.dated === undefined && input.scope !== "ordinary"
+          ? hit.snippet : Array.from(hit.snippet.replace(/[\u0002\u0003]/gu, "")).slice(0, 320).join("") }),
         ...(hit?.messageMatch === undefined ? {} : { messageMatch: hit.messageMatch }),
       });
     }
@@ -4220,7 +4221,7 @@ export class WebStore {
     return branchPreviews(this.database, { sourceId: child.sourceId, conversationId: child.id });
   }
 
-  readConsoleConversation(scope: import("./console-tools.js").WebConsoleToolScope, args: Record<string, unknown>): Record<string, unknown> {
+  readConsoleConversation(scope: Parameters<typeof readConversation>[1], args: Record<string, unknown>): Record<string, unknown> {
     return readConversation(this.database, scope, args);
   }
 
@@ -10109,19 +10110,24 @@ function decodeCursor(value: string): Record<string, unknown> {
   }
 }
 
-function threadListScopeSql(scope: WebThreadListScope): string {
+// Internal only: unlike the sidebar's chats, harness reads exclude every trigger.
+type StoreThreadScope = WebThreadListScope | "ordinary";
+function threadListScopeSql(scope: StoreThreadScope): string {
+  if (scope === "ordinary") return "AND t.trigger_kind IS NULL";
   return scope === "chats" ? "AND (t.trigger_kind IS NULL OR t.trigger_kind <> 'cron')" : "";
 }
 
 function decodeThreadCursor(
   value: string,
-  scope: WebThreadListScope,
+  scope: StoreThreadScope,
+  sourceId: string,
   projectId?: string,
   tagId?: string,
 ): { readonly updatedAt: string; readonly id: string } {
   const cursor = decodeCursor(value);
   if (typeof cursor.updatedAt !== "string" || typeof cursor.id !== "string"
-    || (scope === "chats" ? cursor.scope !== "chats" : cursor.scope !== undefined)
+    || cursor.scope !== (scope === "all" ? undefined : scope)
+    || (scope === "ordinary" && cursor.sourceId !== sourceId)
     // A filtered page binds its project: a cursor minted for another project
     // -- or for the unfiltered bucket -- must not walk this one.
     || (projectId === undefined ? cursor.project !== undefined : cursor.project !== projectId)

@@ -239,7 +239,7 @@ function assertTrustedIngressUrl(value: string): void {
   }
 }
 
-async function readBoundedResponse(response: Response): Promise<string> {
+async function readBoundedResponse(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
   if (response.body === null) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -249,7 +249,7 @@ async function readBoundedResponse(response: Response): Promise<string> {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) {
+      if (total > maxBytes) {
         throw new WebConsoleError("invalid_notification_response", "The web notification response is too large.", 502);
       }
       chunks.push(value);
@@ -500,7 +500,12 @@ function errorCode(body: Record<string, unknown> | undefined, fallback: string):
   return typeof error?.code === "string" && /^[a-z_]{1,64}$/u.test(error.code) ? error.code : fallback;
 }
 
-/** One owner-authenticated call to a channel-conversation endpoint; failures carry a code only. */
+const HARNESS_CONVERSATIONS_PATH = "/internal/v1/harness-conversations";
+// 50 summaries can include ten 120-character tags each and 320-code-point snippets.
+// Keep the ordinary 64 KiB limit for all other ingress calls.
+const HARNESS_PAGE_BYTES = 512 * 1024;
+
+/** One owner-authenticated call; failures carry a code only. */
 async function ownerPost(path: string, body: unknown, options: DeliverWebNotificationOptions): Promise<Record<string, unknown>> {
   const ingress = await readIngressRecord(resolveWebStatePaths(options).notificationIngress);
   let response: Response;
@@ -513,12 +518,31 @@ async function ownerPost(path: string, body: unknown, options: DeliverWebNotific
     throw new WebConsoleError("web_console_unavailable", "The web console did not answer.", 503);
   }
   let parsed: Record<string, unknown> | undefined;
-  try { parsed = asRecord(JSON.parse(await readBoundedResponse(response))); } catch {
+  try {
+    parsed = asRecord(JSON.parse(await readBoundedResponse(response, path === HARNESS_CONVERSATIONS_PATH ? HARNESS_PAGE_BYTES : MAX_RESPONSE_BYTES)));
+  } catch {
+    // Older Express servers return an HTML 404 rather than a JSON error code.
+    if (path === HARNESS_CONVERSATIONS_PATH && response.status === 404) {
+      throw new WebConsoleError("harness_unavailable", "Update the web console to read conversations.", 404);
+    }
     throw new WebConsoleError("web_console_unavailable", "The web console returned an invalid response.", 502);
   }
   if (!response.ok) throw new WebConsoleError(errorCode(parsed, "web_console_refused"), "The web console refused this request.", response.status);
   if (parsed === undefined) throw new WebConsoleError("web_console_unavailable", "The web console returned an invalid response.", 502);
   return parsed;
+}
+
+/** Owner-private read for one discovered agent. No turn, capability or retry. */
+export async function readWebHarnessConversations(input: {
+  readonly sourceId: string;
+  readonly pid: number;
+  readonly tool: "ListConversations" | "SearchConversations" | "ReadConversation";
+  readonly args: Record<string, unknown>;
+}, options: DeliverWebNotificationOptions = {}): Promise<Record<string, unknown>> {
+  const response = await ownerPost(HARNESS_CONVERSATIONS_PATH, input, options);
+  const result = asRecord(response.result);
+  if (!result) throw new WebConsoleError("web_console_unavailable", "The web console returned an invalid response.", 502);
+  return result;
 }
 
 /** What an owning process observed about one channel conversation. */

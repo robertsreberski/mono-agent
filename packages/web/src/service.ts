@@ -24,6 +24,7 @@ import type { ProviderUsageId, ProviderUsageSnapshot, ProviderUsageHistoryQuery 
 import type { WebCancelOrigin, WebExternalConversationChannel } from "./contracts.js";
 import { validateAgentLogo, type AgentLogo } from "./agent-logo.js";
 import { assertBranchReady, operatorBranchSummary, type AgentBranchInput, type BranchDispatch, type BranchMode, type BranchSummaryStrategy, type CreateBranchInput } from "./branches.js";
+import { readHarnessConversations } from "./console-tools.js";
 import type { WebConsoleToolScope, ConsoleToolScope, ConsoleToolOperation, ExternalConsoleToolScope } from "./console-tools.js";
 import type { ExternalConversationObservation } from "./external-conversations.js";
 import type { ExternalTurnContext } from "./store.js";
@@ -1298,6 +1299,14 @@ export class WebService {
       || this.store.getAgent(scope.sourceId) === undefined) {
       throw new WebConsoleError("console_tool_revoked", "The originating turn is no longer writable.", 403);
     }
+  }
+
+  harnessConversations(sourceId: string, pid: number, tool: string, args: Record<string, unknown>): Record<string, unknown> {
+    const connection = this.connections.get(sourceId);
+    if (this.stopped || connection?.pid !== pid || this.store.getAgent(sourceId)?.status !== "online") {
+      throw new WebConsoleError("agent_not_running", "The web console has no live connection to that agent process.", 409);
+    }
+    return readHarnessConversations(this.store, sourceId, tool, args);
   }
 
   /** Mirror a channel's observations into projects and announce what changed. */

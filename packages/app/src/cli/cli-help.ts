@@ -269,7 +269,7 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     summary: "Use an agent folder from Antigravity without changing permissions.",
     signature: "mono-agent harness sync --target antigravity [--config <path>] [--force]",
     lines: [
-      "Write workspace identity, skills, read-only memory MCP and SessionStart hook files as configured.",
+      "Write workspace identity, skills, read-only memory and web chat MCP and SessionStart hook files as configured.",
       "Identical files are left alone. Conflicts prevent all writes unless --force is given.",
       "Only the generated .agents files change; no trust or permission settings are changed.",
     ],
@@ -290,7 +290,7 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "is reserved for newline-delimited ACP JSON-RPC messages.",
       "--discover prints a credential-free JSON compatibility contract for local",
       "ACP clients; it never prints endpoints, API keys, or configuration paths.",
-      "MCP stdio exposes only MemoryRecall, using the running agent for the exact config.",
+      "MCP stdio offers MemoryRecall, ListConversations, SearchConversations and ReadConversation for the matching running agent. Web chats require a running console.",
       "The Antigravity context hook prints a BuJo owner profile as JSON, or {} if unavailable.",
     ],
   },
