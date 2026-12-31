@@ -757,21 +757,38 @@ describe("resolveJsonMonoAgentConfig", () => {
     expect(() => load(["*"], [], "true")).toThrow("artifacts.replyFiles.inline must be a boolean");
   });
 
-  it.each(["PublishReplyFile", "publish_reply_file", "mcp__mono-agent-reply-artifacts__PublishReplyFile", "mcp__mono-agent-reply-artifacts__*"])(
+  const retiredReplyTools = [
+    "PublishReplyFile", "publish_reply_file",
+    "mcp__mono-agent-reply-artifacts__PublishReplyFile", "mcp__mono-agent-reply-artifacts__*",
+  ];
+  it.each(retiredReplyTools)(
     "rejects retired %s in allow and deny lists with migration guidance", (name) => {
       for (const field of ["allowedTools", "disallowedTools"]) {
         const policy = { [field]: [name] };
-        for (const json of [{ tools: policy }, { tools: { [field]: `Read, ${name}` } }, { subagents: policy },
-          { subagents: { inline: policy } }, { subagents: { definitions: [policy] } },
-          { subagents: { definitions: { defaults: policy, profiles: [{ native: policy }] } } }]) {
-          expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: json as never }))
+        for (const tools of [policy, { [field]: `Read, ${name}` }]) {
+          expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { tools } as never }))
             .toThrow(`lists removed tool ${name}. Remove the entry and set artifacts.replyFiles.inline to ${field === "allowedTools"}.`);
         }
       }
-      expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { subagents: { denyTools: [name] } } as never }))
-        .toThrow("set artifacts.replyFiles.inline to false");
     },
   );
+
+  it.each(retiredReplyTools)("never suggests changing the parent setting for %s in subagent lists", (name) => {
+    const check = (subagents: unknown) => {
+      expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { subagents } as never }))
+        .toThrow(`lists removed tool ${name}. Remove the entry; subagents do not publish reply files.`);
+    };
+    check({ denyTools: [name] });
+    for (const field of ["allowedTools", "disallowedTools"]) {
+      const policy = { [field]: [name] };
+      check(policy);
+      check({ inline: policy });
+      check({ definitions: [policy] });
+      check({ definitions: { defaults: policy } });
+      check({ definitions: { profiles: [policy] } });
+      check({ definitions: { profiles: [{ native: policy }] } });
+    }
+  });
 
   it("validates and resolves reply-file storage and per-file limits", () => {
     const base = { runtime: { model: "pi:openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" } };

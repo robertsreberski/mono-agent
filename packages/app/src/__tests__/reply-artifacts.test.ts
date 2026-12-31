@@ -173,6 +173,26 @@ describe("reply artifact publication", () => {
     expect(beforeSourceOpen).toHaveBeenCalledOnce();
   });
 
+  it("prefers literal paths and only decodes missing paths once, with the same private-file checks", async () => {
+    const workspace = await tempDir();
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
+    await mkdir(join(workspace, "tmp"));
+    await writeFile(join(workspace, "tmp/my chart.png"), "chart");
+    await writeFile(join(workspace, "literal%20name.png"), "literal");
+    await writeFile(join(workspace, "literal name.png"), "decoded");
+    await writeFile(join(workspace, ".env"), "private");
+    const response = await reply(service, [
+      "![C](tmp/my%20chart.png)", "![L](literal%20name.png)", "![P](%2eenv)",
+      "![M](oops%ZZ.png)", "![D](tmp/my%2520chart.png)",
+    ].join(" "));
+    const parts = attachments(response);
+    expect(parts.map((part) => part.name)).toEqual(["my chart.png", "literal%20name.png"]);
+    expect(response.text).toBe([
+      `![C](reply-part:${parts[0]!.id})`, `![L](reply-part:${parts[1]!.id})`, "![P](reply-part:failed-private)",
+      "![M](reply-part:failed-not_found)", "![D](reply-part:failed-not_found)",
+    ].join(" "));
+  });
+
   it("keeps escaped table separators inside the rewritten image title", async () => {
     const workspace = await tempDir();
     const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });

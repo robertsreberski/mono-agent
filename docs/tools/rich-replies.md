@@ -31,9 +31,11 @@ including the terminal and machine APIs, keep the original text.
 Use a normal link or put a reference inside code to discuss a path without
 publishing it. The host skips images inside links, reference-style images,
 URLs with a scheme, and destinations beginning with `//`, `#` or `/api/`.
-It checks local images only after a successful turn, before deleting the
-run's own output directory. That directory can also supply files by absolute
-path. Only reference files intended for **everyone** who receives the reply.
+A literal path takes precedence. If it's missing, the host tries decoding
+percent escapes once (`tmp/my%20chart.png` → `tmp/my chart.png`) and applies
+the same checks. The host checks local images after a successful turn, before
+deleting the run's own output directory. That directory can also supply files by
+absolute path. Only reference files intended for **everyone** who receives the reply.
 If chat streaming is enabled, the original Markdown, including paths, may
 appear before the final edit.
 
@@ -46,8 +48,9 @@ with tools disabled never publish.
 **Migration:** remove `PublishReplyFile`, `publish_reply_file`,
 `mcp__mono-agent-reply-artifacts__PublishReplyFile` and
 `mcp__mono-agent-reply-artifacts__*` from tool lists. The old names prevent
-startup. Set `artifacts.replyFiles.inline` to `true` to replace an allow entry
-or `false` to replace a deny entry. The agent no longer calls a file tool.
+startup. For the main agent, set `artifacts.replyFiles.inline` to `true` to
+replace an allow entry or `false` to replace a deny entry. For subagents,
+just remove the entry. Subagents do not publish reply files.
 
 The host checks both the path and its resolved target against authorized roots.
 It rejects non-files and links into private or unauthorized locations, opens
@@ -66,7 +69,8 @@ proposals share a limit of 20 rich parts per run. Repeated references reuse one
 attachment. A missing, private, oversized or otherwise unavailable file leaves
 a note at each failed reference, not a separate failure part. The agent gets
 one line about failures in the next turn's prompt, not an automatic retry.
-That reminder is held in memory, not added to history.
+The host keeps this note in memory until the agent answers, even if a turn
+fails or is cancelled. It does not add the note to history.
 
 The agent's own history keeps what it wrote. For delivery to the web console,
 the host replaces local destinations with `reply-part:` references. A reference

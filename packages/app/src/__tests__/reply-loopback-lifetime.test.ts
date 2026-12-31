@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import { createConversationHarness, createConversationResponder, createInMemoryHistoryStore } from "@mono-agent/conversation";
-import { createReplyArtifactService } from "../artifacts/reply-artifacts.js";
+import { createReplyArtifactService, replyArtifactStorageBudgetFor } from "../artifacts/reply-artifacts.js";
 import { composeRuntimeOptionExtensions } from "../composition/runtime-option-extensions.js";
 
 it("publishes before run-output cleanup without a loopback and keeps references and feedback separate from history", async () => {
@@ -54,9 +54,90 @@ it("publishes before run-output cleanup without a loopback and keeps references 
     await respond("web:thread");
     await respond("web:thread");
     expect(prompts[1]).not.toContain("Couldn't attach");
-    expect(prompts[2]).toContain("Couldn't attach in your previous reply: ![Missing](tmp/gone.png) (file not found).");
+    expect(prompts[2]).toContain("Host note: Couldn't attach in your previous reply: ![Missing](tmp/gone.png) (file not found).");
     expect(prompts[3]).not.toContain("Couldn't attach");
     expect(JSON.stringify(await historyStore.load("web:thread"))).not.toContain("Couldn't attach");
+  } finally {
+    await harness.dispose?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps a prompt-only note across failed and cancelled turns until an answer replaces or clears it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "reply-feedback-"));
+  const identityPath = join(root, "IDENTITY.md");
+  const files = createReplyArtifactService({ channelId: "slack", workspace: root, artifactDir: join(root, "artifacts") });
+  const prompts: string[] = [];
+  const harness = createConversationHarness({
+    identityPath, historyStore: createInMemoryHistoryStore(),
+    model: { provider: "faux", model: "fixture", reference: "faux:fixture" },
+    session: { mode: "continuous", idleTimeoutMs: 60_000, supportsResume: true },
+    runtimeOptionsForRequest: files.createExtension,
+    runtime: {
+      async run(_prompt, options) {
+        prompts.push(JSON.stringify(options.messages?.at(-1)));
+        switch (prompts.length) {
+          case 1: return { text: "![First](missing.png)", providerSessionId: "stale" };
+          case 2: return { failureKind: "session_not_found", error: "gone" };
+          case 3: throw new Error("provider unavailable");
+          case 4: return { cancelled: true };
+          case 5: return { text: "![Second](other.png)" };
+          default: return { text: "Done" };
+        }
+      },
+    },
+  });
+  const responder = files.wrapResponder(createConversationResponder({ harness }));
+  const respond = () => responder.respond({ conversationId: "thread", text: "Status?", abortSignal: new AbortController().signal },
+    { async append() {} });
+  try {
+    await writeFile(identityPath, "You are a fictional agent.");
+    await respond();
+    await expect(respond()).rejects.toThrow();
+    await expect(respond()).rejects.toThrow();
+    await respond();
+    await respond();
+    await respond();
+    expect(prompts).toHaveLength(7); // Six turns, including a failed resume and its cold retry.
+    for (const prompt of prompts.slice(1, 5)) expect(prompt).toContain("Host note: Couldn't attach in your previous reply: ![First]");
+    expect(prompts[5]).toContain("Host note: Couldn't attach in your previous reply: ![Second]");
+    expect(prompts[5]).not.toContain("![First]");
+    expect(prompts[6]).not.toContain("Couldn't attach");
+  } finally {
+    await harness.dispose?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("binds a queued continuous turn's files to its own responder context, not the turn draining the queue", async () => {
+  const root = await mkdtemp(join(tmpdir(), "reply-queue-"));
+  const identityPath = join(root, "IDENTITY.md");
+  const artifactDir = join(root, "artifacts");
+  const storageBudget = replyArtifactStorageBudgetFor(artifactDir);
+  const files = createReplyArtifactService({ channelId: "tui", workspace: root, artifactDir, storageBudget });
+  const harness = createConversationHarness({
+    identityPath, historyStore: createInMemoryHistoryStore(),
+    model: { provider: "faux", model: "fixture", reference: "faux:fixture" },
+    session: { mode: "continuous", idleTimeoutMs: 60_000, supportsResume: true },
+    runtimeOptionsForRequest: files.createExtension,
+    runtime: { run: vi.fn().mockResolvedValueOnce({ text: "First" }).mockResolvedValueOnce({ text: "![Data](file.csv)" }) },
+  });
+  const responder = files.wrapResponder(createConversationResponder({
+    harness, rollover: "daily", rolloverTimezone: "UTC", now: () => new Date("2025-01-02T12:00:00Z"),
+  }));
+  const respond = (conversationId: string) => responder.respond({
+    conversationId, metadata: { source: "web" }, text: "Status?", abortSignal: new AbortController().signal,
+  }, { async append() {} });
+  try {
+    await writeFile(identityPath, "You are a fictional agent.");
+    await writeFile(join(root, "file.csv"), "a,b");
+    // Distinct serialization keys, but both daily IDs resolve to the same warm-session queue.
+    const [first, second] = await Promise.all([respond("web:thread"), respond("web:thread#2025-01-02#2025-01-02")]);
+    expect(first.parts).toBeUndefined();
+    expect(second.parts).toMatchObject([{ type: "attachment", name: "file.csv" }]);
+    const id = second.parts![0]!.id;
+    expect(second.text).toBe(`![Data](reply-part:${id})`);
+    await storageBudget.runExclusive(async (protectedFile) => expect(protectedFile("reply-files", id)).toBe(false));
   } finally {
     await harness.dispose?.();
     await rm(root, { recursive: true, force: true });

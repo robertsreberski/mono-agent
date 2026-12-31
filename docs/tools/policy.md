@@ -92,8 +92,10 @@ The example above keeps allow-all (every tool stays available) but denies `Bash`
 [Inline reply files](/tools/rich-replies/) use `artifacts.replyFiles.inline`,
 not a tool. An explicit boolean wins; otherwise the allow list must include
 `*` and the deny list must not include `*`. To migrate, remove the retired
-`PublishReplyFile` entry and enable the setting for an allow entry or disable
-it for a deny entry. A request-scoped tool override disables publication.
+`PublishReplyFile` entry. For the main agent, enable the setting for an allow
+entry or disable it for a deny entry. For subagents, just remove the entry;
+they do not publish reply files. A request-scoped tool override disables
+publication.
 
 `disallowedTools` filters the built-in tools (`Read`, `Bash`, …), the progressive-disclosure `ReadSkill` tool, and every policy-gated app-owned tool: `History`, `MemoryJournal`, `Remember`, `ProviderUsage`, `SetConversationTitle`, `SetAgentLogo`, `SuggestReplies`, `ProposeRestart`, `PeerAgent`, `AskUser`, adapter send tools (`SlackSendMessage`, `TelegramSendMessage`, `TelegramSendFile`), console project/tag/conversation/wake tools, and the shared Chrome tools (`BrowserStatus`, `BrowserHandoff`). The Pi runtime honors the effective merged request/run policy for all of those on every route, including authoritative request overrides and global `"*"` denies. Denied app-owned tools are not offered to the model and cannot be invoked through the runtime.
 

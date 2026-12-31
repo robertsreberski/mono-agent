@@ -246,7 +246,10 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
   const budget = options.replyPartBudget ?? createReplyPartBudget();
   const storage = options.storageBudget ?? replyArtifactStorageBudgetFor(artifactDir);
   const partsByRun = new Map<string, Map<string, AgentReplyAttachmentPart>>();
-  const replies = new Map<string, InlineReply & { readonly conversationId: string }>();
+  const replies = new Map<string, InlineReply & {
+    readonly conversationId: string;
+    readonly promptedLine: string | undefined;
+  }>();
   const feedback = new Map<string, string>();
   const artifactProtectionsByRun = new Map<string, Map<string, ReplyArtifactStorageProtection>>();
   const responseContext = new AsyncLocalStorage<{ readonly runIds: Set<string> }>();
@@ -267,13 +270,21 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
   }, input: PublishInput): Promise<AgentReplyAttachmentPart | ReplyReferenceFailureCode> => {
     let claimedIdentity: string | undefined;
     try {
-      const source = await openAuthorizedSource(
-        input.path,
+      let path = input.path;
+      const openSource = () => openAuthorizedSource(
+        path,
         workspace,
         runOutboundRoot(outboundRoot, binding.runId),
         privateRoots,
         options.beforeSourceOpen,
       );
+      // A literal percent is valid in a filename. Only retry a missing source,
+      // and authorize the decoded path from scratch before copying any bytes.
+      const source = await openSource().catch((error: unknown) => {
+        if (!path.includes("%") || !isMissingSource(error)) throw error;
+        try { path = decodeURIComponent(path); } catch { throw error; }
+        return openSource();
+      });
       try {
         const sourceStat = await source.stat();
         if (!sourceStat.isFile()) throw new CodedError("artifact_publish_failed", "Only regular files can be published.");
@@ -324,8 +335,8 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
             id,
             runId: binding.runId,
             conversationId: binding.conversationId,
-            name: sanitizeDisplayName(input.name ?? basename(input.path), id),
-            mediaType: normalizeMediaType(input.mediaType, input.path),
+            name: sanitizeDisplayName(input.name ?? basename(path), id),
+            mediaType: normalizeMediaType(input.mediaType, path),
             sizeBytes: copied,
             integrityId: `sha256:${hash.digest("hex")}`,
             createdAt: createdAt.toISOString(),
@@ -377,7 +388,7 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
       if (error instanceof ReplyArtifactStorageFullError) return "limit";
       if (error instanceof CodedError && error.code === "artifact_too_large") return "too_large";
       if (error instanceof CodedError && error.code === "artifact_private") return "private";
-      if (errnoCode(error) === "ENOENT" || errnoCode(error) === "ENOTDIR") return "not_found";
+      if (isMissingSource(error)) return "not_found";
       return "failed";
     }
   };
@@ -389,16 +400,15 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
     owner?.runIds.add(runId);
     await cleanupExpired().catch(() => undefined);
     const conversationId = request.conversationId;
+    let promptedLine: string | undefined;
     return {
       decorateUserMessage(message) {
-        const line = feedback.get(conversationId);
-        if (line === undefined) return message;
-        feedback.delete(conversationId);
-        return `${message}\n\n${line}`;
+        promptedLine = feedback.get(conversationId);
+        return promptedLine === undefined ? message : `${message}\n\nHost note: ${promptedLine}`;
       },
       async onReply(text) {
         const images = localReplyImages(text);
-        if (!images.length) return;
+        if (!images.length && promptedLine === undefined) return;
         const references: PublishedImage[] = [];
         const byPath = new Map<string, ReplyReference>();
         for (const image of images) {
@@ -410,7 +420,7 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
           }
           references.push({ ...image, result });
         }
-        replies.set(runId, { conversationId, mode, text, references });
+        replies.set(runId, { conversationId, mode, text, references, promptedLine });
       },
       settleCleanup: async () => {
         if (owner === undefined) await discardRun(runId);
@@ -510,6 +520,12 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
           if (runId === undefined || !context.runIds.has(runId)) return response;
           const reply = replies.get(runId);
           if (reply === undefined) return response;
+          // Prompt construction can be retried, and a turn can still be cancelled
+          // after onReply. Consume the note only when the responder returns an answer.
+          if (reply.promptedLine !== undefined && feedback.get(reply.conversationId) === reply.promptedLine) {
+            feedback.delete(reply.conversationId);
+          }
+          if (!reply.references.length) return response;
           const published = [...(partsByRun.get(runId)?.values() ?? [])];
           const finalized = await finalizeDeliveryParts(request.conversationId, published);
           const result = rewriteInlineReply(reply, response.text, new Set(finalized.map((part) => part.id)));
@@ -945,6 +961,11 @@ function errorMessage(error: unknown): string {
 
 function errnoCode(error: unknown): string | undefined {
   return isRecord(error) && typeof error.code === "string" ? error.code : undefined;
+}
+
+function isMissingSource(error: unknown): boolean {
+  const code = errnoCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 const CALLER_ERRNO_CODES = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM"]);

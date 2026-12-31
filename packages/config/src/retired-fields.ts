@@ -179,7 +179,7 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
         if (typeof value !== "string") return;
         const name = value.trim();
         const entryPath = csv ? `${path}.${field}` : `${path}.${field}[${index}]`;
-        const message = retiredToolMessage(name, entryPath, field === "allowedTools");
+        const message = retiredToolMessage(name, entryPath, policy === "root" ? field === "allowedTools" : undefined);
         if (message !== undefined) retired.push({ path: entryPath, message });
         // Root renames remain advisory in app. Only the subagent parser refused them.
         if (policy !== "definition" && policy !== "shared" && !(policy === "inline" && field === "allowedTools")) return;

@@ -67,9 +67,12 @@ const RETIRED_REPLY_FILE_TOOLS = new Set([
   "mcp__mono-agent-reply-artifacts__PublishReplyFile", "mcp__mono-agent-reply-artifacts__*",
 ]);
 
-export function retiredToolMessage(name: string, field: string, allowed: boolean): string | undefined {
+export function retiredToolMessage(name: string, field: string, rootAllowed: boolean | undefined): string | undefined {
   if (RETIRED_REPLY_FILE_TOOLS.has(name)) {
-    return `${field} lists removed tool ${name}. Remove the entry and set artifacts.replyFiles.inline to ${allowed}.`;
+    const advice = rootAllowed === undefined
+      ? "Remove the entry; subagents do not publish reply files."
+      : `Remove the entry and set artifacts.replyFiles.inline to ${rootAllowed}.`;
+    return `${field} lists removed tool ${name}. ${advice}`;
   }
   const scope = Object.hasOwn(RETIRED_HISTORY_SCOPES, name) ? RETIRED_HISTORY_SCOPES[name] : undefined;
   return scope === undefined ? undefined : `${field} lists removed tool ${name}. Replace it with History (scope:"${scope}"); there are no aliases. Allowing History grants all host-supported scopes; denying it blocks the whole tool.`;
