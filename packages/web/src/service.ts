@@ -169,6 +169,7 @@ import {
   type WebPushSend,
 } from "./push.js";
 import { formatInboxPreview, formatNotification } from "./notification-format.js";
+import { isVisualMediaType } from "./reply-visual-kit.js";
 import { acquireWebStateLease, prepareWebStatePaths, type WebStateLease, type WebStatePathOptions } from "./state-paths.js";
 import {
   cronChannelReadOnlyError,
@@ -6815,10 +6816,11 @@ export class WebService {
    *
    * Reply artifacts are proxied from the agent and never stored, so without this
    * a generated image dies at the agent's retention deadline and shows broken
-   * whenever that agent is stopped. Raster types and SVG. SVG is kept as a
-   * `document`, so the upload route keeps serving it as an octet-stream
-   * download; the browser fetches the bytes and shows them through a typed Blob
-   * in an `<img>`, where its scripts never run.
+   * whenever that agent is stopped. Raster types, SVG and HTML. SVG and HTML
+   * are kept as a `document`, so the upload route keeps serving them as an
+   * octet-stream download; the browser shows an SVG through a typed Blob in an
+   * `<img>`, where its scripts never run, and an HTML visual only through the
+   * separate sandboxed `/visual` route.
    *
    * Entirely best-effort. Every failure leaves the part on its existing
    * capability path, because a stored copy is an optimisation and a turn must
@@ -6829,7 +6831,7 @@ export class WebService {
       for (const part of message.parts) {
         if (part.type !== "attachment") continue;
         const mediaType = part.mediaType.toLowerCase();
-        if (!REPLY_IMAGE_MEDIA_TYPES.has(mediaType) && mediaType !== REPLY_SVG_MEDIA_TYPE) continue;
+        if (!REPLY_IMAGE_MEDIA_TYPES.has(mediaType) && mediaType !== REPLY_SVG_MEDIA_TYPE && !isVisualMediaType(mediaType)) continue;
         if (part.sizeBytes > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES) continue;
         if (this.store.storedReplyAttachment(message.id, part.id) !== undefined) continue;
         const key = WebStore.replyAttachmentId(message.id, part.id);

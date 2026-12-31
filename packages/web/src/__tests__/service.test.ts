@@ -4571,6 +4571,25 @@ describe("WebService", () => {
     expect(part.storedUrl).toBe(`/api/v1/uploads/${encodeURIComponent(stored.id)}/content`);
   });
 
+  it("keeps an HTML visual as a document, so its durable copy stays a download", async () => {
+    const image = replyImage();
+    const service = await createService({
+      fetchImpl: operatorFetch(imageTurn(image, { mediaType: "text/html", name: "latency.html" })),
+    });
+    const thread = service.createThread("agent-one");
+    await service.startTurn(thread.id, { text: "chart it" });
+    await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
+    const messageId = service.thread(thread.id).messages.at(-1)!.id;
+    await waitFor(() => service.store.storedReplyAttachment(messageId, "cover-part") !== undefined);
+
+    // Only the separate `/visual` route serves it as a page, in a sandbox.
+    const stored = service.store.storedReplyAttachment(messageId, "cover-part")!;
+    expect(stored).toMatchObject({ kind: "document", contentType: "text/html", origin: "reply" });
+    const part = service.thread(thread.id).messages.at(-1)!.parts
+      .find((candidate) => candidate.type === "attachment")!;
+    expect(part.storedUrl).toBe(`/api/v1/uploads/${encodeURIComponent(stored.id)}/content`);
+  });
+
   it("leaves the turn and the capability path intact when the image cannot be fetched", async () => {
     const image = replyImage();
     const service = await createService({

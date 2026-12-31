@@ -1185,6 +1185,19 @@
       "responseContentType": "*/*"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/threads/:threadId/messages/:messageId/reply-attachments/:partId/visual",
+      "requestType": "NoBody",
+      "responseType": "Html",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host",
+      "queryType": "ApiCapabilityQuery",
+      "responseContentType": "text/html"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/threads/:threadId/messages/:messageId/mcp-apps/:partId/access",
       "requestType": "NoBody",
@@ -1617,6 +1630,18 @@
       "requiresClaimedOrigin": false,
       "originPolicy": "host",
       "responseContentType": "*/*"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/uploads/:id/visual",
+      "requestType": "NoBody",
+      "responseType": "Html",
+      "successStatus": [
+        200
+      ],
+      "requiresClaimedOrigin": false,
+      "originPolicy": "host",
+      "responseContentType": "text/html"
     },
     {
       "method": "GET",

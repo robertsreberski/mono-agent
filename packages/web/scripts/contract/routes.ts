@@ -134,6 +134,7 @@ export const ROUTES: readonly ContractRoute[] = [
   route("GET", "/threads/:id/messages", "NoBody", "ApiMessagePage", [200], "host", { queryType: "ApiMessagesQuery" }),
   route("POST", "/threads/:threadId/messages/:messageId/reply-attachments/:partId/access", "NoBody", "ApiAttachmentAccess", [200], "exact"),
   route("GET", "/threads/:threadId/messages/:messageId/reply-attachments/:partId/content", "NoBody", "Binary", [200], "host", { queryType: "ApiCapabilityQuery", responseContentType: "*/*" }),
+  route("GET", "/threads/:threadId/messages/:messageId/reply-attachments/:partId/visual", "NoBody", "Html", [200], "host", { queryType: "ApiCapabilityQuery", responseContentType: "text/html" }),
   route("POST", "/threads/:threadId/messages/:messageId/mcp-apps/:partId/access", "NoBody", "ApiMcpAppAccess", [200], "exact"),
   route("GET", "/threads/:threadId/messages/:messageId/mcp-apps/:partId", "NoBody", "ApiMcpAppResource", [200], "host", { queryType: "ApiCapabilityQuery" }),
   route("POST", "/threads/:threadId/messages/:messageId/mcp-apps/:partId/requests", "ApiMcpAppRequest", "ApiMcpAppResult", [200], "exact", { queryType: "ApiCapabilityQuery" }),
@@ -172,5 +173,6 @@ export const ROUTES: readonly ContractRoute[] = [
   route("PUT", "/uploads/:id/content", "Binary", "ApiUpload"),
   route("DELETE", "/uploads/:id", "NoBody", "NoBody", [204]),
   route("GET", "/uploads/:id/content", "NoBody", "Binary", [200], "host", { responseContentType: "*/*" }),
+  route("GET", "/uploads/:id/visual", "NoBody", "Html", [200], "host", { responseContentType: "text/html" }),
   route("GET", "/events", "NoBody", "ApiEvent", [200], "host", { queryType: "ApiEventsQuery", responseContentType: "text/event-stream" }),
 ];
