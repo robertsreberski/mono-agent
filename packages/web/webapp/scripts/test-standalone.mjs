@@ -47,7 +47,7 @@ try {
   }
   mkdirSync(app, { recursive: true });
   for (const entry of ["src", "public", "scripts", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "index.html",
-    "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json", "vite.config.ts", "vitest.browser.config.ts", "shared-sources.ts"]) {
+    "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json", "vite.config.ts", "vitest.browser.config.ts", "shared-sources.ts", "pdf-assets.ts"]) {
     cpSync(join(source, entry), join(app, entry), { recursive: true });
   }
   // These are the frontend's existing pure server helpers, not a framework build.

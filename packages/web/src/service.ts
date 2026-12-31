@@ -277,6 +277,8 @@ const REPLY_ACCESS_BUCKET_MS = 5 * 60 * 1_000;
 const REPLY_IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 /** Kept like a picture, served like any other download: the browser types the bytes itself. */
 const REPLY_SVG_MEDIA_TYPE = "image/svg+xml";
+/** Kept so it still opens while the agent is stopped; served as a download, which the console draws itself. */
+const REPLY_PDF_MEDIA_TYPE = "application/pdf";
 
 /**
  * Telemetry whose `data` the console actually reads.
@@ -6816,11 +6818,11 @@ export class WebService {
    *
    * Reply artifacts are proxied from the agent and never stored, so without this
    * a generated image dies at the agent's retention deadline and shows broken
-   * whenever that agent is stopped. Raster types, SVG and HTML. SVG and HTML
-   * are kept as a `document`, so the upload route keeps serving them as an
-   * octet-stream download; the browser shows an SVG through a typed Blob in an
-   * `<img>`, where its scripts never run, and an HTML visual only through the
-   * separate sandboxed `/visual` route.
+   * whenever that agent is stopped. Raster types, SVG, HTML and PDF. SVG, HTML
+   * and PDF are kept as a `document`, so the upload route keeps serving them as
+   * an octet-stream download; the browser shows an SVG through a typed Blob in
+   * an `<img>`, where its scripts never run, an HTML visual only through the
+   * separate sandboxed `/visual` route, and a PDF by drawing its bytes itself.
    *
    * Entirely best-effort. Every failure leaves the part on its existing
    * capability path, because a stored copy is an optimisation and a turn must
@@ -6831,7 +6833,8 @@ export class WebService {
       for (const part of message.parts) {
         if (part.type !== "attachment") continue;
         const mediaType = part.mediaType.toLowerCase();
-        if (!REPLY_IMAGE_MEDIA_TYPES.has(mediaType) && mediaType !== REPLY_SVG_MEDIA_TYPE && !isVisualMediaType(mediaType)) continue;
+        if (!REPLY_IMAGE_MEDIA_TYPES.has(mediaType) && mediaType !== REPLY_SVG_MEDIA_TYPE && mediaType !== REPLY_PDF_MEDIA_TYPE
+          && !isVisualMediaType(mediaType)) continue;
         if (part.sizeBytes > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES) continue;
         if (this.store.storedReplyAttachment(message.id, part.id) !== undefined) continue;
         const key = WebStore.replyAttachmentId(message.id, part.id);

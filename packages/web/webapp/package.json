@@ -24,6 +24,7 @@
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "cmdk": "1.1.1",
     "mermaid": "13.0.0",
+    "pdfjs-dist": "6.5.438",
     "prosemirror-history": "1.5.3",
     "prosemirror-keymap": "1.2.3",
     "prosemirror-model": "1.25.13",

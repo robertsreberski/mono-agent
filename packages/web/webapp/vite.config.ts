@@ -1,18 +1,21 @@
 /// <reference types="vitest/config" />
 
 import react from "@vitejs/plugin-react";
+import { pdfAssets } from "./pdf-assets";
 import { sharedSourceAliases } from "./shared-sources";
 import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { configDefaults } from "vitest/config";
 
 const DIAGRAM_MODULE = /\/node_modules\/(?:mermaid|@mermaid-js)\//u;
+const PDF_MODULE = /\/node_modules\/pdfjs-dist\//u;
 
 export default defineConfig({
   resolve: { alias: sharedSourceAliases },
   base: "/",
   plugins: [
     react(),
+    pdfAssets(),
     VitePWA({
       // NOT `autoUpdate`: that reloads the page the moment a deploy lands, which
       // on the installed console means losing the transcript on screen -- and a
@@ -26,14 +29,20 @@ export default defineConfig({
       workbox: {
         importScripts: ["notification-sw.js"],
         globPatterns: ["**/*.{js,css,html,svg,png,ico,woff2}"],
-        // Diagram chunks load only after the Mermaid import, so a console that
-        // never draws one never downloads them. They are cached on first use.
-        globIgnores: ["icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico", "assets/diagram/**"],
+        // Diagram chunks load only after the Mermaid import, and pdf.js, its
+        // worker and its data only when a PDF is shown, so a console that never
+        // draws one never downloads them. They are cached on first use.
+        globIgnores: ["icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico", "assets/diagram/**", "assets/pdf/**"],
         runtimeCaching: [{
           urlPattern: ({ sameOrigin, url }) => sameOrigin && url.pathname.startsWith("/assets/diagram/"),
           handler: "CacheFirst",
           // Same name as DIAGRAM_RENDERER_CACHE in `src/diagram-renderer.ts`.
           options: { cacheName: "diagram-renderer" },
+        }, {
+          urlPattern: ({ sameOrigin, url }) => sameOrigin && url.pathname.startsWith("/assets/pdf/"),
+          handler: "CacheFirst",
+          // Same name as PDF_RENDERER_CACHE in `src/pdf-reader.ts`.
+          options: { cacheName: "pdf-renderer" },
         }],
         // The Chrome side panel loads `/?embed=sidepanel` (the console keeps the
         // param while embedded). Serving that navigation from the precache would
@@ -61,10 +70,16 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       output: {
-        // Mermaid and its lazily loaded diagram types, apart from the precached app.
+        // Mermaid and its lazily loaded diagram types, and pdf.js, apart from
+        // the precached app.
         chunkFileNames: (chunk) => chunk.moduleIds.some((id) => DIAGRAM_MODULE.test(id))
           ? "assets/diagram/[name]-[hash].js"
-          : "assets/[name]-[hash].js",
+          : chunk.moduleIds.some((id) => PDF_MODULE.test(id)) ? "assets/pdf/[name]-[hash].js" : "assets/[name]-[hash].js",
+        // pdf.js's worker is imported as a URL. A `.js` name is served as a
+        // script whatever the server knows about `.mjs`.
+        assetFileNames: (asset) => asset.names.some((name) => name.startsWith("pdf.worker"))
+          ? "assets/pdf/[name]-[hash].js"
+          : "assets/[name]-[hash][extname]",
         manualChunks(id) {
           // Diagram chunks import the dynamic-import helper. Kept apart, it does
           // not tie them to the index chunk, which rehashes on every UI edit.

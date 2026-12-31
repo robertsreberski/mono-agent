@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 
 import { copyTextWithFallback } from "../clipboard";
 import { Icon } from "./Icon";
@@ -7,16 +7,21 @@ import { ReplyFigureMenu, type ReplyFigureMenuItem } from "./ReplyFigure";
 import "./reply-visual.css";
 
 /**
- * The sheet both dialogs share: a header with the title and its buttons, and
+ * The sheet the dialogs share: a header with the title and its buttons, and
  * a body that scrolls. Full screen on a phone. Escape, the backdrop and Close
  * all close it, and focus goes back where it came from.
  */
-function VisualSheet({
+export function VisualSheet({
   title,
   label,
   actions,
   onClose,
   returnFocus,
+  className,
+  bodyRef,
+  bodyClassName,
+  initialFocus,
+  bodyLabel,
   children,
 }: {
   readonly title: string;
@@ -24,6 +29,14 @@ function VisualSheet({
   readonly actions: ReactNode;
   readonly onClose: () => void;
   readonly returnFocus?: RefObject<HTMLElement | null>;
+  /** Added to the sheet, for a sheet of a fixed size such as the PDF reader. */
+  readonly className?: string;
+  readonly bodyRef?: Ref<HTMLDivElement>;
+  readonly bodyClassName?: string;
+  /** Where focus starts; the sheet itself by default. */
+  readonly initialFocus?: RefObject<HTMLElement | null>;
+  /** Makes the body a named, focusable region, so the keyboard can scroll it. */
+  readonly bodyLabel?: string;
   readonly children: ReactNode;
 }) {
   // Focus starts on the sheet itself, not on its first button.
@@ -32,7 +45,7 @@ function VisualSheet({
     <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Backdrop className="lightbox-backdrop" />
-        <Dialog.Popup ref={popupRef} className="visual-dialog" aria-label={label} initialFocus={popupRef} finalFocus={returnFocus ?? true}>
+        <Dialog.Popup ref={popupRef} className={className === undefined ? "visual-dialog" : `visual-dialog ${className}`} aria-label={label} initialFocus={initialFocus ?? popupRef} finalFocus={returnFocus ?? true}>
           <header className="visual-dialog-header">
             <Dialog.Title className="visual-dialog-title">{title}</Dialog.Title>
             {actions}
@@ -40,7 +53,11 @@ function VisualSheet({
               <Icon name="close" size={17} />
             </Dialog.Close>
           </header>
-          <div className="visual-dialog-body">{children}</div>
+          <div
+            ref={bodyRef}
+            className={bodyClassName === undefined ? "visual-dialog-body" : `visual-dialog-body ${bodyClassName}`}
+            {...(bodyLabel === undefined ? {} : { tabIndex: 0, role: "region", "aria-label": bodyLabel })}
+          >{children}</div>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

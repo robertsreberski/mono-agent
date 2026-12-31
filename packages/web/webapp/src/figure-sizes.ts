@@ -13,6 +13,8 @@
 export interface FigureSize {
   readonly width: number;
   readonly height: number;
+  /** A PDF's page count, beside its first page's size. */
+  readonly pages?: number;
 }
 
 const STORAGE_KEY = "mono-agent.figure-sizes";
@@ -23,9 +25,10 @@ let sizes: Map<string, FigureSize> | undefined;
 
 const valid = (value: unknown): value is FigureSize => {
   if (value === null || typeof value !== "object") return false;
-  const { width, height } = value as Record<string, unknown>;
+  const { width, height, pages } = value as Record<string, unknown>;
   return typeof width === "number" && typeof height === "number"
-    && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
+    && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+    && (pages === undefined || (Number.isSafeInteger(pages) && (pages as number) > 0));
 };
 
 function load(): Map<string, FigureSize> {
@@ -54,9 +57,9 @@ export function rememberFigureSize(key: string | undefined, size: FigureSize): v
   if (key === undefined || !valid(size)) return;
   const map = load();
   const known = map.get(key);
-  if (known?.width === size.width && known.height === size.height) return;
+  if (known?.width === size.width && known.height === size.height && known.pages === size.pages) return;
   map.delete(key);
-  map.set(key, { width: size.width, height: size.height });
+  map.set(key, { width: size.width, height: size.height, ...(size.pages === undefined ? {} : { pages: size.pages }) });
   while (map.size > REMEMBERED) map.delete(map.keys().next().value!);
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify([...map]));

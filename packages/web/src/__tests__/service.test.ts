@@ -4590,6 +4590,25 @@ describe("WebService", () => {
     expect(part.storedUrl).toBe(`/api/v1/uploads/${encodeURIComponent(stored.id)}/content`);
   });
 
+  it("keeps a PDF as a document, so it opens while the agent is stopped and stays a download", async () => {
+    const image = replyImage();
+    const service = await createService({
+      fetchImpl: operatorFetch(imageTurn(image, { mediaType: "application/pdf", name: "report.pdf" })),
+    });
+    const thread = service.createThread("agent-one");
+    await service.startTurn(thread.id, { text: "write the report" });
+    await waitFor(() => service.store.getThread(thread.id)?.runState.status === "complete");
+    const messageId = service.thread(thread.id).messages.at(-1)!.id;
+    await waitFor(() => service.store.storedReplyAttachment(messageId, "cover-part") !== undefined);
+
+    // The console draws the bytes itself; the route only ever downloads them.
+    const stored = service.store.storedReplyAttachment(messageId, "cover-part")!;
+    expect(stored).toMatchObject({ kind: "document", contentType: "application/pdf", origin: "reply" });
+    const part = service.thread(thread.id).messages.at(-1)!.parts
+      .find((candidate) => candidate.type === "attachment")!;
+    expect(part.storedUrl).toBe(`/api/v1/uploads/${encodeURIComponent(stored.id)}/content`);
+  });
+
   it("leaves the turn and the capability path intact when the image cannot be fetched", async () => {
     const image = replyImage();
     const service = await createService({

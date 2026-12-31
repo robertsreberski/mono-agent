@@ -32,3 +32,7 @@ export const isReplySvg = (mediaType: unknown): boolean =>
  */
 export const isReplyVisual = (mediaType: unknown): boolean =>
   typeof mediaType === "string" && mediaType.split(";", 1)[0]!.trim().toLowerCase() === "text/html";
+
+/** A PDF, which the console shows as its first page and opens in its own reader. */
+export const isReplyPdf = (mediaType: unknown): boolean =>
+  typeof mediaType === "string" && mediaType.split(";", 1)[0]!.trim().toLowerCase() === "application/pdf";

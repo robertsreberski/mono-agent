@@ -26,3 +26,8 @@ allowBuilds:
 
 onlyBuiltDependencies:
   - esbuild
+
+# pdf.js lists a native canvas for Node as optional; the console draws PDFs in
+# the browser's own canvas and never installs it.
+ignoredOptionalDependencies:
+  - '@napi-rs/canvas'

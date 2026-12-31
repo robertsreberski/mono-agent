@@ -13,8 +13,11 @@ const REQUIRED_APP_LICENSE = "GPL-3.0-only";
 
 // Every currently shipped browser dependency is permissively licensed. New
 // license expressions fail closed until they receive an explicit review.
+// Apache-2.0 is reviewed for pdf.js (`pdfjs-dist`), which the GPL-3.0 console
+// may combine; its notices ship inside the package's own files.
 export const ALLOWED_WEBAPP_PRODUCTION_LICENSES = Object.freeze([
   "0BSD",
+  "Apache-2.0",
   "BSD-2-Clause",
   "BSD-3-Clause",
   "ISC",
