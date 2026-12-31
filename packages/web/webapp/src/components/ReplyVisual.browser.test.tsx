@@ -6,7 +6,6 @@ import {
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { commands, page, server, userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VisualFrameReport } from "../../scripts/reply-visual-browser-command";
 import { api } from "../api";
 import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
 import { resetFigureSizes } from "../figure-sizes";
@@ -24,6 +23,28 @@ import { clearReplyImageBlobs } from "./reply-image-cache";
 import { ReplyAccessProvider } from "./reply-access";
 import "../styles.css";
 import { AssistantMessage, SystemMessage, UserMessage } from "./Messages";
+
+/** What `inspectReplyVisuals` reads inside each visual frame (scripts/reply-visual-browser-command.ts). */
+interface VisualFrameReport {
+  readonly url: string;
+  readonly overflowX: number;
+  readonly width: number;
+  readonly height: number;
+  readonly kit: boolean;
+  readonly bodyDisplay: string;
+  readonly standards: boolean;
+  readonly lang: string;
+  readonly theme: string | undefined;
+  readonly scheme: string;
+  readonly textColor: string;
+  readonly origin: string;
+  readonly evalWorks: boolean;
+  readonly diagramImages: number;
+  readonly statRows: number;
+  readonly chartWidth: number | undefined;
+  readonly nested: readonly { readonly preamble: boolean; readonly frameHeight: number; readonly contentHeight: number; readonly textColor: string }[];
+  readonly networkBlocked: boolean;
+}
 
 declare module "@vitest/browser/context" {
   interface BrowserCommands {
