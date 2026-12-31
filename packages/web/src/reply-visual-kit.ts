@@ -210,7 +210,7 @@ export const VISUAL_FRAME_JS = `(() => {
     for (const block of document.querySelectorAll(".mermaid")) {
       const id = String(next++);
       diagrams.set(id, block);
-      send({ type: "diagram", id, source: block.textContent || "" });
+      send({ type: "diagram", id, code: block.textContent || "" });
     }
   });
   addEventListener("load", () => setTimeout(() => send({ type: "alive" }), 1500));

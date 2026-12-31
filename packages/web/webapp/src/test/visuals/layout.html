@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Goal screen, before and after</title>
+<!-- Free-form: ordinary HTML, CSS and script. No kit classes; only the console's theme variables. -->
+<style>
+  body { margin: 0; font: 12px/1.4 var(--font-sans); color: var(--text-muted); }
+  .pair { display: flex; gap: 24px; }
+  .screen { width: min(150px, calc(50% - 12px)); }
+  h2 { margin: 0 0 8px; color: var(--text-soft); font-size: 12px; font-weight: 600; }
+  .page { position: relative; border: 1px solid var(--line-strong); border-radius: 14px; }
+  .block { position: absolute; left: 6px; right: 6px; display: grid; place-items: center; padding: 0 4px; background: var(--surface-subtle); border-radius: 5px; font-size: 11px; line-height: 1.2; text-align: center; }
+  .block.moved { color: var(--text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+  .fold { position: absolute; left: -4px; right: -4px; border-top: 1px dashed var(--text-muted); }
+  .fold span { position: absolute; right: 14px; bottom: 3px; font-size: 11px; }
+  p { margin: 12px 0 0; color: var(--text-soft); }
+  p b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="pair">
+  <section class="screen"><h2>Before</h2><div class="page" id="before" role="img"></div></section>
+  <section class="screen"><h2>After</h2><div class="page" id="after" role="img"></div></section>
+</div>
+<p id="note"></p>
+<script>
+  // Each block: label, top and height in CSS pixels on a 390 x 844 phone. Drawn to scale.
+  const SCREEN = { width: 390, height: 844 };
+  const layouts = {
+    before: [["Header", 0, 86], ["Intro", 104, 73], ["Goal name", 185, 71], ["Target amount", 270, 71], ["Monthly deposit", 355, 71],
+      ["Target date", 440, 71], ["Starting balance", 525, 71], ["Account", 610, 71], ["Save goal", 701, 50], ["Projected balance", 773, 84, true]],
+    after: [["Header", 0, 86], ["Projected balance and rate slider", 104, 212, true], ["Goal details", 332, 64], ["Save goal", 412, 50]],
+  };
+  const el = (className, text) => Object.assign(document.createElement("div"), { className, textContent: text ?? "" });
+
+  function draw() {
+    for (const [id, blocks] of Object.entries(layouts)) {
+      const page = document.getElementById(id);
+      const scale = page.clientWidth / SCREEN.width;
+      const end = Math.max(SCREEN.height, ...blocks.map(([, top, height]) => top + height + 12));
+      page.style.height = `${Math.round(end * scale)}px`;
+      const nodes = blocks.map(([label, top, height, moved]) => {
+        const block = el(moved ? "block moved" : "block", label);
+        block.style.top = `${Math.round((top + 8) * scale)}px`;
+        block.style.height = `${Math.round((height - 6) * scale)}px`;
+        return block;
+      });
+      const fold = el("fold");
+      fold.style.top = `${Math.round(SCREEN.height * scale)}px`;
+      if (id === "after") fold.append(Object.assign(document.createElement("span"), { textContent: "fold" }));
+      page.replaceChildren(...nodes, fold);
+      const [, top] = blocks.find((block) => block[3]);
+      page.setAttribute("aria-label", `${id === "before" ? "Before" : "After"}: ${blocks.map(([label]) => label).join(", ")}. Projected balance starts ${top} px down; the fold is at ${SCREEN.height} px.`);
+    }
+  }
+  const startOf = (id) => layouts[id].find((block) => block[3])[1];
+  const note = document.getElementById("note");
+  note.append("Projected balance starts ", Object.assign(document.createElement("b"), { textContent: `${startOf("before")}\u00a0px` }), " down the page today and ",
+    Object.assign(document.createElement("b"), { textContent: `${startOf("after")}\u00a0px` }), ` after. A 390 px phone folds at ${SCREEN.height} px.`);
+  new ResizeObserver(draw).observe(document.querySelector(".pair"));
+  draw();
+</script>
+</body>
+</html>

@@ -24,3 +24,11 @@ export const isReplyImage = (mediaType: unknown): boolean =>
 /** The one picture type whose bytes the console must fetch and type itself. */
 export const isReplySvg = (mediaType: unknown): boolean =>
   typeof mediaType === "string" && mediaType.toLowerCase() === "image/svg+xml";
+
+/**
+ * An agent-published HTML file, which the console shows as a live page in a
+ * sandboxed frame where the agent placed it. A file nobody referenced stays a
+ * download card below the answer.
+ */
+export const isReplyVisual = (mediaType: unknown): boolean =>
+  typeof mediaType === "string" && mediaType.split(";", 1)[0]!.trim().toLowerCase() === "text/html";

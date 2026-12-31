@@ -1,0 +1,13 @@
+<div class="grid" style="--min:90px">
+  <div class="stat"><small>Over budget</small><b>43 min</b><span>14:09 to 14:52</span></div>
+  <div class="stat"><small>To detect</small><b>11 min</b><span>alert at 14:20</span></div>
+  <div class="stat"><small>To recover</small><b>32 min</b><span>by rollback</span></div>
+</div>
+<ol class="timeline">
+  <li><time datetime="14:02">14:02</time><b>Release 0.44 deployed</b><p>Ranking ships, placed ahead of the cache lookup.</p></li>
+  <li class="warn"><time datetime="14:09">14:09</time><b>p95 crosses the 300 ms budget</b><p>Only /search moves. No alert yet.</p></li>
+  <li class="bad"><time datetime="14:20">14:20</time><b>Alert pages the on-call engineer</b><p>p95 has held at 462 ms for ten minutes.</p></li>
+  <li><time datetime="14:31">14:31</time><b>Cause found</b><p>Cached queries are being ranked before they are served.</p></li>
+  <li><time datetime="14:44">14:44</time><b>Rollback to 0.43 starts</b></li>
+  <li class="good"><time datetime="14:52">14:52</time><b>Recovered</b><p>p95 back at 228 ms.</p></li>
+</ol>

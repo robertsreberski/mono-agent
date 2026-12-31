@@ -22,7 +22,7 @@ import type { McpAppPart, McpAppResource, MessagePart } from "../types";
 import { Icon } from "./Icon";
 import { ImageTile, PictureSlot } from "./ImageGallery";
 import { useReplyAttachmentAccess } from "./reply-access";
-import { isReplyImage, isReplySvg } from "./reply-image";
+import { isReplyImage, isReplySvg, isReplyVisual } from "./reply-image";
 import { rememberFigureSize } from "../figure-sizes";
 import {
   acquireReplyImageBlob,
@@ -399,6 +399,16 @@ const storedReplyImageUrl = (part: { readonly mediaType: string; readonly stored
 const storedReplySvgUrl = (part: { readonly mediaType: string; readonly storedUrl?: string } | undefined) =>
   isReplySvg(part?.mediaType) ? storedReplyFileUrl(part) : undefined;
 
+/**
+ * An HTML visual's durable copy, as a download (`/content`) for its source.
+ * The page itself is the same path ending in `/visual`.
+ */
+const storedReplyVisualUrl = (part: { readonly mediaType: string; readonly storedUrl?: string } | undefined) =>
+  part !== undefined && isReplyVisual(part.mediaType)
+    && part.storedUrl !== undefined && STORED_REPLY_IMAGE_PATH.test(part.storedUrl)
+    ? part.storedUrl
+    : undefined;
+
 /** Reads `width`/`height`, else the `viewBox`, from an SVG's root element. */
 const svgNaturalSize = (source: string): { readonly width: number; readonly height: number } | undefined => {
   const root = /<svg\b[^>]*>/iu.exec(source)?.[0];
@@ -426,13 +436,16 @@ const blobText = (blob: Blob): Promise<string> => new Promise((resolve, reject) 
   reader.readAsText(blob);
 });
 
-/** The console's own SVG copy, checked against the size the part declared. */
-const storedSvgBytes = async (url: string, signal: AbortSignal, sizeBytes: number): Promise<Blob> => {
+/**
+ * The console's own copy of an SVG or an HTML visual, served as a download,
+ * checked against the size the part declared.
+ */
+const storedReplyBytes = async (url: string, signal: AbortSignal, sizeBytes: number): Promise<Blob> => {
   const response = await fetch(url, { headers: { Accept: "application/octet-stream" }, signal });
-  if (!response.ok) throw new Error("The stored reply image is unavailable.");
+  if (!response.ok) throw new Error("The stored reply file is unavailable.");
   const blob = await response.blob();
   if (blob.size !== sizeBytes) {
-    throw new ReplyImageIntegrityError("The stored reply image contradicted its declared length.");
+    throw new ReplyImageIntegrityError("The stored reply file contradicted its declared length.");
   }
   return blob;
 };
@@ -679,7 +692,7 @@ function useReplyImage(
       // for a new one is what makes an offline transcript's pictures real
       // pictures rather than dead file cards.
       if (storedSource !== undefined) {
-        const request = joinReplyImageFetch(key, (signal) => shown(storedSvgBytes(storedSource, signal, sizeBytes)));
+        const request = joinReplyImageFetch(key, (signal) => shown(storedReplyBytes(storedSource, signal, sizeBytes)));
         joined = request;
         try {
           const blob = await request;
@@ -754,7 +767,7 @@ function useReplyImage(
  * sentence. One hook so the three places buy a picture's bytes, refresh a
  * capability and start a download in exactly the same way.
  */
-function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
+export function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
   const lean = useDataMode() === "lean";
   const refreshAccess = useReplyAttachmentAccess();
   const identity = attachmentIdentity(part);
@@ -1012,10 +1025,42 @@ function useReplyAttachment(part: ReplyAttachmentPart | undefined) {
     })();
   };
 
+  const storedVisual = storedReplyVisualUrl(part);
+
+  /** An HTML visual's own text, for View source: the durable copy first, else a capability. */
+  const readSource = async (signal: AbortSignal): Promise<string> => {
+    if (part === undefined) throw new Error("The reply file is unavailable.");
+    if (storedVisual !== undefined) return await blobText(await storedReplyBytes(storedVisual, signal, part.sizeBytes));
+    const declared = accessRef.current?.identity === identity ? accessRef.current.currentUrl : undefined;
+    const url = declared ?? await mintAccess();
+    if (url === undefined) throw new Error("The reply file is unavailable.");
+    return await blobText(await replyImageBytes(url, signal, part.sizeBytes, part.integrityId));
+  };
+
+  /** Download, from the durable copy when no capability is left. */
+  const downloadFile = () => {
+    if (part === undefined) return;
+    if (!unavailable || storedVisual === undefined) {
+      startDownload();
+      return;
+    }
+    void storedReplyBytes(storedVisual, new AbortController().signal, part.sizeBytes)
+      .then((blob) => startReplyAttachmentDownload(blob, part.name))
+      .catch(() => setDownloadFeedback({ identity, state: "error", status: "The download was interrupted. Check your connection and try again." }));
+  };
+
   return {
     identity,
     shownImage,
     displayableImage,
+    /** For an HTML visual: where its pages come from. */
+    visual: {
+      stored: storedVisual?.replace(/\/content$/u, "/visual"),
+      signed: () => accessRef.current?.identity === identity ? accessRef.current.currentUrl : undefined,
+      mint: refreshAccess === undefined || part === undefined ? undefined : mintAccess,
+      readSource,
+      download: downloadFile,
+    },
     gatedByTap,
     requestImage,
     imagePending: fetchableImage && replyImage.status === "pending",

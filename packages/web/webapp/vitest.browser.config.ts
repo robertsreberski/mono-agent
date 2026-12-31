@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { checkAgentLogos } from "./scripts/agent-logo-browser-command";
 import { checkChromeExtension } from "./scripts/chrome-extension-browser-command";
 import { checkDiagramRenderer } from "./scripts/diagram-browser-command";
+import { focusInsideReplyVisual, inspectReplyVisuals, replyVisualRequests, routeReplyVisuals } from "./scripts/reply-visual-browser-command";
 import { checkExtensionEmbed } from "./scripts/extension-embed-browser-command";
 import { checkStableExtensionReload } from "./scripts/stable-extension-browser-command";
 import react from "@vitejs/plugin-react";
@@ -400,8 +401,8 @@ export default defineConfig({
         ...(process.env.WEBAPP_TEST_WEBKIT === "1" ? [{
           browser: "webkit" as const,
           name: "webkit-chat",
-          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/components/ReplyDiagram.browser.test.tsx"],
-          exclude: ["src/**/!(ComposerCommands|Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies|ReplyDiagram).browser.test.tsx"],
+          include: ["src/components/ComposerCommands.browser.test.tsx", "src/components/Composer.browser.test.tsx", "src/components/ComposerDraft.browser.test.tsx", "src/components/ComposerComputer.browser.test.tsx", "src/components/Chat.browser.test.tsx", "src/VoiceConversation.browser.test.tsx", "src/components/QuickReplies.browser.test.tsx", "src/components/ReplyDiagram.browser.test.tsx", "src/components/ReplyVisual.browser.test.tsx"],
+          exclude: ["src/**/!(ComposerCommands|Composer|ComposerDraft|ComposerComputer|Chat|VoiceConversation|QuickReplies|ReplyDiagram|ReplyVisual).browser.test.tsx"],
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         }] : []),
         ...(process.env.WEBAPP_AGENT_SETTINGS_TOUCH_CAPTURE === "1" ? [{
@@ -446,7 +447,7 @@ export default defineConfig({
           context: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
         },
       ],
-      commands: { checkDiagramRenderer, emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
+      commands: { checkDiagramRenderer, routeReplyVisuals, replyVisualRequests, inspectReplyVisuals, focusInsideReplyVisual, emulateForcedColors, scrollTranscript, tapOutsideComposer, tapComposerTool, tapSuggestion, composeMessage, checkAgentLogos, checkChromeExtension, checkExtensionEmbed, checkStableExtensionReload, checkServiceWorkerHandoff, mockEvergreenPreview, prepareCapabilityScreenshots, prepareHostUpdateScreenshots, parkPointer, tapSettingsInputBand, prepareUsageAnalyticsScreenshots, checkServerVoicePlayback, dragVoiceNote, emulateColorScheme, emulateReducedMotion, saveVoiceFixture, tapReplyOption, tapAboutAgentRow },
     },
   },
 });

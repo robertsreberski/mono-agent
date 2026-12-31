@@ -1,0 +1,149 @@
+/// <reference types="@vitest/browser/providers/playwright" />
+
+import type { Frame, Route } from "playwright";
+import type { BrowserCommand } from "vitest/node";
+import { isWholeDocument, replyVisualHeaders, replyVisualPreamble } from "../../src/reply-visual-kit.ts";
+import type { WebTheme } from "../../src/appearance-contract.ts";
+
+/**
+ * HTML visuals in the console's browser suite. The test page is the Vite
+ * server, so `/visual` requests from its frames are answered here with exactly
+ * what the console server sends: the same headers and the same preamble in
+ * front of the file (`server.ts` builds them from the same module; its own
+ * test checks the two routes byte for byte).
+ */
+export interface ReplyVisualRoutes {
+  /** Page bytes by part id (signed route) or upload id (durable route). */
+  readonly pages: Readonly<Record<string, string>>;
+  readonly theme?: WebTheme;
+  /** Ids whose page is never served: the route answers 404. */
+  readonly unreachable?: readonly string[];
+  /** Tokens the route treats as expired (401, `reply_access_expired`). */
+  readonly expiredTokens?: readonly string[];
+}
+
+const requests: string[] = [];
+let installed: { readonly matcher: (url: URL) => boolean; readonly handler: (route: Route) => Promise<void> } | undefined;
+
+const ROUTE = /\/(?:reply-attachments|uploads)\/([^/]+)\/visual$/u;
+
+/** Answer every `/visual` request from the test page's frames, as the console server would. */
+export const routeReplyVisuals: BrowserCommand<[ReplyVisualRoutes]> = async (context, routes) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  requests.length = 0;
+  if (installed !== undefined) await context.page.unroute(installed.matcher, installed.handler);
+  const matcher = (url: URL) => ROUTE.test(url.pathname);
+  const handler = async (route: Route) => {
+    const url = new URL(route.request().url());
+    requests.push(`${url.pathname}${url.search}`);
+    const id = decodeURIComponent(ROUTE.exec(url.pathname)![1]!);
+    const page = routes.pages[id];
+    if (routes.expiredTokens?.includes(url.searchParams.get("token") ?? "")) {
+      await route.fulfill({ status: 401, json: { error: { code: "reply_access_expired", message: "The reply part access has expired." } } });
+      return;
+    }
+    if (page === undefined || routes.unreachable?.includes(id)) {
+      await route.fulfill({ status: 404, json: { error: { code: "reply_part_not_found", message: "The reply part is unavailable." } } });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      headers: { ...replyVisualHeaders([]) },
+      body: replyVisualPreamble(routes.theme ?? "evergreen", isWholeDocument(page.slice(0, 1024))) + page,
+    });
+  };
+  installed = { matcher, handler };
+  await context.page.route(matcher, handler);
+};
+
+/** Every `/visual` request the frames made since the routes were set. */
+export const replyVisualRequests: BrowserCommand<[]> = async () => [...requests];
+
+export interface VisualFrameReport {
+  readonly url: string;
+  /** Sideways overflow of the page, in px. */
+  readonly overflowX: number;
+  readonly width: number;
+  readonly height: number;
+  readonly kit: boolean;
+  readonly bodyDisplay: string;
+  readonly standards: boolean;
+  readonly lang: string;
+  readonly theme: string | undefined;
+  readonly scheme: string;
+  readonly textColor: string;
+  readonly origin: string;
+  readonly evalWorks: boolean;
+  readonly diagramImages: number;
+  /** Rows the first kit grid of stats takes, and the width of the first chart. */
+  readonly statRows: number;
+  readonly chartWidth: number | undefined;
+  /** Nested frames: whether they got the preamble, and their box against their content. */
+  readonly nested: readonly { readonly preamble: boolean; readonly frameHeight: number; readonly contentHeight: number; readonly textColor: string }[];
+  /** Whether a request to the network was refused. */
+  readonly networkBlocked: boolean;
+}
+
+async function report(frame: Frame): Promise<VisualFrameReport> {
+  const own = await frame.evaluate(`(async () => {
+    const root = document.documentElement;
+    let evalWorks = false;
+    try { evalWorks = eval("1 + 1") === 2; } catch {}
+    let networkBlocked = false;
+    try { await fetch("/api/v1/bootstrap"); } catch { networkBlocked = true; }
+    return {
+      url: location.href,
+      overflowX: Math.max(0, root.scrollWidth - root.clientWidth),
+      width: root.clientWidth,
+      height: Math.ceil(root.getBoundingClientRect().height),
+      kit: document.querySelector("style[data-mono-visual-kit]") !== null,
+      bodyDisplay: getComputedStyle(document.body).display,
+      standards: document.compatMode === "CSS1Compat",
+      lang: root.lang,
+      theme: root.dataset.theme,
+      scheme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+      textColor: getComputedStyle(root).color,
+      origin: String(self.origin),
+      evalWorks,
+      diagramImages: document.querySelectorAll('img[src^="data:image/svg+xml"]').length,
+      statRows: new Set([...document.querySelectorAll(".grid > .stat")].map((stat) => Math.round(stat.getBoundingClientRect().top))).size,
+      chartWidth: document.querySelector(".chart")?.getBoundingClientRect().width,
+      networkBlocked,
+    };
+  })()`) as Omit<VisualFrameReport, "nested">;
+  const nested = [];
+  // Measured inside the visual, in its own CSS pixels: the test page may be scaled.
+  const heights = await frame.evaluate(`[...document.querySelectorAll("iframe")].map((element) => Math.round(element.getBoundingClientRect().height))`) as number[];
+  for (const [index, child] of frame.childFrames().entries()) {
+    const frameHeight = heights[index] ?? 0;
+    const inner = await child.evaluate(`({
+      preamble: document.querySelector("style[data-mono-visual]") !== null,
+      contentHeight: Math.ceil(document.documentElement.getBoundingClientRect().height),
+      textColor: getComputedStyle(document.documentElement).color,
+    })`) as { preamble: boolean; contentHeight: number; textColor: string };
+    nested.push({ ...inner, frameHeight });
+  }
+  return { ...own, nested };
+}
+
+/** What each visual frame on the test page looks like from the inside. */
+export const inspectReplyVisuals: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  return await Promise.all(frames.map(report));
+};
+
+/** Tab into the first visual frame that has controls and report its focused element and frame box. */
+export const focusInsideReplyVisual: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frame = context.page.frames().find((candidate) => ROUTE.test(new URL(candidate.url(), "http://x").pathname)
+    && candidate.childFrames().length === 0);
+  if (frame === undefined) throw new Error("No visual frame");
+  return await frame.evaluate(`(() => {
+    const control = document.querySelector("input, button, select");
+    control.focus();
+    const box = control.getBoundingClientRect();
+    const root = document.documentElement;
+    return { tag: control.tagName, left: box.left, right: root.clientWidth - box.right, top: box.top, padding: getComputedStyle(root).paddingLeft };
+  })()`);
+};

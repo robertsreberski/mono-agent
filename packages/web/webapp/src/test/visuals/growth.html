@@ -1,0 +1,19 @@
+<label for="rate">Yearly return <output id="out" for="rate">5%</output></label>
+<input id="rate" type="range" min="1" max="10" value="5">
+<ul class="bars" id="rows" style="--max:26000" aria-live="polite"></ul>
+<small>Nothing is added along the way. Figures are illustrative.</small>
+<script>
+  const rate = document.getElementById("rate"), out = document.getElementById("out"), rows = document.getElementById("rows");
+  const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+  function draw() {
+    out.textContent = rate.value + "%";
+    rows.replaceChildren(...[0, 5, 10].map(years => {
+      const value = 10000 * (1 + rate.value / 100) ** years, li = document.createElement("li");
+      if (years < 10) li.className = "dim";
+      li.style.setProperty("--v", value);
+      li.append(el("span", years ? "After " + years + " years" : "Today"), el("b", Math.round(value).toLocaleString("en")));
+      return li;
+    }));
+  }
+  rate.addEventListener("input", draw); draw();
+</script>
