@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Show PDFs in the web console as a card with page 1, the page count and
+  size, **Open** and **Download**, for an answer's PDFs and ones you send;
+  in a sentence a PDF is a chip. **Open** shows every page in a built-in
+  reader with zoom and selectable text, also offline once pdf.js has been
+  used. A PDF that cannot be drawn keeps the plain file card.
 - Show an `.html` file an answer places in the web console as a live,
   sandboxed page where it is written, with Expand and a More menu (Reload,
   Hide, View source, Download file); in a sentence it is a chip that opens it.

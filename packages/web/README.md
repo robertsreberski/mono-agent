@@ -2215,7 +2215,11 @@ A placed `.html` file runs as a live page in a frame with
 no-network policy and a preamble of the console's colours, the optional kit and
 a small host script
 ([`reply-visual-kit.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/reply-visual-kit.ts));
-`/content` keeps serving it as a download.
+`/content` keeps serving it as a download. A PDF, placed, gathered below the
+answer or uploaded, is drawn by pdf.js in the console from bytes it fetches
+(the service keeps a durable copy of an agent's PDF); pdf.js and its data are
+served from `/assets/pdf/`, outside the precache
+([`webapp/src/pdf-reader.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/webapp/src/pdf-reader.ts)).
 
 SQLite stores only inert artifact/app identity and retention metadata. The
 store independently caps rich reply outcomes at `MAX_AGENT_REPLY_PARTS`; an

@@ -2412,6 +2412,45 @@ API, and the console accepts messages only from frames it created.
 Telegram, Slack and PDF export are unchanged: the HTML file arrives as an
 attachment, or is named in the PDF.
 
+## PDFs
+
+A PDF an answer places on a line of its own, an agent's PDF gathered below an
+answer, and a PDF you sent (once the message is sent) show as a card: page 1 in
+its own proportions, the title, the file name, `PDF · 12 pages · 7 KB`, **Open**
+and **Download**. Tapping page 1 opens it too. Inside a sentence or a table
+cell a PDF is a chip that opens it. Files waiting in the composer keep their
+chips.
+
+**Open** shows the whole PDF in the console's own reader, full screen on a
+phone: every page below the one before, fitted to the width, with the page you
+are on (`3 / 12`), zoom out and in, **Download** and Close. Escape closes it and
+focus goes back where it was. Only pages near the view are drawn, and pages far
+away are released, so a long PDF does not fill a phone's memory. Text can be
+selected and is read by screen readers through pdf.js's text layer. There is no
+search, form filling, links, printing, page thumbnails or annotations.
+
+- **Loading.** Page 1 is fetched and drawn as the card comes within about 600px
+  of the screen. In Lean data mode nothing is fetched until you tap **Show page
+  1**, which names the size; **Open** counts as that tap. The page count and the
+  page's proportions are remembered per file, so a second visit does not jump.
+- **Where the bytes come from.** The console keeps its own copy of an agent's
+  PDF, so it still opens while the agent is stopped; the agent's access is
+  used only when there is no copy. A PDF you sent comes from the console's
+  upload. `/content` stays a download; the console fetches the bytes and draws
+  them itself and never uses the browser's own PDF viewer.
+- **When it cannot be drawn.** A locked or damaged PDF, or one pdf.js cannot
+  read, and any PDF while the renderer cannot be loaded, shows as the plain
+  file card with **Download** (a chip, for one you sent). If the reader fails
+  after it opened, it says “Couldn't open this PDF.” with **Download**.
+- **The renderer.** pdf.js is loaded the first time a PDF is shown and kept out
+  of the service worker's precache. Its code, its worker, the character maps
+  for Chinese, Japanese and Korean text, the standard fonts and the JavaScript
+  decoders for JPEG 2000 and JBIG2 scans are served by the console from
+  `/assets/pdf/` and cached on first use, so PDFs also draw offline after
+  that. The console's policy is unchanged: it allows no WebAssembly, so pdf.js
+  uses its JavaScript decoders and draws without colour profiles, and PDF
+  scripts never run.
+
 ## Attachments use the browser device picker
 
 The attachment button opens the native file picker on the device running the browser. It does not expose or browse the web-service host's filesystem.
