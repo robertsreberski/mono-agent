@@ -350,6 +350,31 @@ describe("Mermaid diagrams in replies", () => {
     }
   });
 
+  it.each([["default", GANTT], ["%Y-%m-%d", GANTT.replace("dateFormat YYYY-MM-DD", "dateFormat YYYY-MM-DD\n  axisFormat %Y-%m-%d")]])(
+    "thins the gantt date axis so no two labels touch (%s)",
+    async (_, code) => {
+      for (const width of [1440, 390]) {
+        await page.viewport(width, 1000);
+        const view = render(<Harness messages={[reply(`axis-${width}`, fence(code))]} />);
+        const image = await drawnImage("Launch plan for 4.2");
+        // Measured in a test document only, at the drawing's natural size.
+        const holder = document.createElement("div");
+        holder.innerHTML = await svgOf(image);
+        document.body.append(holder);
+        try {
+          const ticks = holder.querySelectorAll(".grid .tick");
+          const boxes = [...holder.querySelectorAll(".grid .tick text")].map((text) => text.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+          expect(holder.querySelectorAll(".grid .tick line").length).toBe(ticks.length);
+          expect(boxes.length).toBeGreaterThanOrEqual(width === 390 ? 3 : 6);
+          for (let index = 1; index < boxes.length; index += 1) expect(boxes[index]!.left - boxes[index - 1]!.right).toBeGreaterThanOrEqual(3);
+        } finally {
+          holder.remove();
+          view.unmount();
+        }
+      }
+    },
+  );
+
   it.each(["evergreen", "ocean", "plum", "terracotta"])("keeps every label at 4.5:1 on what is painted under it in %s", async (palette) => {
     document.documentElement.dataset.consoleTheme = palette;
     for (const scheme of ["light", "dark"] as const) {

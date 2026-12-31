@@ -8,6 +8,7 @@ import {
   diagramThemeVariables,
   mixColors,
   paletteFills,
+  thinGanttAxis,
   viewBoxSize,
   type DiagramTheme,
 } from "./diagram-renderer";
@@ -90,6 +91,14 @@ describe("diagram renderer", () => {
     expect(viewBoxSize(svg("-50 -10 450,255"))).toEqual({ width: 450, height: 255 });
     expect(viewBoxSize(svg("0 0 0 10"))).toBeUndefined();
     expect(viewBoxSize(svg("auto"))).toBeUndefined();
+  });
+
+  it("thins crowded gantt axis labels and keeps every grid line", () => {
+    const ticks = [0, 20, 40, 60, 80, 200].map((x) => `<g class="tick"><line x1="${x}"/><text x="${x}" font-size="10" text-anchor="middle">2026-01-0${x / 20 + 1}</text></g>`).join("");
+    const root = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg"><g class="grid">${ticks}</g></svg>`, "image/svg+xml").documentElement;
+    thinGanttAxis(root, "sans-serif");
+    expect(root.querySelectorAll(".tick line")).toHaveLength(6);
+    expect([...root.querySelectorAll(".tick text")].map((text) => text.getAttribute("x"))).toEqual(["0", "80", "200"]);
   });
 
   it("reports a failure in one line", () => {

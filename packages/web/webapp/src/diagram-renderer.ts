@@ -203,6 +203,33 @@ export function diagramErrorLine(error: unknown): string {
   return line.length > 0 ? line : "Mermaid could not read this diagram.";
 }
 
+let measure: CanvasRenderingContext2D | null | undefined;
+
+/**
+ * Mermaid draws about sixteen date ticks whatever the width, so on a narrow
+ * chart their labels run together. Left to right, a label that would come
+ * within 6px of the last one kept loses its text; every grid line stays.
+ */
+export function thinGanttAxis(root: Element, fontFamily: string): void {
+  measure ??= typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d");
+  for (const grid of root.querySelectorAll(".grid")) {
+    const labels = [...grid.querySelectorAll(".tick text")].map((text) => {
+      const size = Number(text.getAttribute("font-size")) || 10;
+      const label = text.textContent ?? "";
+      if (measure) measure.font = `${size}px ${fontFamily}`;
+      const width = measure ? measure.measureText(label).width : label.length * size * 0.6;
+      const anchor = text.getAttribute("text-anchor");
+      const left = Number(text.getAttribute("x")) - (anchor === "end" ? width : anchor === "start" ? 0 : width / 2);
+      return { text, left, right: left + width };
+    }).sort((a, b) => a.left - b.left);
+    let edge = -Infinity;
+    for (const { text, left, right } of labels) {
+      if (left < edge + 6) text.remove();
+      else edge = right;
+    }
+  }
+}
+
 /**
  * Whether drawing failed because the renderer or one of its chunks could not
  * be loaded, rather than because of the source. Browsers word a failed
@@ -244,6 +271,7 @@ export async function renderDiagram(code: string, theme: DiagramTheme, width?: n
   if (size === undefined) throw new Error("Mermaid returned a drawing without a size.");
   root.setAttribute("width", String(size.width));
   root.setAttribute("height", String(size.height));
+  if (result.diagramType === "gantt") thinGanttAxis(root, theme.fontFamily);
   // On the panel, not transparent: the viewer's dark backdrop and a downloaded
   // copy on any background keep the contrast the drawing was made for.
   const [x, y] = root.getAttribute("viewBox")!.trim().split(/[\s,]+/u);
