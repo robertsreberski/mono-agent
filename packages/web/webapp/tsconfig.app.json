@@ -38,6 +38,7 @@
         "../src/effort-ladder.ts",
         "../src/run-presets.ts",
         "../src/message-cost.ts",
+        "../src/reply-reference-text.ts",
         "../src/cost-wire.ts",
         "../src/thread-usage.ts",
         "../src/push-preview.ts",

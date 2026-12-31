@@ -2160,16 +2160,66 @@ button.process-job-call-head:focus-visible { outline: 2px solid var(--accent); o
   .image-tile:hover { border-color: var(--accent); }
 }
 .image-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Reply pictures (prototype/page.css, "Pictures in place"): one row at one
+   height, each picture at its own ratio and nothing cropped. The height comes
+   from `imageRowHeight` as `--row-h`, the ratio from the picture's remembered
+   natural size as `--ratio`. Uploaded images keep the tiles above. */
+.reply-images { gap: 8px; margin: 12px 0; }
+.reply-images .image-tile { height: var(--row-h, 190px); aspect-ratio: var(--ratio, 4 / 3); cursor: zoom-in; }
+.reply-images .image-tile img, .image-tile.is-single img, .image-tile.is-thumb img { object-fit: contain; }
+.reply-images .image-tile.is-loading, .reply-images .image-tile.is-tappable { cursor: default; }
+/* A lone picture: natural size, never upscaled, whole, at most 560px tall
+   (60dvh on a phone). Its box is reserved from the remembered size. */
+.reply-block { --picture-max-h: 560px; margin: 12px 0; }
+.markdown .reply-block:first-child { margin-top: 0; }
+.markdown .reply-block:last-child { margin-bottom: 0; }
+.reply-block > .reply-images, .reply-block > .reply-attachment { margin: 0; }
+.reply-block > * + * { margin-top: 12px; }
+.reply-picture { display: block; }
+.image-tile.is-single { display: block; height: auto; aspect-ratio: var(--ratio, 4 / 3); width: min(100%, var(--natural-w, 360px), calc(var(--picture-max-h, 560px) * var(--ratio, 1.333))); cursor: zoom-in; }
+.image-tile.is-single.is-loading, .image-tile.is-single.is-tappable { cursor: default; }
+/* A picture inside a sentence or a table cell: a thumbnail that opens the viewer. */
+.image-tile.is-thumb { display: inline-block; height: 44px; aspect-ratio: var(--ratio, 4 / 3); margin: 0 2px; vertical-align: middle; border-radius: 7px; cursor: zoom-in; }
+.image-tile.is-thumb.is-tappable { display: inline-flex; min-width: 44px; }
+.image-tile.is-thumb.is-tappable .image-tile-load { font-size: 11px; }
+/* A file or a visual written inside a sentence: a chip with its title. */
+.reply-chip { display: inline-flex; max-width: 100%; align-items: center; gap: 5px; margin: 0 1px; padding: 1px 8px; vertical-align: baseline; color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); border-radius: 7px; font: inherit; font-size: 0.92em; line-height: 1.45; cursor: pointer; }
+.reply-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-chip svg { flex: none; }
+.reply-chip:hover:not(:disabled):not(.is-quiet):not(.is-failed):not(.is-pending) { color: var(--on-accent); background: var(--accent-strong); }
+.reply-chip:disabled { opacity: 0.58; cursor: wait; }
+.reply-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reply-chip.is-quiet, .reply-chip.is-failed { color: var(--text-muted); background: transparent; border-color: var(--line-strong); cursor: default; }
+.reply-chip.is-failed > span { white-space: normal; }
+.reply-chip.is-pending { color: var(--text-muted); background: var(--surface-subtle); border-color: var(--line); cursor: default; animation: pulse 1.8s ease-in-out infinite; }
+/* A file written in place but not published yet: its title in a pulsing box
+   while the answer runs. */
+.reply-pending { min-height: 52px; display: flex; align-items: center; padding: 8px 12px; color: var(--text-muted); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 11px; font-size: 12px; animation: pulse 1.8s ease-in-out infinite; }
+.reply-block .reply-title { margin: 0; }
+/* A reference that could not be shown: one quiet line, not a red block. */
+.reply-block .reply-failed { display: flex; align-items: center; gap: 7px; padding: 3px 0 3px 10px; color: var(--text-muted); border-left: 2px solid var(--line-strong); font-size: 12px; line-height: 1.5; }
+.reply-block .reply-failed { margin: 0; }
+.reply-failed svg { flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .reply-pending, .reply-chip.is-pending { animation: none; }
+}
 .lightbox-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(7, 10, 8, 0.82); backdrop-filter: blur(6px); }
 .lightbox-popup { position: fixed; inset: 0; z-index: 101; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px 32px 32px; }
 .lightbox-image { max-width: calc(100vw - 64px); max-height: calc(100dvh - 96px); object-fit: contain; border-radius: 10px; }
 .lightbox-bar { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 8px; color: var(--text-soft); background: var(--surface); border: 1px solid var(--line); border-radius: 11px; }
 .lightbox-name { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .lightbox-count { flex: none; color: var(--text-muted); font-family: var(--font-mono); font-size: 10px; white-space: nowrap; }
+/* Fit to width: a tall picture scrolls instead of shrinking to a sliver. */
+.lightbox-stage { min-height: 0; display: flex; align-items: center; justify-content: center; }
+.lightbox-popup.is-fit-width .lightbox-stage { width: 100%; flex: 1; align-items: flex-start; overflow-y: auto; overscroll-behavior: contain; }
+.lightbox-popup.is-fit-width .lightbox-image { width: calc(100vw - 64px); max-width: none; max-height: none; height: auto; }
+.lightbox-bar .icon-button[aria-pressed="true"] { color: var(--accent); }
 @media (max-width: 560px) {
   .lightbox-popup { padding: 12px; }
   .lightbox-image { max-width: calc(100vw - 24px); }
+  .lightbox-popup.is-fit-width .lightbox-image { width: calc(100vw - 24px); }
   .image-tile { height: 150px; }
+  .reply-block { --picture-max-h: min(560px, 60dvh); }
 }
 
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.38; } }

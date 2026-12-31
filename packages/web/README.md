@@ -2202,6 +2202,15 @@ agent to revalidate ownership and SHA-256 integrity, and streams the file with
 `Accept-Ranges: none`; browser DTOs never contain a host filesystem path or an
 agent capability URL.
 
+An answer may place its own files in its text as
+`![Title](reply-part:<part id>)`. The PWA resolves an id only against that
+message's attachments, shows pictures (raster and SVG, the latter through a
+typed Blob in `<img>`) and file cards in place, and a
+`reply-part:failed-<code>` reference as one quiet line. Placed files are not
+repeated below the answer. Search, thread previews, job cards, push previews,
+Copy and PDF export read references by title
+([`reply-reference-text.ts`](https://github.com/robertsreberski/mono-agent/blob/main/packages/web/src/reply-reference-text.ts)).
+
 SQLite stores only inert artifact/app identity and retention metadata. The
 store independently caps rich reply outcomes at `MAX_AGENT_REPLY_PARTS`; an
 over-limit direct writer keeps a deterministic prefix and uses the final slot

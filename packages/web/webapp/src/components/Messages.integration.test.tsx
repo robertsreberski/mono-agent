@@ -2139,3 +2139,183 @@ describe("non-blocking quick replies", () => {
     expect(onNew).not.toHaveBeenCalled();
   });
 });
+
+describe("reply files written in place", () => {
+  const PICTURE = "6f1c2a4e-9b0d-4e5f-8a7b-1c2d3e4f5a6b";
+  const SECOND = "0a1b2c3d-0000-4000-8000-000000000002";
+  const FILE = "0a1b2c3d-0000-4000-8000-000000000003";
+  const UNPLACED = "0a1b2c3d-0000-4000-8000-000000000004";
+  const reply = (id: string, name: string, mediaType: string, extra: Record<string, unknown> = {}) => ({
+    type: "attachment" as const,
+    id,
+    artifactId: `${id}-artifact`,
+    name,
+    mediaType,
+    sizeBytes: 6_144,
+    integrityId: `sha256:${id.replaceAll("-", "").padEnd(64, "0")}`,
+    storedUrl: `/api/v1/uploads/reply%3Amessage%3A${id}/content`,
+    ...extra,
+  });
+  const files = [
+    reply(PICTURE, "before.png", "image/png"),
+    reply(SECOND, "after.png", "image/png"),
+    reply(FILE, "latency.csv", "text/csv", { storedUrl: undefined, contentUrl: `/api/v1/threads/thread/messages/assistant-message/reply-attachments/${FILE}/content?expires=1234567890&token=${"a".repeat(43)}` }),
+    reply(UNPLACED, "extra.png", "image/png"),
+  ];
+  const answer = (text: string, status: WebMessage["status"] = "complete", parts = files): WebMessage => ({
+    ...assistantMessage(status),
+    parts: [{ type: "text", text }, ...parts],
+  });
+  /** Block content inside phrasing content would be invalid HTML the parser rewrites. */
+  const expectValidNesting = () => {
+    for (const phrasing of document.querySelectorAll(".markdown p, .markdown td, .markdown th, .markdown li > span, .markdown button")) {
+      expect(phrasing.querySelector("div, p, section, figure, ul, ol, table, blockquote")).toBeNull();
+    }
+    expect(document.querySelector(".markdown button button, .markdown a button")).toBeNull();
+  };
+
+  it("shows a reference alone on its line in place, and only unplaced files below the answer", () => {
+    const { container } = render(<MessageHarness message={answer(
+      `Settings, before and after:\n\n![Before](reply-part:${PICTURE}) ![After](reply-part:${SECOND})\n\nRaw samples:\n\n![Latency samples](reply-part:${FILE})\n\nDone.`,
+    )} />);
+
+    const markdown = container.querySelector(".markdown")!;
+    // A real reference survives react-markdown's URL filter: the picture is the
+    // durable copy, never the unknown scheme.
+    const row = markdown.querySelector(".reply-block .image-row.reply-images")!;
+    expect(Array.from(row.querySelectorAll("img"), (img) => [img.getAttribute("alt"), img.getAttribute("src")])).toEqual([
+      ["Before", files[0]!.storedUrl],
+      ["After", files[1]!.storedUrl],
+    ]);
+    expect(within(markdown as HTMLElement).getByRole("region", { name: "File attachment: latency.csv" })).toBeVisible();
+    expect(within(markdown as HTMLElement).getByText("Latency samples")).toBeVisible();
+    expect(within(markdown as HTMLElement).getByText("latency.csv · text/csv · 6 KiB")).toBeVisible();
+    // In order, between the prose that surrounds them.
+    const text = markdown.textContent!;
+    expect(text.indexOf("before and after")).toBeLessThan(text.indexOf("Raw samples"));
+    expect(markdown.querySelector("img[src*='reply-part'], [src='']")).toBeNull();
+    // Placed files leave the row below the answer; the unplaced one stays there.
+    const below = Array.from(container.querySelectorAll(".assistant-content > .image-row img"), (img) => img.getAttribute("alt"));
+    expect(below).toEqual(["extra.png"]);
+    expect(container.querySelectorAll("section.reply-attachment")).toHaveLength(1);
+    expectValidNesting();
+  });
+
+  it("shows a lone picture at its own size rather than as a row", () => {
+    const { container } = render(<MessageHarness message={answer(`![Before](reply-part:${PICTURE})`)} />);
+    const single = container.querySelector(".reply-block > .reply-picture > .image-tile.is-single")!;
+    expect(single.querySelector("img")).toHaveAttribute("src", files[0]!.storedUrl);
+    expect(container.querySelector(".reply-block .image-row")).toBeNull();
+  });
+
+  it("keeps a reference in a sentence, a list, a quote and a table cell compact and valid", () => {
+    const { container } = render(<MessageHarness message={answer([
+      `In a sentence ![Before](reply-part:${PICTURE}) and a file ![Samples](reply-part:${FILE}) inline.`,
+      "",
+      `- listed ![After](reply-part:${SECOND}) here`,
+      "",
+      `> quoted ![Samples](reply-part:${FILE}) there`,
+      "",
+      "| Option | Preview |",
+      "|---|---|",
+      `| Cache | ![After](reply-part:${SECOND}) |`,
+      "",
+      `- ![Before](reply-part:${PICTURE})`,
+      "",
+      `> ![Samples](reply-part:${FILE})`,
+    ].join("\n"))} />);
+
+    const markdown = container.querySelector(".markdown")!;
+    const sentence = markdown.querySelector("p")!;
+    expect(sentence.querySelector("button.image-tile.is-thumb img")).toHaveAttribute("src", files[0]!.storedUrl);
+    expect(within(sentence).getByRole("button", { name: /Samples/ })).toHaveClass("reply-chip");
+    expect(markdown.querySelector("li .image-tile.is-thumb img")).toHaveAttribute("alt", "After");
+    expect(markdown.querySelector("blockquote p .reply-chip")).not.toBeNull();
+    expect(markdown.querySelector("td .image-tile.is-thumb img")).toHaveAttribute("alt", "After");
+    // Alone on its line inside a list item and a quote, it is a block again.
+    expect(markdown.querySelector("li > .reply-block .image-tile.is-single")).not.toBeNull();
+    expect(markdown.querySelector("blockquote > .reply-block section.reply-attachment")).not.toBeNull();
+    expectValidNesting();
+  });
+
+  it("shows forged, missing and foreign ids as their titles, repeats a repeated one, and notes a failure quietly", () => {
+    const { container } = render(<MessageHarness message={answer([
+      `![Forged](reply-part:../../uploads/x) ![Missing](reply-part:${"f".repeat(8)}-0000-4000-8000-000000000009)`,
+      "",
+      "![Not attached](reply-part:failed-not_found)",
+      "",
+      `Twice: ![Before](reply-part:${PICTURE}) and ![Before again](reply-part:${PICTURE}).`,
+    ].join("\n"), "complete", [files[0]!])} />);
+    const markdown = container.querySelector(".markdown")!;
+
+    expect(within(markdown as HTMLElement).getByText("Forged")).toBeVisible();
+    expect(within(markdown as HTMLElement).getByText("Missing")).toBeVisible();
+    expect(within(markdown as HTMLElement).getByRole("note")).toHaveTextContent("Couldn’t show “Not attached”: file not found");
+    expect(markdown.querySelector(".reply-failed")).not.toBeNull();
+    const repeated = Array.from(markdown.querySelectorAll("img"), (img) => img.getAttribute("src"));
+    expect(repeated).toEqual([files[0]!.storedUrl, files[0]!.storedUrl]);
+    // Nothing below the answer: the one file is placed, even twice.
+    expect(container.querySelector(".assistant-content > .image-row")).toBeNull();
+  });
+
+  it("resolves an id only against its own message", () => {
+    const other: WebMessage = { ...answer("Earlier.", "complete", [files[0]!]), id: "earlier-message" };
+    const later: WebMessage = { ...answer(`Look: ![Before](reply-part:${PICTURE})`, "complete", []), id: "later-message" };
+    const { container } = render(<MessagesHarness messages={[other, later]} />);
+    const laterMarkdown = container.querySelectorAll(".message-assistant .markdown")[1]!;
+    expect(laterMarkdown.querySelector("img")).toBeNull();
+    expect(laterMarkdown).toHaveTextContent("Look: Before");
+  });
+
+  it("never requests a local-looking path; it pulses while the answer runs and is its title after", async () => {
+    const request = vi.spyOn(globalThis, "fetch");
+    const capability = vi.spyOn(api, "replyAttachmentContent");
+    const { container, rerender } = render(<MessageHarness message={answer(
+      "Drafting:\n\n![Latency chart](tmp/latency.png)\n\nand inline ![Notes](notes.md) too.", "running", [],
+    )} />);
+    // A running answer streams in smoothly; wait for the whole text.
+    await waitFor(() => expect(container.querySelector(".reply-chip.is-pending")).toHaveTextContent("Notes"));
+    expect(container.querySelector(".reply-pending")).toHaveTextContent("Latency chart");
+
+    rerender(<MessageHarness message={answer(
+      "Drafting:\n\n![Latency chart](tmp/latency.png)\n\nand inline ![Notes](notes.md) too.", "complete", [],
+    )} />);
+    await waitFor(() => expect(container.querySelector(".reply-pending, .is-pending")).toBeNull());
+    expect(container.querySelector(".reply-block .reply-title")).toHaveTextContent("Latency chart");
+    expect(container.querySelector("img")).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+    expect(capability).not.toHaveBeenCalled();
+  });
+
+  it("leaves other images to Markdown, as before", () => {
+    const { container } = render(<MessageHarness message={answer("![Diagram](https://example.test/diagram.png)", "complete", [])} />);
+    expect(container.querySelector(".markdown img")).toHaveAttribute("src", "https://example.test/diagram.png");
+    expect(container.querySelector(".reply-block")).toBeNull();
+  });
+
+  it("hides a reference still arriving at the end of a running answer", async () => {
+    const { container } = render(<MessageHarness message={answer("The chart is below ![Latency by rel", "running", [])} />);
+    await waitFor(() => expect(container.querySelector(".markdown")).toHaveTextContent("The chart is below"));
+    await new Promise((settle) => setTimeout(settle, 100));
+    expect(container.querySelector(".markdown")!.textContent).not.toContain("Latency");
+    expect(container.querySelector(".markdown")!.textContent).not.toContain("![");
+  });
+
+  it("shows durable pictures in a restored transcript that holds no capability", () => {
+    // What this device stores: the durable path, never a signed URL.
+    const restored = reply(PICTURE, "before.png", "image/png");
+    expect("contentUrl" in restored).toBe(false);
+    const { container } = render(<MessageHarness message={answer(`![Before](reply-part:${PICTURE})`, "complete", [restored])} />);
+    expect(container.querySelector(".reply-block img")).toHaveAttribute("src", restored.storedUrl);
+  });
+
+  it("copies titles, not ids", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    render(<MessageHarness message={answer(`See ![Before](reply-part:${PICTURE}) and ![Gone](reply-part:failed-limit).`)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
+    await screen.findByRole("button", { name: "Copied" });
+    expect(writeText).toHaveBeenCalledWith("See Before and Gone.");
+    vi.unstubAllGlobals();
+  });
+});

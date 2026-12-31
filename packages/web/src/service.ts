@@ -274,6 +274,8 @@ const REPLY_ACCESS_BUCKET_MS = 5 * 60 * 1_000;
  * `setReplyDownloadHeaders` already refuse to treat it as an image.
  */
 const REPLY_IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** Kept like a picture, served like any other download: the browser types the bytes itself. */
+const REPLY_SVG_MEDIA_TYPE = "image/svg+xml";
 
 /**
  * Telemetry whose `data` the console actually reads.
@@ -6813,9 +6815,10 @@ export class WebService {
    *
    * Reply artifacts are proxied from the agent and never stored, so without this
    * a generated image dies at the agent's retention deadline and shows broken
-   * whenever that agent is stopped. Raster types only: `image/svg+xml` is active
-   * content, is refused inline by both the client and `setReplyDownloadHeaders`,
-   * and is deliberately never persisted either.
+   * whenever that agent is stopped. Raster types and SVG. SVG is kept as a
+   * `document`, so the upload route keeps serving it as an octet-stream
+   * download; the browser fetches the bytes and shows them through a typed Blob
+   * in an `<img>`, where its scripts never run.
    *
    * Entirely best-effort. Every failure leaves the part on its existing
    * capability path, because a stored copy is an optimisation and a turn must
@@ -6825,7 +6828,8 @@ export class WebService {
     for (const message of messages) {
       for (const part of message.parts) {
         if (part.type !== "attachment") continue;
-        if (!REPLY_IMAGE_MEDIA_TYPES.has(part.mediaType.toLowerCase())) continue;
+        const mediaType = part.mediaType.toLowerCase();
+        if (!REPLY_IMAGE_MEDIA_TYPES.has(mediaType) && mediaType !== REPLY_SVG_MEDIA_TYPE) continue;
         if (part.sizeBytes > DEFAULT_AGENT_ATTACHMENT_MAX_BYTES) continue;
         if (this.store.storedReplyAttachment(message.id, part.id) !== undefined) continue;
         const key = WebStore.replyAttachmentId(message.id, part.id);
@@ -6899,6 +6903,7 @@ export class WebService {
         contentType: part.mediaType,
         sizeBytes: bytes.byteLength,
         storageName,
+        kind: REPLY_IMAGE_MEDIA_TYPES.has(part.mediaType.toLowerCase()) ? "image" : "document",
       });
     } catch (error) {
       await unlink(destination).catch(() => undefined);

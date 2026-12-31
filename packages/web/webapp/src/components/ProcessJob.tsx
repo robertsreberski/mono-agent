@@ -34,6 +34,7 @@ import {
 } from "./process-job-display";
 import { formatToolDuration } from "./duration";
 import { describePeerQuestionForm, peerQuestionStateLabel } from "./peer-question-form";
+import { replyLabels } from "../../../src/reply-reference-text.js";
 
 export const TERMINAL_PROCESS_JOB_STATES: ReadonlySet<ProcessJobState> = new Set<ProcessJobState>([
   "succeeded",
@@ -816,7 +817,7 @@ export function ProcessJobCard({
         {responseText !== undefined && (
           <>
             <span className="process-job-response-label">Response</span>
-            <pre className="process-job-response">{responseText}</pre>
+            <pre className="process-job-response">{replyLabels(responseText)}</pre>
           </>
         )}
       </div>

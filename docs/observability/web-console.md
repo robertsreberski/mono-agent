@@ -2198,6 +2198,41 @@ bytes stream. No host path or agent capability URL enters the browser DTO.
 
 In an assistant reply, generated images are gathered below the answer, so a set of them reads as a set regardless of how the agent interleaved them with its prose.
 
+### In-place files
+
+An answer can place its own files where they belong with image syntax:
+`![Title](reply-part:<part id>)`. The console looks the id up among that
+message's reply files only, so an id from another message, a forged id or an id
+with no file shows as its plain title and grants nothing.
+
+- **On a line of its own** (also inside a list item or a quote), a picture shows
+  at its natural ratio, never upscaled and at most 560px tall (60% of the screen
+  height on a phone). Adjacent pictures form one row at a common height, each at
+  its own ratio and none cropped. Any other file is its download card, titled
+  with the reference's title and then `name · type · size`. An `.html` file is a
+  card too.
+- **Inside a sentence or a table cell**, a picture is a small thumbnail that
+  opens the viewer and a file is a chip that downloads it.
+- **A file that could not be published**, `![Title](reply-part:failed-<code>)`,
+  is one quiet line: `Couldn't show "Title": file not found`. The rest of the
+  answer always shows.
+- **While an answer streams**, a reference still arriving at the end is hidden,
+  and a written path such as `![Chart](tmp/chart.png)` is a pulsing box with its
+  title. A local-looking path is never requested; after the answer settles it is
+  its title.
+- Files placed in the answer are not repeated below it. Files the answer does
+  not place are gathered below it as before, in the same picture row.
+- The viewer pages across every picture in the message and has a fit-to-width
+  mode for tall pictures. Natural sizes are remembered per content hash in the
+  browser, so a second visit does not jump.
+- SVG shows as a picture. The console fetches its bytes and shows them through
+  a Blob it typed itself in `<img>`, where an SVG runs no script; the server
+  keeps serving SVG as a download. Lean mode keeps pictures, SVG included,
+  tap-to-load.
+- Search, thread previews, job cards, push previews and **Copy** show each
+  reference as its title. PDF export prints a referenced raster picture in place
+  and names any other referenced file there.
+
 A picture's bytes are bought once, whatever the transcript does around it. The
 same image identity is fetched a single time and shared from one in-memory blob
 cache rather than re-downloaded each time the message is re-projected, and a
@@ -2217,8 +2252,9 @@ files under `~/.mono-agent/web/uploads`. The image is then served from the same
 stable, token-free path an upload uses, so it survives the access window, the
 retention deadline, and the agent being stopped. Every step is best-effort: a
 failed fetch, a hash mismatch, or an offline agent leaves the part on its
-ordinary capability path and never affects the turn. `svg` is deliberately not
-kept, and other file types are not either — they keep the capability path.
+ordinary capability path and never affects the turn. An `svg` is kept the same
+way but stays a download on that path; other file types are not kept — they
+keep the capability path.
 
 Each browser capability is projected for an exact thread/message/part with a
 ten-minute access window that never extends the reply part's retention deadline.

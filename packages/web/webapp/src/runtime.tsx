@@ -7,6 +7,7 @@ import { CompactionPreviewScope } from "./components/CompactionPreview";
 import { CompactionMotionScope } from "./components/compaction-motion";
 import { hasUpkeepTelemetry, messageUsageRollup } from "../../src/message-cost.js";
 import { sumThreadUsage } from "../../src/thread-usage.js";
+import { replyPartIds } from "../../src/reply-reference-text.js";
 import { isLegacySilentCronMessage } from "./cron-visibility";
 import {
   AssistantRuntimeProvider,
@@ -445,7 +446,17 @@ export const convertWebMessage = (
       data: jsonObject(event.phase === "started" ? withLaunchArgs(event, part) : event),
     }));
   }), message.role === "assistant" && !hasCronReplyContext);
-  const converted = joined.filter((part) => part.type !== "data-assistant-message-boundary");
+  // Reply files the answer places in its text are looked up by id from the
+  // message's metadata, so every file is kept there first; only then are the
+  // ones the text references dropped from the files gathered below it.
+  const replyParts = message.role === "assistant"
+    ? Object.fromEntries(message.parts.flatMap((part) => part.type === "attachment" ? [[part.id, jsonObject(part)]] : []))
+    : {};
+  const referenced = message.role === "assistant"
+    ? replyPartIds(joined.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n\n"))
+    : new Set<string>();
+  const converted = joined.filter((part) => part.type !== "data-assistant-message-boundary"
+    && !(part.type === "data-reply-attachment" && typeof part.data.id === "string" && referenced.has(part.data.id)));
   // Preserve the same prose/activity chronology for live and completed turns.
   // Settlement only arranges reply adornments below the response.
   const ordered = message.role === "assistant" && message.status === "complete" && !hasCronReplyContext
@@ -489,6 +500,7 @@ export const convertWebMessage = (
         ...(message.role === "system" && content[0]?.type === "data-branch-origin"
           ? { branchOrigin: content[0].data } : {}),
         ...(usage?.upkeep ? { upkeepUsage: sumThreadUsage([usage]) } : {}),
+        ...(Object.keys(replyParts).length === 0 ? {} : { replyParts }),
         turnId: message.turnId,
         threadId: message.threadId,
         updatedAt: message.updatedAt,

@@ -560,6 +560,36 @@ describe("convertWebMessage", () => {
     })).metadata?.custom?.showRunAttribution).toBe(true);
   });
 
+  it("keeps every reply file in metadata and drops only the ones the text places", () => {
+    const file = (id: string) => ({
+      type: "attachment" as const,
+      id,
+      artifactId: `${id}-artifact`,
+      name: `${id}.png`,
+      mediaType: "image/png",
+      sizeBytes: 12,
+      integrityId: `sha256:${"a".repeat(64)}`,
+    });
+    const placed = "6f1c2a4e-9b0d-4e5f-8a7b-1c2d3e4f5a6b";
+    const converted = convertWebMessage(message({
+      role: "assistant",
+      parts: [
+        { type: "text", text: `Here: ![Chart](reply-part:${placed})` },
+        file(placed),
+        file("unplaced"),
+      ],
+    }));
+    expect(Object.keys(converted.metadata?.custom?.replyParts as object)).toEqual([placed, "unplaced"]);
+    expect((converted.metadata?.custom?.replyParts as Record<string, unknown>)[placed]).toMatchObject({ name: `${placed}.png` });
+    expect(converted.content).toEqual([
+      { type: "text", text: `Here: ![Chart](reply-part:${placed})` },
+      expect.objectContaining({ type: "data-reply-attachment", data: expect.objectContaining({ id: "unplaced" }) }),
+    ]);
+    // A message with no files carries no lookup, and its parts are untouched.
+    expect(convertWebMessage(message({ role: "assistant", parts: [{ type: "text", text: "Plain." }] }))
+      .metadata?.custom?.replyParts).toBeUndefined();
+  });
+
   it("maps a retained process job and rich reply siblings into named data parts", () => {
     const job = processJob();
     const converted = convertWebMessage(message({

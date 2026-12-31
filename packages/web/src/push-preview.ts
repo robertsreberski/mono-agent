@@ -1,3 +1,5 @@
+import { replyLabels } from "./reply-reference-text.js";
+
 const MAX_SCAN_CODE_POINTS = 8_192;
 export const MAX_NOTIFICATION_QUESTION_SCAN_LENGTH = 64_000;
 export const WEB_PUSH_PREVIEW_CODE_POINTS = 180;
@@ -28,10 +30,9 @@ export function webPushPreview(value: unknown, fallback = "Update available.", o
     : [...source.slice(0, MAX_SCAN_CODE_POINTS * 2)].slice(0, MAX_SCAN_CODE_POINTS).join("");
   let text = stripInvisible(scan);
 
-  text = text
+  text = replyLabels(text
     .replace(/```[^\n]*\n?/gu, " ")
-    .replace(/~~~[^\n]*\n?/gu, " ")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/~~~[^\n]*\n?/gu, " "))
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
     .replace(/<https?:\/\/[^>]+>/giu, " ")
     .replace(/<[^>]*>/gu, " ")

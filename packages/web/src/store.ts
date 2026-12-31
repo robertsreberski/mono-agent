@@ -4,6 +4,7 @@ import { assertBranchReady, branchBoundary, branchField, branchMode, boundedBran
   type AgentBranchInput, type BranchDispatch, type BranchMode, type CreateBranchInput } from "./branches.js";
 import { branchPreviews, readConversation, readableConversationAnchor } from "./conversation-read.js";
 import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
+import { neutralReferences, replyLabels } from "./reply-reference-text.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
 import type { WebCancelOrigin, WebRunPreset } from "./contracts.js";
@@ -5806,6 +5807,7 @@ export class WebStore {
     readonly contentType: string;
     readonly sizeBytes: number;
     readonly storageName: string;
+    readonly kind: StoredAttachment["kind"];
   }): StoredAttachment {
     const id = WebStore.replyAttachmentId(input.messageId, input.partId);
     const now = this.now();
@@ -5813,7 +5815,7 @@ export class WebStore {
       INSERT INTO attachments (
         id, thread_id, message_id, name, content_type, size_bytes, kind,
         status, uploaded, origin, storage_name, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'image', 'committed', 1, 'reply', ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', 1, 'reply', ?, ?, ?)
     `).run(
       id,
       input.threadId,
@@ -5821,6 +5823,7 @@ export class WebStore {
       input.name,
       input.contentType,
       input.sizeBytes,
+      input.kind,
       input.storageName,
       now,
       now,
@@ -8717,7 +8720,7 @@ export class WebStore {
       if (this.toolPayloads !== undefined) this.syncToolPayloadRefs(id, toolPayloadDigests(stored, this.toolPayloadTrust(id)));
       if (precomputeSearch) {
         const body = parts.filter((part): part is Extract<WebMessagePart, { type: "text" }> => part.type === "text")
-          .map((part) => part.text).join(" ").replace(/[\u0002\u0003]/gu, "");
+          .map((part) => replyLabels(part.text)).join(" ").replace(/[\u0002\u0003]/gu, "");
         this.database.prepare("DELETE FROM message_search WHERE rowid = (SELECT rowid FROM messages WHERE id = ?)").run(id);
         this.database.prepare("INSERT INTO message_search(rowid, body) SELECT rowid, ? FROM messages WHERE id = ?").run(body, id);
         this.database.prepare("DELETE FROM message_search_writes WHERE message_id = ?").run(id);
@@ -8964,8 +8967,8 @@ export class WebStore {
     for (const row of rows) {
       const parts = parseParts(row.parts_json);
       const text = parts
-        .flatMap((part) => part.type === "text" ? [part.text]
-          : part.type === "process-job" && part.responseText !== undefined ? [part.responseText] : [])
+        .flatMap((part) => part.type === "text" ? [replyLabels(part.text)]
+          : part.type === "process-job" && part.responseText !== undefined ? [replyLabels(part.responseText)] : [])
         .join(" ")
         .replace(/\s+/gu, " ")
         .trim();
@@ -9012,7 +9015,8 @@ export class WebStore {
         completedAt: string;
         reply: string | null;
       };
-      const replyPreview = terminal?.reply?.replace(/\s+/gu, " ").trim().slice(0, 160);
+      const replyPreview = terminal?.reply === undefined || terminal.reply === null ? undefined
+        : replyLabels(terminal.reply).replace(/\s+/gu, " ").trim().slice(0, 160);
       activities.set(row.thread_id, {
         queued: row.queued,
         starting: row.starting,
@@ -10943,6 +10947,13 @@ function reconcileFinalText(parts: WebMessagePart[], finalText: string): void {
   // a message text joins directly; across tool messages the runtime joins
   // promoted reply text with a blank line. Absorb only an exact matching chain,
   // leaving unrelated narration and all non-text activity untouched.
+  //
+  // The host may have rewritten each inline image's destination after the
+  // stream closed (a written path becomes a `reply-part:` reference of another
+  // length), so the chain is compared with every destination emptied. The
+  // neutral strings only decide which parts are absorbed: the answer installed
+  // below is always the final text itself.
+  const neutralFinal = neutralReferences(finalText);
   let first = textIndexes.length - 1;
   let tail = textAt(lastIndex);
   while (first > 0) {
@@ -10950,7 +10961,7 @@ function reconcileFinalText(parts: WebMessagePart[], finalText: string): void {
     const separator = parts.slice(previous + 1, textIndexes[first] as number).some(separatesAssistantMessages)
       ? "\n\n" : "";
     const candidate = `${textAt(previous)}${separator}${tail}`;
-    if (!finalText.includes(candidate)) break;
+    if (!neutralFinal.includes(neutralReferences(candidate, { unfinished: true }))) break;
     tail = candidate;
     first -= 1;
   }

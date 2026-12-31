@@ -398,6 +398,13 @@ describe("ProcessJobActivityEventPart", () => {
 });
 
 describe("ProcessJobPart", () => {
+  it("shows an in-place file in a job response as its title", () => {
+    const { container } = render(part({ type: "process-job", job: processJob(),
+      responseText: "Charted. ![Latency by release](reply-part:6f1c2a4e-9b0d-4e5f-8a7b-1c2d3e4f5a6b)" }));
+    expect(container.querySelector(".process-job-response")).toHaveTextContent("Charted. Latency by release");
+    expect(container.textContent).not.toContain("reply-part");
+  });
+
   it("collapses a finished job to one row and keeps the details behind it", () => {
     render(part({ type: "process-job", job: processJob(), responseText: "Completed normally." }));
 

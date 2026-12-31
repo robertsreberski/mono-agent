@@ -6,16 +6,21 @@
  * into one row. Two copies of this rule would drift, and the failure would be
  * silent — an image laid out as a row member while still rendering as a card.
  *
- * Raster only. `image/svg+xml` is active content: the service refuses to store
- * it and `setReplyDownloadHeaders` downgrades it to an octet stream, so it stays
- * a download here too.
+ * SVG is a picture too, but only ever through `<img>` from a Blob the console
+ * typed itself: the server keeps serving it as an octet-stream download, and an
+ * SVG inside `<img>` runs no script and loads nothing.
  */
 const REPLY_IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set([
   "image/png",
   "image/jpeg",
   "image/gif",
   "image/webp",
+  "image/svg+xml",
 ]);
 
 export const isReplyImage = (mediaType: unknown): boolean =>
   typeof mediaType === "string" && REPLY_IMAGE_MEDIA_TYPES.has(mediaType.toLowerCase());
+
+/** The one picture type whose bytes the console must fetch and type itself. */
+export const isReplySvg = (mediaType: unknown): boolean =>
+  typeof mediaType === "string" && mediaType.toLowerCase() === "image/svg+xml";

@@ -68,7 +68,8 @@ import { ReferenceText } from "./ConversationReference";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { AskUserCard, type AskUserAnsweredSummary, type AskUserCardState } from "./AskUserCard";
 import { shortDateTime } from "./time";
-import { MessageGallery } from "./ImageGallery";
+import { MessageGallery, ReplyImageRow } from "./ImageGallery";
+import { hideUnfinishedReference, replyLabels } from "../../../src/reply-reference-text.js";
 import { toolHistoryFailure } from "./tool-history";
 import { useToolCallRepair } from "./tool-call-repair";
 import { SubagentPart, toolArgumentPreview } from "./Subagent";
@@ -80,11 +81,12 @@ import { ProcessJobActivityEventPart } from "./ProcessJob";
 import { PersistedRestartProposalCard } from "./RestartAgentCard";
 import { BrowserActivityPart } from "./BrowserActivity";
 
+/** What Copy puts on the clipboard: the prose, with each in-place file as its title. */
 export const copyableMessageText = (
   content: readonly { readonly type: string; readonly text?: string }[],
 ): string =>
   content
-    .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
+    .flatMap((part) => (part.type === "text" && part.text ? [replyLabels(part.text)] : []))
     .join("\n\n");
 
 function MessageCopyButton({ label }: { readonly label: string }) {
@@ -142,8 +144,12 @@ function MessageActions({
 }
 
 function MarkdownText() {
+  // A reference still arriving at the end of a running answer is hidden rather
+  // than flashed as half-written Markdown.
+  const streaming = useAuiState((state) => state.message.role === "assistant" && state.message.status?.type === "running");
   return (
-    <MessageMarkdown data-aui-quote-selectable defer smooth />
+    <MessageMarkdown data-aui-quote-selectable defer smooth replyFiles
+      {...(streaming ? { preprocess: hideUnfinishedReference } : {})} />
   );
 }
 
@@ -1277,8 +1283,9 @@ function AssistantParts() {
           }
           case "group-reply-images":
             // Leaf parts render through a Fragment with no wrapper of their own,
-            // so the tiles land as direct children of this row.
-            return <div className="image-row">{children}</div>;
+            // so the tiles land as direct children of this row -- the same row
+            // pictures written in place use.
+            return <ReplyImageRow>{children}</ReplyImageRow>;
           case "text":
             return part.text.length > 0
               ? <MarkdownText />

@@ -253,6 +253,27 @@ describe("messages-only PDF export", () => {
     }
   });
 
+  it("resolves in-place references to this message's own reply files", async () => {
+    const markdown = "Before ![Plant photo](reply-part:png) middle ![Notes](reply-part:notes) "
+      + "![Other](reply-part:foreign) ![Lost](reply-part:failed-not_found) After";
+    const model = pdfConversation("References", at, [message([text(markdown),
+      { type: "attachment", id: "png", artifactId: "png", name: "inline.png", mediaType: "image/png", sizeBytes: png.length, integrityId: "test" },
+      { type: "attachment", id: "notes", artifactId: "notes", name: "notes.csv", mediaType: "text/csv", sizeBytes: 1, integrityId: "test" }])]);
+    const bytes = await renderPdf(model, [{ key: "message:reply:png", bytes: png }]);
+    const extracted = await pdfText(bytes);
+    // The picture prints in place, the file is a named placeholder in place,
+    // and neither repeats below the message.
+    expect(extracted.split("inline.png")).toHaveLength(2);
+    expect(extracted.split("[Attachment: notes.csv]")).toHaveLength(2);
+    expect(extracted.indexOf("Before")).toBeLessThan(extracted.indexOf("inline.png"));
+    expect(extracted.indexOf("inline.png")).toBeLessThan(extracted.indexOf("notes.csv"));
+    expect(extracted.indexOf("notes.csv")).toBeLessThan(extracted.indexOf("After"));
+    // An id that is not this message's, and a failure, keep only their titles.
+    expect(extracted).toContain("[Image not included: Other]");
+    expect(extracted).toContain("[Image not included: Lost]");
+    expect(extracted).not.toContain("reply-part");
+  });
+
   it("never fetches remote, data or foreign inline images", async () => {
     const model = pdfConversation("Unowned images", at, [message([text("![Remote](https://example.invalid/plant.png)\n\n![Foreign](/api/v1/threads/foreign/messages/message/reply-attachments/png/content)\n\n![Upload](/api/v1/uploads/foreign/content)\n\n![Data](data:image/png;base64,AAAA)")])]);
     const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Must not fetch"));

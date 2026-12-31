@@ -6,6 +6,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import { PDF_LIMITS, pdfTooLarge, pdfExportDate, type PdfConversation, type PdfImage, type PdfAttachment } from "./pdf-model.js";
+import { parseReplyReference } from "@mono-agent/contracts/reply-references";
 
 interface MdNode {
   readonly type: string;
@@ -182,6 +183,14 @@ export async function renderPdf(input: PdfConversation, images: readonly PdfImag
       };
       validate(tree, 0);
       const ownedImage = (url: string | undefined): PdfAttachment | undefined => {
+        // An in-place reference names one of THIS message's reply files by id;
+        // anywhere else it resolves to nothing.
+        const reference = url === undefined ? undefined : parseReplyReference(url);
+        if (reference !== undefined) {
+          return reference.kind === "part"
+            ? message.attachments.find((a) => a.origin === "reply" && a.id === reference.partId)
+            : undefined;
+        }
         // Match only known message-bound routes. Never interpret URL authority,
         // local paths, data URLs or arbitrary upload IDs as a file to load.
         if (!url?.startsWith("/api/v1/")) return undefined;

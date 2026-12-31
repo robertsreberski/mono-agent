@@ -3101,6 +3101,87 @@ describe("WebStore", () => {
     store.close();
   });
 
+  describe("settles in-place references the host rewrote after the stream", () => {
+    const PART = "6f1c2a4e-9b0d-4e5f-8a7b-1c2d3e4f5a6b";
+    const OTHER = "0a1b2c3d-0000-4000-8000-000000000001";
+    type Frame = Parameters<WebStore["applyStreamFrames"]>[1][number];
+    const text = (delta: string): Frame => ({ kind: "append", delta });
+    const tool = (id: string): Frame => ({ kind: "event", event: { type: "tool_call_started", id, name: "Bash", arguments: {} } });
+    const settle = async (frames: Frame[], finalText: string) => {
+      const base = await temporaryRoot();
+      cleanup.push(base);
+      const store = await WebStore.open({ stateDir: join(base, "state") });
+      store.replaceAgents([agent()]);
+      const thread = store.createThread("agent-one");
+      const turn = store.beginTurn({ threadId: thread.id, text: "show it", attachmentIds: [] });
+      store.applyStreamFrames(turn.turnId, frames);
+      const parts = store.completeTurn(turn.turnId, finalText).messages.at(-1)!.parts;
+      store.close();
+      return {
+        texts: parts.flatMap((part) => part.type === "text" ? [part.text] : []),
+        types: parts.map((part) => part.type),
+      };
+    };
+
+    it("replaces one part holding one reference", async () => {
+      const { texts } = await settle([text("The chart: ![Latency](tmp/latency.png)")], `The chart: ![Latency](reply-part:${PART})`);
+      expect(texts).toEqual([`The chart: ![Latency](reply-part:${PART})`]);
+    });
+
+    it("absorbs a reference of a different length in an earlier part, success longer and failure shorter", async () => {
+      const finalText = `Before ![A](reply-part:${PART}) done.\n\nAfter ![B](reply-part:failed-limit) end.`;
+      const { texts, types } = await settle([
+        text("Before ![A](a.png) done."),
+        tool("tool-1"),
+        text("After ![B](tmp/a/very/long/path/to/the-second-picture.png) end."),
+      ], finalText);
+      // One part, the final text exactly: no raw path survives and nothing is
+      // spliced at an offset that only existed in the streamed copy.
+      expect(texts).toEqual([finalText]);
+      expect(types).toEqual(["tool-call", "text"]);
+    });
+
+    it("absorbs text, a tool call and text with the reference in the first part", async () => {
+      const finalText = `Here is the layout ![Layout](reply-part:${PART})\n\nThat is all.`;
+      const { texts } = await settle([
+        text("Here is the layout ![Layout](tmp/layout.png)"),
+        tool("tool-1"),
+        text("That is all."),
+      ], finalText);
+      expect(texts).toEqual([finalText]);
+    });
+
+    it("leaves narration before a tool call untouched", async () => {
+      const finalText = `Done: ![Result](reply-part:${PART})`;
+      const { texts } = await settle([
+        text("I'll render the chart first."),
+        tool("tool-1"),
+        text("Done: ![Result](tmp/result.png)"),
+      ], finalText);
+      expect(texts).toEqual(["I'll render the chart first.", finalText]);
+    });
+
+    it("keeps a rollover notice in front and a failover line behind", async () => {
+      const finalText = `Note: context was compacted.\n\nSee ![One](reply-part:${PART})\n\nAnd ![Two](reply-part:failed-not_found)\n\n_Answered by a fallback model._`;
+      const { texts } = await settle([
+        text("See ![One](tmp/one.png)"),
+        tool("tool-1"),
+        text("And ![Two](tmp/missing.png)"),
+      ], finalText);
+      expect(texts).toEqual([finalText]);
+    });
+
+    it("settles a stream cut inside a reference", async () => {
+      const finalText = `Intro ![Pic](reply-part:${PART})\n\nThen ![Chart](reply-part:${OTHER}) and more.`;
+      const { texts } = await settle([
+        text("Intro ![Pic](tmp/pic.png)"),
+        tool("tool-1"),
+        text("Then ![Chart](tmp/ch"),
+      ], finalText);
+      expect(texts).toEqual([finalText]);
+    });
+  });
+
   it("keeps the whole stream when the final text repeats it", async () => {
     const base = await temporaryRoot();
     cleanup.push(base);
@@ -5387,6 +5468,20 @@ describe("WebStore conversation search", () => {
     expect(page.hits[0]).toMatchObject({ titleMatch: false, messageMatches: 1 });
     expect(page.hits[0]?.snippet).toContain("Tailscale");
     expect(page.truncated).toBe(false);
+    store.close();
+  });
+
+  it("indexes and previews an in-place reference by its title, not its id", async () => {
+    const { store, threadId } = await openSearchStore();
+    const id = "6f1c2a4e-9b0d-4e5f-8a7b-1c2d3e4f5a6b";
+    say(store, threadId, "chart it", `Latency rose. ![Latency by release](reply-part:${id}) ![Tablet layout](reply-part:failed-not_found)`);
+
+    const [hit] = store.searchThreads({ sourceId: "agent-one", query: "tablet" }).hits;
+    expect(hit?.snippet).toContain("Latency by release");
+    expect(hit?.snippet).not.toContain("reply-part");
+    // An id is not a word anyone searches for.
+    expect(store.searchThreads({ sourceId: "agent-one", query: "6f1c2a4e" }).hits).toEqual([]);
+    expect(store.getThread(threadId)?.lastMessagePreview).toBe("Latency rose. Latency by release Tablet layout");
     store.close();
   });
 
