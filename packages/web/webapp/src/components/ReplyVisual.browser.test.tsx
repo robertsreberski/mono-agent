@@ -25,6 +25,13 @@ import { ReplyAccessProvider } from "./reply-access";
 import "../styles.css";
 import { AssistantMessage, SystemMessage, UserMessage } from "./Messages";
 
+interface VisualTree {
+  readonly hosts: number;
+  readonly text: string;
+  readonly height: number;
+  readonly children: readonly VisualTree[];
+}
+
 /** What `inspectReplyVisuals` reads inside each visual frame (scripts/reply-visual-browser-command.ts). */
 interface VisualFrameReport {
   readonly url: string;
@@ -71,6 +78,7 @@ declare module "@vitest/browser/context" {
       readonly nested: readonly { readonly viewport: number; readonly scrollHeight: number; readonly scrollable: boolean; readonly endReachable: boolean }[];
     }[]>;
     pressEscapeInReplyVisual(): Promise<void>;
+    replyVisualTrees(): Promise<VisualTree[]>;
     checkVisualServer(bootstrap: object, detail: object, uploadId: string, html: string): Promise<{
       readonly status: number | undefined;
       readonly csp: string | undefined;
@@ -730,6 +738,9 @@ describe("behaviour around a visual", () => {
       // In the sheet the chart spans the page, less its y labels' column.
       expect(charts[1]![1]).toBeGreaterThan(1000);
     });
+    const body = document.querySelector<HTMLElement>(".visual-dialog-body")!;
+    expect(getComputedStyle(body).scrollbarGutter).toBe("stable");
+    console.info(`Expand sheet scrollbar gutter: ${body.offsetWidth - body.clientWidth}px`);
     await waitFor(() => {
       const [inline, expanded] = readyFrames().map((frame) => frame.getBoundingClientRect().height).sort((a, b) => a - b);
       expect(expanded! - inline!).toBeGreaterThan(100);
@@ -909,4 +920,82 @@ describe("pages that fill their frame, in screenshots", () => {
       column.style.transform = "";
     }
   }, 60_000);
+});
+
+describe("closing review", () => {
+  it("never wraps a copied nested page twice", async () => {
+    const inner = "<p>Innermost</p>";
+    const middle = `<p>Middle</p><iframe srcdoc="${inner.replaceAll("\"", "&quot;")}"></iframe>`;
+    const html = [
+      `<iframe id="first" srcdoc="${middle.replaceAll("&", "&amp;").replaceAll("\"", "&quot;")}"></iframe>`,
+      "<script>setTimeout(() => document.body.append(document.getElementById(\"first\").cloneNode(true)), 400);</script>",
+    ].join("\n");
+    const part = visualPart(idFor(0), html);
+    await commands.routeReplyVisuals({ pages: { [part.id]: html } });
+    show(reply(`![Copied](reply-part:${part.id})`, [part]));
+    await waitForReady(1);
+    const shape = (node: VisualTree): unknown => ({ hosts: node.hosts, text: node.text, children: node.children.map(shape) });
+    const expected = { hosts: 1, text: "Middle", children: [{ hosts: 1, text: "Innermost", children: [] }] };
+    await waitFor(async () => {
+      const [outer] = await commands.replyVisualTrees();
+      expect(outer!.children.map(shape)).toEqual([expected, expected]);
+    }, { timeout: 5_000 });
+    // Still the same a second later: nothing keeps navigating.
+    await new Promise((settle) => setTimeout(settle, 1_000));
+    const [outer] = await commands.replyVisualTrees();
+    expect(outer!.children.map(shape)).toEqual([expected, expected]);
+  });
+
+  it("starts a replaced nested page from the starting height", async () => {
+    const tall = "<div style='height:3000px'>Tall</div>";
+    const follows = "<!doctype html><style>body{margin:0;min-height:100vh}</style><p>Follows</p>";
+    const short = "<p>Short</p>";
+    const html = [
+      "<iframe id=\"swap\"></iframe>",
+      "<script>",
+      "const frame = document.getElementById(\"swap\");",
+      `const pages = ${JSON.stringify([tall, follows, short, short, short])};`,
+      "pages.forEach((page, index) => setTimeout(() => { frame.srcdoc = page; }, index * 500));",
+      "</script>",
+    ].join("\n");
+    const part = visualPart(idFor(0), html);
+    await commands.routeReplyVisuals({ pages: { [part.id]: html } });
+    show(reply(`![Swapped](reply-part:${part.id})`, [part]));
+    await waitForReady(1);
+    // The tall page, then the viewport-following page settles near the start, not near 3000.
+    await waitFor(async () => {
+      const [outer] = await commands.replyVisualTrees();
+      expect(outer!.children[0]!.text).toBe("Follows");
+      expect(outer!.children[0]!.height).toBeLessThan(200);
+    }, { timeout: 5_000 });
+    await new Promise((settle) => setTimeout(settle, 2_000));
+    const [outer] = await commands.replyVisualTrees();
+    expect(outer!.children[0]!.text).toBe("Short");
+    expect(outer!.children[0]!.height).toBeLessThan(60);
+    expect(outer!.children[0]!.hosts).toBe(1);
+  });
+
+  it("lets content that later reaches past the frame scroll, without growing the frame or a scrollbar on a page that fits", async () => {
+    const moving = "<p>Menu</p><div id=\"end\" style=\"position:absolute;left:8px;top:20px\">Tooltip</div>"
+      + "<script>setTimeout(() => { document.getElementById(\"end\").style.top = \"900px\"; }, 5000);</script>";
+    const opening = "<details id=\"more\"><summary>More</summary><div style=\"height:300px\">Data</div><p id=\"end\">End</p></details>"
+      + "<script>setTimeout(() => { document.getElementById(\"more\").open = true; }, 5000);</script>";
+    const parts = [visualPart(idFor(0), moving), visualPart(idFor(1), opening)];
+    await commands.routeReplyVisuals({ pages: { [idFor(0)]: moving, [idFor(1)]: opening } });
+    show(reply(`![Moving](reply-part:${idFor(0)})\n\n![Opening](reply-part:${idFor(1)})`, parts));
+    const [movingBefore, openingBefore] = await settledHeights(2);
+    const widthBefore = (await commands.inspectReplyVisuals()).map((report) => report.width);
+    await new Promise((settle) => setTimeout(settle, 3_000));
+    const [movingAfter, openingAfter] = await settledHeights(2);
+    // The moved tooltip does not grow its frame; the opened details does.
+    expect(movingAfter).toBe(movingBefore);
+    expect(openingAfter! - openingBefore!).toBeGreaterThan(250);
+    const ends = await commands.reachEndOfReplyVisuals();
+    expect(ends.every((end) => end.scrollable && end.endReachable)).toBe(true);
+    const reports = await commands.inspectReplyVisuals();
+    // The page that fits shows no scrollbar and kept its width.
+    expect(reports.map((report) => report.width)).toEqual(widthBefore);
+    const opened = reports.find((report) => report.url.includes(idFor(1)))!;
+    expect(opened.overflowX).toBe(0);
+  }, 30_000);
 });

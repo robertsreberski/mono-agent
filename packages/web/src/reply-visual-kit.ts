@@ -141,13 +141,20 @@ html { padding: 4px; overflow-y: hidden; }
  * frame's own new height, at the same width, is a page following the viewport
  * (`100vh`, `height: 100%`), not content, and is not reported: the frame would
  * otherwise grow with every report. Content taller than the frame scrolls
- * inside it.
+ * inside it. Until the first height has settled, and while a reported growth
+ * waits for the frame to follow, the page does not scroll, so no scrollbar
+ * flashes and its width stays put; after that it scrolls whenever something
+ * reaches past the frame, without the frame growing for it.
  *
  * Messages go to `parent` only; the console matches them to a frame by
  * `event.source`. It reads its own preamble back from the document, so a
  * nested page gets exactly what this one got.
  */
 export const VISUAL_FRAME_JS = `(() => {
+  // Once per document, however many copies of this script a page ends up with.
+  const installed = Symbol.for("mono-visual-host");
+  if (document[installed]) return;
+  document[installed] = true;
   const script = document.currentScript;
   const root = document.documentElement;
   const vars = document.querySelector("style[data-mono-visual]");
@@ -164,21 +171,34 @@ export const VISUAL_FRAME_JS = `(() => {
     const empty = box - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) < 1;
     return empty || root.scrollHeight > root.clientHeight ? Math.max(box, root.scrollHeight) : box;
   };
+  let settled = false;
+  const overflows = () => root.scrollHeight > root.clientHeight + 1;
+  const scrollWhenNeeded = () => { root.style.overflowY = settled || overflows() ? "auto" : ""; };
   const check = () => {
     const width = innerWidth;
     const viewport = innerHeight;
-    const height = measure();
-    root.style.overflowY = root.scrollHeight > root.clientHeight + 1 ? "auto" : "";
     if (width === lastWidth && viewport !== lastViewport) {
+      // The frame followed a report: the first height has settled.
+      if (lastHeight >= 0) settled = true;
       lastViewport = viewport;
-      lastHeight = height;
+      root.style.overflowY = "";
+      lastHeight = measure();
+      scrollWhenNeeded();
       return;
     }
     lastWidth = width;
     lastViewport = viewport;
-    if (height === lastHeight) return;
+    // Measured without a scrollbar, so the width it is measured at is the page's.
+    root.style.overflowY = "";
+    const height = measure();
+    if (height === lastHeight) {
+      scrollWhenNeeded();
+      return;
+    }
     lastHeight = height;
     send({ type: "size", height });
+    // A growth the frame will follow waits without a scrollbar; anything past the cap scrolls.
+    if (!(height > viewport && height <= 4000)) scrollWhenNeeded();
   };
   addEventListener("resize", check);
   const wholeDocument = (text) => {
@@ -198,10 +218,18 @@ export const VISUAL_FRAME_JS = `(() => {
       : "<style data-mono-visual-kit>" + kitCss + "</style>")
     + (script ? script.outerHTML : "");
   const assigned = new WeakMap();
+  const OWN = /^<!doctype html><style data-mono-visual(?:="")?>/;
   const adopt = (frame) => {
     const page = frame.getAttribute("srcdoc");
     if (page === null || assigned.get(frame) === page) return;
     frame.setAttribute("data-mono-visual", "");
+    // Already ours, as in a copy of an adopted frame: never wrapped twice.
+    if (OWN.test(page)) {
+      assigned.set(frame, page);
+      return;
+    }
+    // A new page starts from the starting height, like a top-level load.
+    frame.style.removeProperty("height");
     const full = preamble(page) + page;
     assigned.set(frame, full);
     frame.srcdoc = full;
@@ -261,7 +289,11 @@ export const VISUAL_FRAME_JS = `(() => {
   });
   addEventListener("load", () => {
     check();
-    setTimeout(() => send({ type: "alive" }), 1500);
+    setTimeout(() => {
+      settled = true;
+      scrollWhenNeeded();
+      send({ type: "alive" });
+    }, 1500);
   });
 })();`;
 

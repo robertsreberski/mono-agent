@@ -256,7 +256,9 @@ export const checkVisualServer: BrowserCommand<[bootstrap: object, detail: objec
         void window.recordViolation(event.effectiveDirective + " " + event.blockedURI);
       });
     `);
-    await serveThread(tab, bootstrap, detail);
+    const probes: string[] = [];
+    tab.on("request", (request) => { probes.push(new URL(request.url()).pathname); });
+    await serveThread(tab, bootstrap, detail, probes);
     let visual: { status: number; headers: Record<string, string> } | undefined;
     tab.on("response", (response) => {
       if (/\/uploads\/[^/]+\/visual$/u.test(new URL(response.url()).pathname)) {
@@ -271,7 +273,13 @@ export const checkVisualServer: BrowserCommand<[bootstrap: object, detail: objec
     await tab.goto(`http://127.0.0.1:${server.port}/`);
     const ready = await open();
     const frame = tab.frames().find((candidate) => /\/visual$/u.test(new URL(candidate.url()).pathname));
-    const fetchBlocked = frame === undefined ? false : await frame.evaluate(`fetch("/api/v1/bootstrap").then(() => false, () => true)`) as boolean;
+    // A uniquely named no-cors probe: blocked means it never reached the route.
+    const probe = `/api/v1/visual-network-probe-${Date.now()}`;
+    if (frame !== undefined) {
+      await frame.evaluate(`fetch(${JSON.stringify(probe)}, { mode: "no-cors" }).then(() => undefined, () => undefined)`);
+      await tab.waitForTimeout(300);
+    }
+    const fetchBlocked = frame !== undefined && !probes.includes(probe);
     await tab.evaluate("navigator.serviceWorker.ready.then(() => undefined)");
     await tab.reload();
     const controlled = await tab.evaluate("navigator.serviceWorker.controller !== null") === true;
@@ -291,10 +299,11 @@ export const checkVisualServer: BrowserCommand<[bootstrap: object, detail: objec
 };
 
 /** The synthetic thread data; the console's own files and `/visual` go to the real server. */
-async function serveThread(page: Page, bootstrap: object, detail: object): Promise<void> {
+async function serveThread(page: Page, bootstrap: object, detail: object, seen: string[]): Promise<void> {
   const thread = (detail as { thread: { id: string } }).thread;
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    seen.push(path);
     if (path.startsWith("/api/v1/uploads/")) {
       await route.fallback();
       return;
@@ -312,3 +321,26 @@ async function serveThread(page: Page, bootstrap: object, detail: object): Promi
       : { json: body });
   });
 }
+
+export interface VisualTree {
+  readonly hosts: number;
+  readonly text: string;
+  readonly height: number;
+  readonly children: readonly VisualTree[];
+}
+
+async function tree(frame: Frame): Promise<VisualTree> {
+  const own = await frame.evaluate(`({
+    hosts: document.querySelectorAll("script[data-mono-visual]").length,
+    text: document.body ? document.body.innerText.trim() : "",
+    height: Math.round(innerHeight),
+  })`) as Omit<VisualTree, "children">;
+  return { ...own, children: await Promise.all(frame.childFrames().map(tree)) };
+}
+
+/** Each visual frame and the pages nested in it: host scripts, text and height. */
+export const replyVisualTrees: BrowserCommand<[]> = async (context) => {
+  if (context.provider.name !== "playwright") throw new Error("Playwright required");
+  const frames = context.page.frames().filter((frame) => ROUTE.test(new URL(frame.url(), "http://x").pathname));
+  return await Promise.all(frames.map(tree));
+};

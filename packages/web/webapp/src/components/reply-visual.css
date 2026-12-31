@@ -29,7 +29,7 @@
 .visual-dialog-header { min-height: 48px; display: flex; flex: none; align-items: center; gap: 2px; padding: 4px 4px 4px 20px; border-bottom: 1px solid var(--line); }
 .visual-dialog-title { min-width: 0; flex: 1; margin: 0; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 /* The dialog scrolls, never the page inside it. */
-.visual-dialog-body { min-height: 0; flex: 1 1 auto; padding: 20px 24px; overflow-y: auto; overscroll-behavior: contain; }
+.visual-dialog-body { min-height: 0; flex: 1 1 auto; padding: 20px 24px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .visual-dialog-status { margin: 0; color: var(--text-muted); font-size: 12px; }
 .visual-source > pre { margin: 0; }
 .visual-source code { font-size: 12px; white-space: pre; }
