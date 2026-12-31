@@ -1,3 +1,4 @@
+import { useMessagePartText } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import type { ComponentProps } from "react";
 import remarkGfm from "remark-gfm";
@@ -10,6 +11,7 @@ import {
   REPLY_CHIP_TITLE_PROPERTY,
   remarkReplyReferences,
 } from "../reply-parts-inline";
+import { remarkShownLength, WholeTextLength } from "../shown-text";
 import { ConversationReferenceChip } from "./ConversationReference";
 import { MarkdownPre } from "./ReplyDiagram";
 import { InlineReplyBlock, InlineReplyChip } from "./InlineReplyPart";
@@ -53,9 +55,9 @@ function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { r
 // Both stay module-level so streaming re-renders reuse the same identities: the
 // primitive memoizes its component map on `components`, and react-markdown
 // rebuilds its processor from `remarkPlugins`.
-const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences];
+const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences, remarkShownLength];
 // A message's own text also places its reply files in the answer.
-const MESSAGE_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences, remarkReplyReferences];
+const MESSAGE_REMARK_PLUGINS = [remarkGfm, remarkConversationReferences, remarkReplyReferences, remarkShownLength];
 // No reference chips: a chip would put a looked-up title where an ID was written.
 const AS_WRITTEN_REMARK_PLUGINS = [remarkGfm, remarkAsWritten];
 const MARKDOWN_COMPONENTS: MarkdownComponents = {
@@ -88,6 +90,12 @@ const MARKDOWN_COMPONENTS: MarkdownComponents = {
 export function MessageMarkdown({ className = "markdown", asWritten = false, replyFiles = false, ...props }: Omit<
   ComponentProps<typeof MarkdownTextPrimitive>, "components" | "remarkPlugins"
 > & { readonly asWritten?: boolean; readonly replyFiles?: boolean }) {
-  return <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS}
-    remarkPlugins={asWritten ? AS_WRITTEN_REMARK_PLUGINS : replyFiles ? MESSAGE_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} />;
+  const { text } = useMessagePartText();
+  const wholeLength = (props.preprocess === undefined ? text : props.preprocess(text)).length;
+  return (
+    <WholeTextLength.Provider value={wholeLength}>
+      <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS}
+        remarkPlugins={asWritten ? AS_WRITTEN_REMARK_PLUGINS : replyFiles ? MESSAGE_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} />
+    </WholeTextLength.Provider>
+  );
 }

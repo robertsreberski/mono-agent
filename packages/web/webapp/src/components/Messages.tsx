@@ -158,10 +158,13 @@ function MarkdownText() {
   // The typing animation reveals the text a character at a time after that,
   // so it would show a written path half-typed, and a destination the host
   // rewrote as the answer settled could leave it cut short. From the first
-  // image on, the text arrives live without it.
+  // image on, the text arrives live without it. A finished answer shows at once
+  // for the same reason: the animation stops for good, wherever it is, when the
+  // settled text is not a continuation of the streamed one, for example a line
+  // break shorter.
   const { text } = useMessagePartText();
   return (
-    <MessageMarkdown data-aui-quote-selectable defer smooth={!text.includes("![")} replyFiles
+    <MessageMarkdown data-aui-quote-selectable defer smooth={streaming && !text.includes("![")} replyFiles
       {...(streaming ? { preprocess: hideUnfinishedReference } : {})} />
   );
 }
