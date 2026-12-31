@@ -21,8 +21,8 @@
 .pdf-card-button.is-primary:hover { color: var(--on-accent); background: var(--accent-strong); }
 .pdf-card-button:disabled { opacity: 0.58; cursor: wait; }
 .pdf-card-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.pdf-card-status { margin: 4px 0 0; }
-.pdf-card-status:empty { display: none; }
+.pdf-card-status { flex-basis: auto; margin: 4px 0 0; }
+.pdf-card-status:empty { margin: 0; }
 
 /* Sent by a person: at the end of their message, like the chips beside it. */
 .message-attachments > .pdf-slot { flex: 0 1 auto; width: min(100%, 460px); }
