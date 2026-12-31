@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, stat, writeFile } from "node:fs/promises";
+import { lstat, open, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,10 +22,14 @@ function includeRule(label: string, path: string, ruleDir: string): string {
 
 function json(value: unknown): string { return `${JSON.stringify(value, null, 2)}\n`; }
 
-export async function runHarnessSync(configPath: string, force: boolean): Promise<number> {
-  const cwd = dirname(configPath);
+export async function runHarnessSync(invocationCwd: string, configFile: string | undefined, force: boolean): Promise<number> {
   const written: string[] = [];
   try {
+    const cwd = await realpath(invocationCwd);
+    const configPath = await realpath(resolve(cwd, configFile ?? "mono-agent.config.json"));
+    if (dirname(configPath) !== cwd) {
+      throw new Error("The config file must be directly in your current folder; run this from the agent folder.");
+    }
     const config = await loadAppCoreConfig({ cwd, configPath, env: process.env });
     const { identityPath, soulPath, skillsRoot } = config.context;
     if ((await stat(identityPath)).size > IDENTITY_WARNING_BYTES) {
@@ -48,14 +52,15 @@ export async function runHarnessSync(configPath: string, force: boolean): Promis
     const mcpArgs = [cliPath, "bridge", "mcp", "--config", configPath];
     const hook = [command, cliPath, "bridge", "context", "--format", "antigravity", "--config", configPath].map(shellQuote).join(" ");
     const skillPath = skillsRoot === undefined ? undefined : relative(cwd, skillsRoot);
+    const recallEnabled = resolveMemoryRecallSettings(config) !== undefined;
     const files = [
       { name: RULE, body: rule },
       { name: SKILLS, body: skillPath === undefined ? undefined : json({ entries: [{
         path: isAbsolute(skillPath) || skillPath === ".." || skillPath.startsWith(`..${sep}`) ? skillsRoot : skillPath || ".",
       }] }) },
-      { name: MCP, body: resolveMemoryRecallSettings(config) === undefined ? undefined
+      { name: MCP, body: !recallEnabled ? undefined
         : json({ mcpServers: { "mono-agent": { command, args: mcpArgs } } }) },
-      { name: HOOKS, body: config.memory?.mode !== "bujo" ? undefined
+      { name: HOOKS, body: !recallEnabled || config.memory?.mode !== "bujo" ? undefined
         : json({ "mono-agent-context": { SessionStart: [{ type: "command", command: hook, timeout: 5 }] } }) },
     ];
     // Validate every parent and destination before creating even the rules directory.

@@ -43,10 +43,10 @@ async function fixture(memory: object = { mode: "lite", path: "memory" }) {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-async function publishOperator(f: Fixture, baseUrl: string) {
+async function publishOperator(f: Fixture, baseUrl: string, processIdentity?: { pid?: number; startedAt?: string }) {
   const trace = await registerTraceSource({ registryDir: f.registryDir, artifactDir: f.cwd,
     sourceId: "fixture-operator", label: "Fictional operator", configPath: f.configPath, pid: process.pid,
-    startedAt: new Date(performance.timeOrigin).toISOString(), metadata: { channels: { tui: { kind: "running", baseUrl } } },
+    startedAt: new Date(performance.timeOrigin).toISOString(), ...processIdentity, metadata: { channels: { tui: { kind: "running", baseUrl } } },
   });
   cleanups.push(() => trace.stop());
 }
@@ -64,10 +64,10 @@ function callRecall(client: Client, input: Record<string, unknown> = { query: "l
   return client.callTool({ name: "MemoryRecall", arguments: input });
 }
 
-function context(f: Fixture, configPath = f.configPath): Promise<unknown> {
+function context(f: Fixture, configPath = f.configPath, extra: readonly string[] = []): Promise<unknown> {
   return new Promise((ok, fail) => {
     // Leave stdin open: an Antigravity hook may receive data but must never wait for EOF.
-    execFile(process.execPath, [CLI, "bridge", "context", "--format", "antigravity", "--config", configPath],
+    execFile(process.execPath, [CLI, "bridge", "context", "--format", "antigravity", "--config", configPath, ...extra],
       { cwd: f.cwd, env: f.env, timeout: 5_000 }, (error, stdout, stderr) => {
         if (error || stderr) { fail(error ?? new Error(stderr)); return; }
         try { ok(JSON.parse(stdout)); } catch (parseError) { fail(parseError); }
@@ -75,12 +75,14 @@ function context(f: Fixture, configPath = f.configPath): Promise<unknown> {
   });
 }
 
-async function publishMemory(f: Fixture, memory: NonNullable<TuiAdapterOptions["memory"]>) {
+async function publishMemory(f: Fixture, memory: NonNullable<TuiAdapterOptions["memory"]>,
+  processIdentity?: Parameters<typeof publishOperator>[2],
+) {
   const adapter = await startTuiAdapter({ host: "127.0.0.1", port: 0, basePath: "/fixture", memory,
     responder: { respond: async () => ({ text: "unused" }) },
   });
   cleanups.push(adapter.stop);
-  await publishOperator(f, adapter.baseUrl);
+  await publishOperator(f, adapter.baseUrl, processIdentity);
 }
 
 describe("harness memory over the built CLI", () => {
@@ -139,6 +141,25 @@ describe("harness memory over the built CLI", () => {
       content: [{ text: expect.stringContaining("agent is up to date") }],
     });
     expect(await client.listTools()).toMatchObject({ tools: [{ name: "MemoryRecall" }] });
+  });
+
+  it.each([{ pid: process.pid + 1 }, { startedAt: "2000-01-01T00:00:00.000Z" }])(
+    "refuses to forward a query when the discovered process identity differs: %j", async (identity) => {
+      const f = await fixture();
+      const recall = vi.fn(async () => "Should not be read.");
+      await publishMemory(f, { recall, context: () => "" }, identity);
+      const client = await useMcp(f);
+      expect(await callRecall(client)).toMatchObject({ isError: true,
+        content: [{ text: expect.stringContaining("no longer matches discovery") }],
+      });
+      expect(recall).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns only an empty JSON object and exits zero for invalid hook flags", async () => {
+    const f = await fixture();
+    expect(await context(f, f.configPath, ["--unknown-flag"])).toEqual({});
+    expect(await context(f, f.configPath, ["--config"])).toEqual({});
   });
 
   it("frames a short BuJo profile as background even with automatic profile injection disabled", async () => {

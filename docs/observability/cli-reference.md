@@ -1364,9 +1364,10 @@ mono-agent bridge mcp [--config <path>]
 mono-agent bridge context --format antigravity [--config <path>]
 ```
 
-`harness sync` writes workspace files next to the selected config (default:
-`mono-agent.config.json` in the current folder). It refuses symlinks and stops
-before any writes when a conflict requires `--force`.
+Run `harness sync` in the agent folder. The config must be directly in that
+folder; use `--config` if it is named something other than `mono-agent.config.json`.
+Sync refuses symlinks in its destinations and stops before any writes when a
+conflict requires `--force`.
 
 The generated files call the other two commands automatically. `bridge mcp`
 reserves stdout for MCP stdio and exposes only read-only

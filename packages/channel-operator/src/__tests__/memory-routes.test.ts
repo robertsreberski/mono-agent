@@ -1,3 +1,5 @@
+import { request } from "node:http";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startTuiAdapter, type TuiAdapterOptions } from "../index.js";
@@ -53,6 +55,26 @@ describe("read-only operator memory", () => {
       expect(context.status).toBe(403);
       expect(context.headers.get("cache-control")).toContain("no-store");
     }
+    expect(service.recall).not.toHaveBeenCalled();
+    expect(service.context).not.toHaveBeenCalled();
+  });
+
+  it("refuses a non-loopback Host header for either route, even on a loopback connection", async () => {
+    const service = { recall: vi.fn(async () => ""), context: vi.fn(() => "") };
+    const url = await start(service);
+    // Fetch replaces this header with the URL authority; use the raw HTTP client.
+    const send = (path: "recall" | "context") => new Promise<number | undefined>((resolve, reject) => {
+      const req = request(`${url}/${path}`, {
+        method: path === "recall" ? "POST" : "GET", headers: { host: "workspace.example" },
+      }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(await send("recall")).toBe(403);
+    expect(await send("context")).toBe(403);
     expect(service.recall).not.toHaveBeenCalled();
     expect(service.context).not.toHaveBeenCalled();
   });

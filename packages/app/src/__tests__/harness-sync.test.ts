@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ const RULE = "rules/mono-agent.md";
 const ALL_FILES = ["hooks.json", "mcp_config.json", RULE, "skills.json"];
 
 async function fixture(options: { readonly context?: object; readonly memory?: object; readonly identity?: string } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "harness-sync-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "harness-sync-")));
   directories.push(root);
   const cwd = join(root, "Fictional owner's agent");
   const home = join(root, "Fictional home");
@@ -38,10 +38,10 @@ async function fixture(options: { readonly context?: object; readonly memory?: o
   };
   for (const [name, content] of Object.entries(inputs)) await writeFile(join(cwd, name), content);
   const agents = join(cwd, ".agents");
-  const sync = async (...extra: string[]) => {
+  const syncFrom = async (invocationCwd: string, path: string, ...extra: string[]) => {
     try {
-      const output = await exec(process.execPath, [CLI, "harness", "sync", "--target", "antigravity", "--config", configPath, ...extra], {
-        cwd: root, env: { HOME: home, PATH: process.env.PATH ?? "" }, timeout: 10_000,
+      const output = await exec(process.execPath, [CLI, "harness", "sync", "--target", "antigravity", "--config", path, ...extra], {
+        cwd: invocationCwd, env: { HOME: home, PATH: process.env.PATH ?? "" }, timeout: 10_000,
       });
       return { ...output, code: 0 };
     } catch (error) {
@@ -53,7 +53,8 @@ async function fixture(options: { readonly context?: object; readonly memory?: o
   const files = async () => (await readdir(agents, { recursive: true, withFileTypes: true }))
     .filter((entry) => !entry.isDirectory())
     .map((entry) => entry.parentPath === agents ? entry.name : `rules/${entry.name}`).sort();
-  return { root, cwd, configPath, home, inputs, agents, sync, files };
+  const sync = (...extra: string[]) => syncFrom(cwd, "Fictional agent.json", ...extra);
+  return { root, cwd, configPath, home, inputs, agents, sync, syncFrom, files };
 }
 
 describe("harness sync --target antigravity", () => {
@@ -108,7 +109,23 @@ describe("harness sync --target antigravity", () => {
     expect(await lite.files()).toEqual(["mcp_config.json", RULE]);
     const disabled = await fixture({ memory: { ...BUJO, recallTool: { enabled: false } } });
     expect((await disabled.sync()).code).toBe(0);
-    expect(await disabled.files()).toEqual(["hooks.json", RULE]);
+    expect(await disabled.files()).toEqual([RULE]);
+  });
+
+  it("refuses an external config without writing, including through a symlink", async () => {
+    const f = await fixture();
+    const before = (await readdir(f.root)).sort();
+    const wrongFolder = await f.syncFrom(f.root, f.configPath, "--force");
+    expect(wrongFolder).toMatchObject({ code: 1, stderr: expect.stringContaining("run this from the agent folder") });
+    expect((await readdir(f.root)).sort()).toEqual(before);
+    expect((await readdir(f.cwd)).sort()).toEqual(Object.keys(f.inputs).sort());
+
+    const alias = join(f.root, "linked config.json");
+    await symlink(f.configPath, alias);
+    const linked = await f.syncFrom(f.root, alias);
+    expect(linked).toMatchObject({ code: 1, stderr: expect.stringContaining("run this from the agent folder") });
+    expect((await readdir(f.root)).sort()).toEqual([...before, "linked config.json"].sort());
+    expect((await readdir(f.cwd)).sort()).toEqual(Object.keys(f.inputs).sort());
   });
 
   it("names every conflict without writing any file; --force replaces conflicts", async () => {

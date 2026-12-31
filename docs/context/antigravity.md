@@ -20,7 +20,8 @@ agy
 ```
 
 If you use a differently named config, pass `--config <path>` to `harness sync`.
-The folder containing that config is the workspace to open in Antigravity.
+The config must be directly in the current folder. Start mono-agent from that
+same folder and open it as your Antigravity workspace.
 
 The command writes only these workspace files:
 
@@ -29,13 +30,14 @@ The command writes only these workspace files:
 | `.agents/rules/mono-agent.md` | Always | Includes `context.identityPath` and the optional `context.soulPath`. Antigravity truncates identity files above 24,000 bytes; sync warns. |
 | `.agents/skills.json` | `context.skillsRoot` is configured | Points Antigravity at the skills directory, using Antigravity’s own loading rules. |
 | `.agents/mcp_config.json` | Memory recall is configured | Starts a local MCP server exposing only `MemoryRecall`. |
-| `.agents/hooks.json` | `memory.mode` is `bujo` | Runs a `SessionStart` hook to load a short owner profile. |
+| `.agents/hooks.json` | `memory.mode` is `bujo` and recall is enabled | Runs a `SessionStart` hook to load a short owner profile. |
 
 Sync does **not** change permissions or settings. It does not edit
 `mono-agent.config.json`, `AGENTS.md`, `IDENTITY.md`, `.gitignore`, or anything
 under `~/.gemini`. It does not grant folder trust, add Antigravity permission
-rules, or auto-approve the MCP server or hook. Antigravity’s own permission
-settings still apply.
+rules, or auto-approve the MCP server or hook. Whether a tool call asks first
+depends on Antigravity’s own mode (for example, auto or skip-permissions);
+mono-agent adds no prompts of its own.
 
 Identical files are left untouched. If any file to be generated has different
 content, sync lists the conflicts and writes nothing. Use `--force` only if you

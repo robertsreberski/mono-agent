@@ -49,6 +49,10 @@ export async function runCli(argv: readonly string[], startedAt = performance.no
   try {
     args = parseCliArgs(argv);
   } catch (error) {
+    if (argv[0] === "bridge" && argv[1] === "context") {
+      process.stdout.write("{}\n");
+      return 0;
+    }
     if (isRunInspectionInvocation(argv)) {
       writeRunInspectionUsageFailure(argv.includes("--json"));
       return 2;
@@ -292,7 +296,7 @@ export async function runCli(argv: readonly string[], startedAt = performance.no
     }
     case "harness": {
       const { runHarnessSync } = await import("./commands/harness-sync-command.js");
-      return await runHarnessSync(resolve(invocationCwd, args.configPath ?? "mono-agent.config.json"), args.force);
+      return await runHarnessSync(invocationCwd, args.configPath, args.force);
     }
     case "bridge": {
       if (args.positionals[0] === "mcp") {
