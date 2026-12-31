@@ -104,9 +104,10 @@ allow `ReadConversation` on the existing `mono-agent-console-projects` server.
 Only verified owner web turns can use it, for ordinary same-agent chats
 (including archives). Find the bare id by search/list; page prose without
 changing the target. No memory backend is required.
-`@mono-agent/app` also owns rich reply composition. `PublishReplyFile`
-copies a confined generated file into owner-private integrity storage and is
-available under allow-all (or by exact name in a restrictive policy). Supported
+`@mono-agent/app` also owns rich reply composition. `![Title](tmp/file.ext)`
+in a finished console, Slack or Telegram answer copies a confined file into
+owner-private integrity storage. `artifacts.replyFiles.inline` defaults on
+when `*` is allowed and not denied. Supported
 Pi-native MCP tool results can register their declared MCP App UI resource for
 the web console, and because every route is Pi-native the whole fallback chain
 carries that bridge. Adapters consume the shared reply-part contract: Slack and
@@ -126,12 +127,12 @@ supervised restart support verifies successfully and tool policy allows it.
 Restrictive `tools.allowedTools` must name `ProposeRestart`; its reply part is
 only a proposal and requires the operator to confirm in the web console.
 
-These three presentation tools share one description contract in
+These two presentation tools share one description contract in
 `src/mcp/reply-presentation.ts`: they attach to the visible reply, the user sees
 only normal assistant text (never reasoning). Write the complete answer first,
-then call all presentation tools for the reply in one final batch, once per
-file for `PublishReplyFile`. On Pi, a successful app-owned presentation-only
-batch ends the model loop after the receipts. If no reply text exists, Pi asks
+then call all presentation tools for the reply in one final batch. On Pi,
+a successful app-owned presentation-only batch ends the model loop after
+the receipts. If no reply text exists, Pi asks
 for it once with tools disabled and preserves the parts. Receipts remain factual.
 
 ```ts

@@ -1,3 +1,4 @@
+import { createReplyPartBudget } from "../delivery/reply-part-budget.js";
 import { DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES } from "@mono-agent/config";
 import {
   access,
@@ -33,6 +34,7 @@ import {
   DEFAULT_MCP_APP_AUDIT_STORAGE_MAX_BYTES,
 } from "../mcp-apps/mcp-apps.js";
 import {
+  createReplyArtifactService,
   replyArtifactStorageBudgetFor,
 } from "../artifacts/reply-artifacts.js";
 
@@ -220,6 +222,34 @@ describe("MCP Apps registry", () => {
       .resolves.toEqual({ status: "duplicate" });
     expect(importContext).toHaveBeenCalledOnce();
     await service.dispose();
+  });
+
+  it("merges MCP Apps and inline files within the same part budget", async () => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const replyPartBudget = createReplyPartBudget(2);
+    const apps = createMcpAppService({ artifactDir, replyPartBudget });
+    const files = createReplyArtifactService({ artifactDir, replyPartBudget, workspace, channelId: "tui" });
+    await writeFile(join(workspace, "first.txt"), "first");
+    await writeFile(join(workspace, "second.txt"), "second");
+    const wrapped = apps.wrapResponder(files.wrapResponder({
+      async respond(request) {
+        const runId = "run";
+        const host = await hostFor(apps, runId, request.conversationId);
+        await host.register(registration(connection("widgets")));
+        const extension = await files.createExtension({ request, runId, context: {} } as never);
+        const text = "![First](first.txt) ![Second](second.txt)";
+        await extension.onReply!(text);
+        await extension.settleCleanup!();
+        return { text, metadata: { runId } };
+      },
+    }));
+    try {
+      const response = await wrapped.respond({ conversationId: "web:report", text: "Report", metadata: { source: "web" },
+        abortSignal: new AbortController().signal }, stream);
+      expect(response.parts?.map((part) => part.type)).toEqual(["attachment", "mcp_app"]);
+      expect(response.text).toBe(`![First](reply-part:${response.parts![0]!.id}) ![Second](reply-part:failed-limit)`);
+    } finally { await apps.dispose(); }
   });
 
   it("persists isolated instances and authorizes load by conversation and exact connection", async () => {

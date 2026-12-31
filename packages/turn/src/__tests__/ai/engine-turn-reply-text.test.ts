@@ -26,7 +26,7 @@ describe("final reply text", () => {
     ])).toBe("Approve option A");
   });
 
-  it.each(["SuggestReplies", "PublishReplyFile", "ProposeRestart"])(
+  it.each(["SuggestReplies", "ProposeRestart"])(
     "lets %s end without repeating prior prose, or add new prose when needed", (name) => {
       expect(select([
         assistant("Checking the draft.", "Read"),
@@ -66,13 +66,13 @@ describe("final reply text", () => {
     expect(select([
       assistant("Excluded", "SuggestReplies"),
       assistant("Unrelated narration", "Read"),
-      assistant("Approve option A", "PublishReplyFile"),
+      assistant("Approve option A", "ProposeRestart"),
       assistant("Restart proposed", "ProposeRestart", "SuggestReplies"),
       assistant("Saved."),
     ])).toBe("Approve option A\n\nRestart proposed\n\nSaved.");
   });
 
-  it.each(["SuggestReplies", "PublishReplyFile", "ProposeRestart"])("accepts MCP-qualified %s", (name) => {
+  it.each(["SuggestReplies", "ProposeRestart"])("accepts MCP-qualified %s", (name) => {
     expect(select([assistant("Approve option A", `mcp__reply_server__${name}`), assistant("Saved.")]))
       .toBe("Approve option A\n\nSaved.");
   });
@@ -86,7 +86,7 @@ describe("final reply text", () => {
   });
 
   it("extends a terminal message that only calls presentation tools", () => {
-    expect(select([assistant("Approve option A", "SuggestReplies"), assistant("Saved.", "PublishReplyFile")]))
+    expect(select([assistant("Approve option A", "SuggestReplies"), assistant("Saved.", "ProposeRestart")]))
       .toBe("Approve option A\n\nSaved.");
   });
 
@@ -97,7 +97,7 @@ describe("final reply text", () => {
   it("skips empty text in a presentation chain", () => {
     expect(select([
       assistant("Approve option A", "SuggestReplies"),
-      assistant("", "PublishReplyFile"),
+      assistant("", "ProposeRestart"),
       assistant(""),
     ])).toBe("Approve option A");
   });
@@ -117,7 +117,8 @@ describe("final reply text", () => {
     expect(finalReplyText([], [])).toBe("");
   });
 
-  it.each(["Bash", "FinishSilently", "StructuredOutput", "AskUser", "other__SuggestReplies", "mcp__reply__SuggestRepliesExtra"])(
+  it.each(["Bash", "FinishSilently", "StructuredOutput", "AskUser", "PublishReplyFile",
+    "mcp__mono-agent-reply-artifacts__PublishReplyFile", "other__SuggestReplies", "mcp__reply__SuggestRepliesExtra"])(
     "does not classify %s as presentation", (name) => {
       expect(isReplyPresentationTool(name)).toBe(false);
     },
@@ -126,7 +127,7 @@ describe("final reply text", () => {
 
 
 describe("settled reply-presentation batch", () => {
-  const name = "mcp__trusted__PublishReplyFile";
+  const name = "mcp__trusted__ProposeRestart";
   const call = { type: "toolCall", name, id: "file" };
   const tool = { name, description: "Publish a fictional file", parameters: {}, execute: async () => {} };
   const tools = [{ ...tool, [APP_REPLY_PRESENTATION]: true as const }];

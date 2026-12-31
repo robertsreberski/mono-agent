@@ -20,6 +20,17 @@ const INPUT = {
 } as unknown as ConversationHarnessRuntimeOptionsInput;
 
 describe("composeRuntimeOptionExtensions", () => {
+  it("waits for all reply observers before propagating a failure to the harness", async () => {
+    const events: string[] = [];
+    const composed = composeRuntimeOptionExtensions([
+      () => ({ onReply() { throw new Error("Unavailable"); } }),
+      () => ({ async onReply(text) { await new Promise<void>((resolve) => setImmediate(resolve)); events.push(text); } }),
+    ])!;
+    const extension = await composed(INPUT);
+    await expect(extension.onReply!("answer")).rejects.toThrow("Unavailable");
+    expect(events).toEqual(["answer"]);
+  });
+
   it("chains user-message decorators in extension order and omits the hook when none is set", async () => {
     const plain = async () => ({ runtimeOptions: {}, cleanup: async () => {} });
     const composed = composeRuntimeOptionExtensions([

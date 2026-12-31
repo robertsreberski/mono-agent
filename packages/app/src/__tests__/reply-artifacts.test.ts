@@ -14,32 +14,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  AgentResponseCancelledError,
-  type AgentMessageStream,
-  type AgentReplyAttachmentPart,
-  type AgentResponder,
-} from "@mono-agent/contracts";
+import type { AgentReplyAttachmentPart, AgentResponder, AgentResponse } from "@mono-agent/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import {
-  createReplyArtifactService,
-  isPublishReplyFileToolAllowed,
-  PUBLISH_REPLY_FILE_TOOL_NAME,
-  REPLY_ARTIFACT_MCP_SERVER_NAME,
-  replyArtifactStorageBudgetFor,
-  type ReplyArtifactService,
-} from "../artifacts/reply-artifacts.js";
+import { createReplyArtifactService, replyArtifactStorageBudgetFor, type ReplyArtifactService } from "../artifacts/reply-artifacts.js";
 import { createReplyPartBudget } from "../delivery/reply-part-budget.js";
-import { REPLY_PRESENTATION_CONTRACT } from "../mcp/reply-presentation.js";
-import { REPLY_PRESENTATION_RESULT_FORBIDDEN_PHRASES } from "./fixtures/reply-presentation.js";
 
 const tempDirs: string[] = [];
 
 async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "mono-agent-reply-artifacts-"));
+  const dir = await mkdtemp(join(tmpdir(), "reply-publication-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -48,49 +31,11 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map(async (dir) => await rm(dir, { recursive: true, force: true })));
 });
 
-async function openPublisher(service: ReplyArtifactService, runId: string, conversationId: string) {
-  const extension = await service.createExtension({
-    runId,
-    request: { conversationId },
-    context: {},
-  } as never);
-  const servers = extension.runtimeOptions?.mcpServers as
-    | Readonly<Record<string, { readonly url: string }>>
-    | undefined;
-  const spec = servers?.[REPLY_ARTIFACT_MCP_SERVER_NAME];
-  if (spec === undefined) throw new Error("Reply artifact MCP server was not configured.");
-  const client = new Client({ name: "reply-artifact-test", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
-  return {
-    client,
-    url: spec.url,
-    serializedSpec: JSON.stringify(spec),
-    privateCapability: (spec as Record<PropertyKey, unknown>)[
-      Symbol.for("@mono-agent/private-capability-url")
-    ] === true,
-    close: async () => {
-      await client.close();
-      await extension.cleanup?.();
-    },
-    settle: async () => await extension.settleCleanup?.(),
-  };
-}
-
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((innerResolve) => { resolve = innerResolve; });
   return { promise, resolve };
 }
-
-function responder(runId: string): AgentResponder {
-  return {
-    async respond() {
-      return { text: "Done", metadata: { runId } };
-    },
-  };
-}
-
-const stream: AgentMessageStream = { async append() {} };
 
 async function collect(body: AsyncIterable<Uint8Array>): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -117,17 +62,44 @@ async function padJsonFileToLimit(path: string, maxBytes: number): Promise<void>
   await writeFile(path, best, "utf8");
 }
 
-describe("reply artifact policy", () => {
-  it("honors canonical, MCP-prefixed, wildcard, and denial spellings", () => {
-    expect(isPublishReplyFileToolAllowed({ allowedTools: ["*"] })).toBe(true);
-    expect(isPublishReplyFileToolAllowed({ allowedTools: [PUBLISH_REPLY_FILE_TOOL_NAME] })).toBe(true);
-    expect(isPublishReplyFileToolAllowed({
-      allowedTools: [`mcp__${REPLY_ARTIFACT_MCP_SERVER_NAME}__*`],
-    })).toBe(true);
-    expect(isPublishReplyFileToolAllowed({ allowedTools: ["*"], disallowedTools: [PUBLISH_REPLY_FILE_TOOL_NAME] }))
-      .toBe(false);
+const references = (paths: readonly string[]) => paths.map((path) => `![File](<${path}>)`).join("\n");
+const attachments = (response: AgentResponse) => response.parts?.filter(
+  (part): part is AgentReplyAttachmentPart => part.type === "attachment",
+) ?? [];
+
+async function reply(service: ReplyArtifactService, text: string, options: {
+  runId?: string;
+  source?: string;
+  origin?: string;
+  toolsDisabled?: boolean;
+  deliveredText?: string;
+  afterPublish?: () => Promise<void>;
+  responseRunId?: string;
+  parts?: AgentResponse["parts"];
+} = {}) {
+  const runId = options.runId ?? "run";
+  const request = {
+    conversationId: options.origin ?? "origin",
+    userMessage: "Report",
+    metadata: { source: options.source ?? "web" },
+    abortSignal: new AbortController().signal,
+    ...(options.toolsDisabled ? { continuation: { toolsDisabled: true } as never } : {}),
+  };
+  const wrapped = service.wrapResponder({
+    async respond() {
+      const extension = await service.createExtension({ runId, request, context: {} as never });
+      try {
+        await extension.onReply?.(text);
+        await options.afterPublish?.();
+      } finally {
+        await extension.settleCleanup?.();
+      }
+      return { text: options.deliveredText ?? text, metadata: { runId: options.responseRunId ?? runId },
+        ...(options.parts ? { parts: options.parts } : {}) };
+    },
   });
-});
+  return await wrapped.respond({ conversationId: "delivery", text: "Report", abortSignal: request.abortSignal }, { async append() {} });
+}
 
 describe("reply artifact publication", () => {
   it("preserves context import with its original responder binding", async () => {
@@ -147,60 +119,129 @@ describe("reply artifact publication", () => {
     expect(importContext).toHaveBeenCalledOnce();
   });
 
-  it("publishes duplicate names as isolated durable references and streams only to the owning conversation", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "one.txt"), "first");
-    await writeFile(join(workspace, "two.txt"), "second");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-1", "bucketed-conversation");
-    try {
-      const published = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "one.txt", name: "report.txt", mediaType: "text/plain" },
-      });
-      expect(JSON.stringify(published.content)).toContain("beneath the reply");
-      const description = (await publisher.client.listTools()).tools.find((tool) => tool.name === PUBLISH_REPLY_FILE_TOOL_NAME)?.description;
-      // One fixed contract in the description; the result is a factual receipt only.
-      expect(description).toContain(REPLY_PRESENTATION_CONTRACT);
-      expect(description).toContain("never your reasoning");
-      for (const phrase of REPLY_PRESENTATION_RESULT_FORBIDDEN_PHRASES) expect(JSON.stringify(published.content).toLowerCase()).not.toContain(phrase);
-      await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "two.txt", name: "report.txt", mediaType: "text/plain" },
-      });
-    } finally {
-      await publisher.close();
+  it.each([
+    ["cron", "cron"], ["webhook", "webhook"], ["tui", "tui"], ["tui", "acp"], ["tui", "other"],
+    ["a2a", "web"], ["openai-api", "web"], ["plugin", "web"], ["cron", "web"],
+  ])("leaves %s / %s byte-identical with no instructions or publication", async (channelId, source) => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const service = createReplyArtifactService({ workspace, artifactDir, channelId });
+    const text = "  ![Title](tmp/file.png)\r\n";
+    expect(service.promptForRequest({ metadata: { source }, replyTo: { conversationId: "web:new" } } as never)).toBeUndefined();
+    expect(await reply(service, text, { source })).toEqual({ text, metadata: { runId: "run" } });
+    await expect(access(artifactDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["tui", "telegram", "slack"])("keeps disabled and tools-disabled %s turns untouched", async (channelId) => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const text = "![Title](tmp/file.png)";
+    for (const inline of [false, true]) {
+      const service = createReplyArtifactService({ workspace, artifactDir, channelId, inline });
+      const continuation = inline ? { toolsDisabled: true } : undefined;
+      expect(service.promptForRequest({ metadata: { source: "web" }, continuation } as never)).toBeUndefined();
+      expect(await reply(service, text, { toolsDisabled: inline })).toEqual({ text, metadata: { runId: "run" } });
     }
+  });
 
-    const wrapped = service.wrapResponder(responder("run-1"));
-    const response = await wrapped.respond({
-      conversationId: "delivery-conversation",
-      text: "make files",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachments = response.parts?.filter(
-      (part): part is AgentReplyAttachmentPart => part.type === "attachment",
-    ) ?? [];
-    expect(attachments).toHaveLength(2);
-    expect(attachments.map((part) => part.name)).toEqual(["report.txt", "report.txt"]);
-    expect(new Set(attachments.map((part) => part.reference.id)).size).toBe(2);
-    expect(attachments.every((part) => !("path" in part) && !("data" in part))).toBe(true);
+  it("publishes only local inline images, never code, links, reference-style or foreign destinations", async () => {
+    const workspace = await tempDir();
+    const beforeSourceOpen = vi.fn();
+    await writeFile(join(workspace, "skip.txt"), "not for publication");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts"), beforeSourceOpen });
+    const text = [
+      "`![code](skip.txt)`", "```md\n![example](skip.txt)\n```", "    ![code](skip.txt)",
+      "[File](skip.txt) [![Title](skip.txt)](https://example.test) [![Title](skip.txt)][link]",
+      "![Title][file]", "[file]: skip.txt\n[link]: https://example.test",
+      "![x](https://example.test/skip.txt) ![x](//example.test) ![x](data:,skip) ![x](#skip) ![x](/api/skip)",
+      "![Forged](reply-part:forged) ![x](FILE:skip.txt) \\![sample](skip.txt)",
+    ].join("\n\n");
+    expect(await reply(service, text)).toEqual({ text, metadata: { runId: "run" } });
+    expect(beforeSourceOpen).not.toHaveBeenCalled();
+  });
 
-    await expect(wrapped.openReplyArtifact?.({
-      conversationId: "different-conversation",
-      reference: attachments[0]!.reference,
-      expectedIntegrityId: attachments[0]!.integrityId,
-    })).rejects.toMatchObject({ code: "artifact_forbidden" });
+  it("rewrites each occurrence around host notices, with one publication and filename fallback", async () => {
+    const workspace = await tempDir();
+    const beforeSourceOpen = vi.fn();
+    await writeFile(join(workspace, "plot.svg"), "<svg/>");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts"), beforeSourceOpen });
+    const text = "🚲 ![A [B]](plot.svg) ![Absent](missing.txt)\n\n> ![](plot.svg)";
+    const response = await reply(service, text, { deliveredText: `New day.\n${text}\nUsed fallback.` });
+    expect(response.parts).toMatchObject([{ type: "attachment", mediaType: "image/svg+xml" }]);
+    const id = response.parts![0]!.id;
+    expect(response.text).toBe(`New day.\n🚲 ![A \\[B\\]](reply-part:${id}) ![Absent](reply-part:failed-not_found)\n\n> ![plot.svg](reply-part:${id})\nUsed fallback.`);
+    expect(beforeSourceOpen).toHaveBeenCalledOnce();
+  });
 
-    const opened = await wrapped.openReplyArtifact?.({
-      conversationId: "delivery-conversation",
-      reference: attachments[0]!.reference,
-      expectedIntegrityId: attachments[0]!.integrityId,
+  it("prefers literal paths and only decodes missing paths once, with the same private-file checks", async () => {
+    const workspace = await tempDir();
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
+    await mkdir(join(workspace, "tmp"));
+    await writeFile(join(workspace, "tmp/my chart.png"), "chart");
+    await writeFile(join(workspace, "literal%20name.png"), "literal");
+    await writeFile(join(workspace, "literal name.png"), "decoded");
+    await writeFile(join(workspace, ".env"), "private");
+    const response = await reply(service, [
+      "![C](tmp/my%20chart.png)", "![L](literal%20name.png)", "![P](%2eenv)",
+      "![M](oops%ZZ.png)", "![D](tmp/my%2520chart.png)",
+    ].join(" "));
+    const parts = attachments(response);
+    expect(parts.map((part) => part.name)).toEqual(["my chart.png", "literal%20name.png"]);
+    expect(response.text).toBe([
+      `![C](reply-part:${parts[0]!.id})`, `![L](reply-part:${parts[1]!.id})`, "![P](reply-part:failed-private)",
+      "![M](reply-part:failed-not_found)", "![D](reply-part:failed-not_found)",
+    ].join(" "));
+  });
+
+  it("keeps escaped table separators inside the rewritten image title", async () => {
+    const workspace = await tempDir();
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
+    const text = "| Choice |\n| --- |\n| ![A \\| B](unknown.png) |";
+    expect((await reply(service, text)).text).toBe(text.replace("unknown.png", "reply-part:failed-not_found"));
+  });
+
+  it("warns and delivers files below the response if the authored text cannot be located", async () => {
+    const workspace = await tempDir();
+    const warn = vi.fn();
+    await writeFile(join(workspace, "file.txt"), "hello");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts"), logger: { warn } });
+    const response = await reply(service, "![Text](file.txt)", { deliveredText: "The result changed" });
+    expect(response.text).toBe("The result changed");
+    expect(response.parts).toMatchObject([{ type: "attachment", name: "file.txt" }]);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it.each(["telegram", "slack"])("uses titles and path-free failure reasons for %s", async (channelId) => {
+    const workspace = await tempDir();
+    const service = createReplyArtifactService({ channelId, workspace, artifactDir: join(workspace, "artifacts") });
+    const text = "![Missing](missing.txt) ![Private](.env)";
+    const response = await reply(service, text);
+    expect(response.parts).toBeUndefined();
+    expect(response.text).toBe("Missing (couldn't attach: file not found) Private (couldn't attach: private file)");
+    const prompt = service.promptForRequest({} as never);
+    expect(prompt).not.toContain("mermaid");
+    expect(prompt).toContain("Files arrive as attachments after your message.");
+  });
+
+  it("keeps duplicate names isolated and deduplicates identical content, preserving existing parts", async () => {
+    const workspace = await tempDir();
+    await mkdir(join(workspace, "other"));
+    await writeFile(join(workspace, "report.txt"), "one");
+    await writeFile(join(workspace, "other/report.txt"), "two");
+    await writeFile(join(workspace, "copy.txt"), "one");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
+    const response = await reply(service, references(["report.txt", "other/report.txt", "copy.txt"]), {
+      parts: [{ type: "failure", id: "other", code: "artifact_publish_failed", message: "Other issue" }],
     });
-    expect(opened).toBeDefined();
-    expect(await collect(opened!.body)).toEqual(Buffer.from("first"));
+    expect(response.parts?.map((part) => part.type)).toEqual(["failure", "attachment", "attachment"]);
+    const [first, second] = attachments(response);
+    expect(first!.id).not.toBe(second!.id);
+    expect(response.text).toBe([first, second, first].map((part) => `![File](reply-part:${part!.id})`).join("\n"));
+    const input = { reference: first!.reference, expectedIntegrityId: first!.integrityId };
+    await expect(service.open({ ...input, conversationId: "foreign" })).rejects.toMatchObject({ code: "artifact_forbidden" });
+    for (const conversationId of ["origin", "delivery"]) {
+      expect((await collect((await service.open({ ...input, conversationId })).body)).toString()).toBe("one");
+    }
   });
 
   it("allows ordinary workspace and exact current-run output files while excluding every private namespace", async () => {
@@ -234,129 +275,19 @@ describe("reply artifact publication", () => {
       writeFile(historyFile, historySentinel),
     ]);
     const service = createReplyArtifactService({
-      artifactDir,
-      workspace,
-      privateRoots: [memoryRoot, stateRoot, nestedPrivateRoot],
+      channelId: "tui", artifactDir, workspace,
+      privateRoots: [memoryRoot, stateRoot, nestedPrivateRoot, join(workspace, "data", "history")],
     });
-    const publisher = await openPublisher(service, "run-scope", "origin-conversation");
-    const failures: unknown[] = [];
-    try {
-      const ordinary = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "exports/ordinary.txt" },
-      });
-      const outbound = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: join(currentRunOutput, "current.txt") },
-      });
-      expect(ordinary).toMatchObject({ structuredContent: { published: true } });
-      expect(outbound).toMatchObject({ structuredContent: { published: true } });
-
-      const firstArtifactId = (ordinary.structuredContent as { attachmentId: string }).attachmentId;
-      for (const path of [
-        join(otherRunOutput, "other.txt"),
-        join(memoryRoot, "harmless-name.txt"),
-        join(stateRoot, "harmless-name.txt"),
-        join(nestedPrivateRoot, "harmless-name.txt"),
-        join(artifactDir, "run-private.events.jsonl"),
-        join(artifactDir, "reply-files", firstArtifactId, "content"),
-        historyFile,
-      ]) {
-        failures.push(await publisher.client.callTool({
-          name: PUBLISH_REPLY_FILE_TOOL_NAME,
-          arguments: { path },
-        }));
-      }
-    } finally {
-      await publisher.close();
-    }
-
-    expect(failures).toHaveLength(7);
-    expect(failures).toEqual(failures.map(() => expect.objectContaining({
-      isError: true,
-      structuredContent: { published: false, code: "artifact_publish_failed" },
-    })));
-    const serializedFailures = JSON.stringify(failures);
-    for (const secret of [
-      "other-run-private",
-      "memory-private",
-      "state-private",
-      "nested-private",
-      "transcript-private",
-      historySentinel,
-      artifactDir,
-      historyFile,
-    ]) expect(serializedFailures).not.toContain(secret);
-    expect(await readFile(historyFile, "utf8")).toBe(historySentinel);
-
-    const response = await service.wrapResponder(responder("run-scope")).respond({
-      conversationId: "delivery-conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.text).toBe("Done");
-    expect(response.parts?.filter((part) => part.type === "attachment")).toHaveLength(2);
-    expect(response.parts?.filter((part) => part.type === "failure")).toHaveLength(7);
-  });
-
-  it("names the policy reason for a rejection so the caller can relocate the file, without leaking paths", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(workspace, ".mono-agent", "artifacts");
-    const memoryRoot = join(workspace, "knowledge-store");
-    const outsideFile = join(root, "elsewhere", "report.pdf");
-    await Promise.all([
-      mkdir(join(artifactDir, "deliverables"), { recursive: true }),
-      mkdir(memoryRoot, { recursive: true }),
-      mkdir(join(workspace, "output"), { recursive: true }),
-      mkdir(join(root, "elsewhere"), { recursive: true }),
-    ]);
-    await Promise.all([
-      writeFile(join(artifactDir, "deliverables", "report.pdf"), "artifact-private"),
-      writeFile(join(memoryRoot, "report.pdf"), "memory-private"),
-      writeFile(outsideFile, "outside-private"),
-    ]);
-    const warnings: Array<{ message: string; metadata: Record<string, unknown> | undefined }> = [];
-    const service = createReplyArtifactService({
-      artifactDir,
-      workspace,
-      privateRoots: [memoryRoot],
-      logger: { warn: (message, metadata) => warnings.push({ message, metadata }) },
-    });
-    const publisher = await openPublisher(service, "run-reasons", "conversation");
-    const call = async (path: string) => await publisher.client.callTool({
-      name: PUBLISH_REPLY_FILE_TOOL_NAME,
-      arguments: { path },
-    });
-    try {
-      const results = {
-        artifact: await call(join(artifactDir, "deliverables", "report.pdf")),
-        memory: await call(join(memoryRoot, "report.pdf")),
-        outside: await call(outsideFile),
-        directory: await call("output"),
-        missing: await call("output/never-written.pdf"),
-      };
-      for (const [reason, result] of [
-        ["Generated file path contains a private component.", results.artifact],
-        ["Generated file path is private.", results.memory],
-        ["Generated file path is outside the authorized roots.", results.outside],
-        ["Only regular files can be published.", results.directory],
-        ["The generated file does not exist at that path.", results.missing],
-      ] as const) {
-        expect(result).toMatchObject({
-          isError: true,
-          content: [{ type: "text", text: reason }],
-          structuredContent: { published: false, code: "artifact_publish_failed" },
-        });
-      }
-      const serialized = JSON.stringify(results);
-      for (const secret of ["artifact-private", "memory-private", "outside-private", root]) {
-        expect(serialized).not.toContain(secret);
-      }
-    } finally {
-      await publisher.close();
-    }
-    expect(warnings).toEqual([]);
+    const response = await reply(service, references([
+      "exports/ordinary.txt", join(currentRunOutput, "current.txt"), join(otherRunOutput, "other.txt"),
+      join(memoryRoot, "harmless-name.txt"), join(stateRoot, "harmless-name.txt"),
+      join(nestedPrivateRoot, "harmless-name.txt"), join(artifactDir, "run-private.events.jsonl"), historyFile,
+    ]), { runId: "run-scope" });
+    expect(response.parts).toMatchObject([{ name: "ordinary.txt" }, { name: "current.txt" }]);
+    expect(response.text?.match(/failed-private/gu)).toHaveLength(6);
+    const stored = join(artifactDir, "reply-files", response.parts![0]!.id, "content");
+    expect((await reply(service, references([stored]))).text).toBe("![File](reply-part:failed-private)");
+    expect(JSON.stringify(response)).not.toContain(historySentinel);
   });
 
   it("rejects hidden, credential, key-store, state-database, and Unicode-disguised names at any depth", async () => {
@@ -417,41 +348,11 @@ describe("reply artifact publication", () => {
     ] as const;
     for (const path of allowed) await writeFile(join(workspace, path), `public:${path}`);
 
-    const service = createReplyArtifactService({
-      artifactDir: join(root, "artifacts"),
-      workspace,
-      replyPartBudget: createReplyPartBudget(128),
-    });
-    const publisher = await openPublisher(service, "run-names", "conversation");
-    const blockedResults: unknown[] = [];
-    const allowedResults: unknown[] = [];
-    try {
-      for (const path of blocked) {
-        blockedResults.push(await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path } }));
-      }
-    } finally {
-      await publisher.close();
-    }
-    const allowedPublisher = await openPublisher(service, "run-harmless-names", "conversation");
-    try {
-      for (const path of allowed) {
-        allowedResults.push(await allowedPublisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path } }));
-      }
-    } finally {
-      await allowedPublisher.close();
-    }
-
-    expect(blockedResults).toEqual(blockedResults.map(() => expect.objectContaining({
-      isError: true,
-      structuredContent: { published: false, code: "artifact_publish_failed" },
-    })));
-    for (const result of allowedResults) expect(result).toMatchObject({
-      structuredContent: { published: true },
-    });
-    const serialized = JSON.stringify(blockedResults);
-    expect(Buffer.byteLength(serialized, "utf8")).toBeLessThan(32 * 1024);
-    expect(serialized).not.toContain("private:");
-    expect(serialized).not.toContain(workspace);
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(root, "artifacts") });
+    const failed = await reply(service, references(blocked));
+    expect(failed.parts).toBeUndefined();
+    expect(failed.text?.match(/failed-private/gu)).toHaveLength(blocked.length);
+    expect((await reply(service, references(allowed))).parts).toHaveLength(allowed.length);
   });
 
   it("rejects hardlink aliases and a hardlink swapped in after canonical authorization", async () => {
@@ -464,540 +365,19 @@ describe("reply artifact publication", () => {
     const alias = join(workspace, "ordinary-report.txt");
     await writeFile(privateFile, "hardlink-private-sentinel");
     await link(privateFile, alias);
-    const directService = createReplyArtifactService({ artifactDir: join(root, "artifacts-direct"), workspace });
-    const directPublisher = await openPublisher(directService, "run-hardlink", "conversation");
-    try {
-      const result = await directPublisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: alias },
-      });
-      expect(result).toMatchObject({ isError: true, structuredContent: { code: "artifact_publish_failed" } });
-      expect(JSON.stringify(result)).not.toContain("hardlink-private-sentinel");
-      expect(JSON.stringify(result)).not.toContain(privateRoot);
-    } finally {
-      await directPublisher.close();
-    }
-
+    const directService = createReplyArtifactService({ channelId: "tui", artifactDir: join(root, "artifacts-direct"), workspace });
+    expect((await reply(directService, references([alias]))).text).toBe("![File](reply-part:failed-failed)");
     const swapped = join(workspace, "swapped-report.txt");
     await writeFile(swapped, "initial-public");
     const swapService = createReplyArtifactService({
       artifactDir: join(root, "artifacts-swap"),
-      workspace,
+      channelId: "tui", workspace,
       beforeSourceOpen: async () => {
         await rm(swapped);
         await link(privateFile, swapped);
       },
     });
-    const swapPublisher = await openPublisher(swapService, "run-hardlink-swap", "conversation");
-    try {
-      const result = await swapPublisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: swapped },
-      });
-      expect(result).toMatchObject({ isError: true, structuredContent: { code: "artifact_publish_failed" } });
-      expect(JSON.stringify(result)).not.toContain("hardlink-private-sentinel");
-      expect(JSON.stringify(result)).not.toContain(privateRoot);
-    } finally {
-      await swapPublisher.close();
-    }
-  });
-
-  it("normalizes harmless display names, strips bidi controls, and truncates only at Unicode code-point boundaries", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "one.txt"), "one");
-    await writeFile(join(workspace, "two.txt"), "two");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-display", "conversation");
-    try {
-      await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "one.txt", name: `Cafe\u0301\u202e\u2066-${"😀".repeat(80)}.txt` },
-      });
-      await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "two.txt", name: "quarterly report.txt" },
-      });
-    } finally {
-      await publisher.close();
-    }
-    const response = await service.wrapResponder(responder("run-display")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachments = response.parts?.filter(
-      (part): part is AgentReplyAttachmentPart => part.type === "attachment",
-    ) ?? [];
-    expect(attachments[0]?.name.startsWith("Café-")).toBe(true);
-    expect(attachments[0]?.name).not.toMatch(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u);
-    expect(attachments[0]?.name).not.toContain("�");
-    expect(Buffer.byteLength(attachments[0]!.name, "utf8")).toBeLessThanOrEqual(240);
-    expect(attachments[1]?.name).toBe("quarterly report.txt");
-  });
-
-  it("records traversal, symlink, oversized, and missing-file failures without losing successful parts", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const outside = join(root, "outside.txt");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "ok.txt"), "ok");
-    await writeFile(join(workspace, "large.txt"), "too large");
-    await writeFile(outside, "secret");
-    await symlink(outside, join(workspace, "link.txt"));
-    const service = createReplyArtifactService({
-      artifactDir: join(root, "artifacts"),
-      workspace,
-      maxFileBytes: 3,
-    });
-    const publisher = await openPublisher(service, "run-2", "conversation");
-    try {
-      for (const path of ["ok.txt", "../outside.txt", "link.txt", "large.txt", "missing.txt"]) {
-        await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path } });
-      }
-    } finally {
-      await publisher.close();
-    }
-
-    const response = await service.wrapResponder(responder("run-2")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.text).toBe("Done");
-    expect(response.parts?.map((part) => part.type)).toEqual([
-      "attachment",
-      "failure",
-      "failure",
-      "failure",
-      "failure",
-    ]);
-    expect(response.parts?.[3]).toMatchObject({ type: "failure", code: "artifact_too_large" });
-    expect(JSON.stringify(response.parts)).not.toContain(outside);
-  });
-
-  it("rejects oversized owner metadata before publishing an unreadable manifest", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "report.txt"), "report");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-manifest-boundary", "c".repeat(20 * 1024));
-    let result: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    try {
-      result = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "report.txt" },
-      });
-    } finally {
-      await publisher.close();
-    }
-
-    expect(result).toMatchObject({
-      isError: true,
-      structuredContent: { published: false, code: "artifact_publish_failed" },
-    });
-    const response = await service.wrapResponder(responder("run-manifest-boundary")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.parts).toEqual([
-      expect.objectContaining({ type: "failure", code: "artifact_publish_failed" }),
-    ]);
-  });
-
-  it("turns only a delivery-binding overflow into a bounded failure and preserves text plus good files", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(root, "artifacts");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "bad.txt"), "bad-content");
-    await writeFile(join(workspace, "good.txt"), "good-content");
-    const service = createReplyArtifactService({ artifactDir, workspace });
-    const publisher = await openPublisher(service, "run-binding", "origin");
-    let badId = "";
-    let goodId = "";
-    try {
-      const bad = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "bad.txt" },
-      });
-      const good = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "good.txt" },
-      });
-      badId = (bad.structuredContent as { attachmentId: string }).attachmentId;
-      goodId = (good.structuredContent as { attachmentId: string }).attachmentId;
-    } finally {
-      await publisher.close();
-    }
-    await padJsonFileToLimit(join(artifactDir, "reply-files", badId, "metadata.json"), 16 * 1024);
-
-    const response = await service.wrapResponder(responder("run-binding")).respond({
-      conversationId: "delivery",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-
-    expect(response.text).toBe("Done");
-    expect(response.parts).toEqual([
-      expect.objectContaining({
-        type: "failure",
-        code: "artifact_publish_failed",
-        relatedPartId: badId,
-        message: "The generated file could not be finalized for delivery.",
-      }),
-      expect.objectContaining({ type: "attachment", id: goodId }),
-    ]);
-    expect(Buffer.byteLength(JSON.stringify(response.parts?.[0]), "utf8")).toBeLessThan(1_024);
-    expect(JSON.stringify(response.parts)).not.toContain("padding");
-    await expect(access(join(artifactDir, "reply-files", badId))).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(access(join(artifactDir, "reply-files", goodId, "metadata.json"))).resolves.toBeUndefined();
-    expect((await readdir(join(artifactDir, "reply-files", goodId))).some((name) => name.endsWith(".partial")))
-      .toBe(false);
-  });
-
-  it("fails closed for expired, missing, and integrity-mismatched references", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "report.txt"), "report");
-    let clock = new Date("2026-08-14T12:00:00.000Z");
-    const service = createReplyArtifactService({
-      artifactDir: join(root, "artifacts"),
-      workspace,
-      retentionDays: 1,
-      now: () => clock,
-    });
-    const publisher = await openPublisher(service, "run-3", "conversation");
-    try {
-      await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "report.txt" } });
-    } finally {
-      await publisher.close();
-    }
-    const wrapped = service.wrapResponder(responder("run-3"));
-    const response = await wrapped.respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachment = response.parts?.[0] as AgentReplyAttachmentPart;
-
-    await expect(wrapped.openReplyArtifact?.({
-      conversationId: "conversation",
-      reference: attachment.reference,
-      expectedIntegrityId: `sha256:${"0".repeat(64)}`,
-    })).rejects.toMatchObject({ code: "artifact_integrity_failed" });
-    await expect(wrapped.openReplyArtifact?.({
-      conversationId: "conversation",
-      reference: { scheme: "mono-agent-artifact", id: "00000000-0000-4000-8000-000000000000" },
-    })).rejects.toMatchObject({ code: "artifact_missing" });
-
-    clock = new Date("2026-08-16T12:00:00.000Z");
-    await expect(wrapped.openReplyArtifact?.({
-      conversationId: "conversation",
-      reference: attachment.reference,
-    })).rejects.toMatchObject({ code: "artifact_expired" });
-  });
-
-  it("uses a high-entropy loopback-only, request-scoped capability URL", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const first = await openPublisher(service, "sensitive-run", "sensitive-conversation");
-    const second = await openPublisher(service, "other-run", "other-conversation");
-    try {
-      const firstUrl = new URL(first.url);
-      expect(firstUrl.hostname).toBe("127.0.0.1");
-      expect(firstUrl.pathname).toMatch(/^\/mcp\/[0-9a-f]{8}-[0-9a-f-]{27,35}$/u);
-      expect(first.url).not.toContain("sensitive-run");
-      expect(first.url).not.toContain("sensitive-conversation");
-      expect(first.url).not.toContain(workspace);
-      expect(second.url).not.toBe(first.url);
-      expect(first.privateCapability).toBe(true);
-      expect(first.serializedSpec).toBe(JSON.stringify({ type: "http", appOwnedTools: {
-        version: 1, aliases: { PublishReplyFile: ["publish_reply_file"] },
-      } }));
-      expect(first.serializedSpec).not.toContain(first.url);
-    } finally {
-      await first.close();
-      await second.close();
-    }
-  });
-
-  it("keeps an in-flight staged publication through cleanup and exposes only the atomic completed directory", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "report.txt"), "atomic");
-    const entered = deferred();
-    const release = deferred();
-    const clock = new Date("2026-08-15T12:00:00.000Z");
-    const service = createReplyArtifactService({
-      artifactDir: join(root, "artifacts"),
-      workspace,
-      now: () => clock,
-      stagingGraceMs: 60_000,
-      beforePublicationCommit: async () => {
-        entered.resolve();
-        await release.promise;
-      },
-    });
-    const publisher = await openPublisher(service, "run-atomic", "conversation");
-    const publishing = publisher.client.callTool({
-      name: PUBLISH_REPLY_FILE_TOOL_NAME,
-      arguments: { path: "report.txt" },
-    });
-    await entered.promise;
-    const artifactRoot = join(root, "artifacts", "reply-files");
-    expect((await readdir(artifactRoot)).filter((entry) => entry !== ".staging")).toEqual([]);
-    const staged = await readdir(join(artifactRoot, ".staging"));
-    expect(staged).toHaveLength(1);
-    await service.cleanupExpired();
-    await expect(access(join(artifactRoot, ".staging", staged[0]!))).resolves.toBeUndefined();
-
-    release.resolve();
-    const result = await publishing;
-    await publisher.close();
-    const artifactId = (result.structuredContent as { attachmentId?: string } | undefined)?.attachmentId;
-    expect(artifactId).toMatch(/^[0-9a-f]{8}-/u);
-    expect((await readdir(join(artifactRoot, artifactId!))).sort()).toEqual(["content", "metadata.json"]);
-    expect(await readdir(join(artifactRoot, ".staging"))).toEqual([]);
-
-    const stale = "00000000-0000-4000-8000-000000000001";
-    const recent = "00000000-0000-4000-8000-000000000002";
-    await mkdir(join(artifactRoot, ".staging", stale));
-    await mkdir(join(artifactRoot, ".staging", recent));
-    await utimes(join(artifactRoot, ".staging", stale), new Date(clock.getTime() - 120_000), new Date(clock.getTime() - 120_000));
-    await utimes(join(artifactRoot, ".staging", recent), clock, clock);
-    await service.cleanupExpired();
-    await expect(access(join(artifactRoot, ".staging", stale))).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(access(join(artifactRoot, ".staging", recent))).resolves.toBeUndefined();
-  });
-
-  it("serializes aggregate admission across service instances without deleting another active staging directory", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(root, "artifacts");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "first.txt"), "12345678");
-    await writeFile(join(workspace, "second.txt"), "x");
-    const entered = deferred();
-    const release = deferred();
-    let commits = 0;
-    const storageBudget = replyArtifactStorageBudgetFor(artifactDir, (16 * 1024) + 8);
-    const firstService = createReplyArtifactService({
-      artifactDir,
-      workspace,
-      storageBudget,
-      stagingGraceMs: 1,
-      now: () => new Date(Date.now() + 60_000),
-      beforePublicationCommit: async () => {
-        commits += 1;
-        if (commits !== 1) return;
-        entered.resolve();
-        await release.promise;
-      },
-    });
-    const secondService = createReplyArtifactService({
-      artifactDir,
-      workspace,
-      storageBudget,
-      stagingGraceMs: 1,
-      now: () => new Date(Date.now() + 60_000),
-    });
-    const firstPublisher = await openPublisher(firstService, "run-cap-first", "conversation");
-    const secondPublisher = await openPublisher(secondService, "run-cap-second", "conversation");
-    const firstPublishing = firstPublisher.client.callTool({
-      name: PUBLISH_REPLY_FILE_TOOL_NAME,
-      arguments: { path: "first.txt" },
-    });
-    await entered.promise;
-    const staged = await readdir(join(artifactDir, "reply-files", ".staging"));
-    expect(staged).toHaveLength(1);
-    await secondService.cleanupExpired();
-    await expect(access(join(artifactDir, "reply-files", ".staging", staged[0]!))).resolves.toBeUndefined();
-
-    const rejected = await secondPublisher.client.callTool({
-      name: PUBLISH_REPLY_FILE_TOOL_NAME,
-      arguments: { path: "second.txt" },
-    });
-    expect(rejected).toMatchObject({
-      isError: true,
-      structuredContent: { published: false, code: "artifact_publish_failed" },
-      content: [{ text: "Reply artifact storage is full; this file was not published." }],
-    });
-    release.resolve();
-    const accepted = await firstPublishing;
-    await firstPublisher.close();
-    await secondPublisher.close();
-    expect(accepted).toMatchObject({ structuredContent: { published: true } });
-    const acceptedId = (accepted.structuredContent as { attachmentId: string }).attachmentId;
-    await expect(access(join(artifactDir, "reply-files", acceptedId, "content"))).resolves.toBeUndefined();
-  });
-
-  it("groups surviving storage-full failures without changing each model-facing tool result", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(root, "artifacts");
-    await mkdir(workspace);
-    for (const name of ["one.txt", "two.txt", "three.txt"]) await writeFile(join(workspace, name), "contents");
-    const service = createReplyArtifactService({
-      artifactDir, workspace, storageBudget: replyArtifactStorageBudgetFor(artifactDir, 16_384),
-    });
-    const publisher = await openPublisher(service, "run-grouped-quota", "conversation");
-    try {
-      for (const name of ["one.txt", "two.txt", "three.txt"]) {
-        const result = await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: name } });
-        expect(result).toMatchObject({ isError: true, content: [{ text: "Reply artifact storage is full; this file was not published." }] });
-      }
-    } finally { await publisher.close(); }
-    const response = await service.wrapResponder(responder("run-grouped-quota")).respond({
-      conversationId: "conversation", text: "publish", abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.parts?.filter((part) => part.type === "failure")).toEqual([
-      expect.objectContaining({ message: "Reply artifact storage is full; 3 files were not published." }),
-    ]);
-  });
-
-  it("allows unlimited storage and enforces a configured smaller per-file limit", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(root, "artifacts");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "small.txt"), "ok");
-    await writeFile(join(workspace, "large.txt"), "large");
-    const budget = replyArtifactStorageBudgetFor(artifactDir, "unlimited");
-    expect(budget.maxBytes).toBe("unlimited");
-    const service = createReplyArtifactService({ artifactDir, workspace, storageBudget: budget, maxFileBytes: 3 });
-    const publisher = await openPublisher(service, "run-unlimited", "conversation");
-    try {
-      expect(await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "small.txt" } }))
-        .toMatchObject({ structuredContent: { published: true } });
-      expect(await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "large.txt" } }))
-        .toMatchObject({ structuredContent: { published: false, code: "artifact_too_large" } });
-    } finally { await publisher.close(); }
-  });
-
-  it("does not expire committed current-run content before responder finalization", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(root, "artifacts");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "report.txt"), "current-run");
-    let clock = new Date("2026-08-15T12:00:00.000Z");
-    const storageBudget = replyArtifactStorageBudgetFor(artifactDir);
-    const publishingService = createReplyArtifactService({
-      artifactDir,
-      workspace,
-      storageBudget,
-      retentionDays: 1,
-      now: () => clock,
-    });
-    const cleanupService = createReplyArtifactService({
-      artifactDir,
-      workspace,
-      storageBudget,
-      retentionDays: 1,
-      now: () => clock,
-    });
-    const publisher = await openPublisher(publishingService, "run-current", "conversation");
-    let artifactId = "";
-    try {
-      const result = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "report.txt" },
-      });
-      artifactId = (result.structuredContent as { attachmentId: string }).attachmentId;
-    } finally {
-      await publisher.close();
-    }
-    const directory = join(artifactDir, "reply-files", artifactId);
-    clock = new Date("2026-08-17T12:00:00.000Z");
-    await cleanupService.cleanupExpired();
-    await expect(access(directory)).resolves.toBeUndefined();
-
-    const response = await publishingService.wrapResponder(responder("run-current")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.parts).toEqual([expect.objectContaining({ type: "attachment", id: artifactId })]);
-    await cleanupService.cleanupExpired();
-    await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("inventories both durable namespaces after restart and fails closed without evicting stored content", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(root, "artifacts");
-    const replySeed = join(artifactDir, "reply-files", "restart-seed", "content");
-    const appSeed = join(artifactDir, "mcp-apps", "restart-seed", "resource.html");
-    await mkdir(workspace);
-    await mkdir(join(replySeed, ".."), { recursive: true });
-    await mkdir(join(appSeed, ".."), { recursive: true });
-    await writeFile(replySeed, "r".repeat(1_024));
-    await writeFile(appSeed, "a".repeat(1_024));
-    await writeFile(join(workspace, "new.txt"), "x");
-    const storageBudget = replyArtifactStorageBudgetFor(artifactDir, (16 * 1024) + 1_024);
-    const service = createReplyArtifactService({ artifactDir, workspace, storageBudget });
-    const publisher = await openPublisher(service, "run-restart-inventory", "conversation");
-    try {
-      const result = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "new.txt" },
-      });
-      expect(result).toMatchObject({
-        isError: true,
-        content: [{ text: "Reply artifact storage is full; this file was not published." }],
-      });
-    } finally {
-      await publisher.close();
-    }
-    await expect(access(replySeed)).resolves.toBeUndefined();
-    await expect(access(appSeed)).resolves.toBeUndefined();
-  });
-
-  it("does not expire an authorized stream until its pinned body finishes", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    const artifactDir = join(root, "artifacts");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "report.txt"), "authorized-stream");
-    let clock = new Date("2026-08-15T12:00:00.000Z");
-    const service = createReplyArtifactService({
-      artifactDir,
-      workspace,
-      retentionDays: 1,
-      now: () => clock,
-    });
-    const publisher = await openPublisher(service, "run-stream", "conversation");
-    try {
-      await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "report.txt" } });
-    } finally {
-      await publisher.close();
-    }
-    const wrapped = service.wrapResponder(responder("run-stream"));
-    const response = await wrapped.respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachment = response.parts?.[0] as AgentReplyAttachmentPart;
-    const opened = await wrapped.openReplyArtifact?.({
-      conversationId: "conversation",
-      reference: attachment.reference,
-    });
-    clock = new Date("2026-08-17T12:00:00.000Z");
-    await service.cleanupExpired();
-    const directory = join(artifactDir, "reply-files", attachment.reference.id);
-    await expect(access(directory)).resolves.toBeUndefined();
-    expect(await collect(opened!.body)).toEqual(Buffer.from("authorized-stream"));
-    await service.cleanupExpired();
-    await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await reply(swapService, references([swapped]))).text).toBe("![File](reply-part:failed-failed)");
   });
 
   it("rejects a swapped directory component before any adversarial bytes are copied", async () => {
@@ -1011,395 +391,185 @@ describe("reply artifact publication", () => {
     await writeFile(join(outsideDirectory, "report.txt"), "private-secret");
     const service = createReplyArtifactService({
       artifactDir: join(root, "artifacts"),
-      workspace,
+      channelId: "tui", workspace,
       beforeSourceOpen: async () => {
         await rename(sourceDirectory, join(workspace, "source-original"));
         await symlink(outsideDirectory, sourceDirectory);
       },
     });
-    const publisher = await openPublisher(service, "run-swap", "conversation");
-    try {
-      const result = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "source/report.txt" },
-      });
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result)).not.toContain("private-secret");
-      expect(JSON.stringify(result)).not.toContain(outsideDirectory);
-    } finally {
-      await publisher.close();
-    }
-    const response = await service.wrapResponder(responder("run-swap")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.parts).toEqual([
-      expect.objectContaining({ type: "failure", code: "artifact_publish_failed" }),
-    ]);
+    const response = await reply(service, references(["source/report.txt"]));
+    expect(response.parts).toBeUndefined();
+    expect(response.text).toBe("![File](reply-part:failed-failed)");
   });
 
-  it("deduplicates retry publication by integrity id and preserves first-seen response parts", async () => {
+  it("preserves good files among traversal, symlink escape, oversize and missing failures", async () => {
     const root = await tempDir();
     const workspace = join(root, "workspace");
     await mkdir(workspace);
-    await writeFile(join(workspace, "report.txt"), "same bytes");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-retry", "conversation");
-    let first: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    let second: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    try {
-      first = await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "report.txt" } });
-      second = await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "report.txt" } });
-    } finally {
-      await publisher.close();
-    }
-    expect(second.structuredContent).toEqual(first.structuredContent);
-    const published = first.structuredContent as {
-      attachmentId: string;
-      name: string;
-      mediaType: string;
-      sizeBytes: number;
-      integrityId: string;
-    };
-    const existing: AgentReplyAttachmentPart = {
-      type: "attachment",
-      id: published.attachmentId,
-      reference: { scheme: "mono-agent-artifact", id: published.attachmentId },
-      name: published.name,
-      mediaType: published.mediaType,
-      sizeBytes: published.sizeBytes,
-      integrityId: published.integrityId,
-    };
-    const response = await service.wrapResponder({
-      async respond() { return { text: "done", metadata: { runId: "run-retry" }, parts: [existing] }; },
-    }).respond({ conversationId: "conversation", text: "publish", abortSignal: new AbortController().signal }, stream);
-    expect(response.parts).toEqual([existing]);
-    const live = (await readdir(join(root, "artifacts", "reply-files")))
-      .filter((entry) => /^[0-9a-f]{8}-/u.test(entry));
-    expect(live).toEqual([published.attachmentId]);
-  });
-
-  it("accepts exactly the shared rich-part boundary and returns a capability error for the next file", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    await Promise.all(Array.from({ length: 21 }, async (_, index) => {
-      await writeFile(join(workspace, `file-${String(index)}.txt`), `content-${String(index)}`);
-    }));
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-limit", "conversation");
-    let overCap: Awaited<ReturnType<typeof publisher.client.callTool>> | undefined;
-    try {
-      for (let index = 0; index < 21; index += 1) {
-        const result = await publisher.client.callTool({
-          name: PUBLISH_REPLY_FILE_TOOL_NAME,
-          arguments: { path: `file-${String(index)}.txt` },
-        });
-        if (index === 20) overCap = result;
-      }
-    } finally {
-      await publisher.close();
-    }
-    expect(overCap).toMatchObject({ isError: true, structuredContent: { code: "artifact_publish_failed" } });
-    const response = await service.wrapResponder(responder("run-limit")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.parts).toHaveLength(20);
-    expect(response.parts?.every((part) => part.type === "attachment")).toBe(true);
-  });
-
-  it.each(["throw", "cancel", "missing metadata"] as const)(
-    "releases run state and published files on terminal %s",
-    async (terminal) => {
-      const root = await tempDir();
-      const workspace = join(root, "workspace");
-      await mkdir(workspace);
-      await writeFile(join(workspace, "report.txt"), "report");
-      const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-      const base: AgentResponder = {
-        async respond(request) {
-          const publisher = await openPublisher(service, "run-terminal", request.conversationId);
-          try {
-            await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "report.txt" } });
-          } finally {
-            await publisher.close();
-            await publisher.settle();
-          }
-          if (terminal === "throw") throw new Error("responder failed");
-          if (terminal === "cancel") throw new AgentResponseCancelledError("cancelled");
-          return { text: "no run metadata" };
-        },
-      };
-      const wrapped = service.wrapResponder(base);
-      const request = { conversationId: "conversation", text: "publish", abortSignal: new AbortController().signal };
-      if (terminal === "missing metadata") await wrapped.respond(request, stream);
-      else await expect(wrapped.respond(request, stream)).rejects.toThrow();
-      const entries = await readdir(join(root, "artifacts", "reply-files"));
-      expect(entries.filter((entry) => /^[0-9a-f]{8}-/u.test(entry))).toEqual([]);
-    },
-  );
-
-  it("retains files after request-extension settlement only when matching run metadata succeeds", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(workspace);
-    await writeFile(join(workspace, "report.txt"), "report");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const base: AgentResponder = {
-      async respond(request) {
-        const publisher = await openPublisher(service, "run-retained", request.conversationId);
-        try {
-          await publisher.client.callTool({ name: PUBLISH_REPLY_FILE_TOOL_NAME, arguments: { path: "report.txt" } });
-        } finally {
-          await publisher.close();
-          await publisher.settle();
-        }
-        return { text: "done", metadata: { runId: "run-retained" } };
-      },
-    };
-    const response = await service.wrapResponder(base).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachment = response.parts?.[0] as AgentReplyAttachmentPart;
-    await expect(access(join(root, "artifacts", "reply-files", attachment.reference.id, "metadata.json")))
-      .resolves.toBeUndefined();
-  });
-
-  it("supersedes a private-path rejection when the same file name later publishes in the same run", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(join(workspace, ".mono-agent", "hidden"), { recursive: true });
-    await mkdir(join(workspace, "tmp"), { recursive: true });
-    await writeFile(join(workspace, ".mono-agent", "hidden", "shot.png"), "shot-bytes");
-    await writeFile(join(workspace, "tmp", "shot.png"), "shot-bytes");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-supersede", "conversation");
-    let rejection: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    let success: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    try {
-      rejection = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: ".mono-agent/hidden/shot.png" },
-      });
-      success = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "tmp/shot.png" },
-      });
-    } finally {
-      await publisher.close();
-    }
-    expect(rejection!).toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: "Generated file path contains a private component." }],
-      structuredContent: { published: false, code: "artifact_publish_failed" },
-    });
-    expect(success!).toMatchObject({ structuredContent: { published: true, name: "shot.png" } });
-
-    const response = await service.wrapResponder(responder("run-supersede")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachments = response.parts?.filter(
-      (part): part is AgentReplyAttachmentPart => part.type === "attachment",
-    ) ?? [];
-    const failures = response.parts?.filter((part) => part.type === "failure") ?? [];
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]?.name).toBe("shot.png");
-    expect(failures).toHaveLength(0);
-  });
-
-  it("supersedes a later rejection when an earlier attachment already carries the same display name", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(join(workspace, ".mono-agent", "hidden"), { recursive: true });
-    await mkdir(join(workspace, "tmp"), { recursive: true });
-    await writeFile(join(workspace, "tmp", "shot.png"), "shot-bytes");
-    await writeFile(join(workspace, ".mono-agent", "hidden", "shot.png"), "shot-bytes");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-supersede-early", "conversation");
-    try {
-      const success = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "tmp/shot.png" },
-      });
-      expect(success).toMatchObject({ structuredContent: { published: true, name: "shot.png" } });
-      const rejection = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: ".mono-agent/hidden/shot.png" },
-      });
-      expect(rejection).toMatchObject({
-        isError: true,
-        structuredContent: { published: false, code: "artifact_publish_failed" },
-      });
-    } finally {
-      await publisher.close();
-    }
-    const response = await service.wrapResponder(responder("run-supersede-early")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.parts?.filter((part) => part.type === "attachment")).toHaveLength(1);
-    expect(response.parts?.filter((part) => part.type === "failure")).toHaveLength(0);
-  });
-
-  it("keeps a rejection whose display name never publishes alongside an unrelated attachment", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(join(workspace, ".mono-agent", "hidden"), { recursive: true });
-    await mkdir(join(workspace, "tmp"), { recursive: true });
-    await writeFile(join(workspace, ".mono-agent", "hidden", "never.png"), "never-private");
-    await writeFile(join(workspace, "tmp", "other.txt"), "other-public");
-    const service = createReplyArtifactService({ artifactDir: join(root, "artifacts"), workspace });
-    const publisher = await openPublisher(service, "run-unrelated", "conversation");
-    try {
-      const rejection = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: ".mono-agent/hidden/never.png" },
-      });
-      expect(rejection).toMatchObject({
-        isError: true,
-        structuredContent: { published: false, code: "artifact_publish_failed" },
-      });
-      const success = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "tmp/other.txt" },
-      });
-      expect(success).toMatchObject({ structuredContent: { published: true, name: "other.txt" } });
-    } finally {
-      await publisher.close();
-    }
-    const response = await service.wrapResponder(responder("run-unrelated")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachments = response.parts?.filter(
-      (part): part is AgentReplyAttachmentPart => part.type === "attachment",
-    ) ?? [];
-    const failures = response.parts?.filter((part) => part.type === "failure") ?? [];
-    expect(attachments.map((part) => part.name)).toEqual(["other.txt"]);
-    expect(failures).toHaveLength(1);
-    expect(failures[0]).toMatchObject({ type: "failure", code: "artifact_publish_failed" });
-  });
-
-  it("does not let a superseded rejection consume the shared reply-part budget", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
-    await mkdir(join(workspace, ".mono-agent", "hidden"), { recursive: true });
-    await mkdir(join(workspace, "tmp"), { recursive: true });
-    await writeFile(join(workspace, ".mono-agent", "hidden", "shot.png"), "shot-bytes");
-    await writeFile(join(workspace, "tmp", "shot.png"), "shot-bytes");
-    await writeFile(join(workspace, "tmp", "other.txt"), "other-bytes");
-    const service = createReplyArtifactService({
-      artifactDir: join(root, "artifacts"),
-      workspace,
-      replyPartBudget: createReplyPartBudget(2),
-    });
-    const publisher = await openPublisher(service, "run-budget", "conversation");
-    let first: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    let second: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    let third: Awaited<ReturnType<typeof publisher.client.callTool>>;
-    try {
-      first = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: ".mono-agent/hidden/shot.png" },
-      });
-      second = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "tmp/shot.png" },
-      });
-      third = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "tmp/other.txt" },
-      });
-    } finally {
-      await publisher.close();
-    }
-    expect(first!).toMatchObject({
-      isError: true,
-      structuredContent: { published: false, code: "artifact_publish_failed" },
-    });
-    expect(second!).toMatchObject({ structuredContent: { published: true, name: "shot.png" } });
-    // The freed slot lets an unrelated file publish instead of hitting the shared 2-part budget.
-    expect(third!).toMatchObject({ structuredContent: { published: true, name: "other.txt" } });
-
-    const response = await service.wrapResponder(responder("run-budget")).respond({
-      conversationId: "conversation",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    const attachments = response.parts?.filter(
-      (part): part is AgentReplyAttachmentPart => part.type === "attachment",
-    ) ?? [];
-    expect(attachments.map((part) => part.name).sort()).toEqual(["other.txt", "shot.png"]);
-    expect(response.parts?.filter((part) => part.type === "failure")).toHaveLength(0);
-  });
-
-  it("keeps a delivery-binding failure and an unrelated rejection when the bound file is lost", async () => {
-    const root = await tempDir();
-    const workspace = join(root, "workspace");
+    await writeFile(join(root, "outside.txt"), "out");
+    await symlink(join(root, "outside.txt"), join(workspace, "link.txt"));
+    await writeFile(join(workspace, "large.txt"), "large");
+    await writeFile(join(workspace, "small.txt"), "ok");
     const artifactDir = join(root, "artifacts");
-    await mkdir(join(workspace, ".mono-agent", "hidden"), { recursive: true });
-    await mkdir(workspace, { recursive: true });
-    await writeFile(join(workspace, "bad.txt"), "bad-content");
-    await writeFile(join(workspace, "good.txt"), "good-content");
-    await writeFile(join(workspace, ".mono-agent", "hidden", "unrelated.png"), "unrelated-private");
-    const service = createReplyArtifactService({ artifactDir, workspace });
-    const publisher = await openPublisher(service, "run-binding-supersede", "origin");
-    let badId = "";
-    let goodId = "";
-    try {
-      const bad = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "bad.txt" },
-      });
-      const good = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: "good.txt" },
-      });
-      const unrelated = await publisher.client.callTool({
-        name: PUBLISH_REPLY_FILE_TOOL_NAME,
-        arguments: { path: ".mono-agent/hidden/unrelated.png" },
-      });
-      expect(bad).toMatchObject({ structuredContent: { published: true } });
-      expect(good).toMatchObject({ structuredContent: { published: true } });
-      expect(unrelated).toMatchObject({
-        isError: true,
-        structuredContent: { published: false, code: "artifact_publish_failed" },
-      });
-      badId = (bad.structuredContent as { attachmentId: string }).attachmentId;
-      goodId = (good.structuredContent as { attachmentId: string }).attachmentId;
-    } finally {
-      await publisher.close();
-    }
-    await padJsonFileToLimit(join(artifactDir, "reply-files", badId, "metadata.json"), 16 * 1024);
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir, maxFileBytes: 3,
+      storageBudget: replyArtifactStorageBudgetFor(artifactDir, "unlimited") });
+    const response = await reply(service, references(["../outside.txt", "link.txt", "large.txt", "small.txt", "gone.txt"]));
+    expect(response.parts).toMatchObject([{ type: "attachment", name: "small.txt" }]);
+    expect(response.text).toBe(["failed-private", "failed-private", "failed-too_large", response.parts![0]!.id, "failed-not_found"]
+      .map((id) => `![File](reply-part:${id})`).join("\n"));
+  });
 
-    const response = await service.wrapResponder(responder("run-binding-supersede")).respond({
-      conversationId: "delivery",
-      text: "publish",
-      abortSignal: new AbortController().signal,
-    }, stream);
-    expect(response.parts).toEqual([
-      expect.objectContaining({
-        type: "failure",
-        code: "artifact_publish_failed",
-        relatedPartId: badId,
-        message: "The generated file could not be finalized for delivery.",
-      }),
-      expect.objectContaining({ type: "attachment", id: goodId }),
-      expect.objectContaining({ type: "failure", code: "artifact_publish_failed" }),
+  it("infers new media types and sanitizes display names at Unicode boundaries", async () => {
+    const workspace = await tempDir();
+    const files = ["anim.gif", "photo.WebP", "plot.svg", "page.html", "short.htm", "quarterly report.txt", `Cafe\u0301\u202e\u2066-${"😀".repeat(58)}.txt`];
+    for (const [index, path] of files.entries()) await writeFile(join(workspace, path), String(index));
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts") });
+    const published = attachments(await reply(service, references(files)));
+    expect(published.map((part) => part.mediaType)).toEqual([
+      "image/gif", "image/webp", "image/svg+xml", "text/html", "text/html", "text/plain", "text/plain",
     ]);
-    const failures = response.parts?.filter((part) => part.type === "failure") ?? [];
-    expect(failures).toHaveLength(2);
-    // The lost attachment does not suppress the unrelated rejection: exactly one
-    // failure is the delivery binding outcome, the other has no related part.
-    expect(failures.filter((part) => "relatedPartId" in part && part.relatedPartId !== undefined)).toHaveLength(1);
+    expect(published[5]?.name).toBe("quarterly report.txt");
+    expect(published[6]?.name.startsWith("Café-")).toBe(true);
+    expect(published[6]?.name).not.toMatch(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069�]/u);
+    expect(Buffer.byteLength(published[6]!.name, "utf8")).toBeLessThanOrEqual(240);
+  });
+
+  it("rejects oversized owner metadata before publishing an unreadable manifest", async () => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    await writeFile(join(workspace, "report.txt"), "text");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir });
+    const response = await reply(service, references(["report.txt"]), { origin: "x".repeat(17_000) });
+    expect(response.parts).toBeUndefined();
+    expect(response.text).toBe("![File](reply-part:failed-failed)");
+    expect(await readdir(join(artifactDir, "reply-files"))).toEqual([".staging"]);
+  });
+
+  it("replaces a failed delivery binding at every occurrence without extra parts", async () => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const root = join(artifactDir, "reply-files");
+    await writeFile(join(workspace, "bad.txt"), "bad");
+    await writeFile(join(workspace, "good.txt"), "good");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir });
+    let badId = "";
+    const response = await reply(service, references(["bad.txt", "good.txt", "bad.txt"]), {
+      async afterPublish() {
+        for (const id of await readdir(root)) {
+          if (id === ".staging") continue;
+          const path = join(root, id, "metadata.json");
+          if (JSON.parse(await readFile(path, "utf8")).name === "bad.txt") {
+            badId = id;
+            await padJsonFileToLimit(path, 16 * 1024);
+          }
+        }
+      },
+    });
+    expect(response.parts).toMatchObject([{ name: "good.txt" }]);
+    expect(response.text).toBe(`![File](reply-part:failed-failed)\n![File](reply-part:${response.parts![0]!.id})\n![File](reply-part:failed-failed)`);
+    await expect(access(join(root, badId))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readdir(join(root, response.parts![0]!.id))).sort()).toEqual(["content", "metadata.json"]);
+  });
+
+  it("checks integrity on access and pins an authorized stream across expiry", async () => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const clock = new Date("2026-08-15T12:00:00Z");
+    await writeFile(join(workspace, "report.txt"), "contents");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir, retentionDays: 1, now: () => clock });
+    const part = attachments(await reply(service, references(["report.txt"])))[0]!;
+    const input = { conversationId: "delivery", reference: part.reference };
+    await expect(service.open({ ...input, expectedIntegrityId: "different" })).rejects.toMatchObject({ code: "artifact_integrity_failed" });
+    const opened = await service.open(input);
+    clock.setUTCDate(17);
+    await expect(service.open(input)).rejects.toMatchObject({ code: "artifact_expired" });
+    await service.cleanupExpired();
+    const content = join(artifactDir, "reply-files", part.id, "content");
+    await access(content);
+    expect((await collect(opened.body)).toString()).toBe("contents");
+    await service.cleanupExpired();
+    await expect(service.open(input)).rejects.toMatchObject({ code: "artifact_missing" });
+    clock.setUTCDate(15);
+    const next = attachments(await reply(service, references(["report.txt"])))[0]!;
+    await writeFile(join(artifactDir, "reply-files", next.id, "content"), "tampered");
+    await expect(service.open({ ...input, reference: next.reference })).rejects.toMatchObject({ code: "artifact_integrity_failed" });
+  });
+
+  it("serializes storage admission, keeping staged and current-run files pinned through cleanup", async () => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const root = join(artifactDir, "reply-files");
+    const entered = deferred();
+    const release = deferred();
+    const clock = new Date("2026-08-15T12:00:00Z");
+    const options = { channelId: "tui", workspace, artifactDir, retentionDays: 1, now: () => clock,
+      stagingGraceMs: 1, storageBudget: replyArtifactStorageBudgetFor(artifactDir, 20_000) };
+    const first = createReplyArtifactService({ ...options, async beforePublicationCommit() {
+      entered.resolve();
+      await release.promise;
+    } });
+    const second = createReplyArtifactService(options);
+    await writeFile(join(workspace, "report.txt"), "content");
+    const text = references(["report.txt"]);
+    const pending = reply(first, text, { async afterPublish() {
+      clock.setUTCDate(17);
+      await second.cleanupExpired();
+      expect(await readdir(root)).toHaveLength(2);
+    } });
+    try {
+      await entered.promise;
+      expect(await readdir(root)).toEqual([".staging"]);
+      const stage = join(root, ".staging");
+      const staged = await readdir(stage);
+      expect(staged).toHaveLength(1);
+      await utimes(join(stage, staged[0]!), 0, 0);
+      const blocked = await reply(second, text);
+      expect(blocked.parts).toBeUndefined();
+      expect(blocked.text).toBe("![File](reply-part:failed-limit)");
+      expect(await readdir(stage)).toEqual(staged);
+    } finally { release.resolve(); }
+    expect((await pending).parts).toMatchObject([{ type: "attachment" }]);
+    await second.cleanupExpired();
+    expect(await readdir(root)).toEqual([".staging"]);
+  });
+
+  it("counts durable MCP App and file storage and does not evict prior content to make room", async () => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    for (const namespace of ["mcp-apps", "reply-files"]) {
+      await mkdir(join(artifactDir, namespace), { recursive: true });
+      await writeFile(join(artifactDir, namespace, "existing"), "a".repeat(2048));
+    }
+    await writeFile(join(workspace, "report.txt"), "hello");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir,
+      storageBudget: replyArtifactStorageBudgetFor(artifactDir, 20_000) });
+    expect((await reply(service, references(["report.txt"]))).text).toBe("![File](reply-part:failed-limit)");
+    expect(await readFile(join(artifactDir, "mcp-apps", "existing"), "utf8")).toHaveLength(2048);
+  });
+
+  it("shares the 20-part budget, counting neither repeated references nor rejected files", async () => {
+    const workspace = await tempDir();
+    const budget = createReplyPartBudget();
+    budget.claim("run", "choices");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir: join(workspace, "artifacts"), replyPartBudget: budget });
+    const paths = Array.from({ length: 20 }, (_, i) => `file-${i}.txt`);
+    await Promise.all(paths.map((path) => writeFile(join(workspace, path), path)));
+    const response = await reply(service, references(["missing.txt", ...paths, paths[0]!]));
+    expect(response.parts).toHaveLength(19);
+    expect(response.text?.match(/failed-limit/gu)).toHaveLength(1);
+    expect(response.text?.split("\n").at(-1)).toBe(`![File](reply-part:${response.parts![0]!.id})`);
+    expect((await reply(service, references(paths))).parts).toHaveLength(20);
+  });
+
+  it("discards files after settlement unless the response belongs to the published run", async () => {
+    const workspace = await tempDir();
+    const artifactDir = join(workspace, "artifacts");
+    const service = createReplyArtifactService({ channelId: "tui", workspace, artifactDir });
+    await writeFile(join(workspace, "report.txt"), "content");
+    const text = references(["report.txt"]);
+    const response = await reply(service, text, { responseRunId: "other" });
+    expect(response).toEqual({ text, metadata: { runId: "other" } });
+    await expect(reply(service, text, { async afterPublish() { throw new Error("cancelled"); } })).rejects.toThrow("cancelled");
+    expect(await readdir(join(artifactDir, "reply-files"))).toEqual([".staging"]);
   });
 });

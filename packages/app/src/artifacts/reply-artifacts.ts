@@ -25,7 +25,6 @@ import {
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   CodedError,
   DEFAULT_AGENT_ATTACHMENT_MAX_BYTES,
@@ -33,16 +32,15 @@ import {
   type ChannelLogger,
   type AgentReplyArtifactStream,
   type AgentReplyAttachmentPart,
-  type AgentReplyPart,
-  type AgentReplyPartFailure,
+  type ReplyReference,
+  type ReplyReferenceFailureCode,
   type AgentResponder,
 } from "@mono-agent/contracts";
-import { appOwnedMcpServerSpec } from "../mcp/app-owned-tool-policy.js";
-import { createLoopbackMcpEndpoint } from "../mcp/loopback-transport.js";
-import { markReplyPresentationServer, REPLY_PRESENTATION_CONTRACT } from "../mcp/reply-presentation.js";
-import type { ToolPolicyInput } from "@mono-agent/conversation";
-import * as z from "zod/v4";
-
+import type { ConversationHarnessRequest } from "@mono-agent/conversation";
+import {
+  inlineReplyMode, inlineReplyPrompt, localReplyImages, rewriteInlineReply,
+  type InlineReply, type PublishedImage,
+} from "./inline-reply.js";
 import type { RuntimeOptionsExtension } from "../composition/runtime-option-extensions.js";
 import { agentArtifactDerivedRoots } from "./agent-artifact-paths.js";
 import {
@@ -51,17 +49,6 @@ import {
   type ReplyPartBudget,
 } from "../delivery/reply-part-budget.js";
 
-const PRIVATE_CAPABILITY_URL = Symbol.for("@mono-agent/private-capability-url");
-
-export const REPLY_ARTIFACT_MCP_SERVER_NAME = "mono-agent-reply-artifacts";
-export const PUBLISH_REPLY_FILE_TOOL_NAME = "PublishReplyFile";
-
-const PUBLISH_REPLY_FILE_ALIASES = [
-  PUBLISH_REPLY_FILE_TOOL_NAME,
-  "publish_reply_file",
-  `mcp__${REPLY_ARTIFACT_MCP_SERVER_NAME}__${PUBLISH_REPLY_FILE_TOOL_NAME}`,
-  `mcp__${REPLY_ARTIFACT_MCP_SERVER_NAME}__*`,
-] as const;
 const ARTIFACT_ID = /^[0-9a-f]{8}-[0-9a-f-]{27,35}$/u;
 const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/u;
 const MAX_DISPLAY_NAME_BYTES = 240;
@@ -71,16 +58,13 @@ const READ_CHUNK_BYTES = 64 * 1024;
 const STAGING_NAMESPACE = ".staging";
 const DEFAULT_STAGING_GRACE_MS = 10 * 60 * 1000;
 const REPLY_ARTIFACT_STORAGE_NAMESPACES = ["reply-files", "mcp-apps"] as const;
-const STORAGE_FULL_FAILURE_MESSAGE = "Reply artifact storage is full; this file was not published.";
 const BIDI_CONTROL = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
-const PUBLISH_INPUT = z.object({
-  path: z.string().min(1),
-  name: z.string().optional(),
-  mediaType: z.string().optional(),
-}).strict();
 
-type PublishInput = z.infer<typeof PUBLISH_INPUT>;
-type ReplyArtifactPolicy = Pick<ToolPolicyInput, "allowedTools" | "disallowedTools">;
+interface PublishInput {
+  readonly path: string;
+  readonly name?: string;
+  readonly mediaType?: string;
+}
 
 interface ReplyArtifactManifest {
   readonly schema: 1;
@@ -97,6 +81,8 @@ interface ReplyArtifactManifest {
 }
 
 interface ReplyArtifactServiceOptions {
+  readonly channelId?: string | undefined;
+  readonly inline?: boolean;
   readonly artifactDir: string;
   readonly workspace: string;
   /** Resolved state, memory, credential, config, and other private roots. */
@@ -114,11 +100,12 @@ interface ReplyArtifactServiceOptions {
   readonly beforeSourceOpen?: () => void | Promise<void>;
   /** @internal runs after all staged files are durable and before directory rename. */
   readonly beforePublicationCommit?: () => void | Promise<void>;
-  /** Receives unexpected (non-policy) publication failures; policy rejections are returned to the tool caller. */
+  /** Receives unexpected (non-policy) publication failures. */
   readonly logger?: ChannelLogger;
 }
 
 export interface ReplyArtifactService {
+  promptForRequest(request: ConversationHarnessRequest): string | undefined;
   readonly createExtension: RuntimeOptionsExtension;
   wrapResponder(responder: AgentResponder): AgentResponder;
   open(request: AgentReplyArtifactOpenRequest): Promise<AgentReplyArtifactStream>;
@@ -237,14 +224,6 @@ export class ReplyArtifactStorageFullError extends Error {
   }
 }
 
-/** Resolve the same policy aliases accepted by other app-owned MCP tools. */
-export function isPublishReplyFileToolAllowed(policy: ReplyArtifactPolicy | undefined): boolean {
-  const allowed = policy?.allowedTools ?? [];
-  const denied = policy?.disallowedTools ?? [];
-  if (denied.includes("*") || PUBLISH_REPLY_FILE_ALIASES.some((name) => denied.includes(name))) return false;
-  return allowed.includes("*") || PUBLISH_REPLY_FILE_ALIASES.some((name) => allowed.includes(name));
-}
-
 /**
  * Durable generated-file publisher. Its normal reply surface contains only
  * metadata and opaque ids; bytes stay below the private artifact root.
@@ -266,14 +245,14 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
   const now = options.now ?? (() => new Date());
   const budget = options.replyPartBudget ?? createReplyPartBudget();
   const storage = options.storageBudget ?? replyArtifactStorageBudgetFor(artifactDir);
-  const partsByRun = new Map<string, AgentReplyPart[]>();
-  const partsByIdentityByRun = new Map<string, Map<string, AgentReplyPart>>();
-  const intendedDisplayNameByFailureIdentityByRun = new Map<string, Map<string, string>>();
-  const eagerlyUnclaimedFailureIdentitiesByRun = new Map<string, Set<string>>();
-  const artifactIdsByRun = new Map<string, Set<string>>();
+  const partsByRun = new Map<string, Map<string, AgentReplyAttachmentPart>>();
+  const replies = new Map<string, InlineReply & {
+    readonly conversationId: string;
+    readonly promptedLine: string | undefined;
+  }>();
+  const feedback = new Map<string, string>();
   const artifactProtectionsByRun = new Map<string, Map<string, ReplyArtifactStorageProtection>>();
   const responseContext = new AsyncLocalStorage<{ readonly runIds: Set<string> }>();
-  const runOwners = new Map<string, { readonly runIds: Set<string> } | undefined>();
 
   if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes < 1) {
     throw new RangeError("reply artifact maxFileBytes must be a positive safe integer.");
@@ -285,136 +264,27 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
     throw new RangeError("reply artifact stagingGraceMs must be a positive safe integer.");
   }
 
-  const capacityFailure = (runId: string): AgentReplyPartFailure => ({
-    type: "failure",
-    id: stablePartId("reply-files-limit", runId),
-    code: "artifact_publish_failed",
-    message: "This reply already reached the maximum number of rich parts.",
-  });
-
-  const recordPart = (
-    runId: string,
-    identity: string,
-    part: AgentReplyPart,
-  ): { readonly part: AgentReplyPart; readonly accepted: boolean } => {
-    const claim = budget.claim(runId, identity);
-    if (claim === "limit") return { part: capacityFailure(runId), accepted: false };
-    const byIdentity = partsByIdentityByRun.get(runId) ?? new Map<string, AgentReplyPart>();
-    if (claim === "duplicate") {
-      return { part: byIdentity.get(identity) ?? capacityFailure(runId), accepted: false };
-    }
-    const current = partsByRun.get(runId) ?? [];
-    current.push(part);
-    byIdentity.set(identity, part);
-    partsByRun.set(runId, current);
-    partsByIdentityByRun.set(runId, byIdentity);
-    return { part, accepted: true };
-  };
-
-  const rememberPublishFailure = (runId: string, failureIdentity: string, intendedName: string): void => {
-    let byFailure = intendedDisplayNameByFailureIdentityByRun.get(runId);
-    if (byFailure === undefined) {
-      byFailure = new Map<string, string>();
-      intendedDisplayNameByFailureIdentityByRun.set(runId, byFailure);
-    }
-    byFailure.set(failureIdentity, intendedName);
-  };
-
-  const hasRecordedAttachmentWithName = (runId: string, displayName: string): boolean =>
-    partsByRun.get(runId)?.some((part) => part.type === "attachment" && part.name === displayName) ?? false;
-
-  /**
-   * Free the reply-part budget claims of recorded publish-attempt failures with
-   * the given sanitized display name, keeping their parts until response
-   * finalization decides whether a surviving attachment supersedes them.
-   * Returns the number of newly freed claims.
-   */
-  const unclaimFailuresWithDisplayName = (runId: string, displayName: string): number => {
-    const byFailure = intendedDisplayNameByFailureIdentityByRun.get(runId);
-    if (byFailure === undefined) return 0;
-    let eagerly = eagerlyUnclaimedFailureIdentitiesByRun.get(runId);
-    let freed = 0;
-    for (const [failureIdentity, intendedName] of byFailure) {
-      if (intendedName !== displayName) continue;
-      if (eagerly?.has(failureIdentity)) continue;
-      budget.unclaim(runId, failureIdentity);
-      if (eagerly === undefined) {
-        eagerly = new Set<string>();
-        eagerlyUnclaimedFailureIdentitiesByRun.set(runId, eagerly);
-      }
-      eagerly.add(failureIdentity);
-      freed += 1;
-    }
-    return freed;
-  };
-
-  /**
-   * Drop publish-attempt failure parts superseded by a surviving attachment
-   * with the same sanitized display name. Evaluated against the finalized part
-   * list after delivery binding, so an attachment replaced by a delivery
-   * failure never supersedes anything. Delivery failures and reply-part
-   * capacity failures are never suppressed. Suppressed failures release their
-   * budget claim; retained failures that were eagerly unclaimed reclaim it.
-   */
-  const suppressSupersededPublishFailures = (
-    runId: string,
-    finalized: readonly AgentReplyPart[],
-  ): AgentReplyPart[] => {
-    const byFailure = intendedDisplayNameByFailureIdentityByRun.get(runId);
-    if (byFailure === undefined || byFailure.size === 0) return [...finalized];
-    const survivingNames = new Set<string>();
-    for (const part of finalized) {
-      if (part.type === "attachment") survivingNames.add(part.name);
-    }
-    const byIdentity = partsByIdentityByRun.get(runId);
-    const partsToDrop = new Set<AgentReplyPart>();
-    const identitiesToDrop = new Set<string>();
-    for (const [failureIdentity, intendedName] of byFailure) {
-      if (!survivingNames.has(intendedName)) continue;
-      identitiesToDrop.add(failureIdentity);
-      const part = byIdentity?.get(failureIdentity);
-      if (part !== undefined) partsToDrop.add(part);
-    }
-    for (const failureIdentity of identitiesToDrop) {
-      budget.unclaim(runId, failureIdentity);
-    }
-    const eagerly = eagerlyUnclaimedFailureIdentitiesByRun.get(runId);
-    if (eagerly !== undefined) {
-      for (const failureIdentity of identitiesToDrop) eagerly.delete(failureIdentity);
-      // Retained failures that were eagerly unclaimed must keep consuming budget.
-      for (const failureIdentity of [...eagerly]) {
-        budget.claim(runId, failureIdentity);
-        eagerly.delete(failureIdentity);
-      }
-      if (eagerly.size === 0) eagerlyUnclaimedFailureIdentitiesByRun.delete(runId);
-    }
-    if (partsToDrop.size === 0) return [...finalized];
-    return finalized.filter((part) => !partsToDrop.has(part));
-  };
-
-  /** Group only surviving quota failures after retry supersession; tool results stay per-call. */
-  const groupStorageFullFailures = (parts: readonly AgentReplyPart[]): AgentReplyPart[] => {
-    const quotaFailures = parts.filter((part) => part.type === "failure"
-      && part.message === STORAGE_FULL_FAILURE_MESSAGE);
-    if (quotaFailures.length < 2) return [...parts];
-    const first = quotaFailures[0]!;
-    return parts.filter((part) => part === first || !quotaFailures.includes(part)).map((part) =>
-      part === first ? { ...first, message: `Reply artifact storage is full; ${quotaFailures.length} files were not published.` } : part);
-  };
-
-  const publish = async (binding: {
+  const publishReference = async (binding: {
     readonly runId: string;
     readonly conversationId: string;
-  }, input: PublishInput): Promise<AgentReplyAttachmentPart | AgentReplyPartFailure> => {
+  }, input: PublishInput): Promise<AgentReplyAttachmentPart | ReplyReferenceFailureCode> => {
     let claimedIdentity: string | undefined;
     try {
-      const source = await openAuthorizedSource(
-        input.path,
+      let path = input.path;
+      const openSource = () => openAuthorizedSource(
+        path,
         workspace,
         runOutboundRoot(outboundRoot, binding.runId),
         privateRoots,
         options.beforeSourceOpen,
       );
+      // A literal percent is valid in a filename. Only retry a missing source,
+      // and authorize the decoded path from scratch before copying any bytes.
+      const source = await openSource().catch((error: unknown) => {
+        if (!path.includes("%") || !isMissingSource(error)) throw error;
+        try { path = decodeURIComponent(path); } catch { throw error; }
+        return openSource();
+      });
       try {
         const sourceStat = await source.stat();
         if (!sourceStat.isFile()) throw new CodedError("artifact_publish_failed", "Only regular files can be published.");
@@ -465,8 +335,8 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
             id,
             runId: binding.runId,
             conversationId: binding.conversationId,
-            name: sanitizeDisplayName(input.name ?? basename(input.path), id),
-            mediaType: normalizeMediaType(input.mediaType, input.path),
+            name: sanitizeDisplayName(input.name ?? basename(path), id),
+            mediaType: normalizeMediaType(input.mediaType, path),
             sizeBytes: copied,
             integrityId: `sha256:${hash.digest("hex")}`,
             createdAt: createdAt.toISOString(),
@@ -481,22 +351,14 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
           await options.beforePublicationCommit?.();
           const identity = `attachment:${manifest.integrityId}`;
           const part = attachmentPart(manifest, id);
-          const alreadyRecorded = partsByIdentityByRun.get(binding.runId)?.has(identity) ?? false;
-          let recorded = recordPart(binding.runId, identity, part);
-          if (!recorded.accepted && !alreadyRecorded) {
-            // A superseded rejection for the same display name must not block
-            // its retry: free those budget claims and try once more.
-            if (unclaimFailuresWithDisplayName(binding.runId, manifest.name) > 0) {
-              recorded = recordPart(binding.runId, identity, part);
-            }
-          }
-          if (!recorded.accepted) return recorded.part as AgentReplyAttachmentPart | AgentReplyPartFailure;
+          const claim = budget.claim(binding.runId, identity);
+          if (claim === "limit") return "limit";
+          if (claim === "duplicate") return partsByRun.get(binding.runId)?.get(identity) ?? "failed";
           claimedIdentity = identity;
-          unclaimFailuresWithDisplayName(binding.runId, manifest.name);
           await rename(stagingDirectory, directory);
-          const ids = artifactIdsByRun.get(binding.runId) ?? new Set<string>();
-          ids.add(id);
-          artifactIdsByRun.set(binding.runId, ids);
+          const parts = partsByRun.get(binding.runId) ?? new Map<string, AgentReplyAttachmentPart>();
+          parts.set(identity, part);
+          partsByRun.set(binding.runId, parts);
           const protections = artifactProtectionsByRun.get(binding.runId)
             ?? new Map<string, ReplyArtifactStorageProtection>();
           protections.set(id, storageProtection);
@@ -512,22 +374,10 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
         await source.close();
       }
     } catch (error) {
-      if (claimedIdentity !== undefined) rollbackRecordedPart(binding.runId, claimedIdentity);
-      const code = error instanceof CodedError && error.code === "artifact_too_large"
-        ? "artifact_too_large"
-        : "artifact_publish_failed";
-      const failureIdentity = `attachment-failure:${stableDigest({
-        path: input.path,
-        name: input.name,
-        mediaType: input.mediaType,
-        code,
-      })}`;
-      const failure: AgentReplyPartFailure = {
-        type: "failure",
-        id: stablePartId("reply-file-failure", failureIdentity),
-        code,
-        message: publishFailureMessage(error),
-      };
+      if (claimedIdentity !== undefined) {
+        partsByRun.get(binding.runId)?.delete(claimedIdentity);
+        budget.unclaim(binding.runId, claimedIdentity);
+      }
       if (!isExpectedPublishFailure(error)) {
         options.logger?.warn?.("Reply artifact publication failed unexpectedly.", {
           runId: binding.runId,
@@ -535,43 +385,45 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
           errorCode: errnoCode(error),
         });
       }
-      const intendedName = sanitizeDisplayName(input.name ?? basename(input.path), failureIdentity);
-      const recordedFailure = recordPart(binding.runId, failureIdentity, failure);
-      if (recordedFailure.accepted) {
-        rememberPublishFailure(binding.runId, failureIdentity, intendedName);
-        if (hasRecordedAttachmentWithName(binding.runId, intendedName)) {
-          unclaimFailuresWithDisplayName(binding.runId, intendedName);
-        }
-      }
-      return recordedFailure.part as AgentReplyPartFailure;
+      if (error instanceof ReplyArtifactStorageFullError) return "limit";
+      if (error instanceof CodedError && error.code === "artifact_too_large") return "too_large";
+      if (error instanceof CodedError && error.code === "artifact_private") return "private";
+      if (isMissingSource(error)) return "not_found";
+      return "failed";
     }
   };
 
   const createExtension: RuntimeOptionsExtension = async ({ request, runId }) => {
-    await mkdir(stagingRoot, { recursive: true, mode: 0o700 });
+    const mode = inlineReplyMode(options, request);
+    if (mode === "off") return {};
     const owner = responseContext.getStore();
     owner?.runIds.add(runId);
-    runOwners.set(runId, owner);
     await cleanupExpired().catch(() => undefined);
-    const endpoint = await createLoopbackMcpEndpoint({
-      createServer: () => createPublishServer(async (input) => {
-        return await publish({ runId, conversationId: request.conversationId }, input);
-      }),
-      startingResponse: { status: 404, message: "Not found" },
-      bodyLimitMessage: "Reply artifact MCP request exceeds 1 MB.",
-      unavailableTransportMessage: "Reply artifact MCP transport is unavailable.",
-    });
-    const serverSpec = appOwnedMcpServerSpec(REPLY_ARTIFACT_MCP_SERVER_NAME, privateLoopbackHttpServerSpec(endpoint.url));
-    markReplyPresentationServer(serverSpec);
+    const conversationId = request.conversationId;
+    let promptedLine: string | undefined;
     return {
-      runtimeOptions: {
-        mcpServers: {
-          [REPLY_ARTIFACT_MCP_SERVER_NAME]: serverSpec,
-        },
+      decorateUserMessage(message) {
+        promptedLine = feedback.get(conversationId);
+        return promptedLine === undefined ? message : `${message}\n\nHost note: ${promptedLine}`;
       },
-      cleanup: endpoint.close,
+      async onReply(text) {
+        const images = localReplyImages(text);
+        if (!images.length && promptedLine === undefined) return;
+        const references: PublishedImage[] = [];
+        const byPath = new Map<string, ReplyReference>();
+        for (const image of images) {
+          let result = byPath.get(image.path);
+          if (result === undefined) {
+            const published = await publishReference({ runId, conversationId }, { path: image.path });
+            result = typeof published === "string" ? { kind: "failure", code: published } : { kind: "part", partId: published.id };
+            byPath.set(image.path, result);
+          }
+          references.push({ ...image, result });
+        }
+        replies.set(runId, { conversationId, mode, text, references, promptedLine });
+      },
       settleCleanup: async () => {
-        if (runOwners.get(runId) === undefined) await discardRun(runId);
+        if (owner === undefined) await discardRun(runId);
       },
     };
   };
@@ -665,25 +517,30 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
             async () => await responder.respond(request, stream),
           );
           const runId = typeof response.metadata?.runId === "string" ? response.metadata.runId : undefined;
-          if (runId === undefined || (context.runIds.size > 0 && !context.runIds.has(runId))) return response;
-          const published = partsByRun.get(runId) ?? [];
-          if (published.length === 0) {
-            await retainRun(runId);
-            retainedRunId = runId;
-            return response;
+          if (runId === undefined || !context.runIds.has(runId)) return response;
+          const reply = replies.get(runId);
+          if (reply === undefined) return response;
+          // Prompt construction can be retried, and a turn can still be cancelled
+          // after onReply. Consume the note only when the responder returns an answer.
+          if (reply.promptedLine !== undefined && feedback.get(reply.conversationId) === reply.promptedLine) {
+            feedback.delete(reply.conversationId);
           }
-          const finalized = await finalizeDeliveryParts({ runId, conversationId: request.conversationId }, published);
-          const deliverable = groupStorageFullFailures(suppressSupersededPublishFailures(runId, finalized));
-          if (deliverable.length === 0 && (response.parts === undefined || response.parts.length === 0)) {
-            await retainRun(runId);
-            retainedRunId = runId;
-            return response;
+          if (!reply.references.length) return response;
+          const published = [...(partsByRun.get(runId)?.values() ?? [])];
+          const finalized = await finalizeDeliveryParts(request.conversationId, published);
+          const result = rewriteInlineReply(reply, response.text, new Set(finalized.map((part) => part.id)));
+          if (!result.matched) {
+            options.logger?.warn?.("Could not locate the authored reply; leaving files below the answer.", { runId });
           }
-          const parts = mergeReplyParts(response.parts, deliverable);
+          if (result.failures.length) {
+            feedback.set(reply.conversationId, `Couldn't attach in your previous reply: ${result.failures.join("; ")}.`);
+          }
           await retainRun(runId);
           retainedRunId = runId;
-          return { ...response, parts,
-            ...(response.metadata?.turnDisposition === "silent"
+          return { ...response,
+            ...(result.text === undefined ? {} : { text: result.text }),
+            ...(finalized.length ? { parts: mergeReplyParts(response.parts, finalized) } : {}),
+            ...(finalized.length && response.metadata?.turnDisposition === "silent"
               ? { metadata: { ...response.metadata, turnDisposition: "visible" } } : {}) };
         } finally {
           await Promise.all([...context.runIds]
@@ -698,146 +555,42 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
   async function retainRun(runId: string): Promise<void> {
     const protections = [...(artifactProtectionsByRun.get(runId)?.values() ?? [])];
     partsByRun.delete(runId);
-    partsByIdentityByRun.delete(runId);
-    intendedDisplayNameByFailureIdentityByRun.delete(runId);
-    eagerlyUnclaimedFailureIdentitiesByRun.delete(runId);
-    artifactIdsByRun.delete(runId);
+    replies.delete(runId);
     artifactProtectionsByRun.delete(runId);
-    runOwners.delete(runId);
     budget.release(runId);
     await Promise.all(protections.map(async (protection) => await protection.release()));
   }
 
   async function discardRun(runId: string): Promise<void> {
-    const ids = [...(artifactIdsByRun.get(runId) ?? [])];
+    const ids = [...(artifactProtectionsByRun.get(runId)?.keys() ?? [])];
     await retainRun(runId);
     await Promise.all(ids.map(async (id) => {
       await rm(join(root, id), { recursive: true, force: true }).catch(() => undefined);
     }));
   }
 
-  function rollbackRecordedPart(runId: string, identity: string): void {
-    const byIdentity = partsByIdentityByRun.get(runId);
-    const part = byIdentity?.get(identity);
-    byIdentity?.delete(identity);
-    if (byIdentity?.size === 0) partsByIdentityByRun.delete(runId);
-    if (part !== undefined) {
-      const parts = partsByRun.get(runId)?.filter((candidate) => candidate !== part) ?? [];
-      if (parts.length === 0) partsByRun.delete(runId);
-      else partsByRun.set(runId, parts);
-    }
-    budget.unclaim(runId, identity);
-  }
-
   async function finalizeDeliveryParts(
-    binding: { readonly runId: string; readonly conversationId: string },
-    parts: readonly AgentReplyPart[],
-  ): Promise<readonly AgentReplyPart[]> {
-    const finalized: AgentReplyPart[] = [];
+    conversationId: string,
+    parts: readonly AgentReplyAttachmentPart[],
+  ): Promise<AgentReplyAttachmentPart[]> {
+    const finalized: AgentReplyAttachmentPart[] = [];
     for (const part of parts) {
-      if (part.type !== "attachment") {
-        finalized.push(part);
-        continue;
-      }
-      const protection = await storage.protect("reply-files", part.reference.id);
+      // Publication keeps its storage protection until retainRun. A failed
+      // binding is reported at every occurrence, never as a trailing part.
       try {
-        await bindDeliveryConversation(root, part, binding.conversationId, storage);
+        await bindDeliveryConversation(root, part, conversationId, storage);
         finalized.push(part);
       } catch {
-        const failure = replaceAttachmentWithDeliveryFailure(binding.runId, part);
-        artifactIdsByRun.get(binding.runId)?.delete(part.reference.id);
         await rm(join(root, part.reference.id), { recursive: true, force: true }).catch(() => undefined);
-        finalized.push(failure);
-      } finally {
-        await protection.release();
       }
     }
     return finalized;
   }
 
-  function replaceAttachmentWithDeliveryFailure(
-    runId: string,
-    part: AgentReplyAttachmentPart,
-  ): AgentReplyPartFailure {
-    const failureIdentity = `attachment-delivery-failure:${part.reference.id}`;
-    const failure: AgentReplyPartFailure = {
-      type: "failure",
-      id: stablePartId("reply-file-delivery-failure", failureIdentity),
-      code: "artifact_publish_failed",
-      message: "The generated file could not be finalized for delivery.",
-      relatedPartId: part.id,
-    };
-    replaceRecordedPart(runId, part, failureIdentity, failure);
-    return failure;
-  }
-
-  function replaceRecordedPart(
-    runId: string,
-    replaced: AgentReplyPart,
-    replacementIdentity: string,
-    replacement: AgentReplyPart,
-  ): void {
-    const byIdentity = partsByIdentityByRun.get(runId) ?? new Map<string, AgentReplyPart>();
-    const oldIdentity = [...byIdentity].find(([, part]) => part === replaced)?.[0];
-    if (oldIdentity !== undefined) {
-      byIdentity.delete(oldIdentity);
-      budget.unclaim(runId, oldIdentity);
-    }
-    if (budget.claim(runId, replacementIdentity) === "accepted") {
-      byIdentity.set(replacementIdentity, replacement);
-    }
-    const current = partsByRun.get(runId) ?? [];
-    const index = current.indexOf(replaced);
-    if (index >= 0) current[index] = replacement;
-    partsByRun.set(runId, current);
-    partsByIdentityByRun.set(runId, byIdentity);
-  }
-
-  return { createExtension, wrapResponder, open, cleanupExpired };
-}
-
-/**
- * Keep a request capability available to the in-process runtime without making
- * it part of ordinary option serialization or error reporting. Shallow MCP
- * server-map merges preserve the spec object by identity.
- */
-function privateLoopbackHttpServerSpec(url: string): { readonly type: "http"; readonly url: string } {
-  const spec = { type: "http" } as { readonly type: "http"; readonly url: string };
-  Object.defineProperty(spec, "url", { value: url, enumerable: false });
-  Object.defineProperty(spec, PRIVATE_CAPABILITY_URL, { value: true, enumerable: false });
-  return spec;
-}
-
-function createPublishServer(
-  publish: (input: PublishInput) => Promise<AgentReplyAttachmentPart | AgentReplyPartFailure>,
-): McpServer {
-  const server = new McpServer({ name: REPLY_ARTIFACT_MCP_SERVER_NAME, version: "1.0.0" });
-  server.registerTool(PUBLISH_REPLY_FILE_TOOL_NAME, {
-    title: "Attach a generated file",
-    description: "Publish one generated workspace file with the assistant reply. Call once per file after writing it. The host copies, hashes, retains, and authorizes the file; the response carries only an opaque id and sanitized metadata. Paths outside the workspace or this run's MCP output directory, anything under the agent's private state (.mono-agent/, the artifacts directory, memory, credentials), symlinks, non-files, and files over 20 MiB are rejected; write files meant for publication to an ordinary workspace directory such as tmp/ or output/. A rejection names its reason so the file can be rewritten to an allowed location. " + REPLY_PRESENTATION_CONTRACT,
-    inputSchema: PUBLISH_INPUT,
-  }, async (input) => {
-    const part = await publish(input);
-    if (part.type === "attachment") {
-      return {
-        content: [{ type: "text" as const, text: `Published ${part.name} (${part.sizeBytes} bytes, ${part.integrityId}), attached beneath the reply.` }],
-        structuredContent: {
-          published: true,
-          attachmentId: part.reference.id,
-          name: part.name,
-          mediaType: part.mediaType,
-          sizeBytes: part.sizeBytes,
-          integrityId: part.integrityId,
-        },
-      };
-    }
-    return {
-      isError: true,
-      content: [{ type: "text" as const, text: part.message }],
-      structuredContent: { published: false, code: part.code },
-    };
-  });
-  return server;
+  return {
+    createExtension, wrapResponder, open, cleanupExpired,
+    promptForRequest: (request) => inlineReplyPrompt(inlineReplyMode(options, request), workspace),
+  };
 }
 
 async function openAuthorizedSource(
@@ -853,11 +606,11 @@ async function openAuthorizedSource(
     && isPathInside(currentRunOutboundRoot, candidate);
   const authorizationRoot = outboundCandidate ? currentRunOutboundRoot : workspace;
   if (!isPathInside(authorizationRoot, candidate)) {
-    throw new CodedError("artifact_publish_failed", "Generated file path is outside the authorized roots.");
+    throw new CodedError("artifact_private", "Generated file path is outside the authorized roots.");
   }
   assertSafePublicationComponents(authorizationRoot, candidate);
   if (isBlockedByPrivateRoot(candidate, privateRoots, outboundCandidate ? authorizationRoot : undefined)) {
-    throw new CodedError("artifact_publish_failed", "Generated file path is private.");
+    throw new CodedError("artifact_private", "Generated file path is private.");
   }
   const canonical = await realpath(candidate);
   const canonicalAuthorizationRoot = await realpath(authorizationRoot).catch(() => authorizationRoot);
@@ -865,7 +618,7 @@ async function openAuthorizedSource(
     privateRoots.map(async (root) => await realpath(root).catch(() => root)),
   );
   if (!isPathInside(canonicalAuthorizationRoot, canonical)) {
-    throw new CodedError("artifact_publish_failed", "Generated file path resolves outside the authorized roots.");
+    throw new CodedError("artifact_private", "Generated file path resolves outside the authorized roots.");
   }
   assertSafePublicationComponents(canonicalAuthorizationRoot, canonical);
   if (isBlockedByPrivateRoot(
@@ -873,7 +626,7 @@ async function openAuthorizedSource(
     canonicalPrivateRoots,
     outboundCandidate ? canonicalAuthorizationRoot : undefined,
   )) {
-    throw new CodedError("artifact_publish_failed", "Generated file path resolves into private state.");
+    throw new CodedError("artifact_private", "Generated file path resolves into private state.");
   }
   await beforeOpen?.();
   // Darwin rejects combining O_NOFOLLOW and O_NOFOLLOW_ANY; the latter is the
@@ -990,7 +743,7 @@ function assertSafePublicationComponents(root: string, candidate: string): void 
   const path = relative(root, candidate);
   for (const component of path.split(/[\\/]/u).filter((value) => value.length > 0)) {
     if (isSensitivePublicationComponent(component)) {
-      throw new CodedError("artifact_publish_failed", "Generated file path contains a private component.");
+      throw new CodedError("artifact_private", "Generated file path contains a private component.");
     }
   }
 }
@@ -1037,6 +790,11 @@ function normalizeMediaType(input: string | undefined, path: string): string {
     ".md": "text/markdown",
     ".pdf": "application/pdf",
     ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".html": "text/html",
+    ".htm": "text/html",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".txt": "text/plain",
@@ -1055,14 +813,6 @@ function attachmentPart(manifest: ReplyArtifactManifest, partId: string): AgentR
     integrityId: manifest.integrityId,
     expiresAt: manifest.expiresAt,
   };
-}
-
-function stableDigest(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
-}
-
-function stablePartId(prefix: string, identity: string): string {
-  return `${prefix}-${stableDigest(identity).slice(0, 24)}`;
 }
 
 async function cleanupStaging(
@@ -1213,6 +963,11 @@ function errnoCode(error: unknown): string | undefined {
   return isRecord(error) && typeof error.code === "string" ? error.code : undefined;
 }
 
+function isMissingSource(error: unknown): boolean {
+  const code = errnoCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 const CALLER_ERRNO_CODES = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM"]);
 
 /** Policy rejections and caller path mistakes are answered, not logged as host faults. */
@@ -1220,22 +975,6 @@ function isExpectedPublishFailure(error: unknown): boolean {
   if (error instanceof CodedError || error instanceof ReplyArtifactStorageFullError) return true;
   const code = errnoCode(error);
   return code !== undefined && CALLER_ERRNO_CODES.has(code);
-}
-
-/**
- * Policy rejections carry static, path-free reasons the model can act on
- * (write the file elsewhere, publish a regular file, retry after a rewrite).
- * Anything else stays generic so filesystem details never reach the reply.
- */
-function publishFailureMessage(error: unknown): string {
-  if (error instanceof ReplyArtifactStorageFullError) {
-    return STORAGE_FULL_FAILURE_MESSAGE;
-  }
-  if (error instanceof CodedError) return error.message;
-  const code = errnoCode(error);
-  if (code === "ENOENT" || code === "ENOTDIR") return "The generated file does not exist at that path.";
-  if (code === "EACCES" || code === "EPERM") return "The generated file is not readable by the agent.";
-  return "The generated file could not be published safely.";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

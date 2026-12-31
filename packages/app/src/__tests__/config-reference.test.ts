@@ -135,6 +135,7 @@ const EXPECTED_CORE_FIELD_TYPES: Record<keyof typeof CORE_CONFIG_FIELD_IDS, Conf
   "sandbox.fallback": "string",
   "sandbox.unsafeAllowHostProcess": "boolean",
   "artifacts.dir": "string",
+  "artifacts.replyFiles.inline": "boolean",
   "artifacts.replyFiles.maxStorageBytes": "integer | unlimited",
   "artifacts.replyFiles.maxFileBytes": "integer",
   "artifacts.retention.maxAgeDays": "integer",

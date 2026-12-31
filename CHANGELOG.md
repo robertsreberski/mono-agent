@@ -14,6 +14,12 @@
   be published as a quiet note. Pictures gathered below an answer use the
   same row, so they are no longer cropped. Search, previews, job cards, Copy
   and PDF export show titles.
+- Let agents place files in console replies with `![Title](tmp/file.ext)` or
+  attach them to Telegram and Slack replies. Remove `PublishReplyFile` and its
+  former spellings from tool lists before upgrading. For the main agent, set
+  `artifacts.replyFiles.inline` to `true` for a former allow entry or `false`
+  for a deny entry. Otherwise it defaults on only when `*` is allowed and not
+  denied. For subagents, just remove the entry.
 - Let Antigravity search, list and read the running agent’s ordinary web chats,
   including archives, through `mono-agent bridge mcp` with the web console
   running. Chat contents go to the model provider Antigravity uses.

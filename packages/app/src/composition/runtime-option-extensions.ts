@@ -118,12 +118,21 @@ export function composeRuntimeOptionExtensions(
             }),
       };
     }
+    const replyHooks = results.flatMap((result) => result.onReply === undefined ? [] : [result.onReply]);
     const decorators = results.flatMap((result) => result.decorateUserMessage === undefined ? [] : [result.decorateUserMessage]);
     return {
       runtimeOptions,
       ...(toolPolicyOverride === undefined ? {} : { toolPolicyOverride }),
       ...(decorators.length === 0 ? {} : {
         decorateUserMessage: (message: string) => decorators.reduce((current, decorate) => decorate(current), message),
+      }),
+      ...(replyHooks.length === 0 ? {} : {
+        onReply: async (text: string) => {
+          // Even if one observer fails, settle the rest before cleanup runs.
+          const settled = await Promise.allSettled(replyHooks.map(async (hook) => hook(text)));
+          const failure = settled.find((result) => result.status === "rejected");
+          if (failure) throw failure.reason;
+        },
       }),
       cleanup: async () => {
         await Promise.all(results.map(async (result) => result.cleanup?.()));

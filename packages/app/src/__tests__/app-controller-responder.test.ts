@@ -25,10 +25,6 @@ import {
   type ResponderControllerPort,
 } from "../host/app-controller-responder.js";
 import { DEFAULT_MCP_APP_AUDIT_STORAGE_MAX_BYTES } from "../mcp-apps/mcp-apps.js";
-import {
-  PUBLISH_REPLY_FILE_TOOL_NAME,
-  REPLY_ARTIFACT_MCP_SERVER_NAME,
-} from "../artifacts/reply-artifacts.js";
 import { createSeenNotifyDestinationCache } from "../delivery/seen-conversations.js";
 import { compactionPreviewCredentialDirectory, startTuiAdapter } from "@mono-agent/channel-operator";
 import * as sharedBrowser from "../request-tools/shared-browser.js";
@@ -146,11 +142,11 @@ describe("reply artifact responder composition", () => {
       },
       memory: { mode: "lite", path: "./host-d/knowledge.txt", writeMode: "disabled" },
       tools: {
-        allowedTools: [PUBLISH_REPLY_FILE_TOOL_NAME],
+        allowedTools: [],
         disallowedTools: [],
         mcpConfigPath: "./host-e/tooling.json",
       },
-      artifacts: { dir: "./data/artifacts" },
+      artifacts: { dir: "./data/artifacts", replyFiles: { inline: true } },
       traceability: { registryDir: "./host-h", globalDiscovery: false },
       continuations: { enabled: false, stateDir: "./host-i" },
       processJobs: { enabled: false, stateDir: "./host-l" },
@@ -185,8 +181,6 @@ describe("reply artifact responder composition", () => {
       processJobsStateDir,
     );
     expect(coreConfig.artifacts.dir).toBe(artifactDir);
-    const publicationResults: Array<{ readonly label: string; readonly result: unknown }> = [];
-    let authorizedPublicationResult: unknown;
     const sandboxEngine = {
       async isAvailable() { return true; },
       async prepareCommand(command: never) { return command; },
@@ -196,32 +190,11 @@ describe("reply artifact responder composition", () => {
     const runtime = {
       async run(_prompt: string, options: RuntimeRunOptions): Promise<RuntimeResult> {
         observedRuntimeOptions = options;
-        const servers = options.mcpServers as Readonly<Record<string, { readonly url: string }>> | undefined;
-        const spec = servers?.[REPLY_ARTIFACT_MCP_SERVER_NAME];
-        if (spec === undefined) throw new Error("Reply artifact MCP server was not composed.");
-        const client = new Client({ name: "private-root-composition-test", version: "1.0.0" });
-        try {
-          await client.connect(new StreamableHTTPClientTransport(new URL(spec.url)) as never);
-          for (const candidate of candidates) {
-            publicationResults.push({
-              label: candidate.label,
-              result: await client.callTool({
-                name: PUBLISH_REPLY_FILE_TOOL_NAME,
-                arguments: { path: candidate.path },
-              }),
-            });
-          }
-          authorizedPublicationResult = await client.callTool({
-            name: PUBLISH_REPLY_FILE_TOOL_NAME,
-            arguments: { path: authorizedFilePath },
-          });
-        } finally {
-          await client.close().catch(() => undefined);
-          // The history store permits only its own inventory. Remove this
-          // harmless probe before the responder appends the completed turn.
-          await rm(historyCandidate, { force: true });
-        }
-        return { text: "composition complete" };
+        // The history store permits only its own inventory. The relocated
+        // private root must be refused even before checking existence.
+        await rm(historyCandidate, { force: true });
+        return { text: [...candidates, { label: "Report", path: authorizedFilePath }]
+          .map(({ label, path }) => `![${label}](<${path}>)`).join("\n") };
       },
       async disposeAllSessions() {},
     };
@@ -299,7 +272,8 @@ describe("reply artifact responder composition", () => {
         ]),
       },
     });
-    expect(publicationResults.map(({ label }) => label)).toEqual(candidates.map(({ label }) => label));
+    expect(JSON.stringify(observedRuntimeOptions?.messages)).toContain("Files arrive as attachments after your message.");
+    expect(observedRuntimeOptions?.mcpServers).not.toHaveProperty("mono-agent-reply-artifacts");
     expect(observedRuntimeOptions?.sandboxEngine).toBe(sandboxEngine);
     expect(observedRuntimeOptions?.sandboxPolicy).toMatchObject({
       mode: "native",
@@ -313,25 +287,10 @@ describe("reply artifact responder composition", () => {
         protectedRoots: expect.arrayContaining([canonicalProcessJobsStateDir]),
       }),
     }));
-    for (const { result } of publicationResults) {
-      expect(result).toMatchObject({
-        isError: true,
-        structuredContent: { published: false, code: "artifact_publish_failed" },
-      });
-    }
-    const failures = response.parts?.filter((part) => part.type === "failure") ?? [];
-    expect(failures).toHaveLength(candidates.length);
-    expect(failures.every((part) => part.code === "artifact_publish_failed")).toBe(true);
-    expect(authorizedPublicationResult).toMatchObject({
-      structuredContent: {
-        published: true,
-        attachmentId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f-]{27,35}$/u),
-      },
-    });
-    const attachmentId = (authorizedPublicationResult as {
-      structuredContent: { attachmentId: string };
-    }).structuredContent.attachmentId;
-    expect(response.parts).toHaveLength(candidates.length + 1);
+    expect(response.text).toBe([...candidates.map(({ label }) => `${label} (couldn't attach: private file)`), "Report"].join("\n"));
+    expect(response.parts).toHaveLength(1);
+    const attachmentId = response.parts![0]!.id;
+    expect(attachmentId).toMatch(/^[0-9a-f]{8}-[0-9a-f-]{27,35}$/u);
     expect(response.parts?.filter((part) => part.type === "attachment")).toEqual([
       expect.objectContaining({
         type: "attachment",
@@ -341,11 +300,7 @@ describe("reply artifact responder composition", () => {
     ]);
     await expect(readFile(join(artifactDir, "reply-files", attachmentId, "content"), "utf8"))
       .resolves.toBe(authorizedFileContents);
-    const serializedOutbound = JSON.stringify({
-      publicationResults,
-      authorizedPublicationResult,
-      parts: response.parts,
-    });
+    const serializedOutbound = JSON.stringify({ text: response.text, parts: response.parts });
     expect(serializedOutbound).not.toContain(privateSentinel);
     expect(serializedOutbound).not.toContain(authorizedFileContents);
     expect(serializedOutbound).not.toContain(authorizedFilePath);

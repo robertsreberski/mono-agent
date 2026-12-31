@@ -429,6 +429,8 @@ export interface ConversationHarnessOptions {
   readonly backgroundProcessJobsAvailable?: (
     input: { readonly request: ConversationHarnessRequest; readonly runId: string },
   ) => boolean;
+  /** Per-turn delivery guidance, selected after request policy is known. */
+  readonly replyGuidanceForRequest?: (request: ConversationHarnessRequest) => string | undefined;
   /** Best-effort enrichment applied only to the assistant history entry. */
   readonly turnHistoryEnricher?: ConversationHarnessTurnHistoryEnricher;
   readonly toolPolicy?: ToolPolicy;
@@ -500,6 +502,8 @@ export interface ConversationHarnessRuntimeOptionsExtension {
    * applies it to its host-synthesized prompt copy as well.
    */
   readonly decorateUserMessage?: (userMessage: string) => string;
+  /** Observe the completed answer before settlement removes request-owned files. */
+  readonly onReply?: (text: string) => void | Promise<void>;
   readonly cleanup?: () => void | Promise<void>;
   /**
    * Cleanup that must wait until the runtime call and all of its tool clients

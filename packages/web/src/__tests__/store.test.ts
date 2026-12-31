@@ -2924,12 +2924,12 @@ describe("WebStore", () => {
   });
 
   it.each([
-    { file: false, before: "The draft is ready.", terminal: "" },
-    { file: false, before: "The draft is ready.", terminal: "An offline copy is available too." },
-    { file: true, before: "The draft is ready.", terminal: "" },
-    { file: true, before: "The draft is ready.", terminal: "An offline copy is available too." },
-    { file: false, before: "", terminal: "The draft is ready." },
-  ])("stores selected presentation prose once, preserving earlier responses (%j)", async ({ file, before, terminal }) => {
+    { restart: false, before: "The draft is ready.", terminal: "" },
+    { restart: false, before: "The draft is ready.", terminal: "An offline copy is available too." },
+    { restart: true, before: "The draft is ready.", terminal: "" },
+    { restart: true, before: "The draft is ready.", terminal: "An offline copy is available too." },
+    { restart: false, before: "", terminal: "The draft is ready." },
+  ])("stores selected presentation prose once, preserving earlier responses (%j)", async ({ restart, before, terminal }) => {
     const base = await temporaryRoot();
     cleanup.push(base);
     const stateDir = join(base, "state");
@@ -2940,7 +2940,7 @@ describe("WebStore", () => {
     const messages = [
       { text: "Checking the draft.", tool: "Read" },
       { text: before, tool: "mcp__reply__SuggestReplies" },
-      ...(file ? [{ text: "File attached.", tool: "PublishReplyFile" }] : []),
+      ...(restart ? [{ text: "Restart proposed.", tool: "ProposeRestart" }] : []),
       { text: terminal },
     ];
     const nativeMessages = messages.map(({ text, tool }) => ({
@@ -2958,7 +2958,7 @@ describe("WebStore", () => {
     ]);
     store.applyStreamFrames(turn.turnId, frames);
     const answer = finalReplyText(nativeMessages, messages.map(({ text }) => text));
-    expect(answer).toBe([before, ...(file ? ["File attached."] : []), terminal].filter(Boolean).join("\n\n"));
+    expect(answer).toBe([before, ...(restart ? ["Restart proposed."] : []), terminal].filter(Boolean).join("\n\n"));
     const detail = store.completeTurn(turn.turnId, answer);
     const expected = [
       { type: "text", text: "Checking the draft." },
@@ -2967,7 +2967,7 @@ describe("WebStore", () => {
     // Ordinary tool prose stays visible in its streamed slot; the selected
     // answer moves into canonical storage exactly once, even with no ending.
     expect(detail.messages.at(-1)?.parts.filter((part) => part.type === "text")).toEqual(expected);
-    expect(detail.messages.at(-1)?.parts.filter((part) => part.type === "tool-call")).toHaveLength(file ? 3 : 2);
+    expect(detail.messages.at(-1)?.parts.filter((part) => part.type === "tool-call")).toHaveLength(restart ? 3 : 2);
     store.close();
     const reopened = await WebStore.open({ stateDir });
     expect(reopened.getThreadDetail(thread.id)?.messages.at(-1)?.parts.filter((part) => part.type === "text"))

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { AgentResponseCancelledError } from "@mono-agent/contracts";
 
 import type { ConversationHarnessRequest, ConversationHarnessResponse } from "../harness/contracts.js";
@@ -54,6 +56,7 @@ function agentShutdownCancelReason(): Error & { readonly cancelInitiator: "coord
 }
 
 interface QueuedTurn {
+  readonly run: LiveSessionManagerOptions["run"];
   readonly request: ConversationHarnessRequest;
   readonly resolve: (response: ConversationHarnessResponse) => void;
   readonly reject: (error: unknown) => void;
@@ -116,7 +119,7 @@ export function createLiveSessionManager(options: LiveSessionManagerOptions): Li
         queue.activeTurn = turn;
         queue.activeCommitted = false;
         try {
-          const result = await options.run(
+          const result = await turn.run(
             { ...turn.request, abortSignal: controller.signal },
             {
               markCommitted(): void {
@@ -193,7 +196,9 @@ export function createLiveSessionManager(options: LiveSessionManagerOptions): Li
         );
       }
       const promise = new Promise<ConversationHarnessResponse>((resolve, reject) => {
-        const turn: QueuedTurn = { request, resolve, reject, detachAbort: () => {} };
+        // The first submitter drains the whole queue. Later turns must keep
+        // their own request context (including ownership of reply parts).
+        const turn: QueuedTurn = { run: AsyncLocalStorage.bind(options.run), request, resolve, reject, detachAbort: () => {} };
         // While this turn is still queued (not yet active), an abort on its own
         // signal unlinks it and rejects immediately so a disconnected follow-up
         // is not retained behind a long-running active turn.

@@ -1500,12 +1500,11 @@ other executables.
 
 ### Web-console quick replies
 
-Presentation tools (`SuggestReplies`, `PublishReplyFile`, `ProposeRestart`) attach
+Presentation tools (`SuggestReplies`, `ProposeRestart`) attach
 parts beneath the answer. Their descriptions share one fixed contract
 (`REPLY_PRESENTATION_CONTRACT` in `src/mcp/reply-presentation.ts`): the user sees
 only normal assistant text, never reasoning. Write the complete answer as
-normal text, then call the tools last, putting all parts and files for the reply
-in one final batch. On Pi, a successful app-owned presentation-only batch ends
+normal text, then make the presentation calls in one final batch. On Pi, a successful app-owned presentation-only batch ends
 the model loop without a request after the receipts. If the reply has no text,
 Pi asks for it once with tools disabled and keeps the attached parts. Successful
 results are factual receipts with no composing instructions.
@@ -1703,11 +1702,15 @@ await app.stop();
 
 ### Reply files and MCP Apps
 
-The configured responder adds a request-scoped `PublishReplyFile` MCP tool when
-the tool policy and runtime route can carry it. The tool copies one generated
-ordinary-workspace file or one file from the exact current run's outbound root
-into owner-private artifact storage, hashes it, and returns only an opaque
-reference. The app composition explicitly treats its configured artifact root,
+The configured responder publishes local Markdown images such as
+`![Report](tmp/report.csv)` in finished web console, Telegram and Slack
+answers. Set `artifacts.replyFiles.inline` to `true` or `false`. If omitted,
+publishing requires `*` in the allow list but not in the deny list. Request-scoped tool overrides and continuations
+with tools disabled skip publication. The host copies workspace files or files
+from the exact current run's outbound root into owner-private storage before
+cleanup. The agent's history keeps the original text. The console receives
+message-bound references; chat apps receive titles and native uploads.
+The app composition explicitly treats its configured artifact root,
 the artifact-dir-derived durable conversation-history/session store,
 continuation state, memory, trace registry, provider sessions/auth, config,
 identity, skill, and MCP roots as private. Only the exact current run's outbound
@@ -1715,25 +1718,21 @@ directory is admitted as a narrow artifact-root exception. Hidden path
 components, mono-agent/MCP/auth/credential/secret/token
 files, npmrc, private keys, certificates, key stores, state databases, and
 Unicode-disguised variants are rejected at every depth, including under the
-run-output exception. Publication rejects traversal, symlinks, multiply linked
-inodes, directory swaps, and source changes detected through the pinned file
-descriptor. Display names are NFC-normalized, stripped of Unicode bidi
+run-output exception. Publication rejects paths and links that escape the
+authorized roots, multiply linked inodes, directory swaps, and source changes
+detected through the pinned file descriptor. Display names are NFC-normalized, stripped of Unicode bidi
 controls, and bounded at UTF-8/code-point boundaries; errors expose neither
 source paths nor bytes.
 
-Files are limited to 20 MiB, and files plus MCP Apps share one 20-part run
-budget. Their durable payloads and MCP audit files stay within a fixed 256 MiB
-aggregate file-byte ceiling: configured composition reserves 1 MiB for
-independently admitted audit files, leaving 255 MiB to the model-fillable shared
-budget.
-Admission is serialized, re-inventories both payload namespaces after restart,
-and fails only the new part explicitly when full; it does not evict active
-staging, current-run, or authorized in-flight content. Retried identities are
-deduplicated. A manifest
-that cannot accept its delivery-conversation binding becomes one bounded failed
-part while answer text and other valid parts survive. Terminal failure,
-cancellation, or missing run metadata removes uncommitted state. An authenticated
-authoritative request-tool override can exclude this publisher.
+Files are limited to 20 MiB by default. Files, choices, restart proposals and
+MCP Apps share one 20-part run budget. `artifacts.replyFiles.maxStorageBytes`
+defaults to 2 GiB; configured composition reserves 1 MiB for independent audit
+records when MCP Apps are enabled. Admission is serialized, re-inventories
+both payload namespaces after restart, and does not evict active staging,
+current-run or authorized in-flight content. Repeated files are deduplicated.
+A failed publication or delivery binding leaves an in-place note and a
+one-turn prompt reminder. Terminal failure, cancellation or missing run
+metadata removes uncommitted state.
 
 Audit storage performs one root inventory for a process/root lifecycle, then
 maintains exact owner byte counts under a global append gate. Reclamation uses

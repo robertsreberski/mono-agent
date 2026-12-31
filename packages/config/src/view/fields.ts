@@ -114,6 +114,7 @@ export const CORE_CONFIG_FIELD_IDS = {
   "sandbox.fallback": true,
   "sandbox.unsafeAllowHostProcess": true,
   "artifacts.dir": true,
+  "artifacts.replyFiles.inline": true,
   "artifacts.replyFiles.maxStorageBytes": true,
   "artifacts.replyFiles.maxFileBytes": true,
   "artifacts.retention.maxAgeDays": true,

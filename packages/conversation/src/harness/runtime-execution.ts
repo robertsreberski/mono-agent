@@ -24,6 +24,7 @@ import { failClosedToolPolicy, toolPolicyToRuntimeOptions } from "../tool-policy
 import type { AttachmentRequestContext } from "./attachments.js";
 import type { UncommittedTurnCollector } from "./turn-continuity.js";
 import { ConversationHarnessError } from "./error.js";
+import { normalizeAssistantText } from "./run-results.js";
 import { injectMcpContinuationContext, injectMcpRequestContext } from "./mcp-context.js";
 import {
   isRuntimeModelReference,
@@ -473,7 +474,12 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
       // long-term memory. A continuation turn has a host-synthesized prompt and no
       // live speaker, so it is skipped -- the same guard memory uses.
       const capabilityContext = formatHostCapabilities(merged as Partial<RuntimeRunOptions>);
-      const currentTurnContext = `${context.turnContext}\n\n${capabilityContext}`;
+      // Context preparation precedes the request extension. Only now do we
+      // know whether its tool boundary excludes inline reply publication.
+      const replyGuidance = requestExtension?.toolPolicyOverride === undefined
+        ? options.replyGuidanceForRequest?.(request) : undefined;
+      const currentTurnContext = `${context.turnContext}\n\n${capabilityContext}`
+        + (replyGuidance === undefined ? "" : `\n\n${replyGuidance}`);
       const speakerMessage = request.continuation === undefined
         ? composeUserMessageWithSpeakerContext(
             request.userMessage,
@@ -806,6 +812,16 @@ async function executeHarnessRuntime(preparation: PreparationControl | undefined
             error: null, failureKind: null,
             ...(result.turnDisposition === "silent" ? { silent: "finish_silently" as const } : {}),
             consumedInputIds: liveInputMailbox?.applied().map((input) => input.id) ?? [] });
+        }
+        const answer = normalizeAssistantText(result.text);
+        if (requestExtension?.onReply && requestExtension.toolPolicyOverride === undefined && answer !== undefined
+          && !result.cancelled && !result.error && !result.failureKind && !request.abortSignal.aborted) {
+          try {
+            await requestExtension.onReply(answer);
+          } catch {
+            emitRuntimeEvent({ type: "runtime_warning", warning_kind: "reply_hook_failed",
+              error_code: "reply_hook_failed", message: "Reply processing failed; keeping the original answer." });
+          }
         }
         // Prepared context is not evidence of dispatch. Only a successful
         // invocation with a retained provider session can establish receipts.
