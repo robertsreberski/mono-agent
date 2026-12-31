@@ -199,6 +199,8 @@ export const VISUAL_FRAME_JS = `(() => {
     send({ type: "size", height });
     // A growth the frame will follow waits without a scrollbar; anything past the cap scrolls.
     if (!(height > viewport && height <= 4000)) scrollWhenNeeded();
+    // A frame held back by its own CSS (max-height) never follows, so scroll there too.
+    else setTimeout(scrollWhenNeeded, 300);
   };
   addEventListener("resize", check);
   const wholeDocument = (text) => {
@@ -223,13 +225,13 @@ export const VISUAL_FRAME_JS = `(() => {
     const page = frame.getAttribute("srcdoc");
     if (page === null || assigned.get(frame) === page) return;
     frame.setAttribute("data-mono-visual", "");
+    // A new page starts from the starting height, like a top-level load.
+    frame.style.removeProperty("height");
     // Already ours, as in a copy of an adopted frame: never wrapped twice.
     if (OWN.test(page)) {
       assigned.set(frame, page);
       return;
     }
-    // A new page starts from the starting height, like a top-level load.
-    frame.style.removeProperty("height");
     const full = preamble(page) + page;
     assigned.set(frame, full);
     frame.srcdoc = full;

@@ -251,7 +251,7 @@ export const checkVisualServer: BrowserCommand<[bootstrap: object, detail: objec
     const violations: string[] = [];
     await tab.exposeFunction("recordViolation", (entry: string) => violations.push(entry));
     await tab.addInitScript(`
-      localStorage.setItem("mono-agent.web.selected-agent", "alpha");
+      if (window === window.top) localStorage.setItem("mono-agent.web.selected-agent", "alpha");
       document.addEventListener("securitypolicyviolation", event => {
         void window.recordViolation(event.effectiveDirective + " " + event.blockedURI);
       });

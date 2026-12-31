@@ -975,6 +975,33 @@ describe("closing review", () => {
     expect(outer!.children[0]!.hosts).toBe(1);
   });
 
+  it("starts a page copied from another frame from the starting height, and scrolls one its own CSS holds back", async () => {
+    const follows = "<!doctype html><style>body{margin:0;min-height:100vh}</style><p>Follows</p>";
+    const held = "<details id=\"more\" open><summary>More</summary><div id=\"box\" style=\"height:260px\">Data</div><p id=\"end\">End</p></details>"
+      + "<script>setTimeout(() => { document.getElementById(\"box\").style.height = \"600px\"; }, 2500);</script>";
+    const html = [
+      "<iframe id=\"a\"></iframe><iframe id=\"b\"></iframe><iframe id=\"c\" style=\"max-height:200px\"></iframe>",
+      "<script>",
+      "const at = (id) => document.getElementById(id);",
+      `at("a").srcdoc = ${JSON.stringify(follows)}; at("b").srcdoc = "<div style='height:3000px'>Tall</div>";`,
+      `at("c").srcdoc = ${JSON.stringify(held).replaceAll("</", "<\\/")};`,
+      "setTimeout(() => { at(\"b\").srcdoc = at(\"a\").srcdoc; }, 1500);",
+      "</script>",
+    ].join("\n");
+    const part = visualPart(idFor(0), html);
+    await commands.routeReplyVisuals({ pages: { [part.id]: html } });
+    show(reply(`![Copied](reply-part:${part.id})`, [part]));
+    await waitForReady(1);
+    await new Promise((settle) => setTimeout(settle, 4_000));
+    const [outer] = await commands.replyVisualTrees();
+    expect(outer!.children.map((child) => child.hosts)).toEqual([1, 1, 1]);
+    expect(outer!.children[1]!.text).toBe("Follows");
+    expect(outer!.children[1]!.height).toBeLessThan(200);
+    expect(outer!.children[2]!.height).toBe(200);
+    const [ends] = await commands.reachEndOfReplyVisuals();
+    expect(ends!.nested[2]).toMatchObject({ scrollable: true, endReachable: true });
+  }, 30_000);
+
   it("lets content that later reaches past the frame scroll, without growing the frame or a scrollbar on a page that fits", async () => {
     const moving = "<p>Menu</p><div id=\"end\" style=\"position:absolute;left:8px;top:20px\">Tooltip</div>"
       + "<script>setTimeout(() => { document.getElementById(\"end\").style.top = \"900px\"; }, 5000);</script>";
