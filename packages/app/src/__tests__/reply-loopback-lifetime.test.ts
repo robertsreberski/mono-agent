@@ -10,7 +10,9 @@ it("publishes before run-output cleanup without a loopback and keeps references 
   const root = await mkdtemp(join(tmpdir(), "reply-lifetime-"));
   const artifactDir = join(root, "artifacts");
   const identityPath = join(root, "IDENTITY.md");
-  const output = join(artifactDir, "outbound", "turn-1", "export.csv");
+  const runOutput = join(artifactDir, "outbound", "turn-1");
+  const output = join(runOutput, "export.html");
+  const sibling = join(runOutput, "plot.svg");
   const authored = `Ready ![Data](<${output}>) ![Missing](tmp/gone.png)`;
   const historyStore = createInMemoryHistoryStore();
   const files = createReplyArtifactService({ channelId: "tui", artifactDir, workspace: root });
@@ -30,7 +32,8 @@ it("publishes before run-output cleanup without a loopback and keeps references 
         expect(Object.keys(options.mcpServers ?? {})).toEqual(["target"]);
         prompts.push(JSON.stringify(options.messages?.at(-1)));
         if (prompts.length > 1) return { text: "Okay" };
-        await writeFile(output, "one,two");
+        await writeFile(output, '<img alt="Trend" src="plot.svg">');
+        await writeFile(sibling, "<svg/>");
         return { text: authored };
       },
     },
@@ -43,13 +46,21 @@ it("publishes before run-output cleanup without a loopback and keeps references 
     await writeFile(identityPath, "You are a fictional agent.");
     const response = await respond("web:thread");
     expect(observe).toHaveBeenCalledWith(authored);
-    expect(response.parts).toMatchObject([{ type: "attachment", name: "export.csv" }]);
-    expect(response.text).toBe(`Ready ![Data](reply-part:${response.parts![0]!.id}) ![Missing](reply-part:failed-not_found)`);
+    expect(response.parts).toMatchObject([{ type: "attachment", name: "export.html", mediaType: "text/html" }]);
+    const part = response.parts?.[0];
+    if (part?.type !== "attachment") throw new Error("Expected a published page");
+    expect(response.text).toBe(`Ready ![Data](reply-part:${part.id}) ![Missing](reply-part:failed-not_found)`);
     await expect(access(output)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(sibling)).rejects.toMatchObject({ code: "ENOENT" });
+    const { body } = await files.open({ conversationId: "web:thread", reference: part.reference });
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of body) chunks.push(chunk);
+    expect(Buffer.concat(chunks).toString()).toBe('<img alt="Trend" src="data:image/svg+xml;base64,PHN2Zy8+">');
     expect((await historyStore.load("web:thread")).at(-1)?.content).toBe(authored);
     expect(prompts[0]).toContain(`Save files under ${root}`);
     expect(prompts[0]).toContain("```mermaid");
-    expect(prompts[0]).not.toContain(".html");
+    expect(prompts[0]).toContain("`.html` file runs as a live sandboxed page");
+    expect(prompts[0]).toContain("`mono-agent-visuals`");
     await respond("web:elsewhere");
     await respond("web:thread");
     await respond("web:thread");

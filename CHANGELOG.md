@@ -8,6 +8,9 @@
   Pages get the console's colours and an optional kit, have no network, and
   are served only by new `/visual` routes; `/content` stays a download. See
   the accepted risks in the web console guide.
+- Embed local scripts, styles, media and nested pages when agents publish an
+  HTML reply file. Give agents an on-demand `mono-agent-visuals` guide with
+  copyable chart examples for the web console.
 - Draw fenced `mermaid` blocks in finished web console messages as diagrams
   in the console's colours, with Copy source, Show source and Download SVG.
   Invalid source stays as code with a one-line note. Mermaid loads on first

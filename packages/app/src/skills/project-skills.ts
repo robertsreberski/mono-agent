@@ -21,14 +21,16 @@ import { isDeepStrictEqual } from "node:util";
 import type { GeneratedFile } from "../setup/types.js";
 import { readVerifiedFile, secureFileReplace } from "../durable-state/secure-file-replace.js";
 
-export const PROJECT_SKILL_VERSION = "2.2.0";
-// A bundle addition must not rewrite an unchanged, selected memory skill.
+export const PROJECT_SKILL_VERSION = "2.3.0";
+// A bundle addition must not rewrite unchanged skills.
 const MEMORY_SKILL_VERSION = "2.0.0";
+const BROWSER_SKILL_VERSION = "2.2.0";
 export const PROJECT_SKILL_MANIFEST_PATH = "skills/.mono-agent-managed.json";
 
 const PROJECT_SKILL_NAMES = [
   "mono-agent-memory",
   "mono-agent-browser",
+  "mono-agent-visuals",
 ] as const;
 const RETIRED_PROJECT_SKILL_NAMES = ["mono-agent-configure"] as const;
 
@@ -64,7 +66,7 @@ To change memory, edit mono-agent.config.json directly, run mono-agent validate,
 const BROWSER_SKILL = `---
 name: mono-agent-browser
 description: Work with tabs in the user's Chrome or an explicitly isolated browser.
-version: ${PROJECT_SKILL_VERSION}
+version: ${BROWSER_SKILL_VERSION}
 ---
 
 # Working with a browser
@@ -79,9 +81,71 @@ If Browser is absent, explain its availability. Never simulate browsing or work 
 - Stop while the user is driving. Never request, enter or capture passwords or one-time codes. For sign-in or human verification, use BrowserHandoff if offered; otherwise stop and ask the user to take over. After Done recheck the page before continuing. On cancellation, timeout, denied access or disconnection stop and explain what may already have happened.
 `;
 
+const VISUALS_SKILL = `---
+name: mono-agent-visuals
+description: Make clear charts, diagrams, and interactive HTML visuals for web console replies.
+version: ${PROJECT_SKILL_VERSION}
+---
+
+# Visuals in web replies
+
+1. **Pick the smallest form.** Use a sentence for one result, a table for exact comparisons, Mermaid for flows, an image or SVG for something already drawn, and HTML for custom layout or interaction. Put \`![Search latency](tmp/latency.html)\` on its own line for a full-width visual. Put links in your reply text.
+2. **Publish one page.** Save it under the workspace. Nothing loads from the network. The host resolves paths relative to their page: \`img\`, \`source\`, \`audio\`, and \`video\` sources and video posters become data URLs; scripts and stylesheet links are inlined; a local HTML iframe becomes a nested page. CSS \`url()\` and \`@import\`, JS imports and fetches, and \`srcset\` aren't followed. Inline those dependencies yourself.
+3. **Start with a fragment.** Save either example as an \`.html\` file to use the kit. A full document gets console colours and base defaults, not the kit. Write your own CSS there; in a fragment it overrides the kit.
+4. **Use kit classes.** \`.grid\`, \`.stat\` and \`.card\` lay out stats; \`.tag.accent\` marks a recommendation. Use \`.bars\` with \`--max\` and \`--v\`, or \`.chart\` with \`.x\`, \`.y\`, \`.pin\` and optional \`.legend\`. Bars and charts stop at 640px; set \`--h\` to override chart height. Try \`.timeline\` for events and \`.scroll-x\` for wide tables. Tones are \`.good\`, \`.warn\`, \`.bad\` and \`.s1\`–\`.s6\`. Tokens include \`--text\`, \`--text-soft\`, \`--text-muted\`, \`--surface\`, \`--surface-subtle\`, \`--line\`, \`--accent\`, \`--success\`, \`--warning\`, \`--danger\`, \`--viz-1\`–\`--viz-6\`, \`--font-sans\` and \`--font-mono\`.
+
+**Headline fragment:**
+
+\`\`\`html
+<div class="grid" style="--min:96px">
+  <div class="stat"><small>p95 on /search</small><b>462 ms</b><span class="bad">▲ 103% vs 0.43</span></div>
+  <div class="stat"><small>Error rate</small><b>0.4%</b><span>no change</span></div>
+  <div class="stat"><small>Queries per day</small><b>1.8 M</b><span>▲ 6%</span></div>
+</div>
+<h4>p95 by endpoint in 0.44</h4>
+<ul class="bars" style="--max:500" aria-label="p95 latency by endpoint in release 0.44, in milliseconds">
+  <li style="--v:462"><span>/search</span><b>462 ms</b></li>
+  <li class="dim" style="--v:131"><span>/suggest</span><b>131 ms</b></li>
+  <li class="dim" style="--v:118"><span>/browse</span><b>118 ms</b></li>
+  <li class="dim" style="--v:96"><span>/item</span><b>96 ms</b></li>
+</ul>
+\`\`\`
+
+**Trend fragment (for a separate page):**
+
+\`\`\`html
+<figure class="chart" style="--h:170px">
+  <figcaption>p95, ms</figcaption>
+  <ol class="y"><li>600</li><li>300</li><li>0</li></ol>
+  <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"
+       aria-label="Latency stays near 215 ms from 0.38 to 0.43, then jumps to 462 ms in 0.44, above the 300 ms budget">
+    <line class="dash dim" x1="0" y1="50" x2="100" y2="50"/>
+    <polyline id="line"/><path id="dots" class="dots"/>
+  </svg>
+  <span class="pin start dim" style="--x:0;--y:50">Budget 300 ms</span>
+  <span class="pin end" style="--x:100;--y:23">462 ms</span>
+  <ol class="x"><li>0.38</li><li>0.39</li><li>0.40</li><li>0.41</li><li>0.42</li><li>0.43</li><li>0.44</li></ol>
+</figure>
+<script>
+  const ms = [204, 209, 215, 212, 220, 228, 462], max = 600;
+  const pts = ms.map((v, i) => [i / (ms.length - 1) * 100, 100 - v / max * 100]);
+  document.getElementById("line").setAttribute("points", pts.map(p => p.join(",")).join(" "));
+  document.getElementById("dots").setAttribute("d", pts.map(p => \`M\${p.join(",")}h0\`).join(" "));
+</script>
+\`\`\`
+
+5. **Design for 320 to 816px.** Three stats need \`--min: 96px\`. Use at most eight x labels, label series directly, and aim for 44px tap targets.
+6. **Make light and dark work.** Use the console variables for text and fills. Leave the page background transparent.
+7. **Make the first state the answer.** Let taps reveal detail, not the main result.
+8. **Name what you draw.** Give SVG charts \`role="img"\` and an \`aria-label\` with the result and units. Pair colour with text or patterns.
+9. **Give Mermaid an \`accTitle\`.** Use a subgraph to highlight a node; node styles aren't supported. In top-level HTML, use \`<pre class="mermaid">…</pre>\`.
+10. **Say the takeaway in your reply.** “Search latency doubled after the release” stands alone. Don't repeat every number.
+`;
+
 const BUNDLED_PROJECT_SKILLS: readonly BundledProjectSkill[] = [
   { name: "mono-agent-memory", contents: MEMORY_SKILL },
   { name: "mono-agent-browser", contents: BROWSER_SKILL },
+  { name: "mono-agent-visuals", contents: VISUALS_SKILL },
 ];
 
 export function isRetiredProjectSkillName(name: string): boolean {
@@ -190,6 +254,12 @@ export function managedProjectSkillFiles(): readonly GeneratedFile[] {
   ];
 }
 
+function isCurrentSkillVersion(name: ProjectSkillName, version: string | undefined): boolean {
+  return version === PROJECT_SKILL_VERSION
+    || (version === BROWSER_SKILL_VERSION && name !== "mono-agent-visuals")
+    || (version === MEMORY_SKILL_VERSION && name === "mono-agent-memory");
+}
+
 export async function checkManagedProjectSkills(cwd: string): Promise<CheckProjectSkillsResult> {
   const root = await canonicalManagedRoot(cwd);
   const manifestPath = join(root, PROJECT_SKILL_MANIFEST_PATH);
@@ -222,8 +292,7 @@ export async function checkManagedProjectSkills(cwd: string): Promise<CheckProje
       statuses.push({ name: skill.name, path, status: "collision", installedSha256, expectedSha256 });
     } else if (installedSha256 !== recorded) {
       statuses.push({ name: skill.name, path, status: "modified", installedSha256, expectedSha256 });
-    } else if (installedSha256 !== expectedSha256 || (manifest?.version !== PROJECT_SKILL_VERSION
-      && !(skill.name === "mono-agent-memory" && manifest?.version === MEMORY_SKILL_VERSION))) {
+    } else if (installedSha256 !== expectedSha256 || !isCurrentSkillVersion(skill.name, manifest?.version)) {
       statuses.push({ name: skill.name, path, status: "stale", installedSha256, expectedSha256 });
     } else {
       statuses.push({ name: skill.name, path, status: "ready", installedSha256, expectedSha256 });

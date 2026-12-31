@@ -43,6 +43,7 @@ import {
 } from "./inline-reply.js";
 import type { RuntimeOptionsExtension } from "../composition/runtime-option-extensions.js";
 import { agentArtifactDerivedRoots } from "./agent-artifact-paths.js";
+import { embedLocalFiles } from "./embed-local-files.js";
 import {
   createReplyPartBudget,
   mergeReplyParts,
@@ -270,28 +271,50 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
   }, input: PublishInput): Promise<AgentReplyAttachmentPart | ReplyReferenceFailureCode> => {
     let claimedIdentity: string | undefined;
     try {
-      let path = input.path;
-      const openSource = () => openAuthorizedSource(
-        path,
-        workspace,
-        runOutboundRoot(outboundRoot, binding.runId),
-        privateRoots,
-        options.beforeSourceOpen,
-      );
-      // A literal percent is valid in a filename. Only retry a missing source,
-      // and authorize the decoded path from scratch before copying any bytes.
-      const source = await openSource().catch((error: unknown) => {
-        if (!path.includes("%") || !isMissingSource(error)) throw error;
-        try { path = decodeURIComponent(path); } catch { throw error; }
-        return openSource();
-      });
+      const runRoot = runOutboundRoot(outboundRoot, binding.runId);
+      async function openSource(inputPath: string, rejectSymlinks = false) {
+        let path = inputPath;
+        const openPath = () => openAuthorizedSource(
+          path, workspace, runRoot, privateRoots, options.beforeSourceOpen, rejectSymlinks,
+        );
+        // A literal percent is valid in a filename. Only retry a missing source,
+        // and authorize the decoded path from scratch before copying any bytes.
+        const source = await openPath().catch((error: unknown) => {
+          if (!path.includes("%") || !isMissingSource(error)) throw error;
+          try { path = decodeURIComponent(path); } catch { throw error; }
+          return openPath();
+        });
+        return { source, path };
+      }
+      const { source, path } = await openSource(input.path);
       try {
         const sourceStat = await source.stat();
         if (!sourceStat.isFile()) throw new CodedError("artifact_publish_failed", "Only regular files can be published.");
-        if (sourceStat.size > maxFileBytes) {
+        const mediaType = normalizeMediaType(input.mediaType, path);
+        const htmlBytes = mediaType === "text/html" ? await embedLocalFiles({
+          path: resolve(workspace, path), mediaType, ...await readSourceBytes(source, sourceStat),
+        }, async (absolutePath) => {
+          try {
+            const dependency = await openSource(absolutePath, true);
+            try {
+              return {
+                path: dependency.path,
+                mediaType: normalizeMediaType(undefined, dependency.path),
+                ...await readSourceBytes(dependency.source, await dependency.source.stat()),
+              };
+            } finally {
+              await dependency.source.close();
+            }
+          } catch {
+            // An unavailable dependency leaves its original reference intact.
+            return undefined;
+          }
+        }, maxFileBytes) : undefined;
+        const sizeBytes = htmlBytes?.byteLength ?? sourceStat.size;
+        if (sizeBytes > maxFileBytes) {
           throw new CodedError("artifact_too_large", `Generated files may not exceed ${maxFileBytes} bytes.`);
         }
-        const storageReservation = await storage.reserve(sourceStat.size + MAX_MANIFEST_BYTES);
+        const storageReservation = await storage.reserve(sizeBytes + MAX_MANIFEST_BYTES);
         if (storageReservation === undefined) throw new ReplyArtifactStorageFullError();
         const id = randomUUID();
         const directory = join(root, id);
@@ -306,29 +329,29 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
           const hash = createHash("sha256");
           let copied = 0;
           try {
-            const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, maxFileBytes));
-            for (;;) {
-              const { bytesRead } = await source.read(buffer, 0, buffer.byteLength, copied);
-              if (bytesRead === 0) break;
-              copied += bytesRead;
-              if (copied > maxFileBytes) {
-                throw new CodedError("artifact_too_large", `Generated files may not exceed ${maxFileBytes} bytes.`);
+            if (htmlBytes !== undefined) {
+              await target.writeFile(htmlBytes);
+              hash.update(htmlBytes);
+              copied = htmlBytes.byteLength;
+            } else {
+              const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, maxFileBytes));
+              for (;;) {
+                const { bytesRead } = await source.read(buffer, 0, buffer.byteLength, copied);
+                if (bytesRead === 0) break;
+                copied += bytesRead;
+                if (copied > maxFileBytes) {
+                  throw new CodedError("artifact_too_large", `Generated files may not exceed ${maxFileBytes} bytes.`);
+                }
+                const chunk = buffer.subarray(0, bytesRead);
+                hash.update(chunk);
+                await target.write(chunk);
               }
-              const chunk = buffer.subarray(0, bytesRead);
-              hash.update(chunk);
-              await target.write(chunk);
             }
             await target.sync();
           } finally {
             await target.close();
           }
-          if (copied !== sourceStat.size) {
-            throw new CodedError("artifact_publish_failed", "The generated file changed while it was being published.");
-          }
-          const finalSourceStat = await source.verify();
-          if (!sameSourceSnapshot(sourceStat, finalSourceStat)) {
-            throw new CodedError("artifact_publish_failed", "The generated file changed while it was being published.");
-          }
+          if (htmlBytes === undefined) await verifySourceSnapshot(source, sourceStat, copied);
           const createdAt = now();
           const manifest: ReplyArtifactManifest = {
             schema: 1,
@@ -336,7 +359,7 @@ export function createReplyArtifactService(options: ReplyArtifactServiceOptions)
             runId: binding.runId,
             conversationId: binding.conversationId,
             name: sanitizeDisplayName(input.name ?? basename(path), id),
-            mediaType: normalizeMediaType(input.mediaType, path),
+            mediaType,
             sizeBytes: copied,
             integrityId: `sha256:${hash.digest("hex")}`,
             createdAt: createdAt.toISOString(),
@@ -599,6 +622,7 @@ async function openAuthorizedSource(
   currentRunOutboundRoot: string | undefined,
   privateRoots: readonly string[],
   beforeOpen?: () => void | Promise<void>,
+  rejectSymlinks = false,
 ): Promise<AuthorizedSource> {
   if (pathInput.includes("\0")) throw new CodedError("artifact_publish_failed", "Invalid generated file path.");
   const candidate = resolve(isAbsolute(pathInput) ? pathInput : join(workspace, pathInput));
@@ -619,6 +643,17 @@ async function openAuthorizedSource(
   );
   if (!isPathInside(canonicalAuthorizationRoot, canonical)) {
     throw new CodedError("artifact_private", "Generated file path resolves outside the authorized roots.");
+  }
+  // Check authored components, not spelling differences between realpath and
+  // the input on case-insensitive filesystems. Direct replies keep their policy.
+  if (rejectSymlinks) {
+    let component = authorizationRoot;
+    for (const name of relative(authorizationRoot, candidate).split(sep)) {
+      component = join(component, name);
+      if ((await lstat(component)).isSymbolicLink()) {
+        throw new CodedError("artifact_private", "HTML dependencies cannot be symlinks.");
+      }
+    }
   }
   assertSafePublicationComponents(canonicalAuthorizationRoot, canonical);
   if (isBlockedByPrivateRoot(
@@ -686,6 +721,24 @@ interface AuthorizedSource {
   ): Promise<{ readonly bytesRead: number }>;
   verify(): Promise<Stats>;
   close(): Promise<void>;
+}
+
+async function readSourceBytes(source: AuthorizedSource, snapshot: Stats) {
+  const bytes = Buffer.allocUnsafe(snapshot.size);
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const { bytesRead } = await source.read(bytes, offset, Math.min(READ_CHUNK_BYTES, bytes.byteLength - offset), offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  await verifySourceSnapshot(source, snapshot, offset);
+  return { bytes, identity: `${snapshot.dev}:${snapshot.ino}` };
+}
+
+async function verifySourceSnapshot(source: AuthorizedSource, snapshot: Stats, copied: number): Promise<void> {
+  if (copied !== snapshot.size || !sameSourceSnapshot(snapshot, await source.verify())) {
+    throw new CodedError("artifact_publish_failed", "The generated file changed while it was being published.");
+  }
 }
 
 function sourceFromFd(fd: number): Omit<AuthorizedSource, "verify"> {

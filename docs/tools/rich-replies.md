@@ -21,8 +21,9 @@ The test finished in six minutes.
 Raw measurements: ![Samples](tmp/samples.csv)
 ```
 
-In the web console, images and SVG appear in place; other files become download
-cards. Telegram and Slack show the titles and upload the files as attachments.
+In the web console, images and SVG appear in place, HTML opens as a live visual,
+and other files become download cards. Telegram and Slack show the titles and
+upload the files as attachments.
 An empty title uses the file name. These rules also apply when a background
 job wakes the conversation. Native scheduled and webhook notifications carry
 text only, so files and visuals are not delivered with them. Other destinations,
@@ -76,6 +77,30 @@ The agent's own history keeps what it wrote. For delivery to the web console,
 the host replaces local destinations with `reply-part:` references. A reference
 can resolve only to an attachment on that message; typing an id doesn't grant
 access to another file.
+
+## Local files inside a page
+
+To share an HTML visual, save a fragment or full page under the workspace and
+reference it in the answer, for example `![Latency by release](tmp/latency.html)`.
+Fragments get the console's visual kit; full pages keep their own styles and
+receive the console's colours and base defaults. The on-demand
+[`mono-agent-visuals` skill](/context/skills/#skills-generated-with-every-agent)
+has examples you can copy.
+
+When the file is published, paths resolve relative to the HTML file that uses
+them, including inside nested pages. The publisher embeds local `src` on `img`,
+`source`, `audio` and `video`, plus video `poster`, as data URLs. It inlines
+`script src` and `link rel="stylesheet"` and turns local HTML iframe sources
+into `srcdoc` pages. A page already in the current chain of includes is skipped.
+URLs with schemes, CSS `url()` and `@import`, JS imports and fetches, and
+`srcset` are not followed. Don't rely on network requests from a console visual.
+
+Each dependency passes the same private-file checks as a reply attachment.
+Unavailable, private or symlinked dependencies are left as written and the
+page still publishes. The file limit and storage budget apply to the finished
+page, including everything it embeds. Reference only files intended for every
+recipient. Telegram and Slack deliver the finished page as an attachment, not
+as a sandboxed console visual.
 
 ## Presentation tools
 
