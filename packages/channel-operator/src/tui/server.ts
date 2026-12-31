@@ -348,6 +348,11 @@ export interface TuiAdapterOptions {
   /** Pi credential status/login surface; available without an operator key. */
   readonly providerAuth?: ProviderAuthOperator;
   readonly providerUsage?: ProviderUsageOperator;
+  /** Read-only memory from the running host, served only to native loopback clients. */
+  readonly memory?: {
+    recall(input: { readonly query: string; readonly limit?: number }): Promise<string>;
+    context(): string;
+  };
   /** Present only on a supervised CLI worker. Keyless endpoints cannot use it. */
   readonly restart?: TuiRestartAuthority;
 }
@@ -608,7 +613,7 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
                 }),
           },
           ...(build === undefined ? {} : { build }),
-          ...(build === undefined && options.agentSettings === undefined && !browserOnLoopback ? {} : { startedAt }),
+          ...(build === undefined && options.agentSettings === undefined && options.memory === undefined && !browserOnLoopback ? {} : { startedAt }),
           ...(info?.label === undefined ? {} : { label: info.label }),
           ...(info?.model === undefined ? {} : { model: info.model }),
           ...(info?.effort === undefined ? {} : { effort: info.effort }),
@@ -1555,6 +1560,51 @@ export async function startTuiAdapter(options: TuiAdapterOptions): Promise<TuiAd
     res.setHeader("Cache-Control", "private, no-store, max-age=0");
     res.status(status).json(body);
   };
+
+  const memoryPath = `${basePath}/v1/memory`;
+  const memory = options.memory;
+  app.use(memoryPath, (req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    // These are keyless native reads of private data, not a browser or LAN API.
+    if (req.headers.origin !== undefined || !isLoopbackHost(req.socket.remoteAddress ?? "")
+      || !req.headers.host || !isLoopbackHost(req.hostname)) {
+      res.status(403).json({ error: "memory_requires_native_loopback" });
+      return;
+    }
+    if (memory === undefined) {
+      res.status(501).json({ error: "memory_unavailable" });
+      return;
+    }
+    next();
+  });
+  if (memory !== undefined) {
+    app.post(`${memoryPath}/recall`, express.json({ limit: 16 * 1024, strict: true, inflate: false }), async (req, res) => {
+      const body: unknown = req.body;
+      if (typeof body !== "object" || body === null || Array.isArray(body)
+        || Object.keys(body).some((key) => key !== "query" && key !== "limit")) {
+        res.status(400).json({ error: "memory_invalid_recall" });
+        return;
+      }
+      const { query, limit } = body as Record<string, unknown>;
+      if (typeof query !== "string" || !query.trim() || Buffer.byteLength(query, "utf8") > 2048
+        || (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 50))) {
+        res.status(400).json({ error: "memory_invalid_recall" });
+        return;
+      }
+      try {
+        res.json({ text: await memory.recall({ query: query.trim(), ...(limit === undefined ? {} : { limit }) }) });
+      } catch {
+        res.status(503).json({ error: "memory_recall_unavailable" });
+      }
+    });
+    app.get(`${memoryPath}/context`, (_req, res) => {
+      try {
+        res.json({ text: memory.context() });
+      } catch {
+        res.status(503).json({ error: "memory_context_unavailable" });
+      }
+    });
+  }
 
   app.use(`${basePath}/v1/provider-usage`, (_req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store, max-age=0");

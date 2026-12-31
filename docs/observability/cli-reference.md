@@ -493,6 +493,8 @@ same way.
 | `web` | Operate the always-on browser conversation console for every discovered running agent. Bare `web` is read-only status/help; managed macOS start also installs its paired fixed-policy log-maintenance helper. | `start`, `restart`, `stop`, `status [--json]`, `logs`, `run`, `reset`, `compact [--dry-run]`, `time [--date] [--days] [--json]`; `--host <addr>`, `--loopback`, `--port <n>`, `--share-tailnet` |
 | `sessions` (removed) | The Session Recorder launcher was removed; it now errors with a pointer and exits `2`. Use `mono-agent runs list` / `mono-agent runs show` (recorded-run diagnostics) or `mono-agent web` (live console). | — |
 | `tui` (removed) | The terminal renderer was removed in the published `0.26.0` release; it now errors with migration pointers and exits `2`. | — |
+| `harness sync` | Generate a workspace bridge for Google Antigravity. | `--target antigravity`, `--config <path>`, `--force` |
+| `bridge` | Connect an external harness to one running mono-agent. | `acp`, `mcp`, `context`; see [Antigravity harness](#antigravity-harness) for `mcp` and `context`. |
 | `install-skill` | Copy the authoring composer to coding harnesses and pair its documentation MCP companion, or check/update managed project-local skills. | `--target claude\|codex\|both`, `--force`, `--no-docs-mcp`, `--project`, `--check`, `--update`, `--json` (with `--project --check`) |
 | `backfill` (removed) | Fails with migration guidance. Use `runs`, `runs audit`, or `runs report` for retained local artifacts; perform any final legacy export before upgrading with the complete version set you already operate. | — |
 | `runs` | Read-only, offline reporting over local run summaries. `report` (default) aggregates status/failure-kind rates, duration percentiles, and cost totals; `audit` reports parse/status/failure-kind/stale-running totals without rewriting anything. | `report`, `audit`; `--artifacts <path>`, `--consumer <path>`, `--since <iso>`, `--until <iso>`, `--by model\|channel\|failureKind`, `--stale-after-ms <n>`, `--include-memory`, `--json`, `--config <path>`, `--env-file <path>` |
@@ -1353,6 +1355,30 @@ streams. The helper does not rotate before the fixed policy requires it.
 The `mono-agent sessions` command was removed. Running it now errors with a pointer to its replacements and exits `2`. For operator run inspection use `mono-agent runs list|show` (bounded offline diagnostics) or [`mono-agent web`](#web) (live console).
 
 The `@mono-agent/session-web` package, read-only `live` event relay, and `live.*` config/env surface have also been removed. Existing configs must delete the `live` section before validation. `MONO_AGENT_WEB_AUTH_TOKEN` is no longer read by any code. See the [deprecation tracker](/reference/deprecations/#removed-surfaces).
+
+## Antigravity harness
+
+```sh
+mono-agent harness sync --target antigravity [--config <path>] [--force]
+mono-agent bridge mcp [--config <path>]
+mono-agent bridge context --format antigravity [--config <path>]
+```
+
+`harness sync` writes workspace files next to the selected config (default:
+`mono-agent.config.json` in the current folder). It refuses symlinks and stops
+before any writes when a conflict requires `--force`.
+
+The generated files call the other two commands automatically. `bridge mcp`
+reserves stdout for MCP stdio and exposes only read-only
+`MemoryRecall({query, limit?})`. Queries are at most 2,048 UTF-8 bytes and the
+optional integer limit is 1–50 (default 8). `bridge context` ignores stdin and
+exits 0 with one JSON object: Antigravity's `injectSteps` for a non-empty BuJo
+profile, or `{}` on an empty profile, failure, or timeout (about four seconds).
+Neither command opens a memory store; they look up the agent for the exact config
+through local operator discovery. These commands do not change `bridge acp`.
+
+See [Use an agent folder from Antigravity](/context/antigravity/) for setup and
+privacy details.
 
 ## `install-skill`
 

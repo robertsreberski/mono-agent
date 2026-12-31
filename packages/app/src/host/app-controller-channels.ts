@@ -20,6 +20,8 @@ import { createCapabilityStatusService } from "../setup/capability-status.js";
 import { consoleRuntimeProvenanceSource } from "../provenance/process-runtime-provenance.js";
 import type { BuildIdentity, ProviderUsageOperator } from "@mono-agent/contracts";
 import type { MonoAgentConfig } from "@mono-agent/config";
+import { memoryOperatorFor } from "./app-controller-memory.js";
+import type { MemoryRetrievalService } from "../memory/memory-retrieval.js";
 import type { TuiRestartAuthority } from "@mono-agent/channel-operator";
 import type { AgentResponder, NotifyDeliveryContext } from "@mono-agent/contracts";
 
@@ -92,6 +94,7 @@ export interface ChannelsControllerPort {
   /** Launch-verified managed-runtime provenance; absent means the lazy process memo. */
   readonly verifiedRuntimeProvenanceDetail?: string | undefined;
   readonly buildIdentity?: BuildIdentity | undefined;
+  readonly sharedMemoryRetrieval?: MemoryRetrievalService | undefined;
   providerUsageFor?(config: MonoAgentConfig): ProviderUsageOperator;
   setStatus(id: ChannelId, status: ChannelStatus): ChannelStatus;
   rememberSelectedSkills(coreConfig: MonoAgentConfig): void;
@@ -459,6 +462,7 @@ export async function startChannel(controller: ChannelsControllerPort, driver: C
         },
       }) : undefined,
       previewRegistryDirs,
+      driver.id === "tui" ? memoryOperatorFor(coreConfig, controller.sharedMemoryRetrieval) : undefined,
     );
     if (listener !== undefined) {
       const intended = config as ListenerConfig;

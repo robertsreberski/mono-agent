@@ -40,7 +40,7 @@ import { runSandboxCommand } from "./commands/cli-sandbox-command.js";
 
 import * as ui from "./ui.js";
 
-export async function runCli(argv: readonly string[]): Promise<number> {
+export async function runCli(argv: readonly string[], startedAt = performance.now()): Promise<number> {
   if (argv[0] === "preflight") {
     const { runHostPreflight } = await import("./commands/cli-host-preflight-command.js");
     return runHostPreflight(argv.slice(1));
@@ -69,7 +69,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       return 2;
     }
     process.stderr.write(ui.errorLine(error instanceof Error ? error.message : String(error)));
-    process.stdout.write(`\n${renderHelp()}`);
+    if (argv[0] !== "bridge" || argv[1] !== "mcp") process.stdout.write(`\n${renderHelp()}`);
     return 2;
   }
 
@@ -290,7 +290,24 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(args.days === undefined ? {} : { days: args.days }),
       });
     }
+    case "harness": {
+      const { runHarnessSync } = await import("./commands/harness-sync-command.js");
+      return await runHarnessSync(resolve(invocationCwd, args.configPath ?? "mono-agent.config.json"), args.force);
+    }
     case "bridge": {
+      if (args.positionals[0] === "mcp") {
+        const { runMemoryMcpBridge } = await import("./commands/harness-bridge-command.js");
+        return await runMemoryMcpBridge(resolve(invocationCwd, args.configPath ?? "mono-agent.config.json"));
+      }
+      if (args.positionals[0] === "context") {
+        try {
+          const { runAntigravityContext } = await import("./commands/harness-bridge-command.js");
+          return await runAntigravityContext(invocationCwd, args.configPath, startedAt);
+        } catch {
+          process.stdout.write("{}\n");
+          return 0;
+        }
+      }
       if (args.discover === true) {
         const { runAcpDiscovery } = await import("./commands/acp-discovery-command.js");
         return await runAcpDiscovery({ env: process.env });
@@ -381,7 +398,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 }
 
 export function shouldLoadCommandDotenv(command: ParsedCliArgs["command"]): boolean {
-  return command !== "preflight" && command !== "web" && command !== "bridge" && command !== "update";
+  return command !== "preflight" && command !== "web" && command !== "bridge" && command !== "harness" && command !== "update";
 }
 
 /**

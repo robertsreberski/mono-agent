@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `mono-agent harness sync --target antigravity` to load an agent folder’s
+  identity and skills in Antigravity, with read-only `MemoryRecall` and BuJo
+  session-start context from the running agent. Leave permissions unchanged.
 - Show live thoughts and scrubbed tool inputs, outputs and edit excerpts on
   native and Antigravity subagent cards in the web console, including
   background jobs. Show native inputs while running and available errors on

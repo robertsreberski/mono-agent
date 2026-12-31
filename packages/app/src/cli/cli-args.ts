@@ -16,7 +16,7 @@ import { parseWebLogMaintenanceArguments } from "../service/web/web-log-maintena
 
 const WEB_CONSOLE_NAME_MAX_CHARACTERS = 80 satisfies typeof import("@mono-agent/web").WEB_CONSOLE_NAME_MAX_CHARACTERS;
 
-export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "restore-settings", "reconcile-credentials", "stop", "status", "logs", "web", "bridge", "install-skill", "runs", "memory", "continuations", "jobs", "web-control", "update"] as const;
+export const PUBLIC_COMMANDS = ["preflight", "init", "setup", "validate", "doctor", "auth", "sandbox", "config", "presets", "start", "restart", "restore-settings", "reconcile-credentials", "stop", "status", "logs", "web", "bridge", "harness", "install-skill", "runs", "memory", "continuations", "jobs", "web-control", "update"] as const;
 const KNOWN_COMMANDS = [
   ...PUBLIC_COMMANDS,
   INTERNAL_LAUNCHD_LOG_MAINTENANCE_COMMAND,
@@ -287,6 +287,7 @@ const CLI_VALUE_FLAGS = new Set([
   "--expected-managed-runtime-launch",
   "--expected-web-plist-identity",
   "--target",
+  "--format",
   "--lines",
   "--date",
   "--days",
@@ -362,8 +363,42 @@ function parseConfigMigration(tokens: readonly string[]): ParsedCliArgs {
   };
 }
 
+function parseHarnessArgs(command: "bridge" | "harness", tokens: readonly string[]): ParsedCliArgs {
+  const [action, ...flags] = tokens;
+  const usage = command === "harness" ? "mono-agent harness sync --target antigravity [--config <path>] [--force]"
+    : action === "mcp" ? "mono-agent bridge mcp [--config <path>]"
+      : "mono-agent bridge context --format antigravity [--config <path>]";
+  if (command === "harness" && action !== "sync") throw new Error(`Usage: ${usage}`);
+  const selector = command === "harness" ? "--target" : action === "context" ? "--format" : undefined;
+  let configPath: string | undefined;
+  let force = false;
+  let selected = false;
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag === "--config" && configPath === undefined) {
+      configPath = requireValue(flags, ++i, flag);
+    } else if (command === "harness" && flag === "--force" && !force) {
+      force = true;
+    } else if (selector !== undefined && flag === selector && !selected && flags[++i] === "antigravity") {
+      selected = true;
+    } else {
+      throw new Error(`Usage: ${usage}`);
+    }
+  }
+  if (selector !== undefined && !selected) throw new Error(`Usage: ${usage}`);
+  return { command, positionals: [action!], ...(configPath === undefined ? {} : { configPath }),
+    force, foreground: false, follow: false, all: false, dryRun: false, includeMemory: false };
+}
+
 export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   const [command, ...rest] = argv;
+  if ((command === "bridge" || command === "harness") && (rest[0] === "--help" || rest[0] === "-h")) {
+    return { command: "help", positionals: [command], force: false, foreground: false, follow: false,
+      all: false, dryRun: false, includeMemory: false };
+  }
+  if (command === "harness" || (command === "bridge" && (rest[0] === "mcp" || rest[0] === "context"))) {
+    return parseHarnessArgs(command, rest);
+  }
   if (command === "config" && rest[0] === "migrate") return parseConfigMigration(rest.slice(1));
   if (command === "preflight") {
     const parsed = parseHostPreflightArgs(rest);
@@ -978,7 +1013,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   }
   if (cmd === "bridge") {
     if (positionals.length !== 1 || positionals[0] !== "acp") {
-      throw new Error("`mono-agent bridge` currently requires the exact subcommand `acp`.");
+      throw new Error("`mono-agent bridge` requires the exact subcommand `acp`, `mcp`, or `context`.");
     }
     if (discover && (sourceId !== undefined || requireToolEnvironment)) {
       throw new Error("`mono-agent bridge acp --discover` cannot be combined with --source-id or --require-tool-environment.");
