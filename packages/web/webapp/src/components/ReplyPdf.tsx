@@ -323,7 +323,11 @@ export function PdfReader({
         // Every page's own shape, in the background, so a landscape page has
         // its place before it is reached.
         for (let index = 1; index < document.numPages; index += 1) {
-          sizes[index] = pageSize(await document.getPage(index + 1));
+          try {
+            sizes[index] = pageSize(await document.getPage(index + 1));
+          } catch {
+            // A page that cannot be read keeps the first page's shape; the rest still open.
+          }
           if (controller.signal.aborted) return;
           if (index % 25 === 0 || index === document.numPages - 1) {
             const known = [...sizes];

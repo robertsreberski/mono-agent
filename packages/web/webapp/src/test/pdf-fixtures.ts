@@ -21,6 +21,8 @@ export interface FixturePage {
   /** The page's content stream. Fonts `/F1` (Helvetica) and `/F2` (Helvetica-Bold); a scan is `/Scan`. */
   readonly content: string;
   readonly scan?: FixtureImage;
+  /** A page tree entry whose one page is an object the file does not have, so this page cannot be read. */
+  readonly broken?: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -49,6 +51,10 @@ export function pdfFile(pages: readonly FixturePage[], { locked = false }: { rea
   const bold = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
   const kids: number[] = [];
   for (const page of pages) {
+    if (page.broken === true) {
+      kids.push(add("<< /Type /Pages /Kids [9998 0 R] /Count 1 >>"));
+      continue;
+    }
     const image = page.scan === undefined ? undefined : add(...stream(
       `/Type /XObject /Subtype /Image /Width ${page.scan.width} /Height ${page.scan.height} /Filter /JPXDecode`,
       page.scan.bytes,
@@ -143,6 +149,11 @@ export function landscapePdf(): Uint8Array {
     { width: 842, height: 595, content: ["0.141 0.455 0.384 rg 48 120 746 360 re f", "1 1 1 rg", line(80, 420, 28, "A wide page", true)].join("\n") },
     { ...A4, content: reportPage(3) },
   ]);
+}
+
+/** A four-page report whose page 3 cannot be read. */
+export function brokenPagePdf(): Uint8Array {
+  return pdfFile([1, 2, 3, 4].map((number) => ({ ...A4, content: reportPage(number), broken: number === 3 })));
 }
 
 /** A report nobody can open without its password. */

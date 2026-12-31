@@ -10,7 +10,7 @@ import { DATA_MODE_STORAGE_KEY, resetDataModeSession } from "../data-mode";
 import { figureSize, resetFigureSizes } from "../figure-sizes";
 import { convertWebMessage } from "../runtime";
 import { agent, bootstrap, thread } from "../test/fixtures";
-import { damagedPdf, landscapePdf, lockedPdf, reportPdf, scanPdf } from "../test/pdf-fixtures";
+import { brokenPagePdf, damagedPdf, landscapePdf, lockedPdf, reportPdf, scanPdf } from "../test/pdf-fixtures";
 import scanUrl from "../test/pdf/scan.j2k?url";
 import type { MessagePart, WebAttachment, WebMessage } from "../types";
 import { clearReplyImageBlobs } from "./reply-image-cache";
@@ -357,6 +357,67 @@ describe("a PDF in a reply", () => {
   });
 });
 
+/** The card's own lines and buttons: every text line at least a line high, and the buttons at the bottom of page 1. */
+function expectCardLaidOut(card: HTMLElement, actionsAtBottom = true) {
+  for (const selector of [".pdf-card-title", ".pdf-card-name", ".pdf-card-meta"]) {
+    const line = card.querySelector<HTMLElement>(selector);
+    if (line === null) continue;
+    const lineHeight = parseFloat(getComputedStyle(line).lineHeight);
+    expect(line.getBoundingClientRect().height, selector).toBeGreaterThanOrEqual(lineHeight - 0.5);
+  }
+  const pageBox = card.querySelector(".pdf-card-page")!.getBoundingClientRect();
+  const actions = card.querySelector(".pdf-card-actions")!.getBoundingClientRect();
+  expect(actions.top).toBeGreaterThan(card.querySelector(".pdf-card-meta")!.getBoundingClientRect().bottom - 1);
+  if (actionsAtBottom) expect(Math.abs(actions.bottom - pageBox.bottom)).toBeLessThanOrEqual(2);
+}
+
+describe("the card's layout", () => {
+  const upload = (bytes: Uint8Array): WebAttachment => {
+    files.set("/api/v1/uploads/upload-1/content", { bytes, integrityId: "" });
+    return {
+      id: "upload-1", name: "q3-report.pdf", contentType: "application/pdf", sizeBytes: bytes.byteLength,
+      kind: "document", status: "committed", uploaded: true, createdAt: "2026-12-31T09:59:40.000Z",
+      contentUrl: "/api/v1/uploads/upload-1/content",
+    };
+  };
+  const placements = ["in an answer", "below an answer", "sent", "in Lean"] as const;
+  it.each([1440, 390].flatMap((width) => placements.map((placement) => [placement, width] as const)))(
+    "keeps every line whole and the buttons at the bottom %s at %ipx", async (placement, width) => {
+      await page.viewport(width, 900);
+      if (placement === "in Lean") {
+        localStorage.setItem(DATA_MODE_STORAGE_KEY, "lean");
+        resetDataModeSession();
+      }
+      const bytes = reportPdf();
+      const part = pdfPart(idFor(0), bytes);
+      if (placement === "sent") show(question([upload(bytes)]), reply("Thanks.", []));
+      else if (placement === "below an answer") show(question(), reply("I wrote it up.", [part]));
+      else show(question(), reply(`Here it is:\n\n![Quarterly report](reply-part:${part.id})`, [part]));
+      if (placement === "in Lean") await screen.findByRole("button", { name: /^Show page 1 of Quarterly report/u });
+      else await firstPage(placement === "sent" ? "q3-report.pdf" : placement === "below an answer" ? "report.pdf" : "Quarterly report");
+      expectCardLaidOut(document.querySelector<HTMLElement>(".pdf-card")!);
+    },
+  );
+
+  it("keeps the lines whole with a long wrapping title and a download status at 390px", async () => {
+    await page.viewport(390, 900);
+    const part = pdfPart(idFor(0), reportPdf(), "quarterly-search-performance-report-for-the-northwind-example-team.pdf");
+    const title = "Quarterly search performance report for the whole example team, with appendices";
+    show(question(), reply(`![${title}](reply-part:${part.id})`, [part]));
+    await firstPage(title);
+    const card = document.querySelector<HTMLElement>(".pdf-card")!;
+    const heading = card.querySelector<HTMLElement>(".pdf-card-title")!;
+    expect(heading.getBoundingClientRect().height).toBeGreaterThan(parseFloat(getComputedStyle(heading).lineHeight) * 1.5);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    await userEvent.click(within(card).getByRole("button", { name: /^Download /u }));
+    await waitFor(() => expect(card.querySelector(".pdf-card-status")).toHaveTextContent(/Download started/u));
+    expectCardLaidOut(card, false);
+    expect(card.querySelector(".pdf-card-status")!.getBoundingClientRect().height).toBeGreaterThan(10);
+    expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(390);
+    expect(column().scrollWidth).toBeLessThanOrEqual(column().clientWidth);
+  });
+});
+
 describe("a PDF a person sent", () => {
   it("shows the card once the message is sent, and downloads the console's own copy", async () => {
     if (shots) await commands.prepareCapabilityScreenshots(true);
@@ -423,6 +484,24 @@ describe("the reader", () => {
     });
     const tall = portrait!.getBoundingClientRect();
     expect(tall.height / tall.width).toBeCloseTo(842 / 595, 1);
+  });
+
+  it("draws the readable pages of a PDF whose page 3 cannot be read", async () => {
+    await page.viewport(1280, 860);
+    const part = pdfPart(idFor(0), brokenPagePdf(), "minutes.pdf");
+    show(question(), reply(`![Minutes](reply-part:${part.id})`, [part]));
+    await firstPage("Minutes");
+    const dialog = await openReader("Open Minutes");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    const pages = pageElements(dialog);
+    expect(pages).toHaveLength(4);
+    await waitFor(() => expect(drawn(pages[1]!)).toBe(true), { timeout: 20_000 });
+    const scroller = body(dialog);
+    scroller.scrollTop = scroller.scrollHeight;
+    await waitFor(() => expect(drawn(pages[3]!)).toBe(true), { timeout: 20_000 });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    // The card stays a PDF card.
+    expect(document.querySelector(".pdf-card")).not.toBeNull();
   });
 
   it("draws only pages near the view and releases the ones far away", async () => {
