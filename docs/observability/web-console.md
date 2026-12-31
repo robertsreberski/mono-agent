@@ -2257,6 +2257,39 @@ See [Reply files and MCP Apps](/tools/rich-replies/) for native Slack/Telegram
 delivery, fallback behavior, producer/bridge limits, retention, and connection
 eviction.
 
+## Diagrams
+
+A fenced code block marked `mermaid` in a finished message is drawn as a
+diagram in the console's colours, light or dark, and is redrawn when the
+palette or scheme changes. While the message is still being written it stays a
+code block. Source Mermaid cannot read stays on screen as code with a one-line
+note saying why.
+
+The drawing is shown only as an image, on the panel colour, at its natural
+width up to the column and at most 560px tall; tap it to open the message's
+viewer. A gantt chart is laid out for the column it is shown in, never narrower
+than 360px. Labels on coloured fills (mindmap branches, pie slices, gantt bars,
+timeline sections) are kept at 4.5:1 or more in every palette, light and dark. Under it is the
+diagram's title (its `accTitle`, else a front-matter `title`, else
+“Diagram”) and a **More** menu: **Copy source**, **Show source** (then
+**Show diagram**) and **Download SVG**. Text shown as written, such as a branch
+brief awaiting approval, never draws a diagram.
+
+Mermaid is loaded only when a diagram is first drawn, and each diagram type
+loads its own part the first time it is drawn. These scripts are kept out of
+the service worker's precache, so a console that never shows a diagram never
+downloads them. Once fetched they are cached, so diagrams of the types already
+drawn on this device also draw offline; a type not yet drawn here needs the
+network once. If the renderer cannot be loaded, the source stays as code with
+“Couldn't load the diagram renderer.” and **Try again**; if a second try fails
+too, reload the console.
+
+In Lean data mode a diagram shows its source and **Draw diagram** until the
+renderer is cached. That first tap is consent for the renderer as a whole:
+other diagram types, and the renderer's own updates, then load as they are
+needed without asking again. Telegram, Slack and PDF export keep the block as
+code.
+
 ## Attachments use the browser device picker
 
 The attachment button opens the native file picker on the device running the browser. It does not expose or browse the web-service host's filesystem.

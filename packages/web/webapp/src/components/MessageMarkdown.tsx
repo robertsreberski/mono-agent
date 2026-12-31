@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { remarkConversationReferences } from "../conversation-references";
 import { remarkAsWritten } from "../markdown-as-written";
 import { ConversationReferenceChip } from "./ConversationReference";
+import { MarkdownPre } from "./ReplyDiagram";
 
 type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownTextPrimitive>["components"]>;
 
@@ -50,6 +51,7 @@ const AS_WRITTEN_REMARK_PLUGINS = [remarkGfm, remarkAsWritten];
 const MARKDOWN_COMPONENTS: MarkdownComponents = {
   a: MarkdownLink,
   table: MarkdownTable,
+  pre: MarkdownPre,
   span: ({ node, ...props }) => {
     const raw = node?.properties.dataConversationReference;
     return typeof raw === "string" ? <ConversationReferenceChip raw={raw} /> : <span {...props} />;

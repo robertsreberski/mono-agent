@@ -2045,6 +2045,12 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
     immutable: true,
     maxAge: IMMUTABLE_MAX_AGE_SECONDS * 1000,
   }));
+  // A missing hashed file is missing, not the shell: answered with index.html
+  // and 200, a cache-first service worker rule would keep it as the script.
+  app.use("/assets", (_req, res) => {
+    res.status(404).setHeader("Cache-Control", "no-store");
+    res.type("text/plain").send("Not found.");
+  });
   app.use(express.static(staticDir, {
     fallthrough: true,
     index: false,

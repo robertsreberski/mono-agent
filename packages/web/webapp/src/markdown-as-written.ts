@@ -79,6 +79,10 @@ export function remarkAsWritten() {
         }
         case "code": {
           const info = [node.lang, node.meta].filter(Boolean).join(" ");
+          // Shown above the block, so the block itself names no language and a
+          // ```mermaid block stays the code that was written, never a drawing.
+          node.lang = null;
+          node.meta = null;
           return info ? [{ type: "paragraph", children: [{ type: "text", value: info }],
             data: { hName: "div", hProperties: { className: [WRITTEN_INFO_CLASS] } } }, node] : undefined;
         }

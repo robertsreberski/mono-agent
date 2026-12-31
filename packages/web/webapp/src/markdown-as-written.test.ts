@@ -124,6 +124,12 @@ describe("Markdown shown as written", () => {
     expect(tree.children[0]!.data).toEqual({ hName: "div", hProperties: { className: [WRITTEN_INFO_CLASS] } });
   });
 
+  it("keeps a mermaid block as code: the block names no language to draw", () => {
+    const source = "```mermaid\nflowchart TD\n  A --> B\n```";
+    expect(drawn(source)).toEqual([[WRITTEN_INFO_CLASS, "text:mermaid"], "code:flowchart TD\n  A --> B"]);
+    expect(parse(source).children[1]).toMatchObject({ type: "code", lang: null, meta: null });
+  });
+
   it("adds no label to a fence that says nothing", () => {
     expect(drawn("```\nls\n```")).toEqual(["code:ls"]);
   });

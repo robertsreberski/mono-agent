@@ -1,0 +1,53 @@
+/* Something drawn in a reply (a diagram, later an HTML visual) and its caption
+   bar. Same 12px bottom margin as a file card. */
+.reply-figure { min-width: 0; margin: 14px 0 12px; }
+.reply-figure + .reply-figure { margin-top: 18px; }
+
+.reply-caption { min-height: 27px; display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
+.reply-caption-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-caption-actions { display: flex; flex: none; gap: 2px; margin-right: -7px; }
+.reply-caption .message-action { position: relative; justify-content: center; }
+.reply-caption .message-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.reply-caption .message-action[data-popup-open] { color: var(--text); background: var(--surface-subtle); }
+@media (hover: hover) and (pointer: fine) {
+  .reply-caption-actions { opacity: 0.6; transition: opacity 100ms ease; }
+  .reply-figure:hover .reply-caption-actions, .reply-caption-actions:focus-within, .reply-caption-actions:has([data-popup-open]) { opacity: 1; }
+}
+@media (hover: none), (pointer: coarse) {
+  /* Same look, 44px target. */
+  .reply-caption .message-action { min-width: 36px; min-height: 27px; }
+  .reply-caption .message-action::after { content: ""; position: absolute; inset: -9px -4px; }
+}
+
+/* The More menu: anchored to the button's right edge; Base UI flips it upward
+   when there is no room below. */
+.reply-figure-menu-positioner { z-index: 113; }
+.reply-figure-menu { min-width: 184px; padding: 5px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow-lg); outline: 0; }
+.reply-figure-menu-item { min-height: 34px; display: flex; align-items: center; gap: 9px; padding: 0 10px; color: var(--text-soft); border-radius: 8px; cursor: pointer; outline: 0; font-size: 12px; white-space: nowrap; }
+.reply-figure-menu-item > svg { flex: none; color: var(--text-muted); }
+.reply-figure-menu-item:hover, .reply-figure-menu-item[data-highlighted] { color: var(--text); background: var(--surface-hover); }
+@media (hover: none), (pointer: coarse) {
+  .reply-figure-menu-item { min-height: 44px; }
+}
+
+/* A drawn diagram: an image at its natural width up to the column, opened in
+   the message's viewer on tap. The width is set inline so a tall drawing also
+   stops at 560px without being stretched. */
+.reply-diagram-open { display: block; max-width: 100%; padding: 0; color: inherit; background: transparent; border: 0; border-radius: 6px; cursor: zoom-in; }
+.reply-diagram-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reply-diagram { display: block; max-width: 100%; height: auto; }
+.reply-figure > pre { margin: 0; }
+
+/* Source that could not be drawn stays as code, with one quiet line beneath. */
+.reply-diagram-failed { margin: 0 0 0.85em; }
+.reply-diagram-failed > pre { margin-bottom: 6px; }
+.reply-diagram-note { display: flex; align-items: center; gap: 7px; padding: 3px 0 3px 10px; color: var(--text-muted); border-left: 2px solid var(--line-strong); font-size: 12px; line-height: 1.5; }
+.reply-diagram-note > svg { flex: none; }
+.reply-diagram-note > span { min-width: 0; overflow-wrap: anywhere; }
+.reply-diagram-note button { flex: none; margin-left: auto; min-height: 27px; padding: 0 9px; color: var(--accent); background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); border-radius: 7px; cursor: pointer; font: inherit; font-size: 11px; font-weight: 650; }
+.reply-diagram-note button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: none), (pointer: coarse) {
+  .reply-diagram-note button { min-height: 44px; }
+}
+
+.reply-diagram-slot { min-width: 0; }
