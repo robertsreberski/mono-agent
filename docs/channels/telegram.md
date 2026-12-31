@@ -248,8 +248,10 @@ If nothing happens:
 
 ## Generated reply files
 
-A response part created with `PublishReplyFile` is sent through the Bot API as a
-native document to the exact chat and reply target. Proactive quiet-hour sends
+With inline reply files enabled, `![Report](tmp/report.csv)` in the finished
+answer becomes “Report” in the text and one native document sent through the
+Bot API to the exact chat and reply target. If streaming is enabled, the raw
+Markdown path can appear until the final edit. Proactive quiet-hour sends
 retain their silent-delivery flag. Telegram removes the part from textual
 fallback only after `sendDocument` succeeds and deduplicates retries by file
 integrity plus destination. Failure keeps a concise human warning and never

@@ -153,7 +153,7 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
 
   // Tool policy (allow-all by default) + MCP servers. Deny wins; overlap is rejected.
   "tools": {
-    "allowedTools": ["*"],                 // omit or include "*" = all tools; name PublishReplyFile in a restrictive list; [] = none (chat-only)
+    "allowedTools": ["*"],                 // omit or include "*" = all tools; [] = none (chat-only)
     "disallowedTools": ["Bash"],           // deny wins even under allow-all; the escape hatch to subtract one tool
     "mcpConfigPath": "./mcp.json",         // stdio/sse/http servers; inlined for SDK runtimes
     "web": {
@@ -248,6 +248,7 @@ effort. `runtime.fallbackModels` and `MONO_AGENT_FALLBACK_MODELS` were retired i
   // separate trace-source registry.
   "artifacts": {
     "dir": "./.mono-agent/artifacts",
+    // "replyFiles": { "inline": true },  // publish ![Title](tmp/file.ext); omit to follow wildcard allow/deny
     "retention": { "maxAgeDays": 365, "maxCount": 50000, "dryRun": false },
     "memoryRetention": { "maxAgeDays": 7, "maxCount": 5000, "dryRun": false }
   },

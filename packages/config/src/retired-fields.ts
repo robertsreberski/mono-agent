@@ -2,7 +2,7 @@
 
 import { normalizeOptionalString, readCsv } from "@mono-agent/contracts";
 
-import { renamedToolMessage, renamedToolName, retiredHistoryToolMessage } from "./enums.js";
+import { renamedToolMessage, renamedToolName, retiredToolMessage } from "./enums.js";
 
 import { MonoAgentConfigError } from "./errors.js";
 
@@ -125,8 +125,8 @@ function assertNoConfigMigrations(config: object, authoredJson: boolean): void {
     const found = ownConfigPathValue(config, path);
     if (found.present && (jsonValueIsActive?.(found.value) ?? true)) migrations.push({ path, message });
   }
-  const { history, renamed } = retiredToolPolicyEntries(config, authoredJson);
-  migrations.push(...history);
+  const { retired, renamed } = retiredToolPolicyEntries(config, authoredJson);
+  migrations.push(...retired);
   const piNative = authoredJson ? jsonContainer(ownConfigPathValue(config, "providers.piNative").value) : undefined;
   if (hasRetiredPiSessionsRoot(piNative)) {
     migrations.push({
@@ -162,10 +162,10 @@ export function hasRetiredPiSessionsRoot(value: unknown): boolean {
 }
 
 function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
-  history: MigrationDiagnostic[];
+  retired: MigrationDiagnostic[];
   renamed: MigrationDiagnostic[];
 } {
-  const history: MigrationDiagnostic[] = [];
+  const retired: MigrationDiagnostic[] = [];
   const renamed: MigrationDiagnostic[] = [];
   const check = (container: unknown, path: string, policy?: "root" | "inline" | "definition" | "shared"): void => {
     const block = jsonContainer(container);
@@ -179,8 +179,8 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
         if (typeof value !== "string") return;
         const name = value.trim();
         const entryPath = csv ? `${path}.${field}` : `${path}.${field}[${index}]`;
-        const message = retiredHistoryToolMessage(name, entryPath);
-        if (message !== undefined) history.push({ path: entryPath, message });
+        const message = retiredToolMessage(name, entryPath, field === "allowedTools");
+        if (message !== undefined) retired.push({ path: entryPath, message });
         // Root renames remain advisory in app. Only the subagent parser refused them.
         if (policy !== "definition" && policy !== "shared" && !(policy === "inline" && field === "allowedTools")) return;
         const replacement = renamedToolName(name);
@@ -225,7 +225,7 @@ function retiredToolPolicyEntries(config: object, authoredJson: boolean): {
       }
     }
   }
-  return { history, renamed };
+  return { retired, renamed };
 }
 
 function retiredWebSelections(config: object): MigrationDiagnostic[] {

@@ -1922,17 +1922,17 @@ describe("pi-native AgentHarness bridge", () => {
     ["mixed", false], ["mixed", true], ["isError sibling", false], ["isError sibling", true],
     ["isError alone", false], ["throw", false], ["denied", false],
   ] as const)("continues a %s batch normally (alternative order: %s)", async (kind, reverse) => {
-    const { call, close } = mockPresentationMcp("SuggestReplies", "PublishReplyFile", "AskUser");
+    const { call, close } = mockPresentationMcp("SuggestReplies", "ProposeRestart", "AskUser");
     try {
       const model = setup();
       const requests = vi.spyOn(fauxModels!, "streamSimple");
       const fail = kind !== "mixed" && kind !== "denied";
       call.mockImplementation(async ({ name }) => {
-        if (name === "PublishReplyFile" && kind === "throw") throw new Error("Fictional transport error");
-        return { ...(name === "PublishReplyFile" && fail ? { isError: true } : {}),
+        if (name === "ProposeRestart" && kind === "throw") throw new Error("Fictional transport error");
+        return { ...(name === "ProposeRestart" && fail ? { isError: true } : {}),
           content: [{ type: "text", text: "Fictional receipt" }] };
       });
-      const batch = [fauxToolCall(kind === "mixed" ? "AskUser" : "PublishReplyFile", {}, { id: "other" })];
+      const batch = [fauxToolCall(kind === "mixed" ? "AskUser" : "ProposeRestart", {}, { id: "other" })];
       if (kind !== "isError alone" && kind !== "throw") {
         const trusted = fauxToolCall("SuggestReplies", {}, { id: "choices" });
         if (reverse) batch.push(trusted); else batch.unshift(trusted);
@@ -1950,7 +1950,7 @@ describe("pi-native AgentHarness bridge", () => {
         toolContext: createToolContext({ workspace: sessionsRoot }),
         mcpServers: { reply: kind === "denied"
           ? { ...presentationSpec, appOwnedTools: { version: 1, aliases: {} } } : presentationSpec },
-        ...(kind === "denied" ? { allowedTools: ["SuggestReplies"], disallowedTools: ["PublishReplyFile"] } : {}),
+        ...(kind === "denied" ? { allowedTools: ["SuggestReplies"], disallowedTools: ["ProposeRestart"] } : {}),
       }));
       expect(result).toMatchObject({ error: null, text: "Visible answer" });
       expect(requests).toHaveBeenCalledTimes(2);
@@ -2071,7 +2071,7 @@ describe("pi-native AgentHarness bridge", () => {
     } finally { close(); }
   });
 
-  it.each(["PublishReplyFile", "AskUser"])("refuses FinishSilently after a successful %s round trip", async (toolName) => {
+  it.each(["ProposeRestart", "AskUser"])("refuses FinishSilently after a successful %s round trip", async (toolName) => {
     const connect = vi.spyOn(McpClient.prototype, "connect").mockResolvedValue(undefined);
     const list = vi.spyOn(McpClient.prototype, "listTools").mockResolvedValue({
       tools: [{ name: toolName, description: "Complete an interaction", inputSchema: { type: "object", properties: {} } }],

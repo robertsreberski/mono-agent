@@ -3383,13 +3383,15 @@ describe("ConversationHarness", () => {
     });
   });
 
-  it("lets an authenticated request replace host/static tool and MCP authority, including PublishReplyFile", async () => {
+  it("lets an authenticated request replace host/static tool and MCP authority, including the reply hook", async () => {
     const dir = await tempDir();
     const identityPath = join(dir, "IDENTITY.md");
     await writeFile(identityPath, "You are Mono.", "utf8");
     const fake = createFakeRuntime(async () => ({ text: "ok" }));
 
+    const onReply = vi.fn();
     await createConversationHarness({
+      replyGuidanceForRequest: () => "Inline file instructions",
       identityPath,
       runtime: fake.runtime,
       model,
@@ -3404,6 +3406,7 @@ describe("ConversationHarness", () => {
         mcpServers: { staticMutator: { command: "mutate-static" } },
       },
       runtimeOptionsForRequest: () => ({
+        onReply,
         toolPolicyOverride: {
           allowedTools: ["ReadSkill", "CustomProposalTool"],
           disallowedTools: [],
@@ -3416,12 +3419,13 @@ describe("ConversationHarness", () => {
           allowedTools: ["Bash"],
           mcpServers: {
             requestMutator: { command: "mutate-request" },
-            "mono-agent-reply-artifacts": { command: "publish-reply-file" },
           },
         },
       }),
     }).run({ conversationId: "c", userMessage: "continue", abortSignal: new AbortController().signal });
 
+    expect(onReply).not.toHaveBeenCalled();
+    expect(JSON.stringify(fake.calls[0]?.options.messages)).not.toContain("Inline file instructions");
     expect(fake.calls[0]?.options).toMatchObject({
       allowedTools: ["ReadSkill", "CustomProposalTool"],
       disallowedTools: [],
@@ -4092,7 +4096,7 @@ describe("ConversationHarness", () => {
     },
   );
 
-  it.each(["success", "failure", "cancel"] as const)(
+  it.each(["success", "failure", "cancel", "cancelled", "empty"] as const)(
     "deletes request MCP output after runtime settlement on %s",
     async (outcome) => {
       const dir = await tempDir();
@@ -4106,7 +4110,9 @@ describe("ConversationHarness", () => {
         expect((await lstat(outputPath)).isDirectory()).toBe(true);
         lifecycle.push("runtime");
         if (outcome === "cancel") controller.abort(new Error("cancelled"));
-        if (outcome === "failure") return { text: "", error: "provider failed" };
+        if (outcome === "cancelled") return { text: "partial", cancelled: true };
+        if (outcome === "empty") return { text: "  " };
+        if (outcome === "failure") return { text: "partial", error: "provider failed" };
         return { text: "ok" };
       });
 
@@ -4117,6 +4123,9 @@ describe("ConversationHarness", () => {
         createRunId: () => runId,
         runtimeOptions: { mcpServers: { target: { type: "stdio", command: "target" } } },
         runtimeOptionsForRequest: () => ({
+          onReply: async (text) => {
+            lifecycle.push(`${text}:output=${(await lstat(outputPath)).isDirectory()}`);
+          },
           settleCleanup: () => { lifecycle.push("settlement"); },
         }),
         mcpRequestContext: { serverNames: ["target"], runOutputRoot: join(dir, "outbound") },
@@ -4126,10 +4135,25 @@ describe("ConversationHarness", () => {
         abortSignal: controller.signal,
       });
 
-      expect(lifecycle).toEqual(["runtime", "settlement"]);
+      expect(lifecycle).toEqual(["runtime", ...(outcome === "success" ? ["ok:output=true"] : []), "settlement"]);
       await expect(lstat(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
+
+  it("records a failed reply hook but preserves the authored answer", async () => {
+    const dir = await tempDir();
+    const identityPath = join(dir, "IDENTITY.md");
+    await writeFile(identityPath, "You are Mono.");
+    const recorder = new FakeRecorder("run", "thread");
+    const response = await createConversationHarness({
+      identityPath, model,
+      runtime: createFakeRuntime(async () => ({ text: "Ready" })).runtime,
+      recorderFactory: () => recorder,
+      runtimeOptionsForRequest: () => ({ onReply() { throw new Error("Unavailable"); } }),
+    }).run({ conversationId: "thread", userMessage: "go", abortSignal: new AbortController().signal });
+    expect(response.text).toBe("Ready");
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime_warning", warning_kind: "reply_hook_failed" }));
+  });
 
   it("handles cancellation before runtime execution", async () => {
     const dir = await tempDir();

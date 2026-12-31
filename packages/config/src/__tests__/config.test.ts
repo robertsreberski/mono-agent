@@ -741,14 +741,46 @@ describe("resolveJsonMonoAgentConfig", () => {
     expect(config.artifacts.memoryRetention).toEqual({ maxAgeDays: 7, maxCount: 5000, dryRun: true });
   });
 
+  it("defaults inline publishing to wildcard access unless explicitly configured", () => {
+    const load = (allowedTools: string[], disallowedTools: string[], inline?: unknown) => resolveJsonMonoAgentConfig({
+      cwd: "/repo", json: {
+        runtime: { model: "pi:openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" },
+        tools: { allowedTools, disallowedTools }, artifacts: { replyFiles: { inline } },
+      } as never,
+    }).artifacts.replyFiles?.inline;
+    expect(load(["*"], [])).toBe(true);
+    expect(load(["*"], ["*"])).toBe(false);
+    expect(load(["*"], ["Exec"])).toBe(true);
+    expect(load(["Read"], [])).toBe(false);
+    expect(load([], ["*"], true)).toBe(true);
+    expect(load(["*"], [], false)).toBe(false);
+    expect(() => load(["*"], [], "true")).toThrow("artifacts.replyFiles.inline must be a boolean");
+  });
+
+  it.each(["PublishReplyFile", "publish_reply_file", "mcp__mono-agent-reply-artifacts__PublishReplyFile", "mcp__mono-agent-reply-artifacts__*"])(
+    "rejects retired %s in allow and deny lists with migration guidance", (name) => {
+      for (const field of ["allowedTools", "disallowedTools"]) {
+        const policy = { [field]: [name] };
+        for (const json of [{ tools: policy }, { tools: { [field]: `Read, ${name}` } }, { subagents: policy },
+          { subagents: { inline: policy } }, { subagents: { definitions: [policy] } },
+          { subagents: { definitions: { defaults: policy, profiles: [{ native: policy }] } } }]) {
+          expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: json as never }))
+            .toThrow(`lists removed tool ${name}. Remove the entry and set artifacts.replyFiles.inline to ${field === "allowedTools"}.`);
+        }
+      }
+      expect(() => resolveJsonMonoAgentConfig({ cwd: "/repo", json: { subagents: { denyTools: [name] } } as never }))
+        .toThrow("set artifacts.replyFiles.inline to false");
+    },
+  );
+
   it("validates and resolves reply-file storage and per-file limits", () => {
     const base = { runtime: { model: "pi:openai-codex:gpt-5.5" }, context: { identityPath: "IDENTITY.md" } };
     const load = (replyFiles?: Record<string, unknown>) => resolveJsonMonoAgentConfig({
       cwd: "/repo", json: { ...base, ...(replyFiles === undefined ? {} : { artifacts: { replyFiles } }) } as never,
     });
-    expect(load().artifacts.replyFiles).toEqual({ maxStorageBytes: 2_147_483_648, maxFileBytes: 20_971_520 });
+    expect(load().artifacts.replyFiles).toEqual({ inline: true, maxStorageBytes: 2_147_483_648, maxFileBytes: 20_971_520 });
     expect(load({ maxStorageBytes: 1024, maxFileBytes: 10 }).artifacts.replyFiles)
-      .toEqual({ maxStorageBytes: 1024, maxFileBytes: 10 });
+      .toEqual({ inline: true, maxStorageBytes: 1024, maxFileBytes: 10 });
     expect(load({ maxStorageBytes: "unlimited" }).artifacts.replyFiles?.maxStorageBytes).toBe("unlimited");
     for (const value of [0, -1, 1.5, "infinite", "1024", Number.MAX_SAFE_INTEGER + 1]) {
       expect(() => load({ maxStorageBytes: value })).toThrow(/artifacts\.replyFiles\.maxStorageBytes/);

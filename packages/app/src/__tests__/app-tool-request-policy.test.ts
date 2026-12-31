@@ -26,7 +26,6 @@ import { AGENT_LOGO_SERVER, isSetAgentLogoToolAllowed } from "../request-tools/a
 import { isSetConversationTitleToolAllowed, SET_CONVERSATION_TITLE_MCP_SERVER_NAME } from "../request-tools/conversation-title.js";
 import { isSuggestRepliesToolAllowed, SUGGEST_REPLIES_SERVER_NAME } from "../request-tools/suggest-replies.js";
 import { isProposeRestartToolAllowed, PROPOSE_RESTART_SERVER_NAME } from "../service/restart/restart-proposal.js";
-import { createReplyArtifactService, isPublishReplyFileToolAllowed, REPLY_ARTIFACT_MCP_SERVER_NAME } from "../artifacts/reply-artifacts.js";
 import { CONSOLE_PROJECT_SCHEMAS, isConsoleProjectToolAllowed, SERVER as CONSOLE_PROJECT_MCP_SERVER_NAME } from "../request-tools/console-projects.js";
 import { isAdapterSendToolAllowed } from "../delivery/send-tools/adapter-send-tools.js";
 import { isSharedBrowserToolAllowed, SHARED_BROWSER_MCP_SERVER_NAME, SHARED_BROWSER_TOOL_NAMES } from "../request-tools/shared-browser.js";
@@ -47,7 +46,7 @@ const toolsByServer: Record<string, string[]> = {
   [PROVIDER_USAGE_MCP_SERVER_NAME]: ["ProviderUsage"], [SET_CONVERSATION_TITLE_MCP_SERVER_NAME]: ["SetConversationTitle"],
   [AGENT_LOGO_SERVER]: ["SetAgentLogo"],
   [SUGGEST_REPLIES_SERVER_NAME]: ["SuggestReplies"], [PROPOSE_RESTART_SERVER_NAME]: ["ProposeRestart"],
-  [REPLY_ARTIFACT_MCP_SERVER_NAME]: ["PublishReplyFile"], [PEER_AGENT_MCP_SERVER_NAME]: ["PeerAgent"],
+  [PEER_AGENT_MCP_SERVER_NAME]: ["PeerAgent"],
   [CONSOLE_PROJECT_MCP_SERVER_NAME]: Object.keys(CONSOLE_PROJECT_SCHEMAS),
   [SHARED_BROWSER_MCP_SERVER_NAME]: [...SHARED_BROWSER_TOOL_NAMES],
   [ADAPTER_SEND_TOOLS_MCP_SERVER_NAME]: ["SlackSendMessage", "TelegramSendMessage", "TelegramSendFile", "AskUser"],
@@ -57,7 +56,7 @@ const predicates: Record<string, (policy: { allowedTools: string[]; disallowedTo
   MemoryJournal: isMemoryJournalToolAllowed, Remember: isRememberToolAllowed, ProviderUsage: isProviderUsageToolAllowed,
   SetAgentLogo: isSetAgentLogoToolAllowed,
   SetConversationTitle: isSetConversationTitleToolAllowed, SuggestReplies: isSuggestRepliesToolAllowed,
-  ProposeRestart: isProposeRestartToolAllowed, PublishReplyFile: isPublishReplyFileToolAllowed,
+  ProposeRestart: isProposeRestartToolAllowed,
   // Mirror PeerAgent's private config predicate (peers/peer-agent.ts).
   PeerAgent: ({ allowedTools, disallowedTools }) => {
     const names = ["PeerAgent", `mcp__${PEER_AGENT_MCP_SERVER_NAME}__PeerAgent`, `mcp__${PEER_AGENT_MCP_SERVER_NAME}__*`];
@@ -153,14 +152,6 @@ describe("app-owned tool descriptor parity", () => {
     const forwarded = structuredClone(JSON.parse(JSON.stringify(spec)));
     expect(await f.declarations({ "mono-agent-adapter-send": forwarded }, ["AskUser"])).toEqual(["AskUser"]);
     expect(await f.declarations({ "mono-agent-adapter-send": forwarded }, ["AskUser"], ["*"])).toEqual([]);
-  });
-
-  it("retains reply-file private capability metadata when marking the actual factory spec", async () => {
-    const f = await fixture(), service = createReplyArtifactService({ artifactDir: f.config.artifacts.dir, workspace: f.config.runtime.workspace, privateRoots: [], retentionDays: 1 });
-    const extension = await service.createExtension(input()); cleanup.push(() => extension.cleanup?.()); cleanup.push(() => extension.settleCleanup?.());
-    const servers = extension.runtimeOptions!.mcpServers as Record<string, Record<PropertyKey, unknown>>;
-    expect(servers["mono-agent-reply-artifacts"]![Symbol.for("@mono-agent/private-capability-url")]).toBe(true);
-    expect(await f.declarations(servers, ["PublishReplyFile"], ["publish_reply_file"])).toEqual([]);
   });
 });
 

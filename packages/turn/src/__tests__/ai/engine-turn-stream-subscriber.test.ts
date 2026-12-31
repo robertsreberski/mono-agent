@@ -498,7 +498,7 @@ describe("createStreamSubscriber — turn counting + maxTurns stop", () => {
     expect(harness.calls.aborts).toBe(1);
   });
 
-  it.each(["mcp__reply_files__PublishReplyFile", "SuggestReplies", "mcp__mono-agent-suggest-replies__SuggestReplies"])("blocks silence after %s and exempts a sole successful terminal silence", (toolName) => {
+  it.each(["mcp__mono-agent-restart-proposal__ProposeRestart", "SuggestReplies", "mcp__mono-agent-suggest-replies__SuggestReplies"])("blocks silence after %s and exempts a sole successful terminal silence", (toolName) => {
     const { runState, harness, handler } = driver({ maxTurns: 1 });
     runState.silentTurn = { soleCall: true, visibleContent: false, pendingQuestion: false,
       failed: false, accepted: true, completed: false };

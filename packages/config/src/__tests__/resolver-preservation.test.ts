@@ -79,9 +79,10 @@ const invalid: Record<string, { json: unknown; cwd?: string }> = {
 
 describe("resolver extraction preservation", () => {
   for (const [name, json] of Object.entries(valid)) {
-    it(`preserves the legacy view except for the outage-budget row and new compaction trigger and sessions-root defaults: ${name}`, () => {
+    it(`preserves the legacy view except for inline replies, outage budget, compaction trigger and sessions-root defaults: ${name}`, () => {
       const config = resolveJsonMonoAgentConfig({ cwd: "/fictional/repo", json: json as MonoAgentConfigJson });
       const view = buildMonoAgentConfigView({ redacted: redactMonoAgentConfig(config), json: json as MonoAgentConfigJson });
+      const inlineId = "artifacts.replyFiles.inline";
       const budgetId = "providers.piNative.requestRetryBudgetMs";
       const triggerId = "runtime.compaction.triggerRatio";
       const rootId = "runtime.session.root";
@@ -98,8 +99,11 @@ describe("resolver extraction preservation", () => {
       expect(fields.filter((field) => field.id === triggerId)).toStrictEqual([
         { id: triggerId, label: "Compaction trigger ratio", value: "0.95", source: "default" },
       ]);
+      expect(fields.filter((field) => field.id === inlineId)).toStrictEqual([
+        { id: inlineId, label: "Inline reply files", value: name === "sparse" ? "no" : "yes", source: "default" },
+      ]);
       const legacyView = view.map((section) => ({ ...section, fields: section.fields
-        .filter((field) => field.id !== budgetId)
+        .filter((field) => field.id !== budgetId && field.id !== inlineId)
         .map((field) => field.id === triggerId ? { ...field, value: "0.9" }
           : defaultRoot && field.id === rootId ? { ...field, value: "in-memory" } : field) }));
       expect(fingerprint(legacyView)).toBe(legacyViews[name]);

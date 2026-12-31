@@ -4,7 +4,7 @@ import type { PiTool } from "./types.js";
 
 /** Tools that present the reply rather than gather more evidence for it. */
 export function isReplyPresentationTool(name: any): boolean {
-  return /^(?:PublishReplyFile|ProposeRestart|SuggestReplies|mcp__[^\s]+__(?:PublishReplyFile|ProposeRestart|SuggestReplies))$/.test(name ?? "");
+  return /^(?:ProposeRestart|SuggestReplies|mcp__[^\s]+__(?:ProposeRestart|SuggestReplies))$/.test(name ?? "");
 }
 
 function toolCalls(message: any) {

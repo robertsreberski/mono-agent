@@ -5,61 +5,78 @@ sidebar:
   order: 5
 ---
 
-mono-agent can return more than answer text without placing file bytes, local
-paths, or app HTML in the reply stream. A response may carry an opaque file
-reference, an MCP App reference, quick reply choices, a restart proposal, or a visible per-part failure. These parts are
-additive: valid text and earlier parts remain deliverable when a later part
-fails.
+A reply can include files, an MCP App, quick reply choices or a restart proposal.
+If a file fails, the rest of the answer still arrives.
 
 ## Publishing a reply file
 
-When `PublishReplyFile` is allowed by `tools.allowedTools`, the model can write a
-file under the configured workspace (or its run-owned outbound directory) and
-call the request-scoped tool with:
+Save the file under the agent's workspace and put a Markdown image where the
+file belongs in the **finished answer**. Use a workspace-relative path:
 
-```json
-{
-  "path": "reports/weekly.csv",
-  "name": "weekly.csv",
-  "mediaType": "text/csv"
-}
+```markdown
+The test finished in six minutes.
+
+![Elapsed time](tmp/timing.svg)
+
+Raw measurements: ![Samples](tmp/samples.csv)
 ```
 
-The host resolves the source inside an authorized root, rejects symlinks and
-non-files, opens it without following swapped path components where the
-platform supports that primitive, verifies the opened inode, and copies from
+In the web console, images and SVG appear in place; other files become download
+cards. Telegram and Slack show the titles and upload the files as attachments.
+An empty title uses the file name. These rules also apply when a background
+job wakes the conversation. Native scheduled and webhook notifications carry
+text only, so files and visuals are not delivered with them. Other destinations,
+including the terminal and machine APIs, keep the original text.
+
+Use a normal link or put a reference inside code to discuss a path without
+publishing it. The host skips images inside links, reference-style images,
+URLs with a scheme, and destinations beginning with `//`, `#` or `/api/`.
+It checks local images only after a successful turn, before deleting the
+run's own output directory. That directory can also supply files by absolute
+path. Only reference files intended for **everyone** who receives the reply.
+If chat streaming is enabled, the original Markdown, including paths, may
+appear before the final edit.
+
+Set `artifacts.replyFiles.inline` to `true` or `false` to choose explicitly.
+By default it's on when `tools.allowedTools` contains `*` (including when
+omitted) and `tools.disallowedTools` does not contain `*`. Denying an unrelated
+tool doesn't disable publishing. Request-scoped tool overrides and continuations
+with tools disabled never publish.
+
+**Migration:** remove `PublishReplyFile`, `publish_reply_file`,
+`mcp__mono-agent-reply-artifacts__PublishReplyFile` and
+`mcp__mono-agent-reply-artifacts__*` from tool lists. The old names prevent
+startup. Set `artifacts.replyFiles.inline` to `true` to replace an allow entry
+or `false` to replace a deny entry. The agent no longer calls a file tool.
+
+The host checks both the path and its resolved target against authorized roots.
+It rejects non-files and links into private or unauthorized locations, opens
+the resolved file without following swapped path components where the platform
+supports that primitive, verifies the opened inode, and copies from
 the descriptor into an owner-private staging directory. It hashes while
 copying, writes the manifest, then atomically renames the whole finished
-directory into the live namespace. The reply contains only the sanitized name,
+directory into the live namespace. The file part carries the sanitized name,
 media type, byte count, SHA-256 integrity id, expiry, and an opaque id.
 Host-private roots are refused even when they are located inside the configured
 workspace.
 
 The default and maximum per-file limit is 20 MiB; configure a smaller value
-with `artifacts.replyFiles.maxFileBytes`. Files and apps share one limit of 20 rich
-parts per run. A retry with the same integrity identity reuses the first part;
-the twenty-first distinct producer request returns a visible capability failure
-to the model without replacing the first twenty.
+with `artifacts.replyFiles.maxFileBytes`. Files, apps, choices and restart
+proposals share a limit of 20 rich parts per run. Repeated references reuse one
+attachment. A missing, private, oversized or otherwise unavailable file leaves
+a note at each failed reference, not a separate failure part. The agent gets
+one line about failures in the next turn's prompt, not an automatic retry.
+That reminder is held in memory, not added to history.
 
-A rejected publish attempt is superseded when the same run successfully
-publishes an attachment with the same sanitized display name, regardless of
-call order. The rejection still answers the model with its exact `isError`
-reason so the file can be relocated, but the delivered reply carries only the
-surviving attachment. Only publish-attempt failures are superseded, evaluated
-after delivery binding against surviving attachments: capacity failures and
-delivery-binding failures are never suppressed, an attachment lost at delivery
-binding supersedes nothing, and a superseded rejection releases its reply-part
-budget claim. A file that never publishes still produces exactly one visible
-failure part.
+The agent's own history keeps what it wrote. For delivery to the web console,
+the host replaces local destinations with `reply-part:` references. A reference
+can resolve only to an attachment on that message; typing an id doesn't grant
+access to another file.
 
-`PublishReplyFile` is request-scoped. Its random loopback endpoint is
-high-entropy, closes with the request, is not logged, and does not contain the
-run id, conversation id, workspace, or artifact path. The tool is removed by
-the host's sealed tool policy and is not installed on a route that
-cannot safely receive its MCP server.
+## Presentation tools
 
-Answer text written immediately before reply-presentation calls (`PublishReplyFile`,
-`SuggestReplies`, or `ProposeRestart`, including MCP-qualified names) remains part
+Answer text written immediately before reply-presentation calls (`SuggestReplies`
+or `ProposeRestart`, including MCP-qualified names) remains part
 of the final reply. A trailing chain of presentation-only assistant messages is
 joined with blank lines, followed by any final assistant text. Ordinary tool calls
 break the chain; their interim narration is not promoted. The settled web console
@@ -67,8 +84,8 @@ shows promoted text in the answer, not again in Activity.
 
 Presentation tools attach parts beneath the reply text; they do not replace the
 answer. Write the complete answer as normal assistant text, then call the
-presentation tools last. Put all parts for the same reply in one final batch,
-with one `PublishReplyFile` call per file. In Pi, after a batch of only successful
+presentation tools last. Put all presentation calls for the same reply in one
+final batch. In Pi, after a batch of only successful
 app-owned presentation calls, the runtime skips the usual model request after
 the tool results. Mixed or failed batches, queued steering, and structured-output
 turns keep their usual continuation behavior. Results are factual receipts only;
@@ -145,7 +162,7 @@ transports leave assistant text unchanged and return only sanitized terminal
 | --- | --- | --- |
 | Slack | Uses `files.getUploadURLExternal`, uploads bytes to Slack's returned URL, then confirms with `files.completeUploadExternal` in the exact channel/thread. | Concise human-readable warning. |
 | Telegram | Sends a native `sendDocument` to the exact chat/reply target and preserves silent proactive delivery. | Concise human-readable warning. |
-| Web console | Shows a message-bound download control after server-side authorization and integrity verification. | Quick replies and restart proposals render beneath the answer; MCP Apps render as described below; failures remain individual message parts. |
+| Web console | Shows an image or download card at the reference after authorization and integrity verification. | Quick replies and restart proposals render beneath the answer; MCP Apps render as described below. |
 | Terminal and other human channels | Preserve the answer and render a safe warning when a part has no native representation. | Same. |
 | OpenAI-compatible API | Keeps assistant `content` byte-for-byte unchanged and returns sanitized failures in `mono_agent.reply_part_outcomes`. | Non-stream JSON and a metadata-only SSE chunk use the same bounded shape. |
 | Webhook | Keeps `text` byte-for-byte unchanged and returns sanitized `replyPartOutcomes`. | Sync responses, async status reads, and result callbacks retain the outcomes. |

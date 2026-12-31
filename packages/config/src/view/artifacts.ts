@@ -23,6 +23,12 @@ export function buildArtifactsSection(input: BuildMonoAgentConfigViewInput): Con
         jsonPresent: json.artifacts?.dir !== undefined,
       }),
       toField({
+        id: "artifacts.replyFiles.inline",
+        label: "Inline reply files",
+        value: redacted.artifacts.replyFiles?.inline ? "yes" : "no",
+        jsonPresent: json.artifacts?.replyFiles?.inline !== undefined,
+      }),
+      toField({
         id: "artifacts.replyFiles.maxStorageBytes",
         label: "Reply artifact storage budget",
         value: String(redacted.artifacts.replyFiles?.maxStorageBytes ?? DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES),

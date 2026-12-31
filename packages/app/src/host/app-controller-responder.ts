@@ -53,7 +53,6 @@ import type { TuiRestartAuthority } from "@mono-agent/channel-operator";
 import { isRetiredProjectSkillName } from "../skills/project-skills.js";
 import {
   createReplyArtifactService,
-  isPublishReplyFileToolAllowed,
   replyArtifactStorageBudgetFor,
 } from "../artifacts/reply-artifacts.js";
 import {
@@ -274,6 +273,9 @@ export async function buildResponder(
     artifactDerivedRoots.history,
   ].filter((path): path is string => path !== undefined);
   const replyArtifacts = createReplyArtifactService({
+    channelId,
+    inline: coreConfig.artifacts.replyFiles?.inline
+      ?? (coreConfig.tools.allowedTools.includes("*") && !coreConfig.tools.disallowedTools.includes("*")),
     artifactDir: coreConfig.artifacts.dir,
     workspace: coreConfig.runtime.workspace,
     privateRoots: replyArtifactPrivateRoots,
@@ -295,9 +297,6 @@ export async function buildResponder(
   const mcpAppsBase = mcpApps?.createExtension;
   const conversationTitleBase = isSetConversationTitleToolAllowed(coreConfig.tools)
     ? createSetConversationTitleRuntimeExtension()
-    : undefined;
-  const replyArtifactsBase = isPublishReplyFileToolAllowed(coreConfig.tools)
-    ? replyArtifacts.createExtension
     : undefined;
   const historyExtension = createHistoryRuntimeExtension({
     historyRoot: resolve(coreConfig.artifacts.dir, "..", "history"), artifactDir: coreConfig.artifacts.dir, policy: coreConfig.tools,
@@ -358,7 +357,6 @@ export async function buildResponder(
   }) : undefined;
   const conversationTitleExtension = conversationTitleBase;
   const mcpAppsExtension = mcpAppsBase;
-  const replyArtifactsExtension = replyArtifactsBase;
   const usage = controller.providerUsageFor?.(coreConfig);
   const runtimeOptionsForRequest = composeRuntimeOptionExtensions([
     usage === undefined ? undefined : createProviderUsageRuntimeExtension(usage, coreConfig.tools),
@@ -370,7 +368,6 @@ export async function buildResponder(
     suggestedReplies?.extension,
     consoleProjectsExtension,
     mcpAppsExtension,
-    replyArtifactsExtension,
     adapterSendToolsExtension,
     requestModelOverride.extension,
   ]);
@@ -478,6 +475,7 @@ export async function buildResponder(
     // and dropping that here would hide every run this console thread already
     // recorded under a dated id from the un-dated id it now runs as.
     ...(sessionRollover === undefined ? {} : { sessionRollover }),
+    replyArtifacts,
     wrapHistoryStore: postedReplyHistory.wrapHistoryStore,
     // Follow the local JSONL source of truth, not outer exporter work:
     // exporter start/finish may still be pending after the summary commits.

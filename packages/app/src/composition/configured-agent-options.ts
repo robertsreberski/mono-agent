@@ -126,6 +126,7 @@ export interface RunArtifactCommitEvent {
 export type RunArtifactCommitHook = (event: RunArtifactCommitEvent) => void | Promise<void>;
 
 export interface ConfiguredAgentInternalHooks {
+  readonly replyArtifacts?: import("../artifacts/reply-artifacts.js").ReplyArtifactService;
   /** App-owned browser binding runs after all request policy and protection overlays. */
   readonly browserExtension?: ReturnType<typeof import("../request-tools/shared-browser.js").createSharedBrowserRuntimeExtension>;
   /**

@@ -2,33 +2,33 @@
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: defaults 1`] = `
 {
-  "config": "72cc62aec2ed543dce7252f7818a1e1566840aed8e382c757fd8dd2ffc532963",
-  "redacted": "72cc62aec2ed543dce7252f7818a1e1566840aed8e382c757fd8dd2ffc532963",
-  "view": "3f18ea9ae50791b1e89b6897077edae4039f155608d07be668a527db12877086",
+  "config": "2dd9ba5ba640d271024b1058eecfa6d336f102471cb3b7e63c682165273bad17",
+  "redacted": "2dd9ba5ba640d271024b1058eecfa6d336f102471cb3b7e63c682165273bad17",
+  "view": "448b5bd7c0ff4a08468b44fa397888ca03d8a307bedbe4b1a60c7df77d034f5d",
 }
 `;
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: domains 1`] = `
 {
-  "config": "5b00418bbf80317ba188f6d0739e958e37b89bb3711f502513c59375c624712f",
-  "redacted": "fe7bfb672e075379f8c07c1e37360643cc55c479670076ae3f00cb5fd7dc7848",
-  "view": "ca5c6a8dd0dd0fa5fc10d027d1a85148d735cfa48d52a0714eb02609fea4b90e",
+  "config": "975c0d2eeab2584c4a6726979749918a0350824ca709b3b6ed746041482b0355",
+  "redacted": "3729a711512505ced4ab26b083f1bd3c455dce483a6f7a49ee89bd24bee065e9",
+  "view": "e92ee3fd839cf841c9ef3999dd2e3207bd329bf370a601aa5d10ca6fda12bba7",
 }
 `;
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: providers 1`] = `
 {
-  "config": "8228f76c80f2ffbe257f17171466b907d3042e29b695fb6f218fd2a3a0627adf",
-  "redacted": "a5fb9b9b5140194b3f624d36f1f1b021aa1bc51bb5abcb428d2f2886029b11dc",
-  "view": "28527d6613c613a7ed39f44fb0ea0105310e8f2f5cd2d85444fa62ed0432d8e7",
+  "config": "16452a738082b11051a4633e2ac31b620f0e26fb74d92b6502941a86e4f6748d",
+  "redacted": "d63dfd88f0b87c745bfb7b51ade6c8794ba9ac1e4d7499fcfc44f09e7486922a",
+  "view": "394d2438bff76a474cf1c1c2e5edc876d085fcf10d8d191861a88ac68980782d",
 }
 `;
 
 exports[`resolver extraction preservation > preserves complete shapes and ordered views: sparse 1`] = `
 {
-  "config": "4842ce6a269ea10a241f80dca65b63ac29f6a5225af2b305ad6d1c91a622fa50",
-  "redacted": "a1d2668cb5514bf57e9a0beba8726c95a38c26f884042bb962ed5c98c8792320",
-  "view": "e81c5459ae4d17133db591ce7bf0da33ee1ed68baffe01ca13bfbd175d07b990",
+  "config": "d04e0f20d906e9589a56a2a7ea9dd03ed66bafaf890eb30b7c76f888a35c087f",
+  "redacted": "6810f16e7acc1338c1adcc159168e79d39e5b2ad1e8f87170ea72d305c578857",
+  "view": "40e5837a39aed23de8a81d776f87ffb6b378182d2b6ce9969e4a6a37d86a54d1",
 }
 `;
 

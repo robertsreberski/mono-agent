@@ -148,6 +148,10 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
   const artifactsJson = jsonContainer(json.artifacts);
   const artifactDir = readPath(jsonString(artifactsJson?.dir, "artifacts.dir"), cwd, resolve(cwd, ".mono-agent", "artifacts"));
   const replyFilesJson = jsonContainer(artifactsJson?.replyFiles);
+  const inline = replyFilesJson?.inline;
+  if (inline !== undefined && typeof inline !== "boolean") {
+    throw new MonoAgentConfigError("invalid_json", "artifacts.replyFiles.inline must be a boolean.", { path: "artifacts.replyFiles.inline" });
+  }
   const maxStorageValue = replyFilesJson?.maxStorageBytes;
   const maxStorageBytes = maxStorageValue === "unlimited" ? "unlimited" :
     replyFileByteLimit(maxStorageValue, "artifacts.replyFiles.maxStorageBytes", DEFAULT_REPLY_FILE_STORAGE_MAX_BYTES, Number.MAX_SAFE_INTEGER);
@@ -332,7 +336,11 @@ export function resolveJsonMonoAgentConfig(input: ResolveJsonMonoAgentConfigInpu
     ...(sandbox === undefined ? {} : { sandbox }),
     artifacts: {
       dir: artifactDir,
-      replyFiles: { maxStorageBytes, maxFileBytes },
+      replyFiles: {
+        inline: inline ?? (tools.allowedTools.includes(ALLOW_ALL_TOOLS) && !tools.disallowedTools.includes(ALLOW_ALL_TOOLS)),
+        maxStorageBytes,
+        maxFileBytes,
+      },
       retention: artifactRetention,
       memoryRetention: memoryArtifactRetention,
     },

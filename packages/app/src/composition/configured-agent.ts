@@ -349,11 +349,17 @@ async function createConfiguredConversationHarnessInternal(
     toolOutputArtifactRoot,
   );
   const browser = internalHooks.browserExtension;
-  const runtimeOptionsForRequest = browser === undefined ? protectedRequest : async (input: Parameters<typeof protectedRequest>[0]) => {
+  const files = internalHooks.replyArtifacts;
+  const runtimeOptionsForRequest = !browser && !files ? protectedRequest : async (input: Parameters<typeof protectedRequest>[0]) => {
     const result = await protectedRequest(input);
     // Compose with the already prepared result so that even a refused browser
     // dispatch settles every acquired resource, including the generation lease.
-    return composeRuntimeOptionExtensions([() => result, () => browser(input, result)])!(input);
+    return composeRuntimeOptionExtensions([
+      () => result,
+      browser && (() => browser(input, result)),
+      // Do not publish, or consume one-shot feedback, on a restricted turn.
+      result.toolPolicyOverride === undefined ? files?.createExtension : undefined,
+    ])!(input);
   };
   const subagents = computerPerRequest ? undefined : buildSubagentsOptions(config, subagentDeps);
   const runtimeOptions = mergeStaticRuntimeOptions(
@@ -510,6 +516,7 @@ async function createConfiguredConversationHarnessInternal(
       routesOnlyPiNative: internalHooks.processJobs?.routesOnlyPiNative
         ?? (() => configuredRoutesOnlyPiNative(config, model).ok),
     }),
+    ...(files === undefined ? {} : { replyGuidanceForRequest: files.promptForRequest }),
     backgroundProcessJobsAvailable: (input) => processJobsAvailableForRequest(input, {
       service: internalHooks.processJobs?.service,
       coreConfig: config,
