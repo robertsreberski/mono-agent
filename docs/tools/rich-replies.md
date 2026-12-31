@@ -95,6 +95,7 @@ into `srcdoc` pages. Queries and fragments on these attributes are ignored for
 file lookup. A page already in the current chain of includes is skipped.
 URLs with schemes, CSS `url()` and `@import`, JS imports and fetches, and
 `srcset` are not followed. Don't rely on network requests from a console visual.
+Don't put a non-async module script before a classic `defer` script; embedding changes their run order.
 
 Each dependency passes the same private-file checks as a reply attachment.
 Unavailable, private or symlinked dependencies are left as written and the
