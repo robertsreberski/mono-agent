@@ -2346,16 +2346,26 @@ card below the answer.
   `srcdoc` page gets the same colours and a height that fits its content. A
   `<pre class="mermaid">` block in the page is drawn by the console and
   returned as a picture.
-- **Expand** opens a second copy of the page in a dialog that scrolls; Escape,
-  the backdrop or Close closes it. **More** offers **Reload**, **Hide** (then
-  **Show**), **View source** and **Download file**.
+- **Expand** opens a second copy of the page in a dialog that scrolls; Escape
+  (also from inside the page, unless the page uses it), the backdrop or Close
+  closes it. In that wider sheet the kit's charts and bars take the full width
+  and charts grow taller; in the text column they stop at 640px. **More**
+  offers **Reload**, **Hide** (then **Show**), **View source** and
+  **Download file**. A download uses the console's own copy first, then the
+  agent, and says so when neither works.
+- **Height.** A page is as tall as its content. A page that follows its frame
+  (`min-height: 100vh`, `height: 100%`) settles at the height it has when it
+  first lays out in a 160px frame, the same on every visit, Reload and palette
+  change; what it lays out past that scrolls inside it. A page taller than
+  4000px stops there and scrolls inside. A page made only of absolutely placed
+  elements uses its scroll height. Nested pages follow the same rules.
 - **Loading.** A page loads as it comes within about 600px of the screen and
   stays hidden behind a pulsing box until it says it is ready. A palette change
   reloads it; light and dark switch inside the page without a reload. At most
   six pages run at once, an open dialog included; the one farthest from view is
-  unloaded and keeps its height until it comes back. A page is never taller
-  than 4000px. Its height is remembered per file, so a second visit does not
-  jump.
+  unloaded, keeps its height and offers **Tap to open**, and also comes back on
+  its own after it has left the screen and returns. Its height is remembered per
+  file, so a second visit does not jump.
 - **Lean mode** opens pages up to 32 KiB on their own; larger ones wait for a
   tap that names their size. Pages over 2 MiB always wait for a tap.
 - **Old conversations and expired access.** The console's own copy is used
