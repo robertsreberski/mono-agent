@@ -3188,6 +3188,21 @@ describe("WebStore", () => {
       expect(texts).toEqual([finalText]);
     });
 
+    it("absorbs a whole run joined with no separator behind a notice", async () => {
+      const finalText = `Note: context was compacted.\n\nBefore ![A](reply-part:${PART})After.`;
+      const { texts } = await settle([text("Before ![A](tmp/a.png)"), tool("tool-1"), text("After.")], finalText);
+      expect(texts).toEqual([finalText]);
+    });
+
+    it.each([
+      ["remote pictures", "![Map](https://example.test/old.png)", "![Map](https://example.test/new.png)", "\n\n![Map](https://example.test/detail.png)"],
+      ["bracketed remote pictures", "![Map](<https://example.test/old.png>)", "![Map](<https://example.test/new.png>)", "\n\n![Map](<https://example.test/detail.png>)"],
+      ["code examples", "`![Chart](tmp/old.png)` ", "`![Chart](tmp/new.png)`", " `![Chart](tmp/other.png)`"],
+    ])("keeps earlier %s that only share a title with the answer's", async (_name, earlier, streamed, rest) => {
+      const { texts } = await settle([text(earlier), tool("tool-1"), text(streamed)], `${streamed}${rest}`);
+      expect(texts).toEqual([earlier, `${streamed}${rest}`]);
+    });
+
     it("keeps an earlier remote picture the final answer does not repeat", async () => {
       const finalText = "Now: ![Map](https://example.test/new.png)";
       const { texts } = await settle([

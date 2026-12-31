@@ -183,7 +183,9 @@ export function neutralReferences(text: string, options: { readonly unfinished?:
   let result = "";
   let from = 0;
   for (const image of images) {
-    if (referenceKind(text.slice(image.destinationStart, image.end - 1)) === undefined) continue;
+    // `<https://…>` is the same remote address as without the brackets.
+    const destination = text.slice(image.destinationStart, image.end - 1).trim().replace(/^</u, "");
+    if (referenceKind(destination) === undefined) continue;
     result += `${text.slice(from, image.start)}![${text.slice(image.titleStart, image.titleEnd)}]()`;
     from = image.end;
   }

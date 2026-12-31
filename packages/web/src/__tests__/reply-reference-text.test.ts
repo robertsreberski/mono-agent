@@ -36,6 +36,7 @@ describe("neutralReferences", () => {
   it("keeps remote destinations as written: the host rewrites only references and local paths", () => {
     expect(neutralReferences("![Map](https://example.test/old.png)")).toBe("![Map](https://example.test/old.png)");
     expect(neutralReferences("![Map](https://example.test/old.png)")).not.toBe(neutralReferences("![Map](https://example.test/new.png)"));
+    expect(neutralReferences("![Map](<https://example.test/old.png>)")).toBe("![Map](<https://example.test/old.png>)");
     expect(neutralReferences("![A](/api/v1/uploads/x/content) ![B](reply-part:failed-private) ![C](./c.png)"))
       .toBe("![A](/api/v1/uploads/x/content) ![B]() ![C]()");
   });

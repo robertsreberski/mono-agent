@@ -4,6 +4,7 @@ import { assertBranchReady, branchBoundary, branchField, branchMode, boundedBran
   type AgentBranchInput, type BranchDispatch, type BranchMode, type CreateBranchInput } from "./branches.js";
 import { branchPreviews, readConversation, readableConversationAnchor } from "./conversation-read.js";
 import { PDF_LIMITS, pdfTooLarge } from "./pdf-model.js";
+import { REPLY_REFERENCE_SCHEME } from "@mono-agent/contracts/reply-references";
 import { neutralReferences, replyLabels } from "./reply-reference-text.js";
 import { browserCostWire, normalizeBrowserCosts, costAmount, knownCostAmount } from "./cost-wire.js";
 import type { ProcessJobWakeRecovery } from "./process-job-wake-recovery.js";
@@ -10945,14 +10946,18 @@ function reconcileFinalText(parts: WebMessagePart[], finalText: string): void {
   }
   // The host may have rewritten an inline image's destination after the
   // stream closed (a written path becomes a `reply-part:` reference of another
-  // length), so what follows compares text with those destinations emptied.
-  // The neutral strings only decide which parts are absorbed: the answer
-  // installed is always the final text itself.
-  const neutralFinal = neutralReferences(finalText);
+  // length), so an answer holding such a reference is compared with those
+  // destinations emptied, and any other answer exactly as written. The compared
+  // strings only decide which parts are absorbed: the answer installed is
+  // always the final text itself.
+  const rewritten = finalText.includes(`](${REPLY_REFERENCE_SCHEME}`);
+  const comparable = (text: string): string => rewritten ? neutralReferences(text, { unfinished: true }) : text;
+  const comparableFinal = rewritten ? neutralReferences(finalText) : finalText;
   // The whole-run fallback joins every streamed part with no separator. When
-  // that run, rewritten, still opens the answer, the answer replaces all of it
-  // once rather than repeating it after a part that kept a written path.
-  if (neutralFinal.startsWith(neutralReferences(streamed, { unfinished: true }))) {
+  // the answer holds that whole run, with or without a notice around it, the
+  // answer replaces all of it once rather than repeating it after a part that
+  // kept a written path.
+  if (rewritten && comparableFinal.includes(comparable(streamed))) {
     parts[lastIndex] = { type: "text", text: finalText };
     for (let position = textIndexes.length - 2; position >= 0; position -= 1) {
       parts.splice(textIndexes[position] as number, 1);
@@ -10970,7 +10975,7 @@ function reconcileFinalText(parts: WebMessagePart[], finalText: string): void {
     const separator = parts.slice(previous + 1, textIndexes[first] as number).some(separatesAssistantMessages)
       ? "\n\n" : "";
     const candidate = `${textAt(previous)}${separator}${tail}`;
-    if (!neutralFinal.includes(neutralReferences(candidate, { unfinished: true }))) break;
+    if (!comparableFinal.includes(comparable(candidate))) break;
     tail = candidate;
     first -= 1;
   }
