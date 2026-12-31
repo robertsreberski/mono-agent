@@ -89,7 +89,7 @@ version: ${PROJECT_SKILL_VERSION}
 
 # Visuals in web replies
 
-1. **Pick the smallest form.** Use a sentence for one result, a table for exact comparisons, Mermaid for flows, an image or SVG for something already drawn, and HTML for custom layout or interaction. Put \`![Search latency](tmp/latency.html)\` on its own line for a full-width visual. Put links in your reply text.
+1. **Pick the smallest form.** Use a sentence for one result, a table for exact comparisons, Mermaid for flows, an image or SVG for something already drawn, and HTML for custom layout or interaction. Put \`![Search latency](tmp/latency.html)\` on its own line for a full-width visual. Hand over PDFs, spreadsheets and other files the same way: \`![Report](tmp/report.pdf)\`. An ordinary link to a local file sends nothing. Put web links in your reply text, not in the page.
 2. **Publish one page.** Save it under the workspace. Nothing loads from the network. The host resolves paths relative to their page: \`img\`, \`source\`, \`audio\`, and \`video\` sources and video posters become data URLs; scripts and stylesheet links are inlined; a local HTML iframe becomes a nested page. CSS \`url()\` and \`@import\`, JS imports and fetches, and \`srcset\` aren't followed. Inline those dependencies yourself.
    Don't put a non-async module script before a classic \`defer\` script; embedding changes their run order.
 3. **Start with a fragment.** Save either example as an \`.html\` file to use the kit. A full document gets console colours and base defaults, not the kit. Write your own CSS there; in a fragment it overrides the kit.

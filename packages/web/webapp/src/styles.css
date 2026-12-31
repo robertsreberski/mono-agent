@@ -1085,6 +1085,7 @@ button.conversation-reference:hover { box-shadow: inset 0 0 0 1px currentColor; 
 .markdown p, .markdown ul, .markdown ol, .markdown blockquote, .markdown pre { margin: 0 0 0.85em; }
 .markdown ul, .markdown ol { padding-left: 1.45em; }
 .markdown li + li { margin-top: 0.3em; }
+.unsent-file > small { color: var(--text-muted); font-size: .85em; }
 .markdown a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .markdown blockquote { padding-left: 13px; color: var(--text-soft); border-left: 2px solid var(--line-strong); }
 .markdown code { padding: 0.13em 0.35em; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 5px; font-family: var(--font-mono); font-size: 0.88em; }

@@ -46,9 +46,33 @@ export function leavesConsole(href: string | undefined, base = document.baseURI,
   }
 }
 
+/** Schemes a written link may open: the usual web ones, and apps that take a link. */
+const OPENABLE_SCHEME = /^(?:https?|ircs?|mailto|xmpp|tel|obsidian|bear)$/iu;
+
+/** Keeps a URL without a scheme or with one that may open; anything else becomes empty. */
+export function markdownUrl(url: string, key: string): string {
+  const end = url.search(/[:/?#]/u);
+  if (end === -1 || url[end] !== ":") return url;
+  const scheme = url.slice(0, end);
+  // A file link is kept only to say that the file was not sent.
+  return OPENABLE_SCHEME.test(scheme) || (key === "href" && /^file$/iu.test(scheme)) ? url : "";
+}
+
+/**
+ * Whether `href` names a file on the agent's computer. The console has no page
+ * there: following one would load the console again.
+ */
+export function namesLocalFile(href: string): boolean {
+  if (/^file:/iu.test(href)) return true;
+  return !/^(?:[a-z][a-z\d+.-]*:|\/?(?:[#?]|$)|\/api\/)/iu.test(href) && !leavesConsole(href);
+}
+
 // GFM autolinks make every bare URL clickable, and the console is installable as
 // a standalone PWA with no back affordance, so external targets open elsewhere.
 function MarkdownLink({ node: _node, href, ...props }: ComponentProps<"a"> & { readonly node?: unknown }) {
+  // An empty link would load the console again too.
+  if (!href) return <span>{props.children}</span>;
+  if (namesLocalFile(href)) return <span className="unsent-file">{props.children}<small> (file not sent)</small></span>;
   return <a {...props} href={href} {...(leavesConsole(href) ? { target: "_blank", rel: "noreferrer noopener" } : {})} />;
 }
 
@@ -94,7 +118,7 @@ export function MessageMarkdown({ className = "markdown", asWritten = false, rep
   const wholeLength = (props.preprocess === undefined ? text : props.preprocess(text)).length;
   return (
     <WholeTextLength.Provider value={wholeLength}>
-      <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS}
+      <MarkdownTextPrimitive {...props} className={className} components={MARKDOWN_COMPONENTS} urlTransform={markdownUrl}
         remarkPlugins={asWritten ? AS_WRITTEN_REMARK_PLUGINS : replyFiles ? MESSAGE_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS} />
     </WholeTextLength.Provider>
   );

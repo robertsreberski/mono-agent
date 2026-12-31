@@ -18,10 +18,11 @@ export function inlineReplyMode(
 export function inlineReplyPrompt(mode: InlineReplyMode, workspace: string, visualsSkillAvailable: boolean): string | undefined {
   if (mode === "off") return undefined;
   const intro = "Use visuals freely whenever they help: charts, diagrams, comparisons, timelines, mockups, interactive explainers. Skip them for short answers and routine coding. "
-    + `Save files under ${workspace} and place each where it belongs: \`![Title](tmp/file.ext)\`, relative to that folder. `;
+    + `Save files under ${workspace} and place each where it belongs: \`![Title](tmp/file.ext)\`, relative to that folder. `
+    + "Use this form for every file you hand over, PDFs and spreadsheets included: an ordinary link to a local file sends nothing. ";
   const recipients = "Reference only files meant for everyone receiving this reply.";
   return mode === "web"
-    ? intro + "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded); other files become download cards; a ```mermaid block draws a diagram. "
+    ? intro + "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded); PDFs open in a reader and other files become download cards; a ```mermaid block draws a diagram. "
       + recipients + (visualsSkillAvailable ? " For polished visuals, load the `mono-agent-visuals` skill once." : "")
     : intro + recipients + " Files arrive as attachments after your message.";
 }

@@ -222,7 +222,8 @@ describe("reply artifact publication", () => {
       "Use visuals freely whenever they help: charts, diagrams, comparisons, timelines, mockups, interactive explainers.",
       "Skip them for short answers and routine coding.",
       `Save files under ${workspace} and place each where it belongs: \`![Title](tmp/file.ext)\`, relative to that folder.`,
-      "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded); other files become download cards; a ```mermaid block draws a diagram.",
+      "Use this form for every file you hand over, PDFs and spreadsheets included: an ordinary link to a local file sends nothing.",
+      "Images and SVG show in place; an `.html` file runs as a live sandboxed page (offline; local files it references are embedded); PDFs open in a reader and other files become download cards; a ```mermaid block draws a diagram.",
       "Reference only files meant for everyone receiving this reply.",
       ...(available ? ["For polished visuals, load the `mono-agent-visuals` skill once."] : []),
     ].join(" "));
@@ -237,6 +238,7 @@ describe("reply artifact publication", () => {
     expect(response.text).toBe("Missing (couldn't attach: file not found) Private (couldn't attach: private file)");
     const prompt = service.promptForRequest({} as never);
     expect(prompt).not.toMatch(/mermaid|\.html|mono-agent-visuals/u);
+    expect(prompt).toContain("an ordinary link to a local file sends nothing.");
     expect(prompt).toContain("Files arrive as attachments after your message.");
   });
 
