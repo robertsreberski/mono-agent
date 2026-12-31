@@ -545,7 +545,11 @@ ProviderUsageId
 ProviderUsageOperator
 ProviderUsageSnapshot
 ProviderUsageWindow
+REPLY_REFERENCE_FAILURE_CODES
+REPLY_REFERENCE_SCHEME
 RedactedSecretValue
+ReplyReference
+ReplyReferenceFailureCode
 ResilientMessageStream
 ResilientMessageStreamLogger
 RunningChannel
@@ -615,6 +619,7 @@ fieldSpecMappings
 findDuplicateJsonKeyPaths
 formatLiveInputActivityLine
 formatProviderUsageLead
+formatReplyReference
 forwardUpkeepAccounting
 generateBearerToken
 groupAntigravityModels
@@ -681,6 +686,7 @@ parseProviderAuthStatusSnapshot
 parseProviderUsageHistory
 parseProviderUsageHistoryQuery
 parseProviderUsageSnapshot
+parseReplyReference
 parseUsageHistoryRange
 peerQuestionStateLabel
 privateTemp
@@ -764,6 +770,17 @@ projectProviderUsage
 projectProviderUsageWindow
 sameProviderUsageResetPeriod
 usageHistoryBucket
+```
+
+**`@mono-agent/contracts/reply-references`**
+
+```text
+REPLY_REFERENCE_FAILURE_CODES
+REPLY_REFERENCE_SCHEME
+ReplyReference
+ReplyReferenceFailureCode
+formatReplyReference
+parseReplyReference
 ```
 
 **`@mono-agent/contracts/subagent-presentation`**
@@ -873,6 +890,10 @@ with observation time, visible and target UTF-16 counts and an optional
 approximate `remainingSeconds` to an explicit size target, not a completion
 prediction. The parser drops malformed measurements and unknown fields.
 Progress updates never carry summary text.
+
+The browser-safe `@mono-agent/contracts/reply-references` entrypoint formats and
+reads the `reply-part:` image destinations that place a published file inside a
+reply. An id resolves only against the attachments of its own message.
 
 The browser-safe `@mono-agent/contracts/provider-usage` entrypoint exposes
 the same strict parser and usage DTOs without the Node-only root helpers.

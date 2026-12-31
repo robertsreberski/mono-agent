@@ -10,6 +10,9 @@ export const sharedSourceAliases = [{
   find: /^@mono-agent\/contracts\/provider-usage$/,
   replacement: fileURLToPath(new URL("../../contracts/src/provider-usage.ts", import.meta.url)),
 }, {
+  find: /^@mono-agent\/contracts\/reply-references$/,
+  replacement: fileURLToPath(new URL("../../contracts/src/reply-references.ts", import.meta.url)),
+}, {
   find: /^@mono-agent\/contracts\/subagent-presentation$/,
   replacement: fileURLToPath(new URL("../../contracts/src/subagent-presentation.ts", import.meta.url)),
 }, {

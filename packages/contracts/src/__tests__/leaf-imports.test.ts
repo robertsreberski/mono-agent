@@ -25,7 +25,7 @@ describe("contracts leaf ownership", () => {
     }
   });
 
-  it.each(["compaction-progress", "provider-usage", "upkeep-accounting"])(
+  it.each(["compaction-progress", "provider-usage", "reply-references", "upkeep-accounting"])(
     "exposes the browser-safe %s leaf to package consumers without source aliases",
     (leaf) => {
       const manifest = JSON.parse(readFileSync(new URL("../package.json", source), "utf8"));

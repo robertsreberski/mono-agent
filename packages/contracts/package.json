@@ -28,6 +28,10 @@
       "types": "./dist/provider-usage.d.ts",
       "import": "./dist/provider-usage.js"
     },
+    "./reply-references": {
+      "types": "./dist/reply-references.d.ts",
+      "import": "./dist/reply-references.js"
+    },
     "./subagent-presentation": {
       "types": "./dist/subagent-presentation.d.ts",
       "import": "./dist/subagent-presentation.js"

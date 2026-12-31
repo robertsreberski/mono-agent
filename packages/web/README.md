@@ -3261,8 +3261,8 @@ all rendered message part kinds and the shared delta conformance vectors.
 The frontend's standalone install does not depend on ancestor workspace
 `node_modules` or built framework packages. Both Vite configs and the app's
 TypeScript paths map `@mono-agent/contracts/compaction-progress`,
-`@mono-agent/contracts/provider-usage` and `@mono-agent/contracts/upkeep-accounting`
-to their canonical, dependency-free TypeScript sources. Outside the standalone
+`@mono-agent/contracts/provider-usage`, `@mono-agent/contracts/reply-references`
+and `@mono-agent/contracts/upkeep-accounting` to their canonical, dependency-free TypeScript sources. Outside the standalone
 build, the same imports resolve through the contracts package's explicit exports.
 Keep runtime imports off the Node-only contracts barrel. The standalone
 manifest declares the Node types needed by its config/test tooling.
