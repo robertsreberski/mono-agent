@@ -662,6 +662,12 @@ transactional; an unrelated entry named `mono-agent-docs` is never overwritten,
 including with `--force`. Project `--check` / `--update` mode does not touch
 harness MCP configuration.
 
+To use a configured agent folder in Google's Antigravity harness instead, run
+`mono-agent harness sync --target antigravity`. Its workspace files reference
+the agent's identity and skills and can read recall plus the BuJo owner profile
+from the matching running agent. No permissions or host settings change. See
+[Use an agent folder from Antigravity](https://docs.mono-agent.dev/context/antigravity/).
+
 ### Managed background runtime
 
 Before the first macOS background launch, the CLI copies the exact package and

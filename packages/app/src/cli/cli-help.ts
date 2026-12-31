@@ -263,12 +263,26 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
     ],
   },
   {
+    command: "harness",
+    group: "Setup",
+    short: "harness sync",
+    summary: "Use an agent folder from Antigravity without changing permissions.",
+    signature: "mono-agent harness sync --target antigravity [--config <path>] [--force]",
+    lines: [
+      "Write workspace identity, skills, read-only memory MCP and SessionStart hook files as configured.",
+      "Identical files are left alone. Conflicts prevent all writes unless --force is given.",
+      "Only the generated .agents files change; no trust or permission settings are changed.",
+    ],
+  },
+  {
     command: "bridge",
     group: "Console",
-    short: "bridge acp",
-    summary: "Expose one running mono-agent instance over ACP stdio.",
+    short: "bridge acp|mcp|context",
+    summary: "Connect an external harness to one running mono-agent instance.",
     signature: "mono-agent bridge acp --source-id <id> [--require-tool-environment]\n" +
-      "                  bridge acp --discover",
+      "           bridge acp --discover\n" +
+      "           bridge mcp [--config <path>]\n" +
+      "           bridge context --format antigravity [--config <path>]",
     lines: [
       "Run the ACP v1 core-session profile for one exact running trace source.",
       "The selected instance keeps its own model, workspace, sandbox, tools, MCP",
@@ -276,6 +290,8 @@ export const HELP_COMMANDS: readonly HelpEntry[] = [
       "is reserved for newline-delimited ACP JSON-RPC messages.",
       "--discover prints a credential-free JSON compatibility contract for local",
       "ACP clients; it never prints endpoints, API keys, or configuration paths.",
+      "MCP stdio exposes only MemoryRecall, using the running agent for the exact config.",
+      "The Antigravity context hook prints a BuJo owner profile as JSON, or {} if unavailable.",
     ],
   },
   {

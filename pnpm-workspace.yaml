@@ -41,7 +41,7 @@ overrides:
   sharp: 0.35.5
   source-map-js: 1.2.2
   cross-spawn: 7.1.2
-  ws: 8.23.1
+  ws: 8.23.4
 
 # Legacy remark declarations import unified without declaring the dependency.
 # Keep their types on v9 when another workspace package uses modern unified.

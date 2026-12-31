@@ -7,6 +7,9 @@ sidebar:
 
 This section covers how mono-agent assembles the prompt for every turn: a required **identity** document, an optional **soul** document, the running **conversation history**, and any explicitly **selected skills**. All of it is declared in the `context` block of `mono-agent.config.json` and is coverage type **config** (with a few `auto` and `code` escape hatches noted below).
 
+To use these files in an external harness instead, see
+[Use an agent folder from Antigravity](/context/antigravity/).
+
 ## What goes into a turn
 
 Each turn the agent builds a prompt from these layers:

@@ -1,3 +1,4 @@
+import type { TuiAdapterOptions } from "@mono-agent/channel-operator";
 import type { MonoAgentConfig } from "@mono-agent/config";
 import type { ChannelLogger } from "@mono-agent/contracts";
 
@@ -5,6 +6,7 @@ import {
   createConfiguredMemory,
   createConfiguredMemoryForApp,
 } from "../composition/configured-memory.js";
+import { resolveMemoryRecallSettings } from "../memory/memory-recall-settings.js";
 import { isSharedRecallStore, MemoryRetrievalService } from "../memory/memory-retrieval.js";
 import type { ProcessJobsProtectionPosture } from "../process-jobs/process-jobs-protection.js";
 
@@ -124,4 +126,16 @@ export function ensureSharedMemoryRetrieval(
     intentExpiry: coreConfig.memory.mode === "bujo" && coreConfig.memory.recall?.intentExpiry === true,
   });
   return controller.sharedMemoryRetrieval;
+}
+
+/** Borrow the existing retrieval service; never open a second memory store. */
+export function memoryOperatorFor(
+  config: MonoAgentConfig,
+  service: MemoryRetrievalService | undefined,
+): TuiAdapterOptions["memory"] {
+  if (service === undefined || resolveMemoryRecallSettings(config) === undefined) return undefined;
+  return {
+    recall: (input) => service.recallForOperator(input),
+    context: () => config.memory?.mode === "bujo" ? service.profileForOperator() : "",
+  };
 }

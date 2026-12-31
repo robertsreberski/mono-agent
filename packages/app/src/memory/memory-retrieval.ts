@@ -24,7 +24,7 @@ import { type LabelRecallStore } from "./recall-contract.js";
 import { isHostProcessJobWakeRecall } from "../process-jobs/process-jobs-context.js";
 import { readLabelSections } from "./memory-label-sections.js";
 import { type LabelContext, type LabelSectionRequest } from "./recall-contract.js";
-import { createMemoryRecallServer, MEMORY_RECALL_MCP_SERVER_NAME } from "./memory-recall.js";
+import { createMemoryRecallHandler, createMemoryRecallServer, MEMORY_RECALL_MCP_SERVER_NAME } from "./memory-recall.js";
 import { type MemoryRecallOutcome, type MemoryRecallRuntimeExtension, type RecallCapableStore } from "./recall-contract.js";
 
 export interface SharedRecallStore extends MemoryStore, RecallCapableStore, LabelRecallStore {
@@ -420,6 +420,60 @@ export class MemoryRetrievalService implements MemoryStore {
     }
   }
 
+  /** A bridge request has no conversation, no original lookup, and no writes. */
+  async recallForOperator(input: { readonly query: string; readonly limit?: number }): Promise<string> {
+    const turnId = `operator:${randomUUID()}`;
+    try {
+      const recall = createMemoryRecallHandler(this.bindRecallStore(turnId, true), { throwOnSearchError: true });
+      const result = await recall(input);
+      return result.content[0]!.text;
+    } finally {
+      this.releaseTurn(turnId);
+    }
+  }
+
+  /** A bounded current BuJo profile, independent of automatic turn injection. */
+  profileForOperator(): string {
+    if (this.store.tier?.() !== "bujo") return "";
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    return formatMemoryProfile(this.store, date, this.maxBytes, now.toISOString()).content;
+  }
+
+  bindRecallStore(runId: string, readOnly = false): RecallCapableStore {
+    const graphEnabled = this.supportsGraphExpansion();
+    return {
+      intentExpiryEnabled: () => this.intentExpiryEnabled(),
+      recencyEnabled: () => this.recencyEnabled(),
+      rankDeliberateRecall: (hits) => this.rankDeliberateRecall(hits),
+      recall: (query, options) => this.recallForTurn(runId, query, readOnly ? { ...options, trackAccess: false } : options),
+      ...(this.supportsLabelSections() ? {
+        labelSections: (request: LabelSectionRequest, candidates: readonly SharedRecallHit[], observation?: LabelContext) => this.labelSectionsForTurn(runId, request, candidates, observation),
+      } : {}),
+      recallWithOutcome: (query, options) => this.recallOutcomeForTurn(runId, query, readOnly ? { ...options, trackAccess: false } : options),
+      ...(readOnly ? {} : {
+        recallOriginalWithOutcome: (originalOptions) => this.recallOriginalOutcomeForTurn(runId, {
+          ...(originalOptions?.topK === undefined ? {} : { topK: originalOptions.topK }),
+          expandHops: graphEnabled ? 1 : 0,
+        }),
+        // Within an agent turn, count each served hit at most once. Outside
+        // it, the bridge must not change access telemetry or future ranking.
+        recordAccess: (ids: readonly string[]) => this.recordAccessIdsForTurn(runId, ids),
+      }),
+      ...(graphEnabled ? {
+        supportsGraphExpansion: () => true,
+        expandGraph: async (query: string, _directHits: readonly SharedRecallHit[], graphOptions?: { readonly topK?: number }) => (
+          await this.recallOutcomeForTurn(runId, query, {
+            ...(graphOptions?.topK === undefined ? {} : { topK: graphOptions.topK }),
+            trackAccess: false,
+            expandHops: 1,
+          })
+        ).hits,
+      } : {}),
+      close: async () => {},
+    };
+  }
+
   releaseTurn(turnId: string): void {
     this.turns.delete(turnId);
   }
@@ -629,35 +683,7 @@ export function createSharedMemoryRecallRuntimeExtension(
   options: SharedMemoryRecallRuntimeExtensionOptions = {},
 ): (input: { readonly runId: string }) => Promise<MemoryRecallRuntimeExtension> {
   return async ({ runId }) => {
-    const graphEnabled = service.supportsGraphExpansion();
-    const boundStore: RecallCapableStore = {
-      intentExpiryEnabled: () => service.intentExpiryEnabled(),
-      recencyEnabled: () => service.recencyEnabled(),
-      rankDeliberateRecall: (hits) => service.rankDeliberateRecall(hits),
-      recall: (query, options) => service.recallForTurn(runId, query, options),
-      ...(service.supportsLabelSections() ? {
-        labelSections: (request: LabelSectionRequest, candidates: readonly SharedRecallHit[], observation?: LabelContext) => service.labelSectionsForTurn(runId, request, candidates, observation),
-      } : {}),
-      recallWithOutcome: (query, options) => service.recallOutcomeForTurn(runId, query, options),
-      recallOriginalWithOutcome: (originalOptions) => service.recallOriginalOutcomeForTurn(runId, {
-        ...(originalOptions?.topK === undefined ? {} : { topK: originalOptions.topK }),
-        expandHops: graphEnabled ? 1 : 0,
-      }),
-      ...(graphEnabled ? {
-        supportsGraphExpansion: () => true,
-        expandGraph: async (query: string, _directHits: readonly SharedRecallHit[], graphOptions?: { readonly topK?: number }) => (
-          await service.recallOutcomeForTurn(runId, query, {
-            ...(graphOptions?.topK === undefined ? {} : { topK: graphOptions.topK }),
-            trackAccess: false,
-            expandHops: 1,
-          })
-        ).hits,
-      } : {}),
-      // Non-graph stores need the same served-only accounting. The service
-      // deduplicates IDs across automatic and deliberate delivery in this turn.
-      recordAccess: (ids: readonly string[]) => service.recordAccessIdsForTurn(runId, ids),
-      close: async () => {},
-    };
+    const boundStore = service.bindRecallStore(runId);
     let startupCleanupSucceeded = false;
     try {
       const endpoint = await createLoopbackMcpEndpoint({

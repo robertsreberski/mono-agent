@@ -406,6 +406,15 @@ origins are rejected; native clients may omit Origin. An optional
 with an empty JSON object and optional provider filter. Both routes are no-store;
 unsupported hosts return explicit unavailable responses without snapshot fallback.
 
+The optional app-owned `TuiAdapterOptions.memory` serves keyless
+`POST {basePath}/v1/memory/recall` with `{query, limit?}` and
+`GET {basePath}/v1/memory/context`, both returning `{text}`. Recall accepts a
+16 KiB JSON body, a nonblank query of at most 2,048 UTF-8 bytes, and an optional
+integer limit from 1 to 50. Context can return empty text. Both are read-only,
+no-store, and for native loopback requests only; any `Origin` header is refused.
+Without the service the adapter returns HTTP 501. Do not expose these memory
+routes through a public reverse proxy.
+
 ### Data flow
 
 1. The host passes an `AgentResponder` to `startTuiAdapter` and publishes the

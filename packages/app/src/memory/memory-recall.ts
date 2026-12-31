@@ -195,11 +195,57 @@ export function createMemoryRecallServer(store: RecallCapableStore): McpServer {
     about: z.string().trim().min(1).max(160).optional()
       .describe("Exact person entity ID or name for the local BuJo fact sheet. Ambiguous names show entity IDs; use an ID to disambiguate. Guidance is empty in about mode. Ordinary hits stay unchanged; remote stores ignore this option."),
   };
-  type ToolArgs =
-    | { readonly query: string; readonly useOriginalQuery?: false; readonly limit?: number; readonly kind?: LabelKind; readonly about?: string }
-    | { readonly useOriginalQuery: true; readonly limit?: number; readonly kind?: LabelKind; readonly about?: string };
+  const handleRecall = createMemoryRecallHandler(store);
 
-  const handleRecall = async (args: ToolArgs) => {
+  if (supportsOriginalQuery) {
+    server.registerTool(
+      "MemoryRecall",
+      {
+        title: "Recall from memory",
+        description,
+        inputSchema: z.object({
+          query: z.string().min(1).optional().describe("Natural-language description to recall; required unless useOriginalQuery is true."),
+          useOriginalQuery: z.boolean().optional().describe("Use this logical turn's original automatic-lookup question; omit query when true."),
+          limit: limitSchema,
+          ...labelArgs,
+        }).strict().superRefine((value, context) => {
+          if (value.useOriginalQuery === true ? value.query !== undefined : value.query === undefined) {
+            context.addIssue({
+              code: "custom",
+              message: "Supply exactly one recall mode: query, or useOriginalQuery: true.",
+            });
+          }
+        }),
+      },
+      (args) => handleRecall(args as ToolArgs),
+    );
+  } else {
+    server.registerTool(
+      "MemoryRecall",
+      {
+        title: "Recall from memory",
+        description,
+        inputSchema: {
+          query: z.string().min(1).describe("Natural-language description of what to recall."),
+          limit: limitSchema,
+          ...labelArgs,
+        },
+      },
+      (args) => handleRecall(args as ToolArgs),
+    );
+  }
+  return server;
+}
+
+type ToolArgs =
+  | { readonly query: string; readonly useOriginalQuery?: false; readonly limit?: number; readonly kind?: LabelKind; readonly about?: string }
+  | { readonly useOriginalQuery: true; readonly limit?: number; readonly kind?: LabelKind; readonly about?: string };
+
+/** Shared deliberate recall ranking and model-facing formatting. */
+export function createMemoryRecallHandler(store: RecallCapableStore,
+  options: { readonly throwOnSearchError?: boolean } = {},
+) {
+  return async (args: ToolArgs) => {
     const originalMode = args.useOriginalQuery === true;
     const intentExpiry = store.intentExpiryEnabled?.() === true;
     const recency = store.recencyEnabled?.() === true && store.rankDeliberateRecall !== undefined;
@@ -292,10 +338,10 @@ export function createMemoryRecallServer(store: RecallCapableStore): McpServer {
       }
       if (recency && calibrated) hits = store.rankDeliberateRecall!(hits).slice(0, topK);
       else if (recency) hits = hits.slice(0, topK);
-      // Record only the final served set. Read-only BuJo recall stores make
-      // this a no-op; shared writable stores deduplicate it for the turn.
+      // Only a bound agent turn records its final served set.
       store.recordAccess?.(hits.map((hit) => hit.record.id));
     } catch (error) {
+      if (options.throwOnSearchError === true) throw error;
       const reason = intentExpiry || recency ? "memory_recall_unavailable" : error instanceof Error ? error.message : String(error);
       return {
         content: [{ type: "text" as const, text: `${originalPrefix}Memory recall is temporarily unavailable: ${reason}` }],
@@ -387,45 +433,6 @@ export function createMemoryRecallServer(store: RecallCapableStore): McpServer {
       },
     };
   };
-
-  if (supportsOriginalQuery) {
-    server.registerTool(
-      "MemoryRecall",
-      {
-        title: "Recall from memory",
-        description,
-        inputSchema: z.object({
-          query: z.string().min(1).optional().describe("Natural-language description to recall; required unless useOriginalQuery is true."),
-          useOriginalQuery: z.boolean().optional().describe("Use this logical turn's original automatic-lookup question; omit query when true."),
-          limit: limitSchema,
-          ...labelArgs,
-        }).strict().superRefine((value, context) => {
-          if (value.useOriginalQuery === true ? value.query !== undefined : value.query === undefined) {
-            context.addIssue({
-              code: "custom",
-              message: "Supply exactly one recall mode: query, or useOriginalQuery: true.",
-            });
-          }
-        }),
-      },
-      (args) => handleRecall(args as ToolArgs),
-    );
-  } else {
-    server.registerTool(
-      "MemoryRecall",
-      {
-        title: "Recall from memory",
-        description,
-        inputSchema: {
-          query: z.string().min(1).describe("Natural-language description of what to recall."),
-          limit: limitSchema,
-          ...labelArgs,
-        },
-      },
-      (args) => handleRecall(args as ToolArgs),
-    );
-  }
-  return server;
 }
 
 /**

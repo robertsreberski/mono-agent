@@ -275,6 +275,7 @@ interface AppOwnedTuiChannelDriver extends ChannelDriver<TuiAdapterConfig> {
     buildIdentity?: BuildIdentity,
     settingsOwner?: AgentSettingsOwner,
     previewRegistryDirs?: readonly string[],
+    memory?: TuiAdapterOptions["memory"],
   ): Promise<RunningChannel>;
 }
 
@@ -298,6 +299,7 @@ export function startAppOwnedTuiChannel(
   buildIdentity?: BuildIdentity,
   settingsOwner?: AgentSettingsOwner,
   previewRegistryDirs?: readonly string[],
+  memory?: TuiAdapterOptions["memory"],
 ): Promise<RunningChannel> | undefined {
   if (!appOwnedTuiDrivers.has(driver)) return undefined;
   return (driver as AppOwnedTuiChannelDriver)[APP_OWNED_TUI_START](
@@ -312,6 +314,7 @@ export function startAppOwnedTuiChannel(
     buildIdentity,
     settingsOwner,
     previewRegistryDirs,
+    memory,
   );
 }
 
@@ -345,7 +348,7 @@ export function createTuiChannelDriver(
     async start(input) {
       return await this[APP_OWNED_TUI_START](input, undefined, undefined, undefined);
     },
-    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup, buildIdentity, settingsOwner, previewRegistryDirs) {
+    async [APP_OWNED_TUI_START](input, processJobs, providerAuth, providerUsage, restart, capabilitySetup, capabilityActions, credentialSetup, buildIdentity, settingsOwner, previewRegistryDirs, memory) {
       const adapterModule = await loadTuiModule();
       const adapterFactory = overrides.adapterFactory ?? adapterModule.startTuiAdapter;
       const deliverNotification = overrides.deliverNotification ?? deliverWebNotification;
@@ -572,6 +575,7 @@ export function createTuiChannelDriver(
         ...(settingsOwner === undefined ? {} : { agentSettings: settingsOwner(catalog) }),
         ...(credentialSetup === undefined ? {} : { credentialSetup }),
         ...(providerUsage === undefined ? {} : { providerUsage }),
+        ...(memory === undefined ? {} : { memory }),
         ...(restart === undefined ? {} : { restart }),
         ...(input.interaction === undefined ? {} : { interaction: input.interaction }),
         ...(cronOperator?.configured === true ? { cron: cronOperator } : {}),

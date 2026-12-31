@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+- Add `mono-agent harness sync --target antigravity` to load an agent folder’s
+  identity and skills in Antigravity, with read-only `MemoryRecall` and BuJo
+  session-start context from the running agent. Leave permissions unchanged.
 - Show live thoughts and scrubbed tool inputs, outputs and edit excerpts on
   native and Antigravity subagent cards in the web console, including
   background jobs. Show native inputs while running and available errors on
   failure. Hide header values and sensitive search results. Fetch final
   activity even when the wake waits or fails. Keep this display detail out
   of parent reports and wakes.
+- Fix high-severity dependency advisories by updating the workspace’s `ws` to
+  8.23.4 and the documentation and marketing sites’ `js-yaml` to 4.3.3.
 - Fix the vulnerable `node-forge` dependency in the managed sandbox runtime by
   updating its pinned version to 1.5.0.
 

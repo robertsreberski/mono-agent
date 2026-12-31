@@ -647,6 +647,40 @@ export class OperatorClient {
     }
   }
 
+  async memoryRecall(input: { readonly query: string; readonly limit?: number }, signal: AbortSignal): Promise<string> {
+    return await this.memoryText("recall", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input), signal,
+    });
+  }
+
+  async memoryContext(signal: AbortSignal): Promise<string> {
+    return await this.memoryText("context", { signal });
+  }
+
+  /** Memory is keyless, including on clients that carry unrelated owner credentials. */
+  private async memoryText(endpoint: "recall" | "context", init: RequestInit): Promise<string> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}/v1/memory/${endpoint}`, { ...init, redirect: "error" });
+    } catch (error) {
+      if (init.signal?.aborted) throw error;
+      throw new WebConsoleError("agent_unreachable", "The mono-agent operator is unreachable.", 502);
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 404 || response.status === 501) {
+        throw new WebConsoleError("operator_memory_unsupported",
+          "The running mono-agent does not expose memory. Check that MemoryRecall is enabled and the agent is up to date.", response.status);
+      }
+      throw new WebConsoleError("operator_memory_unavailable", `The mono-agent memory request failed (HTTP ${response.status}).`, response.status);
+    }
+    const body = record(JSON.parse(await readBoundedBody(response, 1024 * 1024, "operator_memory_too_large")));
+    if (typeof body?.text !== "string") {
+      throw new WebConsoleError("operator_memory_invalid", "The mono-agent returned an invalid memory response.", 502);
+    }
+    return body.text;
+  }
+
   async providerUsage(provider?: ProviderUsageId, signal?: AbortSignal): Promise<ProviderUsageSnapshot> {
     const response = await this.request(`${this.baseUrl}/v1/provider-usage${provider === undefined ? "" : `?provider=${encodeURIComponent(provider)}`}`, {
       headers: this.headers(false), ...(signal === undefined ? {} : { signal }),
