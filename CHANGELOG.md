@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.32.0 — Visuals in answers, conversation branches and an Inbox (2026-12-31)
+
 - Stop links in web console answers from reloading the console. A link to a
   file on the agent's computer reads "(file not sent)", and links to Obsidian,
   Bear and phone numbers open.
