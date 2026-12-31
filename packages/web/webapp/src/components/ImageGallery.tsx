@@ -254,17 +254,25 @@ export function ImageTile({
   readonly compact?: boolean;
 }) {
   const open = useGalleryImage(image);
-  const [loaded, setLoaded] = useState<FigureSize | undefined>(undefined);
-  const box = useFigureBox(sizeKey, compact, loaded);
+  // Kept with the content it belongs to, so a tile reused for another picture
+  // never lays that one out at this one's size.
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly size: FigureSize } | undefined>(undefined);
+  const box = useFigureBox(sizeKey, compact, loaded?.key === sizeKey ? loaded?.size : undefined);
   const imageRef = useRef<HTMLImageElement>(null);
   const measure = useCallback((element: HTMLImageElement | null) => {
     if (sizeKey === undefined || element === null || !element.complete) return;
+    // A size already known wins: it came from the content itself (an SVG's
+    // own markup, which an `<img>` reports only as a default), or from
+    // another tile of the same picture that loaded first.
+    const known = figureSize(sizeKey);
+    if (known !== undefined) {
+      setLoaded({ key: sizeKey, size: known });
+      return;
+    }
     const { naturalWidth: width, naturalHeight: height } = element;
-    // A size already known came from the content itself (an SVG's own
-    // markup), which an `<img>` can report only as a default.
-    if (width <= 0 || height <= 0 || figureSize(sizeKey) !== undefined) return;
+    if (width <= 0 || height <= 0) return;
     rememberFigureSize(sizeKey, { width, height });
-    setLoaded({ width, height });
+    setLoaded({ key: sizeKey, size: { width, height } });
   }, [sizeKey]);
   // Bytes already decoded -- the same picture shown a moment ago -- can be
   // complete before React would see a load event.

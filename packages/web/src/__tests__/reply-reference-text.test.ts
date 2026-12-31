@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hideUnfinishedReference, neutralReferences, replyLabels, replyPartIds } from "../reply-reference-text.js";
+import { hideUnfinishedReference, neutralReferences, referenceKind, replyLabels } from "../reply-reference-text.js";
 
 const ID = "6f1c2a4e-9b0d-4e5f-8a7b-1c2d3e4f5a6b";
 
@@ -33,22 +33,18 @@ describe("neutralReferences", () => {
     expect(neutralReferences(written)).toBe("Here ![Before]() and ![After]().");
   });
 
+  it("keeps remote destinations as written: the host rewrites only references and local paths", () => {
+    expect(neutralReferences("![Map](https://example.test/old.png)")).toBe("![Map](https://example.test/old.png)");
+    expect(neutralReferences("![Map](https://example.test/old.png)")).not.toBe(neutralReferences("![Map](https://example.test/new.png)"));
+    expect(neutralReferences("![A](/api/v1/uploads/x/content) ![B](reply-part:failed-private) ![C](./c.png)"))
+      .toBe("![A](/api/v1/uploads/x/content) ![B]() ![C]()");
+  });
+
   it("cuts an unfinished destination at the end only when asked", () => {
     expect(neutralReferences("Look ![Chart](tmp/ch")).toBe("Look ![Chart](tmp/ch");
     expect(neutralReferences("Look ![Chart](tmp/ch", { unfinished: true })).toBe("Look ![Chart](");
     // An unfinished title stays: it is already a prefix of the neutral answer.
     expect(neutralReferences("Look ![Cha", { unfinished: true })).toBe("Look ![Cha");
-  });
-});
-
-describe("replyPartIds", () => {
-  it("collects part ids in order, once each, ignoring failures and forged destinations", () => {
-    const other = "0a1b2c3d-0000-4000-8000-000000000001";
-    const ids = replyPartIds(
-      `![A](reply-part:${ID}) ![B](reply-part:${other}) ![A again](reply-part:${ID}) `
-      + "![C](reply-part:failed-private) ![D](reply-part:../escape) ![E](tmp/e.png)",
-    );
-    expect([...ids]).toEqual([ID, other]);
   });
 });
 
@@ -60,5 +56,43 @@ describe("hideUnfinishedReference", () => {
     expect(hideUnfinishedReference("Text ![Latency](tmp/a.png)")).toBe("Text ![Latency](tmp/a.png)");
     expect(hideUnfinishedReference("Wow!")).toBe("Wow!");
     expect(hideUnfinishedReference("Text ![b] then more")).toBe("Text ![b] then more");
+  });
+});
+
+describe("referenceKind", () => {
+  it("names references and local paths, and leaves everything else alone", () => {
+    expect(referenceKind(`reply-part:${ID}`)).toBe("reply");
+    for (const local of ["tmp/a.png", "./a.png", "/Users/someone/a.png", "a b.png"]) expect(referenceKind(local)).toBe("local");
+    for (const other of ["https://example.test/a.png", "data:image/png;base64,AA", "//example.test/a.png", "#top", "/api/v1/uploads/x/content", ""]) {
+      expect(referenceKind(other)).toBeUndefined();
+    }
+  });
+});
+
+describe("scanning stays linear", () => {
+  // Each of these took exponential or quadratic time with backtracking
+  // patterns. A generous bound: linear work here is a few milliseconds.
+  const SIZE = 100_000;
+  const repeat = (unit: string) => unit.repeat(Math.ceil(SIZE / unit.length));
+  it.each([
+    ["many openings", repeat("![")],
+    ["many openings with words", repeat("![a ")],
+    ["one opening and many unclosed brackets", `![${repeat("[ab")}`],
+    ["one opening and many escapes", `![${repeat("\\a ")}`],
+    ["many escapes after many openings", repeat("![\\a ")],
+    ["many parentheses in a destination", `![a](${repeat("(")}`],
+    ["many balanced parentheses in a destination", `![a](${repeat("(b)")}`],
+    ["many complete images", repeat("![a](tmp/a.png) ")],
+  ])("%s", (_name, text) => {
+    const started = performance.now();
+    replyLabels(text);
+    neutralReferences(text, { unfinished: true });
+    hideUnfinishedReference(text);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("still reads every image among many unclosed openings", () => {
+    const text = `${"![".repeat(5_000)}![Kept](tmp/kept.png) end`;
+    expect(replyLabels(text)).toBe(`${"![".repeat(5_000)}Kept end`);
   });
 });

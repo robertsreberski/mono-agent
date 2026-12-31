@@ -2309,6 +2309,56 @@ describe("reply files written in place", () => {
     expect(container.querySelector(".reply-block img")).toHaveAttribute("src", restored.storedUrl);
   });
 
+  it.each([
+    ["inside a link", `See [![Chart](reply-part:${PICTURE})](https://example.test/charts).`],
+    ["in inline code", `Write \`![Chart](reply-part:${PICTURE})\` to place it.`],
+    ["in a fenced block", `Example:\n\n\`\`\`markdown\n![Chart](reply-part:${PICTURE})\n\`\`\``],
+    ["escaped", `\\![Chart](reply-part:${PICTURE})`],
+  ])("keeps the file below the answer when its reference draws nothing (%s)", (_name, text) => {
+    const { container } = render(<MessageHarness message={answer(text, "complete", [files[0]!])} />);
+    // Drawn exactly once: below the answer, never lost and never in place.
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.querySelector(".markdown img")).toBeNull();
+    expect(container.querySelector(".assistant-content > .image-row img")).toHaveAttribute("alt", "before.png");
+  });
+
+  it("keeps the title of a reference inside a link as the link's text", () => {
+    const { container } = render(<MessageHarness message={answer(
+      `See [![Chart](reply-part:${PICTURE})](https://example.test/charts).`, "complete", [files[0]!])} />);
+    expect(container.querySelector(".markdown a")).toHaveTextContent("Chart");
+  });
+
+  it("draws a reference with a link title once, in place", () => {
+    const { container } = render(<MessageHarness message={answer(
+      `![Before](reply-part:${PICTURE} "tip")`, "complete", [files[0]!])} />);
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.querySelector(".reply-block img")).toHaveAttribute("src", files[0]!.storedUrl);
+    expect(container.querySelector(".assistant-content > .image-row")).toBeNull();
+  });
+
+  it("copies an answer with only its reply files as titles, and a person's message exactly", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const written = [
+      `See ![Before](reply-part:${PICTURE}) and ![Map](https://example.test/map.png).`,
+      "",
+      `Write \`![Chart](reply-part:${PICTURE})\` to place a file.`,
+    ].join("\n");
+    render(<MessagesHarness messages={[{ ...userMessage, parts: [{ type: "text", text: written }] }, answer(written)]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
+    await screen.findByRole("button", { name: "Copied" });
+    expect(writeText).toHaveBeenLastCalledWith([
+      "See Before and ![Map](https://example.test/map.png).",
+      "",
+      `Write \`![Chart](reply-part:${PICTURE})\` to place a file.`,
+    ].join("\n"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(written));
+    vi.unstubAllGlobals();
+  });
+
   it("copies titles, not ids", async () => {
     const writeText = vi.fn(async () => undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });

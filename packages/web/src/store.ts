@@ -10943,17 +10943,26 @@ function reconcileFinalText(parts: WebMessagePart[], finalText: string): void {
     parts[lastIndex] = { type: "text", text: `${textAt(lastIndex)}${finalText.slice(streamed.length)}` };
     return;
   }
+  // The host may have rewritten an inline image's destination after the
+  // stream closed (a written path becomes a `reply-part:` reference of another
+  // length), so what follows compares text with those destinations emptied.
+  // The neutral strings only decide which parts are absorbed: the answer
+  // installed is always the final text itself.
+  const neutralFinal = neutralReferences(finalText);
+  // The whole-run fallback joins every streamed part with no separator. When
+  // that run, rewritten, still opens the answer, the answer replaces all of it
+  // once rather than repeating it after a part that kept a written path.
+  if (neutralFinal.startsWith(neutralReferences(streamed, { unfinished: true }))) {
+    parts[lastIndex] = { type: "text", text: finalText };
+    for (let position = textIndexes.length - 2; position >= 0; position -= 1) {
+      parts.splice(textIndexes[position] as number, 1);
+    }
+    return;
+  }
   // Match the authoritative answer back to its trailing streamed prose. Within
   // a message text joins directly; across tool messages the runtime joins
   // promoted reply text with a blank line. Absorb only an exact matching chain,
   // leaving unrelated narration and all non-text activity untouched.
-  //
-  // The host may have rewritten each inline image's destination after the
-  // stream closed (a written path becomes a `reply-part:` reference of another
-  // length), so the chain is compared with every destination emptied. The
-  // neutral strings only decide which parts are absorbed: the answer installed
-  // below is always the final text itself.
-  const neutralFinal = neutralReferences(finalText);
   let first = textIndexes.length - 1;
   let tail = textAt(lastIndex);
   while (first > 0) {

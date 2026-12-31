@@ -3171,6 +3171,43 @@ describe("WebStore", () => {
       expect(texts).toEqual([finalText]);
     });
 
+    it.each([
+      ["a longer reference", `reply-part:${PART}`, ""],
+      ["a shorter failure", "reply-part:failed-not_found", ""],
+      ["a reference and a line added at the end", `reply-part:${PART}`, "\n\n_Answered by a fallback model._"],
+    ])("absorbs a whole run joined with no separator: %s", async (_name, destination, added) => {
+      const finalText = `Before ![A](${destination})After.${added}`;
+      const { texts, types } = await settle([text("Before ![A](tmp/a.png)"), tool("tool-1"), text("After.")], finalText);
+      expect(texts).toEqual([finalText]);
+      expect(types).toEqual(["tool-call", "text"]);
+    });
+
+    it("absorbs a whole run whose written path is longer than the reference", async () => {
+      const finalText = "Before ![A](reply-part:failed-limit)After.";
+      const { texts } = await settle([text("Before ![A](tmp/a/much/longer/path/than/the/reference.png)"), tool("tool-1"), text("After.")], finalText);
+      expect(texts).toEqual([finalText]);
+    });
+
+    it("keeps an earlier remote picture the final answer does not repeat", async () => {
+      const finalText = "Now: ![Map](https://example.test/new.png)";
+      const { texts } = await settle([
+        text("Was: ![Map](https://example.test/old.png)"),
+        tool("tool-1"),
+        text("Now: ![Map](https://example.test/new.png)"),
+      ], finalText);
+      expect(texts).toEqual(["Was: ![Map](https://example.test/old.png)", finalText]);
+    });
+
+    it("keeps an earlier remote picture whose address differs only in the path", async () => {
+      const finalText = "![Map](https://example.test/new.png)";
+      const { texts } = await settle([
+        text("![Map](https://example.test/old.png)"),
+        tool("tool-1"),
+        text("![Map](https://example.test/new.png)"),
+      ], finalText);
+      expect(texts).toEqual(["![Map](https://example.test/old.png)", finalText]);
+    });
+
     it("settles a stream cut inside a reference", async () => {
       const finalText = `Intro ![Pic](reply-part:${PART})\n\nThen ![Chart](reply-part:${OTHER}) and more.`;
       const { texts } = await settle([

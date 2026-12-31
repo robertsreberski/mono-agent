@@ -4,7 +4,8 @@ import {
   type ReplyReferenceFailureCode,
 } from "@mono-agent/contracts/reply-references";
 import type { ReactNode } from "react";
-import { type InlineReference, referenceKind } from "../reply-parts-inline";
+import type { InlineReference } from "../reply-parts-inline";
+import { referenceKind } from "../../../src/reply-reference-text.js";
 import type { MessagePart } from "../types";
 import { Icon } from "./Icon";
 import { ReplyImageRow } from "./ImageGallery";

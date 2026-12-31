@@ -19,6 +19,7 @@ declare module "@vitest/browser/context" {
   interface BrowserCommands {
     emulateColorScheme(colorScheme: "light" | "dark" | null): Promise<void>;
     prepareCapabilityScreenshots(unscaled?: boolean): Promise<void>;
+    emulateReducedMotion(reducedMotion: "reduce" | "no-preference" | null): Promise<void>;
   }
 }
 
@@ -48,6 +49,7 @@ afterEach(async () => {
   window.localStorage.clear();
   resetFigureSizes();
   await commands.emulateColorScheme(null);
+  await commands.emulateReducedMotion(null);
 });
 
 /** An invented screenshot: a settings form, drawn in the browser. */
@@ -291,5 +293,100 @@ describe("reply files written in place, in Chromium", () => {
         element: document.querySelector<HTMLElement>("[data-testid='column']")!,
       });
     }
+  });
+});
+
+describe("streaming and repeated pictures, in Chromium", () => {
+  const running = (text: string, extra: Partial<WebMessage> = {}): WebMessage => ({
+    id: "streamed", threadId: "thread", role: "assistant", status: "running", attachments: [],
+    createdAt: "2026-12-31T10:00:00.000Z", updatedAt: "2026-12-31T10:00:01.000Z",
+    parts: [{ type: "text", text }], ...extra,
+  });
+  /** Every text the answer showed, frame by frame, until `stop` is called. */
+  const recordFrames = () => {
+    const frames: string[] = [];
+    let active = true;
+    const sample = () => {
+      const markdown = document.querySelector(".message-assistant .markdown");
+      if (markdown !== null) frames.push(markdown.textContent ?? "");
+      if (active) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    const observer = new MutationObserver(() => {
+      const markdown = document.querySelector(".message-assistant .markdown");
+      if (markdown !== null) frames.push(markdown.textContent ?? "");
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return { frames, stop: () => { active = false; observer.disconnect(); } };
+  };
+  const prose = "Release 0.44 doubled search latency because the ranking step runs twice for every query. ";
+
+  it("never shows part of a written path while the answer types itself out", async () => {
+    await commands.emulateReducedMotion("no-preference");
+    await page.viewport(1440, 900);
+    const recording = recordFrames();
+    const view = render(<Harness message={running(prose)} />);
+    await new Promise((settle) => setTimeout(settle, 60));
+    view.rerender(<Harness message={running(`${prose}![Latency chart](tmp/a-rather-long-file-name-for-the-latency-chart.png) and the rest.`)} />);
+    await waitFor(() => expect(document.querySelector(".message-assistant .markdown")).toHaveTextContent("and the rest."), { timeout: 5_000 });
+    await new Promise((settle) => setTimeout(settle, 100));
+    recording.stop();
+    expect(recording.frames.length).toBeGreaterThan(1);
+    for (const frame of recording.frames) {
+      expect(frame).not.toContain("tmp/");
+      expect(frame).not.toContain("](");
+      expect(frame).not.toContain("![");
+    }
+    expect(document.querySelector(".reply-chip.is-pending")).toHaveTextContent("Latency chart");
+  });
+
+  it("shows the whole final text when the destination changes as the answer settles", async () => {
+    await commands.emulateReducedMotion("no-preference");
+    await page.viewport(1440, 900);
+    const written = `${prose.repeat(3)}![Tablet layout](tmp/tablet.png) and the closing words.`;
+    const view = render(<Harness message={running(written)} />);
+    // Settle before the next frame, while any animation would still be behind.
+    view.rerender(<Harness message={{
+      ...running(written.replace("tmp/tablet.png", "reply-part:failed-not_found")),
+      status: "complete", finishedAt: "2026-12-31T10:00:02.000Z",
+    }} />);
+    await new Promise((settle) => setTimeout(settle, 500));
+    const markdown = document.querySelector(".message-assistant .markdown")!;
+    expect(markdown).toHaveTextContent("and the closing words.");
+    expect(markdown.textContent).toContain(prose.repeat(3).trim());
+    expect(document.querySelector(".reply-chip.is-failed")).toHaveTextContent("Couldn’t show “Tablet layout”: file not found");
+  });
+
+  it("lays out the same portrait picture twice at its own ratio on a cold cache", async () => {
+    await page.viewport(1440, 900);
+    const portrait = await picture(390, 844, "Goal · before", "#a46618");
+    const id = "6f1c2a4e-9b0d-4e5f-8a7b-1c2d3e4f5a11";
+    const integrityId = `sha256:${"b".repeat(64)}`;
+    vi.spyOn(api, "replyAttachmentContent").mockImplementation(async () => new Response(portrait, {
+      headers: { "content-type": "image/png", "content-length": String(portrait.size), "x-mono-agent-integrity-id": integrityId },
+    }));
+    render(<Harness message={{
+      ...running(`![First](reply-part:${id}) ![Again](reply-part:${id})`),
+      status: "complete", finishedAt: "2026-12-31T10:00:02.000Z",
+      parts: [
+        { type: "text", text: `![First](reply-part:${id}) ![Again](reply-part:${id})` },
+        {
+          type: "attachment", id, artifactId: `artifact-${id}`, name: "goal.png", mediaType: "image/png",
+          sizeBytes: portrait.size, integrityId,
+          contentUrl: `/api/v1/threads/thread/messages/streamed/reply-attachments/${id}/content?expires=1234567890&token=${"a".repeat(43)}`,
+        },
+      ],
+    }} />);
+    const row = document.querySelector<HTMLElement>(".reply-block .reply-images")!;
+    const expected = imageRowHeight(row.clientWidth, [390 / 844, 390 / 844])!;
+    await waitFor(() => {
+      const tiles = [...row.querySelectorAll<HTMLElement>(".image-tile")];
+      expect(tiles).toHaveLength(2);
+      for (const tile of tiles) {
+        const box = tile.getBoundingClientRect();
+        expect(Math.round(box.height)).toBe(expected);
+        expect(Math.abs((box.width - 2) / (box.height - 2) - 390 / 844)).toBeLessThan(0.02);
+      }
+    }, { timeout: 5_000 });
   });
 });

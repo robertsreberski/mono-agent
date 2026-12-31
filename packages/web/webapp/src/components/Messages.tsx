@@ -18,6 +18,7 @@ import {
   type EmptyMessagePartProps,
   type ToolCallMessagePartProps,
   useAuiState,
+  useMessagePartText,
 } from "@assistant-ui/react";
 import {
   type ReactNode,
@@ -69,7 +70,8 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { AskUserCard, type AskUserAnsweredSummary, type AskUserCardState } from "./AskUserCard";
 import { shortDateTime } from "./time";
 import { MessageGallery, ReplyImageRow } from "./ImageGallery";
-import { hideUnfinishedReference, replyLabels } from "../../../src/reply-reference-text.js";
+import { hideUnfinishedReference } from "../../../src/reply-reference-text.js";
+import { withReplyTitles } from "../reply-parts-inline";
 import { toolHistoryFailure } from "./tool-history";
 import { useToolCallRepair } from "./tool-call-repair";
 import { SubagentPart, toolArgumentPreview } from "./Subagent";
@@ -81,16 +83,22 @@ import { ProcessJobActivityEventPart } from "./ProcessJob";
 import { PersistedRestartProposalCard } from "./RestartAgentCard";
 import { BrowserActivityPart } from "./BrowserActivity";
 
-/** What Copy puts on the clipboard: the prose, with each in-place file as its title. */
+/**
+ * What Copy puts on the clipboard: the prose exactly as written, except that in
+ * an answer each in-place reply file is its title, as it reads on screen.
+ */
 export const copyableMessageText = (
   content: readonly { readonly type: string; readonly text?: string }[],
+  role?: string,
 ): string =>
   content
-    .flatMap((part) => (part.type === "text" && part.text ? [replyLabels(part.text)] : []))
+    .flatMap((part) => (part.type === "text" && part.text
+      ? [role === "assistant" ? withReplyTitles(part.text) : part.text]
+      : []))
     .join("\n\n");
 
 function MessageCopyButton({ label }: { readonly label: string }) {
-  const text = useAuiState((state) => copyableMessageText(state.message.content));
+  const text = useAuiState((state) => copyableMessageText(state.message.content, state.message.role));
   const [state, setState] = useState<"idle" | "copied" | "error">("idle");
   useEffect(() => {
     if (state === "idle") return;
@@ -147,8 +155,13 @@ function MarkdownText() {
   // A reference still arriving at the end of a running answer is hidden rather
   // than flashed as half-written Markdown.
   const streaming = useAuiState((state) => state.message.role === "assistant" && state.message.status?.type === "running");
+  // The typing animation reveals the text a character at a time after that,
+  // so it would show a written path half-typed, and a destination the host
+  // rewrote as the answer settled could leave it cut short. From the first
+  // image on, the text arrives live without it.
+  const { text } = useMessagePartText();
   return (
-    <MessageMarkdown data-aui-quote-selectable defer smooth replyFiles
+    <MessageMarkdown data-aui-quote-selectable defer smooth={!text.includes("![")} replyFiles
       {...(streaming ? { preprocess: hideUnfinishedReference } : {})} />
   );
 }
