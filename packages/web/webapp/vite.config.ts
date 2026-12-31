@@ -6,6 +6,8 @@ import { defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { configDefaults } from "vitest/config";
 
+const DIAGRAM_MODULE = /\/node_modules\/(?:mermaid|@mermaid-js)\//u;
+
 export default defineConfig({
   resolve: { alias: sharedSourceAliases },
   base: "/",
@@ -24,7 +26,15 @@ export default defineConfig({
       workbox: {
         importScripts: ["notification-sw.js"],
         globPatterns: ["**/*.{js,css,html,svg,png,ico,woff2}"],
-        globIgnores: ["icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico"],
+        // Diagram chunks load only after the Mermaid import, so a console that
+        // never draws one never downloads them. They are cached on first use.
+        globIgnores: ["icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "favicon.ico", "assets/diagram/**"],
+        runtimeCaching: [{
+          urlPattern: ({ sameOrigin, url }) => sameOrigin && url.pathname.startsWith("/assets/diagram/"),
+          handler: "CacheFirst",
+          // Same name as DIAGRAM_RENDERER_CACHE in `src/diagram-renderer.ts`.
+          options: { cacheName: "diagram-renderer" },
+        }],
         // The Chrome side panel loads `/?embed=sidepanel` (the console keeps the
         // param while embedded). Serving that navigation from the precache would
         // replay the shell's headers from install time; a stale
@@ -51,7 +61,14 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       output: {
+        // Mermaid and its lazily loaded diagram types, apart from the precached app.
+        chunkFileNames: (chunk) => chunk.moduleIds.some((id) => DIAGRAM_MODULE.test(id))
+          ? "assets/diagram/[name]-[hash].js"
+          : "assets/[name]-[hash].js",
         manualChunks(id) {
+          // Diagram chunks import the dynamic-import helper. Kept apart, it does
+          // not tie them to the index chunk, which rehashes on every UI edit.
+          if (id.includes("vite/preload-helper")) return "preload-helper";
           if (!id.includes("/node_modules/")) return undefined;
           // Initial, not lazy: the editor must mount with the composer for
           // gesture-bound focus. Cache its stable vendor code separately.

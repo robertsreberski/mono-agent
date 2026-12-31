@@ -2257,6 +2257,27 @@ See [Reply files and MCP Apps](/tools/rich-replies/) for native Slack/Telegram
 delivery, fallback behavior, producer/bridge limits, retention, and connection
 eviction.
 
+## Diagrams
+
+A fenced code block marked `mermaid` in a finished message is drawn as a
+diagram in the console's colours, light or dark, and is redrawn when the
+palette or scheme changes. While the message is still being written it stays a
+code block. Source Mermaid cannot read stays on screen as code with a one-line
+note saying why.
+
+The drawing is shown only as an image, at its natural width up to the column
+and at most 560px tall; tap it to open the message's viewer. Under it is the
+diagram's title (its `accTitle`, else a front-matter `title`, else
+“Diagram”) and a **More** menu: **Copy source**, **Show source** (then
+**Show diagram**) and **Download SVG**. Text shown as written, such as a branch
+brief awaiting approval, never draws a diagram.
+
+Mermaid is loaded only when a diagram is first drawn. Its scripts are kept out
+of the service worker's precache, so a console that never shows a diagram never
+downloads them; after the first diagram they are cached and later diagrams draw
+offline. In Lean data mode a diagram shows its source and **Draw diagram** until
+the renderer is cached. Telegram, Slack and PDF export keep the block as code.
+
 ## Attachments use the browser device picker
 
 The attachment button opens the native file picker on the device running the browser. It does not expose or browse the web-service host's filesystem.
